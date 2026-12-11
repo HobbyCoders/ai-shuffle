@@ -576,6 +576,15 @@ def _str_list(value: Any) -> Optional[List[str]]:
     return value
 
 
+def _mailbox_changed(conn: Any, shown: str) -> Optional[Dict[str, Any]]:
+    """A refusal when the connection no longer signs in as the mailbox the card showed."""
+    mailbox = str(getattr(conn, "_email_address", "") or "")
+    if mailbox and shown and mailbox.lower() == shown.lower():
+        return None
+    return _app_err("not_sent", f"This Gmail connection now signs in as {mailbox or 'an unknown address'}, "
+                    f"not {shown or 'the mailbox'} as the card showed.", code="account_changed")
+
+
 @_app_handler("app.reply_context")
 async def _app_reply_context(conn, params, ctx):
     """Read-only: who a reply to ``message_id`` goes to, and its threading headers."""
@@ -606,10 +615,9 @@ async def _app_send(conn, params, ctx):
         return _app_err("not_sent", "The stored email is incomplete, so it was not sent.")
     if any(_CONTROL.search(v) for v in [sender, subject, *to, *cc, *bcc]):
         return _app_err("not_sent", "The stored email has a line break in a header, so it was not sent.")
-    mailbox = str(getattr(conn, "_email_address", "") or "")
-    if not mailbox or mailbox.lower() != sender.lower():
-        return _app_err("not_sent", f"This Gmail connection now signs in as {mailbox or 'an unknown address'}, "
-                        f"not {sender} as the card showed.", code="account_changed")
+    refused = _mailbox_changed(conn, sender)
+    if refused:
+        return refused
     reply = params.get("reply")
     send_body: Dict[str, Any] = {}
     in_reply_to = references = ""
@@ -654,6 +662,9 @@ async def _app_trash(conn, params, ctx):
     message_id = str(params.get("message_id") or "").strip()
     if not _GMAIL_ID.fullmatch(message_id):
         return _app_err("not_sent", "That is not a Gmail message id.")
+    refused = _mailbox_changed(conn, str(params.get("from") or ""))
+    if refused:
+        return refused
     try:
         result = await _call(conn._service.users().messages().trash(userId="me", id=message_id))
     except Exception as exc:  # noqa: BLE001 - classified for the caller

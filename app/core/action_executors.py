@@ -507,7 +507,8 @@ class _Trash:
 
     async def execute(self, action: dict[str, Any], token: str) -> dict[str, Any]:
         instance = _runnable(action["payload"])
-        result = await _write(instance, "app.trash", {"message_id": action["payload"]["message_id"]}, action["id"])
+        params = {"message_id": action["payload"]["message_id"], "from": action["payload"].get("from")}
+        result = await _write(instance, "app.trash", params, action["id"])
         done = _settle(result, "moved")
         return {"message_id": done.get("message_id"), "trashed": True}
 

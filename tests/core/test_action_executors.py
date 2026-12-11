@@ -615,6 +615,45 @@ async def test_trash_moves_the_one_message_and_its_probe_reads_the_label(agent: 
         await _prepare(agent, "mail.trash", {"message_id": "m1"}, key="again")
 
 
+async def test_trash_in_a_changed_mailbox_is_refused(agent: dict[str, Any], gmail: Any) -> None:
+    conn, service = gmail
+    service.store["m1"] = inbox_message("m1")
+    action = await _prepare(agent, "mail.trash", {"message_id": "m1"})
+    await _approve(action)
+    conn._email_address = "someone-else@example.org"  # The connection was signed in again as another mailbox.
+    await agent_actions.run_once()
+    row = _row(action)
+    assert row["status"] == "failed" and service.trashed == []
+    assert row["error"] == ("This Gmail connection now signs in as someone-else@example.org, not "
+                            "support@example.com as the card showed. Nothing was moved.")
+
+
+@pytest.mark.parametrize("change, status, trashed", [
+    ("already_in_trash", "done", True),  # Gmail answers with the TRASH label again.
+    ("gone", "failed", False),  # 404: nothing to move.
+    ("unavailable", "unsure", False),  # 503: it may still happen, so it is never tried again.
+])
+async def test_trash_when_the_message_changed_after_approval(
+    agent: dict[str, Any], gmail: Any, change: str, status: str, trashed: bool,
+) -> None:
+    _conn, service = gmail
+    service.store["m1"] = inbox_message("m1")
+    action = await _prepare(agent, "mail.trash", {"message_id": "m1"})
+    await _approve(action)
+    if change == "already_in_trash":
+        service.store["m1"]["labelIds"] = ["TRASH"]
+    elif change == "gone":
+        service.fail["trash"] = http_error(404)
+    else:
+        service.fail["trash"] = http_error(503)
+    await agent_actions.run_once()
+    await agent_actions.run_once()
+    row = _row(action)
+    assert row["status"] == status and (service.trashed == ["m1"]) is trashed
+    if change == "gone":
+        assert row["error"] == "That message is no longer in the mailbox. Nothing was moved."
+
+
 # ---------------------------------------------------------------------------
 # Where it runs, and who can reach the helpers
 # ---------------------------------------------------------------------------
