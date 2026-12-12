@@ -223,9 +223,10 @@ def request(session_id: str, worker: str, note: str = "") -> Dict[str, Any]:
 
     if archive_guard.is_archived(session_id):
         raise ValueError(archive_guard.refusal("This chat", "be handed off to another worker"))
-    from app.core import owner_agent
+    from app.core import owner_agent, task_handoff
     from app.network.handoff import check_unfinished_wakes
 
+    task_handoff.refuse_move(session_id)
     owner_agent.refuse_move(session_id)  # the agent's chat, or one that held Google's tools
     check_unfinished_wakes(session_id)
     row = resolve_worker(worker)

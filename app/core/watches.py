@@ -504,9 +504,14 @@ def confirmation(row: dict[str, Any], worker_name: str | None = None, **kwargs: 
     return " ".join(confirmation_parts(row, worker_name, **kwargs))
 
 
-async def create_from_conversation(session_id: str, data: dict[str, Any]) -> dict[str, Any]:
+async def create_from_conversation(
+    session_id: str, data: dict[str, Any], *, task: Any = None,
+) -> dict[str, Any]:
     # No model-supplied `confirmed` bit, bypass mode or saved allow rule can
     # authorize recurring work. Yes/no uses the existing durable owner card.
+    # ``task`` comes only from app.core.agent_tasks, never from tool input: its
+    # host-written terms join the card's scope (the headline an Allow must
+    # echo), and its ``link`` writes the task in the duty's own transaction.
     from app.core.permission_handler import permission_handler
     from app.core.agent_types import PermissionResultAllow
 
@@ -533,6 +538,10 @@ async def create_from_conversation(session_id: str, data: dict[str, Any]) -> dic
         # Existing investigate watches keep running; new ones are alerts or duties.
         raise ValueError(INVESTIGATE_GONE)
     old = await _replaceable(session_id, replace_id) if replace_id else None
+    task_id = task.task_id if task is not None else None
+    refused = old and await run_sync(store.task_mismatch, (old.get("duty") or {}).get("task_id"), task_id)
+    if refused:
+        raise ValueError(refused)  # Re-checked under the lock (store.replace).
     if old and data.get("action") != ACTION_WORK:
         # The executor stops the old row and creates its successor in one transaction.
         # (A duty always runs here; the same-worker check below explains a mismatch.)
@@ -566,7 +575,9 @@ async def create_from_conversation(session_id: str, data: dict[str, Any]) -> dic
     scope, words = await run_sync(
         confirmation_parts, row, worker_name, zone=zone, connector=label
     )
-    if move_id:
+    if task is not None:
+        scope, words = task.card(scope, words)
+    elif move_id:
         scope = "Move this existing watch: " + scope
     elif old:
         scope = "Replace an existing watch with this: " + scope
@@ -628,19 +639,20 @@ async def create_from_conversation(session_id: str, data: dict[str, Any]) -> dic
     if row["source"]["kind"] == "connector":
         _, cursor = await sources.poll(dict(row, cursor={}))
     device = await run_sync(watch_placement.canonical, watch_placement.assistant_id())
-    wid = await run_sync(_create_local, row, duty, cursor, device, request, replace_id)
+    link = task.link if task is not None else None
+    wid = await run_sync(_create_local, row, duty, cursor, device, request, replace_id, link, task_id)
     return dict(watch=await run_sync(store.get, wid), confirmation=done)
 
 
 def _create_local(
     row: dict[str, Any], duty: dict[str, Any] | None, cursor: dict[str, Any], device: str,
-    watch_id: str, replace_id: str | None = None,
+    watch_id: str, replace_id: str | None = None, link: Any = None, task_id: str | None = None,
 ) -> str:
     from app.db import agent_duties
 
     if replace_id:
         return store.replace(
-            replace_id, watch_id=watch_id, duty=duty, **row, cursor=cursor,
+            replace_id, watch_id=watch_id, duty=duty, link=link, task_id=task_id, **row, cursor=cursor,
             creating_device_id=device,
         )
     with get_db() as conn:  # The watch and its duty commit together.
@@ -654,6 +666,8 @@ def _create_local(
         )
         if duty is not None:
             agent_duties.create(conn, wid, duty)
+        if link is not None:
+            link(conn, wid)
     return wid
 
 
@@ -789,17 +803,27 @@ def tool_surface(meta: dict[str, Any]) -> list[str] | None:
 
 def panel_rows(owner: str = "admin") -> list[dict[str, Any]]:
     from app.db import agent_duties
+    from app.db.agent_tasks import duty_rank
 
     rows = [row for row in store.list_watches(owner) if row.get("reason") != "Transferred"]
     duties = agent_duties.for_watches([r["id"] for r in rows if r["action"] == ACTION_WORK])
+    # A task is listed once, by the duty that stands for it (app.core.agent_tasks).
+    stands: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        task_id = (duties.get(row["id"]) or {}).get("task_id")
+        if task_id and (task_id not in stands or duty_rank(row) > duty_rank(stands[task_id])):
+            stands[task_id] = row
     result = []
     for row in rows:
+        task_id = (duties.get(row["id"]) or {}).get("task_id")
+        if task_id and stands[task_id]["id"] != row["id"]:
+            continue
         due = sources.next_due(row) if row["status"] == "active" else None
         extra = {"duty": duties[row["id"]]} if row["id"] in duties else {}
         result.append(dict(
             row,
             kind="watch",
-            what=row["description"],
+            what=f"Task: {row['description']}" if task_id else row["description"],
             can_pause=row["status"] == "active",
             can_stop=row["status"] != "stopped",
             next_check_at=due.isoformat() if due else None,

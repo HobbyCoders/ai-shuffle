@@ -983,7 +983,8 @@ def work_lane_tool_access(config: Optional[Mapping[str, Any]], proactive: Any,
     # name, ``GetUsage`` by both), and every spelling of it then follows that
     # one answer: removed if a deny entry matches any of its names, kept only
     # if an allow entry does. The run-only pair (the outcome tool,
-    # GitHubRead) is the duty's alone to grant: no list removes it. Any other
+    # GitHubRead) is the duty's alone to grant, and PrepareAction is every
+    # run's: no list removes them. Any other
     # tool no picker lists cannot be named by a list, so a profile with any
     # restriction leaves it out (fails closed).
     from app.core.tool_catalog import picker_names
@@ -991,7 +992,7 @@ def work_lane_tool_access(config: Optional[Mapping[str, Any]], proactive: Any,
     profile = resolve_tool_access(config)
 
     def permitted(leaf: str) -> bool:
-        if leaf in WORK_RUN_ONLY_TOOLS:
+        if leaf in WORK_RUN_ONLY_TOOLS or leaf in WORK_ALWAYS_GRANTED:
             return True
         names = picker_names(leaf)
         if not names:
@@ -1108,6 +1109,13 @@ WORK_FILE_TOOLS = frozenset(WORK_CAPABILITY_TOOLS["files"])
 #: its outcome to the run engine (``app.core.duty_runs``). It writes only the
 #: run's own outcome row in the app's database, never anything outside it.
 WORK_OUTCOME_TOOL = "DutyOutcome"
+#: The second tool every work run has (#2261 phase 2): it proposes a send,
+#: reply, post or delete as a pending action the owner decides on a card
+#: (``app.core.action_tools``). It only stores the proposal in the app's
+#: database; nothing leaves the app unless the owner approves it.
+WORK_PREPARE_TOOL = "PrepareAction"
+#: Granted to every work run whatever its capabilities or profile lists.
+WORK_ALWAYS_GRANTED = frozenset({WORK_OUTCOME_TOOL, WORK_PREPARE_TOOL})
 
 #: Tools registered only for a work run, so no profile's tool picker can list
 #: them: the duty's confirmed capabilities alone govern them, and the outcome
@@ -1147,6 +1155,8 @@ _WORK_ALWAYS_DENIED: Tuple[str, ...] = (
     "ChatResources", "ChatListFiles", "ChatReadFile", "mcp__chat-access__*",
     "MultiEdit", "NotebookRead", "LS", "LSP", "PowerShell",
     "mcp__attachments__Read", "mcp__attachments__Glob", "mcp__attachments__Grep",
+    # Deciding an action is the owner's alone (app.core.action_tools).
+    "DecideAction", "mcp__builtins__DecideAction",
 )
 
 # Keys a file tool's path can arrive under (fluid and the CLI use
@@ -1229,7 +1239,7 @@ class WorkRunCeiling:
         self.scratch = scratch
         self.tools = frozenset(
             tool for capability in capabilities for tool in WORK_CAPABILITY_TOOLS[capability]
-        ) | {WORK_OUTCOME_TOOL}
+        ) | WORK_ALWAYS_GRANTED
         self.mail_actions = frozenset().union(
             *(WORK_MAIL_ACTIONS.get(capability, frozenset()) for capability in capabilities)
         )

@@ -738,11 +738,21 @@ def _model_examples():
         return ()
 
 
-def start_session_spec():
+def start_session_spec(session_id=None, *, agent_conversation=None):
     """StartSession's spec; its ``model`` names the owner's subagent default
-    as an example. Any eligible model is accepted and checked (#1830)."""
+    as an example. Any eligible model is accepted and checked (#1830). In the
+    owner agent's conversation it also takes ``task_id`` (#2261 T5):
+    ``agent_conversation`` when the caller already knows (no database read),
+    else looked up for ``session_id``."""
     from fluid.tools.builtins.session_orchestration import start_session_spec as build
-    return build(_model_examples())
+    task_handoff = bool(agent_conversation)
+    if agent_conversation is None and session_id:
+        try:
+            from app.core.agent_settings import is_agent_conversation
+            task_handoff = is_agent_conversation(session_id)
+        except Exception:  # noqa: BLE001 — without it the field is simply not offered
+            log.debug("Could not tell whether %s is the agent conversation", session_id, exc_info=True)
+    return build(_model_examples(), task_handoff=task_handoff)
 
 
 def _runtime_model(ctx):
@@ -1893,6 +1903,12 @@ def _queue(sender_id, data, action, placement=None, model_plan=None, discovered_
     # approvals to its conversation; every other caller is unchanged.
     assistant = action == "start" and is_owner_session(sender)
     project_v2_id = placement["project"]["id"] if placement is not None else None
+    # A start for one of the agent's tasks (#2261 T5): checked here, counted
+    # and set to Ask in the chat's own transaction (task_handoff.bind).
+    handoff_task = None
+    if action == "start" and data.get("task_id") is not None:
+        from app.core import task_handoff
+        handoff_task = task_handoff.check_start(sender_id, data["task_id"], project_v2_id, remote is not None)
     if remote is not None:
         from app.core.mobile_tool_identity import owner_principal
         # A tool identity is a credential of THIS install and cannot travel; the
@@ -1946,6 +1962,9 @@ def _queue(sender_id, data, action, placement=None, model_plan=None, discovered_
     overrides = target_context.get("overrides") or {}
     # Read before the chain lock below: it may look up the sender's agent.
     started_mode = _started_permission_mode(sender, overrides) if action == "start" else None
+    if handoff_task is not None:
+        started_mode = task_handoff.ASK
+        overrides = {key: value for key, value in overrides.items() if key != "permission_mode"}
     # The new chat's own checkout is made before the chain lock below: Git
     # work and its nested connections must not run under that lock.
     new_id = str(uuid4()) if action == "start" else None
@@ -2054,6 +2073,10 @@ def _queue(sender_id, data, action, placement=None, model_plan=None, discovered_
                 principal=principals[sender_id], workspace=workspace,
                 mode=None if placement is not None else sender.get("mode"),
                 note=_checkout_note(checkout) if checkout is not None else None)
+            if handoff_task is not None:
+                note = task_handoff.handoff_note(handoff_task)
+                append = (overrides.get("system_prompt_append") or "").strip()
+                overrides["system_prompt_append"] = f"{append}\n\n{note}" if append else note
             if checkout is not None:
                 unused.kept = True
         turn = turns.enqueue_turn(
@@ -2064,6 +2087,11 @@ def _queue(sender_id, data, action, placement=None, model_plan=None, discovered_
             overrides=overrides, payload={**payload, **_stand_in(context, root_id)}, command_id=command_id,
             parent_turn_id=root_id, _conn=conn,
         )
+        if handoff_task is not None:
+            # Refused (a spent count or budget, a task ended meanwhile): the
+            # chat, its turn and the receipt roll back with it.
+            task_handoff.bind(conn, session_id=target["id"], task_id=handoff_task["id"],
+                              project_id=project_v2_id, action_id=None, start_turn_id=turn["id"])
     result = {"session_id": target["id"], "turn_id": turn["id"], "status": "queued",
               "delivery_status": "queued", "created": action == "start", "url": "/?session=" + target["id"],
               "note": "Queued is not delivered. Retry the same request_id to read queued/begun/consumed/stopped status. No automatic reply or completion notification; peers must use MessageSession."}
@@ -2403,6 +2431,10 @@ async def report_settled_start(session_id, settled, outcome):
     # clears it again after an attempt that provably did not).
     dispatched = [False]
     try:
+        # A task's hand-off reports to its task, never as a turn (#2261 T5).
+        from app.core import task_handoff
+        if await task_handoff.route_report(session_id, settled, outcome):
+            return
         built = await asyncio.to_thread(build_started_report, session_id, settled, outcome)
         if not built:
             return

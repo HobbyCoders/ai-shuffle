@@ -1,0 +1,9 @@
+{
+  "description": "A task's project chat (#2261 T5) that takes about 20 seconds before its short report, long enough to queue a message in that chat while it works. Its prompt carries [script:handoff-chat-slow].",
+  "latency_ms": 20000,
+  "steps": [
+    {
+      "text": "Added a size column (default 0) to the desks table and a test for it; the tests pass. Nothing else is left."
+    }
+  ]
+}

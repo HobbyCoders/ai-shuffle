@@ -392,6 +392,17 @@ def status(agent: dict[str, Any]) -> str:
 
 
 def waiting_count(agent: dict[str, Any]) -> int:
+    """Actions the owner has to look at: waiting, handed to them, or unsure.
+
+    The sidebar's count (it travels in the display copy). Held posts are not
+    counted: see :func:`posts_waiting_count`.
+    """
+    from app.db import agent_actions as actions_store
+
+    return actions_store.count(agent["id"], actions_store.NEEDS_OWNER)
+
+
+def posts_waiting_count(agent: dict[str, Any]) -> int:
     """Posts kept back for the owner (held in quiet hours or not yet delivered)."""
     return (posts_store.count(agent["id"], posts_store.HELD)
             + posts_store.count(agent["id"], posts_store.PENDING))
@@ -721,8 +732,10 @@ SET_ASIDE_REASON = "Your agent on another worker took over after the accounts we
 def _retired_counts(done: dict[str, Any]) -> str:
     """``owner_agents.retire``'s result for the log, in plain words."""
     duties, posts = len(done["stopped"]), int(done["dropped"])
+    actions = int(done.get("cancelled") or 0)
     return (f"{duties} dut{'y' if duties == 1 else 'ies'} stopped, "
-            f"{posts} undelivered post{'' if posts == 1 else 's'} dropped")
+            f"{posts} undelivered post{'' if posts == 1 else 's'} dropped, "
+            f"{actions} open action{'' if actions == 1 else 's'} cancelled")
 
 #: Agent ids this worker retired on their home worker, hidden from
 #: ``member_entries`` until the home worker's withdrawn copy syncs here.
@@ -808,9 +821,14 @@ async def handle(body: dict[str, Any], from_device: str) -> dict[str, Any]:
     ``ensure`` creates the agent here (after checking every other worker), or
     with ``agent_id`` only repairs that agent and answers ``None`` when it is
     not held here; ``retire`` with ``agent_id`` retires that agent if this
-    worker holds it.
+    worker holds it; ``actions`` lists its pending actions and ``decide``
+    decides one (``agent_actions.handle_control``).
     """
     operation = body.get("operation")
+    if operation in ("actions", "decide"):
+        from app.core import agent_actions
+
+        return await agent_actions.handle_control(body, from_device)
     if operation == "read":
         return await run_sync(_local_answer)
     if operation == "ensure":

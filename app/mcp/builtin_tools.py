@@ -1823,13 +1823,15 @@ def create_builtin_tools_server(
     owner_session: bool | None = None,
     agent_settings: bool = True,
     work_run: Optional[dict] = None,
+    agent_task: bool = True,
     google_tools: bool = True,
 ) -> Optional[Any]:
     """
     Build the ``mcp__builtins__*`` MCP server for a session.
 
     ``agent_settings=False`` (a turn a watch started) leaves out the owner
-    agent's ``AgentSettings`` even in its own conversation (#2261).
+    agent's ``AgentSettings`` even in its own conversation (#2261), and
+    ``agent_task=False`` (a chat-lane turn) leaves out ``AgentTask``.
 
     Args:
         session_id: The current AI Shuffle session (used by ScheduleWakeup to
@@ -1886,11 +1888,20 @@ def create_builtin_tools_server(
 
     all_tools.extend(watch_tools(session_id))
     agent_settings_tools: list = []
+    agent_task_tools: list = []
     if owner_session is not False and agent_settings:
         # Only the owner agent's own conversation gets AgentSettings (#2261).
         from app.core.agent_settings import tools as _agent_settings_tools
 
         agent_settings_tools = _agent_settings_tools(session_id)
+        # And PrepareAction and DecideAction, on the same terms (app.core.action_tools).
+        from app.core.action_tools import tools as _action_tools
+
+        # And AgentTask, on the same terms (app.core.agent_tasks).
+        from app.core.agent_tasks import tools as _agent_task_tools
+
+        agent_task_tools = _agent_task_tools(session_id) if agent_task else []
+        agent_settings_tools = [*agent_settings_tools, *_action_tools(session_id), *agent_task_tools]
         all_tools.extend(agent_settings_tools)
 
     # Native Android tools are visible in NORMAL sessions. Identity comes only
@@ -2115,7 +2126,7 @@ def create_builtin_tools_server(
 
     def _orchestration_bridge(spec, handler):
         if spec.name == "StartSession":
-            spec = start_session_spec()  # names the subagent default as an example (#1830)
+            spec = start_session_spec(session_id)  # the subagent default as an example (#1830)
         async def invoke(args: dict) -> dict:
             ctx = ToolCtx(cwd=cwd or ".", session_id=session_id)
             ctx.extra["session_orchestration"] = orchestration_handler(lambda: session_id)
@@ -3213,14 +3224,17 @@ def create_builtin_tools_server(
     from app.core.google_workspace.tools import signature as google_signature
     server["schema_signature"] = "work-run" if work_run is not None else (
         ("working-record" if working_record_tools else "no-working-record")
-        + google_signature(all_tools) + ("+agent-settings" if agent_settings_tools else ""))
+        + ("+agent-task" if agent_task_tools else "")
+        + google_signature(all_tools)
+        + ("+agent-settings" if agent_settings_tools else ""))
     return server
 
 
 def _work_run_tools(all_tools: list, work_run: dict, session_id: Optional[str]) -> list:
     """Only what a duty's run may call: its ceiling's tools, GitHubRead when
-    granted, and its outcome tool. A ceiling that cannot be built gives none."""
-    from app.core.session_modes import WORK_OUTCOME_TOOL, work_run_ceiling
+    granted, and its outcome and PrepareAction tools. A ceiling that cannot be
+    built gives none."""
+    from app.core.session_modes import WORK_OUTCOME_TOOL, WORK_PREPARE_TOOL, work_run_ceiling
 
     try:
         granted = work_run_ceiling(
@@ -3238,6 +3252,10 @@ def _work_run_tools(all_tools: list, work_run: dict, session_id: Optional[str]) 
         from app.core.duty_runs import outcome_tools
 
         extra.extend(outcome_tools(session_id))
+    if WORK_PREPARE_TOOL in granted:
+        from app.core.action_tools import run_tools as prepare_tools
+
+        extra.extend(prepare_tools(session_id))
     # Google's tools for the granted capabilities; one mail family only.
     from app.core.google_workspace.tools import work_run_tools as google_tools
     candidates = google_tools([*all_tools, *extra], granted)
@@ -3283,6 +3301,9 @@ def get_builtin_tool_names() -> List[str]:
         "mcp__builtins__PauseWatch",
         "mcp__builtins__StopWatch",
         "mcp__builtins__AgentSettings",
+        "mcp__builtins__PrepareAction",
+        "mcp__builtins__DecideAction",
+        "mcp__builtins__AgentTask",
         "mcp__builtins__CronCreate",
         "mcp__builtins__CronList",
         "mcp__builtins__CronDelete",

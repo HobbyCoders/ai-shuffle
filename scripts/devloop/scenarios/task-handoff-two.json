@@ -1,0 +1,26 @@
+{
+  "description": "In the agent's conversation (#2261 T5), starts a task with a $1 hand-off budget for Dev sandbox whose run prepares two session.start cards ([script:task-handoff-two-run]); each approved chat spends $0.60 and then waits on a permission prompt, so together they reach the budget and both are stopped.",
+  "steps": [
+    {
+      "text": "I'll split the table work into two Dev sandbox chats; I'll ask before starting them.",
+      "tool_calls": [
+        {
+          "name": "AgentTask",
+          "input": {
+            "action": "create",
+            "title": "Two table changes",
+            "goal": "Get a price and a height column added to the desks table in Dev sandbox. [script:task-handoff-two-run]",
+            "steps": ["Hand both changes to Dev sandbox", "Check the reports"],
+            "every_minutes": 60,
+            "projects": ["Dev sandbox"],
+            "max_handoffs": 3,
+            "handoff_budget_usd": 1
+          }
+        }
+      ]
+    },
+    {
+      "text": "The task is set up."
+    }
+  ]
+}

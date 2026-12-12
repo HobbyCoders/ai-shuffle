@@ -6,10 +6,30 @@
  * "0s" or "$0.00".
  */
 import type { ChatMessage } from '$lib/stores/types';
+import { apiBase } from '$lib/api/runtime';
 import { formatDuration } from './work-log';
 import { formatUsd } from './generation-choice';
 
 export const AGENT_POST_SUBTYPE = 'agent_post';
+
+/** A long task's progress line (`kind: progress`), updated in place. */
+export interface AgentPostProgress {
+	done: boolean;
+	/** When the line last changed (host time, ISO); null when missing or unreadable. */
+	updatedAt: string | null;
+}
+
+/** A file a run attached to the post, downloaded from the artifact store. */
+export interface AgentPostFile {
+	hash: string;
+	/** Untrusted text: render it as text only. */
+	name: string;
+	size: number | null;
+	/** The download link; the conversation authorizes it on any worker. */
+	href: string;
+}
+
+const HASH = /^[0-9a-f]{64}$/;
 
 export interface AgentPostView {
 	/** The post, as the agent wrote it (untrusted markdown). */
@@ -20,6 +40,31 @@ export interface AgentPostView {
 	runSessionId: string | null;
 	/** The morning brief's title line ("Morning brief, Wed 9 Dec"), host-written; null otherwise. */
 	title: string | null;
+	/** Set for a task's progress line; null for any other post. */
+	progress: AgentPostProgress | null;
+	/** At most five, in the order attached; a malformed entry is left out. */
+	files: AgentPostFile[];
+}
+
+function progressOf(data: Record<string, unknown>): AgentPostProgress | null {
+	if (data.kind !== 'progress') return null;
+	const at = text(data.updated_at);
+	return { done: data.done === true, updatedAt: at && !isNaN(new Date(at).getTime()) ? at : null };
+}
+
+function filesOf(data: Record<string, unknown>): AgentPostFile[] {
+	if (!Array.isArray(data.files)) return [];
+	const session = text(data.session_id);
+	const query = session ? `?session_id=${encodeURIComponent(session)}` : '';
+	const files: AgentPostFile[] = [];
+	for (const entry of data.files.slice(0, 5)) {
+		const file = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : null;
+		const hash = typeof file?.hash === 'string' && HASH.test(file.hash) ? file.hash : null;
+		if (!file || !hash) continue;
+		const size = typeof file.size === 'number' && Number.isFinite(file.size) && file.size >= 0 ? file.size : null;
+		files.push({ hash, name: text(file.name) ?? 'file', size, href: `${apiBase()}/artifacts/${hash}${query}` });
+	}
+	return files;
 }
 
 export function isAgentPost(message: Pick<ChatMessage, 'type' | 'systemSubtype'>): boolean {
@@ -53,6 +98,8 @@ export function agentPostView(message: Pick<ChatMessage, 'content' | 'systemData
 		text: text(data.text) ?? text(message.content) ?? '',
 		source,
 		runSessionId: text(data.run_session_id),
-		title: data.kind === 'brief' ? text(data.title) : null
+		title: data.kind === 'brief' ? text(data.title) : null,
+		progress: progressOf(data),
+		files: filesOf(data)
 	};
 }

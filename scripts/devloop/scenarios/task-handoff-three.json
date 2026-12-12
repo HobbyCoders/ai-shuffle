@@ -1,0 +1,31 @@
+{
+  "description": "In the agent's conversation (#2261 T5), starts a task with a $1 hand-off budget for Dev sandbox whose run prepares three session.start cards ([script:task-handoff-three-run]); two approved chats spend $0.60 each and wait on a permission prompt, so approving the third is refused while that spend is live.",
+  "steps": [
+    {
+      "text": "I'll split the table work into three Dev sandbox chats; I'll ask before starting them.",
+      "tool_calls": [
+        {
+          "name": "AgentTask",
+          "input": {
+            "action": "create",
+            "title": "Three table changes",
+            "goal": "Get a price, a height and a depth column added to the desks table in Dev sandbox. [script:task-handoff-three-run]",
+            "steps": [
+              "Hand the changes to Dev sandbox",
+              "Check the reports"
+            ],
+            "every_minutes": 60,
+            "projects": [
+              "Dev sandbox"
+            ],
+            "max_handoffs": 3,
+            "handoff_budget_usd": 1
+          }
+        }
+      ]
+    },
+    {
+      "text": "The task is set up."
+    }
+  ]
+}

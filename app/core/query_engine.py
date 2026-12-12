@@ -2067,10 +2067,17 @@ async def _stream_to_websocket_turn(
         access = lane_tool_access(config, session_mode, owner_session=owner_coordinator,
                                   proactive=assistant_proactive, session_id=session_id)
         if agent_conversation:
+            from app.core.action_tools import CONVERSATION_NAMES
             from app.core.agent_settings import widen_access
 
             access = widen_access(access, config, agent_conversation=True,
                                   proactive=assistant_proactive)
+            # PrepareAction and DecideAction, on the same terms (#2261 phase 2).
+            access = widen_access(access, config, agent_conversation=True,
+                                  proactive=assistant_proactive, names=CONVERSATION_NAMES)
+            from app.core.agent_tasks import widen_access as widen_tasks
+
+            access = widen_tasks(access, config, session_mode=session_mode, proactive=assistant_proactive)
         return access
 
     # Only a work turn's lane reads the durable rows: that one goes off the
@@ -2237,6 +2244,16 @@ async def _stream_to_websocket_turn(
     if _limited:
         logger.warning(f"[WS] Turn refused for session {session_id}: assistant limit")
         yield {"type": "error", "message": _limited, "code": "assistant_limit"}
+        return
+
+    # A task's hand-off chat: no turn starts there once the task's budget for
+    # project work is used up.
+    from app.core import task_handoff
+
+    _over_task_budget = await task_handoff.refuse_turn(session_id)
+    if _over_task_budget:
+        logger.warning(f"[WS] Turn refused for session {session_id}: task budget")
+        yield {"type": "error", "message": _over_task_budget, "code": "task_budget"}
         return
 
     # Cross-install uploads: the turn's blobs were lifted on the SENDING

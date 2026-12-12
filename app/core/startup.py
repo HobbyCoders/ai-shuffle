@@ -440,6 +440,8 @@ async def start_services() -> None:
     from app.core.automation_manager import automation_manager
     await automation_manager.start()
 
+    from app.core import action_executors
+    action_executors.register_all()  # Before the loop's first agent-actions pass.
     from app.core.watch_manager import watch_manager
 
     await watch_manager.start()

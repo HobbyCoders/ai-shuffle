@@ -1,0 +1,15 @@
+{
+  "description": "A task's project chat (#2261 T5) whose first model call costs $0.60 and then asks to run a shell command, so in Ask mode it waits on the permission prompt with that cost live and not yet booked. Its prompt carries [script:handoff-chat-costly].",
+  "steps": [
+    {
+      "text": "Adding the column.",
+      "cost_usd": 0.6,
+      "tool_calls": [
+        {"name": "Bash", "input": {"command": "git status --short", "description": "Check the working tree"}}
+      ]
+    },
+    {
+      "text": "Added the column and a test for it; the tests pass."
+    }
+  ]
+}

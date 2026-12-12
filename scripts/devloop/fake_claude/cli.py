@@ -12,7 +12,9 @@ fake_claude_script.py``), and adds what a dev instance needs from a real CLI:
 
 * ``[script:NAME]`` in the prompt plays a scenario: this package's
   ``scenarios/NAME.json`` first, then the fake AI's
-  (``scripts/devloop/scenarios``), in the same format. No tag: ``default``.
+  (``scripts/devloop/scenarios``), in the same format. No tag: the scenario
+  of this package whose ``"prompts"`` list holds the whole prompt, else
+  ``default``.
 * The hooks the app registers at ``initialize`` are called the way the CLI
   calls them (UserPromptSubmit, PreToolUse, PostToolUse, PreCompact,
   SessionStart on compaction, Stop), and a PreToolUse deny is obeyed.
@@ -181,6 +183,23 @@ def load_scenario(name: str) -> dict | None:
         path = directory / f"{name}.json"
         if path.is_file():
             return fake_ai.validate_scenario(name, json.loads(path.read_text(encoding="utf-8")))
+    return None
+
+
+def scenario_for_prompt(prompt: str) -> str | None:
+    """The scenario of this package that lists ``prompt`` (trimmed) under
+    ``"prompts"``: for a message that must be exactly what the owner types,
+    with no room for a ``[script:NAME]`` tag (``approve 4821``). The first or
+    last paragraph also counts, for a note the app sends in the same message."""
+    paragraphs = [p.strip() for p in prompt.strip().split("\n\n") if p.strip()]
+    texts = {prompt.strip(), *paragraphs[:1], *paragraphs[-1:]}
+    for path in sorted(SCENARIOS_DIR.glob("*.json")):
+        try:
+            listed = json.loads(path.read_text(encoding="utf-8")).get("prompts")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(listed, list) and texts.intersection(listed):
+            return path.stem
     return None
 
 
@@ -881,6 +900,7 @@ class DevClaude(script.Fake):
         """Play the prompt's scenario. True when it already ended the turn."""
         self.last_text = ""
         name, params = fake_ai.parse_tag(prompt)
+        name = name or scenario_for_prompt(prompt)
         try:
             data = load_scenario(name or "default")
         except (fake_ai.ScenarioError, ValueError) as exc:
@@ -891,7 +911,8 @@ class DevClaude(script.Fake):
         tps = fake_ai._number(params.get("tps"), fake_ai._number(data.get("tps"), 0.0))
         latency = fake_ai._number(params.get("latency_ms"),
                                   fake_ai._number(data.get("latency_ms"), 0.0))
-        for step in data["steps"]:
+        steps, _matched = fake_ai.scenario_steps(data, prompt)
+        for step in steps:
             if self.interrupted:
                 break
             if step.get("compact"):

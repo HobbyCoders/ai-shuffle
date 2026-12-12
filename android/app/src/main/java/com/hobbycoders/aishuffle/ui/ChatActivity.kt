@@ -344,9 +344,10 @@ class ChatActivity : NativeScreen() {
         val target = if (com.hobbycoders.aishuffle.push.AttentionCommand.validId(session) &&
             worker != null && com.hobbycoders.aishuffle.push.NeedsYouNotifications.server(this, worker)?.id == server.id)
             session else null
-        web.loadUrl(MobileUi.indexUrl(server.baseUrl) + (target?.let { "?session=$it" } ?: ""))
+        web.loadUrl(MobileUi.indexUrl(server.baseUrl) + pushQuery(target, intent.getStringExtra(com.hobbycoders.aishuffle.push.NeedsYouNotifications.EXTRA_FOCUS)))
         intent.removeExtra("push_session_id")
         intent.removeExtra("push_worker_id")
+        intent.removeExtra(com.hobbycoders.aishuffle.push.NeedsYouNotifications.EXTRA_FOCUS)
     }
     private fun blocked(message: String) = WebResourceResponse("text/plain", "UTF-8", 403, "Blocked", mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(message.toByteArray()))
     private fun appVersionName(): String? =
@@ -702,6 +703,16 @@ class ChatActivity : NativeScreen() {
     }
     companion object {
         const val EXTRA_SERVER_ID = "server_id"
+        /**
+         * The phone UI address query for a tapped notification: the chat, and
+         * the agent post card to scroll to (#2261). Both are plain ids; a focus
+         * goes only with a chat, and the page checks it again before use.
+         */
+        internal fun pushQuery(session: String?, focus: String?): String {
+            if (session == null || !com.hobbycoders.aishuffle.push.AttentionCommand.validId(session)) return ""
+            val card = focus?.takeIf { com.hobbycoders.aishuffle.push.AgentNotice.validFocus(it) }
+            return "?session=$session" + (card?.let { "&focus=$it" } ?: "")
+        }
         private const val EXTRA_OFFLINE_WORKER = "offline_worker"
         /** Instrumentation tests only: answers phone UI requests for a fixture worker that has no network. */
         @androidx.annotation.VisibleForTesting @Volatile internal var uiFixture: ((WebResourceRequest) -> WebResourceResponse?)? = null
