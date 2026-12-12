@@ -4696,44 +4696,6 @@ class HarnessAdapter:
         spec = lookup(name) if callable(lookup) else None
         return spec.name if spec is not None else name
 
-    async def _allow_per_call_safe(self, ev: PermissionRequestEvent) -> bool:
-        """Answer a delegated prompt for a call its builtin rates ``safe`` per
-        call (``fluid_tool_bridge.DELEGATED_PER_CALL_RISK``), as the native
-        engine does; True when answered here.
-
-        The CLI grants a tool by name only, so it asks for every call of such
-        a tool: DecideAction's list and skip run without a card while its
-        approve still gets one under Ask. A saved Deny still wins (short of
-        Bypass), plan mode and a call the owner gate wants are left to the
-        approver, and so is any doubt.
-        """
-        from app.core.background_permissions import canonical
-        from app.core.provider.fluid_tool_bridge import DELEGATED_PER_CALL_RISK
-
-        lookup = getattr(self._engine, "_registry_spec", None)
-        spec = lookup(ev.name) if callable(lookup) else None
-        data = ev.input if isinstance(ev.input, dict) else {}
-        if (spec is None or canonical(spec.name) not in DELEGATED_PER_CALL_RISK
-                or self.permission_mode == "plan" or spec.effective_risk(data) != "safe"
-                or self._owner_needed(spec.name, data)):
-            return False
-        allow, message = True, None
-        if self.permission_mode != "bypassPermissions":
-            try:
-                if await self._saved_rule_decision(ev.name, data) == "deny":
-                    allow, message = False, SAVED_RULE_DENIAL
-            except Exception:  # noqa: BLE001 — the approver decides instead
-                logger.warning("[HarnessAdapter] saved-rule lookup failed for %s", ev.name, exc_info=True)
-                return False
-        try:
-            await self.respond_to_permission(ev.tool_use_id, allow, message=message)
-        except Exception:
-            logger.warning(
-                "[HarnessAdapter] failed to submit permission decision for %s",
-                ev.tool_use_id, exc_info=True,
-            )
-        return True
-
     async def _bridge_permission(self, ev: PermissionRequestEvent) -> None:
         """Route one fluid permission request through the app's can_use_tool
         callback and submit the decision back to the engine.
@@ -4747,8 +4709,6 @@ class HarnessAdapter:
         """
         from types import SimpleNamespace
 
-        if self._is_delegated and await self._allow_per_call_safe(ev):
-            return
         allow = False
         message: Optional[str] = None
         updated_input: Optional[Dict[str, Any]] = None

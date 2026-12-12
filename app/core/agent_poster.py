@@ -22,6 +22,10 @@ Rules:
   (:func:`_announce`), never one per post. A release cut short by quiet
   hours coming back keeps its posts and ends with the next one, under that
   one alert.
+- Quiet hours hold the alert, never an action card: a post that carries one
+  (``proposed_actions``) is delivered at once, in a release of its own, and
+  that release's alert (phone, and the Telegram mirror, which waits for it)
+  is raised when the release rule next allows, with the held posts'.
 - A deleted conversation, or one this worker no longer owns, is replaced
   (``owner_agent.ensure_conversation``) and the post goes there. Delivery is
   never recorded against a mirror.
@@ -619,13 +623,25 @@ async def run_once() -> int:
     agent = await run_sync(owner_agent.local_active)
     if agent is None:
         return 0
-    if not await run_sync(release_due, agent):
+    due = await run_sync(release_due, agent)
+    cards: list[str] = []
+    if due:
+        await run_sync(store.release, agent["id"])
+    else:
         await run_sync(store.hold_pending, agent["id"])
-        return 0
-    await run_sync(store.release, agent["id"])
+        # Quiet hours hold the alert, never an action card: a post carrying
+        # one is drawn now, in a release of its own whose one alert waits for
+        # the release rule like any held post's (_announce below never runs
+        # while it says no).
+        cards = await run_sync(store.held_cards, agent["id"])
+        if not cards:
+            return 0
+        await run_sync(store.release, agent["id"], cards)
     delivered = 0
     for post in await run_sync(store.undelivered, agent["id"]):
-        if not await run_sync(release_due, agent):
+        if not due and post["id"] not in cards:
+            continue  # Queued during this pass: held on the next.
+        if due and not await run_sync(release_due, agent):
             # Quiet hours began during this pass: keep the rest for the morning.
             await run_sync(store.hold_pending, agent["id"])
             break
@@ -654,8 +670,9 @@ async def run_once() -> int:
             await _announce(agent["id"])
             await _raise_attention(session_id, store.event_id_for(post["id"]))
             await run_sync(store.mark_alerted, post["id"])
-    await _announce(agent["id"])
-    await _alert_completions(agent["id"])
+    if due:
+        await _announce(agent["id"])
+        await _alert_completions(agent["id"])
     return delivered
 
 

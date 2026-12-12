@@ -275,6 +275,8 @@ def test_an_exact_owner_message_picks_its_scenario_without_a_tag():
     assert cli.scenario_for_prompt("send 4821? no, not yet") == "action-confused"
     assert cli.scenario_for_prompt("send 4821 4822") == "action-confused"
     assert cli.scenario_for_prompt("send 4821, 4822") == "action-approve-two"
+    assert cli.scenario_for_prompt("pay the plumber") == "action-prepare-pay"
+    assert cli.scenario_for_prompt("reply to Dana") == "action-prepare-mail"
     assert cli.scenario_for_prompt("Note from the app.\n\nskip 4821") == "action-skip"
     assert cli.scenario_for_prompt("skip 4821 please") is None
     assert cli.scenario_for_prompt("hello") is None

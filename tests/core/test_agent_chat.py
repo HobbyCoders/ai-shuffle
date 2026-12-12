@@ -24,6 +24,7 @@ from app.core import agent_chat, agent_poster, owner_agent, session_modes, turn_
 from app.core.connectors.base import IncomingMessage
 from app.core.connectors.manager import CONNECTOR_NEEDS_API_USER_MESSAGE, connector_manager
 from app.db import agent_chat as store
+from app.db import agent_posts
 from app.db import database, turns
 from app.db.base import get_db
 from tests.core.test_owner_agent import _quiet_around_now, _reminder_block, agent_env as agent_env
@@ -524,6 +525,43 @@ async def test_a_post_held_in_quiet_hours_is_mirrored_when_released_not_before(
     assert await agent_chat.run_once() == 1
     assert bot.texts()[-1] == "Agent\n\nOvernight: two new issues"
     assert await agent_chat.run_once() == 0
+
+
+async def test_a_card_drawn_in_quiet_hours_waits_for_their_end_before_telegram(
+    bot: FakeTelegram, agent: dict[str, Any],
+) -> None:
+    """Quiet hours hold the alert, never the card: the conversation shows it
+    at once, the chat hears of it when quiet hours end."""
+    await link(bot)
+    _quiet_around_now(agent["id"], inside=True)
+    card = agent_poster.enqueue_post(agent["id"], "Pay the plumber's invoice INV-7", proposed_actions=[
+        {"action_id": "a-1", "code": "3450", "kind": "money.pay", "summary": "Pay INV-7"}])
+    await agent_poster.run_once()
+    assert agent_posts.get(card)["status"] == "posted"
+    assert await agent_chat.run_once() == 0
+    assert all("plumber" not in text for text in bot.texts())
+    _quiet_around_now(agent["id"], inside=False)
+    await agent_poster.run_once()  # Quiet hours end: the release's alert goes.
+    assert await agent_chat.run_once() == 1
+    assert "plumber" in bot.texts()[-1]
+
+
+async def test_a_card_drawn_more_than_a_day_before_its_alert_is_still_mirrored(
+    bot: FakeTelegram, agent: dict[str, Any],
+) -> None:
+    """Fresh counts from the release's alert too: the worker was off past a day."""
+    await link(bot)
+    _quiet_around_now(agent["id"], inside=True)
+    card = agent_poster.enqueue_post(agent["id"], "Pay the plumber's invoice INV-7", proposed_actions=[
+        {"action_id": "a-1", "code": "3450", "kind": "money.pay", "summary": "Pay INV-7"}])
+    await agent_poster.run_once()
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE agent_posts SET posted_at=%s WHERE id=%s",
+                              (datetime.now(timezone.utc) - store.STALE_AFTER - timedelta(hours=1), card))
+    _quiet_around_now(agent["id"], inside=False)
+    await agent_poster.run_once()
+    assert await agent_chat.run_once() == 1
+    assert "plumber" in bot.texts()[-1]
 
 
 async def test_a_restart_in_the_middle_of_mirroring_sends_each_post_once_and_loses_none(

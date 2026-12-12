@@ -20,6 +20,7 @@ import pytest
 from pytest import MonkeyPatch
 
 from app.core import agent_actions, agent_poster, owner_agent
+from app.core.preference_identity import principal_preference_identity
 from app.db import agent_actions as store
 from app.db import agent_posts, database, owner_agents
 from app.db.base import get_db
@@ -291,7 +292,7 @@ async def test_a_decision_time_reads_in_the_owners_zone_not_the_hosts(
 
     from app.db.settings import set_user_preference
 
-    set_user_preference("admin", "owner", "timezone", "America/New_York")
+    set_user_preference(*principal_preference_identity({"kind": "admin"}), "timezone", "America/New_York")
     assert agent_actions._when(UTC_1733, LATER_THAT_DAY) == "12:33 PM"
     assert agent_actions._when(UTC_1733.replace(tzinfo=None), LATER_THAT_DAY) == "12:33 PM"  # Stored UTC.
     # 3 AM UTC on the 11th is 10 PM on the 10th for the owner: another day, so it carries its date.
@@ -316,7 +317,7 @@ async def test_without_a_known_zone_the_time_says_utc(
     from app.db.settings import set_user_preference
 
     if preference:  # "Follow the browser": a zone the worker cannot know.
-        set_user_preference("admin", "owner", "timezone", preference)
+        set_user_preference(*principal_preference_identity({"kind": "admin"}), "timezone", preference)
     assert agent_actions._when(UTC_1733, LATER_THAT_DAY) == "5:33 PM UTC"
     assert agent_actions._when(datetime(2026, 12, 10, 17, 33, tzinfo=timezone.utc), LATER_THAT_DAY) \
         == "Thu 10 Dec, 5:33 PM UTC"

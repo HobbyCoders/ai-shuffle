@@ -13,6 +13,7 @@ import pytest
 
 from app.core import watches, watch_sources as sources, watch_manager as manager, turn_manager
 from app.core.config import settings
+from app.core.preference_identity import principal_preference_identity
 from app.db import database, watches as store, turns
 from app.db.base import get_db
 
@@ -840,7 +841,7 @@ def _sentence(question: str) -> str:
 async def test_every_day_at_7_am_uses_the_owner_zone_and_lists_its_next_check(
     owner: dict[str, Any], monkeypatch: MonkeyPatch
 ) -> None:
-    database.set_user_preference("admin", "admin", "timezone", "America/New_York")
+    database.set_user_preference(*principal_preference_identity({"kind": "admin"}), "timezone", "America/New_York")
     watch, question = await _confirmed(owner, monkeypatch, {
         "description": "the morning brief", "source": {"kind": "schedule", "daily_at": "07:00"},
     })

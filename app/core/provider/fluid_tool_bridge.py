@@ -157,6 +157,14 @@ BUILTINS_RISK_MAP: Mapping[str, str] = {
     "CronList": "safe",
     "CronCreate": "write",
     "CronDelete": "destructive",
+    # The owner agent's actions (app.core.action_tools), in its conversation
+    # and work runs only: no permission prompt on any lane, and saved
+    # permission rules do not apply to these two tools. The action card and
+    # the owner's own typed decision are the consent: PrepareAction only
+    # stores a card, which is the ask; DecideAction acts only when the owner's
+    # live message is exactly the decision, which its server-side gate checks.
+    "PrepareAction": "safe",
+    "DecideAction": "safe",
     "GetAppErrors": "safe",
     "GetAppLogs": "safe",
     "GetUsage": "safe",
@@ -184,23 +192,10 @@ def _swarm_risk(data: dict) -> str:
     return SPEC.classify_risk(data)
 
 
-def _decide_action_risk(data: dict) -> str:
-    """The owner agent's DecideAction (app.core.action_tools): listing and
-    skipping keep everything inside the app, so they run without a prompt;
-    an approval lets the app send, so Ask keeps its card as a second check."""
-    return "write" if data.get("decision") == "approve" else "safe"
-
-
 BUILTINS_RISK_CLASSIFIERS: Mapping[str, Callable[[dict], str]] = {
     "Swarm": _swarm_risk,
     "WorkingRecord": lambda data: "safe" if data.get("action") in ("list", "get") else "write",
-    "DecideAction": _decide_action_risk,
 }
-#: Builtins whose per-call risk also decides the delegated leg's prompt. The
-#: CLI grants a tool by name only, so it asks for every call of these and the
-#: app allows a call its classifier rates ``safe`` without a card
-#: (``HarnessAdapter._bridge_permission``), as the native engine does.
-DELEGATED_PER_CALL_RISK = frozenset({"DecideAction"})
 
 # Dynamic gateway tools (per-connector, e.g. sending messages through a linked
 # service) also land on the builtins server — unknown names default to "write".

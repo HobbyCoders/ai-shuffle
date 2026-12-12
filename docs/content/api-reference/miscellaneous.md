@@ -41,7 +41,9 @@ These shared services use the owner-only `/api/v1/owner` prefix:
   **Start your agent on** the worker it shows; once created, the agent is a row pinned
   above the sidebar's lanes on every worker, and its posts arrive in its conversation.
   During its quiet hours (22:00 to 07:00 unless changed by asking the agent) posts are
-  held. Asking the agent for a morning brief ("give me a morning brief at 7") creates
+  held. A post with an action card is the exception: the card is shown in the
+  conversation at once, and only its phone and Telegram alert waits for quiet hours to
+  end. Asking the agent for a morning brief ("give me a morning brief at 7") creates
   one duty, confirmed on the usual duty card; nothing creates it otherwise, and asking
   again changes it. It runs at the end of quiet hours by default, on the agent's
   drafting model when one is set. When quiet hours end the brief arrives first, headed
