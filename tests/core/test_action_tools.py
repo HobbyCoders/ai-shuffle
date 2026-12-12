@@ -1008,52 +1008,23 @@ def test_neither_action_tool_raises_a_permission_prompt(tmp_path: Any, mode: str
             "mcp__fluid_bundled__mcp__builtins__DecideAction"} <= set(grants)
 
 
-@pytest.mark.parametrize("native", [False, True])
-@pytest.mark.parametrize("saved,mode,refused", [
-    (None, "default", False),
-    ("deny", "default", True),
-    ("deny", "acceptEdits", True),
-    ("deny", "bypassPermissions", False),  # Bypass skips saved rules, as for every tool.
-])
-async def test_at_dispatch_a_saved_deny_refuses_an_action_tool_and_nothing_prompts(
-    native: bool, saved: str | None, mode: str, refused: bool,
-) -> None:
-    """The agent's conversation, on both lanes, through the registry's dispatch."""
-    from fluid.tools.registry import ToolOutcome, ToolRegistry
-
-    from app.core.background_permissions import has_own_consent
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("mode", ["default", "acceptEdits"])
+def test_the_native_engine_lets_both_action_tools_run_without_asking(scoped: bool, mode: str) -> None:
+    """The engine the app builds for the agent's conversation, with or without
+    an owner-chat scope, rated as the bridge rates them: it never asks. Saved
+    permission rules play no part for these two tools."""
     from app.core.provider import harness_adapter as ha
-    from app.core.provider.delegated_saved_rules import SAVED_RULE_DENIAL
+    from app.core.provider.fluid_tool_bridge import BUILTINS_RISK_MAP
     from app.core.provider.types import SessionOptions
     from tests.core.test_assistant_permissions import ROOT, SCOPE, _spec
 
-    adapter = ha.HarnessAdapter()
-    adapter._is_delegated = not native
-    adapter._options = SessionOptions(model="m", permission_mode=mode, extra={"assistant_scope": SCOPE})
-    adapter._can_use_tool = AsyncMock()  # The approver: never reached.
-    adapter._saved_rule_decision = AsyncMock(return_value=saved)
-    registry, ran = ToolRegistry(), []
-
-    async def record(data: dict[str, Any], ctx: Any) -> Any:
-        ran.append(data)
-        return ToolOutcome(text="done")
-
-    names = ("PrepareAction", "DecideAction")
-    for name in names:
-        registry.register_builtin(_spec(name, "safe"), record)
-        assert has_own_consent("mcp__fluid_bundled__mcp__builtins__" + name)  # Every spelling.
-        if native:  # The native engine lets it through to dispatch without asking.
-            engine_ = ha._AssistantPermissionEngine(SCOPE, approval_policy="on_write")
-            assert engine_.decide(_spec(name, "safe"), {}, cwd=ROOT).decision == "allow"
-    adapter._guard_assistant_dispatch(registry, adapter._options, native=native)
-    for name in names:
-        outcome = await registry.dispatch(name, {"decision": "approve", "code": "4821", "owner_words": "send 4821"})
-        if refused:
-            assert outcome.is_error and outcome.text == SAVED_RULE_DENIAL
-        else:
-            assert not outcome.is_error
-    assert len(ran) == (0 if refused else 2)
-    adapter._can_use_tool.assert_not_awaited()
+    extra = {"assistant_scope": SCOPE} if scoped else {}
+    engine_ = ha.HarnessAdapter()._build_permissions(
+        SessionOptions(model="m", cwd=ROOT, permission_mode=mode, extra=extra))
+    for name in ("PrepareAction", "DecideAction"):
+        call = {"decision": "approve", "code": "4821", "owner_words": "send 4821"}
+        assert engine_.decide(_spec(name, BUILTINS_RISK_MAP[name]), call, cwd=ROOT).decision == "allow"
 
 
 # ---------------------------------------------------------------------------

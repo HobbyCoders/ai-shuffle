@@ -142,27 +142,40 @@ def owner_timezone():
 
     "local" (follow the browser) reads the zone the browser last resolved
     (``timezone_resolved``, as chats' time context does); none saved is UTC.
-    Only the owner's own preferences count, never another person's browser.
+    Both keys are read under the owner's own preference identity first. Only
+    when neither is saved there (say, the zone was saved before the worker was
+    linked to an account) does any non-API identity's count, newest first per
+    key, as before.
     """
     from zoneinfo import ZoneInfo
 
     from app.core.preference_identity import principal_preference_identity
+    keys = "key IN ('timezone','timezone_resolved')"
     try:
-        identity = principal_preference_identity({"kind": "admin"})
+        try:
+            identity = principal_preference_identity({"kind": "admin"})
+        except Exception:  # noqa: BLE001 - no owner identity: the fallback below
+            identity = None
         with get_db() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT key, value FROM user_preferences WHERE user_type=%s AND user_id=%s "
-                           "AND key IN ('timezone','timezone_resolved')", identity)
-            rows = [row_to_dict(r) for r in cursor.fetchall()]
+            rows = []
+            if identity:
+                cursor.execute(f"SELECT key, value FROM user_preferences WHERE user_type=%s AND user_id=%s "
+                               f"AND {keys}", identity)
+                rows = [row_to_dict(r) for r in cursor.fetchall()]
+            if not rows:
+                cursor.execute(f"SELECT key, value FROM user_preferences WHERE user_type<>'api_user' AND {keys} "
+                               "ORDER BY updated_at DESC")
+                rows = [row_to_dict(r) for r in cursor.fetchall()]
         prefs: dict[str, Any] = {}
-        for row in rows:
+        for row in rows:  # Newest first: the first of each key wins.
             value = row.get("value")
             if isinstance(value, str):
                 try:
                     value = json.loads(value)
                 except ValueError:
                     pass
-            prefs[row["key"]] = value
+            prefs.setdefault(row["key"], value)
         value = prefs.get("timezone")
         if not value or value == "local":
             value = prefs.get("timezone_resolved")

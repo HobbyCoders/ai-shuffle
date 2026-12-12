@@ -161,6 +161,18 @@ def test_local_follows_the_zone_the_browser_resolved(assistant_fixture):
     assert limits.owner_timezone()[1] == "Asia/Tokyo"  # An explicit zone still wins.
 
 
+def test_a_zone_saved_under_an_earlier_identity_still_counts_until_the_owner_saves_one(assistant_fixture):
+    """Saved as the local admin, then the worker was linked to an account:
+    nothing under the owner's identity now, so the older save is read."""
+    assert limits.owner_timezone() == (timezone.utc, "UTC")  # Nothing anywhere.
+    database.set_user_preference("api_user", "a-key", "timezone", "Asia/Tokyo")
+    assert limits.owner_timezone()[1] == "UTC"  # An API user's zone never counts.
+    database.set_user_preference("admin", "before-the-link", "timezone", "America/New_York")
+    assert limits.owner_timezone()[1] == "America/New_York"
+    database.set_user_preference(*principal_preference_identity({"kind": "admin"}), "timezone", "Europe/Paris")
+    assert limits.owner_timezone()[1] == "Europe/Paris"  # Once saved there, the owner's own wins.
+
+
 async def test_eighty_percent_is_a_warning_and_stops_nothing(assistant_fixture, stops):
     home = assistant_fixture["id"]
     set_limits(daily_spend_limit_usd=10)

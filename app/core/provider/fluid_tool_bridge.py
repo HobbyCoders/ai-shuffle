@@ -158,7 +158,9 @@ BUILTINS_RISK_MAP: Mapping[str, str] = {
     "CronCreate": "write",
     "CronDelete": "destructive",
     # The owner agent's actions (app.core.action_tools), in its conversation
-    # and work runs only: no permission prompt on any lane. PrepareAction only
+    # and work runs only: no permission prompt on any lane, and saved
+    # permission rules do not apply to these two tools. The action card and
+    # the owner's own typed decision are the consent: PrepareAction only
     # stores a card, which is the ask; DecideAction acts only when the owner's
     # live message is exactly the decision, which its server-side gate checks.
     "PrepareAction": "safe",
