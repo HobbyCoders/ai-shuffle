@@ -784,7 +784,7 @@ _GOOGLE_FENCE_SAFE_INPUT: Dict[str, Callable[[Mapping[str, Any]], bool]] = {
 
 GOOGLE_FENCE_REASON = (
     "Your agent can read your Google mail, calendar or Drive in this conversation, so anything that could carry "
-    "that text out of this worker asks you first, for each distinct outgoing call. Check what it would send:"
+    "that text out of this worker asks you first, for each outgoing call. Check what it would send:"
 )
 GOOGLE_FENCE_NO_OWNER = (
     "Denied: this conversation holds Google mail, calendar or Drive data, so this tool needs the owner's yes on "
@@ -850,50 +850,50 @@ async def google_fence_asks(name: Any, tool_input: Any, session_id: Optional[str
         return True
 
 
-# One call can pass two checkpoints on the CLI leg (the runtime's
-# own prompt and the host's dispatch or PreToolUse check). The owner's yes at
-# the first serves the second check of that same call only: it is used once,
-# within this window, so a repeated call (whose file may have changed) asks
-# again. Never recorded on the native leg, whose one check is the engine's.
-FENCE_APPROVAL_REUSE_SECONDS = 5.0
-_fence_approvals: Dict[tuple, float] = {}
+# One call can pass two checkpoints on the CLI leg: a CLI tool its
+# PreToolUse check, then the CLI's own prompt; a bridged app tool the CLI's
+# prompt, then its dispatch. The owner's yes at the first is kept under that
+# call's own tool-use id (the CLI gives both checkpoints the same one) with
+# its exact input, and only the second checkpoint of that call, same id and
+# same input, takes it, once. It is never matched by arguments: another call
+# has another id and asks, whatever it sends. A checkpoint without an id
+# asks. Never recorded on the native leg, whose one check is the engine's.
+#: How long an unclaimed yes is kept, for tidiness only: it can serve no
+#: other call, and a second checkpoint later than this asks again.
+FENCE_APPROVAL_KEEP_SECONDS = 600.0
+_approved_calls: Dict[tuple, tuple] = {}
 
 
-def _approval_key(session_id: str, name: Any, tool_input: Any) -> tuple:
+def _input_body(tool_input: Any) -> str:
     import json
 
-    text = str(name or "")
-    if text.startswith("mcp__fluid_bundled__"):
-        text = text[len("mcp__fluid_bundled__"):]
     try:
-        body = json.dumps(tool_input, sort_keys=True, ensure_ascii=False, default=str)
+        return json.dumps(tool_input, sort_keys=True, ensure_ascii=False, default=str)
     except (TypeError, ValueError):
-        body = repr(tool_input)
-    return (session_id, text, body)
+        return repr(tool_input)
 
 
-def remember_fence_approval(session_id: Optional[str], name: Any, tool_input: Any) -> None:
-    """Record the owner's yes to this exact call (delegated legs only)."""
+def remember_fence_approval(session_id: Optional[str], tool_use_id: Any, tool_input: Any) -> None:
+    """Record the owner's yes to this one call (the CLI leg only)."""
     import time
 
-    if not session_id:
+    if not session_id or not isinstance(tool_use_id, str) or not tool_use_id:
         return
     now = time.monotonic()
-    for key, at in list(_fence_approvals.items()):
-        if now - at > FENCE_APPROVAL_REUSE_SECONDS:
-            _fence_approvals.pop(key, None)
-    _fence_approvals[_approval_key(session_id, name, tool_input)] = now
+    for key, (_body, at) in list(_approved_calls.items()):
+        if now - at > FENCE_APPROVAL_KEEP_SECONDS:
+            _approved_calls.pop(key, None)
+    _approved_calls[(session_id, tool_use_id)] = (_input_body(tool_input), now)
 
 
-def fence_approved(session_id: Optional[str], name: Any, tool_input: Any) -> bool:
-    """Whether the owner just approved this exact call at its first
-    checkpoint; the approval is spent by this answer."""
-    import time
-
-    if not session_id:
+def fence_approved(session_id: Optional[str], tool_use_id: Any, tool_input: Any) -> bool:
+    """Whether the owner approved this same call (its tool-use id, with this
+    exact input) at its first checkpoint; the approval is spent by this
+    answer."""
+    if not session_id or not isinstance(tool_use_id, str) or not tool_use_id:
         return False
-    at = _fence_approvals.pop(_approval_key(session_id, name, tool_input), None)
-    return at is not None and time.monotonic() - at <= FENCE_APPROVAL_REUSE_SECONDS
+    kept = _approved_calls.pop((session_id, tool_use_id), None)
+    return kept is not None and kept[0] == _input_body(tool_input)
 
 
 def fence_prompt(tool_input: Any) -> str:

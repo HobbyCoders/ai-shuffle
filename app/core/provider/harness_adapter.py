@@ -3945,7 +3945,8 @@ class HarnessAdapter:
         inner_kind = inner is not None and _policy_accepts(inner, "unmapped_kind")
 
         async def policy(name: str, tool_input: Dict[str, Any], cwd: Optional[str] = None,
-                         agent_id: Optional[str] = None, unmapped_kind: bool = False) -> Optional[str]:
+                         agent_id: Optional[str] = None, unmapped_kind: bool = False,
+                         tool_use_id: Optional[str] = None) -> Optional[str]:
             # fluid's to_thread only builds this coroutine; it runs on the
             # loop. ``inner`` may read the database and run Git (the checkout
             # lock), so it runs in a thread.
@@ -3973,7 +3974,8 @@ class HarnessAdapter:
                         logger.warning("[HarnessAdapter] saved-rule lookup failed for %s; denying it",
                                        name, exc_info=True)
                         return "Denied: the saved permission rules could not be read"
-                return await self._ask_fence(name, tool_input, agent_id=agent_id, source=source)
+                return await self._ask_fence(name, tool_input, agent_id=agent_id, source=source,
+                                             tool_use_id=tool_use_id)
             if self._owner_needed(name, tool_input):
                 # The CLI never prompts in Bypass, so the owner is asked here.
                 return await self._ask_owner(name, tool_input, agent_id=agent_id)
@@ -4510,9 +4512,12 @@ class HarnessAdapter:
         return await google_fence_asks(tool_name, tool_input, session_id, source=source)
 
     async def _ask_fence(self, tool_name: str, tool_input: Dict[str, Any], *,
-                         agent_id: Optional[str] = None, source: Optional[str] = None) -> Optional[str]:
+                         agent_id: Optional[str] = None, source: Optional[str] = None,
+                         tool_use_id: Optional[str] = None) -> Optional[str]:
         """Put a fenced call to the owner through the app's approver (which
         shows the fence card, past every mode and rule); None when approved.
+        ``tool_use_id`` is the CLI's id for the call: the approver lets the
+        same call's other checkpoint take this answer, and nothing else.
         With no approver attached nobody can be asked, so it is denied."""
         from types import SimpleNamespace
 
@@ -4523,7 +4528,8 @@ class HarnessAdapter:
         try:
             result = await self._can_use_tool(
                 self._permission_tool_name(tool_name), tool_input,
-                SimpleNamespace(tool_use_id=None, agent_id=agent_id, delegated=self._is_delegated,
+                SimpleNamespace(tool_use_id=tool_use_id if isinstance(tool_use_id, str) else None,
+                                agent_id=agent_id, delegated=self._is_delegated,
                                 fence_two_checks=self._is_delegated, tool_source=source,
                                 decision_reason=GOOGLE_FENCE_REASON),
             )
@@ -6892,7 +6898,8 @@ class HarnessAdapter:
             source = getattr(spec, "source", None) if spec is not None else None
             if self._is_delegated and await self._fence_asks(name, input, source=source):
                 # The Google fence for a bridged tool, whatever the mode.
-                denial = await self._ask_fence(name, input, agent_id=agent_id, source=source)
+                denial = await self._ask_fence(name, input, agent_id=agent_id, source=source,
+                                               tool_use_id=ctx.extra.get("tool_use_id") if ctx is not None else None)
             elif not assistant:
                 pass
             elif not native and self._owner_needed(name, input):

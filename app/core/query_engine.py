@@ -2659,10 +2659,11 @@ async def _stream_to_websocket_turn(
 
                 if await _bp.google_fence_asks(tool_name, tool_input, _sid,
                                                source=getattr(context, "tool_source", None)):
-                    # An external agent's leg (the claude CLI, ACP) can put one
-                    # call through two checks; the native engine has one.
+                    # The claude CLI can put one call through two checks; the
+                    # second takes the first's yes for that same call only (its
+                    # tool-use id). The native engine has one check.
                     _delegated_leg = bool(getattr(context, "fence_two_checks", False))
-                    if _delegated_leg and _bp.fence_approved(_sid, tool_name, tool_input):
+                    if _delegated_leg and _bp.fence_approved(_sid, _ctx_tool_use_id, tool_input):
                         return PermissionResultAllow(updated_input=tool_input)
                     from app.core.generation_resolver import turn_context as _turn_context
                     from app.core.turn_sources import PERSON_PRESENT_TURN_SOURCES
@@ -2699,7 +2700,7 @@ async def _stream_to_websocket_turn(
                             # The owner approved what the card showed, nothing else.
                             return PermissionResultDeny(message=_bp.GOOGLE_FENCE_CHANGED)
                         if _delegated_leg:
-                            _bp.remember_fence_approval(_sid, tool_name, tool_input)
+                            _bp.remember_fence_approval(_sid, _ctx_tool_use_id, tool_input)
                     return result
 
                 # Handle AskUserQuestion (SDK) and AskUser (fluid)

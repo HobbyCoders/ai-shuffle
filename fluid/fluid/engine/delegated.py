@@ -5744,7 +5744,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
 
     async def _policy_denial(
         self, tool_name: str, tool_input: dict[str, Any], cwd: str | None = None,
-        agent_id: str | None = None,
+        agent_id: str | None = None, tool_use_id: str | None = None,
     ) -> str | None:
         """Why the deny policy refuses this call, or None.
 
@@ -5753,6 +5753,9 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         the session's. It reaches a policy that takes a ``cwd`` keyword.
         ``agent_id`` names the subagent making the call (None on the main
         thread); it reaches a policy that names an ``agent_id`` parameter.
+        ``tool_use_id`` is the CLI's id for this call, for a policy that names
+        a ``tool_use_id`` parameter (the CLI's own prompt for the same call
+        carries the same id).
 
         Fails closed: a ``tool_policy`` that raises, or returns an awaitable
         that raises, denies the call. Letting it through instead would turn
@@ -5767,6 +5770,8 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                 extra: dict[str, Any] = {"cwd": cwd} if _accepts_cwd(self.tool_policy) else {}
                 if _names_param(self.tool_policy, "agent_id"):
                     extra["agent_id"] = agent_id
+                if _names_param(self.tool_policy, "tool_use_id"):
+                    extra["tool_use_id"] = tool_use_id
                 verdict = await asyncio.to_thread(self.tool_policy, tool_name, tool_input, **extra)
                 if inspect.isawaitable(verdict):
                     verdict = await verdict
@@ -5837,6 +5842,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         denial = await self._policy_denial(
             name, tool_input, cli_cwd if isinstance(cli_cwd, str) and cli_cwd else None,
             agent_id=agent if isinstance(agent, str) and agent else None,
+            tool_use_id=data.get("tool_use_id") or tool_use_id,
         )
         if denial is not None:
             return {"hookSpecificOutput": {
