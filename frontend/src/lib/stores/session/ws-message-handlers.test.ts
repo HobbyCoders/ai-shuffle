@@ -1467,6 +1467,32 @@ describe('ws-message-handlers', () => {
 			);
 		});
 
+		it.each(['question', 'permission'] as const)('keeps a cached chat’s %s until its own queue arrives', (kind) => {
+			let state = mockState(); // cached transcript: isLoadingSession is already false
+			let attention = new Map<string, Attention>([['session-1', { count: 1, kind }]]);
+			deps = createMockDeps({
+				getState: vi.fn(() => state),
+				update: vi.fn((fn) => { state = fn(state); }),
+				backgroundPermissions: { update: vi.fn((fn) => { attention = fn(attention); }) },
+			});
+			handlers = createMessageHandlers(deps);
+			const permissions = { type: 'pending_permissions', session_id: 'session-1' };
+			const questions = { type: 'pending_questions', session_id: 'session-1' };
+			handlers.handleMessage(kind === 'question' ? permissions : questions);
+			expect(attention.get('session-1')).toEqual({ count: 1, kind });
+
+			if (kind === 'question') {
+				handlers.handleMessage({ ...questions, questions: [{ request_id: 'q1', questions: [] }] });
+				expect(state.pendingQuestions).toHaveLength(1);
+				handlers.handleMessage({ type: 'user_question_response_ack', session_id: 'session-1', request_id: 'q1', success: true });
+				expect(state.pendingQuestions).toHaveLength(0);
+			} else {
+				handlers.handleMessage({ ...permissions, requests: [{ request_id: 'p1', tool_name: 'Edit' }] });
+				expect(state.pendingPermissions).toHaveLength(1);
+			}
+			expect(attention.has('session-1')).toBe(false);
+		});
+
 		it('resync + pending_questions reply populates the active modal', () => {
 			// End-to-end recovery: attention → resync request → server reply lands a
 			// question into pendingQuestions so the modal (pendingQuestions.length>0)
