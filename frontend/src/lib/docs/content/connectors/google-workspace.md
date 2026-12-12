@@ -55,6 +55,8 @@ The ask-first protection needs every paired worker to be on a build that has it.
 
 Reading files on the worker, Google's own read tools and the sign-in check never ask.
 
+Preparing an action and deciding one you typed are not asked about a second time, because the action's card already shows you what will be sent.
+
 ## Withheld mail
 
 Google sometimes holds messages back from apps. When it does, your agent says how many threads were withheld and why. It never reports them as no mail.
