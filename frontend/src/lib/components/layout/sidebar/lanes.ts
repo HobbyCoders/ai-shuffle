@@ -10,12 +10,10 @@
  * order the caller hands it over (last activity, newest first).
  *
  * A row changes lane when it starts or stops waiting on the user, fails, or is
- * settled or snoozed. Between Needs you and Active it does NOT change lane
- * while the user is on it (the open chat, or the row under the pointer or the
- * keyboard focus): a failed chat sent again would otherwise jump from Needs you
- * to its project in Active and back on every send. It moves once the user
- * leaves it. Settling, snoozing or bringing a row back always moves it at once,
- * because that is the user moving it.
+ * settled or snoozed. The sidebar holds rows under the pointer or keyboard
+ * focus, and keeps a failed chat from jumping between Needs you and Active
+ * on every retry. Selection alone does not hold an answered prompt. Settling,
+ * snoozing or bringing a row back always moves it at once.
  */
 
 export type Lane = 'needs' | 'active' | 'snoozed' | 'settled';

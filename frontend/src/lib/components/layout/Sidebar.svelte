@@ -9,12 +9,15 @@
 	 *  chat the user stayed on is where they left it when the drawer opens
 	 *  again; every other row was out of sight and goes where it belongs. */
 	let lastShownLanes = new Map<string, Lane>();
+	// A prompt and a failed retry share a lane but not the same hold on it.
+	let shownPrompts = new Set<string>();
 	/** The open chat whose lane outlives an unmounted list, if any. */
 	let keptFor: string | null = null;
 
 	function keepOnly(id: string | null): void {
 		const lane = id ? lastShownLanes.get(id) : undefined;
 		lastShownLanes = id && lane ? new Map([[id, lane]]) : new Map();
+		shownPrompts = id && lane && shownPrompts.has(id) ? new Set([id]) : new Set();
 		keptFor = id && lane ? id : null;
 	}
 
@@ -142,6 +145,7 @@
 		foldedProjectKeys,
 		groupedProjectKey,
 		isVisibleSidebarSession,
+		isAttentionStatus,
 		sidebarGroup,
 		snoozeUntilMs,
 		lastWorkFailed,
@@ -681,8 +685,8 @@
 	// A snoozed row has its own lane, soonest wake first, until its time passes.
 	// Changing lane is the only way a row in Needs you or Active moves: inside
 	// the lane it sits by when it was started. Between those two it waits while
-	// the user is on it — the open chat, the row under the mouse or holding
-	// focus, the row whose menu is open — and moves once they leave it.
+	// the user is interacting with the row. Selection alone keeps retries
+	// steady but must not pin a resolved prompt in Needs you.
 	const laneOf = (r: CardRow) => sidebarGroup(r.status, rowActive(r.session), rowSnoozed(r.session));
 	// A lane with no project headers still needs its rows to say where they
 	// belong, unless the whole list is one project and it goes without saying.
@@ -716,13 +720,7 @@
 	// The open chat holds its row only while the chat is what the user sees:
 	// another page keeps the chat's id but the user has left it.
 	const openChatId = $derived(viewOwnsPanel($activeView?.type) ? null : activeId);
-	const heldRowIds = $derived(
-		new Set(
-			[openChatId, hoveredRowId, focusedRowId, rowMenu?.id, snoozePickerRow].filter(
-				(id): id is string => !!id
-			)
-		)
-	);
+	const loadingChat = $derived($activeSession.isLoadingSession);
 	// `lastShownLanes` (module scope, plain, not $state) is the derived value's
 	// own memory, read and written only inside it (and narrowed on unmount).
 	// Mounted, the list tracks every row itself.
@@ -733,6 +731,12 @@
 	const listHidden = $derived(!platform.isMobile && (layout.current.sidebarCollapsed || ownsPanel));
 	const placed = $derived.by(() => {
 		const sessionOf = new Map(rows.map((r) => [r.session.id, r.session]));
+		const heldRowIds = new Set(
+			[hoveredRowId, focusedRowId, rowMenu?.id, snoozePickerRow].filter((id): id is string => !!id)
+		);
+		// Opening a chat clears background attention before its own queues load.
+		// That handoff is not an answer.
+		if (openChatId && (loadingChat || !shownPrompts.has(openChatId))) heldRowIds.add(openChatId);
 		const out = placeRows(rows, {
 			laneOf,
 			snoozeUntil: (r) => snoozeUntilMs(r.session),
@@ -746,6 +750,14 @@
 			}
 		});
 		lastShownLanes = out.shown;
+		// Keep the reason through a temporary hold (loading, hover, focus or menu).
+		const prompts = new Set<string>();
+		for (const { session: { id }, status } of out.needs) {
+			if (out.shown.has(id) && (isAttentionStatus(status) || (status !== 'failed' && shownPrompts.has(id)))) {
+				prompts.add(id);
+			}
+		}
+		shownPrompts = prompts;
 		return out;
 	});
 	const needsYouRows = $derived(placed.needs);
