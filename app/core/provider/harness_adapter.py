@@ -735,8 +735,17 @@ class HarnessAdapter:
         self._acp_deferred = (
             _acp_bridge_deferral(options) if kind == _ANTIGRAVITY_KIND else None
         )
+        native = not (self._is_delegated or kind == _ANTIGRAVITY_KIND)
+        app_session_id = await run_sync(self._resolve_app_session_id) if native else None
+        if app_session_id and _expects_code_mode(options):
+            from app.core.google_workspace import fence
+
+            # conversation_tools has already marked the row, even on the first
+            # signed-in turn. Use one snapshot for registry deferral and kernel
+            # setup. The per-call fence still checks the live row independently.
+            options.extra["google_fenced"] = await run_sync(fence.held_or_doubt, app_session_id)
         self._registry = await self._build_registry(
-            options, native=not (self._is_delegated or kind == _ANTIGRAVITY_KIND),
+            options, native=native,
             host_mcp=self._acp_deferred is not None,
         )
 
@@ -1130,7 +1139,6 @@ class HarnessAdapter:
             try:
                 from app.core.config import settings
 
-                app_session_id = self._resolve_app_session_id()
                 # Auxiliary requests have no memory owner or learning journal.
                 if app_session_id and options.extra.get("assistant_proactive") is None and (
                     settings.fluid_code_mode or settings.fluid_continual or settings.fluid_memory_enabled
@@ -1184,9 +1192,7 @@ class HarnessAdapter:
                     # one is to not build it. (``CHAT_MODE_DENIED_TOOLS`` denies
                     # the same names as a second line; deny does survive the
                     # exemption.)
-                    chat_lane = _session_mode(options) == "chat"
-                    proactive_lane = options.extra.get("assistant_proactive") is not None
-                    if settings.fluid_code_mode and not chat_lane and not proactive_lane and self._registry is not None:
+                    if _expects_code_mode(options) and self._registry is not None:
                         try:
                             codemode = CodeModeSession(
                                 self._registry, config=_codemode_kernel_config(),
@@ -8726,16 +8732,16 @@ def _fluid_skills_root() -> Path:
 
 
 def _expects_code_mode(options: SessionOptions) -> bool:
-    """Will this native leg try code mode? Mirrors the gate in ``connect``.
+    """Gate both the native tool tiers and kernel construction.
 
-    Construction can still fail (the leg then runs JSON tool calls), so this
-    only decides which tier the frequently used tools land on, never whether
-    a tool stays reachable.
+    Google-fenced conversations use direct calls: the kernel is not an OS
+    sandbox, so even a cell wrapping a read would need its own approval.
     """
     from app.core.config import settings
 
     return bool(
         settings.fluid_code_mode
+        and not options.extra.get("google_fenced")
         and _session_mode(options) != "chat"
         and options.extra.get("assistant_proactive") is None
     )
