@@ -134,16 +134,18 @@ def _no_preview(request: Request) -> None:
         raise HTTPException(403, "Preview access cannot manage sign-ins.")
 
 
-def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
+def _page(title: str, body: str, status: int = 200, *, forms: bool = False) -> HTMLResponse:
+    # no-referrer makes browsers send Origin: null even on same-origin form POSTs.
+    policy = "same-origin" if forms else "no-referrer"
     response = HTMLResponse(
-        '<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">'
+        f'<!doctype html><meta charset="utf-8"><meta name="referrer" content="{policy}">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f'<title>{html.escape(title)}</title>'
         '<style>body{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem}'
         'button,.button{font:inherit;padding:.5rem 1rem}code{word-break:break-all}</style>'
         f'<h1>{html.escape(title)}</h1>{body}', status_code=status)
     response.headers["Cache-Control"] = "no-store"
-    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Referrer-Policy"] = policy
     response.headers["X-Frame-Options"] = "DENY"
     return response
 
@@ -185,7 +187,7 @@ async def sign_in_page(request: Request, token: str = Depends(require_admin)):
     if state.get("stored"):
         body.append('<form method="post" action="/api/v1/google/sign-out?page=1"><button>Sign out of Google'
                     '</button></form>')
-    return _page("Google for your agent", "".join(body))
+    return _page("Google for your agent", "".join(body), forms=True)
 
 
 def _room(now: float) -> None:
