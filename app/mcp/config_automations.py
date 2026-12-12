@@ -10,6 +10,7 @@ import secrets as _secrets
 from typing import Any, Dict, Optional
 
 from app.mcp.config_helpers import (
+    AUTOMATION_COST_WARNING,
     VALID_TRIGGER_TYPES,
     _tool_result,
     _error,
@@ -145,10 +146,9 @@ def _create_automation_tools(is_admin: bool, project_id: Optional[str]) -> list:
     # -- createAutomation -------------------------------------------------
 
     turn_limit = (
-        "Run limit. On Fluid native this counts model calls, including the final "
-        "answer. One call allows text only; tools need another call for results."
+        "On Fluid native, counts model calls including the final answer. One call "
+        "allows text only; tools need another call for results. Delegated CLIs do not enforce this limit."
     )
-    cost_limit = "USD warning threshold checked after the run, not a hard spending cap."
 
     @tool(
         "createAutomation",
@@ -202,7 +202,7 @@ def _create_automation_tools(is_admin: bool, project_id: Optional[str]) -> list:
                 },
                 "max_cost_per_run": {
                     "type": "number",
-                    "description": cost_limit,
+                    "description": AUTOMATION_COST_WARNING,
                 },
                 "max_cost_per_day": {
                     "type": "number",
@@ -440,7 +440,7 @@ def _create_automation_tools(is_admin: bool, project_id: Optional[str]) -> list:
                 "profile_id": {"type": "string"},
                 "max_turns": {"type": "integer", "description": turn_limit},
                 "timeout_seconds": {"type": "integer"},
-                "max_cost_per_run": {"type": "number", "description": cost_limit},
+                "max_cost_per_run": {"type": "number", "description": AUTOMATION_COST_WARNING},
                 "max_cost_per_day": {"type": "number"},
                 "max_runs_per_day": {"type": "integer"},
                 "requires_approval": {"type": "boolean"},

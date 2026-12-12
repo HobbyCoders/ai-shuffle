@@ -20,6 +20,8 @@ VALID_HOOK_TYPES = ["bash", "webhook"]
 
 VALID_TRIGGER_TYPES = ["cron", "interval", "webhook"]
 
+AUTOMATION_COST_WARNING = "USD warning threshold checked after the run, not a hard spending cap."
+
 
 def _json_default(obj: Any) -> str:
     """Fallback serializer for types stdlib json can't encode natively.

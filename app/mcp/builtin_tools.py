@@ -28,7 +28,7 @@ from typing import Any, Dict, List, Optional
 # process dropped to an account that cannot read the application's own files.
 from app.core import restart_fence
 from app.core.monitor_spawn import MAX_WAIT_SECONDS, WAIT_SECONDS_PARAM
-from app.mcp.config_helpers import _json_default
+from app.mcp.config_helpers import AUTOMATION_COST_WARNING, _json_default
 
 logger = logging.getLogger(__name__)
 
@@ -2205,7 +2205,9 @@ def create_builtin_tools_server(
     @tool(
         "CronCreate",
         "Create a recurring scheduled prompt (backed by an AI Shuffle automation). "
-        "Use 5-field cron expressions (e.g. '0 9 * * 1-5' = weekdays at 9am).",
+        "Use 5-field cron expressions (e.g. '0 9 * * 1-5' = weekdays at 9am). "
+        "On Fluid native this schedules one model call (text only). For native tools, "
+        "use createAutomation if available and allow enough max_turns for results and a final answer.",
         {
             "type": "object",
             "properties": {
@@ -2213,7 +2215,7 @@ def create_builtin_tools_server(
                 "expression": {"type": "string", "description": "5-field cron expression."},
                 "prompt": {"type": "string", "description": "Prompt to run on each fire."},
                 "timezone": {"type": "string", "description": "IANA timezone (default UTC)."},
-                "max_cost_per_run": {"type": "number"},
+                "max_cost_per_run": {"type": "number", "description": AUTOMATION_COST_WARNING},
                 "max_runs_per_day": {"type": "integer"},
                 "model": {
                     "type": "string",
