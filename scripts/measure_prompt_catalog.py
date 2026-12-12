@@ -22,7 +22,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "fluid")]
 
 
 def compile_fixture(*, native=True, environment_text=None, leg=None, disallowed_tools=None,
-                    full_system=False):
+                    full_system=False, model="gpt-5", no_project=False):
     """Compile the fixed owner fixture on one engine path.
 
     ``leg`` ("native", "claude", "antigravity") overrides ``native``;
@@ -96,9 +96,9 @@ def compile_fixture(*, native=True, environment_text=None, leg=None, disallowed_
                 "audio_generation", "audio_to_audio"), True), "/fixture/tools"),
         }
         assert all(servers.values()), "A bundled tool factory returned no catalog"
-        options = SessionOptions(model="gpt-5", cwd="/fixture", mcp_servers=servers,
+        options = SessionOptions(model=model, cwd="/fixture", mcp_servers=servers,
             setting_sources=[], disallowed_tools=disallowed_tools, extra={"automatic_workflows": True, "github_connected": True,
-                                       "app_session_id": "app-sess"})
+                                       "no_project_cwd": no_project, "app_session_id": "app-sess"})
         adapter = ha.HarnessAdapter()
         adapter._options = options
         registry = asyncio.run(adapter._build_registry(options, native=native))
@@ -154,9 +154,9 @@ def measure_worker_sections():
     return {"subagent_role": len(role), "checkout_receipt": len(receipt)}
 
 
-def measure(*, native=True):
+def measure(*, native=True, model="gpt-5", no_project=False):
     import re
-    compiled, full, specs = compile_fixture(native=native)
+    compiled, full, specs = compile_fixture(native=native, model=model, no_project=no_project)
     # Split combined base/workflow blocks at their existing headings, preserving
     # order and every character. Separators count toward the aggregate totals.
     system = ("\n\n".join(s.text for s in compiled.sections if s.kind != "tools")
@@ -198,8 +198,10 @@ def main():
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--delegated", action="store_true",
                         help="Measure host append only; the CLI owns its preset and schemas")
+    parser.add_argument("--model", default="gpt-5", help="Select the shipped guidance profile")
+    parser.add_argument("--no-project", action="store_true", help="Measure an owner scratch chat")
     args = parser.parse_args()
-    result = measure(native=not args.delegated)
+    result = measure(native=not args.delegated, model=args.model, no_project=args.no_project)
     if args.json:
         print(json.dumps(result, indent=2))
     else:

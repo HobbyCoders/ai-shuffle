@@ -4519,4 +4519,5 @@ from app.db.automations import (  # noqa: F401
     claim_automation_fire,
     prune_automation_fires,
     record_automation_run_success,
+    record_automation_run_limit,
 )

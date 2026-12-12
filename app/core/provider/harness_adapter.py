@@ -9122,9 +9122,8 @@ including the agent's own. In a folder that is not a git repository \
 git or gh, and say nothing about PRs. Answer questions and do local-config tasks (a skill, \
 settings under the home directory) directly, without a branch or a PR.
 
-The gh CLI is installed and authenticated: use it in Bash for pull requests, \
-issues, CI runs and API reads instead of reconstructing that state from raw \
-git or asking the user; plain git stays the tool for local version control.
+The gh CLI is installed and authenticated: use it in Bash for PRs, issues, CI \
+and API reads. Use git for local version control.
 
 CI takes minutes; never wait in Bash. Use the available background-command \
 tool's CI wait recipe, preserving its exit code, or report the verification \
@@ -9136,11 +9135,9 @@ land ANOTHER session's work in your tree. Stash with \
 WIP commit. Re-read `git worktree list` right before any bulk branch delete; \
 `git branch --merged` does not show another session's new worktree.
 
-Merge with plain `gh pr merge`, never `--delete-branch`: with sibling \
-worktrees the branch delete fails ("'main' is already used by worktree") \
-AFTER the merge has landed. Read that as merged, not failed: check \
-`gh pr view <n> --json state` before re-running a merge, and delete the remote branch with \
-`git push origin --delete <branch>`.
+Use plain `gh pr merge`, never `--delete-branch`. Sibling worktrees can \
+cause a branch error after a successful merge. Check `gh pr view <n> --json \
+state` before retrying. Don't delete branches without explicit approval.
 
 Worktree provisioning is best-effort: check the runtime and provisioning \
 facts rather than assuming dependencies or built assets. Configuration \
@@ -9150,6 +9147,14 @@ password on disk and points your branch at the real database. If something \
 cannot start without a config value, say so.
 
 """ + WORKTREE_REMOVAL_RULE
+
+# Owner chat, uploads and scratch sessions have no project checkout. Keep
+# scope, credential and worktree safeguards even there, but not a CI/merge
+# playbook. Use the host's cwd provenance, never infer it from profile text.
+NO_PROJECT_GITHUB = GITHUB_BLOCK.split("\n\n", 1)[0] + "\n\n" + (
+    "Use the authenticated gh CLI in Bash for GitHub queries. Never copy a "
+    "`.env` or other credential file.\n\n" + WORKTREE_REMOVAL_RULE
+)
 
 # What "verified" has to mean before a code session says it. Written against
 # six sessions in one day that shipped user-facing changes checked only against
@@ -9829,7 +9834,7 @@ def _app_guidance_blocks(
         # The install's gh CLI is signed in. Gated on Bash: a block about a
         # command-line tool would describe something a Bash-less agent
         # cannot call (``PromptPlan.shell``).
-        blocks.append(GITHUB_BLOCK)
+        blocks.append(NO_PROJECT_GITHUB if options.extra.get("no_project_cwd") else GITHUB_BLOCK)
     lane = (options.extra or {}).get("session_mode") or "code"
     if lane == "code" and (permits("Edit") or permits("Write")):
         # What "verified" has to mean (see VERIFICATION_BLOCK). Code lane only,

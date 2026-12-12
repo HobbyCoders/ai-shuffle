@@ -143,7 +143,10 @@ def test_generic_pack_for_unknown_and_stealth_models() -> None:
 @pytest.mark.parametrize(
     ("model", "expected"),
     [
-        ("gpt-6-astra", ("act", "discipline")),
+        ("gpt-6-astra", ("act", "compact")),
+        ("prov:example:gpt-6.2-sol", ("act", "compact")),
+        ("openai/gpt-6-luna", ("act", "compact")),
+        ("gpt-7-preview", ("act", "discipline")),
         ("gpt-5.6-terra", ("act", "discipline")),
         ("openai/gpt-5-mini", ("act", "discipline")),
         ("z-ai/glm-5.3", ("act", "discipline")),
@@ -158,7 +161,10 @@ def test_generic_pack_for_unknown_and_stealth_models() -> None:
     ],
 )
 def test_known_families_keep_their_blocks(model, expected) -> None:
-    names = {ACT_GUIDANCE_BLOCK: "act", DISCIPLINE_GUIDANCE_BLOCK: "discipline"}
+    from fluid.cli.prompt import GPT6_DISCIPLINE
+
+    names = {ACT_GUIDANCE_BLOCK: "act", DISCIPLINE_GUIDANCE_BLOCK: "discipline",
+             GPT6_DISCIPLINE: "compact"}
     assert tuple(names[b] for b in model_guidance_blocks(model)) == expected
 
 

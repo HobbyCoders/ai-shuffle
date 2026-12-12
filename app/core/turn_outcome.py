@@ -110,6 +110,9 @@ def final_turn_outcome(session_id: str, turn_id: str | None = None) -> Dict[str,
     etype = terminal.get("event_type")
     payload = terminal.get("payload") or {}
     if etype == "turn.completed":
+        # A completed stream can still end before the model finishes the
+        # task. Preserve the distinction for unattended callers.
+        result["terminal_reason"] = payload.get("terminal_reason")
         usage = payload.get("usage")
         result["usage"] = usage if isinstance(usage, dict) else {}
     elif etype == "turn.parked":

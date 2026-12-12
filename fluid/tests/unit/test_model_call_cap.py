@@ -57,6 +57,7 @@ async def test_only_the_last_tool_capable_request_gets_a_transient_warning(cap) 
     marker = "Final model call"
     assert provider.calls == (1 if cap == 1 else 2)
     for index, request in enumerate(provider.requests, 1):
+        assert bool(request.tools) == (cap != 1)
         messages = request.messages
         warnings = [m for m in messages if marker in m.text()]
         assert len(warnings) == int(index == cap)
