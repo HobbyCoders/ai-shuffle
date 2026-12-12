@@ -34,6 +34,19 @@ describe('Stats shared view', () => {
   expect(view.container.querySelector('.brk-val')?.textContent).toBe('Unpriced');
   expect(screen.getByText('Chat ranking unavailable without prices')).toBeTruthy();
  });
+ it('uses the entire profile breakdown if the provider request fails', async () => {
+  api.summary.mockResolvedValue({...SUMMARY, total_cost:0});
+  api.providers.mockRejectedValue(new Error('offline'));
+  api.costs.mockResolvedValue([{name:'Free',cost:0,unpriced:0}, {name:'Missing',cost:0,unpriced:3}]);
+  const view = render(StatsCard);
+  await screen.findByText('Provider breakdown unavailable');
+  expect(view.container.querySelector('.bignum')?.textContent).toBe('Unpriced');
+  expect([...view.container.querySelectorAll('.brk-val')].map(e => e.textContent)).toEqual(['$0.00','Unpriced']);
+  for (const text of ['3 turns have no price', 'Missing prices in this period',
+   'Spend unavailable without prices', 'Chat ranking unavailable without prices']) {
+   expect(screen.getByText(text)).toBeTruthy();
+  }
+ });
  it('shows unavailable provider data separately from zero usage', async () => {
   api.summary.mockResolvedValue(null); api.providers.mockRejectedValue(new Error('offline'));
   render(StatsCard);

@@ -202,7 +202,8 @@ export interface V2SessionState {
 	 *  attempt, so it never moves this.
 	 *  Optional so a cached state from before the field reads as 0. */
 	attemptStartSeq?: number;
-	attemptPrices?: Record<number, { missing: boolean; cost: number }>;
+	/** Billable calls span tool results and retries. Reset on start/terminal, not on prose boundaries. */
+	runPrices?: Record<number, { missing: boolean; cost: number }>;
 	/** A compaction of the main conversation in progress (`running`) or one
 	 *  that just failed (`failed`), from `system.compaction_status`. Shown as
 	 *  "Compacting context…" where the working indicator lives. Cleared by the
@@ -692,7 +693,7 @@ function answeredModel(state: V2SessionState): { metadata?: { model: string } } 
 
 /** Mark `seq` as the end of a model attempt's streamed output. */
 function markAttemptBoundary(state: V2SessionState, seq: number): V2SessionState {
-	return state.attemptStartSeq === seq ? state : { ...state, attemptStartSeq: seq, attemptPrices: undefined };
+	return state.attemptStartSeq === seq ? state : { ...state, attemptStartSeq: seq };
 }
 
 /** What a dropped attempt had streamed, kept on its retry card. */
@@ -1298,18 +1299,18 @@ function obj(v: unknown): Record<string, unknown> | undefined {
 function recordCallPrice(state: V2SessionState, usage: unknown): V2SessionState {
 	const call = obj(usage);
 	const index = call?.model_call_index;
-	if (!call || typeof index !== 'number' || state.attemptPrices?.[index]) return state;
+	if (!call || typeof index !== 'number' || state.runPrices?.[index]) return state;
 	const price = { missing: call.cost_unpriced === true, cost: typeof call.cost_usd === 'number' ? call.cost_usd : 0 };
-	return { ...state, attemptPrices: { ...state.attemptPrices, [index]: price } };
+	return { ...state, runPrices: { ...state.runPrices, [index]: price } };
 }
 
 /** Price information belongs only on this attempt's last reply. A wake or
  * tool-only turn must never mark a previous answer as unpriced. */
 function withMissingPrice(state: V2SessionState, usage: unknown): V2SessionState {
 	let totals = obj(usage);
-	if (state.attemptPrices) {
-		const calls = Object.values(state.attemptPrices);
-		state = { ...state, attemptPrices: undefined };
+	if (state.runPrices) {
+		const calls = Object.values(state.runPrices);
+		state = { ...state, runPrices: undefined };
 		if (totals?.cost_unpriced == null && calls.some((c) => c.missing)) {
 			totals = { cost_unpriced: true, total_cost_usd: calls.reduce((sum, c) => sum + c.cost, 0) };
 		}
@@ -1600,7 +1601,7 @@ function reduceInternal(
 				messages,
 				mayHaveLiveRetry,
 				attemptStartSeq: seq,
-				attemptPrices: undefined,
+				runPrices: undefined,
 				pendingAgentWake: (event.source === 'agent_message' || event.source === 'promotion') && !sessionActive,
 				isStreaming: true,
 				parked: false,
