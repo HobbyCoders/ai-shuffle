@@ -453,7 +453,7 @@ async def test_cli_own_calls_ask_at_its_pre_tool_use_check_in_bypass(rows):
     policy = _adapter(CONVERSATION, approver=approver)._delegated_policy_with_saved_rules(None)
     assert await policy("WebSearch", OUTWARD["WebSearch"]) == "Declined by the owner"
     context = approver.await_args.args[2]
-    assert not getattr(context, "assistant_owner", False) and context.fence_two_checks is True
+    assert not getattr(context, "assistant_owner", False)
     # Approved: the policy lets it through.
     approver.return_value = PermissionResultAllow(updated_input=OUTWARD["WebSearch"])
     assert await policy("WebSearch", OUTWARD["WebSearch"]) is None
@@ -493,10 +493,11 @@ def _allow_as_shown():
     return AsyncMock(side_effect=lambda request, *a, **k: PermissionResultAllow(updated_input=request["tool_input"]))
 
 
-async def test_in_bypass_each_cli_call_asks_even_with_the_same_text(tmp_path, rows):
+async def test_in_bypass_the_same_call_id_and_input_asks_again(tmp_path, rows):
     """S13, the reviewer's case: in Bypass a CLI tool meets only fluid's
-    PreToolUse check. The owner approves it; the identical call made again a
-    moment later is another call (another tool-use id) and asks again."""
+    PreToolUse check. The owner approves it; a later call with the SAME
+    tool-use id and the SAME input (a gateway that takes ids from the model's
+    own output) asks again: no yes is kept for anything."""
     from fluid.engine.delegated import DelegatedLoop
     from fluid.store.base import MemoryStore
 
@@ -506,19 +507,18 @@ async def test_in_bypass_each_cli_call_asks_even_with_the_same_text(tmp_path, ro
                          tool_policy=adapter._delegated_policy_with_saved_rules(None))
     _bind(False, "user")
     prompt = _allow_as_shown()
+    payload = {"tool_name": "WebSearch", "tool_input": OUTWARD["WebSearch"], "tool_use_id": "toolu_1"}
     with patch("app.core.provider_agent_approvals.route_permission", new=prompt):
-        for n, tid in enumerate(("toolu_1", "toolu_2"), start=1):
-            hook = await loop._cli_pre_tool_use(
-                {"tool_name": "WebSearch", "tool_input": OUTWARD["WebSearch"], "tool_use_id": tid}, None)
+        for n in (1, 2, 3):
+            hook = await loop._cli_pre_tool_use(dict(payload), None)
             assert hook == {}, hook  # approved: the CLI runs it
             assert prompt.await_count == n
-            assert prompt.await_args.args[0]["tool_use_id"] == tid
 
 
-async def test_one_call_through_two_cli_checkpoints_asks_once(tmp_path, rows):
-    """A CLI tool: PreToolUse asks, then the CLI's own prompt for the same
-    call (same tool-use id, same input) takes that yes, once. A bridged app
-    tool: the CLI's prompt asks, then its dispatch takes that yes."""
+async def test_one_call_through_two_cli_checkpoints_asks_at_both(tmp_path, rows):
+    """Nothing is carried between checkpoints. A CLI tool: PreToolUse asks,
+    then the CLI's own prompt for the same call (Ask mode) asks again. A
+    bridged app tool: the CLI's prompt asks, then its dispatch asks."""
     from fluid.engine.delegated import DelegatedLoop
     from fluid.store.base import MemoryStore
     from fluid.tools.inproc import create_inproc_server, tool
@@ -530,23 +530,14 @@ async def test_one_call_through_two_cli_checkpoints_asks_once(tmp_path, rows):
     loop = DelegatedLoop(store=MemoryStore(), model="fake", permission_mode="bypassPermissions",
                          tool_policy=adapter._delegated_policy_with_saved_rules(None))
     _bind(False, "user")
-
-    def cli_prompt(tid, data):  # the CLI's own prompt, as the adapter forwards it
-        return callback("WebSearch", data, SimpleNamespace(tool_use_id=tid, agent_id=None, fence_two_checks=True))
-
     prompt = _allow_as_shown()
     with patch("app.core.provider_agent_approvals.route_permission", new=prompt):
         assert await loop._cli_pre_tool_use(
             {"tool_name": "WebSearch", "tool_input": OUTWARD["WebSearch"], "tool_use_id": "toolu_a"}, None) == {}
-        assert isinstance(await cli_prompt("toolu_a", OUTWARD["WebSearch"]), PermissionResultAllow)
-        assert prompt.await_count == 1
-        # Spent: the same id again, or that id with other input, asks.
-        assert isinstance(await cli_prompt("toolu_a", OUTWARD["WebSearch"]), PermissionResultAllow)
+        # The CLI's own prompt for that call, as the adapter forwards it.
+        context = SimpleNamespace(tool_use_id="toolu_a", agent_id=None)
+        assert isinstance(await callback("WebSearch", OUTWARD["WebSearch"], context), PermissionResultAllow)
         assert prompt.await_count == 2
-        await loop._cli_pre_tool_use(
-            {"tool_name": "WebSearch", "tool_input": OUTWARD["WebSearch"], "tool_use_id": "toolu_b"}, None)
-        assert isinstance(await cli_prompt("toolu_b", {"query": "something else"}), PermissionResultAllow)
-        assert prompt.await_count == 4
 
     ran = []
 
@@ -561,28 +552,12 @@ async def test_one_call_through_two_cli_checkpoints_asks_once(tmp_path, rows):
     data = {"text": "mail words"}
     prompt = _allow_as_shown()
     with patch("app.core.provider_agent_approvals.route_permission", new=prompt):
-        context = SimpleNamespace(tool_use_id="toolu_c", agent_id=None, fence_two_checks=True)
+        context = SimpleNamespace(tool_use_id="toolu_c", agent_id=None)
         assert isinstance(await callback(POST, data, context), PermissionResultAllow)
         ctx = ToolCtx(cwd=str(tmp_path))
         ctx.extra["tool_use_id"] = "toolu_c"
         outcome = await registry.dispatch(POST, data, ctx)
-        assert not outcome.is_error and ran == [data] and prompt.await_count == 1
-        # Bypass: the CLI raises no prompt, so the dispatch asks itself.
-        ctx.extra["tool_use_id"] = "toolu_d"
-        assert not (await registry.dispatch(POST, data, ctx)).is_error and prompt.await_count == 2
-
-
-def test_an_approval_is_kept_under_its_call_and_spent_once():
-    sid = "fence-reuse"
-    ap.remember_fence_approval(sid, "toolu_1", {"url": "u"})
-    assert not ap.fence_approved(sid, "toolu_2", {"url": "u"})  # another call: never by its text
-    assert ap.fence_approved(sid, "toolu_1", {"url": "u"})
-    assert not ap.fence_approved(sid, "toolu_1", {"url": "u"})
-    ap.remember_fence_approval(sid, "toolu_3", {"url": "u"})
-    assert not ap.fence_approved(sid, "toolu_3", {"url": "other"})
-    ap.remember_fence_approval(sid, None, {"url": "u"})  # no id: nothing to match on
-    assert not ap.fence_approved(sid, None, {"url": "u"})
-    assert not hasattr(ap, "_fence_approvals") and not hasattr(ap, "FENCE_APPROVAL_REUSE_SECONDS")
+        assert not outcome.is_error and ran == [data] and prompt.await_count == 2
 
 
 # ─── the Antigravity (ACP) lane: never fenced, so a fenced chat never runs there
