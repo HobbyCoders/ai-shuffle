@@ -24,7 +24,7 @@ STATUSES = ("pending", "in_progress", "blocked", "completed", "cancelled")
 ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
 # Only the decision to plan is eager. Mechanics and store boundaries live in
 # the deferred tool help, loaded before use on either harness leg.
-GUIDANCE = "For ~5+ real steps or multi-turn use Plan; else skip."
+GUIDANCE = "Use Plan when tracking progress or dependencies would help; skip it for simple work."
 
 
 def guidance(tools=None):

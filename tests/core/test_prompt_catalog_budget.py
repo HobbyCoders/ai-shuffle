@@ -62,6 +62,21 @@ DEFERRED_DOC_BUDGETS = {
 }
 
 
+@pytest.mark.parametrize("native", [True, False], ids=["native", "delegated"])
+def test_planning_and_sizing_have_one_owner_and_no_numeric_targets(native):
+    from fluid.tools.fragments import DELEGATION_SIZING
+
+    compiled, _, specs = compile_fixture(native=native)
+    assert compiled.text.count(DELEGATION_SIZING) == 1
+    assert compiled.text.count("when tracking progress or dependencies would help") == 1
+    assert "~5+ real steps" not in compiled.text
+    assert "one browser_navigate" not in compiled.text
+    for name in ("createAutomation", "updateAutomation"):
+        properties = next(s.input_schema["properties"] for s in specs if s.name.endswith("__" + name))
+        assert "counts model calls" in properties["max_turns"]["description"]
+        assert "not a hard spending cap" in properties["max_cost_per_run"]["description"]
+
+
 def test_tool_docs_stay_within_their_ceilings():
     from app.core.provider.fluid_tool_bridge import NATIVE_EAGER_TOOLS
     from scripts.measure_prompt_catalog import measure

@@ -94,21 +94,19 @@ _TARGET_PHRASES = re.compile(
 def test_delegation_limits_read_as_ceilings_not_targets() -> None:
     """Issue #1606: stating the real limits must not invite 64-worker plans.
 
-    Sizing comes from the work, the maxima are ceilings, and the typical
-    ranges stay far below them so no number near the ceiling becomes an
-    anchor.
+    Size by independent work, not numeric examples that become targets.
     """
     from fluid.tools.builtins import swarm, task
     from fluid.tools.fragments import DELEGATION_SIZING, SWARM_ROUTING
 
+    assert len(DELEGATION_SIZING) <= 320
+    assert "Typical sizes" not in DELEGATION_SIZING
     sizing_rules = (
-        "one worker per genuinely independent unit of work",
-        "Prefer fewer, larger assignments over many tiny ones",
-        "shares files or needs sequential decisions in one assignment",
-        "do it yourself or use one worker",
-        "Typical sizes:",
+        "Work solo unless independent work or context isolation",
+        "When delegation is allowed",
+        "fewer, larger assignments",
+        "shared files or sequential decisions together",
         "safety ceilings, not targets",
-        "never add workers to approach them",
     )
     for rule in sizing_rules:
         assert rule in DELEGATION_SIZING
@@ -123,8 +121,7 @@ def test_delegation_limits_read_as_ceilings_not_targets() -> None:
     assert (swarm_text + task.describe(frozenset({"Task", "Swarm"}))).count(DELEGATION_SIZING) == 1
     assert "at most 64 tasks; that is a ceiling, not a target" in swarm_text
 
-    # Ranges are spelled out and stay far below every maximum: no digits
-    # in the shared routing text beyond the "3+" Swarm threshold.
+    # No numeric sizing anchors beyond the "3+" Swarm routing threshold.
     assert re.findall(r"\d+", SWARM_ROUTING) == ["3"]
     assert re.search(r"\b(?:twenty|thirty|forty|fifty|sixty)", SWARM_ROUTING, re.I) is None
     for text in (SWARM_ROUTING, swarm_text, task.describe(frozenset({"Task"}))):

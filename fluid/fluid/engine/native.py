@@ -4285,6 +4285,8 @@ class NativeLoop(BackgroundLifecycleMixin):
         the usage breakdown uses, so the trigger and the report agree."""
         total = estimate_tokens_of_text(self.system)
         total += self._resume_clock_tokens()
+        if note := self._final_call_note():
+            total += estimate_tokens_of_messages([note])
         for api in self._tools_api():
             try:
                 total += estimate_tokens_of_text(json.dumps(api))
@@ -4535,6 +4537,9 @@ class NativeLoop(BackgroundLifecycleMixin):
             self._request_views[sid] = in_view
             self._prune_nested_injected(history)
             history = settle_pointers(history, in_view)
+            if note := self._final_call_note():
+                # Request-only: the next turn has its own allowance.
+                history = [*history, note]
             projected_prompt = self._estimate_request_input_tokens(history)
             drops_sticky = self._drops_sticky_on_empty()
             call_was_sticky = not self._sticky_poisoned and (
@@ -5571,6 +5576,22 @@ class NativeLoop(BackgroundLifecycleMixin):
         thinking = self._session_thinking.get(sid) if sid else None
         effort = thinking.get("effort") if isinstance(thinking, dict) else None
         return effort if isinstance(effort, str) else None
+
+    def _final_call_note(self) -> Message | None:
+        # The cap is checked before tool dispatch, not just before the next
+        # request. Warn only at that boundary, never count down in the prefix.
+        if (self.max_model_calls_per_turn != self._turn_model_calls + 1
+                or not self._tools_api()):
+            return None
+        return Message(
+            role="user",
+            content=[Text(
+                "<system-reminder>\nFinal model call this turn. Tool requests will not run. "
+                "Answer from available evidence and name anything unfinished or unverified.\n"
+                "</system-reminder>"
+            )],
+            provider_meta={HARNESS_NOTE_META_KEY: True, CACHE_VOLATILE_META_KEY: True},
+        )
 
     def _resume_clock_note(self) -> Message:
         assert self._resume_environment is not None

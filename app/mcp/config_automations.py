@@ -144,6 +144,12 @@ def _create_automation_tools(is_admin: bool, project_id: Optional[str]) -> list:
 
     # -- createAutomation -------------------------------------------------
 
+    turn_limit = (
+        "Run limit. On Fluid native this counts model calls, including the final "
+        "answer. One call allows text only; tools need another call for results."
+    )
+    cost_limit = "USD warning threshold checked after the run, not a hard spending cap."
+
     @tool(
         "createAutomation",
         "Create a scheduled automation that runs a Claude prompt on a cron schedule, "
@@ -188,7 +194,7 @@ def _create_automation_tools(is_admin: bool, project_id: Optional[str]) -> list:
                 },
                 "max_turns": {
                     "type": "integer",
-                    "description": "Maximum conversation turns per run (default 1).",
+                    "description": turn_limit + " Default: 1.",
                 },
                 "timeout_seconds": {
                     "type": "integer",
@@ -196,7 +202,7 @@ def _create_automation_tools(is_admin: bool, project_id: Optional[str]) -> list:
                 },
                 "max_cost_per_run": {
                     "type": "number",
-                    "description": "Maximum cost in USD per run (strongly recommended).",
+                    "description": cost_limit,
                 },
                 "max_cost_per_day": {
                     "type": "number",
@@ -432,9 +438,9 @@ def _create_automation_tools(is_admin: bool, project_id: Optional[str]) -> list:
                 "description": {"type": "string"},
                 "prompt": {"type": "string"},
                 "profile_id": {"type": "string"},
-                "max_turns": {"type": "integer"},
+                "max_turns": {"type": "integer", "description": turn_limit},
                 "timeout_seconds": {"type": "integer"},
-                "max_cost_per_run": {"type": "number"},
+                "max_cost_per_run": {"type": "number", "description": cost_limit},
                 "max_cost_per_day": {"type": "number"},
                 "max_runs_per_day": {"type": "integer"},
                 "requires_approval": {"type": "boolean"},
