@@ -1130,6 +1130,26 @@ async def test_a_costless_snapshot_read_first_does_not_hide_the_paid_call(
     assert figure(task) == pytest.approx(0.6)  # Interrupted: an earlier attempt.
 
 
+async def test_an_auxiliary_booking_beside_an_interrupted_attempt_names_no_run(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+) -> None:
+    import json
+
+    from app.db import analytics
+
+    task = await handoff_task(chat, handoff_budget_usd=1)
+    [row] = await started_handoffs(task)
+    sid = row["session_id"]
+    turn, run = attempt(sid, row["start_turn_id"], "runner-before-restart", call(0.6))
+    restart(run)
+    again, _ = attempt(sid, turn["id"], "runner-after-restart", call(0.2))
+    book(sid, again, 0.2)
+    end(again)
+    # A native checkpoint's booking: its key's third part is an integer, not a run.
+    assert analytics.settle_turn_usage(sid, json.dumps(["fluid_auxiliary", "sdk-" + sid, 17]), cost_usd=0.05)
+    assert figure(task) == pytest.approx(0.85)
+
+
 async def test_clearing_a_chat_keeps_its_interrupted_spend_in_the_figure(
     owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
 ) -> None:

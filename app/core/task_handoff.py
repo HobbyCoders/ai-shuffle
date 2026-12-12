@@ -581,13 +581,16 @@ def _unbooked_earlier(session_id: str, current: set[str], conn: Any = None) -> f
         c = db.cursor()
         c.execute("SELECT settlement_key FROM usage_log WHERE session_id=%s"
                   " AND settlement_key IS NOT NULL", (session_id,))
-        skip = set(current)
+        skip = {run for run in current if isinstance(run, str) and run}
         for row in c.fetchall():
             try:
-                skip.add(json.loads(row["settlement_key"])[2])
-            except (ValueError, TypeError, IndexError, KeyError):
+                key = json.loads(row["settlement_key"])
+            except (ValueError, TypeError):
                 continue
-        skip.discard(None)
+            # Only a turn's key ([session, turn, run, start]) names a run; an
+            # auxiliary booking (["fluid_auxiliary", sdk session, n]) does not.
+            if isinstance(key, list) and len(key) == 4 and isinstance(key[2], str) and key[2]:
+                skip.add(key[2])
         not_in = f" AND run_id NOT IN ({','.join(['%s'] * len(skip))})" if skip else ""
         c.execute("SELECT run_id, payload FROM session_events WHERE session_id=%s"
                   " AND event_type='turn.usage' AND run_id IS NOT NULL" + not_in, (session_id, *skip))
