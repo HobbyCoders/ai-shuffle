@@ -61,7 +61,7 @@ Preparing an action and deciding one you typed are not asked about a second time
 
 Google sometimes holds messages back from apps. When it does, your agent says how many threads were withheld and why. It never reports them as no mail.
 
-Once you are signed in, your agent's conversation and its duties read and draft mail through Google only. They do not switch back to the Gmail connector to read what Google withheld, and they do not draft through the connector either. Right after a sign-in or a restart, when Google cannot be reached, or when Google changed a mail tool so the app switched it off, the mail tools say so. Signing out hands mail back to the Gmail connector. An alert you set up on the Gmail connector itself still watches your inbox through the connector.
+Once you are signed in, your agent's conversation and its duties read and draft mail through Google only. They do not switch back to the Gmail connector to read what Google withheld, and they do not draft through the connector either. Sending, replying and moving mail to Trash are not prepared through the connector either: a reply or a new email is written as a Gmail draft first, and a message you want gone you move to Trash in Gmail yourself. Right after a sign-in or a restart, when Google cannot be reached, or when Google changed a mail tool so the app switched it off, the mail tools say so. Signing out hands mail back to the Gmail connector. An alert you set up on the Gmail connector itself still watches your inbox through the connector.
 
 | Google's reason | What it means |
 | --- | --- |

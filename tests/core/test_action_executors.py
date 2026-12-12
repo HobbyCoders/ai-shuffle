@@ -38,7 +38,13 @@ from app.db import agent_actions as store
 from app.db import database
 from app.db.base import get_db
 from app.network import engine
+from tests.core.test_action_tools import DANA, _value, owner_turn, prepare_here
+from tests.core.test_duty_runs import allow as allow
+from tests.core.test_duty_runs import agent_id, fire, make_duty, outcome_tool, pending_event, run_turn
+from tests.core.test_duty_runs import stops as stops
 from tests.core.test_owner_agent import agent_env as agent_env
+from tests.core.test_watch_duties import chat as chat
+from tests.core.test_watches import owner as owner
 
 MAILBOX = "support@example.com"
 CID = "gm-test-1"
@@ -1201,6 +1207,107 @@ async def test_the_send_is_posted_again_only_after_a_complete_401(
         assert server.posts == len(statuses) and _row(action)["status"] == outcome
     finally:
         server.close()
+
+
+# ---------------------------------------------------------------------------
+# While Google serves mail, nothing prepares through the connector
+# ---------------------------------------------------------------------------
+
+CONNECTOR_KINDS = {"mail.send": SEND, "mail.reply": {"message_id": "m1", "body": "Hi Dana, here it is."},
+                   "mail.trash": {"message_id": "m1"}}
+
+
+def _google_signed_in() -> None:
+    """A stored Google grant, as a sign-in writes it (no capabilities, so no probe)."""
+    from app.core.google_workspace import grant
+
+    grant.save(grant.Grant(client_id="cid", refresh_token="r", email=MAILBOX))
+
+
+@pytest.fixture
+def connector_reads(monkeypatch: MonkeyPatch) -> list[str]:
+    """Every connector call and connector-row read the executors make (and a key to seal a grant with)."""
+    from cryptography.fernet import Fernet
+
+    from app.core import encryption
+
+    monkeypatch.setattr(encryption, "_encryption_key", Fernet.generate_key())
+    seen: list[str] = []
+    real_call, real_rows = action_executors._call, action_executors._gmail_rows
+
+    async def call(instance: Any, helper: str, params: dict[str, Any], action_id: str) -> dict[str, Any]:
+        seen.append(helper)
+        return await real_call(instance, helper, params, action_id)
+
+    def rows() -> list[dict[str, Any]]:
+        seen.append("connector rows")
+        return real_rows()
+
+    monkeypatch.setattr(action_executors, "_call", call)
+    monkeypatch.setattr(action_executors, "_gmail_rows", rows)
+    return seen
+
+
+@pytest.mark.parametrize("kind", list(CONNECTOR_KINDS))
+async def test_with_google_signed_in_no_connector_kind_prepares_or_reads_the_connector(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, gmail: Any,
+    connector_reads: list[str], kind: str, monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(engine, "cached_context", lambda: SimpleNamespace(device_id="dev_home"))
+    _conn, service = gmail
+    service.store["m1"] = inbox_message("m1")
+    _google_signed_in()
+    args = {"kind": kind, "payload": dict(CONNECTOR_KINDS[kind]), "summary": DANA, "why": "asked"}
+    owner_turn(chat, "deal with Dana's mail")
+    error, in_conversation = await prepare_here(chat, **args)  # The agent's (fenced) conversation.
+    watch = await make_duty(chat)
+    ev = await fire(watch, pending_event(watch))
+    run_turn(ev)
+    run_error, in_run = _value(await outcome_tool(ev, watch)["PrepareAction"].handler(args))  # A duty's run.
+    for refused, said in ((error, in_conversation), (run_error, in_run)):
+        assert refused and "Mail goes through your Google sign-in on this worker" in said, said
+        assert ("move it to Trash in Gmail" in said) == (kind == "mail.trash")
+        assert ("create_draft" in said) == (kind != "mail.trash")
+    assert connector_reads == [] and service.sent == [] and service.trashed == []
+    assert store.list_for_agent(agent_id()) == []
+
+
+async def test_without_a_google_sign_in_the_connector_kinds_prepare_as_before(
+    agent: dict[str, Any], gmail: Any, connector_reads: list[str],
+) -> None:
+    _conn, service = gmail
+    service.store["m1"] = inbox_message("m1")
+    for kind, payload in CONNECTOR_KINDS.items():
+        action = await _prepare(agent, kind, dict(payload), key=kind)
+        assert action["provider"] == "gmail_connector" and action["status"] == "waiting", kind
+    assert "connector rows" in connector_reads and "read_message" in connector_reads
+
+
+async def test_an_edit_of_a_connector_card_after_google_sign_in_is_refused(
+    agent: dict[str, Any], gmail: Any, connector_reads: list[str],
+) -> None:
+    _conn, service = gmail
+    action = await _prepare(agent, "mail.send", dict(SEND))
+    _google_signed_in()
+    connector_reads.clear()
+    with pytest.raises(agent_actions.DecideRefused, match="Google sign-in"):
+        await agent_actions.decide(action["id"], "approve", via="app", expected_hash=action["payload_hash"],
+                                   edited_payload={**action["payload"], "body": "Hello Dana."})
+    assert connector_reads == [] and service.sent == [] and _row(action)["status"] == "waiting"
+
+
+async def test_an_unreadable_mail_backend_refuses_before_the_connector(
+    agent: dict[str, Any], gmail: Any, connector_reads: list[str], monkeypatch: MonkeyPatch,
+) -> None:
+    from app.core import google_workspace
+
+    def unreadable() -> str:
+        raise RuntimeError("settings table locked")
+
+    monkeypatch.setattr(google_workspace, "mail_backend", unreadable)
+    with pytest.raises(ValueError, match="Google sign-in"):
+        await _prepare(agent, "mail.trash", {"message_id": "m1"})
+    assert connector_reads == []
 
 
 def test_register_all_registers_the_mail_kinds(monkeypatch: MonkeyPatch) -> None:

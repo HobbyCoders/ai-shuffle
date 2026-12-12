@@ -590,7 +590,9 @@ def list_open(session_id: str | None) -> dict[str, Any]:
 _PREPARE_SCHEMA = {
     "type": "object",
     "properties": {
-        "kind": {"type": "string", "description": "mail.reply, mail.send, mail.trash, ..."},
+        "kind": {"type": "string",
+                 "description": "mail.reply, mail.send (with Google mail: payload {draft_id} from create_draft), "
+                                "mail.trash (old Gmail connection only), ..."},
         "payload": {"type": "object",
                     "description": "The exact content to send (to, subject, body, ...); the app "
                                    "replays it unchanged."},
