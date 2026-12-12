@@ -46,12 +46,54 @@ def _local_path():
     return Path(__file__).resolve().parents[2] / 'downloads' / 'cloudflared' / VERSION / executable
 
 
+def _windows_desktop():
+    return sys.platform == 'win32' and os.environ.get('SHUFFLE_DESKTOP') == '1'
+
+
 def find_executable():
-    installed = shutil.which('cloudflared')
-    if installed:
-        return installed
+    # Discovery also serves status polls. Never copy or hash a binary here.
+    if not _windows_desktop():
+        installed = shutil.which('cloudflared')
+        if installed:
+            return installed
     local = _local_path()
     return str(local) if local.is_file() and os.access(local, os.X_OK) else None
+
+
+def _verified(path, digest):
+    if path.is_symlink() or not path.is_file():
+        return False
+    with path.open('rb') as binary:
+        return hashlib.file_digest(binary, 'sha256').hexdigest() == digest
+
+
+def launch_executable():
+    """Keep Windows Firewall's program path stable across desktop updates."""
+    if not _windows_desktop():
+        return find_executable()
+
+    from app.core.private_storage import protect_private_path
+
+    # The launcher supplies a per-profile data directory outside the revision.
+    # Never fall back to PATH or an unchecked binary on a verification failure.
+    data = Path(os.environ['DATA_DIR'])
+    if not data.is_absolute():
+        raise ValueError('Desktop cloudflared requires an absolute data directory')
+    directory = data / 'cloudflared'
+    directory.mkdir(exist_ok=True)
+    protect_private_path(directory, directory=True)
+    target = directory / 'cloudflared.exe'
+    digest = _DIGESTS[_asset()]
+    if not _verified(target, digest):
+        # Check the staged bytes, not just the source. A failed upgrade or
+        # rollback must not replace the previous executable with a partial copy.
+        with tempfile.TemporaryDirectory(prefix='.install-', dir=directory) as temporary:
+            staged = Path(temporary) / target.name
+            shutil.copyfile(_local_path(), staged)
+            if not _verified(staged, digest):
+                raise RuntimeError('Bundled cloudflared checksum did not match the pinned release')
+            os.replace(staged, target)
+    return str(target)
 
 
 def install(*, force_local=False):

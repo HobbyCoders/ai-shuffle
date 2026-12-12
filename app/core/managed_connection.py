@@ -412,8 +412,10 @@ async def supervise():
                 else:
                     credentials = await run_sync(_credentials)
                     if credentials and generation == _generation:
+                        executable = await asyncio.to_thread(cloudflared.launch_executable)
+                        if generation != _generation:
+                            continue
                         token, _url = credentials
-                        executable = cloudflared.find_executable()
                         if not executable:
                             raise ValueError('Connector unavailable')
                         # Keep all application/provider secrets out of the child environment.

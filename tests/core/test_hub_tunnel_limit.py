@@ -109,6 +109,7 @@ def supervisor(monkeypatch):
     monkeypatch.setattr(managed, '_url', None)
     monkeypatch.setattr(managed, '_refusal', None)
     monkeypatch.setattr(managed.cloudflared, 'find_executable', lambda: '/usr/local/bin/cloudflared')
+    monkeypatch.setattr(managed.cloudflared, 'launch_executable', lambda: '/verified/cloudflared')
     monkeypatch.setattr(managed.encryption, 'is_encryption_ready', lambda: True)
     monkeypatch.setattr(managed, '_pending', lambda: None)
     monkeypatch.setattr(managed.mobile_hub, 'get_binding', lambda: dict(BINDING, linked_by=managed._owner()))
