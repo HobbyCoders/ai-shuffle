@@ -49,7 +49,7 @@ await runJourney({
 	cases: [
 		{
 			name: 'short',
-			viewports: ['desktop'],
+			viewports: ['desktop', 'phone'],
 			throttles: ['fast'],
 			async setup(ctx) {
 				await openNewChat(ctx);
@@ -61,6 +61,9 @@ await runJourney({
 					replyText: 'Fake AI here',
 					messagesAtLeast: 2
 				});
+				// The scripted model sends tokens but supplies no price. Check the
+				// real event → ledger → footer path, not injected message metadata.
+				await ctx.page.locator('.ameta').getByText('Unpriced', { exact: true }).waitFor({ timeout: 8000 });
 			},
 			verify: ({ recording }) => expectStopFollowsStreaming(recording, { from: markTime(recording, 'send') })
 		}

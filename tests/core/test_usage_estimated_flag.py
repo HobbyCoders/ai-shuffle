@@ -27,6 +27,15 @@ def _terminal_usage(adapter: HarnessAdapter, event) -> dict:
     return result.usage
 
 
+def test_missing_cost_is_not_a_free_call():
+    for cost in (None, 0.0, 0.002):
+        adapter = HarnessAdapter()
+        adapter._translate(_usage(1, cost_usd=cost))
+        done = TurnComplete(session_id="engine-s", turn_id="t1", stop_reason="end_turn",
+                            num_model_calls=1, usage={"input_tokens": 100}, cost_usd=cost)
+        assert _terminal_usage(adapter, done)["cost_unpriced"] is (cost is None)
+
+
 def test_one_estimated_call_marks_the_call_and_the_turn_total():
     adapter = HarnessAdapter()
     [measured] = adapter._translate(_usage(1))

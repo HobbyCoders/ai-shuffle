@@ -582,13 +582,18 @@ def test_windows_cli_requires_git_bash(monkeypatch, tmp_path):
 @pytest.mark.parametrize(("command", "rc"), [
     ("bash -c 'exit 3' | tail -1", 3), ("printf ok | cat", 0), ("yes | head -1", 0),
 ])
-def test_git_bash_tool_shell_without_saved_functions(tmp_path, command, rc):
+@pytest.mark.parametrize("grouped", [False, True])
+def test_git_bash_tool_shell_without_saved_functions(tmp_path, command, rc, grouped):
     snapshot = tmp_path / "empty"
     snapshot.touch()
     startup = tmp_path / "startup script.sh"
     value = shell.bash_env_value(startup.as_posix())
     startup.write_bytes(shell.pipeline_report_bash_env(value, direct=True).encode())
     line = cli_line(Path(snapshot.as_posix()), command, tmp_path / "cwd")
+    if grouped:  # Windows CLI 2.1.346; Linux bash takes the fallback.
+        line = line.replace(" && eval ", " && { eval ").replace(
+            " && pwd -P >| ", "; } && { case ${PWD-} in /?|/?/*|//*) false;; esac && pwd -PW 2>/dev/null >| ")
+        line += " || pwd -P >| " + shlex.quote(str(tmp_path / "cwd")) + "; }"
     result = subprocess.run([BASH, "-c", line.replace("\\", "/")],
                             env=base_env(BASH_ENV=value), capture_output=True, timeout=15)
     assert result.returncode == rc, result.stderr

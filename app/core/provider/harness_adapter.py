@@ -564,6 +564,7 @@ class HarnessAdapter:
         # interrupted). Stamped on the turn's terminal usage as
         # ``usage_estimated`` so the booking can mark the row.
         self._turn_usage_estimated: bool = False
+        self._turn_cost_unpriced: bool | None = None
         self._turn_model_calls: int = 0
         # True once a rate-limit reading this turn had its window rejected:
         # the provider's own verdict that a usage allowance is spent, so a
@@ -3490,6 +3491,7 @@ class HarnessAdapter:
         # New turn → new usage roll-up (see _turn_usage_totals).
         self._turn_usage_totals = {}
         self._turn_usage_estimated = False
+        self._turn_cost_unpriced = None
         self._turn_model_calls = 0
         self._turn_call_indices = set()
         self._turn_limit_rejected = False
@@ -4957,6 +4959,8 @@ class HarnessAdapter:
             cache_read_tokens=event.cache_read_tokens,
             cache_creation_tokens=event.cache_creation_tokens,
             cost_usd=event.raw.get("cost_usd") or 0,
+            cost_unpriced=event.raw.get("cost_usd") is None and bool(
+                event.input_tokens or event.output_tokens or event.cache_read_tokens or event.cache_creation_tokens),
             model_calls=1, turn_increment=0, **attribution,
         )
 
@@ -5715,6 +5719,11 @@ class HarnessAdapter:
             # per-field flags.
             if _usage_has_estimate(usage):
                 usage["usage_estimated"] = True
+            # Native calls have their final price here (including an explicit
+            # zero for local models). The delegated CLI prices the turn later.
+            if self._leg() == "native" and any(usage.get(k) for k in self._ROLLUP_USAGE_KEYS[:-1]):
+                usage["cost_unpriced"] = usage.get("cost_usd") is None
+                self._turn_cost_unpriced = bool(self._turn_cost_unpriced or usage["cost_unpriced"])
             # Roll this call into the turn total so an ErrorEvent terminal (which
             # fluid emits with no usage and no cost at all) can still bill what
             # the turn actually spent. Cheap: one dict walk per model call.
@@ -6284,6 +6293,8 @@ class HarnessAdapter:
         remembers them. The key is absent, never False, so a turn whose
         counts are all the provider's own looks exactly as before.
         """
+        if self._turn_cost_unpriced is not None:
+            usage["cost_unpriced"] = self._turn_cost_unpriced
         if self._turn_usage_estimated or _usage_has_estimate(usage):
             usage["usage_estimated"] = True
         return usage
@@ -9989,6 +10000,9 @@ def _delegated_tool_blocks(
                 f"For {purpose}, use {_joined([_bundled_cli_name(t) for t in shown])}. "
                 f"Claude Code's own {_joined(list(cli_tools))} are not available."
             )
+    history = [t for t in ("HistoryExpand", "HistorySearch") if offered(t)]
+    if history:
+        notes.append(f"{', '.join(history)}: use {_joined([_bundled_cli_name(t) for t in history])} exactly.")
     if leg == "claude" and _delegated_names_deferred(options, offered, named, external_servers):
         notes.append(DELEGATED_DEFERRED_RULE)
     if notes:

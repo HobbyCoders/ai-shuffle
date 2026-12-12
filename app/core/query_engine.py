@@ -916,6 +916,8 @@ async def _execute_query_turn(
                     # (the adapter stamps the terminal usage); booked as a
                     # flag on the ledger row, never subtracted.
                     metadata["usage_estimated"] = bool(message.usage.get("usage_estimated"))
+                    if "cost_unpriced" in message.usage:
+                        metadata["cost_unpriced"] = message.usage["cost_unpriced"]
 
     except asyncio.CancelledError:
         # A shutdown ends the provider read, not this turn's persistence tail.
@@ -1771,6 +1773,8 @@ async def _stream_query_turn(
                     # (the adapter stamps the terminal usage); booked as a
                     # flag on the ledger row, never subtracted.
                     metadata["usage_estimated"] = bool(message.usage.get("usage_estimated"))
+                    if "cost_unpriced" in message.usage:
+                        metadata["cost_unpriced"] = message.usage["cost_unpriced"]
 
     except asyncio.CancelledError:
         interrupted = True
@@ -4457,6 +4461,8 @@ async def _stream_to_websocket_turn(
                     # (the adapter stamps the terminal usage); booked as a
                     # flag on the ledger row, never subtracted.
                     metadata["usage_estimated"] = bool(message.usage.get("usage_estimated"))
+                    if "cost_unpriced" in message.usage:
+                        metadata["cost_unpriced"] = message.usage["cost_unpriced"]
 
             else:
                 logger.warning(f"[WS] Unhandled message type: {type(message).__name__}")

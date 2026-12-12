@@ -492,6 +492,8 @@ def attach_cost_metadata(
             }
             # The footer marks estimated turns with a badge; absent when the
             # counts are the provider's own so old clients see no change.
+            if usage.get("cost_unpriced"):
+                metadata["cost_unpriced"] = True
             if usage.get("usage_estimated"):
                 metadata["usage_estimated"] = True
             # Only add cumulative cost to the absolute final message

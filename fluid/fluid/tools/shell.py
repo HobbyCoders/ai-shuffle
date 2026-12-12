@@ -445,6 +445,9 @@ def pipeline_report_bash_env(value: str, *, direct: bool = False) -> str:
     Git Bash need not have a profile to snapshot. Install the same trigger
     directly in the CLI tool shell, not in arbitrary child shells."""
     mark = PIPELINE_REEXEC_MARK
+    # Windows Claude Code 2.1.346 wraps eval in a group and saves a Windows
+    # cwd with a POSIX fallback. Match the literal suffix; never evaluate it.
+    grouped = shlex.quote("; } && { case ${PWD-} in /?|/?/*|//*) false;; esac && pwd -PW 2>/dev/null >| ")
     passthrough = (
         "[[ $# -ne 1 || ${#FUNCNAME[@]} -gt 2 || ${FUNCNAME[1]-main} != main"
         f" || ${{BASH_EXECUTION_STRING-}} == {PIPELINE_SNAPSHOT_MARK}* ]]"
@@ -462,7 +465,8 @@ def pipeline_report_bash_env(value: str, *, direct: bool = False) -> str:
         f"case ${mark} in *:u) \\builtin unset SHLVL ;; *:s*) SHLVL=${{{mark}#*:s}} ;; esac",
         "\\builtin shopt -s expand_aliases",
         f"\\builtin alias eval={shlex.quote(_cli_alias())}",
-        ("elif [[ ${BASH_EXECUTION_STRING-} == *' eval '*' && pwd -P >| '* ]]; then" if direct else
+        ("elif [[ ${BASH_EXECUTION_STRING-} == *' eval '*' && pwd -P >| '* || "
+         f"${{BASH_EXECUTION_STRING-}} == *' eval '*{grouped}* ]]; then" if direct else
          f"elif [[ ${{BASH_EXECUTION_STRING-}} == {PIPELINE_SNAPSHOT_MARK}* ]]; then"),
         "eval() {",
         f"  if {passthrough}; then",
@@ -480,13 +484,15 @@ def pipeline_report_bash_env(value: str, *, direct: bool = False) -> str:
         "      for __fluid_e in \"'\\\"'\\\"'\" \"'\\\\''\"; do",
         "        __fluid_q=\"'${1//\"$__fluid_sq\"/\"$__fluid_e\"}'\"",
         "        for __fluid_r in ' < /dev/null' ''; do",
-        '          __fluid_mid=" eval $__fluid_q$__fluid_r && pwd -P >| "',
+        "          \\builtin local __fluid_end=' && pwd -P >| '",
+        *([f"          [[ $__fluid_line == *{grouped}* ]] && __fluid_end={grouped}"] if direct else []),
+        '          __fluid_mid=" eval $__fluid_q$__fluid_r$__fluid_end"',
         '          __fluid_head=${__fluid_line%%"$__fluid_mid"*}',
         '          __fluid_tail=${__fluid_line#*"$__fluid_mid"}',
         '          if [[ $__fluid_head != "$__fluid_line" && $__fluid_tail != *"$__fluid_mid"*'
         ' && $__fluid_head$__fluid_mid$__fluid_tail == "$__fluid_line" ]]; then',
         f"            __fluid_q+={shlex.quote(_ansi_c_word(chr(10) + PIPELINE_REPORT_CLI_SNIPPET))}",
-        '            __fluid_line="$__fluid_head eval $__fluid_q$__fluid_r && pwd -P >| $__fluid_tail"',
+        '            __fluid_line="$__fluid_head eval $__fluid_q$__fluid_r$__fluid_end$__fluid_tail"',
         "            \\builtin break 2",
         "          fi",
         "        done",

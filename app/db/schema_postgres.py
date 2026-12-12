@@ -22,7 +22,7 @@ from app.db.base import column_exists
 logger = logging.getLogger("app.db.schema_postgres")
 
 # Must match database.py SCHEMA_VERSION
-SCHEMA_VERSION = 97
+SCHEMA_VERSION = 98
 
 
 def session_recall_cache_ready(cursor, *, legacy_only: bool = False) -> bool:
@@ -537,6 +537,7 @@ def create_postgres_schema(cursor: Any) -> None:
             -- estimates in the usage displays. Same guarded ADD COLUMN in
             -- database._run_column_migrations for existing installs.
             usage_estimated BOOLEAN DEFAULT FALSE,
+            cost_unpriced BOOLEAN,
             -- Which provider leg served the turn, captured when it is booked
             -- (app/core/usage_attribution.py). ``provider_type`` is 'claude'
             -- for the native/delegated Claude leg (``provider_id`` NULL),

@@ -144,6 +144,7 @@
 	const maxTopCost = $derived(Math.max(...topSessions.map((s) => s.total_cost_usd), 0.0001));
 	const maxProviderCost = $derived(Math.max(...providers.map((p) => p.total_cost_usd), 0.0001));
 	const provTotals = $derived(providerTotals(providers));
+	const noPrice = $derived(providers.length > 0 && providers.every((p) => p.cost_status === 'unknown'));
 
 	// Spend-over-time bars: a rounded currency scale, a few date ticks, and
 	// today (the range end) drawn at full accent so the one darker bar is named.
@@ -245,7 +246,7 @@
 					<!-- Metric cards -->
 					<div class="metric">
 						<div class="blabel" title="Estimated by this app from token counts and model prices. Provider-reported spend is in the usage popover.">Estimated spend {#if hasEstimates}<UsageEstimatedBadge label="est." />{/if}</div>
-						<div class="bignum">{summary?.total_cost ? formatCost(summary.total_cost) : '$0.00'}</div>
+						<div class="bignum">{noPrice ? 'Unpriced' : formatCost(summary?.total_cost ?? 0)}</div>
 						<div class="bsub">app estimate across {summary?.session_count ?? 0} sessions</div>
 						{#if provTotals.unpriced > 0}
 							<div class="bsub bsub--warn" title="These turns used a model with no known price; their cost is not in this total.">{provTotals.unpriced} {provTotals.unpriced === 1 ? 'turn has' : 'turns have'} no price</div>
@@ -266,8 +267,8 @@
 
 					<div class="metric">
 						<div class="blabel">Avg / session {#if hasEstimates}<UsageEstimatedBadge label="est." />{/if}</div>
-						<div class="bignum">{summary?.average_cost_per_session ? formatCost(summary.average_cost_per_session) : '$0.00'}</div>
-						<div class="bsub">mean estimated spend per session</div>
+						<div class="bignum">{provTotals.unpriced ? '—' : formatCost(summary?.average_cost_per_session ?? 0)}</div>
+						<div class="bsub">{provTotals.unpriced ? 'Missing prices in this period' : 'mean estimated spend per session'}</div>
 					</div>
 
 				</div>

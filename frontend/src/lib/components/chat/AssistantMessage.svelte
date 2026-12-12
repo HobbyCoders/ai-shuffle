@@ -110,7 +110,7 @@
 
 	// Determine if this is a final message with cost/duration metadata (query completion)
 	const hasFinalMetadata = $derived(Boolean(
-		metadata && (metadata.total_cost_usd || metadata.cost_usd || metadata.duration_ms)
+		metadata && (metadata.total_cost_usd || metadata.cost_usd || metadata.cost_unpriced || metadata.duration_ms)
 	));
 
 	// Show Read button only on final messages with content
@@ -804,6 +804,9 @@
 					<span>{formatCost(metadata.total_cost_usd as number)}</span>
 				{:else if metadata?.cost_usd}
 					<span>{formatCost(metadata.cost_usd as number)}</span>
+				{/if}
+				{#if metadata?.cost_unpriced}
+					<span title="No price was available for at least one call. Any amount shown excludes unpriced calls.">{metadata.total_cost_usd || metadata.cost_usd ? 'Partial cost' : 'Unpriced'}</span>
 				{/if}
 				{#if metadata?.duration_ms}
 					<span>{((metadata.duration_ms as number) / 1000).toFixed(1)}s</span>

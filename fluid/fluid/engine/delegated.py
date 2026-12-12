@@ -4738,6 +4738,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                 # with: history already stored, not new calls (#679).
                 continue
 
+            frame = self._replay_filter.fresh_results(frame)
             if frame.get("type") == "result":
                 # A completed CLI result cannot admit an unrequested peer cycle,
                 # even while terminal publication or storage is still pending.

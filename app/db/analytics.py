@@ -75,6 +75,7 @@ class SessionUsageEntry(TypedDict):
     """Per-turn usage entry with cumulative cost."""
     cost_usd: float
     cumulative_cost_usd: float
+    cost_unpriced: bool
     duration_ms: int
     tokens_in: int
     tokens_out: int
@@ -204,7 +205,7 @@ def settle_turn_usage(
     session_id: str, settlement_key: str, *, profile_id=None, model=None,
     tokens_in=0, tokens_out=0, cache_read_tokens=0, cache_creation_tokens=0,
     cost_usd=0, duration_ms=0, model_calls=0, turn_increment=0,
-    usage_estimated=False, provider_id=None, provider_type=None, billing=None,
+    usage_estimated=False, provider_id=None, provider_type=None, billing=None, cost_unpriced=None,
 ) -> bool:
     """Claim an execution attempt and book its ledger/counters in one commit.
 
@@ -228,12 +229,12 @@ def settle_turn_usage(
         cursor.execute(
             "INSERT INTO usage_log (settlement_key, session_id, profile_id, model, "
             "tokens_in, tokens_out, cache_read_tokens, cache_creation_tokens, "
-            "cost_usd, duration_ms, usage_estimated, provider_id, provider_type, billing) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+            "cost_usd, duration_ms, usage_estimated, cost_unpriced, provider_id, provider_type, billing) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
             "ON CONFLICT (settlement_key) DO NOTHING RETURNING id",
             (settlement_key, session_id, profile_id, model, tokens_in or 0,
              tokens_out or 0, cache_read_tokens or 0, cache_creation_tokens or 0,
-             cost_usd or 0, duration_ms or 0, bool(usage_estimated),
+             cost_usd or 0, duration_ms or 0, bool(usage_estimated), cost_unpriced,
              provider_id, provider_type, billing),
         )
         if cursor.fetchone() is None:
@@ -328,7 +329,7 @@ def get_all_session_usage(session_id: str) -> List[SessionUsageEntry]:
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("""
-            SELECT cost_usd, duration_ms, tokens_in, tokens_out, model, usage_estimated
+            SELECT cost_usd, duration_ms, tokens_in, tokens_out, model, usage_estimated, cost_unpriced
             FROM usage_log
             WHERE session_id = %s
             ORDER BY id ASC
@@ -340,7 +341,13 @@ def get_all_session_usage(session_id: str) -> List[SessionUsageEntry]:
         for turn_index, row in enumerate(rows):
             cost = row["cost_usd"] or 0.0
             cumulative_cost += cost
+            # Old Astra rows predate the flag and were booked at zero.
+            missing = row["cost_unpriced"]
+            if missing is None:
+                missing = not cost and row["model"] == "gpt-6.3-astra" and (
+                    row["tokens_in"] or row["tokens_out"])
             result.append({
+                "cost_unpriced": bool(missing),
                 "cost_usd": cost,
                 "cumulative_cost_usd": cumulative_cost,
                 "duration_ms": row["duration_ms"],
@@ -839,7 +846,9 @@ def get_analytics_provider_breakdown(
                     COALESCE(ul.cache_creation_tokens, 0) AS cache_creation,
                     COALESCE(ul.cost_usd, 0) AS cost,
                     CASE WHEN ul.usage_estimated THEN 1 ELSE 0 END AS estimated,
-                    CASE WHEN COALESCE(ul.cost_usd, 0) = 0
+                    CASE WHEN ul.cost_unpriced THEN 1
+                         WHEN ul.cost_unpriced IS NOT NULL THEN 0
+                         WHEN COALESCE(ul.cost_usd, 0) = 0
                           AND COALESCE(ul.tokens_in, 0) + COALESCE(ul.tokens_out, 0)
                               + COALESCE(ul.cache_read_tokens, 0)
                               + COALESCE(ul.cache_creation_tokens, 0) > 0
@@ -894,7 +903,7 @@ def get_analytics_provider_breakdown(
 
         if unpriced == 0:
             cost_status = "estimated"
-        elif unpriced >= query_count:
+        elif unpriced >= query_count and not row["total_cost_usd"]:
             cost_status = "unknown"
         else:
             cost_status = "partial"

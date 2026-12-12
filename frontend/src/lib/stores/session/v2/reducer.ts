@@ -1292,6 +1292,21 @@ function obj(v: unknown): Record<string, unknown> | undefined {
 	return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
 }
 
+/** Price information belongs only on this attempt's last reply. A wake or
+ * tool-only turn must never mark a previous answer as unpriced. */
+function withMissingPrice(state: V2SessionState, usage: unknown): V2SessionState {
+	const totals = obj(usage);
+	if (totals?.cost_unpriced !== true || !state.attemptStartSeq) return state;
+	for (let i = state.messages.length - 1; i >= 0; i--) {
+		const msg = state.messages[i];
+		if ((state.messageOriginSeq.get(msg.id) ?? 0) <= state.attemptStartSeq) break;
+		if (msg.role !== 'assistant' || msg.type !== 'text' || isTranscriptOnlyTurn(msg.turnId)) continue;
+		const metadata = { ...msg.metadata, cost_unpriced: true, total_cost_usd: totals.total_cost_usd };
+		return { ...state, messages: replaceById(state.messages, msg.id, { metadata }) };
+	}
+	return state;
+}
+
 /** A completed turn's output tokens (`turn.completed` usage `tokens_out`), else 0. */
 function turnOutputTokens(usage: unknown): number {
 	const out = obj(usage)?.tokens_out;
@@ -1653,7 +1668,7 @@ function reduceInternal(
 
 		case 'turn.completed': {
 			// A resume that reached the end of a turn got its answer.
-			state = withRetryAnswered(state);
+			state = withMissingPrice(withRetryAnswered(state), event.usage);
 			// turn.completed fires unconditionally when the pump drains — background
 			// work may still remain, in which case the park gate emits turn.parked
 			// right after. Speculatively settle any still-'running' subagent card /
@@ -1742,7 +1757,7 @@ function reduceInternal(
 
 		case 'turn.aborted': {
 			const reason = str(event.reason);
-			let next = dismissProseThrough(closeOpen(state), seq, seq, observe);
+			let next = dismissProseThrough(closeOpen(withMissingPrice(state, event.usage)), seq, seq, observe);
 			if (reason === 'error') {
 				// Both returns below spread `next`, so the failure is recorded once.
 				next = { ...next, turnOutcomes: recordFailure(next.turnOutcomes ?? NO_TURN_OUTCOMES, { turnId: str(event.turn_id), seq }) };

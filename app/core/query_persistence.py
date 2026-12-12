@@ -395,6 +395,7 @@ async def _turn_end_booking(
             "turn_increment": 0 if interrupted or metadata.get("error")
             or metadata.get("is_error") else 1,
             "usage_estimated": bool(metadata.get("usage_estimated")),
+            "cost_unpriced": metadata.get("cost_unpriced"),
         }
     turn_id = settlement_turn_id(settlement_key)
     if turn_id is None:
@@ -420,6 +421,7 @@ async def _turn_end_booking(
         "model_calls": totals["model_calls"],
         "turn_increment": 0,
         "usage_estimated": totals["usage_estimated"],
+        "cost_unpriced": totals.get("cost_unpriced"),
     }
 
 
@@ -515,6 +517,8 @@ def _partial_usage_from_events(session_id: str, turn_id: Optional[str], run_id: 
         totals["cache_creation_tokens"] += _as_int(
             usage.get("cache_creation_input_tokens")
         )
+        if "cost_unpriced" in usage:
+            totals["cost_unpriced"] = bool(totals.get("cost_unpriced") or usage["cost_unpriced"])
         cost = usage.get("cost_usd")
         if isinstance(cost, (int, float)) and not isinstance(cost, bool):
             totals["cost_usd"] += float(cost)
@@ -611,6 +615,7 @@ async def settle_killed_session(
                     model_calls=totals["model_calls"],
                     turn_increment=0,
                     usage_estimated=totals["usage_estimated"],
+                    cost_unpriced=totals.get("cost_unpriced"),
                     **attribution,
                 )
             except Exception:
