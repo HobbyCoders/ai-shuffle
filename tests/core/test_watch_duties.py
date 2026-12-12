@@ -138,10 +138,14 @@ def test_capabilities_are_checked_against_the_vocabulary() -> None:
     ]
     with pytest.raises(ValueError, match="Unknown duty capability: gmail_invoke"):
         duty_capabilities.validate(["gmail_invoke"])
-    for mail in ("mail.read", "mail.draft"):
-        with pytest.raises(ValueError, match="cannot also fetch web pages"):
-            duty_capabilities.validate([mail, "web.fetch"])
-    assert duty_capabilities.validate(["mail.read", "web.search"]) == ["mail.read", "web.search"]
+    # Every capability that sends model-chosen text out is refused next to
+    # mail, calendar or Drive, with the way out: two duties.
+    for data in ("mail.read", "mail.draft", "calendar.read", "drive.read"):
+        for outward in ("web.fetch", "web.search", "github.read"):
+            with pytest.raises(ValueError, match=rf"cannot also search the web.*\({outward}\).*two duties"):
+                duty_capabilities.validate([data, outward])
+    assert duty_capabilities.validate(["files", "web.search", "github.read"]) == [
+        "files", "github.read", "web.search"]
 
 
 def test_creation_and_the_ceiling_share_one_vocabulary(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -151,13 +155,15 @@ def test_creation_and_the_ceiling_share_one_vocabulary(monkeypatch: pytest.Monke
     assert set(duty_capabilities.WORDS) == set(session_modes.WORK_CAPABILITY_TOOLS)
     assert duty_capabilities.CAPABILITIES == tuple(session_modes.WORK_CAPABILITY_TOOLS)
     # The creation check IS the ceiling's: a rule added there applies here too.
-    monkeypatch.setattr(session_modes, "WORK_MAIL_EXCLUDES", frozenset({"web.search"}))
-    with pytest.raises(ValueError, match="cannot also fetch"):
-        duty_capabilities.validate(["mail.read", "web.search"])
+    monkeypatch.setattr(session_modes, "WORK_MAIL_EXCLUDES", frozenset({"web.fetch"}))
+    assert duty_capabilities.validate(["mail.read", "web.search"]) == ["mail.read", "web.search"]
+    with pytest.raises(ValueError, match="cannot also search the web"):
+        duty_capabilities.validate(["mail.read", "web.fetch"])
 
 
 @pytest.mark.parametrize(("changes", "message"), [
-    ({"capabilities": ["mail.read", "web.fetch"]}, "cannot also fetch"),
+    ({"capabilities": ["mail.read", "web.fetch"]}, "cannot also search the web"),
+    ({"capabilities": ["drive.read", "web.search"]}, "Split the work into two duties"),
     ({"capabilities": ["send_email"]}, "Unknown duty capability"),
     ({"model": "not-a-real-model"}, "not a model this install offers"),
     ({"model": ""}, "one model"),
@@ -345,5 +351,5 @@ async def test_the_ceiling_sees_exactly_the_capabilities_the_owner_confirmed(
     fetch = _set_permissions(
         watch["id"], {**watch["permissions"], "capabilities": [*confirmed, "web.fetch"]}
     )
-    with pytest.raises(ValueError, match="cannot also fetch"):
+    with pytest.raises(ValueError, match="cannot also search the web"):
         watches.assert_allowed(watches.metadata(fetch, event))

@@ -542,8 +542,15 @@ def listener_ok(request):
 
 def loopback_request(request):
     """Reject proxy headers too: a local tunnel connector is not a local operator."""
+    return listener_ok(request) and loopback_address(request)
+
+
+def loopback_address(request):
+    """Local ingress, a loopback Host and a loopback peer, and no proxy
+    headers. By address alone: it confers no owner authority (any local
+    program passes it); callers pair it with a credential of their own."""
     if (getattr(request, 'scope', {}).get('shuffle.ingress') != 'local' or
-            any(h in request.headers for h in PROXY_HEADERS) or not listener_ok(request)):
+            any(h in request.headers for h in PROXY_HEADERS)):
         return False
     try:
         host = urlsplit('http://' + request.headers.get('host', '')).hostname

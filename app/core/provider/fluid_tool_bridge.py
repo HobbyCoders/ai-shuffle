@@ -121,6 +121,14 @@ def register_sdk_tools(
 # ToolRegistry with the risk classifications here, so fluid's PermissionEngine
 # gates writes/deletes the way the SDK path's permission callback did.
 
+def _google_read_tools() -> tuple[str, ...]:
+    from app.core.google_workspace.tools import CAPABILITY_TOOLS, STATUS_TOOL
+
+    reads = (name for capability, names in CAPABILITY_TOOLS.items() if capability.endswith(".read")
+             for name in names)
+    return (*reads, STATUS_TOOL)
+
+
 BUILTINS_RISK_MAP: Mapping[str, str] = {
     # The delegated leg's app-memory bridge — same risk fluid assigns the
     # bare-named originals. Explicit memory writes require the write policy.
@@ -183,6 +191,10 @@ BUILTINS_RISK_MAP: Mapping[str, str] = {
     # A workflow of Task dispatches; its status action only reads
     # (BUILTINS_RISK_CLASSIFIERS), as on fluid's own Swarm.
     "Swarm": "write",
+    # Google's read tools and the sign-in status only read
+    # (app/core/google_workspace/tools.py); gmail_create_draft is not here and
+    # keeps the default write gate.
+    **{name: "safe" for name in _google_read_tools()},
 }
 
 # Per-call risk for builtins whose actions differ (``register_sdk_tools``).

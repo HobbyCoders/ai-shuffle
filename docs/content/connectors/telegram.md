@@ -79,6 +79,7 @@ Link your private chat with the bot to your always-on agent, and that chat becom
 - A message Telegram keeps refusing, or one that couldn't be sent within a day (for example while the connection was off), is given up. Everything is still in the app.
 - Photos, files and voice notes can't reach the agent from here yet. Send text.
 - Anyone else who writes to a linked bot gets one line saying this chat takes messages only from its owner. Their messages never reach the agent.
+- If the agent's conversation has read your Google mail, calendar or Drive, its posts and replies here can quote them: this chat is your own window on the conversation, so they are sent without the ask-first question (see [Google Workspace](/docs/connectors/google-workspace)).
 - Send `/agent off` to unlink. Retiring the agent, deleting the connection or moving it to another worker unlinks the chat too; send `/agent` again to link it where the agent runs.
 
 ### Approving from Telegram

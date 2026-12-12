@@ -223,10 +223,11 @@ def request(session_id: str, worker: str, note: str = "") -> Dict[str, Any]:
 
     if archive_guard.is_archived(session_id):
         raise ValueError(archive_guard.refusal("This chat", "be handed off to another worker"))
-    from app.core import task_handoff
+    from app.core import owner_agent, task_handoff
     from app.network.handoff import check_unfinished_wakes
 
     task_handoff.refuse_move(session_id)
+    owner_agent.refuse_move(session_id)  # the agent's chat, or one that held Google's tools
     check_unfinished_wakes(session_id)
     row = resolve_worker(worker)
     _refuse_incapable(session_id, row["device_id"])
@@ -1700,9 +1701,11 @@ async def queue_move(session_id: str, target: str, *, stop: bool = False) -> Dic
     now"). An open approval or access card refuses it, unless the Stop
     dismisses it. Question cards follow the chat once its other work ends.
     """
+    from app.core import owner_agent
     from app.network import runners
     from app.network.handoff import OPEN_PROMPT, check_unfinished_wakes
 
+    await asyncio.to_thread(owner_agent.refuse_move, session_id)
     await asyncio.to_thread(check_unfinished_wakes, session_id)
     current = _active(session_id)
     if current is not None:

@@ -1,0 +1,32 @@
+{
+  "description": "A mail duty's work run on Google's own Gmail tools (#2261 g-access): searches the inbox through gmail_search_threads with a query scripts/devloop/fake_google.py answers as withheld, then posts. The tool result (the withheld sentence) is the app's; the post text is scripted. Put [script:google-mail-run] in a duty's instruction.",
+  "steps": [
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__gmail_search_threads",
+          "input": {
+            "query": "in:inbox newer_than:1d withheld",
+            "pageSize": 20
+          }
+        }
+      ]
+    },
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__DutyOutcome",
+          "input": {
+            "outcome": "post",
+            "text": "Google withheld 4 of today's inbox threads, so I could not read them. Your Workspace admin settings decide this."
+          }
+        }
+      ]
+    },
+    {
+      "text": "Done."
+    }
+  ]
+}

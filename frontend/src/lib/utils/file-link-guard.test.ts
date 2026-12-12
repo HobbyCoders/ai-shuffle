@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({ banner: vi.fn(() => 'banner-id'), dismissLive:
 vi.mock('$lib/stores/notifications', () => ({ notify: { banner: mocks.banner, dismissLive: mocks.dismissLive } }));
 
 import AssistantMessage from '$lib/components/chat/AssistantMessage.svelte';
-import { installFileLinkGuard, workerApiUrl } from './file-link-guard';
+import { installFileLinkGuard, workerApiUrl, workerSignInPage } from './file-link-guard';
 
 const REFUSED = '/api/files/by-path?path=%2Fhome%2Fowner%2Fnotes.txt';
 const REPORT = '/api/files/by-path?path=%2Fwork%2Freport.zip';
@@ -143,7 +143,67 @@ describe('chat file links never navigate the app away', () => {
 	});
 });
 
+describe('the Google sign-in link the agent gives opens a sign-in window', () => {
+	function fakePopup() {
+		const popup = { opener: {} as unknown, location: { href: 'about:blank' } };
+		const open = vi.fn(() => popup as unknown as Window);
+		vi.stubGlobal('open', open);
+		return { popup, open };
+	}
+
+	it('opens blank first, then the sign-in page, with no handle back to the app', async () => {
+		const { popup, open } = fakePopup();
+		const link = await renderLink('[Sign in to Google](/api/v1/google/sign-in)');
+		const before = location.href;
+
+		const event = click(link);
+
+		expect(event.defaultPrevented).toBe(true);
+		expect(open).toHaveBeenCalledWith('about:blank', '_blank', expect.stringContaining('popup'));
+		expect(popup.location.href).toBe(new URL('/api/v1/google/sign-in', location.href).href);
+		expect(popup.opener).toBeNull();
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(saved).toEqual([]);
+		expect(location.href).toBe(before);
+	});
+
+	it('a blocked pop-up says so in the app and nothing downloads', async () => {
+		const open = vi.fn(() => null);
+		vi.stubGlobal('open', open);
+		const link = await renderLink('[Sign in to Google](/api/v1/google/sign-in)');
+
+		click(link);
+
+		expect(mocks.banner).toHaveBeenCalledWith('Allow pop-ups for this app, then try again.', expect.objectContaining({ severity: 'error' }));
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	it('only that exact path: a query, a fragment or a neighbouring path is still a file', async () => {
+		const { open } = fakePopup();
+		fetchMock.mockResolvedValue(jsonResponse(404, { detail: 'Not found' }));
+		for (const href of ['/api/v1/google/sign-in?next=https://example.com', '/api/v1/google/sign-in#x', '/api/v1/google/sign-in/', '/api/v1/google/callback']) {
+			const anchor = document.createElement('a');
+			anchor.href = href;
+			document.body.appendChild(anchor);
+			click(anchor);
+			anchor.remove();
+		}
+		expect(open).not.toHaveBeenCalled();
+		await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+	});
+});
+
 describe('file link helpers', () => {
+	it('only the bare sign-in path counts as a sign-in page', () => {
+		const base = 'http://worker.lan:8000/chat';
+		const page = (href: string) => workerSignInPage(new URL(href, base));
+		expect(page('/api/v1/google/sign-in')).toBe(true);
+		expect(page('/api/v1/google/sign-in?x=1')).toBe(false);
+		expect(page('/api/v1/google/sign-in#a')).toBe(false);
+		expect(page('/api/v1/google/status')).toBe(false);
+		expect(page('/api/files/by-path?path=x')).toBe(false);
+	});
+
 	it('only worker /api/ URLs on this page or the API origin count', () => {
 		const base = 'http://worker.lan:8000/chat';
 		expect(workerApiUrl('/api/files/by-path?path=x', base)?.pathname).toBe('/api/files/by-path');

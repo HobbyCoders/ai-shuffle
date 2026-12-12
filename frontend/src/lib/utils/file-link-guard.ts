@@ -11,7 +11,9 @@
  *
  * One delegated listener on the document handles every such click instead: it
  * fetches the file first, then saves it from a Blob on success, or shows a
- * short in-app error on failure. The window never leaves the app.
+ * short in-app error on failure. The window never leaves the app. The one
+ * exception is the Google sign-in page (`workerSignInPage`), which opens in a
+ * sign-in window instead of downloading.
  *
  * Left alone: clicks another handler already took (the Android shell's own
  * download bridge listens earlier and prevents default), modified or non-primary
@@ -21,6 +23,7 @@
 import { apiOrigin, withAuth } from '$lib/api/runtime';
 import { notify } from '$lib/stores/notifications';
 import { filenameFromMediaUrl } from './media';
+import { openSignInPopup } from './sign-in-popup';
 
 /** How long the error banner stays up. */
 const ERROR_BANNER_MS = 7000;
@@ -145,6 +148,32 @@ export async function downloadWorkerFile(url: URL, suggestedName = ''): Promise<
 	}
 }
 
+/**
+ * Worker pages that are opened, not downloaded: the server-rendered Google
+ * sign-in the agent links to. Exact path, no query or fragment: anything else
+ * under `/api/` is still a file.
+ */
+const SIGN_IN_PAGES = new Set(['/api/v1/google/sign-in']);
+
+export function workerSignInPage(url: URL): boolean {
+	return SIGN_IN_PAGES.has(url.pathname) && url.search === '' && url.hash === '';
+}
+
+/** Open a worker sign-in page in a sign-in window (see sign-in-popup.ts). Never navigates the app. */
+export function openWorkerSignIn(url: URL): boolean {
+	const popup = openSignInPopup();
+	if (!popup) {
+		notify.banner('Allow pop-ups for this app, then try again.', {
+			severity: 'error', title: 'Sign-in window blocked', persist: false, duration_ms: ERROR_BANNER_MS
+		});
+		return false;
+	}
+	// The page needs nothing from the app, so it gets no handle back to it.
+	popup.opener = null;
+	popup.location.href = url.href;
+	return true;
+}
+
 function onClick(event: MouseEvent): void {
 	const origin = event.target instanceof Element ? event.target : null;
 	const anchor = origin?.closest('a[href]') as HTMLAnchorElement | null;
@@ -152,6 +181,10 @@ function onClick(event: MouseEvent): void {
 	const url = workerApiUrl(anchor.getAttribute('href') ?? '');
 	if (!url) return;
 	event.preventDefault();
+	if (workerSignInPage(url)) {
+		openWorkerSignIn(url);
+		return;
+	}
 	void downloadWorkerFile(url, anchor.getAttribute('download')?.trim() ?? '');
 }
 

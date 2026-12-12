@@ -450,6 +450,10 @@ async def start_services() -> None:
 
     await pr_watch_manager.start()
 
+    from app.core.google_workspace import backend as google_mail_backend
+
+    google_mail_backend.start()
+
     from app.services.fal_catalog import catalog_service
     # Reads the whole model catalog; keep it off the loop so boot does not stall
     # the first requests. (Not visible to scan_blocking_db.py — it goes through

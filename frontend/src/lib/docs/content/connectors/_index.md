@@ -27,6 +27,7 @@ Connectors link AI Shuffle to the apps and services you already use.
 | [BlueBubbles](/docs/connectors/bluebubbles) | Send iMessages through a BlueBubbles server |
 | [Microsoft Teams](/docs/connectors/msteams) | Not available yet; not offered for installation |
 | [Gmail](/docs/connectors/gmail) | Search, read, send and organize email |
+| [Google for your agent](/docs/connectors/google-workspace) | Your agent reads and drafts mail, and reads your calendar and Drive |
 | [Spotify](/docs/connectors/spotify) | Control playback and playlists |
 | [Philips Hue](/docs/connectors/hue) | Control lights and scenes |
 | [Home Assistant](/docs/connectors/homeassistant) | Control your smart home |

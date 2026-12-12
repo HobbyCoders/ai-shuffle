@@ -107,12 +107,16 @@ _AUTHORIZE_EXTRAS: dict[str, dict[str, str]] = {
 
 class PluginOAuthError(Exception):
     """A refused OAuth step. ``reason`` is one of a fixed set; the message is
-    fixed wording for that reason and never carries provider text or a secret."""
+    fixed wording for that reason and never carries provider text or a secret.
+    ``invalid_grant`` is set only when the token endpoint answered with the
+    OAuth error ``invalid_grant``: the grant itself was refused (revoked or
+    expired), not a transient failure."""
 
-    def __init__(self, reason: str):
+    def __init__(self, reason: str, *, invalid_grant: bool = False):
         if reason not in _MESSAGES:
             reason = "bad_response"
         self.reason = reason
+        self.invalid_grant = invalid_grant
         super().__init__(_MESSAGES[reason])
 
 
@@ -347,11 +351,23 @@ def start_sign_in(config: OAuthConfig, client: OAuthClient, redirect_uri: str) -
     )
 
 
+def _invalid_grant(response: httpx.Response) -> bool:
+    """Whether an OAuth error body names ``invalid_grant`` (nothing else is read)."""
+    if len(response.content) > MAX_RESPONSE_BYTES:
+        return False
+    try:
+        data = json.loads(response.content.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("error") == "invalid_grant"
+
+
 def _parse_tokens(response: httpx.Response, requested: tuple[str, ...], *, now: float,
                   previous: TokenSet | None = None) -> TokenSet:
     if response.status_code != 200:
         code = response.status_code
-        raise PluginOAuthError("refused" if 400 <= code < 500 else "unavailable" if code >= 500 else "bad_response")
+        raise PluginOAuthError("refused" if 400 <= code < 500 else "unavailable" if code >= 500 else "bad_response",
+                               invalid_grant=code == 400 and _invalid_grant(response))
     body = response.content
     if len(body) > MAX_RESPONSE_BYTES:
         raise PluginOAuthError("bad_response")
@@ -366,7 +382,7 @@ def _parse_tokens(response: httpx.Response, requested: tuple[str, ...], *, now: 
     if not isinstance(data, dict):
         raise PluginOAuthError("bad_response")
     if "error" in data:
-        raise PluginOAuthError("refused")
+        raise PluginOAuthError("refused", invalid_grant=data.get("error") == "invalid_grant")
     access = data.get("access_token")
     if not isinstance(access, str) or not access or len(access) > MAX_TOKEN_CHARS:
         raise PluginOAuthError("bad_response")

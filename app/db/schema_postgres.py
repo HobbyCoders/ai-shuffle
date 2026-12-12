@@ -391,6 +391,10 @@ def create_postgres_schema(cursor: Any) -> None:
             -- (wakes, resumes, messages) whatever the binding is changed to.
             -- NULL = no dispatch ceiling (every non-worker session).
             permission_ceiling TEXT,
+            -- When Google's Gmail, Calendar or Drive tools were first offered
+            -- in this conversation (app/core/google_workspace/fence.py).
+            -- Written once, never cleared. Worker local. NULL = never.
+            google_data_at TIMESTAMP WITH TIME ZONE,
             FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL,
             FOREIGN KEY (profile_id) REFERENCES agents(id) ON DELETE SET NULL,
             FOREIGN KEY (api_user_id) REFERENCES api_users(id) ON DELETE SET NULL,

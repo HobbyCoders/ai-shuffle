@@ -1,0 +1,28 @@
+{
+  "description": "In the agent's conversation, checks the Google sign-in (#2261 g-access): GoogleStatus, then offers the status tool's sign_in_markdown link next to an ordinary web link. The reply text is scripted; a real model copies sign_in_markdown from the tool result. Pair with scripts/devloop/fake_google.py.",
+  "steps": [
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "ToolSearch",
+          "input": {
+            "query": "select:mcp__builtins__GoogleStatus"
+          }
+        }
+      ]
+    },
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__GoogleStatus",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "text": "To let me read your mail, calendar and Drive, sign in here: [Sign in to Google](/api/v1/google/sign-in). Google's own notes are at [Google Workspace](https://example.com/workspace)."
+    }
+  ]
+}

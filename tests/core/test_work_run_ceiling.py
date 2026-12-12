@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from app.core import github_read
+from app.core.google_workspace import tools as google_tools
 from app.core.session_modes import (
     WORK_CAPABILITY_TOOLS,
     WORK_OUTCOME_TOOL,
@@ -20,8 +21,13 @@ from app.core.session_modes import (
     work_run_ceiling,
 )
 
-EVERY_CAPABILITY_BUT_FETCH = [c for c in WORK_CAPABILITY_TOOLS if c != "web.fetch"]
-EVERY_CAPABILITY_BUT_MAIL = [c for c in WORK_CAPABILITY_TOOLS if not c.startswith("mail.")]
+# Mail, calendar and Drive may not be combined with web.fetch, web.search or
+# github.read (they send model-chosen text out): the widest duty with them.
+EVERY_CAPABILITY_BUT_OUTWARD = [c for c in WORK_CAPABILITY_TOOLS
+                                if c not in ("web.fetch", "web.search", "github.read")]
+EVERY_CAPABILITY_BUT_MAIL = [c for c in WORK_CAPABILITY_TOOLS
+                             if not c.startswith(("mail.", "calendar.", "drive."))]
+GOOGLE = google_tools.CAPABILITY_TOOLS
 
 
 @pytest.fixture
@@ -42,8 +48,12 @@ def test_each_capability_grants_exactly_its_tools(scratch: Path) -> None:
         "github.read": {"GitHubRead"},
         "sessions.read": {"ListSessions", "SessionView", "SessionSearch"},
         "usage.read": {"GetUsage"},
-        "mail.read": {"gmail_actions", "gmail_invoke"},
-        "mail.draft": {"gmail_actions", "gmail_invoke"},
+        # The old connector pair and Google's own tools: a run registers only
+        # one family (google_workspace.tools.select).
+        "mail.read": {"gmail_actions", "gmail_invoke", *GOOGLE["mail.read"]},
+        "mail.draft": {"gmail_actions", "gmail_invoke", *GOOGLE["mail.draft"]},
+        "calendar.read": set(GOOGLE["calendar.read"]),
+        "drive.read": set(GOOGLE["drive.read"]),
     }
     assert set(WORK_CAPABILITY_TOOLS) == set(expected)
     for capability, tools in expected.items():
@@ -72,9 +82,13 @@ def test_each_capability_grants_exactly_its_tools(scratch: Path) -> None:
         ("files", "list of capability names"),
         ([["files"]], "list of capability names"),
         (None, "list of capability names"),
-        (["mail.read", "web.fetch"], "cannot also fetch"),
-        (["mail.draft", "web.fetch"], "cannot also fetch"),
-        (["mail.read", "mail.draft", "web.fetch", "files"], "cannot also fetch"),
+        (["mail.read", "web.fetch"], "cannot also search the web"),
+        (["mail.draft", "web.fetch"], "cannot also search the web"),
+        (["mail.read", "mail.draft", "web.fetch", "files"], "cannot also search the web"),
+        (["calendar.read", "web.fetch"], "cannot also search the web"),
+        (["drive.read", "web.fetch"], "cannot also search the web"),
+        (["drive.read", "web.search"], "cannot also search the web"),
+        (["mail.read", "github.read"], "cannot also search the web"),
     ],
 )
 def test_capability_lists_it_cannot_vouch_for_are_refused(
@@ -91,7 +105,7 @@ def test_scratch_folder_must_be_absolute(folder: Any) -> None:
 
 
 @pytest.mark.parametrize(
-    "capabilities", [EVERY_CAPABILITY_BUT_FETCH, EVERY_CAPABILITY_BUT_MAIL]
+    "capabilities", [EVERY_CAPABILITY_BUT_OUTWARD, EVERY_CAPABILITY_BUT_MAIL]
 )
 def test_nothing_grants_shell_delegation_orchestration_vault_cron_or_third_party(
     scratch: Path, capabilities: list[str]
@@ -159,7 +173,7 @@ def test_search_tools_are_never_granted_even_rooted_in_scratch(scratch: Path, tm
     # A search opens whatever its root holds: a symlink or junction planted in
     # scratch would reach outside it, so Glob and Grep are not offered at all.
     (scratch / "link-to-dir").symlink_to(tmp_path)
-    ceiling = work_run_ceiling(EVERY_CAPABILITY_BUT_FETCH, scratch)
+    ceiling = work_run_ceiling(EVERY_CAPABILITY_BUT_OUTWARD, scratch)
     offered = {spelling.rsplit("__", 1)[-1] for spelling in ceiling.surface}
     assert not {"Glob", "Grep", "LS"} & offered
     for name in ("Glob", "Grep", "mcp__fluid_bundled__Glob", "mcp__builtins__Grep",
