@@ -2522,17 +2522,18 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         model wrote is what every permission check, hook and transcript sees.
         Rewritten on every spawn. Nothing for a CLI whose environment already
         names a ``BASH_ENV`` (the user's file is read by bash itself, as
-        before), zsh, Windows, a one-shot loop (it runs no tool), a user with
+        before), zsh, a one-shot loop (it runs no tool), a POSIX user with
         no bash startup file or an environment in which bash reads no
         ``BASH_ENV`` (posix mode, an exported ``SHELLOPTS``, differing real
         and effective ids: the CLI's snapshot then carries no function, so
         nothing would ever unset ``BASH_ENV`` in a tool shell that does not
         read it), or a folder that cannot be written: the CLI then gets the
         environment it had before."""
+        bash = claude_code_bash(child_env)
         if (
             getattr(self, "one_shot", False)
-            or claude_code_bash(child_env) is None
-            or not claude_code_saves_functions(child_env)
+            or bash is None
+            or (bash.name != "git-bash" and not claude_code_saves_functions(child_env))
             or not claude_code_snapshot_reads_bash_env(child_env)
         ):
             return {}
@@ -2540,13 +2541,14 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             path = os.path.join(self._ensure_tmpdir(), PIPELINE_REPORT_BASH_ENV_FILE)
         except OSError:
             return {}
-        value = bash_env_value(path)
+        direct = bash.name == "git-bash"
+        value = bash_env_value(path.replace("\\", "/") if direct else path)
         # Fluid's own file handed back (a respawn) counts as none.
         if child_env.get("BASH_ENV") not in (None, "", value):
             return {}
         try:
             with open(path, "w", encoding="utf-8", newline="") as fh:
-                fh.write(pipeline_report_bash_env(value))
+                fh.write(pipeline_report_bash_env(value, direct=direct))
         except OSError:
             return {}
         return {"BASH_ENV": value}
