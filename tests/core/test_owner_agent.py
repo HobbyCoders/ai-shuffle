@@ -7,6 +7,7 @@ agent and its conversation, ``agent_poster.enqueue_post`` queues posts and
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -398,6 +399,38 @@ async def test_post_waits_while_a_turn_is_live(agent_env: AsyncMock) -> None:
     assert await agent_poster.run_once() == 1
     assert agent_posts.get(post_id)["status"] == "posted"
     assert _turn_count(sid) == 1  # Only the owner's own turn.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["completed", "stopped", "refused", "parked"])
+async def test_turn_end_wakes_the_poster_without_waiting_for_the_watch_timeout(
+    agent_env: AsyncMock, monkeypatch: MonkeyPatch, ending: str,
+) -> None:
+    from app.core.watch_manager import watch_manager
+
+    agent = await owner_agent.ensure()
+    _no_quiet(agent["id"])
+    sid = agent["conversation_session_id"]
+    tid = turns.enqueue_turn(sid, "user", prompt="hello", profile_id=agent["profile_id"])["id"]
+    if ending != "refused":
+        assert turns.start_turn(tid)
+    post_id = agent_poster.enqueue_post(agent["id"], "After the reply")
+    monkeypatch.setattr(watch_manager, "_wake", asyncio.Event())
+    assert await agent_poster.run_once() == 0
+    assert not watch_manager._wake.is_set()
+    assert agent_posts.get(post_id)["status"] == "pending"
+
+    if ending == "refused":
+        assert await asyncio.to_thread(turns.remove_queued_turn, tid)
+    elif ending == "parked":
+        assert await asyncio.to_thread(turns.park_turn, tid, ["task"])
+    elif ending == "stopped":
+        assert await asyncio.to_thread(turns.settle_turn, tid, "aborted", "interrupted")
+    else:
+        assert await asyncio.to_thread(turns.settle_turn, tid, "completed")
+    await asyncio.wait_for(watch_manager._wake.wait(), timeout=1)
+    assert await agent_poster.run_once() == 1
+    assert agent_posts.get(post_id)["status"] == "posted"
 
 
 @pytest.mark.asyncio
