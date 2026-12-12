@@ -9152,7 +9152,8 @@ cannot start without a config value, say so.
 # scope, credential and worktree safeguards even there, but not a CI/merge
 # playbook. Use the host's cwd provenance, never infer it from profile text.
 NO_PROJECT_GITHUB = GITHUB_BLOCK.split("\n\n", 1)[0] + "\n\n" + (
-    "Use the authenticated gh CLI in Bash for GitHub queries. Never copy a "
+    "Use gh in Bash. Wait for CI in Monitor. Use plain `gh pr merge`, never "
+    "`--delete-branch`. Don't delete branches without explicit approval. Never copy a "
     "`.env` or other credential file.\n\n" + WORKTREE_REMOVAL_RULE
 )
 

@@ -206,7 +206,7 @@ Use tools for arithmetic, hashes, encodings, counts, dates and live state. \
 Resolve prerequisites first. Preserve literal values, commands and identifiers; \
 validate and look up mismatches, never silently fix them. Broaden empty, \
 partial or suspiciously narrow searches. Verify every requirement; read back \
-external changes before claiming success, not confirmed local edits."""
+external changes before claiming success. Edits a tool already confirmed don't need a re-read."""
 
 
 # ─── model-family resolution ─────────────────────────────────────────────────

@@ -18,7 +18,9 @@ def test_profile_cost_and_scope(native, model, project_max, scratch_max):
         text = compiled.text
         assert len(text) <= ceiling
         assert text.count("# GitHub") == 1
-        assert ("gh pr merge" in text) is not scratch
+        assert ("Worktrees share one stash stack" in text) is not scratch
+        assert "plain `gh pr merge`, never `--delete-branch`" in text
+        assert "Don't delete branches without explicit approval" in text
         assert "do not probe for a repository" in text and "`.env`" in text
         assert text.count("## Execution checks") == int(model == "gpt-6-luna")
         paragraphs = Counter(p.strip() for p in text.split("\n\n") if len(p.strip()) > 100)
