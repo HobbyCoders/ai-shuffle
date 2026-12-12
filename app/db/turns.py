@@ -33,7 +33,7 @@ the same completion record now that parking no longer emits one prematurely.
 
 from __future__ import annotations
 
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 import json
 import logging
 import sqlite3
@@ -45,7 +45,7 @@ from typing import Any, Callable, Collection, Dict, List, Optional
 import psycopg2
 
 from app.core.config import settings
-from app.db.base import get_db, get_lease_db, parse_jsonb as _parse_json
+from app.db.base import after_commit, get_db, get_lease_db, parse_jsonb as _parse_json
 from app.db.compat import phs
 from app.db.query_recovery import RECOVERY_ERROR
 
@@ -586,12 +586,25 @@ def _dead_runner_end(row: Dict[str, Any]) -> Optional[datetime]:
     return end
 
 
+# The one local poster arms this before checking for live (including queued) turns.
+poster_waiter: tuple[str, Callable[[], Any]] | None = None
+
+
+def _wake_poster(session_id: str) -> None:
+    waiter = poster_waiter  # Check after commit: delivery could race the write.
+    if waiter and waiter[0] == session_id:
+        with suppress(RuntimeError):  # The watch loop may already have shut down.
+            waiter[1]()
+
+
 def _bank_ended(row: Optional[Dict[str, Any]], *, open_park: bool = False) -> None:
     """Bank a turn row that just left the live slot (settled, parked, aborted).
 
     A row that never started (a queued turn removed or aborted) never held
     the slot, so the segment of the turn that does hold it is left alone.
     """
+    if row and row["state"] in TERMINAL_STATES:
+        _wake_poster(row["session_id"])
     if row is None or row.get("started_at") is None:
         return
     _bank_live_segment(
@@ -1391,6 +1404,7 @@ def start_turn(
                 return None
             if _wake_cancelled_by_stop(cursor, queued):
                 _abort_cancelled_wake(cursor, queued)
+                after_commit(conn, lambda: _wake_poster(queued["session_id"]))
                 return None
             # A reaped logical turn can already contain a later absorbed input.
             # Its immutable row order is NOT that input's Stop boundary.
@@ -1578,9 +1592,9 @@ def stop_orphaned_turns(
                                (json.dumps(row["payload"]), row["id"]))
     def bank():
         for row in stopped:
+            _wake_poster(session_id)
             _bank_live_segment(row.get("session_id"), row.get("started_at"), _dead_runner_end(row))
     if _conn is not None:
-        from app.db.base import after_commit
         after_commit(_conn, bank)
     else:
         bank()
@@ -1950,6 +1964,7 @@ def _deliver_recording_failure(conn: Any, session_id: str, notice_id: str, data:
     row = _row(cursor.fetchone())
     if row is None:
         return
+    after_commit(conn, lambda: _wake_poster(session_id))
     if data.get("keep_unsent_words"):
         _keep_unsent_words(cursor, conn, row)
     session_events.append_events(session_id, [{
@@ -2072,6 +2087,8 @@ def remove_queued_turn(
             (stop_reason, turn_id),
         )
         row = _row(cursor.fetchone())
+        if row:
+            after_commit(conn, lambda: _wake_poster(row["session_id"]))
         if row and row.get("source") == "agent_message":
             from app.db import session_events
 
@@ -2908,6 +2925,7 @@ def reap_expired(skip_turn_ids: Collection[str] = ()) -> List[Dict[str, Any]]:
         if ended_row is None:
             _record_session_work(session_id)
         else:
+            _wake_poster(session_id)
             _bank_live_segment(
                 session_id, ended_row["started_at"], _dead_runner_end(ended_row)
             )

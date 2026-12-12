@@ -47,6 +47,7 @@ does nothing.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import mimetypes
@@ -60,7 +61,7 @@ from typing import Any
 
 from app.core import owner_agent
 from app.db import agent_posts as store
-from app.db import owner_agents
+from app.db import owner_agents, turns
 from app.db.async_database import run_sync
 
 logger = logging.getLogger(__name__)
@@ -617,8 +618,11 @@ async def _announce(agent_id: str) -> None:
 
 async def run_once() -> int:
     """One poster pass; returns how many posts were delivered."""
+    from app.core.watch_manager import watch_manager
     from app.db.session_events import SessionMissingError
 
+    loop = asyncio.get_running_loop()
+    turns.poster_waiter = None
     # Only the active agent posts; a set-aside one keeps its posts as they are.
     agent = await run_sync(owner_agent.local_active)
     if agent is None:
@@ -651,6 +655,8 @@ async def run_once() -> int:
         if created:
             agent = await run_sync(owner_agents.get, agent["id"])
             await owner_agent._broadcast_created(session_id)
+        # Arm before the live-turn check, not after it: settlement could race the await.
+        turns.poster_waiter = (session_id, lambda: loop.call_soon_threadsafe(watch_manager.notify))
         try:
             posted = await run_sync(deliver, post["id"], session_id)
         except SessionMissingError:
@@ -659,6 +665,7 @@ async def run_once() -> int:
             break
         if not posted:
             break  # A live turn: keep order and try again on the next pass.
+        turns.poster_waiter = None
         if is_blank(post):
             continue  # Marked posted with nothing shown: no card, no attention.
         delivered += 1
