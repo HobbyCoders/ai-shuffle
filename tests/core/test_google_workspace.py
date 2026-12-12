@@ -347,7 +347,10 @@ def _app(local: bool, *, tunnel: bool = False, owner: str | None = "owner-sessio
     """The routes behind a fake listener. ``tunnel``: the protected loopback
     listener the managed HTTPS connection forwards to (``serve.py`` sets the
     flag there only). ``owner``: the credential the callback sees."""
+    from app.main import SecurityHeadersMiddleware
+
     app = FastAPI()
+    app.add_middleware(SecurityHeadersMiddleware)
     app.include_router(routes.router)
     app.dependency_overrides[routes.require_admin] = lambda: "owner-session"
     app.dependency_overrides[routes.optional_owner] = lambda: owner
@@ -381,14 +384,33 @@ def test_plain_http_off_loopback_is_refused_with_one_sentence(google):
     assert routes._pending == {}
 
 
+@pytest.mark.parametrize("action", ["sign-in", "sign-out"])
+@pytest.mark.parametrize("headers", [{"Origin": "null"}, {}], ids=["null", "missing"])
+def test_google_forms_require_browser_origin(monkeypatch, action, headers):
+    from app.core import owner_auth
+
+    # Exercise require_admin itself, not _app's owner override. Isolate the
+    # origin check from the local-access check, which can reject null first.
+    monkeypatch.setattr(owner_auth, "local_access", lambda request: True)
+    app = FastAPI()
+    app.include_router(routes.router)
+    with TestClient(app, base_url="http://localhost:8000") as client:
+        response = client.post(f"/api/v1/google/{action}", headers=headers, follow_redirects=False)
+        assert response.status_code == 403
+        assert response.json()["detail"] == "A same-origin browser request is required."
+
+
 def test_loopback_sign_in_is_single_use_and_bound_to_the_browser(google):
     routes._pending.clear()
     with TestClient(_app(local=True), base_url="http://localhost:8000") as client:
         page = client.get("/api/v1/google/sign-in")
         assert page.status_code == 200
         assert "http://localhost:8000/api/v1/google/callback" in page.text
+        assert page.headers["Referrer-Policy"] == "same-origin"
+        assert '<meta name="referrer" content="same-origin">' in page.text
         started = client.post("/api/v1/google/sign-in", follow_redirects=False)
         assert started.status_code == 303
+        assert started.headers["Referrer-Policy"] == "no-referrer"
         location = urlsplit(started.headers["location"])
         query = parse_qs(location.query)
         assert location.netloc == "accounts.google.com"
@@ -406,6 +428,8 @@ def test_loopback_sign_in_is_single_use_and_bound_to_the_browser(google):
 
         done = client.get(f"/api/v1/google/callback?state={state}&code=one-time-code")
         assert done.status_code == 200 and "Signed in to Google as owner@example.test" in done.text
+        assert done.headers["Referrer-Policy"] == "no-referrer"
+        assert '<meta name="referrer" content="no-referrer">' in done.text
         _no_secret(done.text)
         assert grant.load().refresh_token == REFRESH
         # Replaying the same callback finds nothing.

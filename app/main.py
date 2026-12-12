@@ -49,7 +49,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
         response.headers["X-XSS-Protection"] = "1; mode=block"
-        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        # Preserve the Google forms' and OAuth responses' stricter policies.
+        if not (request.url.path.startswith(google_signin_api.router.prefix + "/")
+                and response.headers.get("Referrer-Policy") in ("same-origin", "no-referrer")):
+            response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
 
         # Content Security Policy
         # Note: 'unsafe-inline' is required for both script-src (SvelteKit's
