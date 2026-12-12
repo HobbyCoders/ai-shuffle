@@ -2724,6 +2724,9 @@ def clear_session_conversation(session_id: str) -> Optional[str]:
         if srow is None:
             return None
         prev_sdk_sid = srow["sdk_session_id"] if isinstance(srow, dict) else srow[0]
+        # A task's chat: its unbooked earlier attempts live only in the events.
+        from app.db import task_runs
+        task_runs.charge_cleared(conn, session_id)
 
         if prev_sdk_sid:
             # Wipe the SDK transcript mirror so postgres_only reads return nothing.

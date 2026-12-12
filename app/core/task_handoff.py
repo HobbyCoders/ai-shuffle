@@ -567,44 +567,50 @@ def _unbooked_earlier(session_id: str, current: set[str], conn: Any = None) -> f
     (``turns.reap_expired``) and never booked, but its per-call usage records
     stay in ``session_events`` under its run id. Every run id not in
     ``current`` (the live attempts :func:`_unbooked` reads) and not named by
-    one of the chat's settlement keys counts here, by distinct call index,
-    so a later booking or a second read does not count it twice. Records
-    without a run id are left to :func:`_unbooked`."""
+    one of the chat's settlement keys counts here, each call once by the rule
+    :func:`_unbooked` uses (``spending_limits._call_cost``), so a later
+    booking or a second read does not count it twice. Records without a run
+    id are left to :func:`_unbooked`."""
     import json
     from contextlib import nullcontext
 
+    from app.core.spending_limits import _call_cost
     from app.db.base import get_db
 
     with nullcontext(conn) if conn is not None else get_db() as db:
         c = db.cursor()
         c.execute("SELECT settlement_key FROM usage_log WHERE session_id=%s"
                   " AND settlement_key IS NOT NULL", (session_id,))
-        booked = set()
+        skip = set(current)
         for row in c.fetchall():
             try:
-                booked.add(json.loads(row["settlement_key"])[2])
+                skip.add(json.loads(row["settlement_key"])[2])
             except (ValueError, TypeError, IndexError, KeyError):
                 continue
+        skip.discard(None)
+        not_in = f" AND run_id NOT IN ({','.join(['%s'] * len(skip))})" if skip else ""
         c.execute("SELECT run_id, payload FROM session_events WHERE session_id=%s"
-                  " AND event_type='turn.usage' AND run_id IS NOT NULL", (session_id,))
+                  " AND event_type='turn.usage' AND run_id IS NOT NULL" + not_in, (session_id, *skip))
         seen: set[tuple[str, Any]] = set()
         total = 0.0
         for row in c.fetchall():
-            if row["run_id"] in booked or row["run_id"] in current:
-                continue
             payload = row["payload"]
             if isinstance(payload, str):
                 payload = json.loads(payload)
             usage = (payload or {}).get("usage")
-            if not isinstance(usage, dict) or usage.get("model_call_index") is None:
-                continue
-            if (row["run_id"], usage["model_call_index"]) in seen:
+            cost = _call_cost(usage)
+            if cost is None or (row["run_id"], usage["model_call_index"]) in seen:
                 continue
             seen.add((row["run_id"], usage["model_call_index"]))
-            cost = usage.get("cost_usd")
-            if isinstance(cost, (int, float)) and not isinstance(cost, bool):
-                total += max(0.0, float(cost))
+            total += cost
         return total
+
+
+def earlier_usd(session_id: str, conn: Any = None) -> float:
+    """What the chat's attempts other than its live ones reported and did not
+    book (:func:`_unbooked_earlier`). Blocking."""
+    return _unbooked_earlier(session_id, {t["run_id"] for t in live_turns(session_id, conn) if t.get("run_id")},
+                             conn)
 
 
 def unbooked_usd(session_id: str, conn: Any = None) -> tuple[float, list[dict[str, Any]]]:

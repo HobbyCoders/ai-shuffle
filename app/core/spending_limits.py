@@ -276,11 +276,26 @@ def _live_turns(cursor, session_ids):
     return turns
 
 
+def _call_cost(usage):
+    """One per-call usage record's cost, or ``None`` when it does not count:
+    no ``model_call_index`` (a coalesced gauge), or no positive numeric cost.
+    Only a record that counts claims its call index, so a costless context
+    snapshot of a call (the delegated leg writes one with the call's index)
+    never hides the call's paid record, whichever is read first."""
+    if not isinstance(usage, dict) or usage.get("model_call_index") is None:
+        return None
+    cost = usage.get("cost_usd")
+    if not isinstance(cost, (int, float)) or isinstance(cost, bool) or cost <= 0:
+        return None
+    return float(cost)
+
+
 def _in_flight(cursor, tracked, live, roles=None):
     """Per-call costs of turns not booked yet (their current attempt only).
 
     Records without a ``model_call_index`` are coalesced gauges and would
     count a call several times; they wait for the turn's booking instead.
+    Each call counts once, by :func:`_call_cost`.
     """
     total = 0.0
     for turn in live:
@@ -298,14 +313,11 @@ def _in_flight(cursor, tracked, live, roles=None):
             if isinstance(payload, str):
                 payload = json.loads(payload)
             usage = (payload or {}).get("usage")
-            if not isinstance(usage, dict) or usage.get("model_call_index") is None:
-                continue
-            if usage["model_call_index"] in seen:
+            cost = _call_cost(usage)
+            if cost is None or usage["model_call_index"] in seen:
                 continue
             seen.add(usage["model_call_index"])
-            cost = usage.get("cost_usd")
-            if isinstance(cost, (int, float)) and not isinstance(cost, bool):
-                total += max(0.0, float(cost))
+            total += cost
     return total
 
 

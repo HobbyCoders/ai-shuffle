@@ -209,6 +209,28 @@ def charge_deleted(conn: Any, session_id: str) -> None:
     set_counted(conn, session_id, 0.0)
 
 
+def charge_cleared(conn: Any, session_id: str) -> None:
+    """Before a cleared chat's events are deleted, in the clear's transaction
+    (``sessions.clear_session_conversation``): if the chat is a task's, add
+    what its earlier attempts reported and never booked
+    (``task_handoff.earlier_usd``) to the task's charged total, since those
+    records are its only trace. Its booked rows and ``counted_usd`` stay. A
+    live attempt is left out (the clear is refused while a run is active, and
+    a live attempt books when it ends). Locks as :func:`charge_deleted`."""
+    from app.core.task_handoff import earlier_usd
+    from app.db import agent_tasks as task_store
+
+    found = handoff(session_id, conn)
+    if not found:
+        return
+    task_store.lock_agent(conn, found["agent_id"])
+    locked = handoff(session_id, conn, lock=True)
+    amount = earlier_usd(session_id, conn)
+    if amount > 0:
+        conn.cursor().execute("UPDATE agent_tasks SET handoff_cost_usd=handoff_cost_usd+%s WHERE id=%s",
+                              (amount, locked["task_id"]))
+
+
 def set_step(task_id: str, step: int) -> bool:
     """Store the step a run reached on an open task, without a progress line.
 
