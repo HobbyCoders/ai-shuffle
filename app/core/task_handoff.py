@@ -37,10 +37,12 @@ task's work). It is charged to ``agent_tasks.handoff_cost_usd`` from what
 ``usage_log`` booked for the chat, on every limit-loop pass and with each
 report (:func:`enforce_budgets`). Every budget check reads one figure,
 :func:`_spend`: what is charged, plus what the task's chats booked and is not
-charged yet, plus the live unbooked cost of each running turn's current
-attempt. The figure only grows: deleting one of the task's chats first
-charges its whole share of it, what it booked and was not charged yet plus
-the live cost of a turn still running (``task_runs.charge_deleted``, in the
+charged yet, plus what its attempts reported and did not book: each running
+turn's current attempt and every earlier one, such as an attempt an app
+restart interrupted (:func:`unbooked_usd`). The figure only grows: deleting
+one of the task's chats first charges its whole share of it, what it booked
+and was not charged yet plus what it reported and did not book
+(``task_runs.charge_deleted``, in the
 delete's transaction, whatever the task's status). What that last attempt
 spends between the delete and its actual stop is not counted. It is checked
 before a new hand-off (:func:`admit_spend`, just before
@@ -432,7 +434,7 @@ def _charge(conn: Any, handoff: dict[str, Any], line: str | None = None, *,
     counted = float(handoff.get("counted_usd") or 0)
     delta = max(0.0, booked - counted)
     if line:
-        task = agent_tasks.record_report(handoff["task_id"], line, cost_usd=delta, conn=conn)
+        task = agent_tasks.record_report(handoff["task_id"], line, cost_usd=delta, conn=conn, own=stopped)
     elif delta > 0:
         task = task_store.record_report(handoff["task_id"], None, delta, conn=conn)
     else:
@@ -558,9 +560,63 @@ def live_turns(session_id: str, conn: Any = None) -> list[dict[str, Any]]:
         return turns._rows(c.fetchall())
 
 
-def live_usd(session_id: str, conn: Any = None) -> float:
-    """The live unbooked cost of the chat's live turns, as :func:`_spend` counts it."""
-    return sum(_unbooked(session_id, turn, conn) for turn in live_turns(session_id, conn))
+def _unbooked_earlier(session_id: str, current: set[str], conn: Any = None) -> float:
+    """What the chat's other attempts reported and never booked. Blocking.
+
+    An attempt an app restart interrupted is requeued or aborted
+    (``turns.reap_expired``) and never booked, but its per-call usage records
+    stay in ``session_events`` under its run id. Every run id not in
+    ``current`` (the live attempts :func:`_unbooked` reads) and not named by
+    one of the chat's settlement keys counts here, by distinct call index,
+    so a later booking or a second read does not count it twice. Records
+    without a run id are left to :func:`_unbooked`."""
+    import json
+    from contextlib import nullcontext
+
+    from app.db.base import get_db
+
+    with nullcontext(conn) if conn is not None else get_db() as db:
+        c = db.cursor()
+        c.execute("SELECT settlement_key FROM usage_log WHERE session_id=%s"
+                  " AND settlement_key IS NOT NULL", (session_id,))
+        booked = set()
+        for row in c.fetchall():
+            try:
+                booked.add(json.loads(row["settlement_key"])[2])
+            except (ValueError, TypeError, IndexError, KeyError):
+                continue
+        c.execute("SELECT run_id, payload FROM session_events WHERE session_id=%s"
+                  " AND event_type='turn.usage' AND run_id IS NOT NULL", (session_id,))
+        seen: set[tuple[str, Any]] = set()
+        total = 0.0
+        for row in c.fetchall():
+            if row["run_id"] in booked or row["run_id"] in current:
+                continue
+            payload = row["payload"]
+            if isinstance(payload, str):
+                payload = json.loads(payload)
+            usage = (payload or {}).get("usage")
+            if not isinstance(usage, dict) or usage.get("model_call_index") is None:
+                continue
+            if (row["run_id"], usage["model_call_index"]) in seen:
+                continue
+            seen.add((row["run_id"], usage["model_call_index"]))
+            cost = usage.get("cost_usd")
+            if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+                total += max(0.0, float(cost))
+        return total
+
+
+def unbooked_usd(session_id: str, conn: Any = None) -> tuple[float, list[dict[str, Any]]]:
+    """What the chat's attempts reported and did not book, as :func:`_spend`
+    counts it, and its live turns. Blocking.
+
+    The live turns' current attempts (:func:`_unbooked`) plus every earlier
+    attempt (:func:`_unbooked_earlier`), such as one an app restart cut off."""
+    live = live_turns(session_id, conn)
+    current = {turn["run_id"] for turn in live if turn.get("run_id")}
+    return (sum(_unbooked(session_id, turn, conn) for turn in live)
+            + _unbooked_earlier(session_id, current, conn), live)
 
 
 def _spend(task: dict[str, Any], handoffs: list[dict[str, Any]]) -> tuple[float, list[tuple[str, str]]]:
@@ -568,11 +624,12 @@ def _spend(task: dict[str, Any], handoffs: list[dict[str, Any]]) -> tuple[float,
     reads, and its chats' running turns ``(session, turn)``. Blocking.
 
     What is charged to the task, plus what each of its chats has booked
-    beyond what is charged, plus the live unbooked cost of each live turn's
-    current attempt (:func:`_unbooked`), whoever started it. ``handoffs``:
-    all of the task's, read after any charge (their ``counted_usd`` is what
-    is charged). It only grows: a deleted chat's whole share moves to the
-    charged total first (``task_runs.charge_deleted``)."""
+    beyond what is charged, plus what each chat's attempts reported and did
+    not book (:func:`unbooked_usd`: each live turn's current attempt and
+    every earlier attempt, such as one an app restart interrupted), whoever
+    started it. ``handoffs``: all of the task's, read after any charge (their
+    ``counted_usd`` is what is charged). It only grows: a deleted chat's
+    whole share moves to the charged total first (``task_runs.charge_deleted``)."""
     from app.db import task_runs
 
     spent = float(task.get("handoff_cost_usd") or 0)
@@ -580,10 +637,9 @@ def _spend(task: dict[str, Any], handoffs: list[dict[str, Any]]) -> tuple[float,
     for handoff in handoffs:
         sid = handoff["session_id"]
         spent += max(0.0, task_runs.booked_usd(sid) - float(handoff.get("counted_usd") or 0))
-        for turn in live_turns(sid):
-            spent += _unbooked(sid, turn)
-            if turn["state"] == "running":
-                running.append((sid, turn["id"]))
+        unbooked, live = unbooked_usd(sid)
+        spent += unbooked
+        running += [(sid, turn["id"]) for turn in live if turn["state"] == "running"]
     return spent, running
 
 

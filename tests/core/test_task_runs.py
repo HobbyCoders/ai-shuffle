@@ -617,6 +617,8 @@ async def test_a_handoff_over_the_tasks_budget_is_stopped(
     assert stops.await_args.args[0] == row["session_id"]
     stored = task_store.get(task["task_id"])
     assert stored["handoff_cost_usd"] == pytest.approx(1.2)
+    # The app's own line, not shown as the chat's report.
+    assert stored["progress"].startswith("Stopped the ")
     assert "reached the task's $1.00 budget" in stored["progress"]
     # No further hand-off is counted once the budget is spent.
     with pytest.raises(ValueError, match="budget is spent"):
@@ -1043,6 +1045,50 @@ async def test_deleting_a_running_chat_keeps_its_live_spend_in_the_tasks_figure(
     events, provider = await engine_turn(sid, continuation(sid), "auto_continue", tmp_path)
     assert [e["code"] for e in events] == ["task_budget"]
     provider.assert_not_called()
+
+
+def run_usage(session_id: str, turn: dict[str, Any], run: dict[str, Any], cost: float) -> None:
+    """One model call's cost, written fenced by the attempt's run as the runtime writes it."""
+    from app.db.session_events import append_events
+
+    append_events(session_id, [{"type": "turn.usage", "turn_id": turn["id"],
+                                "payload": {"usage": {"model_call_index": 0, "cost_usd": cost}}}],
+                  run_id=run["id"], fence_token=run["fence_token"])
+
+
+async def test_an_attempt_an_app_restart_interrupted_still_counts(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+    stops: AsyncMock,
+) -> None:
+    from app.db import runs
+    from app.db.base import get_db
+
+    task = await handoff_task(chat, handoff_budget_usd=1)
+    [row] = await started_handoffs(task)
+    sid = row["session_id"]
+    first = runs.claim_run(sid, "runner-before-restart", 60)
+    turn = turns.start_turn(row["start_turn_id"], run_id=first["id"])
+    run_usage(sid, turn, first, 0.6)  # Then the app restarts: the run's lease dies.
+    lapsed = (datetime.now(UTC) - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE runs SET lease_expires_at=%s WHERE id=%s", (lapsed, first["id"]))
+    assert [r["id"] for r in turns.reap_expired()] == [turn["id"]]  # The boot sweep.
+    assert turns.get_turn(turn["id"])["state"] == "queued"
+    second = runs.claim_run(sid, "runner-after-restart", 60)
+    again = turns.start_turn(turn["id"], run_id=second["id"])  # Re-runs from the start.
+    run_usage(sid, again, second, 0.6)
+
+    def figure() -> float:
+        return task_handoff._spend(task_store.get(task["task_id"]), task_runs.for_task(task["task_id"]))[0]
+
+    assert figure() == pytest.approx(1.2)  # Both attempts, though neither is booked.
+    await task_handoff.enforce_budgets()
+    assert [(c.args[0], c.kwargs["turn_id"]) for c in stops.await_args_list] == [(sid, turn["id"])]
+    book(sid, again, 0.6)  # The second attempt settles: counted once.
+    end(again, "aborted", stop_reason="interrupted")
+    assert figure() == pytest.approx(1.2)
+    delete_chat(sid)  # The delete moves both to the task, once.
+    assert figure() == pytest.approx(1.2)
 
 
 async def test_a_tasks_chat_is_never_moved(

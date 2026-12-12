@@ -60,7 +60,8 @@ These shared services use the owner-only `/api/v1/owner` prefix:
   toward the task's hand-off budget, including what you type there, and none of it counts
   toward the agent's daily cap. The budget is checked before each hand-off starts and
   before every turn in the task's chats, and every limit pass stops the task's running
-  chats once its spend, counting work still running, reaches the budget. A chat already
+  chats once its spend, counting work still running and work an app restart cut off,
+  reaches the budget. A chat already
   running can go over the budget by what it spends between two passes. At the budget the
   chat stops and refuses further turns. Ending a task (cancelled or done) does not stop
   its chat: it can finish what it is doing and be used afterwards, under the same budget.
