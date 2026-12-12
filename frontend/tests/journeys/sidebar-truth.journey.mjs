@@ -13,6 +13,7 @@
 //   rollback-reactivate  the same for moving Settled history back to Active
 //   rollback-rename   the same for Rename
 //   rollback-delete   the same for Delete: the row returns where it was
+//   answer-open       answering a question returns the selected chat to Active
 //   failed-open       a provider error on the open chat: the row says Failed,
 //                     the lane says it needs you, a reload agrees, and a good
 //                     turn clears it
@@ -40,7 +41,7 @@
 //                     first, and activity never moves one
 //
 // Hosted journeys build only the shared desktop UI and run it at desktop and
-// phone widths. `--mobile-shell` opens the phone variants of the failed-* cases
+// phone widths. `--mobile-shell` opens the answer-open phone variant
 // in the separately built production /mobile/ shell (npm run build, app.preview
 // stamp, devloop up --no-vite).
 import { execFileSync } from 'node:child_process';
@@ -227,6 +228,44 @@ async function seeOpenRow(page, id) {
 	await waitLane(page, id, 'active');
 	await openRow(page, id, { reopen: true });
 }
+
+const ANSWER_OPEN = {
+	name: 'answer-open',
+	viewports: ['desktop', 'phone'],
+	throttles: ['fast'],
+	async setup(ctx) {
+		const { page, status, variant } = ctx;
+		await openNewChat(ctx);
+		await pickAccess(page, 'Bypass');
+		const token = `answer-${uniq()}`;
+		await typeAndSend(page, `decide ${token} ${scriptTag(variant, 'ask-question')}`);
+		await page.getByText("I've asked in the question tray.", { exact: false }).last().waitFor();
+		await waitChat(page, { streaming: 'false' });
+		ctx.id = await chatIdByToken(page, token);
+		// Start from the server's list of pending questions, then select that row.
+		await backToNew(page);
+		if (inMobileShell(variant)) await page.goto(new URL('/mobile/', status.urls.ui).toString());
+		else await page.reload({ waitUntil: 'domcontentloaded' });
+		await waitLane(page, ctx.id, 'needs-you');
+		await openRow(page, ctx.id);
+	},
+	async act({ page, id, variant, mark }) {
+		await mark('answer the open chat without leaving it');
+		if (inMobileShell(variant)) {
+			await page.getByRole('button', { name: /^Amber/ }).click();
+		} else {
+			const form = page.getByRole('form', { name: 'Answer questions' });
+			await form.getByRole('radio', { name: /^Amber/ }).check();
+			if (variant.viewport === 'desktop') {
+				expect(await laneOf(page, id) === 'needs-you', 'opening and choosing do not answer the question');
+			}
+			await form.getByRole('button', { name: 'Send answer', exact: true }).click();
+		}
+		await waitTurnSettled(page, { text: 'Thanks. I received:', messagesAtLeast: 4 });
+		await waitLane(page, id, 'active', 5000);
+		expect(await page.locator(`${CARD(id)} [aria-current="true"]`).isVisible(), 'the answered chat is still selected');
+	}
+};
 
 const FAILED_OPEN = {
 	name: 'failed-open',
@@ -466,5 +505,5 @@ const PROJECT_ONCE = {
 await runJourney({
 	name: 'sidebar-truth',
 	allow: [...DEV_INSTANCE_NOISE],
-	cases: [ FAILED_OPEN, FAILED_CLAUDE, STOPPED, PROJECT_ONCE]
+	cases: [ANSWER_OPEN, FAILED_OPEN, FAILED_CLAUDE, STOPPED, PROJECT_ONCE]
 });

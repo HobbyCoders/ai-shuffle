@@ -1023,6 +1023,53 @@ describe('A row the user is on keeps its section', () => {
 	};
 	const open = (sessionId: string | null) => mocks.activeSession.set({ sessionId, isStreaming: false, activeTasks: [] });
 
+	it('keeps a selected request through loading and releases it only after the last answer', async () => {
+		mocks.sessions.set([chat('one', 1), chat('two', 2)]);
+		mocks.backgroundPermissions.set(new Map([['one', { count: 2, kind: 'question' }]]));
+		render(Sidebar, { props: sidebarProps });
+		expect(ids('needs-you')).toEqual(['one']);
+
+		const selected = { sessionId: 'one', isStreaming: false, activeTasks: [] };
+		const loading = { ...selected, isLoadingSession: true };
+		mocks.activeSession.set(loading);
+		mocks.backgroundPermissions.set(new Map());
+		await tick();
+		expect(ids('needs-you')).toEqual(['one']);
+
+		const pending = { ...selected, pendingQuestions: [{ request_id: 'q2' }] };
+		mocks.activeSession.set(pending);
+		await tick();
+		expect(ids('needs-you')).toEqual(['one']);
+		mocks.activeSession.set(selected);
+		await tick();
+		expect(ids('needs-you')).toEqual([]);
+		expect(ids('active')).toEqual(['one', 'two']);
+	});
+
+	it('releases the selected prompt answered with the drawer shut, but keeps a failed retry steady', async () => {
+		const row = chat('one', 1);
+		mocks.sessions.set([row]);
+		open('one');
+		mocks.backgroundPermissions.set(new Map([['one', { count: 1, kind: 'permission' }]]));
+		const first = render(Sidebar, { props: sidebarProps });
+		expect(ids('needs-you')).toEqual(['one']);
+		first.unmount();
+		mocks.backgroundPermissions.set(new Map());
+		const reopened = render(Sidebar, { props: sidebarProps });
+		expect(ids('active')).toEqual(['one']);
+		reopened.unmount();
+
+		open(null);
+		mocks.sessions.set([{ ...row, last_turn_failed: true }]);
+		open('one');
+		const failed = render(Sidebar, { props: sidebarProps });
+		expect(ids('needs-you')).toEqual(['one']);
+		failed.unmount();
+		mocks.sessions.set([row]);
+		render(Sidebar, { props: sidebarProps });
+		expect(ids('needs-you')).toEqual(['one']);
+	});
+
 	it('keeps the open chat in Active when its turn fails, and moves it once the user leaves', async () => {
 		const rows = [chat('one', 1), chat('two', 2)];
 		mocks.sessions.set(rows);

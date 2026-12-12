@@ -379,14 +379,13 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 		});
 	}
 
-	/** Clear a finished turn's permission dot but keep a question's: a posted
-	 *  question stays pending after the turn that asked it ends, and the server
-	 *  sends its durable count whenever that changes. */
-	function clearTurnAttention(sessionId: string | null | undefined): void {
+	/** The two prompt queues arrive independently on a switch, even after a
+	 *  cached transcript has loaded. One queue cannot clear the other's dot. */
+	function clearAttentionKind(sessionId: string | null | undefined, kind: SessionAttention['kind']): void {
 		if (!sessionId) return;
 		backgroundPermissions.update(map => {
 			const prev = map.get(sessionId);
-			if (!prev || prev.kind === 'question') return map;
+			if (prev?.kind !== kind) return map;
 			const next = new Map(map);
 			next.delete(sessionId);
 			return next;
@@ -457,7 +456,7 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 		// here too, in case the backend's count=0 broadcast was missed (dead
 		// socket); otherwise it sticks until the user opens the session. A
 		// question dot stays: a posted question outlives the turn that asked it.
-		clearTurnAttention(doneSessionId);
+		clearAttentionKind(doneSessionId, 'permission');
 
 		// A completed turn only moves the row's last-activity time (and with it
 		// its place in the sidebar order) — patch that in rather than re-paging
@@ -499,7 +498,7 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 		// A stopped/interrupted turn can't be waiting on a permission — clear a
 		// stale permission dot (mirrors handleDone; guards against a missed
 		// count=0). A posted question is still pending, so its dot stays.
-		clearTurnAttention(stoppedSessionId);
+		clearAttentionKind(stoppedSessionId, 'permission');
 	}
 
 	// ── Main dispatch ────────────────────────────────────────────────
@@ -1550,12 +1549,12 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 					setNeedsAttention(pendingSessionId, requests.length, 'permission');
 					break;
 				}
-				setNeedsAttention(pendingSessionId, 0);
 				update(s => ({
 					...s,
 					pendingPermissions: requests,
 					deferredPermissions: deferred,
 				}));
+				clearAttentionKind(pendingSessionId, 'permission');
 				break;
 			}
 
@@ -1659,7 +1658,6 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 					setNeedsAttention(pendingSessionId, questions.length, 'question');
 					break;
 				}
-				setNeedsAttention(pendingSessionId, 0);
 				update(s => {
 					const existingIds = new Set(s.pendingQuestions.map(q => q.request_id));
 					const newIds = new Set(questions.map(q => q.request_id));
@@ -1667,6 +1665,7 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 					if (same) return s;
 					return { ...s, pendingQuestions: questions };
 				});
+				clearAttentionKind(pendingSessionId, 'question');
 				break;
 			}
 
