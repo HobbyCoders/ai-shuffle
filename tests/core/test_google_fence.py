@@ -585,6 +585,53 @@ async def test_preparing_and_deciding_an_action_are_not_asked_twice(rows):
         assert await _asks(name, data), name
 
 
+async def test_native_google_catalog_uses_direct_tools_even_after_sign_out(
+    google, rows, monkeypatch, tmp_path,
+):
+    from fluid.store.base import MemoryStore
+
+    from app.core import owner_agent
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    monkeypatch.setattr(settings, "fluid_code_mode", True)
+    monkeypatch.setattr(ha.HarnessAdapter, "_build_store", staticmethod(lambda _: MemoryStore()))
+    monkeypatch.setattr(ha, "_build_provider_client", AsyncMock(return_value=(_Scripted([]), None)))
+
+    async def surface():
+        adapter = ha.HarnessAdapter()
+        await adapter.connect(SessionOptions(
+            model="fake", cwd=str(tmp_path), permission_mode="bypassPermissions",
+            extra={"fluid_provider": "openai_responses", "app_session_id": CONVERSATION},
+        ))
+        try:
+            return {tool["name"] for tool in adapter._engine._tools_api()}
+        finally:
+            await adapter.disconnect()
+
+    monkeypatch.setattr(owner_agent, "is_conversation", lambda sid: sid == CONVERSATION)
+    assert "run_python" in await surface()
+    await _sign_in()
+    offered = gtools.conversation_tools([], CONVERSATION, True)
+    assert any(t.name == "gmail_get_thread" for t in offered)
+    # WebSearch is eager only on the JSON tier: registry and kernel must agree.
+    tools = await surface()
+    assert "run_python" not in tools
+    assert {"ToolSearch", "WebSearch"} <= tools
+    await grant.sign_out()
+    assert "run_python" not in await surface()
+
+
+async def test_native_google_draft_still_asks_in_bypass(signed_in_conversation):
+    from fluid.hooks.bus import HookDecision
+
+    asked, _calls, _seen, ran, result = await _native_turn(
+        CONVERSATION, hook=HookDecision(permission_decision="allow"), answer="deny",
+        server="builtins", tool_name="gmail_create_draft")
+    assert asked and not ran and result.is_error
+    assert await _asks("run_python", {"code": "print(1)"})
+
+
 async def test_native_action_tools_run_without_the_fence_card_and_web_search_still_asks(rows):
     from fluid.hooks.bus import HookDecision
 
