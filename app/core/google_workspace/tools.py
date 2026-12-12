@@ -342,6 +342,17 @@ def _build_one(tool_decorator: Any, name: str) -> Any:
         if found:
             return _text(f"{name} refused: {found}.", error=True)
         try:
+            if service == "gmail":
+                from app.core.google_workspace import backend
+                from app.db.async_database import run_sync
+
+                backend.remember_loop()
+                # Google is the mail family while a grant is stored; when it
+                # cannot serve right now the run is told why, never sent to
+                # the Gmail connector.
+                unavailable = await run_sync(backend.mail_problem, _capability)
+                if unavailable:
+                    return _text(unavailable, error=True)
             if google_tool in await ensure_checked(service):
                 return _text(f"{name} is switched off: Google changed this tool, so the app no longer "
                              "offers it until it is updated.", error=True)
@@ -369,7 +380,13 @@ def build(names: Iterable[str]) -> list[Any]:
     return [_build_one(tool, name) for name in dict.fromkeys(names) if name in MODEL_TOOLS]
 
 
-def _status_tool() -> Any:
+#: The status tool's word on an Antigravity model, where Google's tools are
+#: never offered (a fenced chat never runs there: ``fence.ACP_REFUSAL``).
+ACP_NOTE = ("Google's Gmail, Calendar and Drive tools are not available on an Antigravity model; "
+            "switch this chat to a Claude or GPT model to use them.")
+
+
+def _status_tool(lane_note: str | None = None) -> Any:
     from app.mcp.inproc import tool
 
     @tool(STATUS_TOOL,
@@ -390,6 +407,8 @@ def _status_tool() -> Any:
                                  "a sign-in window. Sign-in works only in the AI Shuffle desktop app or on an "
                                  "https address; Google refuses plain-http addresses on a home network. After "
                                  "the owner finishes, call this tool again to see the new sign-in.")
+        if lane_note:
+            state["google_tools"] = lane_note
         return _text(json.dumps(state, ensure_ascii=False))
 
     return google_status
@@ -398,40 +417,56 @@ def _status_tool() -> Any:
 def available(capabilities: Iterable[str]) -> list[str]:
     """The Google model tools to register for ``capabilities`` right now.
 
-    Calendar and Drive need their scopes in the grant; mail additionally
-    needs :func:`backend.mail_backend` to say ``google``. Tools the last live
-    check dropped are left out. Sync (database read).
+    Mail: while a grant is stored (:func:`backend.mail_backend` says
+    ``google``), Google's mail tools for the asked mail capabilities are
+    registered whatever the grant's state, and each answers why when Google
+    cannot serve it (``backend.mail_problem``). Calendar and Drive need
+    working access with their scopes. Calendar and Drive tools the last live
+    check dropped are left out; Gmail tools stay and answer that they are
+    switched off. Sync (database read).
     """
-    from app.core.google_workspace import backend, grant
+    from app.core.google_workspace import grant
 
     wanted = [c for c in dict.fromkeys(capabilities) if c in CAPABILITY_TOOLS]
     if not wanted:
         return []
     state = grant.status()
-    if not state.get("signed_in") or not state.get("usable"):
+    if not state.get("stored"):
         return []
-    have = set(state.get("capabilities") or [])
-    mail = None
+    have = set(state.get("capabilities") or []) if state.get("signed_in") else set()
     names: list[str] = []
     for capability in wanted:
-        if capability not in have:
+        if not capability.startswith("mail.") and capability not in have:
             continue
-        if capability.startswith("mail."):
-            mail = backend.mail_backend() if mail is None else mail
-            if mail != backend.GOOGLE:
-                continue
         for name in CAPABILITY_TOOLS[capability]:
             service, google_tool, _ = MODEL_TOOLS[name]
-            if google_tool not in dropped_now(service):
+            # Google's own Gmail tools stay while a grant is stored: one the
+            # live check dropped answers that it is switched off and is never
+            # sent to Google (``_build_one``), so the run is told why instead
+            # of losing the tool without a word.
+            if service == "gmail" or google_tool not in dropped_now(service):
                 names.append(name)
     return names
 
 
-def select(all_tools: list, names: list[str]) -> list:
-    """``all_tools`` plus the Google tools ``names``; when any Gmail tool of
-    Google's is among them, the old connector's Gmail pair is removed, so a
-    session never holds both mail families."""
-    google_mail = any(MODEL_TOOLS[n][0] == "gmail" for n in names)
+def _google_mail() -> bool:
+    """Whether Google is this session's mail family. Unknown (the grant could
+    not be read) counts as Google: the connector is never the fallback."""
+    from app.core.google_workspace import backend
+
+    try:
+        return backend.mail_backend() == backend.GOOGLE
+    except Exception:  # noqa: BLE001 - fail closed: no connector mail on doubt
+        logger.warning("Could not tell which mail family serves this session; the Gmail connector is left out",
+                       exc_info=True)
+        return True
+
+
+def select(all_tools: list, names: list[str], *, google_mail: bool) -> list:
+    """``all_tools`` plus the Google tools ``names``. When Google is the mail
+    family (``google_mail``) the old connector's Gmail pair is removed, even
+    if no Google mail tool is registered right now, so a session never holds
+    both mail families and never falls back to the connector."""
     kept = [t for t in all_tools
             if not (google_mail and getattr(t, "name", None) in CONNECTOR_MAIL_TOOLS)]
     return [*kept, *build(names)]
@@ -440,7 +475,7 @@ def select(all_tools: list, names: list[str]) -> list:
 def work_run_tools(all_tools: list, granted: Iterable[str]) -> list:
     """For a duty's run: ``granted`` is its ceiling's tool names. Adds the
     Google tools its capabilities allow now and retires the connector pair
-    when Google serves mail."""
+    while a grant is stored."""
     granted = set(granted)
     capabilities = [c for c, names in CAPABILITY_TOOLS.items() if granted.issuperset(names)]
     try:
@@ -448,12 +483,18 @@ def work_run_tools(all_tools: list, granted: Iterable[str]) -> list:
     except Exception:  # noqa: BLE001 - Google never blocks a run's other tools
         logger.warning("Google tool selection failed; the run gets none of Google's tools", exc_info=True)
         names = []
-    return select(all_tools, names)
+    return select(all_tools, names, google_mail=_google_mail())
 
 
-def conversation_tools(all_tools: list, session_id: str | None, owner_session: bool | None) -> list:
+def conversation_tools(all_tools: list, session_id: str | None, owner_session: bool | None, *,
+                       google_tools: bool = True) -> list:
     """For the owner agent's conversation only: the status tool, and the
-    Google tools every capability allows now. Other sessions are unchanged."""
+    Google tools every capability allows now. Other sessions are unchanged.
+    Offering Google tools first records the stored fence fact on the
+    conversation (``google_workspace.fence.mark``); when that cannot be
+    written, no Google tool is offered. ``google_tools=False`` (an
+    Antigravity model) offers none and records nothing: the status tool says
+    why (:data:`ACP_NOTE`)."""
     if not session_id or owner_session is False:
         return all_tools
     try:
@@ -461,18 +502,35 @@ def conversation_tools(all_tools: list, session_id: str | None, owner_session: b
 
         if not owner_agent.is_conversation(session_id):
             return all_tools
+    except Exception:  # noqa: BLE001 - Google never blocks the conversation
+        logger.warning("Could not tell whether this is the agent conversation", exc_info=True)
+        return all_tools
+    if not google_tools:
+        return [*select(all_tools, [], google_mail=_google_mail()), _status_tool(ACP_NOTE)]
+    try:
         names = available(CAPABILITY_TOOLS)
     except Exception:  # noqa: BLE001 - Google never blocks the conversation
         logger.warning("Google tool selection failed for the agent conversation", exc_info=True)
-        return all_tools
-    return [*select(all_tools, names), _status_tool()]
+        return [*select(all_tools, [], google_mail=True), _status_tool()]
+    if names:
+        from app.core.google_workspace import fence
+
+        try:
+            fence.mark(session_id)
+        except Exception:  # noqa: BLE001 - never offered unfenced
+            logger.warning("Could not record the Google fence on %s; its Google tools are withheld",
+                           session_id, exc_info=True)
+            names = []
+    return [*select(all_tools, names, google_mail=_google_mail()), _status_tool()]
 
 
 def signature(all_tools: list) -> str:
     """A suffix for the builtins server's pooled signature: changes when the
-    set of Google tools changes (a sign-in, a sign-out, a mail cut-over)."""
+    set of Google tools changes (a sign-in, a sign-out, a mail cut-over), or
+    when the connector's Gmail pair comes or goes (a stored grant removes it
+    even while no Google mail tool is registered)."""
     names = sorted(n for n in (getattr(t, "name", None) for t in all_tools)
-                   if n in MODEL_TOOLS or n == STATUS_TOOL)
+                   if n in MODEL_TOOLS or n == STATUS_TOOL or n in CONNECTOR_MAIL_TOOLS)
     if not names:
         return ""
     import hashlib

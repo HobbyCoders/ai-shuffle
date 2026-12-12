@@ -73,12 +73,13 @@ Link your private chat with the bot to your always-on agent, and that chat becom
 3. Send `/agent` to the bot in your private chat. It answers **Linked.**
 
 - Only your own account can link, and only a private chat. A group chat can't be linked.
-- Posts held for quiet hours arrive when they are released. A long post is cut short; the rest is in the app.
+- Posts held for quiet hours arrive when they are released, and so does an action card the app showed during quiet hours. A long post is cut short; the rest is in the app.
 - A message you send from Telegram runs with the same limits as a chat in the app, in Ask mode: no shell and no file changes. The agent can still read files in your projects, and anything else it wants to do (start a session, change a setting) waits for your yes in the app. A message from Telegram can't approve what the agent asks you about, and writing "send Dana's reply" approves nothing: reply with the code instead (see below).
 - A post changed after it reached Telegram isn't sent again. A long task's progress line arrives once, when the task is done.
 - A message Telegram keeps refusing, or one that couldn't be sent within a day (for example while the connection was off), is given up. Everything is still in the app.
 - Photos, files and voice notes can't reach the agent from here yet. Send text.
 - Anyone else who writes to a linked bot gets one line saying this chat takes messages only from its owner. Their messages never reach the agent.
+- If the agent's conversation has read your Google mail, calendar or Drive, its posts and replies here can quote them: this chat is your own window on the conversation, so they are sent without the ask-first question (see [Google Workspace](/docs/connectors/google-workspace)).
 - Send `/agent off` to unlink. Retiring the agent, deleting the connection or moving it to another worker unlinks the chat too; send `/agent` again to link it where the agent runs.
 
 ### Approving from Telegram

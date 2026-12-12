@@ -1,0 +1,23 @@
+{
+  "description": "Claude Code lane: the owner asks the agent, in its own conversation, to reply to Dana (#2261). PrepareAction mail.reply with no Gmail connection is refused by the mail executor; the refusal comes back with no permission prompt first.",
+  "prompts": ["reply to Dana"],
+  "steps": [
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__fluid_bundled__mcp__builtins__PrepareAction",
+          "input": {
+            "kind": "mail.reply",
+            "payload": {"to": "dana@devloop.invalid", "subject": "Re: License key", "body": "Hi Dana, here is your key."},
+            "summary": "Reply to Dana about her key",
+            "why": "She asked twice this week."
+          }
+        }
+      ]
+    },
+    {
+      "text": "I could not prepare that reply: Gmail is not connected here."
+    }
+  ]
+}

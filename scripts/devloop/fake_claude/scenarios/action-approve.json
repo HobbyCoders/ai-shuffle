@@ -1,5 +1,5 @@
 {
-  "description": "Claude Code lane: the owner types exactly 'approve 4823' in the agent's conversation (#2261 phase 2), no tag (the prompts list picks this scenario); DecideAction approve 4823 shows the permission card on an Ask-first profile and approves after Allow. Needs a waiting action whose code is 4823 and whose card was delivered before the message.",
+  "description": "Claude Code lane: the owner types exactly 'approve 4823' in the agent's conversation (#2261 phase 2), no tag (the prompts list picks this scenario); DecideAction approves 4823 with no permission card, on an Ask-first profile too. Needs a waiting action whose code is 4823 and whose card was delivered before the message.",
   "prompts": ["approve 4823"],
   "steps": [
     {

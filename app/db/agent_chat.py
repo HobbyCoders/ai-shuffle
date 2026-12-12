@@ -326,20 +326,28 @@ def final(post: dict[str, Any]) -> bool:
 def queue_posts(link_row: dict[str, Any]) -> int:
     """Queue each final post of the link's agent posted since it was linked, in posting order.
 
-    Only posted posts: a held one is queued when its release posts it. A
+    Only posted posts whose release (if any) has raised its alert: a held one
+    is queued when its release is announced, and so is an action card drawn in
+    quiet hours (``agent_poster``), whose alert waits for the morning. A
     post is queued once per link, ever (the primary key; posts from before
     the link already hold a ``skipped`` row), so a post changed after it was
-    mirrored is not sent again. Only posts from the last :data:`STALE_AFTER`
-    are looked at, so a row :func:`sweep` removed is never queued again.
+    mirrored is not sent again. Only posts posted, or whose release was
+    announced, in the last :data:`STALE_AFTER` are looked at (a card drawn in
+    quiet hours is posted before it may be mirrored), so a row :func:`sweep`
+    removed is never queued again.
     """
+    cutoff = _now() - STALE_AFTER
     with get_db() as conn:
         c = conn.cursor()
         c.execute(
             "SELECT p.* FROM agent_posts p LEFT JOIN session_events e ON e.id=p.event_id "
-            "WHERE p.agent_id=%s AND p.status='posted' AND p.posted_at>=%s "
+            "WHERE p.agent_id=%s AND p.status='posted' AND (p.posted_at>=%s OR EXISTS (SELECT 1 "
+            "FROM agent_post_releases r WHERE r.id=p.release_id AND r.announced_at>=%s)) "
+            "AND (p.release_id IS NULL OR EXISTS (SELECT 1 FROM agent_post_releases r "
+            "WHERE r.id=p.release_id AND r.announced_at IS NOT NULL)) "
             "AND NOT EXISTS (SELECT 1 FROM agent_chat_outbox o WHERE o.link_id=%s "
             "AND o.kind=%s AND o.ref_id=p.id) ORDER BY p.posted_at, e.seq, p.created_at, p.id",
-            (link_row["agent_id"], _now() - STALE_AFTER, link_row["id"], KIND_POST),
+            (link_row["agent_id"], cutoff, cutoff, link_row["id"], KIND_POST),
         )
         ids = [post["id"] for post in [row_to_dict(row) for row in c.fetchall()] if final(post)]
         return sum(_queue(c, link_row["id"], KIND_POST, post_id) for post_id in ids)
@@ -485,9 +493,10 @@ def action_ref(action_id: str, payload_hash: str) -> str:
 def queue_actions(link_row: dict[str, Any]) -> int:
     """Queue each version of the agent's open actions this chat has not been shown.
 
-    Only once its post is posted (the thread shows the card first; quiet
-    hours hold both), oldest post first. A version is queued once per link:
-    a new ``payload_hash`` is a new version. Actions open when the chat was
+    Only once its post is posted and its release (if any) announced (the
+    thread shows the card first; quiet hours hold the alert), oldest post
+    first. A version is queued once per link: a new ``payload_hash`` is a
+    new version. Actions open when the chat was
     linked are queued too, since the owner still has to decide them.
     """
     marks = ",".join(["%s"] * len(SHOWN_STATUSES))
@@ -496,6 +505,8 @@ def queue_actions(link_row: dict[str, Any]) -> int:
         c.execute(
             "SELECT a.id, a.payload_hash FROM agent_actions a JOIN agent_posts p ON p.id=a.post_id "
             f"WHERE a.agent_id=%s AND a.status IN ({marks}) AND p.status='posted' "
+            "AND (p.release_id IS NULL OR EXISTS (SELECT 1 FROM agent_post_releases r "
+            "WHERE r.id=p.release_id AND r.announced_at IS NOT NULL)) "
             "AND NOT EXISTS (SELECT 1 FROM agent_chat_outbox o WHERE o.link_id=%s AND o.kind=%s "
             "AND o.ref_id=a.id || ':' || a.payload_hash) "
             "AND NOT EXISTS (SELECT 1 FROM agent_chat_shown s WHERE s.link_id=%s AND s.action_id=a.id "

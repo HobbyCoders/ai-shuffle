@@ -9,8 +9,10 @@ token they get a 403 for everything except:
 - ``/health`` (and ``/health/...``, ``/api/v1/health``), which the desktop
   probes before it knows whether the worker is its own;
 - routes that check their own one-time or per-session token: the desktop's
-  browser handoff, the agent browser's preview door, and the agent browser's
-  panel callbacks and RPC (validated by their per-session panel token);
+  browser handoff, the Google sign-in handoff and callback (one-time ticket;
+  state, browser cookie and PKCE), the agent browser's preview door, and the
+  agent browser's panel callbacks and RPC (validated by their per-session
+  panel token);
 - requests carrying a credential that stands on its own: an owner session
   (the browser opened through the handoff), a paired device session, an API
   key, or the agent browser's preview cookie. Such a request is then judged by
@@ -34,6 +36,10 @@ logger = logging.getLogger(__name__)
 _OPEN_PATHS = frozenset({
     "/health", "/api/v1/health",
     "/api/v1/owner/handoff",
+    # Google sign-in in the system browser: the one-time ticket and the
+    # callback's state + browser cookie + PKCE are checked by the routes.
+    "/api/v1/google/handoff",
+    "/api/v1/google/callback",
     "/api/v1/auth/preview-access",
     "/api/v1/browser/panel/register",
     # The agent proxy has only a session panel token, never the desktop token.

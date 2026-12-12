@@ -260,6 +260,14 @@ class ChatTransfersTest {
         assertEquals(1, picks)
     }
 
+    @Test fun theGoogleSignInLinkSaysWhereToSignInAndSavesNothing() {
+        send("{\"type\":\"error\",\"id\":\"g1\",\"reason\":\"google_sign_in\"}")
+        assertEquals(ChatTransfers.GOOGLE_SIGN_IN_MESSAGE, statuses.last())
+        assertEquals(listOf(false), replies("g1"))
+        assertEquals(0, picks)
+        assertTrue(docs.events.isEmpty())
+    }
+
     @Test fun parsedRequestsWithAnInvalidIdLeaveARunningSaveAlone() {
         // The save's ID is "1", which `"id":1` would become if coerced to a string.
         startStream("1")

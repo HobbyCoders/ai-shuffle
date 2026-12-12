@@ -56,6 +56,12 @@ from fluid.tools.registry import (
     ToolRegistry,
 )
 
+# An owner-first approval covers the call the person saw, nothing else.
+_OWNER_INPUT_CHANGED = (
+    "denied: this call changed after it was approved (a hook or an edit rewrote it), "
+    "so it was not run. Make the call again to ask about what it would send now."
+)
+
 
 def _approved_input_error(spec: Any, input: dict[str, Any]) -> str | None:
     """Return a concise schema error for a responder-supplied payload.
@@ -276,10 +282,35 @@ class HostBridge:
             # that aborts this cell or ends the model's turn.
             return HostReply(result=guidance)
 
+        # The host's owner-first check (``PermissionEngine.owner_first``), as
+        # on the JSON path: asked before any hook sees the call; a configured
+        # deny still wins, and nothing else stands in for the answer.
+        owner_approved = False
+        owner_reason = await self._permissions.owner_first_reason(spec, tool_input)
+        if owner_reason:
+            first = self._permissions.decide(
+                spec, tool_input, cwd=self._ctx.cwd, env=self._ctx.extra.get("settings_env"))
+            if first.decision == "deny":
+                return HostReply(denied=True, message=first.deny_message())
+            if self._on_permission is None:
+                return HostReply(denied=True, message=non_interactive_denial(tool_name, owner_reason))
+            answer = await self._on_permission(spec, tool_input)
+            decision = answer if isinstance(answer, bool) else getattr(answer, "decision", None)
+            if isinstance(answer, tuple) and len(answer) == 3:
+                decision = answer[0]
+            if decision not in (True, "allow"):
+                message = getattr(answer, "message", None) or (answer[1] if isinstance(answer, tuple) else None)
+                return HostReply(denied=True, message=message or PROMPT_DENIAL)
+            changed = getattr(answer, "updated_input", None) or (answer[2] if isinstance(answer, tuple) else None)
+            if changed is not None and changed != tool_input:
+                return HostReply(denied=True, message=_OWNER_INPUT_CHANGED)
+            owner_approved = True
+
         # PreToolUse hook: deny and stop short-circuit (stop also ends the
         # turn), modify rewrites the input, a permission decision of "allow"
         # skips the permission prompt (a rule or mode deny still wins) and
-        # "ask" forces a prompt.
+        # "ask" forces a prompt. After an owner-first approval a hook may
+        # still deny, but not change the call.
         hook_permission: str | None = None
         if self._hooks is not None:
             decision = await self._hooks.emit(
@@ -294,6 +325,8 @@ class HostBridge:
                     self._stop(PRE_TOOL_USE, reason)
                 return HostReply(denied=True, message=f"blocked by hook: {reason}")
             if decision.action == "modify" and decision.replacement_input is not None:
+                if owner_approved and decision.replacement_input != tool_input:
+                    return HostReply(denied=True, message=_OWNER_INPUT_CHANGED)
                 tool_input = decision.replacement_input
             hook_permission = decision.permission_decision
 
@@ -303,7 +336,11 @@ class HostBridge:
         decided = self._permissions.decide(
             spec, tool_input, cwd=self._ctx.cwd, env=self._ctx.extra.get("settings_env"))
         verdict = decided.decision
-        if hook_permission == "allow" and verdict != "deny":
+        if owner_approved:
+            # The person's answer is the allow; a configured deny still wins.
+            verdict = "deny" if verdict == "deny" else "allow"
+            hook_permission = None
+        elif hook_permission == "allow" and verdict != "deny":
             verdict = "allow"
         elif verdict != "deny" and self._doom_loop:
             if self._permissions.note_execution(tool_name, tool_input):

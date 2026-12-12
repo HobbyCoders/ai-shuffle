@@ -517,6 +517,20 @@ async def _check_fork_target(request: Request, original_session: dict, target: s
     # chat this worker runs, so it may fork one to another worker too; forking
     # a chat another worker runs is refused by ``_fork_on_owner`` (#641).
     refuse_subagent_git(original_session)
+    # A chat that has held Google's tools stays on its worker, and its fork
+    # copies that fact. A mirror's row carries the owner's fact too, so "Fork
+    # to this worker" on one is refused here, before the owner forks; a mirror
+    # that has not received it yet is refused when the fork moves
+    # (``handoff._begin``).
+    from app.core.google_workspace import fence
+    from app.network import runners
+
+    here = original_session.get("owner_device_id") or original_session.get("instance_id")
+    if here not in (target, runners.resolve_runner_id(target)):
+        try:
+            await run_sync(fence.refuse_leaving, original_session.get("id"))
+        except ValueError as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"{exc} Nothing was forked.") from exc
     install = await run_sync(database.get_install, target)
     if not install:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Unknown device: {target}")

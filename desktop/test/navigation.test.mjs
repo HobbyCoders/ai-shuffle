@@ -288,6 +288,22 @@ test('R10-10: pop-ups the page talks to stay in the app session, and its service
 	assert.deepEqual(plain(sessions.test.cleared), [['serviceworkers', 'cachestorage']]);
 });
 
+test('Google sign-in: a link out of a sign-in pop-up opens in the system browser, never in the app', () => {
+	// The Workspace sign-in pop-up (a child window in the app session) links to
+	// the worker's one-time handoff with target=_blank; Google refuses consent
+	// in embedded browsers, so that link must leave Electron.
+	const { nav, opened } = loadNavigation();
+	const win = fakeWindow();
+	nav.attachNavigationPolicy(win, () => WORKER, () => {}, PAGE);
+	assert.equal(openWindow(win.webContents, 'about:blank').action, 'allow');
+	const child = new EventEmitter();
+	child.webContents = { setWindowOpenHandler(fn) { this.openHandler = fn; } };
+	win.webContents.emit('did-create-window', child);
+	const handoff = `${WORKER}/api/v1/google/handoff?ticket=one-time`;
+	assert.equal(child.webContents.openHandler({ url: handoff, disposition: 'foreground-tab' }).action, 'deny');
+	assert.deepEqual(opened, [handoff]);
+});
+
 test('R10-10: the isolated pop-up session gets no permissions, and clearing never throws', async () => {
 	const { nav, sessions } = loadNavigation();
 	nav.installPermissionPolicy(() => WORKER);

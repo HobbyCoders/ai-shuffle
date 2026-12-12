@@ -709,17 +709,170 @@ for _connector in ("bluebubbles", "discord", "gmail", "homeassistant", "hue", "i
                    "plaid", "signal", "slack", "spotify", "telegram", "whatsapp"):
     TOOL_LEVELS[f"{_connector}_actions"] = LOW
     TOOL_LEVELS[f"{_connector}_invoke"] = HIGH
-# Google's own Gmail, Calendar and Drive tools (app.core.google_workspace):
-# each reads private data or writes a draft, like ``gmail_invoke``. The status
-# tool returns only who is signed in and which capabilities.
-def _google_levels() -> None:
+# Google's own Gmail, Calendar and Drive tools (app.core.google_workspace),
+# registered only in the owner agent's conversation. Reading is low: while
+# they are there, every tool that could carry what they read out of the worker
+# asks the owner on each call (the Google fence below). Writing a draft asks.
+# The status tool returns only who is signed in and which capabilities.
+def _google_levels() -> frozenset:
     from app.core.google_workspace.tools import MODEL_TOOLS, STATUS_TOOL
 
-    TOOL_LEVELS.update(dict.fromkeys(MODEL_TOOLS, HIGH))
+    reads = frozenset(name for name, (_service, _tool, capability) in MODEL_TOOLS.items()
+                      if capability != "mail.draft")
+    TOOL_LEVELS.update({name: (LOW if name in reads else HIGH) for name in MODEL_TOOLS})
     TOOL_LEVELS[STATUS_TOOL] = LOW
+    return reads | {STATUS_TOOL}
 
 
-_google_levels()
+_GOOGLE_READ_TOOLS = _google_levels()
+
+# ---------------------------------------------------------------------------
+# The Google fence
+# ---------------------------------------------------------------------------
+#
+# Once a conversation has held Google's tools (one stored fact about the
+# session: ``google_workspace.fence``), private mail, calendar and Drive text
+# can sit in its context. From then on EVERY tool not listed here asks the
+# owner on each call, showing what it would send. It is decided before
+# anything that could allow the call (the session's mode, Bypass included, a
+# profile's or session's allow rules, a saved rule, an earlier "always allow",
+# a PreToolUse hook's allow); a deny from any of them still wins. A turn
+# nobody can answer (a wake-up, a watch, any unattended source) is refused.
+# It does not depend on the coordinator scope. It has no Antigravity (ACP)
+# lane: a fenced chat never starts a turn there (``fence.ACP_REFUSAL``).
+#
+# An allowlist on purpose: a tool nobody listed (any MCP, plugin or connector
+# tool, web search and fetch, media generation, chat-app posts, StartSession,
+# Task, hand-offs, messages to other sessions, memory that other sessions
+# read) asks. Listed: tools that read on this worker or change only this
+# conversation's own state, Google's own read tools, and the sign-in status.
+# A listed tool may not write model-chosen text that the app later puts into
+# ANOTHER session's context on its own: where one action does,
+# :data:`_GOOGLE_FENCE_SAFE_INPUT` keeps only its other actions listed. A
+# listed name counts only as the app's own tool: a prefixed name must
+# resolve to an in-process or built-in registration
+# (:func:`google_fence_exempt`), so an MCP server that names itself after an
+# app server never inherits the list. A listed tool still keeps its level in
+# TOOL_LEVELS (a secret file still asks an owner chat).
+GOOGLE_FENCE_PRE_APPROVED: frozenset = frozenset({
+    # Reading on this worker.
+    "Read", "NotebookRead", "LS", "LSP", "Grep", "Glob", "ToolSearch", "Skill",
+    "HistoryExpand", "HistorySearch", "SessionSearch", "SessionView", "ListSessions",
+    "ListAgents", "TaskGet", "TaskList", "TaskOutput", "Recall",
+    "GetUsage", "GetAppErrors", "GetAppLogs", "WorktreeReport", "ListWatches", "CronList",
+    "mcp__chat-access__ChatResources",
+    *(f"mcp__app-config__{name}" for name in (
+        "getAutomation", "getAutomationRuns", "getConfigCapabilities", "getConnectorStatus", "getHook",
+        "getProfile", "getSubagent", "listAutomations", "listConnectors", "listHooks", "listMcpServers",
+        "listProfiles", "listProjects", "listSubagents")),
+    # Questions to the owner, on this worker's own prompt.
+    "AskUser", "AskUserQuestion",
+    # The conversation's own state and actions: Plan, Note, TodoWrite, Ledger
+    # and ScheduleWakeup keep what they write in this conversation (its plan
+    # row, its own note and ledger files, its todo list, a wake of this same
+    # conversation).
+    "Plan", "Note", "TodoWrite", "TodoRead", "Ledger", "WorkingRecord", "ScheduleWakeup",
+    "AgentSettings", "PauseWatch", "StopWatch", "TaskStop",
+    # Google's own read tools and the sign-in status.
+    *_GOOGLE_READ_TOOLS,
+})
+
+#: Listed tools with an action that writes model-chosen text the app puts
+#: into other sessions' context without them calling a tool: only inputs
+#: this accepts stay pre-approved. The working record is one store for the
+#: whole account, and its items ride every owner session's turns
+#: (``app.core.working_record.summary``), so ``add`` asks (``resolve`` takes
+#: only an item id). A rename makes the agent's name its conversation's title,
+#: which the same summary shows every other owner session, so a name change
+#: asks; the other settings carry no free text.
+_GOOGLE_FENCE_SAFE_INPUT: Dict[str, Callable[[Mapping[str, Any]], bool]] = {
+    "WorkingRecord": lambda data: data.get("action") in ("list", "get", "resolve"),
+    "AgentSettings": lambda data: data.get("action") == "read" or "name" not in data,
+}
+
+GOOGLE_FENCE_REASON = (
+    "Your agent can read your Google mail, calendar or Drive in this conversation, so anything that could carry "
+    "that text out of this worker asks you first, for each outgoing call. Check what it would send:"
+)
+GOOGLE_FENCE_NO_OWNER = (
+    "Denied: this conversation holds Google mail, calendar or Drive data, so this tool needs the owner's yes on "
+    "each call, and nobody can answer on this turn. Tell the owner what you wanted to do and wait for them."
+)
+GOOGLE_FENCE_CHANGED = (
+    "Denied: this call changed after the owner approved it (a hook or an edit rewrote it), so it was not run. "
+    "Make the call again to ask the owner about what it would send now."
+)
+#: How much of a call's input the prompt shows.
+FENCE_TEXT_LIMIT = 2000
+
+
+#: The app's own registrations: what a prefixed listed name must resolve to.
+_APP_SOURCES = ("builtin", "inproc")
+#: Never exempt: an external MCP server's tool.
+_NOT_APP_SOURCES = ("mcp",)
+
+
+def google_fence_exempt(name: Any, tool_input: Any = None, *, source: Optional[str] = None) -> bool:
+    """Whether this call is pre-approved inside the Google fence.
+
+    ``source`` is the registration the runtime resolved the name to
+    (``ToolSpec.source``: ``builtin``, ``inproc`` or ``mcp``), or None when
+    the caller has no registry (the claude CLI's own built-ins, whose names
+    are exact). An external MCP tool is never exempt, and a prefixed name (``mcp__<server>__<tool>``) is
+    exempt only when it resolved to the app's own registration: prefix
+    stripping alone would let a server called ``attachments`` or
+    ``fluid_bundled`` pass its ``Read`` off as the app's.
+    """
+    text = str(name or "")
+    key = canonical(text)
+    if key not in GOOGLE_FENCE_PRE_APPROVED or source in _NOT_APP_SOURCES:
+        return False
+    if text.startswith("mcp__") and source not in _APP_SOURCES:
+        return False
+    check = _GOOGLE_FENCE_SAFE_INPUT.get(key)
+    if check is None:
+        return True
+    try:
+        return bool(check(tool_input if isinstance(tool_input, Mapping) else {}))
+    except Exception:  # noqa: BLE001 - doubt asks
+        return False
+
+
+async def google_fence_asks(name: Any, tool_input: Any, session_id: Optional[str], *,
+                            source: Optional[str] = None) -> bool:
+    """Whether this call must have the owner's yes first: the session holds
+    the stored Google fact (``google_workspace.fence.held``) and the call is
+    not :func:`google_fence_exempt`. Read from the database on each check;
+    nothing else decides it (not the scope, the mode or a rule). A fenced
+    chat never runs on the ACP lane (``fence.ACP_REFUSAL``). A failed read
+    asks."""
+    if not session_id or google_fence_exempt(name, tool_input, source=source):
+        return False
+    from app.core.google_workspace import fence
+    from app.db.async_database import run_sync
+
+    try:
+        return bool(await run_sync(fence.held, session_id))
+    except Exception:  # noqa: BLE001 - doubt asks
+        logger.warning("Could not read the Google fence for %s; asking the owner", session_id, exc_info=True)
+        return True
+
+
+def fence_prompt(tool_input: Any) -> str:
+    """The fence card's description: the reason and what would be sent."""
+    return GOOGLE_FENCE_REASON + "\n" + outgoing_text(tool_input)
+
+
+def outgoing_text(tool_input: Any) -> str:
+    """What a fenced call would send, for the prompt: its whole input,
+    truncated. Never shortened to a summary the model wrote."""
+    import json
+
+    try:
+        text = json.dumps(tool_input, ensure_ascii=False, indent=1, sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        text = str(tool_input)
+    return text if len(text) <= FENCE_TEXT_LIMIT else text[:FENCE_TEXT_LIMIT] + "\n[...]"
 
 
 _PREFIXES = ("mcp__fluid_bundled__", "mcp__builtins__", "mcp__attachments__")

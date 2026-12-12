@@ -121,6 +121,16 @@ def status():
             'refusal': dict(refusal) if refusal else None}
 
 
+def public_origin():
+    """This worker's external HTTPS origin through the managed connection
+    (``https://host``), as the hub issued and verified it, or ``None`` while
+    no connector address is known. Never derived from request headers."""
+    parsed = urlsplit(_url or '')
+    if parsed.scheme != 'https' or not parsed.hostname or parsed.port not in (None, 443):
+        return None
+    return 'https://' + parsed.hostname.lower()
+
+
 def _set_refusal(exc):
     global _refusal
     refused = account_hub.tunnel_limit(exc) if exc is not None else None

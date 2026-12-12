@@ -40,6 +40,9 @@ internal class ChatTransfers(
 
     companion object {
         const val SAVED_MESSAGE = "File saved."
+        /** The agent's Google sign-in link, tapped on the phone: Google's consent never opens in the WebView. */
+        const val GOOGLE_SIGN_IN_MESSAGE =
+            "Sign in to Google on a computer: open your agent conversation in a browser over HTTPS or in the AI Shuffle desktop app."
         const val CHOOSE_MS = 5 * 60_000L
         const val STALL_MS = 2 * 60_000L
         const val STALL_CHECK_MS = 10_000L
@@ -132,7 +135,15 @@ internal class ChatTransfers(
                 }
                 "abort" -> if (active?.id == id) end("The file could not be saved. Try again.")
                 // The page reports size only for a Blob or data URL it would have to buffer.
-                "error" -> { status(if (message.optString("reason") == "size") ChatDownloadPolicy.BUFFERED_LIMIT_MESSAGE else "This file could not be saved."); reply(false) }
+                "error" -> {
+                    status(when (message.optString("reason")) {
+                        "size" -> ChatDownloadPolicy.BUFFERED_LIMIT_MESSAGE
+                        // Not a file: the page's exact Google sign-in link (chat-downloads.js).
+                        "google_sign_in" -> GOOGLE_SIGN_IN_MESSAGE
+                        else -> "This file could not be saved."
+                    })
+                    reply(false)
+                }
             }
         } catch (error: Exception) {
             val message = error.message.takeIf(ChatDownloadPolicy::limitMessage) ?: "The file could not be saved. Try again."

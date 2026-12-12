@@ -355,6 +355,11 @@ _DOOM_LOOP_DENIAL = (
 _DOOM_LOOP_REASON = (
     "doom-loop guard: this exact tool call was repeated several times in a row"
 )
+# An owner-first approval covers the call the person saw, nothing else.
+_OWNER_INPUT_CHANGED = (
+    "denied: this call changed after it was approved (a hook or an edit rewrote it), "
+    "so it was not run. Make the call again to ask about what it would send now."
+)
 
 
 _CONTINUE_NUDGE = (
@@ -6951,11 +6956,46 @@ class NativeLoop(BackgroundLifecycleMixin):
                 ToolOutcome(text=guidance, is_error=True), input=input,
             )
 
+        # The host's owner-first check (``PermissionEngine.owner_first``): a
+        # person approves this call before any hook sees it, and nothing that
+        # would otherwise allow it stands in for that answer. A configured
+        # deny still wins, and is decided before anyone is asked.
+        owner_approved = False
+        if self.permissions is not None and spec is not None:
+            owner_reason = await self.permissions.owner_first_reason(spec, input)
+            if owner_reason:
+                first = self.permissions.decide(
+                    spec, input, cwd=self.ctx.cwd, env=self.ctx.extra.get("settings_env"))
+                if first.decision == "deny":
+                    return await self._finish_tool(
+                        sid, turn_id, name, tool_use_id,
+                        ToolOutcome(text=first.deny_message() or "permission denied", is_error=True),
+                        input=input,
+                    )
+                verdict, responder_message, updated_input = await self._await_permission(
+                    sid, turn_id, name, tool_use_id, input, first.risk, reason=owner_reason,
+                    remember=False,
+                )
+                if verdict == "deny":
+                    return await self._finish_tool(
+                        sid, turn_id, name, tool_use_id,
+                        ToolOutcome(text=responder_message or f"{PROMPT_DENIAL} ({owner_reason})",
+                                    is_error=True),
+                        input=input,
+                    )
+                if updated_input is not None and updated_input != input:
+                    return await self._finish_tool(
+                        sid, turn_id, name, tool_use_id,
+                        ToolOutcome(text=_OWNER_INPUT_CHANGED, is_error=True), input=input,
+                    )
+                owner_approved = True
+
         # PreToolUse hook: deny short-circuits with an in-context error result;
         # modify replaces the input before permissions/dispatch see it; a
         # permission decision of "allow" skips the permission prompt (a rule
         # or mode that denies the call still wins) and "ask" forces a prompt;
-        # a stop denies the call and ends the turn after it.
+        # a stop denies the call and ends the turn after it. After an
+        # owner-first approval a hook may still deny, but not change the call.
         hook_permission: str | None = None
         hook_reason: str | None = None
         if self.hooks is not None:
@@ -6980,12 +7020,30 @@ class NativeLoop(BackgroundLifecycleMixin):
                     input=input,
                 )
             if decision.action == "modify" and decision.replacement_input is not None:
+                if owner_approved and decision.replacement_input != input:
+                    return await self._finish_tool(
+                        sid, turn_id, name, tool_use_id,
+                        ToolOutcome(text=_OWNER_INPUT_CHANGED, is_error=True), input=input,
+                    )
                 input = decision.replacement_input
             hook_permission = decision.permission_decision
             hook_reason = decision.note
 
+        if owner_approved:
+            # The person's answer is the allow; only a configured deny is
+            # left to win (rechecked on the input that will run).
+            assert self.permissions is not None and spec is not None
+            again = self.permissions.decide(
+                spec, input, cwd=self.ctx.cwd, env=self.ctx.extra.get("settings_env"))
+            if again.decision == "deny":
+                return await self._finish_tool(
+                    sid, turn_id, name, tool_use_id,
+                    ToolOutcome(text=again.deny_message() or "permission denied", is_error=True),
+                    input=input,
+                )
+            hook_permission = None
         # Permission gate. A hook's "allow" answers the prompt, never a deny.
-        if self.permissions is not None and spec is not None:
+        elif self.permissions is not None and spec is not None:
             decided = self.permissions.decide(
                 spec, input, cwd=self.ctx.cwd, env=self.ctx.extra.get("settings_env"))
             verdict = decided.decision
@@ -7308,8 +7366,12 @@ class NativeLoop(BackgroundLifecycleMixin):
     async def _await_permission(
         self, sid: str, turn_id: str, name: str, tool_use_id: str,
         input: dict[str, Any], risk: str, *, reason: str | None = None,
+        remember: bool = True,
     ) -> tuple[str, str | None, dict[str, Any] | None]:
         """Publish a PermissionRequest and park the turn until RespondPermission.
+
+        ``remember=False``: an ``allow_always`` answer allows this call only
+        (an owner-first ask is answered on every call).
 
         The wait also ends on an Interrupt, and after ``permission_timeout``
         seconds with no decision the call is denied rather than parked.
@@ -7351,7 +7413,7 @@ class NativeLoop(BackgroundLifecycleMixin):
         finally:
             self._pending_permissions.pop(request_id, None)
         allowed = resp.decision in ("allow", "allow_always")
-        if resp.decision == "allow_always" and self.permissions is not None:
+        if resp.decision == "allow_always" and remember and self.permissions is not None:
             # Sticky for the rest of the session: future calls to this tool
             # skip the prompt.
             spec = self.registry.get(name) if self.registry is not None else None
