@@ -385,19 +385,26 @@ def _waiting_rows(agent: dict[str, Any], titles: dict[str, str], tz: tzinfo,
 
     Returns the rows read (at most 20 of each kind) and the total count,
     which ``owner_agent.posts_waiting_count`` gives. Actions have their own
-    sections (:func:`action_sections`).
+    sections (:func:`action_sections`). A post from a duty that reads Google
+    data is named by the brief's fixed sentence, never quoted: this note lands
+    in conversation turns, which the Google 30-day sweep does not clear.
     """
+    from app.core.agent_brief import GOOGLE_POST_TEXT
+    from app.core.google_workspace.retention import google_duties
     from app.core.owner_agent import posts_waiting_count
     from app.db import agent_posts as posts
 
     rows = []
+    google: set[str] | None = None
     for status, label in ((posts.HELD, "post held for quiet hours"),
                           (posts.PENDING, "post waiting to be delivered")):
         for post in posts.undelivered(agent["id"], status, limit=20):
+            if google is None:
+                google = set(google_duties())
             source = titles.get(post.get("watch_id") or "")
             origin = f" from {quoted(source, 50)}" if source else ""
-            rows.append(f"- {label} ({_when(post.get('created_at'), tz, today) or 'earlier'}){origin}: "
-                        f"{quoted(post.get('text'), 90)}")
+            text = GOOGLE_POST_TEXT if post.get("watch_id") in google else quoted(post.get("text"), 90)
+            rows.append(f"- {label} ({_when(post.get('created_at'), tz, today) or 'earlier'}){origin}: {text}")
     return rows, posts_waiting_count(agent)
 
 

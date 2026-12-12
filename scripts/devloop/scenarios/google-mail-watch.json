@@ -1,0 +1,42 @@
+{
+  "description": "In the agent's conversation, 'watch my inbox and draft replies' (#2261 g-mail): CreateWatch with a google_mail source and a work duty that reads mail and drafts replies. Its runs play google-mail-reply. The owner sees the normal duty card. Sign in to scripts/devloop/fake_google.py first. The agent's conversation must run on the Fake AI provider (the fake Claude Code CLI does not run tools). The fake CLI behind 'sonnet' does not run the duty's Gmail tools either: to see the run draft a reply, change duty.model to 'prov:<the Fake AI provider id>:fake-ai' (the id differs per instance).",
+  "steps": [
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "ToolSearch",
+          "input": {
+            "query": "select:mcp__builtins__CreateWatch"
+          }
+        }
+      ]
+    },
+    {
+      "text": "I'll watch your inbox and draft replies for you to approve.",
+      "tool_calls": [
+        {
+          "name": "mcp__builtins__CreateWatch",
+          "input": {
+            "description": "my inbox",
+            "source": {
+              "kind": "google_mail",
+              "query": "in:inbox"
+            },
+            "action": "work",
+            "daily_budget_usd": 1,
+            "duty": {
+              "instruction": "Read each new thread and draft a reply in Gmail. [script:google-mail-reply]",
+              "model": "sonnet",
+              "capabilities": ["mail.read", "mail.draft"],
+              "per_run_cap_usd": 0.25
+            }
+          }
+        }
+      ]
+    },
+    {
+      "text": "I'm watching your inbox."
+    }
+  ]
+}

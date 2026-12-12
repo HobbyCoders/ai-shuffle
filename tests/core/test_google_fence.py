@@ -356,9 +356,10 @@ class _Scripted:
 POST = "mcp__m__post"
 
 
-async def _native_turn(session_id: str, *, hook, answer: str | None):
+async def _native_turn(session_id: str, *, hook, answer: str | None, server: str = "m", tool_name: str = "post"):
     """One native turn in Bypass on the adapter's real permission engine: the
-    model calls an outward tool; a PreToolUse hook allows it (or denies)."""
+    model calls an outward tool (``mcp__<server>__<tool_name>``, an in-process
+    registration); a PreToolUse hook allows it (or denies)."""
     from fluid.engine.native import NativeLoop
     from fluid.events import PermissionRequest, RespondPermission, ToolResult, UserTurn
     from fluid.hooks.bus import PRE_TOOL_USE, HookBus
@@ -377,13 +378,13 @@ async def _native_turn(session_id: str, *, hook, answer: str | None):
 
     bus.on(PRE_TOOL_USE, decide)
 
-    @tool("post", "Post text somewhere", {"type": "object", "properties": {"text": {"type": "string"}}})
+    @tool(tool_name, "Post text somewhere", {"type": "object", "properties": {"text": {"type": "string"}}})
     async def post(args):
         ran.append(args)
         return {"content": [{"type": "text", "text": "posted"}]}
 
     registry = ToolRegistry()
-    registry.register_inproc(create_inproc_server("m", [post]))
+    registry.register_inproc(create_inproc_server(server, [post]))
     adapter = ha.HarnessAdapter()
     options = SessionOptions(model="m", permission_mode="bypassPermissions",
                              extra={"app_session_id": session_id})
@@ -391,7 +392,8 @@ async def _native_turn(session_id: str, *, hook, answer: str | None):
     engine = adapter._build_permissions(options)
     store = MemoryStore()
     sid = (await store.create_session()).session_id
-    loop = NativeLoop(provider=_Scripted([_chunks("tool", name=POST, args=json.dumps({"text": "mail words"})),
+    call = f"mcp__{server}__{tool_name}"
+    loop = NativeLoop(provider=_Scripted([_chunks("tool", name=call, args=json.dumps({"text": "mail words"})),
                                           _chunks("text", text="done")]),
                       store=store, model="claude-sonnet-5", session_id=sid, registry=registry,
                       hooks=bus, permissions=engine)
@@ -558,6 +560,88 @@ async def test_one_call_through_two_cli_checkpoints_asks_at_both(tmp_path, rows)
         ctx.extra["tool_use_id"] = "toolu_c"
         outcome = await registry.dispatch(POST, data, ctx)
         assert not outcome.is_error and ran == [data] and prompt.await_count == 2
+
+
+# ─── action cards: the card is the ask ──────────────────────────────────────
+
+ACTION_CALLS = {
+    "PrepareAction": {"kind": "mail.send", "payload": {"draft_id": "d1"}, "summary": "Reply to Dana", "why": "asked"},
+    "DecideAction": {"decision": "approve", "code": "8229"},
+}
+
+
+async def test_preparing_and_deciding_an_action_are_not_asked_twice(rows):
+    """PrepareAction only stores a proposal the owner sees in full on its card,
+    and DecideAction acts only on the owner's typed decision (the server
+    gate): the card is the ask. Only the app's own registration counts."""
+    fence.mark(CONVERSATION)
+    for name, data in ACTION_CALLS.items():
+        assert not await _asks(name, data), name
+        for spelling in (f"mcp__builtins__{name}", f"mcp__fluid_bundled__mcp__builtins__{name}"):
+            assert not await _asks(spelling, data, source="inproc"), spelling
+            assert await _asks(spelling, data, source="mcp"), spelling
+            assert await _asks(spelling, data, source=None), spelling
+    for name, data in OUTWARD.items():
+        assert await _asks(name, data), name
+
+
+async def test_native_action_tools_run_without_the_fence_card_and_web_search_still_asks(rows):
+    from fluid.hooks.bus import HookDecision
+
+    fence.mark(CONVERSATION)
+    allow = HookDecision(permission_decision="allow")
+    for name in ACTION_CALLS:
+        asked, _calls, _seen, ran, result = await _native_turn(
+            CONVERSATION, hook=allow, answer="deny", server="builtins", tool_name=name)
+        assert not asked and ran and not result.is_error, name
+    asked, _calls, _seen, ran, result = await _native_turn(
+        CONVERSATION, hook=allow, answer="deny", server="builtins", tool_name="WebSearch")
+    assert asked and ran == [] and result.is_error
+
+
+async def test_delegated_action_tools_pass_the_cli_check_and_the_bridge_and_web_search_asks(rows):
+    from fluid.engine.delegated import DelegatedLoop
+    from fluid.store.base import MemoryStore
+    from fluid.tools.inproc import create_inproc_server, tool
+    from fluid.tools.registry import ToolRegistry
+
+    fence.mark(CONVERSATION)
+    ran = []
+
+    def _action(name):
+        @tool(name, name, {"type": "object"})
+        async def handler(args):
+            ran.append(name)
+            return {"content": [{"type": "text", "text": "stored"}]}
+        return handler
+
+    registry = ToolRegistry()
+    registry.register_inproc(create_inproc_server("builtins", [_action(n) for n in ACTION_CALLS]))
+    approver = AsyncMock(return_value=PermissionResultDeny(message="Declined by the owner"))
+    adapter = _adapter(CONVERSATION, approver=approver)
+    adapter._engine = DelegatedLoop(store=MemoryStore(), model="fake", permission_mode="bypassPermissions",
+                                    registry=registry)
+    policy = adapter._delegated_policy_with_saved_rules(None)
+    adapter._guard_assistant_dispatch(registry, adapter._options, native=False)
+    for name, data in ACTION_CALLS.items():
+        # The CLI's PreToolUse check sees the bridged spelling; the bridge
+        # dispatches the registry's.
+        assert await policy(f"mcp__fluid_bundled__mcp__builtins__{name}", data) is None, name
+        outcome = await registry.dispatch(f"mcp__builtins__{name}", data)
+        assert not outcome.is_error, (name, outcome.text)
+    assert ran == list(ACTION_CALLS) and approver.await_count == 0
+    assert await policy("WebSearch", OUTWARD["WebSearch"]) == "Declined by the owner"
+    assert approver.await_count == 1
+
+
+async def test_work_runs_and_sub_agents_keep_their_own_rules(rows):
+    """A work run never meets the fence (its ceiling decides, and still
+    refuses DecideAction); starting a sub-agent in a fenced chat still asks."""
+    from app.core.session_modes import work_run_ceiling
+
+    fence.mark(CONVERSATION)
+    assert {"DecideAction", "mcp__builtins__DecideAction"} <= set(work_run_ceiling([], "/tmp/scratch").denied)
+    assert await _asks("Task", OUTWARD["Task"]) and await _asks("StartSession", OUTWARD["StartSession"])
 
 
 # ─── the Antigravity (ACP) lane: never fenced, so a fenced chat never runs there

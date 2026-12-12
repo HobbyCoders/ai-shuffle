@@ -810,6 +810,63 @@ def note_log_rewritten(cur: Any, session_id: str) -> None:
     notify_log_recheck(cur, session_id, 0)
 
 
+#: Set in the ``data`` of a ``system.note`` whose text was removed in place.
+REDACTED_KEY = "redacted"
+
+
+def redact_note(cur: Any, session_id: str, event_id: str, fields: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Overwrite ``fields`` in the ``data`` of ``system.note`` ``event_id`` in place: a true rewrite.
+
+    For text that must leave the app (``google_workspace.retention``): the
+    row keeps its id and seq and only its payload changes; the data also
+    gets :data:`REDACTED_KEY`. Runs in the caller's transaction, under the
+    session's counter lock, and marks the log rewritten, so a reader resuming
+    anywhere replays from the start. Returns the rewritten row (for the
+    caller to publish to mirrors), or None when there is no such note or it
+    already holds those values: running it again changes nothing.
+    """
+    cur.execute(
+        "SELECT next_seq FROM session_event_counters WHERE session_id = %s FOR UPDATE", (session_id,))
+    cur.execute(
+        "SELECT * FROM session_events WHERE session_id = %s AND id = %s AND event_type = 'system.note'",
+        (session_id, event_id),
+    )
+    row = cur.fetchone()
+    if row is None:
+        return None
+    row = dict(row)
+    payload = dict(_parse_payload(row.get("payload")))
+    held = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    data = {**held, **fields, REDACTED_KEY: True}
+    if held == data:
+        return None
+    payload["data"] = data
+    row["payload"] = _scrub_pg_illegal(payload)
+    cur.execute(
+        "UPDATE session_events SET payload = %s WHERE session_id = %s AND seq = %s",
+        (json.dumps(row["payload"]), session_id, row["seq"]),
+    )
+    note_log_rewritten(cur, session_id)
+    return row
+
+
+def _note_mirrored_redaction(cur: Any, session_id: str, seq: int, record: Dict[str, Any]) -> None:
+    """A redacted note from the owner replacing a row held here rewrites this log too.
+
+    The owner's :func:`redact_note` marks its own log; this marks the
+    mirror's, so a reader or a cached view of it starts again from the
+    redacted text instead of keeping the old one.
+    """
+    payload = _parse_payload(record.get("payload"))
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if record.get("event_type") != "system.note" or not isinstance(data, dict) or data.get(REDACTED_KEY) is not True:
+        return
+    cur.execute("SELECT payload FROM session_events WHERE session_id = %s AND seq = %s", (session_id, seq))
+    held = cur.fetchone()
+    if held is not None and _parse_payload(held["payload"]) != payload:
+        note_log_rewritten(cur, session_id)
+
+
 def notify_log_recheck(cur: Any, session_id: str, max_seq: int) -> None:
     """Wake after the mirror commits, never hold the notify lock across its WAL flush."""
     from app.db.base import after_commit
@@ -1421,6 +1478,7 @@ def fit_mirrored_delta(
     returned unchanged.
     """
     if record.get("event_type") not in COMPACTABLE_DELTA_TYPES:
+        _note_mirrored_redaction(cur, session_id, int(seq), record)
         return record
     seq = int(seq)
     key = _run_key(record)

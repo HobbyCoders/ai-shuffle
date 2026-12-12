@@ -50,9 +50,10 @@ def test_bad_checksum_never_publishes_executable(local, monkeypatch):
 
 
 def test_existing_system_client_needs_no_download(local, monkeypatch):
+    monkeypatch.delenv('SHUFFLE_DESKTOP', raising=False)
     monkeypatch.setattr(client.shutil, 'which', lambda _: '/usr/bin/cloudflared')
     monkeypatch.setattr(client.urllib.request, 'urlopen', lambda *a, **kw: pytest.fail('unexpected download'))
-    assert client.install() == '/usr/bin/cloudflared'
+    assert client.install() == client.launch_executable() == '/usr/bin/cloudflared'
     assert not local.parent.exists()
 
 
@@ -126,6 +127,59 @@ def test_bundle_rejects_wrong_reported_version(local, monkeypatch):
     monkeypatch.setattr(client.subprocess, 'run', lambda *a, **kw: SimpleNamespace(stdout='cloudflared version 2020.1.1 (built long ago)'))
     with pytest.raises(RuntimeError, match='pinned version'):
         client.bundle()
+
+
+@pytest.fixture
+def desktop(local, monkeypatch, tmp_path):
+    monkeypatch.setattr(client, 'sys', SimpleNamespace(platform='win32'))
+    monkeypatch.setenv('SHUFFLE_DESKTOP', '1')
+    monkeypatch.setenv('DATA_DIR', str(tmp_path))
+    monkeypatch.setattr(client.shutil, 'which', lambda _: 'unverified-on-path.exe')
+    monkeypatch.setattr(client, '_asset', lambda: 'test.exe')
+    monkeypatch.setitem(client._DIGESTS, 'test.exe', hashlib.sha256(b'pinned').hexdigest())
+    local.parent.mkdir()
+    local.write_bytes(b'pinned')
+    local.chmod(0o755)
+    return tmp_path / 'cloudflared' / 'cloudflared.exe'
+
+
+def test_desktop_launch_reuses_verified_path_across_revisions(desktop, local, monkeypatch):
+    assert client.find_executable() == str(local)
+    assert not desktop.exists()  # Status checks do not install the client.
+    assert client.launch_executable() == str(desktop)
+    assert desktop.read_bytes() == b'pinned'
+
+    next_bundle = local.parent / 'next.exe'
+    next_bundle.write_bytes(b'pinned')
+    monkeypatch.setattr(client, '_local_path', lambda: next_bundle)
+    with monkeypatch.context() as reuse:
+        reuse.setattr(client.shutil, 'copyfile', lambda *_: pytest.fail('rewrote verified client'))
+        assert client.launch_executable() == str(desktop)
+
+    desktop.write_bytes(b'damaged')
+    assert client.launch_executable() == str(desktop)
+    assert desktop.read_bytes() == b'pinned'
+
+
+def test_desktop_upgrade_and_rollback_verify_before_replacing(desktop, local, monkeypatch):
+    client.launch_executable()
+    for pinned in (b'upgrade', b'pinned'):
+        previous = desktop.read_bytes()
+        monkeypatch.setitem(client._DIGESTS, 'test.exe', hashlib.sha256(pinned).hexdigest())
+        with pytest.raises(RuntimeError, match='checksum'):
+            client.launch_executable()
+        assert desktop.read_bytes() == previous
+        assert list(desktop.parent.iterdir()) == [desktop]
+        local.write_bytes(pinned)
+        assert client.launch_executable() == str(desktop)
+        assert desktop.read_bytes() == pinned
+
+
+def test_desktop_refuses_corrupt_staged_bytes_even_with_a_good_bundle(desktop, monkeypatch):
+    monkeypatch.setattr(client.shutil, 'copyfile', lambda _, dest: dest.write_bytes(b'partial'))
+    with pytest.raises(RuntimeError, match='checksum'):
+        client.launch_executable()
+    assert not desktop.exists()
 
 
 def test_packaged_worker_discovers_client_with_empty_path(tmp_path, monkeypatch):

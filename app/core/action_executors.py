@@ -185,8 +185,28 @@ def _gmail_rows() -> list[dict[str, Any]]:
     return [row for row in database.get_all_connectors() if row.get("type") == CONNECTOR_TYPE]
 
 
-async def _connection(payload: dict[str, Any]) -> tuple[str, str, Any]:
-    """``(connector_id, account label, live instance)``; ValueError (a sentence) when unusable."""
+def _google_mail() -> bool:
+    from app.core import google_workspace
+
+    return google_workspace.mail_backend() == "google"
+
+
+async def _connection(payload: dict[str, Any], kind: str) -> tuple[str, str, Any]:
+    """``(connector_id, account label, live instance)``; ValueError (a sentence) when unusable.
+
+    Every prepare here (the agent's, a duty run's, an edit's) calls this before
+    any connector read, so while Google serves mail none reads the connector.
+    """
+    try:
+        google = await run_sync(_google_mail)
+    except Exception:  # noqa: BLE001 - doubt refuses
+        logger.warning("Could not tell which mail backend serves %s", kind, exc_info=True)
+        google = True
+    if google:
+        instead = ("move it to Trash in Gmail." if kind == "mail.trash" else
+                   f"write it with Gmail's create_draft tool, then prepare {kind} with the draft_id it returns.")
+        raise ValueError("Mail goes through your Google sign-in on this worker, so this can't be prepared "
+                         f"through the old Gmail connection; {instead}")
     rows = await run_sync(_gmail_rows)
     wanted = str(payload.get("connector_id") or "").strip()
     if wanted:
@@ -429,7 +449,7 @@ class _Mail:
 
     async def prepare(self, payload: dict[str, Any]) -> dict[str, Any]:
         _only(payload, _SEND_KEYS)
-        connector_id, account, instance = await _connection(payload)
+        connector_id, account, instance = await _connection(payload, self.kind)
         sender = await _mailbox(instance)
         _same_mailbox(payload, sender)
         to = _addresses(payload.get("to"), "To")
@@ -476,7 +496,7 @@ class _Reply(_Mail):
     async def prepare(self, payload: dict[str, Any]) -> dict[str, Any]:
         _only(payload, _REPLY_KEYS)
         message_id = _gmail_id(payload.get("message_id"))
-        connector_id, account, instance = await _connection(payload)
+        connector_id, account, instance = await _connection(payload, self.kind)
         sender = await _mailbox(instance)
         _same_mailbox(payload, sender)
         facts = await _call(instance, "app.reply_context", {"message_id": message_id}, "")
@@ -542,7 +562,7 @@ class _Trash:
     async def prepare(self, payload: dict[str, Any]) -> dict[str, Any]:
         _only(payload, _TRASH_KEYS)
         message_id = _gmail_id(payload.get("message_id"))
-        connector_id, account, instance = await _connection(payload)
+        connector_id, account, instance = await _connection(payload, self.kind)
         sender = await _mailbox(instance)
         read = await _call(instance, "read_message", {"message_id": message_id}, "")
         message = read.get("message") if read.get("success") is True else None

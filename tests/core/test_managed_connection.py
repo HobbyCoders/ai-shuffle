@@ -22,6 +22,7 @@ def setup(monkeypatch):
     monkeypatch.setattr(settings, 'instance_id', 'this-install')
     monkeypatch.setattr(managed, '_generation', 0)
     monkeypatch.setattr(managed.cloudflared, 'find_executable', lambda: '/usr/local/bin/cloudflared')
+    monkeypatch.setattr(managed.cloudflared, 'launch_executable', lambda: '/verified/cloudflared')
     monkeypatch.setattr(managed, '_process', None)
     monkeypatch.setattr(managed, '_state', 'disconnected')
     monkeypatch.setattr(managed, '_error', None)
@@ -156,6 +157,25 @@ def test_connection_api_requires_admin_and_omits_secrets(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_disconnect_during_connector_verification_discards_credentials(monkeypatch):
+    def verify():
+        managed._generation += 1
+        return '/verified/cloudflared'
+
+    spawn = AsyncMock()
+    monkeypatch.setattr(managed.asyncio, 'create_subprocess_exec', spawn)
+    monkeypatch.setattr(managed.cloudflared, 'launch_executable', verify)
+    credentials = Mock(side_effect=[('unused', 'https://worker.example.com'), None])
+    monkeypatch.setattr(managed, '_credentials', credentials)
+    monkeypatch.setattr(managed, '_sleep', AsyncMock(side_effect=asyncio.CancelledError))
+    with pytest.raises(asyncio.CancelledError):
+        await managed.supervise()
+    assert managed._generation == 1
+    spawn.assert_not_awaited()
+    assert managed._url is None
+
+
+@pytest.mark.asyncio
 async def test_supervisor_stops_on_revocation_and_keeps_token_out_of_arguments(monkeypatch):
     process = SimpleNamespace(returncode=None, terminate=Mock(), wait=AsyncMock(), kill=Mock())
     spawn = AsyncMock(return_value=process)
@@ -175,6 +195,7 @@ async def test_supervisor_stops_on_revocation_and_keeps_token_out_of_arguments(m
     monkeypatch.setattr(managed.asyncio, 'sleep', tick)
     monkeypatch.setenv('PROVIDER_SECRET', 'never-inherit')
     with pytest.raises(asyncio.CancelledError): await managed.supervise()
+    assert spawn.call_args.args[0] == '/verified/cloudflared'
     assert 'private-token' not in str(spawn.call_args.args)
     assert spawn.call_args.kwargs['env']['TUNNEL_TOKEN'] == 'private-token' * 8
     assert 'PROVIDER_SECRET' not in spawn.call_args.kwargs['env']
