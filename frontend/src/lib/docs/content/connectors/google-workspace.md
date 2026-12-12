@@ -49,6 +49,8 @@ Once your agent's conversation has had Google's tools, anything that could carry
 
 Google's tools are not available when the agent runs on an Antigravity model, and a conversation that has had them can't run on one: pick a Claude or GPT model for it.
 
+The rule covers what the agent's tools send out. A linked Telegram chat (see [Telegram](/docs/connectors/telegram)) is your own window on the conversation, so the agent's posts and replies there, including ones that quote your mail, calendar or Drive, are sent without asking. Send `/agent off` in that chat to unlink it.
+
 The ask-first protection needs every paired worker to be on a build that has it. On a worker that has not updated yet, a copy made with **Fork here** from the agent's conversation does not ask.
 
 Reading files on the worker, Google's own read tools and the sign-in check never ask.
