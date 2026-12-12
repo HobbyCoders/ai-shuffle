@@ -546,6 +546,24 @@ async def test_a_card_drawn_in_quiet_hours_waits_for_their_end_before_telegram(
     assert "plumber" in bot.texts()[-1]
 
 
+async def test_a_card_drawn_more_than_a_day_before_its_alert_is_still_mirrored(
+    bot: FakeTelegram, agent: dict[str, Any],
+) -> None:
+    """Fresh counts from the release's alert too: the worker was off past a day."""
+    await link(bot)
+    _quiet_around_now(agent["id"], inside=True)
+    card = agent_poster.enqueue_post(agent["id"], "Pay the plumber's invoice INV-7", proposed_actions=[
+        {"action_id": "a-1", "code": "3450", "kind": "money.pay", "summary": "Pay INV-7"}])
+    await agent_poster.run_once()
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE agent_posts SET posted_at=%s WHERE id=%s",
+                              (datetime.now(timezone.utc) - store.STALE_AFTER - timedelta(hours=1), card))
+    _quiet_around_now(agent["id"], inside=False)
+    await agent_poster.run_once()
+    assert await agent_chat.run_once() == 1
+    assert "plumber" in bot.texts()[-1]
+
+
 async def test_a_restart_in_the_middle_of_mirroring_sends_each_post_once_and_loses_none(
     bot: FakeTelegram, agent: dict[str, Any],
 ) -> None:

@@ -809,6 +809,9 @@ def _computer_access_consent(data: Mapping[str, Any], mode: Optional[str]) -> bo
 #: * computer-use request_access: the screen-access card on every request in
 #:   Ask and Accept Edits (a saved Allow rule skips it, as in other chats). In Bypass and Auto the gate stays, and the approver
 #:   shows that same card instead of a yes/no (``query_engine``).
+#: * PrepareAction, DecideAction (the owner agent's actions): the action card is
+#:   the ask, and DecideAction acts only on the owner's live typed decision
+#:   (``action_tools``); neither raises a prompt, but a saved Deny still refuses.
 #:
 #: AskUser/AskUserQuestion are low already (questions never pass the gate).
 OWN_CONSENT_TOOLS: Dict[str, Callable[[Mapping[str, Any], Optional[str]], bool]] = {
@@ -820,6 +823,8 @@ OWN_CONSENT_TOOLS: Dict[str, Callable[[Mapping[str, Any], Optional[str]], bool]]
     "mcp__chat-access__ChatWriteFile": _outside_bypass,
     "mcp__chat-access__ChatCopySecret": _always,
     "mcp__computer-use__request_access": _computer_access_consent,
+    "PrepareAction": _always,
+    "DecideAction": _always,
 }
 
 

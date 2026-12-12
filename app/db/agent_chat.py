@@ -331,19 +331,23 @@ def queue_posts(link_row: dict[str, Any]) -> int:
     quiet hours (``agent_poster``), whose alert waits for the morning. A
     post is queued once per link, ever (the primary key; posts from before
     the link already hold a ``skipped`` row), so a post changed after it was
-    mirrored is not sent again. Only posts from the last :data:`STALE_AFTER`
-    are looked at, so a row :func:`sweep` removed is never queued again.
+    mirrored is not sent again. Only posts posted, or whose release was
+    announced, in the last :data:`STALE_AFTER` are looked at (a card drawn in
+    quiet hours is posted before it may be mirrored), so a row :func:`sweep`
+    removed is never queued again.
     """
+    cutoff = _now() - STALE_AFTER
     with get_db() as conn:
         c = conn.cursor()
         c.execute(
             "SELECT p.* FROM agent_posts p LEFT JOIN session_events e ON e.id=p.event_id "
-            "WHERE p.agent_id=%s AND p.status='posted' AND p.posted_at>=%s "
+            "WHERE p.agent_id=%s AND p.status='posted' AND (p.posted_at>=%s OR EXISTS (SELECT 1 "
+            "FROM agent_post_releases r WHERE r.id=p.release_id AND r.announced_at>=%s)) "
             "AND (p.release_id IS NULL OR EXISTS (SELECT 1 FROM agent_post_releases r "
             "WHERE r.id=p.release_id AND r.announced_at IS NOT NULL)) "
             "AND NOT EXISTS (SELECT 1 FROM agent_chat_outbox o WHERE o.link_id=%s "
             "AND o.kind=%s AND o.ref_id=p.id) ORDER BY p.posted_at, e.seq, p.created_at, p.id",
-            (link_row["agent_id"], _now() - STALE_AFTER, link_row["id"], KIND_POST),
+            (link_row["agent_id"], cutoff, cutoff, link_row["id"], KIND_POST),
         )
         ids = [post["id"] for post in [row_to_dict(row) for row in c.fetchall()] if final(post)]
         return sum(_queue(c, link_row["id"], KIND_POST, post_id) for post_id in ids)

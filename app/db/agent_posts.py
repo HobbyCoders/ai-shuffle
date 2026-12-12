@@ -320,13 +320,14 @@ def hold_pending(agent_id: str) -> int:
 
 
 def held_cards(agent_id: str) -> list[str]:
-    """Ids of the agent's held posts that carry an action card, oldest first."""
+    """Ids of the agent's held posts that carry an action card, oldest first:
+    any kind (a morning brief's too) but a progress line."""
     with get_db() as conn:
         c = conn.cursor()
         c.execute(
             "SELECT id, proposed_actions FROM agent_posts WHERE agent_id=%s AND status='held' "
-            "AND kind=%s AND proposed_actions IS NOT NULL ORDER BY created_at, id",
-            (agent_id, KIND_POST),
+            "AND kind<>%s AND proposed_actions IS NOT NULL ORDER BY created_at, id",
+            (agent_id, KIND_PROGRESS),
         )
         return [row["id"] for row in map(parse, c.fetchall()) if row and row["proposed_actions"]]
 

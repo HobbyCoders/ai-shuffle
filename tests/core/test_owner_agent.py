@@ -470,6 +470,26 @@ async def test_quiet_hours_draw_an_action_card_at_once_and_hold_only_its_alert(
     assert agent_posts.get(card)["alerted_at"] is not None
 
 
+async def test_a_morning_brief_with_a_card_is_drawn_in_quiet_hours_and_alerts_once_after(
+    agent_env: AsyncMock,
+) -> None:
+    agent = await owner_agent.ensure()
+    sid = agent["conversation_session_id"]
+    _quiet_around_now(agent["id"], inside=True)
+    brief = agent_poster.enqueue_post(agent["id"], "This morning: one reply drafted", kind=agent_posts.KIND_BRIEF,
+                                      proposed_actions=[{"action_id": "a-2", "code": "4821", "kind": "mail.reply",
+                                                         "summary": "Reply to Dana"}])
+    assert await agent_poster.run_once() == 1
+    assert agent_posts.get(brief)["status"] == "posted"
+    assert [e["id"] for e in _events(sid)] == [agent_posts.event_id_for(brief)]
+    assert await agent_poster.run_once() == 0
+    agent_env.assert_not_awaited()  # Its alert waits for the release rule.
+    _no_quiet(agent["id"])
+    await agent_poster.run_once()
+    await agent_poster.run_once()
+    assert agent_env.await_count == 1
+
+
 @pytest.fixture
 def two_workers(test_db: Any, monkeypatch: MonkeyPatch) -> Iterator[Any]:
     """A desktop and an always-on server worker, each with its own database."""

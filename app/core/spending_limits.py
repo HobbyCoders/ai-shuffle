@@ -142,23 +142,27 @@ def owner_timezone():
 
     "local" (follow the browser) reads the zone the browser last resolved
     (``timezone_resolved``, as chats' time context does); none saved is UTC.
+    Only the owner's own preferences count, never another person's browser.
     """
     from zoneinfo import ZoneInfo
+
+    from app.core.preference_identity import principal_preference_identity
     try:
+        identity = principal_preference_identity({"kind": "admin"})
         with get_db() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT key, value FROM user_preferences WHERE key IN ('timezone','timezone_resolved') "
-                           "AND user_type<>'api_user' ORDER BY updated_at DESC")
+            cursor.execute("SELECT key, value FROM user_preferences WHERE user_type=%s AND user_id=%s "
+                           "AND key IN ('timezone','timezone_resolved')", identity)
             rows = [row_to_dict(r) for r in cursor.fetchall()]
         prefs: dict[str, Any] = {}
-        for row in rows:  # Newest first: the first of each key wins.
+        for row in rows:
             value = row.get("value")
             if isinstance(value, str):
                 try:
                     value = json.loads(value)
                 except ValueError:
                     pass
-            prefs.setdefault(row["key"], value)
+            prefs[row["key"]] = value
         value = prefs.get("timezone")
         if not value or value == "local":
             value = prefs.get("timezone_resolved")

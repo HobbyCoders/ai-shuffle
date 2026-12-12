@@ -11,6 +11,7 @@ import pytest
 
 from app.core import spending_limits as limits, owner_services as service, session_orchestration as orch
 from app.db import owner_state as store, spending_limits as limits_db, database, turns
+from app.core.preference_identity import principal_preference_identity
 from app.db.base import get_db
 from tests.db.test_assistant_store import assistant_fixture as assistant_fixture
 
@@ -138,7 +139,7 @@ def test_day_rolls_over_in_the_owner_timezone(assistant_fixture):
     utc = limits.status(now)
     assert utc["day"] == "2026-10-03" and utc["spent_today_usd"] == pytest.approx(1.0)
     assert utc["resets_at"] == "2026-10-04T00:00:00+00:00"
-    database.set_user_preference("admin", "admin", "timezone", "America/New_York")
+    database.set_user_preference(*principal_preference_identity({"kind": "admin"}), "timezone", "America/New_York")
     local = limits.status(now)  # 23:30 on Oct 2 in New York: both bookings are today there.
     assert local["timezone"] == "America/New_York" and local["day"] == "2026-10-02"
     assert local["spent_today_usd"] == pytest.approx(5.0)
@@ -146,12 +147,17 @@ def test_day_rolls_over_in_the_owner_timezone(assistant_fixture):
 
 
 def test_local_follows_the_zone_the_browser_resolved(assistant_fixture):
-    """The default "local" preference is the browser's zone, not UTC."""
-    database.set_user_preference("admin", "admin", "timezone", "local")
+    """The default "local" preference is the owner's browser's zone, not UTC."""
+    owner = principal_preference_identity({"kind": "admin"})
+    database.set_user_preference(*owner, "timezone", "local")
     assert limits.owner_timezone()[1] == "UTC"  # Nothing resolved yet.
-    database.set_user_preference("admin", "admin", "timezone_resolved", "America/New_York")
+    database.set_user_preference(*owner, "timezone_resolved", "America/New_York")
     assert limits.owner_timezone()[1] == "America/New_York"
-    database.set_user_preference("admin", "admin", "timezone", "Asia/Tokyo")
+    # Another signed-in person's browser, saved later, never moves the owner's day.
+    database.set_user_preference("paired", "someone-else", "timezone_resolved", "Europe/Paris")
+    database.set_user_preference("paired", "someone-else", "timezone", "Europe/Paris")
+    assert limits.owner_timezone()[1] == "America/New_York"
+    database.set_user_preference(*owner, "timezone", "Asia/Tokyo")
     assert limits.owner_timezone()[1] == "Asia/Tokyo"  # An explicit zone still wins.
 
 
