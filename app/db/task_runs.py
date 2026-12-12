@@ -179,8 +179,9 @@ def charge_deleted(conn: Any, session_id: str) -> None:
     and events deleted, in the delete's transaction
     (``sessions._delete_session_rows``): if the chat is a task's, add its whole
     share of the task's figure to the task's charged total, whatever the
-    task's status: what it booked beyond what is charged, plus the live cost
-    of a turn still running (``task_handoff.live_usd``, the code the figure
+    task's status: what it booked beyond what is charged, plus what its
+    attempts reported and did not book, a running turn's and any an app
+    restart interrupted (``task_handoff.unbooked_usd``, the code the figure
     uses). Its ``counted_usd`` becomes 0, since none of its rows are left
     booked to it. So the task's figure is the same just before and just after
     the delete, and spend already charged is not counted again. What a
@@ -192,7 +193,7 @@ def charge_deleted(conn: Any, session_id: str) -> None:
     Locks the agent's row, the hand-off row, then the task's (the order
     ``task_handoff._locked`` and the task store take), after the delete's
     own G, X, H, R, C and S locks."""
-    from app.core.task_handoff import live_usd
+    from app.core.task_handoff import unbooked_usd
     from app.db import agent_tasks as task_store
 
     found = handoff(session_id, conn)
@@ -201,11 +202,33 @@ def charge_deleted(conn: Any, session_id: str) -> None:
     task_store.lock_agent(conn, found["agent_id"])
     locked = handoff(session_id, conn, lock=True)
     delta = (max(0.0, booked_usd(session_id, conn) - float(locked["counted_usd"] or 0))
-             + live_usd(session_id, conn))
+             + unbooked_usd(session_id, conn)[0])
     if delta > 0:
         conn.cursor().execute("UPDATE agent_tasks SET handoff_cost_usd=handoff_cost_usd+%s WHERE id=%s",
                               (delta, locked["task_id"]))
     set_counted(conn, session_id, 0.0)
+
+
+def charge_cleared(conn: Any, session_id: str) -> None:
+    """Before a cleared chat's events are deleted, in the clear's transaction
+    (``sessions.clear_session_conversation``): if the chat is a task's, add
+    what its earlier attempts reported and never booked
+    (``task_handoff.earlier_usd``) to the task's charged total, since those
+    records are its only trace. Its booked rows and ``counted_usd`` stay. A
+    live attempt is left out (the clear is refused while a run is active, and
+    a live attempt books when it ends). Locks as :func:`charge_deleted`."""
+    from app.core.task_handoff import earlier_usd
+    from app.db import agent_tasks as task_store
+
+    found = handoff(session_id, conn)
+    if not found:
+        return
+    task_store.lock_agent(conn, found["agent_id"])
+    locked = handoff(session_id, conn, lock=True)
+    amount = earlier_usd(session_id, conn)
+    if amount > 0:
+        conn.cursor().execute("UPDATE agent_tasks SET handoff_cost_usd=handoff_cost_usd+%s WHERE id=%s",
+                              (amount, locked["task_id"]))
 
 
 def set_step(task_id: str, step: int) -> bool:

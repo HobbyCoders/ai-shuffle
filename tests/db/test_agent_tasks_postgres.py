@@ -190,3 +190,45 @@ def test_progress_on_the_callers_connection_after_a_reschedule_of_another_task(
         # The caller committed: the call that waited goes through.
         assert alone.result(timeout=10)["progress"] == "On its own connection"
     assert store.get(second)["progress"] == "On its own connection"
+
+
+@pytest.mark.parametrize("path", ["read", "clear", "delete"])
+def test_a_task_chat_with_an_auxiliary_booking_reads_clears_and_deletes(monkeypatch: MonkeyPatch, path: str) -> None:
+    """A native checkpoint books ``["fluid_auxiliary", <sdk session>, <seq>]``:
+    the budget read takes no run id from it. pg_shim compares an integer with
+    the TEXT ``run_id`` column; PostgreSQL refuses, so only here would the read
+    raise and a clear or a delete of the chat roll back."""
+    import json
+
+    from app.core import task_handoff
+    from app.core.query_persistence import usage_settlement_key
+    from app.db import agent_tasks as store
+    from app.db import analytics, database, runs, session_events, sessions, task_runs
+    from app.db.base import get_db
+
+    task_id, _, row = _task(monkeypatch)
+    sid, profile = "aux-chat-" + uuid4().hex, "profile-" + uuid4().hex
+    database.create_profile(profile, "Task chat", None, {})
+    with get_db() as conn:
+        sessions.create_session(sid, profile, _conn=conn)
+        task_runs.insert_handoff(conn, session_id=sid, task_id=task_id, agent_id=row["agent_id"],
+                                 project_id="project-1", action_id=None, start_turn_id=None)
+    interrupted = runs.claim_run(sid, "runner-before-restart", 60)  # Cut off, never booked.
+    session_events.append_events(sid, [{"type": "turn.usage", "turn_id": "turn-1",
+                                        "payload": {"usage": {"model_call_index": 0, "cost_usd": 0.6}}}],
+                                 run_id=interrupted["id"], fence_token=interrupted["fence_token"])
+    assert analytics.settle_turn_usage(sid, usage_settlement_key(
+        sid, {"id": "turn-1", "run_id": "run-booked", "started_at": "2026-12-11 12:00:00"}), cost_usd=0.2)
+    assert analytics.settle_turn_usage(sid, json.dumps(["fluid_auxiliary", "sdk-" + sid, 17]), cost_usd=0.05)
+
+    def figure() -> float:
+        return task_handoff._spend(store.get(task_id), task_runs.for_task(task_id))[0]
+
+    assert figure() == pytest.approx(0.85)
+    if path == "clear":
+        database.clear_session_conversation(sid)
+        assert store.get(task_id)["handoff_cost_usd"] == pytest.approx(0.6)
+    elif path == "delete":
+        assert database.delete_session(sid)
+        assert store.get(task_id)["handoff_cost_usd"] == pytest.approx(0.85)
+    assert figure() == pytest.approx(0.85)

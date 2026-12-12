@@ -590,9 +590,10 @@ def complete(task_id: str, *, conn: Any = None) -> dict[str, Any] | None:
 
 
 def record_report(
-    task_id: str, text: str, *, cost_usd: float = 0.0, conn: Any = None,
+    task_id: str, text: str, *, cost_usd: float = 0.0, conn: Any = None, own: bool = False,
 ) -> dict[str, Any] | None:
-    """A handed-off session reported back: its cost goes to the task's hand-off
+    """A handed-off session reported back (``own``: the app's own line about
+    the chat, shown without the chat-report prefix): its cost goes to the task's hand-off
     budget (never the agent's daily cap), its text becomes the progress line,
     and the task runs again as soon as the clamp allows. None, recording
     nothing, when the task is not open.
@@ -610,8 +611,8 @@ def record_report(
     line = " ".join(str(text or "").split())
     cost = float(cost_usd) if isinstance(cost_usd, (int, float)) and math.isfinite(cost_usd) else 0.0
     with nullcontext(conn) if conn is not None else get_db() as conn:
-        task = store.record_report(task_id, "Report from a project session: " + line if line else None,
-                                   cost, conn=conn)
+        prefix = "" if own else "Report from a project session: "
+        task = store.record_report(task_id, prefix + line if line else None, cost, conn=conn)
         if task is not None:
             set_next_check(task_id, 0, conn=conn)
     return task

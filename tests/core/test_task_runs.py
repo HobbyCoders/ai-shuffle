@@ -617,6 +617,8 @@ async def test_a_handoff_over_the_tasks_budget_is_stopped(
     assert stops.await_args.args[0] == row["session_id"]
     stored = task_store.get(task["task_id"])
     assert stored["handoff_cost_usd"] == pytest.approx(1.2)
+    # The app's own line, not shown as the chat's report.
+    assert stored["progress"].startswith("Stopped the ")
     assert "reached the task's $1.00 budget" in stored["progress"]
     # No further hand-off is counted once the budget is spent.
     with pytest.raises(ValueError, match="budget is spent"):
@@ -1043,6 +1045,126 @@ async def test_deleting_a_running_chat_keeps_its_live_spend_in_the_tasks_figure(
     events, provider = await engine_turn(sid, continuation(sid), "auto_continue", tmp_path)
     assert [e["code"] for e in events] == ["task_budget"]
     provider.assert_not_called()
+
+
+def attempt(session_id: str, turn_id: str, runner: str, *usage: dict[str, Any]) -> tuple[dict, dict]:
+    """Start ``turn_id`` on a new run and write its per-call usage records
+    fenced by that run, in order, as the runtime writes them. (turn, run)."""
+    from app.db import runs
+    from app.db.session_events import append_events
+
+    run = runs.claim_run(session_id, runner, 60)
+    turn = turns.start_turn(turn_id, run_id=run["id"])
+    if usage:
+        append_events(session_id, [{"type": "turn.usage", "turn_id": turn_id, "payload": {"usage": u}}
+                                   for u in usage], run_id=run["id"], fence_token=run["fence_token"])
+    return turn, run
+
+
+def call(cost: float | None, index: int = 0) -> dict[str, Any]:
+    """One call's usage record; ``cost=None`` is a costless context snapshot of it."""
+    return {"model_call_index": index, **({} if cost is None else {"cost_usd": cost})}
+
+
+def restart(run: dict[str, Any]) -> list[dict[str, Any]]:
+    """The app restarts: the run's lease lapses and the boot sweep reaps its turn."""
+    from app.db.base import get_db
+
+    lapsed = (datetime.now(UTC) - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE runs SET lease_expires_at=%s WHERE id=%s", (lapsed, run["id"]))
+    return turns.reap_expired()
+
+
+def figure(task: dict[str, Any]) -> float:
+    """The one figure every budget check reads."""
+    return task_handoff._spend(task_store.get(task["task_id"]), task_runs.for_task(task["task_id"]))[0]
+
+
+async def test_an_attempt_an_app_restart_interrupted_still_counts(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+    stops: AsyncMock,
+) -> None:
+    task = await handoff_task(chat, handoff_budget_usd=1)
+    [row] = await started_handoffs(task)
+    sid = row["session_id"]
+    turn, first = attempt(sid, row["start_turn_id"], "runner-before-restart", call(0.6))
+    assert [r["id"] for r in restart(first)] == [turn["id"]]
+    assert turns.get_turn(turn["id"])["state"] == "queued"
+    again, _ = attempt(sid, turn["id"], "runner-after-restart", call(0.6))  # Re-runs from the start.
+    assert figure(task) == pytest.approx(1.2)  # Both attempts, though neither is booked.
+    await task_handoff.enforce_budgets()
+    assert [(c.args[0], c.kwargs["turn_id"]) for c in stops.await_args_list] == [(sid, turn["id"])]
+    book(sid, again, 0.6)  # The second attempt settles: counted once.
+    end(again, "aborted", stop_reason="interrupted")
+    assert figure(task) == pytest.approx(1.2)
+    delete_chat(sid)  # The delete moves both to the task, once.
+    assert figure(task) == pytest.approx(1.2)
+
+
+async def test_an_attempt_the_restart_aborted_still_counts(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+) -> None:
+    task = await handoff_task(chat, handoff_budget_usd=1)
+    [row] = await started_handoffs(task)
+    sid = row["session_id"]
+    finish(sid, turns.start_turn(row["start_turn_id"]), "Half done.", 0.1)
+    more, run = attempt(sid, turns.enqueue_turn(sid, "auto_continue", prompt="Continue",
+                                                profile_id=database.get_session(sid)["profile_id"])["id"],
+                        "runner-before-restart", call(0.6))
+    restart(run)
+    assert (turns.get_turn(more["id"])["state"], turns.get_turn(more["id"])["stop_reason"]) == \
+        ("aborted", "lease_expired")  # Settled, never booked.
+    assert figure(task) == pytest.approx(0.7)
+
+
+async def test_a_costless_snapshot_read_first_does_not_hide_the_paid_call(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+) -> None:
+    task = await handoff_task(chat, handoff_budget_usd=1)
+    [row] = await started_handoffs(task)
+    sid = row["session_id"]
+    _, run = attempt(sid, row["start_turn_id"], "runner-before-restart", call(None), call(0.6))
+    assert figure(task) == pytest.approx(0.6)  # Live: the current attempt.
+    restart(run)
+    assert figure(task) == pytest.approx(0.6)  # Interrupted: an earlier attempt.
+
+
+async def test_an_auxiliary_booking_beside_an_interrupted_attempt_names_no_run(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+) -> None:
+    import json
+
+    from app.db import analytics
+
+    task = await handoff_task(chat, handoff_budget_usd=1)
+    [row] = await started_handoffs(task)
+    sid = row["session_id"]
+    turn, run = attempt(sid, row["start_turn_id"], "runner-before-restart", call(0.6))
+    restart(run)
+    again, _ = attempt(sid, turn["id"], "runner-after-restart", call(0.2))
+    book(sid, again, 0.2)
+    end(again)
+    # A native checkpoint's booking: its key's third part is an integer, not a run.
+    assert analytics.settle_turn_usage(sid, json.dumps(["fluid_auxiliary", "sdk-" + sid, 17]), cost_usd=0.05)
+    assert figure(task) == pytest.approx(0.85)
+
+
+async def test_clearing_a_chat_keeps_its_interrupted_spend_in_the_figure(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+) -> None:
+    task = await handoff_task(chat, handoff_budget_usd=1)
+    [row] = await started_handoffs(task)
+    sid = row["session_id"]
+    turn, run = attempt(sid, row["start_turn_id"], "runner-before-restart", call(0.6))
+    restart(run)
+    again, _ = attempt(sid, turn["id"], "runner-after-restart", call(0.3))
+    book(sid, again, 0.3)
+    end(again)
+    assert figure(task) == pytest.approx(0.9)
+    database.clear_session_conversation(sid)  # Deletes the chat's events, keeps its ledger.
+    assert figure(task) == pytest.approx(0.9)
+    assert task_store.get(task["task_id"])["handoff_cost_usd"] == pytest.approx(0.6)
 
 
 async def test_a_tasks_chat_is_never_moved(
