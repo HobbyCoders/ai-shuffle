@@ -140,22 +140,28 @@ def _duration(minutes) -> str:
 def owner_timezone():
     """``(tzinfo, name)`` from the owner's timezone preference, else UTC.
 
-    "local" (follow the browser) is not a zone the server can know, so it
-    reads as UTC like no preference at all.
+    "local" (follow the browser) reads the zone the browser last resolved
+    (``timezone_resolved``, as chats' time context does); none saved is UTC.
     """
     from zoneinfo import ZoneInfo
     try:
         with get_db() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT value FROM user_preferences WHERE key='timezone' AND user_type<>'api_user' "
-                           "ORDER BY updated_at DESC LIMIT 1")
-            row = row_to_dict(cursor.fetchone())
-        value = (row or {}).get("value")
-        if isinstance(value, str):
-            try:
-                value = json.loads(value)
-            except ValueError:
-                pass
+            cursor.execute("SELECT key, value FROM user_preferences WHERE key IN ('timezone','timezone_resolved') "
+                           "AND user_type<>'api_user' ORDER BY updated_at DESC")
+            rows = [row_to_dict(r) for r in cursor.fetchall()]
+        prefs: dict[str, Any] = {}
+        for row in rows:  # Newest first: the first of each key wins.
+            value = row.get("value")
+            if isinstance(value, str):
+                try:
+                    value = json.loads(value)
+                except ValueError:
+                    pass
+            prefs.setdefault(row["key"], value)
+        value = prefs.get("timezone")
+        if not value or value == "local":
+            value = prefs.get("timezone_resolved")
         if isinstance(value, str) and value and value != "local":
             return ZoneInfo(value), value
     except Exception:  # noqa: BLE001 - an unreadable or unknown zone is UTC

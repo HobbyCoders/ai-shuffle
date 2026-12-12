@@ -583,8 +583,10 @@ fake AI's:
 | `compact-twice` | one turn that works, compacts automatically, works, compacts again and works on, holding its last tool for 20 s so the live work fold can be checked (the `compaction-live` journey) |
 | `/compact` | manual compaction: the app's compaction route, then the boundary and the conversation replayed as fresh frames (#679) |
 | `action-skip` | in the agent's conversation, the whole message `skip 4821` (no tag: a typed decision must be exactly that, so the scenario's `prompts` list picks it): `DecideAction` skips #4821 with no permission card (#2261). It passes only on a message the install owner typed: a turn sent through the agent browser's preview link is refused, by design |
-| `action-approve` | the whole message `approve 4823` (no tag): `DecideAction` approve shows the permission card on an Ask-first profile and approves after Allow; #4823's card must have been posted before the message |
-| `action-approve-two` | the whole message `send 4821, 4822` (no tag): `DecideAction` approve for each code, each behind its own permission card on an Ask-first profile |
+| `action-approve` | the whole message `approve 4823` (no tag): `DecideAction` approves #4823 with no permission card, on an Ask-first profile too; #4823's card must have been posted before the message |
+| `action-approve-two` | the whole message `send 4821, 4822` (no tag): `DecideAction` approve for each code, with no permission card |
+| `action-prepare-pay` | the whole message `pay the plumber` (no tag): `PrepareAction` `money.pay`, stored as a hand-off; its card is drawn in the conversation at once, in quiet hours too, with no permission prompt before it |
+| `action-prepare-mail` | the whole message `reply to Dana` (no tag): `PrepareAction` `mail.reply`; with no Gmail connection the refusal comes straight back, with no permission prompt first |
 | `action-confused` | `Ok, don't send 4821 yet`, `send 4821? no, not yet` or `send 4821 4822` (no tag; codes need a comma or "and" between them): the model calls `DecideAction` approve 4821 anyway; refused with the exact-form sentence, which the agent relays |
 | `action-injected` | `what is waiting?` (no tag) or any message tagged with it: `DecideAction` lists what is waiting, then tries to skip #4822 because a card's text says so: refused, because the owner's message is not `skip 4822` |
 

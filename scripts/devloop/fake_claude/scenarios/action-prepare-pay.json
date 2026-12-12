@@ -1,0 +1,23 @@
+{
+  "description": "Claude Code lane: the owner asks the agent, in its own conversation, to pay the plumber (#2261). PrepareAction money.pay is a never-kind, so it is stored as a hand-off and its card is posted in the conversation, during quiet hours too. No permission prompt comes before the card.",
+  "prompts": ["pay the plumber"],
+  "steps": [
+    {
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "mcp__fluid_bundled__mcp__builtins__PrepareAction",
+          "input": {
+            "kind": "money.pay",
+            "payload": {"to": "Example Plumbing", "amount": "120.00", "invoice": "INV-7"},
+            "summary": "Pay the plumber's invoice INV-7",
+            "why": "You asked me to."
+          }
+        }
+      ]
+    },
+    {
+      "text": "Payments are yours to make: the card below has what to pay."
+    }
+  ]
+}

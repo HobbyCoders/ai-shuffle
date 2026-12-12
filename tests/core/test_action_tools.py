@@ -980,64 +980,32 @@ async def test_the_agent_holds_at_most_its_cap_of_open_actions(chat: dict[str, A
 
 
 # ---------------------------------------------------------------------------
-# The permission card: list and skip never ask; approve asks under Ask
+# No permission prompt for either tool: the card is the ask, the gate decides
 # ---------------------------------------------------------------------------
 
 
-def test_decide_actions_risk_is_per_decision() -> None:
+@pytest.mark.parametrize("mode", ["default", "acceptEdits"])
+def test_neither_action_tool_raises_a_permission_prompt(tmp_path: Any, mode: str) -> None:
+    """Both are ``safe`` for the native engine, so Ask never prompts there, and
+    granted by name on the Claude Code lane, so the CLI never asks either.
+    The gate on DecideAction stays the server's (the gate tests above)."""
+    from app.core.provider import harness_adapter
     from app.core.provider.fluid_tool_bridge import (
         BUILTINS_RISK_CLASSIFIERS,
         BUILTINS_RISK_MAP,
-        DELEGATED_PER_CALL_RISK,
     )
+    from app.core.provider.types import SessionOptions
 
-    classify = BUILTINS_RISK_CLASSIFIERS["DecideAction"]
-    assert [classify({"decision": d}) for d in ("list", "skip", "approve")] == ["safe", "safe", "write"]
-    # Not granted by name on the Claude Code lane: the CLI asks for every
-    # call, and the app answers list and skip itself.
-    assert "DecideAction" not in BUILTINS_RISK_MAP and "DecideAction" in DELEGATED_PER_CALL_RISK
-
-
-@pytest.mark.parametrize("decision, mode, saved, asked, allowed", [
-    ("list", "default", None, False, True),
-    ("skip", "default", None, False, True),
-    ("approve", "default", None, True, False),
-    ("skip", "default", "deny", False, False),
-    ("skip", "plan", None, True, False),
-])
-async def test_the_claude_code_lane_asks_only_for_an_approval(
-    decision: str, mode: str, saved: str | None, asked: bool, allowed: bool,
-) -> None:
-    from fluid.engine.delegated import DelegatedLoop
-    from fluid.tools.registry import ToolRegistry, ToolSpec
-
-    from app.core.agent_types import PermissionResultDeny
-    from app.core.provider.fluid_tool_bridge import BUILTINS_RISK_CLASSIFIERS
-    from app.core.provider.harness_adapter import HarnessAdapter
-    from app.core.provider.types import PermissionRequestEvent, SessionOptions
-
-    async def handler(*args: Any) -> None:
-        raise AssertionError("never run here")
-
-    registry = ToolRegistry()
-    registry.register_builtin(ToolSpec(
-        name="mcp__builtins__DecideAction", description="t", input_schema={}, risk="write",
-        source="inproc", classify_risk=BUILTINS_RISK_CLASSIFIERS["DecideAction"]), handler)
-    loop = SimpleNamespace(registry=registry)
-    loop._registry_spec = lambda name: DelegatedLoop._registry_spec(loop, name)
-    adapter = HarnessAdapter()
-    adapter._engine = loop
-    adapter._is_delegated = True
-    adapter._options = SessionOptions(model="m", cwd="/tmp", permission_mode=mode)
-    adapter._can_use_tool = AsyncMock(return_value=PermissionResultDeny(message="the card"))
-    adapter._saved_rule_decision = AsyncMock(return_value=saved)  # type: ignore[method-assign]
-    adapter.respond_to_permission = AsyncMock()  # type: ignore[method-assign]
-    await adapter._bridge_permission(PermissionRequestEvent(
-        tool_use_id="call", name="mcp__fluid_bundled__mcp__builtins__DecideAction",
-        input={"decision": decision, "code": "4821"}))
-    assert adapter._can_use_tool.await_count == (1 if asked else 0)
-    adapter.respond_to_permission.assert_awaited_once()
-    assert adapter.respond_to_permission.await_args.args[1] is allowed
+    assert BUILTINS_RISK_MAP["PrepareAction"] == BUILTINS_RISK_MAP["DecideAction"] == "safe"
+    assert "DecideAction" not in BUILTINS_RISK_CLASSIFIERS  # Safe for every decision.
+    options = SessionOptions(
+        model="m", cwd=str(tmp_path), permission_mode=mode,
+        mcp_servers={"builtins": {"type": "sdk", "name": "builtins", "instance": object()}},
+        allowed_tools=["mcp__builtins__PrepareAction", "mcp__builtins__DecideAction"],
+    )
+    grants = harness_adapter._delegated_permission_grants(options) or []
+    assert {"mcp__fluid_bundled__mcp__builtins__PrepareAction",
+            "mcp__fluid_bundled__mcp__builtins__DecideAction"} <= set(grants)
 
 
 # ---------------------------------------------------------------------------

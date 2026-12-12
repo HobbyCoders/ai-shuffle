@@ -12,7 +12,7 @@ import pytest
 from app.core import spending_limits as limits, owner_services as service, session_orchestration as orch
 from app.db import owner_state as store, spending_limits as limits_db, database, turns
 from app.db.base import get_db
-from tests.db.test_assistant_store import assistant_fixture
+from tests.db.test_assistant_store import assistant_fixture as assistant_fixture
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -143,6 +143,16 @@ def test_day_rolls_over_in_the_owner_timezone(assistant_fixture):
     assert local["timezone"] == "America/New_York" and local["day"] == "2026-10-02"
     assert local["spent_today_usd"] == pytest.approx(5.0)
     assert local["resets_at"] == "2026-10-03T04:00:00+00:00"
+
+
+def test_local_follows_the_zone_the_browser_resolved(assistant_fixture):
+    """The default "local" preference is the browser's zone, not UTC."""
+    database.set_user_preference("admin", "admin", "timezone", "local")
+    assert limits.owner_timezone()[1] == "UTC"  # Nothing resolved yet.
+    database.set_user_preference("admin", "admin", "timezone_resolved", "America/New_York")
+    assert limits.owner_timezone()[1] == "America/New_York"
+    database.set_user_preference("admin", "admin", "timezone", "Asia/Tokyo")
+    assert limits.owner_timezone()[1] == "Asia/Tokyo"  # An explicit zone still wins.
 
 
 async def test_eighty_percent_is_a_warning_and_stops_nothing(assistant_fixture, stops):

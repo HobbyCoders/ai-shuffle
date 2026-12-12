@@ -319,25 +319,43 @@ def hold_pending(agent_id: str) -> int:
         return c.rowcount
 
 
-def release(agent_id: str) -> str | None:
-    """Release every held post of the agent; the new release's id, or None.
+def held_cards(agent_id: str) -> list[str]:
+    """Ids of the agent's held posts that carry an action card, oldest first."""
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "SELECT id, proposed_actions FROM agent_posts WHERE agent_id=%s AND status='held' "
+            "AND kind=%s AND proposed_actions IS NOT NULL ORDER BY created_at, id",
+            (agent_id, KIND_POST),
+        )
+        return [row["id"] for row in map(parse, c.fetchall()) if row and row["proposed_actions"]]
+
+
+def release(agent_id: str, post_ids: list[str] | None = None) -> str | None:
+    """Release every held post of the agent (or only ``post_ids``); the new
+    release's id, or None.
 
     A post held back again in the middle of its release (quiet hours came
     back) keeps that release, so the release still ends, and is announced,
     only once all of its posts are posted. The others form one new release.
     One transaction: the release row and the posts moving to pending commit
     together, so a restart finds either all of them released or none. Only
-    ``agent_poster.run_once`` calls this, once its release rule allows it.
+    ``agent_poster.run_once`` calls this: for every held post once its
+    release rule allows it, and in quiet hours for the posts that carry an
+    action card (:func:`held_cards`), whose alert waits for that release.
     """
+    if post_ids is not None and not post_ids:
+        return None
     release_id = str(uuid.uuid4())
     # To the microsecond, as posts are: ``releases_to_announce`` orders by it.
     now = datetime.now(timezone.utc)
+    only = "" if post_ids is None else f" AND id IN ({','.join(['%s'] * len(post_ids))})"
     with get_db() as conn:
         c = conn.cursor()
         c.execute(
             "UPDATE agent_posts SET status='pending',release_id=COALESCE(release_id,%s),"
-            "released_at=COALESCE(released_at,%s) WHERE agent_id=%s AND status='held'",
-            (release_id, now, agent_id),
+            f"released_at=COALESCE(released_at,%s) WHERE agent_id=%s AND status='held'{only}",
+            (release_id, now, agent_id, *(post_ids or ())),
         )
         if c.rowcount == 0:
             return None

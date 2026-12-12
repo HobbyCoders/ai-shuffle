@@ -168,7 +168,9 @@ async def test_a_release_whose_action_is_in_a_later_post_focuses_that_post(phone
     plain = agent_poster.enqueue_post(agent()["id"], "The nightly backup finished.")
     actions = [{"action_id": "a1", "code": "4821", "kind": "mail.reply", "summary": "Reply to Dana Whitfield"}]
     asks = agent_poster.enqueue_post(agent()["id"], "One reply is drafted.", proposed_actions=actions)
-    assert await agent_poster.run_once() == 0  # Both held.
+    # The card is drawn at once, the plain post held; the alert waits for both.
+    assert await agent_poster.run_once() == 1
+    assert agent_posts.get(plain)["status"] == "held" and not relay.send_to_all_devices.call_args_list
     morning(this_morning())  # Quiet hours ended; no brief is due, so they go out together.
     await agent_poster.run_once()
     [command] = [c.kwargs["data"] for c in relay.send_to_all_devices.call_args_list]  # One alert.
