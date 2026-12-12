@@ -379,7 +379,7 @@ def _ansi_c_word(text: str) -> str:
     return "$'" + "".join(out) + "'"
 
 
-def pipeline_report_bash_env(value: str) -> str:
+def pipeline_report_bash_env(value: str, *, direct: bool = False) -> str:
     """The ``BASH_ENV`` startup file for one Claude Code process, whose
     ``BASH_ENV`` is ``value`` (:func:`bash_env_value` of the file's path).
 
@@ -440,8 +440,14 @@ def pipeline_report_bash_env(value: str) -> str:
     not, so what ``~/.bashrc`` set that is neither exported nor in the
     snapshot is not visible to the command; after a reported failure the
     CLI skips its ``pwd -P``. No report for zsh, a one-shot loop, a
-    ``BASH_ENV`` of the user's, a user with no bash startup file, Windows."""
+    ``BASH_ENV`` of the user's, or a POSIX host without a bash startup file.
+
+    Git Bash need not have a profile to snapshot. Install the same trigger
+    directly in the CLI tool shell, not in arbitrary child shells."""
     mark = PIPELINE_REEXEC_MARK
+    # Windows Claude Code 2.1.346 wraps eval in a group and saves a Windows
+    # cwd with a POSIX fallback. Match the literal suffix; never evaluate it.
+    grouped = shlex.quote("; } && { case ${PWD-} in /?|/?/*|//*) false;; esac && pwd -PW 2>/dev/null >| ")
     passthrough = (
         "[[ $# -ne 1 || ${#FUNCNAME[@]} -gt 2 || ${FUNCNAME[1]-main} != main"
         f" || ${{BASH_EXECUTION_STRING-}} == {PIPELINE_SNAPSHOT_MARK}* ]]"
@@ -459,7 +465,9 @@ def pipeline_report_bash_env(value: str) -> str:
         f"case ${mark} in *:u) \\builtin unset SHLVL ;; *:s*) SHLVL=${{{mark}#*:s}} ;; esac",
         "\\builtin shopt -s expand_aliases",
         f"\\builtin alias eval={shlex.quote(_cli_alias())}",
-        f"elif [[ ${{BASH_EXECUTION_STRING-}} == {PIPELINE_SNAPSHOT_MARK}* ]]; then",
+        ("elif [[ ${BASH_EXECUTION_STRING-} == *' eval '*' && pwd -P >| '* || "
+         f"${{BASH_EXECUTION_STRING-}} == *' eval '*{grouped}* ]]; then" if direct else
+         f"elif [[ ${{BASH_EXECUTION_STRING-}} == {PIPELINE_SNAPSHOT_MARK}* ]]; then"),
         "eval() {",
         f"  if {passthrough}; then",
         '    \\builtin eval "$@"',
@@ -476,13 +484,15 @@ def pipeline_report_bash_env(value: str) -> str:
         "      for __fluid_e in \"'\\\"'\\\"'\" \"'\\\\''\"; do",
         "        __fluid_q=\"'${1//\"$__fluid_sq\"/\"$__fluid_e\"}'\"",
         "        for __fluid_r in ' < /dev/null' ''; do",
-        '          __fluid_mid=" eval $__fluid_q$__fluid_r && pwd -P >| "',
+        "          \\builtin local __fluid_end=' && pwd -P >| '",
+        *([f"          [[ $__fluid_line == *{grouped}* ]] && __fluid_end={grouped}"] if direct else []),
+        '          __fluid_mid=" eval $__fluid_q$__fluid_r$__fluid_end"',
         '          __fluid_head=${__fluid_line%%"$__fluid_mid"*}',
         '          __fluid_tail=${__fluid_line#*"$__fluid_mid"}',
         '          if [[ $__fluid_head != "$__fluid_line" && $__fluid_tail != *"$__fluid_mid"*'
         ' && $__fluid_head$__fluid_mid$__fluid_tail == "$__fluid_line" ]]; then',
         f"            __fluid_q+={shlex.quote(_ansi_c_word(chr(10) + PIPELINE_REPORT_CLI_SNIPPET))}",
-        '            __fluid_line="$__fluid_head eval $__fluid_q$__fluid_r && pwd -P >| $__fluid_tail"',
+        '            __fluid_line="$__fluid_head eval $__fluid_q$__fluid_r$__fluid_end$__fluid_tail"',
         "            \\builtin break 2",
         "          fi",
         "        done",
@@ -538,6 +548,8 @@ def claude_code_snapshot_reads_bash_env(env: Mapping[str, str]) -> bool:
     unset Fluid's ``BASH_ENV`` for the command."""
     if "POSIXLY_CORRECT" in env or "SHELLOPTS" in env:
         return False
+    if os.name == "nt":  # Git Bash does not use setuid/setgid.
+        return True
     try:
         return os.getuid() == os.geteuid() and os.getgid() == os.getegid()
     except AttributeError:
@@ -550,9 +562,14 @@ def claude_code_bash(env: Mapping[str, str]) -> ShellInfo | None:
 
     Not :func:`resolve_shell`: Claude Code honours ``CLAUDE_CODE_SHELL``, then a
     bash or zsh ``$SHELL``, and otherwise finds bash itself (checked on the
-    real CLI: with ``SHELL=/bin/sh`` or no ``SHELL`` it still ran bash). None
-    on Windows: the report there has never been run, so the CLI runs stock."""
+    real CLI: with ``SHELL=/bin/sh`` or no ``SHELL`` it still ran bash).
+    On Windows require Git Bash, never cmd or the WSL launcher."""
     if sys.platform == "win32" or os.name == "nt":
+        explicit = env.get("CLAUDE_CODE_SHELL") or env.get("CLAUDE_CODE_GIT_BASH_PATH")
+        for candidate in ([explicit] if explicit else _windows_candidates()):
+            if (os.path.basename(candidate).lower() == "bash.exe"
+                    and not _is_wsl_bash(candidate) and os.path.isfile(candidate)):
+                return ShellInfo("git-bash", candidate, (candidate, "-c"))
         return None
     for candidate in (env.get("CLAUDE_CODE_SHELL"), env.get("SHELL")):
         if not candidate:

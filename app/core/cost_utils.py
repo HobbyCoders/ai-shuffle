@@ -160,6 +160,7 @@ def append_usage_entry(
     model: Optional[str],
     *,
     usage_estimated: bool = False,
+    cost_unpriced: bool = False,
 ) -> None:
     """
     Append a new usage entry to the in-memory cache.
@@ -180,6 +181,8 @@ def append_usage_entry(
         cached.append({
             "cost_usd": cost_usd or 0.0,
             "cumulative_cost_usd": cumulative_cost,
+            "cost_unpriced": cost_unpriced,
+            "cumulative_cost_unpriced": cost_unpriced or bool(cached and cached[-1].get("cumulative_cost_unpriced")),
             "duration_ms": duration_ms,
             "tokens_in": tokens_in,
             "tokens_out": tokens_out,
@@ -492,6 +495,8 @@ def attach_cost_metadata(
             }
             # The footer marks estimated turns with a badge; absent when the
             # counts are the provider's own so old clients see no change.
+            if usage.get("cost_unpriced") or (is_absolute_final and usage.get("cumulative_cost_unpriced")):
+                metadata["cost_unpriced"] = True
             if usage.get("usage_estimated"):
                 metadata["usage_estimated"] = True
             # Only add cumulative cost to the absolute final message

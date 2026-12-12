@@ -25,6 +25,15 @@ describe('Stats shared view', () => {
   await fireEvent.click(row);
   await waitFor(() => expect(view.container.querySelector('.stats-jumped')).toBeTruthy());
  });
+ it('does not mistake missing prices for free profiles or zero spend', async () => {
+  api.summary.mockResolvedValue({...SUMMARY, total_cost:0});
+  api.providers.mockResolvedValue([{key:'m',name:'M',billing:'api',total_cost_usd:0,total_tokens_in:5,total_tokens_out:1,cache_read_tokens:0,inferred_query_count:0,query_count:1,unpriced_query_count:1,cost_status:'unknown'}]);
+  api.costs.mockResolvedValue([{name:'Unknown rates',cost:0,unpriced:1}]);
+  const view = render(StatsCard);
+  await screen.findByText('Spend unavailable without prices');
+  expect(view.container.querySelector('.brk-val')?.textContent).toBe('Unpriced');
+  expect(screen.getByText('Chat ranking unavailable without prices')).toBeTruthy();
+ });
  it('shows unavailable provider data separately from zero usage', async () => {
   api.summary.mockResolvedValue(null); api.providers.mockRejectedValue(new Error('offline'));
   render(StatsCard);

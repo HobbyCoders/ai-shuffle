@@ -452,6 +452,7 @@ async def generate_with_claude(
                 cost_usd=result_cost or 0,
                 duration_ms=result_duration_ms or int(t_total * 1000),
                 usage_estimated=bool(result_usage.get("usage_estimated")),
+                cost_unpriced=result_usage.get("cost_unpriced"),
                 **attribution,
             )
         except Exception as usage_err:  # noqa: BLE001 - accounting is best-effort

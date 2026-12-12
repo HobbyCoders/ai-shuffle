@@ -850,6 +850,7 @@ class CostBreakdownItem(BaseModel):
     total_tokens_out: int = 0
     query_count: int = 0
     estimated_query_count: int = 0
+    unpriced_query_count: int = 0
 
 
 class CostBreakdownResponse(BaseModel):

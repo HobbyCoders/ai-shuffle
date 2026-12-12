@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from app.db.analytics import _SESSION_UNPRICED_SQL
 from app.db.base import get_db
 from app.db.session_events import _parse_payload
 
@@ -198,8 +199,11 @@ def read_window_usage(session_id: str, offset: int, count: int) -> list[dict]:
     """Only transfer the relevant usage rows; running cost stays a SQL aggregate."""
     with get_db() as connection:
         cursor = connection.cursor()
-        cursor.execute("""
+        cursor.execute(f"""
             SELECT COALESCE(cost_usd, 0) AS cost_usd, duration_ms, tokens_out, usage_estimated,
+                   {_SESSION_UNPRICED_SQL} AS cost_unpriced,
+                   BOOL_OR({_SESSION_UNPRICED_SQL}) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING)
+                       AS cumulative_cost_unpriced,
                    SUM(COALESCE(cost_usd, 0)) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING)
                        AS cumulative_cost_usd
             FROM usage_log WHERE session_id = %s ORDER BY id OFFSET %s LIMIT %s

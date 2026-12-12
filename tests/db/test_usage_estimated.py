@@ -45,6 +45,38 @@ def test_log_usage_and_settlement_book_the_flag_without_changing_the_amounts(moc
     assert row["total_cost_usd"] == pytest.approx(0.02)
 
 
+def test_unpriced_and_free_stay_distinct_in_the_footer_and_provider_rollup(mock_db):
+    sid = "s-pricing"
+    database.create_session(session_id=sid, profile_id="default")
+    for key, missing in (("unknown", True), ("free", False)):
+        assert database.settle_turn_usage(sid, key, model="m", provider_type="claude",
+                                          tokens_in=10, cost_usd=0, cost_unpriced=missing)
+    entries = database.get_all_session_usage(sid)
+    assert [e["cost_unpriced"] for e in entries] == [True, False]
+    [row] = database.get_analytics_provider_breakdown()
+    assert row["unpriced_query_count"] == 1 and row["cost_status"] == "partial"
+
+
+def test_generation_free_and_missing_subtotals(mock_db):
+    database.log_usage(None, None, "local", 10, 2, 0, 0, cost_unpriced=False)
+    [row] = database.get_analytics_provider_breakdown()
+    assert row["unpriced_query_count"] == 0
+    sid = "s-mixed-price"
+    database.create_session(session_id=sid, profile_id="default")
+    database.log_usage(sid, "default", "gpt-6.3-astra", 10, 2, 0, 0)
+    database.log_usage(sid, "default", "m", 10, 2, 0.02, 0, cost_unpriced=False)
+    entries = database.get_all_session_usage(sid)
+    assert [e["cost_unpriced"] for e in entries] == [True, False]
+    assert entries[-1]["cumulative_cost_unpriced"]
+    messages = [{"role": role, "content": "text"} for role in ("user", "assistant") * 2]
+    attach_cost_metadata(messages, sid)
+    assert messages[-1]["metadata"]["cost_unpriced"] is True
+    assert messages[-1]["metadata"]["total_cost_usd"] == pytest.approx(0.02)
+    for group in ("profile", "date", "user"):
+        assert sum(row["unpriced_query_count"] for row in
+                   database.get_analytics_cost_breakdown(group_by=group)) == 1
+
+
 def test_per_session_usage_and_the_cost_footer_carry_the_flag(mock_db):
     sid = "s-footer"
     database.create_session(session_id=sid, profile_id="default")

@@ -68,6 +68,32 @@ function ingest(store: Store, events: WireEvent[]) {
 }
 
 describe('dark transcript projection protocol', () => {
+	it('recovers an aborted partial price once and clears it on the next attempt', () => {
+		const event = makeEvents(), store = new Store();
+		const paid = { model_call_index: 1, cost_usd: 0.02, cost_unpriced: false };
+		store.append([event('turn.started'), event('assistant.text_delta', { text: 'Interrupted' }),
+			event('turn.usage', { usage: paid }), event('turn.usage', { usage: paid }),
+			event('turn.usage', { usage: { model_call_index: 2, cost_unpriced: true } }),
+			event('turn.aborted', { reason: 'interrupt' })]);
+		expect(store.assertFullParity().messages[0].metadata)
+			.toMatchObject({ cost_unpriced: true, total_cost_usd: 0.02 });
+		store.append([event('turn.started'), event('assistant.text_delta', { text: 'Next' }),
+			event('turn.aborted', { reason: 'interrupt' })]);
+		expect(store.assertFullParity().messages.at(-1)?.metadata?.cost_unpriced).toBeUndefined();
+	});
+
+	it('keeps unknown pricing on the right attempt through replay', () => {
+		const event = makeEvents(), store = new Store();
+		store.append([event('turn.started', { turn_id: 'a' }), event('assistant.text_delta', { text: 'First' }),
+			event('turn.completed'), event('turn.started', { turn_id: 'b' }),
+			event('turn.completed', { usage: { cost_unpriced: true } })]);
+		expect(store.assertFullParity().messages[0].metadata?.cost_unpriced).toBeUndefined();
+		store.append([event('turn.started', { turn_id: 'c' }), event('assistant.text_delta', { text: 'Last' }),
+			event('turn.completed', { usage: { cost_unpriced: true, total_cost_usd: 0.01 } })]);
+		expect(store.assertFullParity().messages.at(-1)?.metadata)
+			.toMatchObject({ cost_unpriced: true, total_cost_usd: 0.01 });
+	});
+
 	it('keeps implicit interrupt prose and its user barrier beyond the visible margin', () => {
 		const event = makeEvents(), store = new Store();
 		store.append([event('message.user', { content: 'First' }),

@@ -167,6 +167,7 @@ async def test_every_harness_named_tool_is_a_deferred_bridged_tool(delegated_reg
         assert tool in ha._HARNESS_NAMED_TOOLS
         assert ha._bundled_registry_name(tool) in names
         assert not deferred(ha._bundled_registry_name(tool))
+        assert ha._bundled_cli_name(tool) in _app_tools_block(options, registry)
     for tool in ("Recall", "Remember", "Forget"):
         assert tool in ha._HARNESS_NAMED_TOOLS
         assert ha._bundled_registry_name(tool) in names

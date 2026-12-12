@@ -1259,7 +1259,7 @@ class TurnRecorder:
                 for k in (
                     "tokens_in", "tokens_out", "cache_creation_tokens",
                     "cache_read_tokens", "total_cost_usd", "duration_ms",
-                    "num_turns", "usage_estimated",
+                    "num_turns", "usage_estimated", "cost_unpriced",
                 )
                 if k in metadata
             }
@@ -2172,6 +2172,8 @@ def merge_turn_usage(previous: Dict[str, Any], current: Dict[str, Any]) -> Dict[
             merged[key] = (previous.get(key) or 0) + (current.get(key) or 0)
     if previous.get("usage_estimated") or current.get("usage_estimated"):
         merged["usage_estimated"] = True
+    if "cost_unpriced" in previous or "cost_unpriced" in current:
+        merged["cost_unpriced"] = bool(previous.get("cost_unpriced") or current.get("cost_unpriced"))
     models = {}
     for usage in (previous.get("model_usage") or {}, current.get("model_usage") or {}):
         for model, values in usage.items():

@@ -160,7 +160,7 @@ async def test_an_estimated_turn_is_flagged_on_its_ledger_row_by_both_finalizers
         "type": "turn.usage", "turn_id": turn1["id"],
         "payload": {"usage": {"model_call_index": 1, "input_tokens": 10,
                               "output_tokens": 3, "cost_usd": 0.001,
-                              "output_tokens_estimated": True}},
+                              "output_tokens_estimated": True, "cost_unpriced": True}},
     }])
     assert await qp.settle_killed_session(sid) is True
 
@@ -171,7 +171,7 @@ async def test_an_estimated_turn_is_flagged_on_its_ledger_row_by_both_finalizers
     await qp._persist_turn_results(
         sid, "sdk",
         {"usage_settlement_key": key2, "tokens_in": 40, "tokens_out": 8,
-         "total_cost_usd": 0.004, "num_turns": 1, "usage_estimated": True},
+         "total_cost_usd": 0.004, "num_turns": 1, "usage_estimated": True, "cost_unpriced": False},
         "default", interrupted=False,
     )
 
@@ -192,6 +192,10 @@ async def test_an_estimated_turn_is_flagged_on_its_ledger_row_by_both_finalizers
         "SELECT usage_estimated FROM usage_log WHERE session_id=? ORDER BY id", (sid,)
     ).fetchall()]
     assert flags == [True, True, False]
+    prices = mock_db.execute(
+        "SELECT cost_unpriced FROM usage_log WHERE session_id=? ORDER BY id", (sid,)
+    ).fetchall()
+    assert [r[0] for r in prices] == [True, False, None]
     row = database.get_session(sid)
     assert row["total_tokens_in"] == 55
     assert row["total_cost_usd"] == pytest.approx(0.0055)

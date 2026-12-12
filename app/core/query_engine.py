@@ -568,6 +568,7 @@ async def _record_query_message(recorder, message, tool_names: Optional[Dict[str
         usage = message.usage or {}
         metadata = {
             **vars(message),
+            **{k: usage[k] for k in ("cost_unpriced", "usage_estimated") if k in usage},
             "tokens_in": usage.get("input_tokens", 0),
             "tokens_out": usage.get("output_tokens", 0),
             "cache_creation_tokens": usage.get("cache_creation_input_tokens", 0),
@@ -916,6 +917,8 @@ async def _execute_query_turn(
                     # (the adapter stamps the terminal usage); booked as a
                     # flag on the ledger row, never subtracted.
                     metadata["usage_estimated"] = bool(message.usage.get("usage_estimated"))
+                    if "cost_unpriced" in message.usage:
+                        metadata["cost_unpriced"] = message.usage["cost_unpriced"]
 
     except asyncio.CancelledError:
         # A shutdown ends the provider read, not this turn's persistence tail.
@@ -1771,6 +1774,8 @@ async def _stream_query_turn(
                     # (the adapter stamps the terminal usage); booked as a
                     # flag on the ledger row, never subtracted.
                     metadata["usage_estimated"] = bool(message.usage.get("usage_estimated"))
+                    if "cost_unpriced" in message.usage:
+                        metadata["cost_unpriced"] = message.usage["cost_unpriced"]
 
     except asyncio.CancelledError:
         interrupted = True
@@ -4457,6 +4462,8 @@ async def _stream_to_websocket_turn(
                     # (the adapter stamps the terminal usage); booked as a
                     # flag on the ledger row, never subtracted.
                     metadata["usage_estimated"] = bool(message.usage.get("usage_estimated"))
+                    if "cost_unpriced" in message.usage:
+                        metadata["cost_unpriced"] = message.usage["cost_unpriced"]
 
             else:
                 logger.warning(f"[WS] Unhandled message type: {type(message).__name__}")
