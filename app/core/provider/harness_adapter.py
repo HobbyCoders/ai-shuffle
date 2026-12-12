@@ -9162,11 +9162,10 @@ not that the user's problem is gone. Say what you exercised (page, session, \
 command); if you never opened the app, write that in the summary and the PR \
 body instead of calling it verified. A test count is not a verification.
 
-Budget, per changed surface: one browser_navigate and one browser_snapshot \
-(filter="interactive" or scope_ref after the first full one), browser_eval to \
-read state, browser_act only for the interaction the change is about, and a \
-browser_screenshot only when layout or rendering IS the claim. Never \
-re-snapshot a page that did not change.
+Browser checks: reuse valid observations. After browser_navigate, use \
+browser_snapshot for controls, browser_act to exercise the flow and \
+browser_eval for state. Refresh stale or incomplete evidence with a scoped \
+snapshot; use browser_screenshot for layout or rendering.
 
 Reaching the UI: bind any server you start to 0.0.0.0 and open it at the \
 address in "# Workspace facts"; open this app's own UI ONCE at the \
@@ -9200,7 +9199,7 @@ def _verification_section(tools: Optional[frozenset[str]] = None) -> str:
     leaves = {name.rsplit("__", 1)[-1] for name in tools} if tools is not None else None
     if leaves is None or browser_tools <= leaves:
         return VERIFICATION_BLOCK
-    start = VERIFICATION_BLOCK.index("Budget, per changed surface:")
+    start = VERIFICATION_BLOCK.index("Browser checks:")
     end = VERIFICATION_BLOCK.index("An ops or performance question")
     return (
         VERIFICATION_BLOCK[:start].replace(

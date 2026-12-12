@@ -50,22 +50,12 @@ SWARM_ROUTING_SUMMARY = (
     "Use Swarm for whole workflows (3+ tasks or dependencies); Task for "
     "isolated/adaptive work."
 )
-# Task/Swarm — how many workers a job gets. Tool-neutral so the Task
-# description can carry it on a surface without Swarm. The ranges stay far
-# below every configured maximum on purpose: a number near the ceiling reads
-# as a target, and the old "five agents" habit came from an anchor like that.
+# Task can appear without Swarm. Avoid anchoring team size to example counts.
 DELEGATION_SIZING = (
-    "Size delegation by the work, never by a limit: use one worker per "
-    "genuinely independent unit of work. Prefer fewer, larger assignments "
-    "over many tiny ones; every worker adds a brief, a startup, and an "
-    "integration step. Keep work that shares files or needs sequential "
-    "decisions in one assignment, or run it in order. A small job needs no "
-    "fan-out: do it yourself or use one worker. Typical sizes: a fix or change "
-    "in one area, zero or one worker; a feature across a few separable areas, "
-    "two to five; a large multi-area job, roughly five to fifteen. Go beyond "
-    "fifteen only when the work really has more independent units, such as a "
-    "mechanical sweep over many separate modules. Configured maximums are "
-    "safety ceilings, not targets; never add workers to approach them."
+    "Work solo unless independent work or context isolation justifies the "
+    "coordination cost. When delegation is allowed, prefer fewer, larger "
+    "assignments. Keep shared files or sequential decisions together or "
+    "serialize the work. Configured maximums are safety ceilings, not targets."
 )
 _SWARM_BATCH_RULE = (
     "Do not split batches into Task calls; submit the planned workflow in one "

@@ -36,6 +36,40 @@ def _complete(loop, sid) -> TurnComplete:
     return done[0]
 
 
+@pytest.mark.parametrize("cap", [1, 2, None])
+async def test_only_the_last_tool_capable_request_gets_a_transient_warning(cap) -> None:
+    from fluid.messages.content import is_harness_note
+    from fluid.permissions.engine import PermissionEngine
+    from fluid.providers.base import cacheable_history_end
+    from fluid.tools.registry import ToolRegistry
+    from tests.unit.test_tool_loop import _tool, _weather_server
+
+    registry = ToolRegistry()
+    registry.register_inproc(_weather_server())
+    provider = ScriptedProvider([
+        _tool("t1", "mcp__wx__get_weather", '{"city":"Paris"}'),
+        _text("Sunny"),
+    ])
+    loop, store, sid = await _run(
+        provider, registry=registry, permissions=PermissionEngine("never_ask"),
+        max_model_calls_per_turn=cap,
+    )
+    marker = "Final model call"
+    assert provider.calls == (1 if cap == 1 else 2)
+    for index, request in enumerate(provider.requests, 1):
+        messages = request.messages
+        warnings = [m for m in messages if marker in m.text()]
+        assert len(warnings) == int(index == cap)
+        if warnings:
+            assert warnings[0] is messages[-1] and is_harness_note(warnings[0])
+            assert warnings[0].text().startswith("<system-reminder>")
+            assert cacheable_history_end(messages) == len(messages) - 1
+    assert not any(marker in n.message.text() for n in await store.load_path(sid))
+    results = [e for e in loop.bus.log(sid) if isinstance(e, ToolResult)]
+    assert len(results) == 1 and results[0].is_error == (cap == 1)
+    assert _complete(loop, sid).stop_reason == ("max_calls" if cap == 1 else "end_turn")
+
+
 async def test_an_empty_response_retry_does_not_exceed_the_cap() -> None:
     provider = ScriptedProvider([_empty(), _text("late answer")])
     loop, _store, sid = await _run(provider, max_model_calls_per_turn=1)

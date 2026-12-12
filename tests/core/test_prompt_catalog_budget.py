@@ -62,6 +62,33 @@ DEFERRED_DOC_BUDGETS = {
 }
 
 
+@pytest.mark.parametrize("native", [True, False], ids=["native", "delegated"])
+def test_planning_and_sizing_have_one_owner_and_no_numeric_targets(native):
+    from fluid.tools.fragments import DELEGATION_SIZING
+
+    compiled, _, specs = compile_fixture(native=native)
+    assert compiled.text.count(DELEGATION_SIZING) == 1
+    assert compiled.text.count("when tracking progress or dependencies would help") == 1
+    assert "~5+ real steps" not in compiled.text
+    assert "one browser_navigate" not in compiled.text
+
+
+@pytest.mark.parametrize("native", [True, False], ids=["native", "delegated"])
+def test_schedulers_explain_actual_budget_enforcement(native):
+    _, _, specs = compile_fixture(native=native)
+    for name in ("createAutomation", "updateAutomation", "CronCreate"):
+        spec = next(s for s in specs if s.name.endswith("__" + name))
+        properties = spec.input_schema["properties"]
+        assert "not a hard spending cap" in properties["max_cost_per_run"]["description"]
+        if name == "CronCreate":
+            assert "max_turns" not in properties
+            assert "one model call" in spec.description and "createAutomation" in spec.description
+        else:
+            limit = properties["max_turns"]["description"]
+            assert "counts model calls" in limit and "text only" in limit
+            assert "Delegated CLIs do not enforce" in limit
+
+
 def test_tool_docs_stay_within_their_ceilings():
     from app.core.provider.fluid_tool_bridge import NATIVE_EAGER_TOOLS
     from scripts.measure_prompt_catalog import measure
