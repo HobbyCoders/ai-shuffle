@@ -18,7 +18,7 @@ from app.db.async_database import run_sync
 from app.core import watch_values as values
 from app.db.base import get_db
 
-KINDS = ("connector", "github", "session", "usage", "schedule")
+KINDS = ("connector", "github", "session", "usage", "schedule", "google_mail")
 # Exact-match filter keys; `contains` is a case-folded substring of the payload.
 EXACT_FILTERS = ("event_type", "state", "number", "branch", "conclusion")
 DAILY_AT = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
@@ -47,6 +47,8 @@ def validate_filter(source: dict[str, Any], filter: dict[str, Any]) -> dict[str,
     kind = source.get("kind")
     if kind == "schedule" and filter:
         raise ValueError("A schedule has no events to filter; leave filter out")
+    if kind == "google_mail" and filter:
+        raise ValueError("A google_mail source is filtered by its query; leave filter out")
     ci = kind == "github" and source.get("resource") == "ci"
     if not ci and {"branch", "conclusion"} & set(filter):
         raise ValueError("branch and conclusion filters are only for GitHub CI watches")
@@ -153,6 +155,10 @@ def validate(
             raise ValueError("Threshold must be a finite positive number")
         if source.get("metric") == "credit_remaining" and not source.get("provider_id"):
             raise ValueError("Credit threshold requires provider_id")
+    elif kind == "google_mail":
+        from app.core.google_workspace import mail_source
+
+        mail_source.validate(source)
     elif kind == "schedule":
         if "daily_at" in source:
             if "interval_seconds" in source:
@@ -453,6 +459,10 @@ async def poll(watch: dict[str, Any]) -> tuple[list[tuple[str, dict[str, Any]]],
         return await run_sync(session_poll, watch)
     if kind == "usage":
         return await usage_poll(watch)
+    if kind == "google_mail":
+        from app.core.google_workspace import mail_source
+
+        return await mail_source.poll(watch)
     if source.get("daily_at"):
         # Fire once for the latest missed occurrence; a worker that was down for
         # three days does not catch up with three morning runs.

@@ -773,6 +773,10 @@ GOOGLE_FENCE_PRE_APPROVED: frozenset = frozenset({
     # conversation).
     "Plan", "Note", "TodoWrite", "TodoRead", "Ledger", "WorkingRecord", "ScheduleWakeup",
     "AgentSettings", "PauseWatch", "StopWatch", "TaskStop",
+    # Action cards: PrepareAction only stores a proposal that the owner sees
+    # in full on its card, and DecideAction acts only on the owner's own typed
+    # decision, checked by the server gate, so the card is the ask.
+    "PrepareAction", "DecideAction",
     # Google's own read tools and the sign-in status.
     *_GOOGLE_READ_TOOLS,
 })

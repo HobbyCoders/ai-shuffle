@@ -190,11 +190,13 @@ class WatchManager:
         Does nothing until the owner has created the agent.
         """
         from app.core import agent_actions, agent_chat, agent_poster, owner_agent
+        from app.core.google_workspace import retention as google_retention
 
         self._start_settle()
         await agent_poster.run_once()
         await agent_actions.run_once()
         await agent_chat.run_once()  # Mirror posts and replies to the linked chat.
+        google_retention.run_once()  # Once a day, beside the loop (#2261 g-mail).
         await run_sync(owner_agent.publish)
 
     def _start_settle(self) -> None:

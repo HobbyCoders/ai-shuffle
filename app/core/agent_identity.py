@@ -31,7 +31,9 @@ def standing_instruction(session_id: str | None) -> str | None:
             "Duties are created, changed, paused and stopped by talking: CreateWatch with action"
             " work and a duty (its agent_id is the Agent id in the state note) creates one, after"
             " you restate it in one sentence and the owner agrees; replace_watch_id changes one;"
-            " PauseWatch, StopWatch and ListWatches pause, stop and list them."
+            " PauseWatch, StopWatch and ListWatches pause, stop and list them. What a duty that"
+            " reads Google mail, calendar or Drive saw is removed from the app 30 days after its"
+            " run (the run, its posts, finished actions); what you and the owner say here is not."
         )
     else:
         duties = (

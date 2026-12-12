@@ -453,6 +453,8 @@ async def start_services() -> None:
     from app.core.google_workspace import backend as google_mail_backend
 
     google_mail_backend.start()
+    # Registers the mail.send / mail.reply executors through Google's servers.
+    from app.core.google_workspace import send as _google_send  # noqa: F401
 
     from app.services.fal_catalog import catalog_service
     # Reads the whole model catalog; keep it off the loop so boot does not stall
