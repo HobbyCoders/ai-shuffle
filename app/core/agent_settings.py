@@ -83,13 +83,27 @@ def _plain_id(value: str) -> bool:
 
 
 def offered_natively(selection: str) -> bool:
-    """Whether a bare model id is one the model picker offers now: an alias, or
-    on a subscription a version the Claude Code CLI lists, unless the owner
-    turned it off for pickers (``model_registry.selectable_model_values``)."""
-    from app.core.model_registry import normalize_picked, selectable_model_values
+    """Accept a picker choice or the exact id an offered alias runs now."""
+    from app.core import claude_auth_mode, claude_cli_models, model_registry
 
-    offered = selectable_model_values()
-    return selection in offered or normalize_picked(selection) in offered
+    offered = model_registry.selectable_model_values()
+    if selection in offered or model_registry.normalize_picked(selection) in offered:
+        return True
+    if not selection.startswith("claude-"):
+        return False
+
+    # The subscription CLI may list the current generation only as an alias.
+    # Never substitute delegated fallbacks or API ids for a missing CLI list.
+    mode = claude_auth_mode.current_mode()
+    if mode == claude_auth_mode.MODE_SUBSCRIPTION:
+        targets = claude_cli_models.alias_targets()
+        if selection in claude_cli_models.disabled_models():
+            return False
+    elif mode == claude_auth_mode.MODE_CLOUD:
+        targets = model_registry.delegated_model_aliases()
+    else:
+        return False
+    return any(alias in offered and target == selection for alias, target in targets.items())
 
 
 def offered_hint() -> str:

@@ -111,6 +111,31 @@ def test_aliases_offered_versions_and_listed_provider_models_pass(
         assert "is not listed" in str(refused.value) and ALIASES in str(refused.value)
 
 
+def test_only_the_exact_target_of_an_enabled_alias_passes(
+    owner: dict[str, Any], chat: dict[str, Any], offered: set[str],
+) -> None:
+    model = "claude-opus-5-5"
+    assert prepare_model(chat, model) == model
+    for other in (model + "[1m]", model + "-20260101", "claude-opus-5"):
+        with pytest.raises(ValueError, match="not a model this install offers"):
+            prepare_model(chat, other)
+    for disabled in ("opus", model):
+        offered.add(disabled)
+        with pytest.raises(ValueError, match="not a model this install offers"):
+            prepare_model(chat, model)
+        offered.remove(disabled)
+
+
+def test_cloud_uses_its_own_alias_target_not_subscription_or_api_ids(
+    owner: dict[str, Any], chat: dict[str, Any], offered: set[str], monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(claude_auth_mode, "current_mode", lambda: claude_auth_mode.MODE_CLOUD)
+    assert prepare_model(chat, "claude-haiku-4-5") == "claude-haiku-4-5"
+    for other in ("claude-haiku-5-5", "claude-opus-5-5"):
+        with pytest.raises(ValueError, match="not a model this install offers"):
+            prepare_model(chat, other)
+
+
 def test_a_model_the_owner_disabled_for_pickers_is_refused(
     owner: dict[str, Any], chat: dict[str, Any], offered: set[str],
 ) -> None:
@@ -172,6 +197,17 @@ def test_the_tool_text_names_the_aliases_first() -> None:
 
 def _session_exists(ev: dict[str, Any]) -> bool:
     return database.get_session(work_session_id(ev["id"])) is not None
+
+
+async def test_a_saved_duty_runs_on_the_current_target_of_an_offered_alias(
+    owner: dict[str, Any], chat: dict[str, Any], offered: set[str], allow: AsyncMock,
+) -> None:
+    watch = await make_duty(chat)
+    _set_model(watch, "claude-opus-5-5")
+    admitted, row = await _admits(watch)
+    assert admitted and row["status"] == "admitted"
+    offered.add("opus")
+    assert (await _admits(watch))[1]["status"] == "cancelled"
 
 
 async def test_a_saved_duty_with_a_model_no_longer_offered_runs_nothing_and_posts_once(
@@ -419,6 +455,10 @@ def test_creating_while_the_list_is_unknown_says_so(
                               " Claude model list is not loaded.")
     assert ALIASES in message and "not a model this install offers" not in message
     assert prepare_model(chat, "opus") == "opus"
+    # Neither the API id nor the delegated fallback stands in for a missing CLI list.
+    for model in ("claude-opus-5-5", "claude-opus-5"):
+        with pytest.raises(agent_settings.ModelUnchecked):
+            prepare_model(chat, model)
 
 
 def test_a_list_loaded_midway_through_a_check_never_reads_as_not_offered(

@@ -836,6 +836,33 @@ async def test_a_parked_duty_card_says_not_run_yet(
     assert "not granted" in str(refused.value)
 
 
+@pytest.mark.parametrize("renew", [False, True])
+async def test_duty_budget_still_fits_two_runs_after_a_last_call_overshoot(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, renew: bool,
+) -> None:
+    watch = await make_duty(chat, daily_budget_usd=2.50,
+                            duty=dict(duty_data()["duty"], per_run_cap_usd=1.25))
+    first, second = pending_event(watch), pending_event(watch)
+    assert await duty_runs.admit(watch, first)
+    if renew:
+        assert await duty_runs.admit(watch, second)
+        assert store.claim_delivery(second["id"], "runner")
+    store.finish_work(first["id"], 1.2520756, None)
+    since = watch_values.now() - timedelta(days=1)
+    if renew:
+        assert store.renew_admission(second["id"], "runner", agent=(agent_id(), 5.0, since))
+    else:
+        assert await duty_runs.admit(watch, second)
+    assert store.agent_spent(agent_id(), since) == pytest.approx(1.2520756 + 1.25)
+    assert store.get(watch["id"])["status"] == "active"
+    third = pending_event(watch)
+    # The agent still sees the overshoot, even with room for three exact caps.
+    with pytest.raises(store.AgentCapReached):
+        store.reserve(watch["id"], third["id"], 1.25, agent=(agent_id(), 3.75, since))
+    assert not await duty_runs.admit(watch, third)
+    assert "Daily budget reached" in store.get(watch["id"])["reason"]
+
+
 async def test_two_duties_firing_together_share_the_agents_daily_cap(
     owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
 ) -> None:

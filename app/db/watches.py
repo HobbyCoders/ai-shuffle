@@ -751,6 +751,26 @@ def agent_cap_held(agent_id: str, cap: float, since: datetime) -> int:
         return sum(1 for r in c.fetchall() if over_cap(spent, float(r["per_run_cap_usd"]), cap))
 
 
+def _watch_spent(watch: dict[str, Any], rows: list[dict[str, Any]], stamp: datetime) -> float:
+    """Rolling watch budget only; the agent's cap still counts the full cost.
+
+    A duty reserves its per-run cap, enforced between calls. Its last call
+    can overshoot without consuming the next run's slot. Other watches
+    reserve estimates, not caps, so their actual costs still count in full.
+    """
+    since = stamp - timedelta(days=1)
+    costs = []
+    for row in rows:
+        cost = row["cost_usd"]
+        if row["status"] == "delivered":
+            if at(row.get("admitted_at") or row["created_at"]) <= since:
+                continue
+            if watch["action"] == "work" and cost is not None:
+                cost = min(cost, row["reserved_usd"])
+        costs.append(float(cost if cost is not None else row["reserved_usd"]))
+    return math.fsum(costs)
+
+
 def reserve(
     wid: str, eid: str, reserve_usd: float, *, max_per_hour: int = 20,
     deadline_seconds: int = ADMISSION_SECONDS,
@@ -788,12 +808,7 @@ def reserve(
         )
         rows = [parse(r) for r in c.fetchall()]
         stamp = now()
-        spent = math.fsum(
-            float(r["cost_usd"] if r["cost_usd"] is not None else r["reserved_usd"])
-            for r in rows
-            if r["status"] != "delivered"
-            or at(r.get("admitted_at") or r["created_at"]) > stamp - timedelta(days=1)
-        )
+        spent = _watch_spent(watch, rows, stamp)
         count = sum(
             at(r.get("admitted_at") or r["created_at"]) > stamp - timedelta(hours=1) for r in rows
         )
@@ -875,12 +890,7 @@ def renew_admission(
             (watch["id"], eid),
         )
         rows = [parse(row) for row in c.fetchall()]
-        spent = math.fsum(
-            float(row["cost_usd"] if row["cost_usd"] is not None else row["reserved_usd"])
-            for row in rows
-            if row["status"] != "delivered"
-            or at(row.get("admitted_at") or row["created_at"]) > stamp - timedelta(days=1)
-        )
+        spent = _watch_spent(watch, rows, stamp)
         if watch.get("ends_at") and at(watch["ends_at"]) <= stamp:
             reason = "End date reached"
         elif over_cap(spent, event["reserved_usd"], watch["daily_budget_usd"]):

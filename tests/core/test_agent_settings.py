@@ -45,8 +45,10 @@ def listing(*versions: str) -> dict[str, Any] | None:
     """The Claude Code CLI's list as its ``initialize`` reply gives it."""
     return claude_cli_models.parse_initialize({
         "claude_code_version": "2.1.325", "account": {"email": EMAIL},
-        "models": [{"value": v, "displayName": v} for v in ("opus", "sonnet", "haiku", "fable",
-                                                             *versions)],
+        "models": [
+            {"value": "opus", "displayName": "Opus 5.5", "resolvedModel": "claude-opus-5-5"},
+            *({"value": v, "displayName": v} for v in ("sonnet", "haiku", "fable", *versions)),
+        ],
     })
 
 
@@ -224,6 +226,16 @@ async def test_lowering_the_cap_and_a_model_take_effect_at_once(made: dict[str, 
     assert value["confirmation"] == "The triage model is haiku and the daily cap is $2.50."
     assert cap(made) == 2.5 and owner_agents.get(made["id"])["triage_model"] == "haiku"
     request.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_settings_keep_the_full_id_of_an_offered_alias(
+    made: dict[str, Any], listed: set[str],
+) -> None:
+    model = "claude-opus-5-5"
+    error, value = await call(made["conversation_session_id"], action="update", draft_model=model)
+    assert not error, value
+    assert owner_agents.get(made["id"])["draft_model"] == model
 
 
 @pytest.mark.asyncio
