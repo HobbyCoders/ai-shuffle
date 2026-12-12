@@ -292,15 +292,19 @@ def _activity(store, rule_text: dict[str, str],
 def _guidance() -> list[dict]:
     """The guidance blocks AI Shuffle ships in code, and which model
     families get each. Read-only: they change with releases."""
-    from fluid.cli.prompt import FAMILY_GUIDANCE, GENERIC_FAMILY
+    from fluid.cli.prompt import FAMILY_GUIDANCE, GENERATION_GUIDANCE, GENERIC_FAMILY
 
     blocks: dict[str, dict] = {}
-    for family, pack in FAMILY_GUIDANCE.items():
+    packs = {**FAMILY_GUIDANCE, **GENERATION_GUIDANCE}
+    for family, pack in packs.items():
         for block in pack:
             title, _, body = block.partition("\n")
             item = blocks.setdefault(block, {"title": title.lstrip("# ").strip(),
                                              "text": body.strip(), "families": []})
-            item["families"].append("other models" if family == GENERIC_FAMILY else family)
+            label = "other models" if family == GENERIC_FAMILY else family
+            if family == "gpt":
+                label = "gpt (except gpt-6)"
+            item["families"].append(label)
     return list(blocks.values())
 
 

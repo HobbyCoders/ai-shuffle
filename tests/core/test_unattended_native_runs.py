@@ -240,10 +240,7 @@ async def test_connector_event_run_with_a_read_completes(provider, project, test
 
 
 async def test_default_max_turns_ends_a_tool_run_after_one_model_call(provider, project):
-    """``max_turns`` defaults to 1 ("conversation turns per run"): on the
-    native leg that is one model call. A run whose model asks for a tool gets
-    the tool run but no second call to answer from it, and the run is stamped
-    completed with an empty reply."""
+    """Even a provider that emits an unoffered call must not fake success."""
     agent = _agent(project)
     _automation(agent)
     provider.script(_read_call(project), Messages.text("never sent"))
@@ -254,7 +251,30 @@ async def test_default_max_turns_ends_a_tool_run_after_one_model_call(provider, 
 
     [run] = _runs()
     assert len(provider.requests) == 1
-    assert (run["status"], run["error"], run["response"]) == ("completed", None, "")
+    assert not provider.requests[0].body.get("tools")
+    assert run["status"] == "failed" and "call limit" in run["error"]
+    assert not run["response"] and run["output_status"] == "suppressed"
+    automation = database.get_automation("auto-1")
+    assert automation["status"] == "error" and automation["failure_count"] == 1
+    assert automation["total_cost_used"] == pytest.approx(run["cost_usd"])
+
+
+@pytest.mark.parametrize("step", [False, True])
+async def test_exhaustion_stops_later_actions_and_counts_usage(provider, project, step):
+    agent = _agent(project)
+    action = {"type": "send_prompt", "prompt": "look up notes", "max_turns": 2}
+    _automation(agent, prompt=None if step else "look up notes", max_turns=2,
+                action_steps=[action, action] if step else [action])
+    provider.script(_read_call(project), _read_call(project, "toolu_r2"), Messages.text("unexpected"))
+    autos = Automations()
+    await autos.manager.trigger_webhook("auto-1", {})
+    await autos.settle()
+
+    [run] = _runs()
+    assert run["status"] == "failed" and "call limit" in run["error"]
+    assert len(provider.requests) == 2
+    assert run["output_status"] == "suppressed"
+    assert database.get_automation("auto-1")["total_cost_used"] == pytest.approx(run["cost_usd"])
 
 
 async def test_ask_mode_write_is_put_to_the_app_and_denied_after_the_unattended_timeout(

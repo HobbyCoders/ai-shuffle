@@ -350,6 +350,22 @@ def record_automation_run_success(automation_id: str, cost: float = 0.0) -> None
         )
 
 
+def record_automation_run_limit(automation_id: str, cost: float, error: str) -> None:
+    """A capped turn consumed its budget, but did not finish the job."""
+    now = datetime.now(timezone.utc).isoformat()
+    with get_db() as conn:
+        conn.cursor().execute(
+            """UPDATE automations
+               SET status = 'error', last_run_at = %s, last_error = %s,
+                   failure_count = COALESCE(failure_count, 0) + 1,
+                   run_count = COALESCE(run_count, 0) + 1,
+                   total_cost_used = COALESCE(total_cost_used, 0) + %s,
+                   updated_at = %s
+               WHERE id = %s""",
+            (now, error, cost, now, automation_id),
+        )
+
+
 # ---- Automation Fire Claims ----
 
 def claim_automation_fire(automation_id: str, fire_bucket: str) -> bool:
@@ -573,6 +589,6 @@ from app.core.resource_sync import install_database_mutations as _install_resour
 
 _install_resource_sync(
     globals(), 'automations',
-    'create_automation update_automation delete_automation record_automation_run_success claim_automation_fire create_automation_run update_automation_run create_automation_approval update_automation_approval',
+    'create_automation update_automation delete_automation record_automation_run_success record_automation_run_limit claim_automation_fire create_automation_run update_automation_run create_automation_approval update_automation_approval',
     scope='admin',
 )

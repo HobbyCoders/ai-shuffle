@@ -1080,11 +1080,17 @@ class AutomationManager:
                         f"(${cost:.4f} > ${max_per_run:.4f})"
                     )
 
-            # Execute action steps
-            if has_action_steps:
-                await self._execute_action_steps(
+            # Never pass partial work to a connector, webhook or later prompt.
+            limited = has_prompt and outcome.get("terminal_reason") == "max_turns"
+            if has_action_steps and not limited:
+                stopped = await self._execute_action_steps(
                     automation_id, run_id, action_steps, trigger_data, response_text
                 )
+                if stopped and stopped.get("terminal_reason") == "max_turns":
+                    limited = True
+                    cost += float(stopped.get("total_cost_usd") or 0)
+                    tokens_in += int(stopped.get("tokens_in") or 0)
+                    tokens_out += int(stopped.get("tokens_out") or 0)
 
             duration_ms = int((time.time() - start_time) * 1000)
 
@@ -1097,7 +1103,12 @@ class AutomationManager:
             # its user message from the start and streams like a user chat.
             # `response` keeps only a short tail for the runs-list preview;
             # the full transcript lives in the session history.
-            def _settle_success() -> None:
+            limit_error = (
+                "Model call limit reached before completion. Check the run before "
+                "retrying; tools need a call for results and a final answer."
+            )
+
+            def _settle_run() -> None:
                 """Run completion + cost accounting in ONE hop.
 
                 These two are a unit: the run row's terminal stamp and the SQL
@@ -1107,8 +1118,9 @@ class AutomationManager:
                 """
                 database.update_automation_run(
                     run_id,
-                    status="completed",
-                    response=self._response_tail(response_text),
+                    status="failed" if limited else "completed",
+                    response=None if limited else self._response_tail(response_text),
+                    **({"error": limit_error, "output_status": "suppressed"} if limited else {}),
                     cost_usd=cost,
                     tokens_in=tokens_in,
                     tokens_out=tokens_out,
@@ -1119,9 +1131,14 @@ class AutomationManager:
                 # Update automation stats. The increments happen in SQL (one
                 # atomic UPDATE) so a concurrent run on another install can't
                 # make this stale in-memory row lose a count or a cost.
-                database.record_automation_run_success(automation_id, cost)
+                if limited:
+                    database.record_automation_run_limit(automation_id, cost, limit_error)
+                else:
+                    database.record_automation_run_success(automation_id, cost)
 
-            await run_sync(_settle_success)
+            await run_sync(_settle_run)
+            if limited:
+                return
 
             # Deliver output
             await self._deliver_output(automation, run_id, response_text)
@@ -1417,6 +1434,7 @@ class AutomationManager:
         return {
             "session_id": session_id,
             "response": final_text,
+            "terminal_reason": outcome.get("terminal_reason"),
             "cost_usd": float(usage.get("total_cost_usd") or 0),
             "tokens_in": int(usage.get("tokens_in") or 0),
             "tokens_out": int(usage.get("tokens_out") or 0),
@@ -1453,8 +1471,8 @@ class AutomationManager:
         action_steps: List[Dict[str, Any]],
         trigger_data: Dict[str, Any],
         response_text: str,
-    ) -> None:
-        """Execute action steps for an automation run.
+    ) -> Optional[Dict[str, Any]]:
+        """Execute actions, returning the stopping prompt's usage if capped.
 
         Supports multiple action step types:
         - connector_action: Execute a connector action
@@ -1548,6 +1566,9 @@ class AutomationManager:
                         overrides=step_overrides,
                         automation_id=automation_id,
                     )
+                    metadata = result.get("metadata") or {}
+                    if metadata.get("terminal_reason") == "max_turns":
+                        return metadata
                     # Update response_text for subsequent steps
                     response_text = result.get("response", response_text)
                     logger.info(
@@ -1612,6 +1633,8 @@ class AutomationManager:
                     f"Automation {automation_id} run {run_id}: "
                     f"unknown action step type '{step_type}' at index {i} — skipping"
                 )
+
+        return None
 
     # ------------------------------------------------------------------
     # Approval execution

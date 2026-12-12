@@ -5962,7 +5962,7 @@ async def test_safety_block_rides_the_engine_prompt_unchanged_across_turns(
         ("openai/gpt-oss-120b", ("act", "discipline")),
         ("stealth/union-alpha", ("act", "discipline", "directive")),
         ("some-unknown-model", ("act", "discipline", "directive")),
-        ("gpt-6-astra", ("act", "discipline")),
+        ("gpt-6-astra", ("act", "compact")),
         ("gpt-5.6-terra", ("act", "discipline")),
         ("z-ai/glm-5.3", ("act", "discipline")),
         ("claude-opus-5", ()),
@@ -5971,17 +5971,19 @@ async def test_safety_block_rides_the_engine_prompt_unchanged_across_turns(
 def test_app_guidance_uses_fluids_family_resolution(model, expected):
     """The app's native prompt resolves the model's family the way fluid
     does: an unknown or stealth id gets the generic pack instead of nothing,
-    gpt-oss keeps both blocks, and GPT, GLM and Claude ids are unchanged."""
+    gpt-oss keeps both blocks, and only GPT-6 gets shorter checks."""
     import app.core.provider.harness_adapter as ha
     from fluid.cli.prompt import (
         ACT_GUIDANCE_BLOCK,
         DISCIPLINE_GUIDANCE_BLOCK,
+        GPT6_DISCIPLINE,
         USER_DIRECTIVE_GUIDANCE_BLOCK,
     )
 
     names = {
         ACT_GUIDANCE_BLOCK: "act",
         DISCIPLINE_GUIDANCE_BLOCK: "discipline",
+        GPT6_DISCIPLINE: "compact",
         USER_DIRECTIVE_GUIDANCE_BLOCK: "directive",
     }
     assert tuple(names[b] for b in ha._model_guidance_blocks(model)) == expected

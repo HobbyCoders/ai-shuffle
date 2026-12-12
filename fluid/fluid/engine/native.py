@@ -5614,6 +5614,16 @@ class NativeLoop(BackgroundLifecycleMixin):
         turn_id: str | None = None,
     ) -> ProviderRequest:
         tools_api = self._tools_api()
+        # A single-call run cannot dispatch even one tool. A prose warning
+        # alone still elicited a call (and no answer) from GPT Luna. Don't
+        # advertise impossible actions. Keep the catalog for tool history
+        # (some protocols require it), explicit tool choices and multi-call
+        # turns, where changing the prefix would also invalidate the cache.
+        if (tools_api and self.max_model_calls_per_turn == 1
+                and "tool_choice" not in self.request_extra
+                and not any(isinstance(block, (ToolUseBlock, ToolResultBlock))
+                            for message in history for block in message.content)):
+            tools_api = []
         plan = plan_cache(self.provider.caps, has_tools=bool(tools_api))
         sid = self._session.session_id if self._session is not None else None
         routing: dict[str, Any] = {}

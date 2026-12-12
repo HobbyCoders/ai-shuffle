@@ -5,6 +5,28 @@ import pytest
 from scripts.measure_prompt_catalog import compile_fixture
 
 
+@pytest.mark.parametrize("native,model,project_max,scratch_max", [
+    (True, "gpt-6-luna", 45100, 43950),
+    (False, "claude-haiku-4-5", 19900, 18750),
+])
+def test_profile_cost_and_scope(native, model, project_max, scratch_max):
+    """Recurring offline eval of the assembled prefix, not a model-quality score."""
+    from collections import Counter
+
+    for scratch, ceiling in ((False, project_max), (True, scratch_max)):
+        compiled, _, _ = compile_fixture(native=native, model=model, no_project=scratch)
+        text = compiled.text
+        assert len(text) <= ceiling
+        assert text.count("# GitHub") == 1
+        assert ("Worktrees share one stash stack" in text) is not scratch
+        assert "plain `gh pr merge`, never `--delete-branch`" in text
+        assert "Don't delete branches without explicit approval" in text
+        assert "do not probe for a repository" in text and "`.env`" in text
+        assert text.count("## Execution checks") == int(model == "gpt-6-luna")
+        paragraphs = Counter(p.strip() for p in text.split("\n\n") if len(p.strip()) > 100)
+        assert not [p for p, copies in paragraphs.items() if copies > 1]
+
+
 @pytest.mark.parametrize("native", [True, False], ids=["native", "delegated"])
 def test_vault_guidance_has_one_owner(native):
     from app.mcp.vault_sdk import GUIDANCE
