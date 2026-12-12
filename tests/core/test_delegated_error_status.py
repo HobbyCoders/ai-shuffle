@@ -38,9 +38,14 @@ def test_a_delegated_429_reaches_the_usage_limit_check():
 
 @pytest.mark.asyncio
 async def test_a_delegated_401_asks_for_a_claude_code_sign_in():
+    adapter = ha.HarnessAdapter()
+    [failed] = adapter._translate(ErrorEvent(
+        session_id="ses_x", turn_id="first", message="OAuth session expired", status=401,
+    ))
+    assert failed.is_error and failed.api_error_status == 401
     emit = AsyncMock()
     with patch("app.services.notification_service.emit_notification", new=emit):
-        await qe._emit_api_error_notification("u1", "s1", 401, delegated=True)
+        await qe._emit_api_error_notification("u1", "s1", failed.api_error_status, delegated=True)
 
     emit.assert_awaited_once()
     assert emit.await_args.args == ("u1",)

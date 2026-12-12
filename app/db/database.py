@@ -333,7 +333,8 @@ def _savepoint(cursor, name: str):
 #     cancels it.
 # 96: durable ad-hoc query terminal receipts, committed before provider work.
 #     Additive only; existing turns remain untouched and never become runnable.
-SCHEMA_VERSION = 97
+# 98: distinguish missing model prices from free usage. NULL = legacy evidence.
+SCHEMA_VERSION = 98
 
 
 def _migrate_omni_tables_to_fluid(cursor):
@@ -936,6 +937,9 @@ def _run_column_migrations(cursor: Any) -> None:
                 "ALTER TABLE usage_log ADD COLUMN usage_estimated BOOLEAN DEFAULT FALSE"
             )
             migrations_applied.append("usage_log.usage_estimated")
+        if not column_exists(cursor, "usage_log", "cost_unpriced"):
+            cursor.execute("ALTER TABLE usage_log ADD COLUMN cost_unpriced BOOLEAN")
+            migrations_applied.append("usage_log.cost_unpriced")
         # Per-provider attribution for the Stats breakdown. Older rows stay
         # NULL; the breakdown attributes them from the session's binding.
         for column in ("provider_id", "provider_type", "billing"):

@@ -144,6 +144,14 @@
 	const maxTopCost = $derived(Math.max(...topSessions.map((s) => s.total_cost_usd), 0.0001));
 	const maxProviderCost = $derived(Math.max(...providers.map((p) => p.total_cost_usd), 0.0001));
 	const provTotals = $derived(providerTotals(providers));
+	// The profile endpoint covers the same range (only the render is top-five).
+	// Use one grouping, never add the two counts for the same turns.
+	const unpriced = $derived(providers.length ? provTotals.unpriced
+		: costBreakdown.reduce((sum, item) => sum + item.unpriced, 0));
+	const knownCost = $derived(summary?.total_cost ?? (providers.length
+		? providers.reduce((sum, p) => sum + p.total_cost_usd, 0)
+		: costBreakdown.reduce((sum, item) => sum + item.cost, 0)));
+	const noPrice = $derived(unpriced > 0 && knownCost === 0);
 
 	// Spend-over-time bars: a rounded currency scale, a few date ticks, and
 	// today (the range end) drawn at full accent so the one darker bar is named.
@@ -245,10 +253,10 @@
 					<!-- Metric cards -->
 					<div class="metric">
 						<div class="blabel" title="Estimated by this app from token counts and model prices. Provider-reported spend is in the usage popover.">Estimated spend {#if hasEstimates}<UsageEstimatedBadge label="est." />{/if}</div>
-						<div class="bignum">{summary?.total_cost ? formatCost(summary.total_cost) : '$0.00'}</div>
+						<div class="bignum">{noPrice ? 'Unpriced' : formatCost(knownCost)}</div>
 						<div class="bsub">app estimate across {summary?.session_count ?? 0} sessions</div>
-						{#if provTotals.unpriced > 0}
-							<div class="bsub bsub--warn" title="These turns used a model with no known price; their cost is not in this total.">{provTotals.unpriced} {provTotals.unpriced === 1 ? 'turn has' : 'turns have'} no price</div>
+						{#if unpriced > 0}
+							<div class="bsub bsub--warn" title="These turns used a model with no known price; their cost is not in this total.">{unpriced} {unpriced === 1 ? 'turn has' : 'turns have'} no price</div>
 						{/if}
 					</div>
 
@@ -266,8 +274,8 @@
 
 					<div class="metric">
 						<div class="blabel">Avg / session {#if hasEstimates}<UsageEstimatedBadge label="est." />{/if}</div>
-						<div class="bignum">{summary?.average_cost_per_session ? formatCost(summary.average_cost_per_session) : '$0.00'}</div>
-						<div class="bsub">mean estimated spend per session</div>
+						<div class="bignum">{unpriced ? '—' : formatCost(summary?.average_cost_per_session ?? 0)}</div>
+						<div class="bsub">{unpriced ? 'Missing prices in this period' : 'mean estimated spend per session'}</div>
 					</div>
 
 				</div>
@@ -327,12 +335,13 @@
 						{/if}
 
 						<!-- Spend over time: currency scale, gridlines, date ticks, a readout for the picked day -->
-						{#if spendEmpty}{@render emptyRow('spend', 'Estimated spend over time', 'No spend in this range')}
+						{#if spendEmpty}{@render emptyRow('spend', 'Estimated spend over time', unpriced ? 'Spend unavailable without prices' : 'No spend in this range')}
 						{:else}
 						{@const shown = usageTrends[shownDay]}
 						<section class="stats-section" data-section="spend" aria-labelledby="stats-spend">
 							<h3 id="stats-spend">Estimated spend over time</h3>
 							<div class="stats-content st-card">
+								{#if unpriced}<p class="prov-foot">Chart shows priced usage only.</p>{/if}
 								<div class="chart" style="--days:{usageTrends.length}">
 									<p class="chart-readout" aria-hidden="true">
 										{#if shown}<span class="chart-readout-day">{shownDay === todayIndex ? `Today, ${formatDisplayDate(shown.date)}` : formatDisplayDate(shown.date)}</span>
@@ -389,7 +398,7 @@
 										<div class="brk-row">
 											<span class="brk-name"><span class="brk-label" title={item.name || 'Unknown'}>{item.name || 'Unknown'}</span>{#if item.estimated}<UsageEstimatedBadge label="Estimated" />{/if}</span>
 											<span class="brk-track"><span class="brk-fill" style="width:{(item.cost / maxProfileCost) * 100}%"></span></span>
-											<span class="brk-val">{formatCost(item.cost)}</span>
+											<span class="brk-val">{item.unpriced ? (item.cost ? `${formatCost(item.cost)} (partial)` : 'Unpriced') : formatCost(item.cost)}</span>
 										</div>
 									{/each}
 								</div>
@@ -398,11 +407,12 @@
 						{/if}
 
 						<!-- Top chats by cost -->
-						{#if topSessions.length === 0}{@render emptyRow('chats', 'Top chats by cost', 'No chat costs in this range')}
+						{#if topSessions.length === 0}{@render emptyRow('chats', 'Top chats by cost', unpriced ? 'Chat ranking unavailable without prices' : 'No chat costs in this range')}
 						{:else}
 						<section class="stats-section" data-section="chats" aria-labelledby="stats-chats">
 							<h3 id="stats-chats">Top chats by cost</h3>
 							<div class="stats-content st-card">
+								{#if unpriced}<p class="prov-foot">Ranking uses known costs only.</p>{/if}
 								<div class="tops">
 									{#each topSessions.slice(0, 5) as s, i}
 										<button class="top-row" onclick={() => handleSessionClick(s.id)}>

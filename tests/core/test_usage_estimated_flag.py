@@ -27,6 +27,34 @@ def _terminal_usage(adapter: HarnessAdapter, event) -> dict:
     return result.usage
 
 
+async def test_headless_terminal_records_unknown_price(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.core.query_engine import _record_query_message
+    from app.core.turn_recorder import TurnRecorder
+
+    recorder = TurnRecorder("s", None, None, None, "test")
+    append = AsyncMock()
+    monkeypatch.setattr(recorder, "_append", append)
+    adapter = HarnessAdapter()
+    adapter._translate(_usage(1, cost_usd=None))
+    [result] = adapter._translate(TurnComplete(
+        session_id="engine-s", turn_id="t1", stop_reason="end_turn", num_model_calls=1,
+        usage={"input_tokens": 100}, cost_usd=None))
+    await _record_query_message(recorder, result)
+    [event] = append.await_args.args[0]
+    assert event["payload"]["usage"]["cost_unpriced"] is True
+
+
+def test_missing_cost_is_not_a_free_call():
+    for cost in (None, 0.0, 0.002):
+        adapter = HarnessAdapter()
+        adapter._translate(_usage(1, cost_usd=cost))
+        done = TurnComplete(session_id="engine-s", turn_id="t1", stop_reason="end_turn",
+                            num_model_calls=1, usage={"input_tokens": 100}, cost_usd=cost)
+        assert _terminal_usage(adapter, done)["cost_unpriced"] is (cost is None)
+
+
 def test_one_estimated_call_marks_the_call_and_the_turn_total():
     adapter = HarnessAdapter()
     [measured] = adapter._translate(_usage(1))

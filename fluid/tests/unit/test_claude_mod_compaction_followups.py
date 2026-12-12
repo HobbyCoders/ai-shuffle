@@ -177,6 +177,9 @@ async def test_rows_claude_code_replays_after_a_compaction_are_not_stored_again(
         ]
         uuids = (f'replay-{n}' for n in itertools.count())
         frames = [COMPACTING, BOUNDARY, *(_frame(r, next(uuids)) for r in answer), *fresh]
+        # One replayed result piggybacks on the first genuinely new result.
+        fresh[1]['message']['content'].insert(0, {
+            'type': 'tool_result', 'tool_use_id': sorted(replayed_ids)[0], 'content': 'old'})
         emitted = await _read(loop, sid, frames)
 
         path = await loop.store.load_path(sid)
@@ -223,6 +226,27 @@ def test_nothing_is_filtered_before_a_compaction_was_answered():
     # The answer seeds from the stored path, which holds the message.
     filter_.seed([SessionNode('node_1', None, message)])
     assert filter_.is_replay(frame)
+
+
+async def test_manual_compaction_after_resume_drops_only_exact_replayed_result():
+    chat = Chat()
+    chat.grow(18)
+    old = chat.cli[-2]
+    chat.cli.append({**old, 'handle': 'resume-copy'})
+    chat.grow(2, start=18)
+    loop, _sid = await _loop_with(chat)
+    try:
+        request = {'v': 1, 'trigger': 'manual', 'messages': chat.cli}
+        status, body = await _request(loop, request)
+        assert status == 200
+        validate_rows(body['messages'], handles=False)
+        copied = next(row for row in chat.cli if row['handle'] == 'resume-copy')
+        copied['toolResults'] = [{**old['toolResults'][0], 'text': 'different'}]
+        assert (await _request(loop, request))[0] == 400
+        copied['toolResults'][0]['tool_use_id'] = 'orphan'
+        assert (await _request(loop, request))[0] == 400
+    finally:
+        await loop.aclose()
 
 
 async def test_a_refused_manual_compaction_does_not_turn_replay_tracking_on():

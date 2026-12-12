@@ -143,6 +143,7 @@ async def get_analytics_summary(
             total_tokens_in=item["total_tokens_in"],
             total_tokens_out=item["total_tokens_out"],
             query_count=item["query_count"],
+            unpriced_query_count=item.get("unpriced_query_count", 0),
             estimated_query_count=item.get("estimated_query_count", 0),
         )
         for item in profile_breakdown[:5]
@@ -220,6 +221,7 @@ async def get_cost_breakdown(
             total_tokens_in=item["total_tokens_in"],
             total_tokens_out=item["total_tokens_out"],
             query_count=item["query_count"],
+            unpriced_query_count=item.get("unpriced_query_count", 0),
             estimated_query_count=item.get("estimated_query_count", 0),
         )
         for item in breakdown_data

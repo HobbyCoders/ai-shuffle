@@ -26,6 +26,7 @@ export interface CostBreakdownItem {
 	cost: number;
 	tokens: number;
 	percentage: number;
+	unpriced: number;
 	/** True when any turn behind this row has estimated token counts. */
 	estimated: boolean;
 }
@@ -112,6 +113,7 @@ interface BackendCostBreakdownItem {
 	total_tokens_out: number;
 	query_count: number;
 	estimated_query_count?: number;
+	unpriced_query_count?: number;
 }
 
 interface BackendCostBreakdownResponse {
@@ -190,6 +192,7 @@ export async function getCostBreakdown(startDate: string, endDate: string, group
 		name: item.name || 'Unknown',
 		cost: item.total_cost_usd,
 		tokens: item.total_tokens_in + item.total_tokens_out,
+		unpriced: item.unpriced_query_count ?? 0,
 		percentage: totalCost > 0 ? (item.total_cost_usd / totalCost) * 100 : 0,
 		estimated: (item.estimated_query_count ?? 0) > 0
 	}));

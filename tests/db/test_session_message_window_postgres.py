@@ -11,7 +11,7 @@ from app.api.auth import require_auth
 from app.api.sessions import router
 from app.db import database
 from scripts.devloop.seed import ensure_dev_agent
-from tests.db.postgres_harness import pg_schema, requires_real_pg  # noqa: F401
+from tests.db.postgres_harness import pg_schema as pg_schema, requires_real_pg
 
 pytestmark = requires_real_pg
 
@@ -85,7 +85,7 @@ def test_differential_streams_tools_answers_compaction_cost_and_user_occurrences
                  ("turn.completed", {}, turn)]
         database.add_session_message(chat, "user", "same", metadata={"occurrence": index})
         log_usage(chat, "dev-agent", "test-model", 20, index + 1, .125 * (index + 1),
-                  100 + index, usage_estimated=index == 3)
+                  100 + index, usage_estimated=index == 3, cost_unpriced=index == 1)
     # A much later result must update the original card, not become a new bubble.
     rows.append(("tool.result", {"tool_use_id": "tool-0", "content_preview": "late result"}, "t3"))
     append(chat, rows)
@@ -97,6 +97,7 @@ def test_differential_streams_tools_answers_compaction_cost_and_user_occurrences
         last = client.get(f"/api/v1/sessions/{chat}?message_limit=4").json()["messages"]
         final = next(m for m in last if (m.get("metadata") or {}).get("is_final_message"))
         assert final["metadata"]["total_cost_usd"] == 1.25
+        assert final["metadata"]["cost_unpriced"] is True
         assert final["metadata"]["usage_estimated"] is True
         # Exercise the real lossless retention rewrite too: holes, first IDs
         # retained at the last delta seq, and compacted thinking all still agree.

@@ -75,6 +75,8 @@ class SessionUsageEntry(TypedDict):
     """Per-turn usage entry with cumulative cost."""
     cost_usd: float
     cumulative_cost_usd: float
+    cumulative_cost_unpriced: bool
+    cost_unpriced: bool
     duration_ms: int
     tokens_in: int
     tokens_out: int
@@ -116,6 +118,7 @@ class CostBreakdownEntry(TypedDict):
     total_cost_usd: float
     query_count: int
     estimated_query_count: int
+    unpriced_query_count: int
 
 
 class UsageTrendEntry(TypedDict):
@@ -151,6 +154,21 @@ class TopSessionEntry(TypedDict):
 #: ``.format(col="ul.usage_estimated")`` names the column.
 _ESTIMATED_COUNT_SQL = "COALESCE(SUM(CASE WHEN {col} THEN 1 ELSE 0 END), 0)"
 
+# Legacy Astra turns with usage but no subtotal predate explicit price evidence.
+_SESSION_UNPRICED_SQL = """COALESCE(cost_unpriced,
+    COALESCE(cost_usd, 0) = 0 AND COALESCE(model, '') = 'gpt-6.3-astra'
+    AND COALESCE(tokens_in, 0) + COALESCE(tokens_out, 0)
+        + COALESCE(cache_read_tokens, 0) + COALESCE(cache_creation_tokens, 0) > 0)"""
+
+_UNPRICED_SQL = """CASE WHEN ul.cost_unpriced THEN 1
+     WHEN ul.cost_unpriced IS NOT NULL THEN 0
+     WHEN COALESCE(ul.cost_usd, 0) = 0
+      AND COALESCE(ul.tokens_in, 0) + COALESCE(ul.tokens_out, 0)
+          + COALESCE(ul.cache_read_tokens, 0)
+          + COALESCE(ul.cache_creation_tokens, 0) > 0
+     THEN 1 ELSE 0 END"""
+
+
 def log_usage(
     session_id: Optional[str],
     profile_id: Optional[str],
@@ -165,6 +183,7 @@ def log_usage(
     provider_id: Optional[str] = None,
     provider_type: Optional[str] = None,
     billing: Optional[str] = None,
+    cost_unpriced: Optional[bool] = None,
 ):
     """Log usage for tracking.
 
@@ -185,26 +204,29 @@ def log_usage(
             """INSERT INTO usage_log (session_id, profile_id, model, tokens_in, tokens_out,
                                       cache_read_tokens, cache_creation_tokens,
                                       cost_usd, duration_ms, usage_estimated,
-                                      provider_id, provider_type, billing)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                                      provider_id, provider_type, billing, cost_unpriced)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
             (session_id, profile_id, model, tokens_in, tokens_out,
              cache_read_tokens or 0, cache_creation_tokens or 0,
              cost_usd, duration_ms, bool(usage_estimated),
-             provider_id, provider_type, billing)
+             provider_id, provider_type, billing, cost_unpriced)
         )
 
     # Update in-memory usage cache (avoids DB re-read on next load)
     if session_id:
         from app.core.cost_utils import append_usage_entry
         append_usage_entry(session_id, cost_usd, duration_ms, tokens_in, tokens_out, model,
-                           usage_estimated=bool(usage_estimated))
+                           usage_estimated=bool(usage_estimated),
+                           cost_unpriced=cost_unpriced if cost_unpriced is not None else bool(
+                               model == "gpt-6.3-astra" and not cost_usd and (
+                                   tokens_in or tokens_out or cache_read_tokens or cache_creation_tokens)))
 
 
 def settle_turn_usage(
     session_id: str, settlement_key: str, *, profile_id=None, model=None,
     tokens_in=0, tokens_out=0, cache_read_tokens=0, cache_creation_tokens=0,
     cost_usd=0, duration_ms=0, model_calls=0, turn_increment=0,
-    usage_estimated=False, provider_id=None, provider_type=None, billing=None,
+    usage_estimated=False, provider_id=None, provider_type=None, billing=None, cost_unpriced=None,
 ) -> bool:
     """Claim an execution attempt and book its ledger/counters in one commit.
 
@@ -228,12 +250,12 @@ def settle_turn_usage(
         cursor.execute(
             "INSERT INTO usage_log (settlement_key, session_id, profile_id, model, "
             "tokens_in, tokens_out, cache_read_tokens, cache_creation_tokens, "
-            "cost_usd, duration_ms, usage_estimated, provider_id, provider_type, billing) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+            "cost_usd, duration_ms, usage_estimated, cost_unpriced, provider_id, provider_type, billing) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
             "ON CONFLICT (settlement_key) DO NOTHING RETURNING id",
             (settlement_key, session_id, profile_id, model, tokens_in or 0,
              tokens_out or 0, cache_read_tokens or 0, cache_creation_tokens or 0,
-             cost_usd or 0, duration_ms or 0, bool(usage_estimated),
+             cost_usd or 0, duration_ms or 0, bool(usage_estimated), cost_unpriced,
              provider_id, provider_type, billing),
         )
         if cursor.fetchone() is None:
@@ -327,8 +349,9 @@ def get_all_session_usage(session_id: str) -> List[SessionUsageEntry]:
     """
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("""
-            SELECT cost_usd, duration_ms, tokens_in, tokens_out, model, usage_estimated
+        cursor.execute(f"""
+            SELECT cost_usd, duration_ms, tokens_in, tokens_out, model, usage_estimated,
+                   {_SESSION_UNPRICED_SQL} AS cost_unpriced
             FROM usage_log
             WHERE session_id = %s
             ORDER BY id ASC
@@ -337,10 +360,14 @@ def get_all_session_usage(session_id: str) -> List[SessionUsageEntry]:
 
         result = []
         cumulative_cost = 0.0
+        cumulative_missing = False
         for turn_index, row in enumerate(rows):
             cost = row["cost_usd"] or 0.0
             cumulative_cost += cost
+            cumulative_missing |= bool(row["cost_unpriced"])
             result.append({
+                "cost_unpriced": bool(row["cost_unpriced"]),
+                "cumulative_cost_unpriced": cumulative_missing,
                 "cost_usd": cost,
                 "cumulative_cost_usd": cumulative_cost,
                 "duration_ms": row["duration_ms"],
@@ -490,7 +517,8 @@ def get_analytics_cost_breakdown(
                     COALESCE(SUM(ul.tokens_out), 0) as total_tokens_out,
                     COALESCE(SUM(ul.cost_usd), 0) as total_cost_usd,
                     COUNT(*) as query_count,
-                    {_ESTIMATED_COUNT_SQL.format(col="ul.usage_estimated")} as estimated_query_count
+                    {_ESTIMATED_COUNT_SQL.format(col="ul.usage_estimated")} as estimated_query_count,
+                    SUM({_UNPRICED_SQL}) as unpriced_query_count
                 FROM usage_log ul
                 LEFT JOIN agents p ON ul.profile_id = p.id
                 LEFT JOIN sessions s ON ul.session_id = s.id
@@ -512,7 +540,8 @@ def get_analytics_cost_breakdown(
                     COALESCE(SUM(ul.tokens_out), 0) as total_tokens_out,
                     COALESCE(SUM(ul.cost_usd), 0) as total_cost_usd,
                     COUNT(*) as query_count,
-                    {_ESTIMATED_COUNT_SQL.format(col="ul.usage_estimated")} as estimated_query_count
+                    {_ESTIMATED_COUNT_SQL.format(col="ul.usage_estimated")} as estimated_query_count,
+                    SUM({_UNPRICED_SQL}) as unpriced_query_count
                 FROM usage_log ul
                 LEFT JOIN sessions s ON ul.session_id = s.id
                 LEFT JOIN api_users au ON s.api_user_id = au.id
@@ -531,7 +560,8 @@ def get_analytics_cost_breakdown(
                     COALESCE(SUM(ul.tokens_out), 0) as total_tokens_out,
                     COALESCE(SUM(ul.cost_usd), 0) as total_cost_usd,
                     COUNT(*) as query_count,
-                    {_ESTIMATED_COUNT_SQL.format(col="ul.usage_estimated")} as estimated_query_count
+                    {_ESTIMATED_COUNT_SQL.format(col="ul.usage_estimated")} as estimated_query_count,
+                    SUM({_UNPRICED_SQL}) as unpriced_query_count
                 FROM usage_log ul
                 LEFT JOIN sessions s ON ul.session_id = s.id
                 WHERE 1=1 {date_filter} {user_filter}
@@ -552,6 +582,7 @@ def get_analytics_cost_breakdown(
                 "total_tokens_out": row["total_tokens_out"],
                 "total_cost_usd": round(row["total_cost_usd"], 6),
                 "query_count": row["query_count"],
+                "unpriced_query_count": int(row["unpriced_query_count"] or 0),
                 "estimated_query_count": int(row["estimated_query_count"] or 0),
             })
         return result
@@ -839,11 +870,7 @@ def get_analytics_provider_breakdown(
                     COALESCE(ul.cache_creation_tokens, 0) AS cache_creation,
                     COALESCE(ul.cost_usd, 0) AS cost,
                     CASE WHEN ul.usage_estimated THEN 1 ELSE 0 END AS estimated,
-                    CASE WHEN COALESCE(ul.cost_usd, 0) = 0
-                          AND COALESCE(ul.tokens_in, 0) + COALESCE(ul.tokens_out, 0)
-                              + COALESCE(ul.cache_read_tokens, 0)
-                              + COALESCE(ul.cache_creation_tokens, 0) > 0
-                         THEN 1 ELSE 0 END AS unpriced,
+                    {_UNPRICED_SQL} AS unpriced,
                     CASE WHEN ul.billing = 'subscription' THEN 1 ELSE 0 END AS sub,
                     CASE WHEN ul.billing = 'api' THEN 1 ELSE 0 END AS api,
                     CASE WHEN ul.provider_type IS NULL AND s.id IS NOT NULL
@@ -894,7 +921,7 @@ def get_analytics_provider_breakdown(
 
         if unpriced == 0:
             cost_status = "estimated"
-        elif unpriced >= query_count:
+        elif unpriced >= query_count and not row["total_cost_usd"]:
             cost_status = "unknown"
         else:
             cost_status = "partial"

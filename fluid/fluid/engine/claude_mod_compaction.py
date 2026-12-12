@@ -845,6 +845,33 @@ def _cut_old_inputs(
     return saved
 
 
+def _without_replayed_results(rows: Any) -> Any:
+    """A resumed CLI may project a finished result twice under new handles.
+
+    Only collapse an identical whole result row. Never reconstruct missing
+    calls, discard a mixed row or let a duplicate handle evade validation.
+    """
+    if not isinstance(rows, list) or len(rows) > MAX_MESSAGES:
+        return rows
+    handles: set[str] = set()
+    seen: dict[str, dict] = {}
+    kept = []
+    for row in rows:
+        handle = row.get("handle") if isinstance(row, dict) else None
+        if not isinstance(handle, str) or not handle or handle in handles:
+            return rows
+        handles.add(handle)
+        if _result_row(row) and len(row["toolResults"]) == 1:
+            result = row["toolResults"][0]
+            tid = result.get("tool_use_id") if isinstance(result, dict) else None
+            if isinstance(tid, str) and isinstance(result.get("isError", False), bool):
+                projection = {k: v for k, v in row.items() if k != "handle"}
+                if seen.setdefault(tid, projection) is not projection and seen[tid] == projection:
+                    continue
+        kept.append(row)
+    return kept
+
+
 def compact_messages(
     rows: Any, nodes: list[SessionNode], *, config: CompactionConfig | None = None,
     context_window: int | None = None, trigger: str = "manual",
@@ -879,7 +906,7 @@ def compact_messages(
     (for ``trigger="auto"``: small enough to leave the threshold), and
     ``ValueError`` for rows that do not validate.
     """
-    rows = group_tool_calls(rows)
+    rows = group_tool_calls(_without_replayed_results(rows))
     validate_rows(rows, handles=True)
     config = config or CompactionConfig()
     window = context_window or DEFAULT_CONTEXT_WINDOW
@@ -1446,6 +1473,21 @@ class ReplayFilter:
 
     def close(self) -> None:
         self._expected.clear()
+
+    def fresh_results(self, frame: dict[str, Any]) -> dict[str, Any]:
+        """Strip stored results from a mixed frame before mapping and emitting."""
+        if not self.active or frame.get("type") != "user" or frame.get("parent_tool_use_id"):
+            return frame
+        message = frame.get("message")
+        blocks = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(blocks, list):
+            return frame
+        fresh = [b for b in blocks if not (
+            isinstance(b, dict) and b.get("type") == "tool_result"
+            and isinstance(b.get("tool_use_id"), str) and b["tool_use_id"] in self._results)]
+        if len(fresh) == len(blocks):
+            return frame
+        return {**frame, "message": {**message, "content": fresh}}
 
     def is_replay(self, frame: dict[str, Any]) -> bool:
         """Whether ``frame`` re-emits history rather than reporting new work.

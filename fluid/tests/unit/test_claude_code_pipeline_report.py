@@ -48,7 +48,7 @@ from tests.unit.test_pipeline_report import (
 pytestmark = pytest.mark.skipif(
     BASH is None, reason="needs bash (on Windows, Git Bash; the WSL launcher does not count)"
 )
-# Launching the CLI's line: a POSIX host (the report is off on Windows).
+# Snapshot-specific fixtures require a POSIX host.
 posix_launch = pytest.mark.skipif(IS_WINDOWS, reason="CLI-shaped launches run on POSIX hosts")
 
 MARK = shell.PIPELINE_REEXEC_MARK
@@ -568,7 +568,33 @@ async def test_spawn_env_is_unchanged_when_the_file_cannot_be_written(tmp_path, 
         await loop.aclose()
 
 
-def test_claude_code_bash_is_off_on_windows(monkeypatch):
-    # Nothing of this has run on Windows: the CLI there runs stock.
+def test_windows_cli_requires_git_bash(monkeypatch, tmp_path):
+    git = tmp_path / "Git Bash" / "bash.exe"
+    git.parent.mkdir()
+    git.touch()
     monkeypatch.setattr(sys, "platform", "win32")
-    assert shell.claude_code_bash({"SHELL": BASH, "PATH": os.path.dirname(BASH)}) is None
+    env = {"CLAUDE_CODE_GIT_BASH_PATH": str(git)}
+    assert shell.claude_code_bash(env).name == "git-bash"
+    assert shell.claude_code_bash({**env, "CLAUDE_CODE_SHELL": "zsh"}) is None
+    assert shell.claude_code_bash({"CLAUDE_CODE_GIT_BASH_PATH": "missing"}) is None
+
+
+@pytest.mark.parametrize(("command", "rc"), [
+    ("bash -c 'exit 3' | tail -1", 3), ("printf ok | cat", 0), ("yes | head -1", 0),
+])
+@pytest.mark.parametrize("grouped", [False, True])
+def test_git_bash_tool_shell_without_saved_functions(tmp_path, command, rc, grouped):
+    snapshot = tmp_path / "empty"
+    snapshot.touch()
+    startup = tmp_path / "startup script.sh"
+    value = shell.bash_env_value(startup.as_posix())
+    startup.write_bytes(shell.pipeline_report_bash_env(value, direct=True).encode())
+    line = cli_line(Path(snapshot.as_posix()), command, tmp_path / "cwd")
+    if grouped:  # Windows CLI 2.1.346; Linux bash takes the fallback.
+        line = line.replace(" && eval ", " && { eval ").replace(
+            " && pwd -P >| ", "; } && { case ${PWD-} in /?|/?/*|//*) false;; esac && pwd -PW 2>/dev/null >| ")
+        line += " || pwd -P >| " + shlex.quote(str(tmp_path / "cwd")) + "; }"
+    result = subprocess.run([BASH, "-c", line.replace("\\", "/")],
+                            env=base_env(BASH_ENV=value), capture_output=True, timeout=15)
+    assert result.returncode == rc, result.stderr
+    assert (b"pipeline stage 1 of 2 exited 3" in result.stderr) == bool(rc)

@@ -204,7 +204,7 @@ async def test_translation_table():
         lm.BlockStop(session_id=SID, index=0),
         lm.ToolUse(session_id=SID, tool_use_id="tu1", name="Read", input={"path": "/x"}),
         lm.ToolResult(session_id=SID, tool_use_id="tu1", name="Read", output="ok"),
-        lm.Usage(session_id=SID, input_tokens=10, output_tokens=3),
+        lm.Usage(session_id=SID, input_tokens=10, output_tokens=3, raw={"cost_usd": 0.01}),
         lm.RateLimit(session_id=SID, kind="requests", resets_at="soon", utilization=0.5),
         lm.SubagentEvent(session_id=SID, task_id="t1", kind="started", description="d"),
         lm.SubagentEvent(session_id=SID, task_id="t1", kind="progress", description="p"),
@@ -251,7 +251,7 @@ async def test_translation_table():
     assert isinstance(got[12], TaskNotificationMessage) and got[12].status == "completed"
     assert isinstance(got[13], ResultMessage) and got[13].stop_reason == "end_turn"
     assert got[13].total_cost_usd == 0.01
-    assert got[13].usage == {"input_tokens": 10}
+    assert got[13].usage == {"input_tokens": 10, "cost_unpriced": False}
     assert len(got) == 14  # nothing after the terminal event
 
 
@@ -430,6 +430,7 @@ async def test_usage_emits_immediately_as_its_own_assistant_record():
     asst = [e for e in got if isinstance(e, AssistantMessage)]
     usage_messages = [e for e in asst if e.usage]
     assert len(usage_messages) == 1 and usage_messages[0].usage == {
+        "cost_unpriced": True,
         "input_tokens": 10,
         "output_tokens": 3,
         "cache_read_input_tokens": 7,

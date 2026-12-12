@@ -85,11 +85,12 @@ def test_cost_breakdown_by_date_coerces_name_to_iso_string(patch_db):
         "name": datetime.date(2026, 6, 20),
         "total_tokens_in": 1, "total_tokens_out": 2,
         "total_cost_usd": 3.0, "query_count": 4,
-     "estimated_query_count": 0,
+        "estimated_query_count": 0, "unpriced_query_count": 1,
     }])
     result = analytics.get_analytics_cost_breakdown(
         "2026-06-01", "2026-06-30", group_by="date"
     )
+    assert result[0]["unpriced_query_count"] == 1
     assert result[0]["key"] == "2026-06-20"
     assert result[0]["name"] == "2026-06-20"
     assert isinstance(result[0]["name"], str)

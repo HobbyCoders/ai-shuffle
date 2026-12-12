@@ -208,6 +208,7 @@ async def test_linux_offers_the_clipboard_but_not_the_window_tools(desktop, monk
     guidance = sdk.system_guidance()
     assert "Linux (X11)" in guidance and "clipboard" in guidance and "polkit" in guidance
     assert "list_windows" not in guidance and "ui_tree" not in guidance
+    assert "request_access` alone" in guidance and "even `wait`" in guidance
     assert len(guidance) < 2000
 
 

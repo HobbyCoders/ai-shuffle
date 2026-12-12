@@ -630,6 +630,8 @@ async def _run_background_query_impl(
                     # (the adapter stamps the terminal usage); booked as a
                     # flag on the ledger row, never subtracted.
                     metadata["usage_estimated"] = bool(message.usage.get("usage_estimated"))
+                    if "cost_unpriced" in message.usage:
+                        metadata["cost_unpriced"] = message.usage["cost_unpriced"]
 
     except asyncio.CancelledError:
         interrupted = True

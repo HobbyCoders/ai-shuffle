@@ -867,6 +867,32 @@ function findTeamMember(messages, teamName, teammateName) {
 function obj(v) {
   return v && typeof v === "object" && !Array.isArray(v) ? v : void 0;
 }
+function recordCallPrice(state, usage) {
+  const call = obj(usage);
+  const index = call?.model_call_index;
+  if (!call || typeof index !== "number" || state.runPrices?.[index]) return state;
+  const price = { missing: call.cost_unpriced === true, cost: typeof call.cost_usd === "number" ? call.cost_usd : 0 };
+  return { ...state, runPrices: { ...state.runPrices, [index]: price } };
+}
+function withMissingPrice(state, usage) {
+  let totals = obj(usage);
+  if (state.runPrices) {
+    const calls = Object.values(state.runPrices);
+    state = { ...state, runPrices: void 0 };
+    if (totals?.cost_unpriced == null && calls.some((c) => c.missing)) {
+      totals = { cost_unpriced: true, total_cost_usd: calls.reduce((sum, c) => sum + c.cost, 0) };
+    }
+  }
+  if (totals?.cost_unpriced !== true || !state.attemptStartSeq) return state;
+  for (let i = state.messages.length - 1; i >= 0; i--) {
+    const msg = state.messages[i];
+    if ((state.messageOriginSeq.get(msg.id) ?? 0) <= state.attemptStartSeq) break;
+    if (msg.role !== "assistant" || msg.type !== "text" || isTranscriptOnlyTurn(msg.turnId)) continue;
+    const metadata = { ...msg.metadata, cost_unpriced: true, total_cost_usd: totals.total_cost_usd };
+    return { ...state, messages: replaceById(state.messages, msg.id, { metadata }) };
+  }
+  return state;
+}
 function turnOutputTokens(usage) {
   const out = obj(usage)?.tokens_out;
   return typeof out === "number" && Number.isFinite(out) && out > 0 ? out : 0;
@@ -1010,6 +1036,7 @@ function reduceInternal(state, event, observe) {
         messages,
         mayHaveLiveRetry,
         attemptStartSeq: seq,
+        runPrices: void 0,
         pendingAgentWake: (event.source === "agent_message" || event.source === "promotion") && !sessionActive,
         isStreaming: true,
         parked: false,
@@ -1066,7 +1093,7 @@ function reduceInternal(state, event, observe) {
       return next;
     }
     case "turn.completed": {
-      state = withRetryAnswered(state);
+      state = withMissingPrice(withRetryAnswered(state), event.usage);
       const drained = settleStaleBackgroundWork(
         closeOpen({
           ...state,
@@ -1125,7 +1152,7 @@ function reduceInternal(state, event, observe) {
     }
     case "turn.aborted": {
       const reason = str(event.reason);
-      let next = dismissProseThrough(closeOpen(state), seq, seq, observe);
+      let next = dismissProseThrough(closeOpen(withMissingPrice(state, event.usage)), seq, seq, observe);
       if (reason === "error") {
         next = { ...next, turnOutcomes: recordFailure(next.turnOutcomes ?? NO_TURN_OUTCOMES, { turnId: str(event.turn_id), seq }) };
       }
@@ -1227,6 +1254,7 @@ function reduceInternal(state, event, observe) {
       };
     }
     case "turn.usage":
+      if (!syntheticTranscript) state = recordCallPrice(state, event.usage);
       return {
         ...state,
         usage: obj(event.usage) ?? state.usage,
@@ -2427,7 +2455,7 @@ function materializeProjection(body, records, epoch, runtime) {
 }
 
 // scripts/transcript-reducer-node.ts
-var REDUCER_FINGERPRINT = "9334c28e2bb671300a577ff53d7724de92122f18d699b1a27fd62a3f9d206bbb";
+var REDUCER_FINGERPRINT = "9b53da494948415e2e33b1ee8077624c009dabd72fbf7b99ff5a044c09d73a23";
 var RPC_VERSION = 1;
 var MAX_PACKET_BYTES = 24 * 1024 * 1024;
 function dispatch(method, params) {

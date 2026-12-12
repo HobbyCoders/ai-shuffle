@@ -4,6 +4,13 @@ import AssistantMessage from './AssistantMessage.svelte';
 import { USAGE_ESTIMATED_TITLE } from '$lib/components/UsageEstimatedBadge.svelte';
 
 describe('AssistantMessage estimated-usage marker', () => {
+	it('distinguishes unavailable pricing from a zero amount', () => {
+		render(AssistantMessage, {
+			content: 'Done.', streaming: false, metadata: { cost_unpriced: true, cost_usd: 0 }
+		});
+		expect(screen.getByText('Unpriced')).toBeTruthy();
+	});
+
 	it('marks a turn whose token counts the harness estimated, with the reason on hover', () => {
 		render(AssistantMessage, {
 			content: 'Done.',
