@@ -66,7 +66,7 @@ class Desktop:
     async def encode(self, frame):
         return b"window"
 
-    async def changed(self, frame):
+    async def changed(self, frame, plan=None):
         return frame.version != self.version
 
     async def execute(self, plan, frame):
@@ -240,6 +240,45 @@ def test_exact_control_never_guesses_or_promotes_guide():
     assert live.exact_control("click Seven and Eight", "assist", [item]) is None
     with pytest.raises(ValueError, match="Several"):
         live.exact_control("click Seven", "assist", [item, item])
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_approval_check_releases_the_window(session):
+    started = asyncio.Event()
+
+    async def blocking_check():
+        started.set()
+        await asyncio.Event().wait()
+
+    await session.command(ask(session, mode="assist"))
+    approval = await session.bar.wait("approval")
+    live._enabled.side_effect = blocking_check
+    desktop = session.desktop
+    await session._native("approve", approval)
+    await asyncio.wait_for(started.wait(), 1)
+    await session._native("editing", {})
+    assert session.phase == "pick" and not desktop.actions
+    assert session.desktop is None and desktop.sid not in activity.active_sessions()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 409, 404, 500])
+async def test_companion_shows_only_known_peer_refusals(monkeypatch, status):
+    from fastapi import HTTPException
+
+    from app.network import transport
+
+    detail = "Live changed. Check the current window and try again."
+    if status == 404:
+        detail = transport.UNKNOWN_CONTROL_ACTION
+    monkeypatch.setattr(api.preview_access, "grant", lambda _: None)
+    monkeypatch.setattr(api, "_active_worker", lambda _: True)
+    failed = control._refusal(transport._peer_error(status, detail))
+    monkeypatch.setattr(control, "call", AsyncMock(side_effect=failed))
+    with pytest.raises(HTTPException) as err:
+        await api._dispatch(None, "remote", api.Command(action="open"))
+    assert (detail in err.value.detail) == (status in (400, 409))
+    assert control.call.await_args.kwargs["secure"] is True
 
 
 def test_router_owner_preview_and_no_input_endpoint(monkeypatch):

@@ -150,6 +150,7 @@ class Live:
         self.sid = None
         self.job = None
         self.watchdog = None
+        self.events = set()
         self.bar = None
         self.closed = False
         self.lock = asyncio.Lock()
@@ -185,7 +186,9 @@ class Live:
 
     def _schedule(self, event, payload):
         if not self.closed:
-            asyncio.create_task(self._native(event, payload))
+            task = asyncio.create_task(self._native(event, payload))
+            self.events.add(task)
+            task.add_done_callback(self.events.discard)
 
     async def _native(self, event, payload):
         try:
@@ -249,12 +252,15 @@ class Live:
         job, self.job = self.job, None
         if job and not job.done():
             if self.phase == "acting":
-                abort.cancel_inflight(self.sid)
+                abort.request_stop(self.sid, reason="user")
             job.cancel()
             await asyncio.gather(job, return_exceptions=True)
 
     async def _clear(self):
         await self._cancel()
+        if abort.is_stopped(self.sid):
+            await self._release()
+            return
         self._show("ready", "Ready for your next request.")
 
     async def _ask(self, prompt, mode, *, companion=False):
@@ -317,7 +323,7 @@ class Live:
                 # Local matches use controls from the just-completed inspection.
                 # No model or network wait: don't recapture the identical frame.
                 # Approved inputs still revalidate at dispatch, even for local matches.
-                if not local and await self.desktop.changed(frame):
+                if not local and await self.desktop.changed(frame, plan.model_dump()):
                     raise ValueError("The window changed. Ask again to use the new view.")
                 self._current()
                 self.latency_ms = round((time.monotonic() - started) * 1000)
@@ -328,7 +334,7 @@ class Live:
                         self.history.append("Answer: " + plan.message)
                     self._show("answer", plan.message, mark=mark)
                     if mark:
-                        await self._follow(frame)
+                        await self._follow(frame, plan.model_dump())
                     return
                 description = plan.describe(rect)
                 self.confirm = asyncio.Event()
@@ -336,7 +342,7 @@ class Live:
                 async with asyncio.timeout(APPROVAL_SECONDS):
                     await self.confirm.wait()
                 self._current()
-                if not await _enabled() or await self.desktop.changed(frame):
+                if not await _enabled() or await self.desktop.changed(frame, plan.model_dump()):
                     raise ValueError("The target changed. No new input was sent.")
                 self._current()
                 await self.desktop.execute(plan.model_dump(), frame)
@@ -368,11 +374,11 @@ class Live:
             logger.warning("Live could not complete a desktop step")
             self._show("error", "Live was interrupted. Check the window before continuing.")
 
-    async def _follow(self, frame):
+    async def _follow(self, frame, plan):
         # Monitor only while a mark is visible. No network traffic on idle frames.
         for delay in (0.12, 0.18, 0.25, *([0.4] * 48)):
             await asyncio.sleep(delay)
-            if await self.desktop.changed(frame):
+            if await self.desktop.changed(frame, plan):
                 break
         self._current()
         self._show("answer", self.message)

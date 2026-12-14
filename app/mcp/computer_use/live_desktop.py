@@ -494,14 +494,48 @@ class Desktop:
         """Encode the current snapshot once, without another capture or new IDs."""
         return await self._run(self._encode_current, observation)
 
-    def _changed(self, observation: Observation) -> bool:
+    def _changed(self, observation: Observation, plan: dict | None = None) -> bool:
         if observation is not self._last or observation is None:
             raise _Refused(_STALE)
-        return observation._pixels != self._grab()
+        before, now = observation._pixels, self._grab()
+        if before == now:
+            return False
+        if plan is None:
+            return True  # post-action verification: never ignore a small result
 
-    async def changed(self, observation: Observation) -> bool:
-        """Exact pixel comparison. No PNG, UIA walk or action snapshot mutation."""
-        return await self._run(self._changed, observation)
+        # PrintWindow paints transient carets and hover states. Count changed
+        # pixels, not the bounding rectangle spanning two unrelated changes.
+        from PIL import Image, ImageChops
+
+        left, top, right, bottom = self._capture.outer
+        size = right - left, bottom - top
+        diff = ImageChops.difference(
+            Image.frombuffer("RGBA", size, before, "raw", "RGBA", 0, 1),
+            Image.frombuffer("RGBA", size, now, "raw", "RGBA", 0, 1),
+        )
+        element = observation._control(plan)
+        pointer = plan["action"] == "scroll" or (
+            plan["action"] == "click" and (not element or uia.choose_route(element) == "mouse")
+        )
+        if pointer:
+            # Coordinates have no stable identity. Require every target pixel
+            # (and at least the area around the pointer) to remain unchanged.
+            x, y, w, h = observation.rect(plan)
+            x, y = x - left, y - top
+            cx, cy = x + w // 2, y + h // 2
+            area = (min(x, cx - 12), min(y, cy - 12), max(x + w, cx + 12), max(y + h, cy + 12))
+            if diff.crop(area).getbbox(alpha_only=False):
+                return True
+        # Named targets are also re-resolved via UIA at dispatch (same runtime
+        # ID, label, type, actions and bounds). Allow a modest hover highlight.
+        budget = 0.03 if element and not pointer else 0.005
+        r, g, b, a = diff.split()
+        changed = ImageChops.lighter(ImageChops.lighter(r, g), ImageChops.lighter(b, a))
+        return sum(changed.histogram()[1:]) > observation.bounds[2] * observation.bounds[3] * budget
+
+    async def changed(self, observation: Observation, plan: dict | None = None) -> bool:
+        """Test plan freshness, or exact change after dispatch. No new IDs or PNG."""
+        return await self._run(self._changed, observation, plan)
 
     async def execute(self, plan: dict, observation: Observation) -> None:
         """Consume one locally approved input against this exact observation."""
@@ -534,13 +568,14 @@ class Desktop:
         point = x + w // 2, y + h // 2
         hwnd = self._target.id
 
+        def check_hit():
+            if windows.window_at(point) != hwnd:
+                raise _Refused("The control is covered. Move the Live bar or other window off it and ask again.")
+
         def verify():
-            if (
-                self._displays != scaling.enumerate_displays()
-                or self._changed(obs)
-                or windows.window_at(point) != hwnd
-            ):
+            if self._displays != scaling.enumerate_displays() or self._changed(obs, plan):
                 raise _Refused(_STALE)
+            check_hit()
             # A held button turns a move into a drag; modifiers change the action.
             user = windows._api()[2]
             if any(user.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 5, 6, 16, 17, 18, 91, 92)):
@@ -549,6 +584,9 @@ class Desktop:
 
         if control:
             self._validate(self._displays)
+            # COM translates arbitrary exceptions, so report an already-covered
+            # control here as well as enforcing the hit test at actual dispatch.
+            check_hit()
 
             def route(current):
                 if (
