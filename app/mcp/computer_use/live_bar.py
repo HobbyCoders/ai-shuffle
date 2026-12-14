@@ -210,13 +210,23 @@ def _one_line(text: str, limit: int) -> str:
 
 
 def _consent(state: dict) -> str:
+    if state["model"] == "Local controls":
+        processing = (
+            "Use exact control names only, for example “Show me Square root”. "
+            "Nothing is uploaded to a model."
+        )
+        verification = "checks the result locally."
+    else:
+        processing = (
+            f"On each request, ChatGPT ({state['model']}) receives the visible window and "
+            "its controls."
+        )
+        verification = "sends the window to ChatGPT again afterward to check the result."
     return (
         f"Focus an app and press {SHORTCUT} to share that window.\n"
-        f"On each request, ChatGPT ({state['model']}) receives the visible window and "
-        "its controls. Admin devices can send typed or voice requests. Prompts and "
+        f"{processing} Admin devices can send typed or voice requests. Prompts and "
         f"answers are shared with the opening admin ({state['source']}). "
-        "Guide only points. Assist asks before each input and sends the window to ChatGPT "
-        "again afterward to check the result."
+        f"Guide only points. Assist asks before each input and {verification}"
     )
 
 

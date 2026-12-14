@@ -48,6 +48,15 @@ class LivePanelTests(TestCase):
         self.bar.render(self.state)
         self.ui.tick()
 
+    def test_local_consent_explains_exact_names_without_promising_admin_privacy(self):
+        self.render(model="Local controls")
+        consent = self.tk.Label.call_args.kwargs["text"]
+        self.assertNotIn("ChatGPT", consent)
+        self.assertIn("exact control names only", consent)
+        self.assertIn("Nothing is uploaded to a model", consent)
+        self.assertIn("opening admin (Paired worker)", consent)
+        self.assertIn("Assist asks before each input", consent)
+
     def test_only_a_fresh_hotkey_after_visible_consent_can_pin(self):
         self.native.pending = self.info.id
         self.render()
