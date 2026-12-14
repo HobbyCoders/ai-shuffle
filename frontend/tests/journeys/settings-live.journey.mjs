@@ -6,6 +6,9 @@ import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 await runJourney({
 	name: 'settings-live',
+	// Keep the Windows fixture in page.route: on loopback the service worker
+	// otherwise fetches the real Linux status before the approval checks run.
+	browser: async () => ({ context: { serviceWorkers: 'block' } }),
 	allow: [
 		...DEV_INSTANCE_NOISE,
 		{ kind: 'failed_requests', status: 403, url: /\/api\/v1\/terminals$/,
