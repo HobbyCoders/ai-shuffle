@@ -16,7 +16,7 @@
 	import { desktop } from '$lib/services/desktop';
 	import { watchResources } from '$lib/services/watch-resources';
 	import { flashSaved } from '$lib/settings/save-status.svelte';
-	import { FORBIDDEN_TEXT, isForbidden } from '$lib/settings/access.svelte';
+	import { FORBIDDEN_TEXT, getSettingsAccess, isForbidden } from '$lib/settings/access.svelte';
 	import PreferencePage from '../shell/PreferencePage.svelte';
 	import RowGroup from '../rows/RowGroup.svelte';
 	import SettingRow from '../rows/SettingRow.svelte';
@@ -26,6 +26,7 @@
 	import ExpandToggle from '../rows/ExpandToggle.svelte';
 	import InlineConfirm from '../rows/InlineConfirm.svelte';
 	import OwnerPasswordForm from './editors/OwnerPasswordForm.svelte';
+	import LiveCompanion from './editors/LiveCompanion.svelte';
 	import { couldNotLoad, couldNotLoadSentence, handOffRetryFocus } from './load-failure';
 	import './editors/editors.css';
 
@@ -35,6 +36,8 @@
 	/** Why the first load failed; a later reload failure keeps the last status. */
 	let ownerFailure = $state<OwnerStatusFailure | null>(null);
 	let ownerOpen = $state(false);
+	const access = getSettingsAccess();
+	let liveOpen = $state(false);
 	let ownerOutcome = $state<'changed' | 'set' | null>(null);
 	let lanBusy = $state(false);
 	let signInError = $state('');
@@ -357,6 +360,9 @@
 				onchange={(on) => void setDedicatedDesktop(on)}
 			/>
 		</SettingRow>
+		<SettingRow id="security.live" expanded={liveOpen ? livePanel : undefined} wrapHint>
+			<ExpandToggle value="Live controls" bind:open={liveOpen} />
+		</SettingRow>
 	</RowGroup>
 
 	<RowGroup title="Terminals on other workers">
@@ -367,6 +373,14 @@
 	</RowGroup>
 	{#if peerError}<p class="st-msg err" role="alert">{peerError}</p>{/if}
 </PreferencePage>
+
+{#snippet livePanel()}
+	{#if access.readOnly}
+		<p class="st-note">{FORBIDDEN_TEXT}</p>
+	{:else}
+		<LiveCompanion />
+	{/if}
+{/snippet}
 
 {#snippet ownerForm()}
 	{#if owner}
