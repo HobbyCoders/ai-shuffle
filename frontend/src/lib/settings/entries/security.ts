@@ -54,6 +54,14 @@ export const entries: SettingEntry[] = [
 		default: false
 	},
 	{
+		id: 'security.live',
+		category: 'security',
+		section: 'Agent safety',
+		label: 'AI Shuffle Live',
+		hint: 'Help in one Windows window',
+		keywords: ['guide', 'assist', 'desktop', 'computer use', 'highlight', 'voice', 'dictate', 'screen', 'worker']
+	},
+	{
 		id: 'security.peerTerminals',
 		category: 'security',
 		section: 'Terminals on other workers',
