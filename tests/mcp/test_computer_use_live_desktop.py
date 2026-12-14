@@ -338,7 +338,7 @@ async def test_revalidate_at_input(fake, reason):
     elif reason == "hit":
         fake.hit = 900
     elif reason == "pixels":
-        fake.pixels[2000] ^= 1
+        fake.pixels.reverse()  # a different view, not incidental caret noise
     elif reason == "control":
         fake.nodes[1] = replace(fake.nodes[1], rect=(-150, 30, -105, 45))
     elif reason == "protected":
@@ -400,6 +400,47 @@ async def test_local_inspection_then_encode_same_snapshot_once(fake, monkeypatch
     fake.front = 0
     with pytest.raises(ValueError):
         await d.encode(current)
+
+
+async def test_caret_outside_control_and_hover_do_not_cancel_an_invoke(fake):
+    desktop = fake.desktop
+    await desktop.open()
+    obs = await desktop.inspect()
+    fake.pixels[2000] ^= 1  # unrelated change: one pixel, outside the button
+    assert not await desktop.changed(obs, CLICK)
+    assert await desktop.changed(obs)  # post-action change detection remains exact
+    await desktop.execute(CLICK, obs)
+    assert fake.events == [("invoke",)]
+
+
+async def test_tiny_change_under_a_pixel_target_remains_unsafe(fake):
+    desktop = fake.desktop
+    await desktop.open()
+    obs = await desktop.inspect()
+    fake.pixels[4 * (104 * 27 + 52)] ^= 1
+    with pytest.raises(ValueError, match="changed"):
+        await desktop.execute({"action": "click", "box": [450, 450, 550, 550]}, obs)
+    assert not fake.events
+
+
+async def test_named_pointer_fallback_keeps_target_pixels_strict(fake):
+    fake.nodes[0] = replace(fake.nodes[0], actions=())
+    await fake.desktop.open()
+    obs = await fake.desktop.inspect()
+    fake.pixels[4 * (104 * 22 + 22)] ^= 1
+    assert await fake.desktop.changed(obs, CLICK)
+    with pytest.raises(ValueError, match="changed"):
+        await fake.desktop.execute(CLICK, obs)
+    assert not fake.events
+
+
+async def test_covered_target_explains_how_to_recover(fake):
+    await fake.desktop.open()
+    obs = await fake.desktop.observe()
+    fake.hit = 900  # host window, e.g. expanded approval panel
+    with pytest.raises(ValueError, match="Move the Live bar"):
+        await fake.desktop.execute(CLICK, obs)
+    assert not fake.events
 
 
 async def test_pointer_guard_on_both_sides_of_move(fake, monkeypatch):

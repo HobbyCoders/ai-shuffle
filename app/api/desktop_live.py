@@ -118,8 +118,13 @@ async def _dispatch(request: Request, device_id: str | None, command: Command | 
         return Status.model_validate(result)
     except control.InsecureRoute:
         raise HTTPException(409, "Live needs an HTTPS connection to that worker.") from None
-    except control.ControlRefused:
-        raise HTTPException(409, "That worker declined Live. Check its version and desktop status.") from None
+    except control.ControlRefused as exc:
+        reason = "That worker declined Live. Check its version and desktop status."
+        if exc.status in (400, 409) and not exc.unknown_action and str(exc).strip():
+            # These are explicit Live validation/consent responses, not general
+            # transport failures. Never reflect a proxy page or raw server error.
+            reason = " ".join(str(exc).split())[:400]
+        raise HTTPException(409, reason) from None
     except (control.RunnerUnreachable, TimeoutError, ValidationError):
         # A lost response does not imply the command was not accepted. Never resend.
         raise HTTPException(503, "Couldn't confirm Live status. Check the selected desktop.") from None
