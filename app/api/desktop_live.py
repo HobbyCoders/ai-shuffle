@@ -126,7 +126,7 @@ async def _dispatch(request: Request, device_id: str | None, command: Command | 
             reason = " ".join(str(exc).split())[:400]
         raise HTTPException(409, reason) from None
     except (control.RunnerUnreachable, TimeoutError, ValidationError):
-        # A lost response does not imply the command was not accepted. Never resend.
+        # maybe-applied: both cases report an unconfirmed result; never resend a Live command.
         raise HTTPException(503, "Couldn't confirm Live status. Check the selected desktop.") from None
 
 
