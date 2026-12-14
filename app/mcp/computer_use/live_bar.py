@@ -395,7 +395,7 @@ class _Panel:
                     bg=_BG,
                     fg=_INK,
                 ).pack(fill="x")
-                self.hint.config(text="Stop ends sharing  ·  Close exits Live")
+                self.hint.config(text=state.get("message") or "Stop ends sharing  ·  Close exits Live")
         else:
             source, mode = state["source"], state["mode"].capitalize()
             self.context.config(

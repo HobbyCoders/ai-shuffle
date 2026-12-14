@@ -1,8 +1,10 @@
 """Synthetic Live window only: no real capture, COM, hook or input."""
 
+import asyncio
 import io
 import json
 import os
+import threading
 from contextlib import contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
@@ -166,6 +168,28 @@ async def fake(monkeypatch):
     finally:
         await s.desktop.close()
         backend.shutdown()
+
+
+async def test_correction_during_read_does_not_stop_session(fake, monkeypatch):
+    d = fake.desktop
+    await d.open()
+    entered, release = threading.Event(), threading.Event()
+    original = d._grab
+
+    def hold():
+        entered.set()
+        assert release.wait(2)
+        return original()
+
+    monkeypatch.setattr(d, "_grab", hold)
+    request = asyncio.create_task(d.inspect())
+    assert await asyncio.to_thread(entered.wait, 2)
+    request.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+    assert not abort.is_stopped(fake.sid)
+    assert (await d.inspect()).elements[0]["name"] == "Go"
 
 
 async def test_exclusive_grant_stop_and_release(fake):

@@ -369,6 +369,11 @@ class Desktop:
             raise _Refused("Computer use and the Escape stop key must be available.")
         displays = scaling.enumerate_displays()
         self._validate(displays)
+        # Start COM while the user is composing. No tree or pixels before a request.
+        try:
+            sdk._uia_backend()._current()
+        except ActionError:
+            pass  # Vision still works without UI Automation.
         return displays, windows._window_rect(self._target.id)
 
     async def open(self) -> None:
@@ -426,10 +431,16 @@ class Desktop:
         async with self._lock:
             with _errors():
                 self._check()
+                operation = asyncio.create_task(asyncio.to_thread(fn, *args))
                 try:
-                    result = await asyncio.to_thread(fn, *args)
+                    result = await asyncio.shield(operation)
                 except asyncio.CancelledError:
-                    abort.request_stop(self._sid, reason="cancelled")
+                    # Corrections often arrive mid-capture. Keep this session and
+                    # serialize the replacement behind a bounded, read-only call.
+                    # Only an input in flight needs its authority revoked.
+                    if fn == self._execute:
+                        abort.request_stop(self._sid, reason="cancelled")
+                    await asyncio.gather(operation, return_exceptions=True)
                     raise
                 self._check()
                 return result
@@ -464,6 +475,10 @@ class Desktop:
     async def observe(self) -> Observation:
         """Take a new action snapshot with its model-sized window PNG."""
         return await self._run(self._observe, True)
+
+    def focused(self) -> bool:
+        """Cheap hint for companion handoff, never authority to observe or act."""
+        return windows.foreground_window() == self._target.id
 
     async def inspect(self) -> Observation:
         """Take a new snapshot for local resolution; defer PNG encoding until needed."""

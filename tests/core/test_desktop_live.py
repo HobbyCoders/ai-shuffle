@@ -55,6 +55,9 @@ class Desktop:
     async def close(self):
         activity.finish(self.sid)
 
+    def focused(self):
+        return True
+
     async def inspect(self):
         self.observations += 1
         controls = [{"element": 1, "name": "Square root"}]
@@ -216,6 +219,19 @@ async def test_local_fast_path_neither_encodes_nor_uploads_and_keeps_approval(se
     assert session.phase == "paused"
     live._decide.assert_not_called()
     session.desktop.encode.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_companion_waits_for_window_without_observing_or_stealing_focus(session):
+    session.desktop.focused = lambda: False
+    await session.command(ask(session))
+    assert "Return" in session.message
+    await asyncio.sleep(0)
+    assert not session.desktop.observations
+    session.desktop.focused = lambda: True
+    live._decide.return_value = {"message": "Ready", "action": "answer"}
+    await asyncio.wait_for(session.job, 1)
+    assert session.message == "Ready"
 
 
 def test_exact_control_never_guesses_or_promotes_guide():

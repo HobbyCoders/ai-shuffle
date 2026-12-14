@@ -21,7 +21,7 @@ from app.mcp.computer_use.scaling import computer_use_available
 
 logger = logging.getLogger(__name__)
 SHORTCUT = "Ctrl+Alt+Space"
-PICK = "Focus a window and press Ctrl+Alt+Space. Only choose a window you're happy to share."
+PICK = "Focus the window, then press Ctrl+Alt+Space to share. Esc stops sharing."
 IDLE_SECONDS = 300
 APPROVAL_SECONDS = 45
 MAX_STEPS = 6
@@ -241,7 +241,7 @@ class Live:
             elif request.action == "clear":
                 await self._clear()
             elif request.action == "ask":
-                await self._ask(request.prompt, request.mode)
+                await self._ask(request.prompt, request.mode, companion=True)
             else:
                 raise ValueError("Unknown Live action.")
 
@@ -257,7 +257,7 @@ class Live:
         await self._cancel()
         self._show("ready", "Ready for your next request.")
 
-    async def _ask(self, prompt, mode):
+    async def _ask(self, prompt, mode, *, companion=False):
         prompt = prompt.strip()
         if mode not in ("guide", "assist") or not 1 <= len(prompt) <= 1500:
             raise ValueError("Enter a request of up to 1,500 characters.")
@@ -272,15 +272,25 @@ class Live:
         self.prompt, self.mode = prompt, mode
         self.steps = 0
         self.latency_ms = None
-        self._show("thinking", "Looking at the selected window…")
-        self.job = asyncio.create_task(self._run())
+        # Sending from Settings on the same PC puts the companion in front.
+        # Let the user return; never raise or select windows on their behalf.
+        handoff = companion and not self.desktop.focused()
+        self._show("thinking", "Return to the shared window within 10 seconds." if handoff
+                   else "Looking at the selected window…")
+        self.job = asyncio.create_task(self._run(handoff))
 
     def _current(self):
         if self.closed or self.job is not asyncio.current_task() or abort.is_stopped(self.sid):
             raise asyncio.CancelledError
 
-    async def _run(self):
+    async def _run(self, handoff):
         try:
+            if handoff:
+                async with asyncio.timeout(10):
+                    while not self.desktop.focused():
+                        await asyncio.sleep(0.08)
+                self._current()
+                self._show("thinking", "Looking at the selected window…")
             while True:
                 started = time.monotonic()
                 self._current()
@@ -304,7 +314,10 @@ class Live:
                         plan = Decision.model_validate(result)
                 self._current()
                 rect = plan.checked(self.mode, frame)
-                if await self.desktop.changed(frame):
+                # Local matches use controls from the just-completed inspection.
+                # No model or network wait: don't recapture the identical frame.
+                # Approved inputs still revalidate at dispatch, even for local matches.
+                if not local and await self.desktop.changed(frame):
                     raise ValueError("The window changed. Ask again to use the new view.")
                 self._current()
                 self.latency_ms = round((time.monotonic() - started) * 1000)
