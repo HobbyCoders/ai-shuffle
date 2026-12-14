@@ -12,6 +12,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
+from app.api import desktop_live
 from app.api.auth import require_admin, require_auth
 from app.db.async_database import run_sync
 from app.db.settings import get_system_setting, set_system_setting
@@ -21,6 +22,7 @@ from app.mcp.computer_use.scaling import computer_use_available, last_availabili
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/computer-use", tags=["Computer Use"])
+router.include_router(desktop_live.router)
 
 # System-settings key the global toggle persists under. Read on the hot
 # query-options path via get_system_setting_cached, so writes here take
@@ -164,6 +166,7 @@ async def set_enabled(
     )
     if not payload.enabled:
         abort.stop_active("disabled")
+        await desktop_live.shutdown()
     logger.info("computer-use global toggle set to %s via API", payload.enabled)
     return EnabledStateResponse(enabled=payload.enabled)
 
