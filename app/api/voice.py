@@ -290,6 +290,7 @@ class VoiceCallRequest(BaseModel):
     prompt only.
     """
     call_id: str
+    computer_control: bool = Field(default=False, strict=True)
     client_tools: Optional[List[Dict[str, Any]]] = None
     client_instructions: Optional[str] = None
     session_mode: Optional[str] = None
@@ -342,6 +343,13 @@ class VoiceStateResponse(BaseModel):
 # ============================================================================
 # Endpoints
 # ============================================================================
+
+@router.get("/computer-control")
+async def computer_control_capability(request: Request, token: str = Depends(require_auth)) -> dict:
+    """Check this caller's eligibility without starting a call or granting access."""
+    from app.core import talk_control
+    return await talk_control.capability(request)
+
 
 @router.get("/providers", response_model=List[VoiceProvider])
 async def get_voice_providers(http_request: Request, token: str = Depends(require_auth)):
@@ -1363,6 +1371,8 @@ async def attach_voice_call(
     )
     _reject_when_capped(session_id)
 
+    if request.computer_control and session_row.get("mode") == "voice":
+        raise HTTPException(400, "Computer control requires a conversation call.")
     call_id = (request.call_id or "").strip()
     if not call_id:
         raise HTTPException(status_code=400, detail="call_id is required.")
@@ -1407,7 +1417,7 @@ async def attach_voice_call(
         # not apply here.
         from app.core.voice_prompts import LIVE_INSTRUCTIONS
         instructions_override = LIVE_INSTRUCTIONS
-        conversation = await run_sync(voice_bridge.conversation_instructions, session_row)
+        conversation = await run_sync(voice_bridge.conversation_instructions, session_row, request.computer_control)
         if client_tools:
             raise HTTPException(400, "Conversation calls do not expose client-side action tools.")
         if client_instructions:
@@ -1447,6 +1457,10 @@ async def attach_voice_call(
     api_key = await _provider_api_key(provider_row, api_user=api_user)
     caller = await run_sync(_request_caller, http_request)
 
+    lease = None
+    if request.computer_control:
+        from app.core import talk_control
+        lease = await talk_control.start(http_request, session_row)
     try:
         await voice_bridge.registry.attach(
             session_id,
@@ -1465,7 +1479,9 @@ async def attach_voice_call(
             greet=greet,
             api_user_id=(api_user or {}).get("id"),
             caller=caller,
+            lease=lease,
         )
+        lease = None  # The attached bridge owns cleanup now.
     except HTTPException:
         raise
     except Exception as exc:
@@ -1477,6 +1493,9 @@ async def attach_voice_call(
             status_code=502,
             detail=f"Could not open the voice sideband connection: {exc}",
         ) from exc
+    finally:
+        if lease is not None:  # Including cancellation during setup.
+            lease.close()
 
     return VoiceOkResponse()
 
@@ -1595,7 +1614,8 @@ async def get_voice_session_config(
 
 @router.websocket("/sessions/{session_id}/audio")
 async def voice_audio_socket(websocket: WebSocket, session_id: str, token: Optional[str] = Query(None),
-                             resume: Optional[str] = Query(None)):
+                             resume: Optional[str] = Query(None),
+                             computer_control: str | None = Query(None)):
     """Stream a call's audio. ``resume=1`` reopens a dropped call: it replaces
     the session's leftover audio connection instead of being refused."""
     from app.api.ws_auth import authenticate_websocket
@@ -1615,6 +1635,11 @@ async def voice_audio_socket(websocket: WebSocket, session_id: str, token: Optio
         _check_voice_session_access(api_user, row)
         _reject_when_capped(session_id)
         config = session_config(row, settings)
+        if computer_control == "1":
+            if resume == "1":
+                raise HTTPException(400, "Computer control cannot resume. Start a new call.")
+            if row.get("mode") == "voice" or config["model"] not in _DELEGATING_STREAM_MODELS:
+                raise HTTPException(400, "Computer control requires a conversation call.")
         if transport_for(config["model"]) != "stream":
             raise HTTPException(400, "This voice model uses WebRTC.")
         provider = await run_sync(_resolve_provider_row, config["provider_id"], None, api_user, config["model"])
@@ -1657,12 +1682,25 @@ async def voice_audio_socket(websocket: WebSocket, session_id: str, token: Optio
     except HTTPException as exc:
         await websocket.close(code=4400 + (exc.status_code % 100), reason=str(exc.detail)[:120])
         return
+    lease = None
     try:
+        if computer_control == "1":
+            from app.core import talk_control
+            try:
+                lease = await talk_control.start(websocket, row)
+            except HTTPException as exc:
+                await websocket.close(code=4400 + (exc.status_code % 100), reason=str(exc.detail)[:120])
+                return
+            if call.closed:  # A hangup during admission must win.
+                return
+            call.lease = lease
         await websocket.accept()
         # A revoked API key loses the call and the provider connection it
         # pays for (app.api.ws_key_watch).
         async with watch_api_key(websocket, on_revoke=lambda: call.close()):
             await call.run()
     finally:
+        if lease is not None:
+            lease.close()
         if voice_stream.calls.get(session_id) is call:
             voice_stream.calls.pop(session_id, None)

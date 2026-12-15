@@ -106,6 +106,28 @@ afterEach(async () => {
 const start = () => startCall('owner', { client_secret: 'secret', model: 'test-model' });
 
 describe('voice call lifecycle', () => {
+	it('ends PC control on disconnect, never mints a replacement, and starts the next call normally', async () => {
+		await startCall('owner', { client_secret: 'test', model: 'test-model' }, true);
+		expect(api.attachVoiceCall).toHaveBeenCalledWith('owner', 'call-1', true);
+		await vi.advanceTimersByTimeAsync(51 * 60 * 1000);
+		expect(api.mintVoiceSecret).not.toHaveBeenCalled();
+		peers[0].connectionState = 'disconnected';
+		peers[0].dispatchEvent(new Event('connectionstatechange'));
+		await flush();
+		expect(api.hangupVoiceCall).toHaveBeenCalledWith('owner', 'webrtc-failed');
+		expect(track.stop).toHaveBeenCalled();
+		expect(get(voiceCallState).status).toBe('error');
+		await start();
+		expect(get(voiceCallState).computerControl).toBeFalsy();
+		expect(api.attachVoiceCall).toHaveBeenLastCalledWith('owner', 'call-2');
+	});
+	it('does not keep the WebRTC audio leg alive if control attachment is unsupported', async () => {
+		api.attachVoiceCall.mockResolvedValueOnce(null);
+		await startCall('owner', { client_secret: 'test', model: 'test-model' }, true);
+		expect(get(voiceCallState).status).toBe('error');
+		expect(peers[0].connectionState).toBe('closed');
+		expect(track.stop).toHaveBeenCalled();
+	});
  const devicesWith = (first: MicTrack) => {
   const devices = Object.assign(new EventTarget(), { getUserMedia: vi.fn().mockResolvedValue(streamFor(first)) });
   Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: devices });

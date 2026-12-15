@@ -33,7 +33,9 @@
 	const micProblem = $derived(call.status === 'live' && !call.micMuted && call.micProblem);
 	const active = $derived(isCallSurfaceActive(call, call.sessionId));
 	const away = $derived($activeSession.sessionId !== call.sessionId || $layout.activeView?.type !== 'session');
-	const label = $derived(micProblem ? MIC_PROBLEM_LABEL : `Voice call · ${call.status}`);
+	const label = $derived(call.computerControl
+		? `PC control · ${micProblem ? MIC_PROBLEM_LABEL : call.status}`
+		: micProblem ? MIC_PROBLEM_LABEL : `Voice call · ${call.status}`);
 	const title = $derived(owner?.title || 'Voice session');
 
 	const popout = desktop?.voiceCall ?? null;
@@ -210,7 +212,9 @@
 		{#if floating}
 			<button class="put-back" aria-label="Put the call bar back" title="Put the call bar back" onclick={dock}><Undo2 size={16} /></button>
 		{/if}
-		<button class="end" aria-label="End voice call" onclick={() => hangup()}><PhoneOff size={18} /></button>
+		<button class="end" aria-label={call.computerControl ? 'End call and stop PC control' : 'End voice call'} onclick={() => hangup()}>
+			{#if call.computerControl}End{:else}<PhoneOff size={18} />{/if}
+		</button>
 	</aside>
 {/snippet}
 

@@ -112,6 +112,7 @@ class GrokVoiceStream(VoiceStream):
         self.pending_tools = set()
         self.response_active = False
         self.speech_active = False
+        self._speech_item = None
         self.speech_pending = False
         self.speech_resume_task = None
         self.input_transcripts: OrderedDict[str | None, str] = OrderedDict()
@@ -270,6 +271,7 @@ class GrokVoiceStream(VoiceStream):
             self.speech_resume_task = None
 
     async def close(self):
+        self.revoke_control()
         await self.cancel_speech_resume()
         for task in list(self.check_tasks):
             task.cancel()
@@ -335,7 +337,12 @@ class GrokVoiceStream(VoiceStream):
         upstream = self.upstream
         if upstream is None or (bound is not None and upstream is not bound):
             raise UpstreamGone()  # send() holds the event for the next session.
-        await upstream.send(json.dumps(event))
+        try:
+            await upstream.send(json.dumps(event))
+        except (ConnectionClosed, OSError):
+            # check_work also writes directly, outside send().
+            self.revoke_control()
+            raise
 
     async def send(self, event):
         if self.closed:
@@ -403,7 +410,7 @@ class GrokVoiceStream(VoiceStream):
             from app.db import database
             from app.db.async_database import run_sync
             row = await run_sync(database.get_session, self.session_id)
-            session["session"]["instructions"] += "\n\n" + await run_sync(conversation_instructions, row)
+            session["session"]["instructions"] += "\n\n" + await run_sync(conversation_instructions, row, self.lease is not None)
         await self.wire(session)
         async with asyncio.timeout(10):
             while True:
@@ -497,6 +504,8 @@ class GrokVoiceStream(VoiceStream):
                     if key in event:
                         translated[key] = event[key]
             elif kind == "conversation.item.input_audio_transcription.completed":
+                if self._speech_item and event.get("item_id") != self._speech_item:
+                    continue  # A delayed completion from before an interruption.
                 delta = self.input_transcript_delta(event)
                 if delta:
                     translated = {"type": "session.input_transcript.delta", "delta": delta}
@@ -512,6 +521,9 @@ class GrokVoiceStream(VoiceStream):
                 if self.speech_pending:
                     await self.request_speech()
             elif kind == "input_audio_buffer.speech_started":
+                if self.lease is not None:
+                    self._control_pause(noise=True)
+                    self._speech_item = event.get("item_id")
                 await self.cancel_speech_resume()
                 self.speech_active = True
                 # Drop queued audio in the browser on barge-in.

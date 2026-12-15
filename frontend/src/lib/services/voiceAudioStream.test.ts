@@ -137,6 +137,11 @@ describe('voice PCM stream', () => {
   expect(h.closed).not.toHaveBeenCalled();
   await stream.close();
  });
+ it('opts into PC control on the audio socket only for the explicit call', async () => {
+  const call = await openVoiceAudioStream('owner', {} as MediaStream, handlers(), new AbortController().signal, undefined, false, true);
+  expect(sockets[0].url).toBe('ws://localhost/api/v1/voice/sessions/owner/audio?computer_control=1');
+  await call.close();
+ });
  it('asks the server to replace a leftover connection only when reopening a dropped call', async () => {
   const first = await openVoiceAudioStream('owner', {} as MediaStream, handlers(), new AbortController().signal);
   const reopened = await openVoiceAudioStream('owner', {} as MediaStream, handlers(), new AbortController().signal, undefined, true);

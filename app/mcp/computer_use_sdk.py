@@ -8,7 +8,8 @@ its trained conventions instead of a bespoke interface.
 This controls the REAL machine the backend runs on (like Claude Desktop): one
 shared cursor. Native mode only — auto-disabled in Docker/headless.
 
-Permission model (faithful to the official `request_access` flow, keyed to the
+Talk & control turns use a separate, temporary named-app lease, never a session grant.
+Ordinary permission model (faithful to the official `request_access` flow, keyed to the
 session's permission mode — enforced in query_engine's can_use_tool callback):
 - every mode: the session's first request_access waits for a person to approve
   it; nothing (Bypass, a saved rule, a hook) skips that first prompt
@@ -331,6 +332,55 @@ _TRUNCATED = {
 # Factory
 # ---------------------------------------------------------------------------
 
+async def talk_denial(
+    lease: Any, session_id: str | None, profile_id: str | None, action: str, args: dict,
+) -> str | None:
+    """Check the call at both the permission callback and dispatch (even in Bypass)."""
+    from app.api.computer_use import get_computer_use_enabled
+    from app.core import talk_control
+    from app.core.provider.delegated_saved_rules import (
+        SAVED_RULE_DENIAL,
+        saved_rule_decision,
+    )
+    from app.db.async_database import run_sync
+
+    token = abort.generation(session_id)
+    stopped = "Computer control paused or ended. Stop and wait for the user's next instruction."
+    if lease.paused or is_stopped(session_id):
+        return stopped
+    if action == "request_access":
+        apps = args.get("apps")
+        if (not isinstance(apps, list) or not apps
+                or not all(isinstance(a, str) and a.strip() for a in apps)):
+            return "Call request_access with the names of the apps needed for this task."
+        if any(args.get(k) for k in ("clipboardRead", "clipboardWrite", "systemKeyCombos")):
+            return "Talk & control does not grant clipboard or system-key access."
+    elif action != "list_granted_applications" and not lease.info():
+        return "Call request_access with the names of the apps needed for this task first."
+
+    def denial() -> str | None:
+        if not get_computer_use_enabled():
+            return "Computer use is disabled in Settings > Security > Computer use."
+        calls = [(action, args)]
+        if action == "computer_batch" and isinstance(args.get("actions"), list):
+            calls.extend((a.get("action"), a) for a in args["actions"][:100] if isinstance(a, dict))
+        for name, data in calls:
+            decision = saved_rule_decision(session_id, profile_id, f"mcp__computer-use__{name}", data)
+            if decision == "deny":
+                return SAVED_RULE_DENIAL
+        return None
+
+    try:
+        reason = await run_sync(denial)
+    except Exception:
+        logger.warning("Computer-use permission lookup failed", exc_info=True)
+        return "Could not check saved permissions."
+    if (talk_control.current(session_id) is not lease or lease.paused or is_stopped(session_id)
+            or token != abort.generation(session_id)):
+        return stopped
+    return reason
+
+
 def create_computer_use_server(
     *,
     enabled: bool = False,
@@ -362,6 +412,7 @@ def create_computer_use_server(
         logger.info("pynput unavailable — computer-use disabled")
         return None
 
+    from app.core import talk_control
     from app.mcp.computer_use import overlay
     from app.mcp.computer_use.keymap import (
         is_system_chord,
@@ -397,7 +448,12 @@ def create_computer_use_server(
                                    "the screen.", "code": "PERMISSION_REQUIRED", "outcome": "rejected"})
         return None
 
-    def _guard() -> Optional[dict]:
+    async def _guard(lease, action: str, args: dict) -> dict | None:
+        if lease is not None:
+            denial = await talk_denial(lease, session_id, profile_id, action, args)
+            if denial:
+                return _err(denial, code="PERMISSION_REQUIRED", outcome="rejected")
+            return None
         if is_stopped(session_id):
             return _fail(_halt_payload(session_id))
         from app.api.computer_use import get_computer_use_enabled
@@ -405,6 +461,21 @@ def create_computer_use_server(
             return _fail({"error": "Computer use is disabled in Settings > Security > Computer use.",
                           "code": "PERMISSION_REQUIRED", "outcome": "rejected"})
         return _access_error()
+
+    # Only used under DESKTOP_LOCK. Keep the authority captured at dispatch:
+    # losing a lease must never fall back to this chat's ordinary grants.
+    action_lease = None
+    call_observation = False
+
+    def _grant_info() -> dict:
+        if action_lease is None:
+            return access.info(session_id)
+        if talk_control.current(session_id) is not action_lease or action_lease.paused:
+            raise _Aborted()
+        info = action_lease.info()
+        if not info:
+            raise _Aborted()
+        return info
 
     # ----- the synchronous action executor (shared by tools + batch) --------
 
@@ -438,7 +509,7 @@ def create_computer_use_server(
         """Frame ``win`` in the overlay when it is a granted app's visible
         window; otherwise frame the display."""
         frame = windows.frame(win) if win is not None else None
-        if frame is not None and not windows.is_granted(win, access.info(session_id)["apps"]):
+        if frame is not None and not windows.is_granted(win, _grant_info()["apps"]):
             frame = None
         pinned["window"] = frame
         geo = None
@@ -457,6 +528,8 @@ def create_computer_use_server(
         _pin(win, action)
 
     def _move(point, action):
+        if action_lease is not None:
+            _pointer_target(point)
         inputs.move(point)
         _record(action, cursor=point)
 
@@ -506,6 +579,8 @@ def create_computer_use_server(
                 "Someone moved the mouse while the pointer was being placed, so nothing was "
                 "clicked. Wait a few seconds, take a screenshot, then continue, or ask the user.")
         # Stable but off target: place it again once.
+        if action_lease is not None:
+            _pointer_target(point)
         inputs.move(point)
         inputs.sleep(_MOVE_SETTLE)
         third = _pointer()
@@ -536,6 +611,8 @@ def create_computer_use_server(
                 inputs.click(button, count)
             else:
                 for i in range(count):
+                    if action_lease is not None:
+                        _pointer_target(point)
                     inputs.press(mouse, button)
                     inputs.release(mouse, button)
                     if i < count - 1:
@@ -566,7 +643,7 @@ def create_computer_use_server(
         except Exception:
             return None
 
-    def _type_text(text: str) -> str:
+    def _type_text(text: str, *, launching: bool = False) -> str:
         """Type text reliably. Returns the method used ('paced' or 'clipboard').
 
         Long single-line text uses a clipboard paste when clipboardWrite is granted.
@@ -579,7 +656,7 @@ def create_computer_use_server(
             return "noop"
         # Newlines must be Enter key presses, not literal clipboard line breaks.
         if (len(text) >= _TYPE_CLIPBOARD_THRESHOLD and "\n" not in text
-                and access.info(session_id).get("clipboard_write")):
+                and _grant_info().get("clipboard_write")):
             before = _focused_value()
             try:
                 inputs.check()
@@ -613,7 +690,12 @@ def create_computer_use_server(
                                           "in the focused field. Take a screenshot; do not type it "
                                           "again blindly.", outcome="unknown")
                 return "clipboard"
+        target = _keyboard_target() if action_lease is not None and not launching else None
         for ch in text:
+            if target is not None and windows.foreground_window() != target:
+                raise ActionError("TARGET_CHANGED", "Keyboard focus changed while typing.")
+            if launching and action_lease is not None and not windows.start_search_focused():
+                raise ActionError("TARGET_CHANGED", "Start Search lost focus.")
             if ch == "\n":
                 _chord([], Key.enter)
             elif ch == "\t":
@@ -650,7 +732,17 @@ def create_computer_use_server(
                 needs_grant = bool({"ctrl", "alt", "cmd"}.intersection(held_mods))
             if action in ("mouse_up", "left_mouse_up") and not chord:
                 needs_grant = False
-            if needs_grant and not access.info(session_id).get("system_keys"):
+            if action_lease is not None and action in ("key", "key_down", "hold_key"):
+                mods, main = parse_chord(chord)
+                ctrl = "ctrl" in held_mods or Key.ctrl in mods
+                shift = "shift" in held_mods or Key.shift in mods
+                insert = getattr(Key, "insert", None)
+                if ((ctrl and (str(main).lower() in {"c", "x", "v"} or main == insert))
+                        or (shift and main in (insert, getattr(Key, "delete", None)))
+                        or main == getattr(Key, "print_screen", None)):
+                    raise ActionError("PERMISSION_REQUIRED",
+                                      "Clipboard shortcuts are not available in this call.")
+            if needs_grant and not _grant_info().get("system_keys"):
                 raise ActionError(
                     "PERMISSION_REQUIRED",
                     "This input combines system keys and this session was not granted "
@@ -658,7 +750,11 @@ def create_computer_use_server(
                     "systemKeyCombos=true first.")
         elif action == "open_application":
             name = str(p.get("app") or "")
-            apps = access.info(session_id)["apps"]
+            apps = _grant_info()["apps"]
+            # Start Search types the argument verbatim. Do not accept a
+            # punctuation-equivalent command in place of a validated app name.
+            if action_lease is not None and name not in apps:
+                raise ActionError("PERMISSION_REQUIRED", "Use the exact name from request_access.")
             if name.strip() and not windows.app_granted(name, apps):
                 raise ActionError(
                     "PERMISSION_REQUIRED",
@@ -666,7 +762,9 @@ def create_computer_use_server(
                     f"({', '.join(apps) or 'none'}). Call request_access with apps=[{name!r}] first.")
         elif action in ("read_clipboard", "write_clipboard"):
             flag = "clipboard_read" if action == "read_clipboard" else "clipboard_write"
-            if permission_mode != "bypassPermissions" and not access.info(session_id).get(flag):
+            if action_lease is not None:
+                raise ActionError("PERMISSION_REQUIRED", "Clipboard access is disabled in this call.")
+            if permission_mode != "bypassPermissions" and not _grant_info().get(flag):
                 raise ActionError("PERMISSION_REQUIRED",
                                   f"{flag} is not granted; call request_access first")
 
@@ -690,16 +788,25 @@ def create_computer_use_server(
 
     def _keyboard_target():
         target = pinned["window"]
+        if target is None and action_lease is None:
+            return None
+        foreground = windows.foreground_window()
+        if action_lease is not None:
+            _granted_window(foreground)
         if target is not None and not windows.related_window(
-                target["id"], windows.foreground_window(), action_displays):
+                target["id"], foreground, action_displays):
             raise ActionError("TARGET_CHANGED", "An unrelated window has keyboard focus. "
                               "Refocus the intended window, or take screenshot without window_id "
                               "to clear the pin and work elsewhere.")
+
+        return foreground
 
     def _pointer_target(point):
         if not _windows_tools_supported():
             return
         hit = windows.window_at(point)
+        if action_lease is not None:
+            _granted_window(hit)
         if hit and windows.window_blocks_input(hit) is True:
             raise ActionError("PERMISSION_REQUIRED", "The window under the pointer runs as "
                               "administrator; Windows blocks this input. Nothing was clicked.")
@@ -754,6 +861,8 @@ def create_computer_use_server(
 
     def _execute_action(action: str, p: dict) -> list:
         inputs.check()
+        if action_lease is not None:
+            _grant_info()  # recheck every step, including inspection in a batch
         _enforce_grant(action, p)
         _ready(action)
         if action in _INPUT_ACTIONS:
@@ -801,7 +910,8 @@ def create_computer_use_server(
             if has_region:
                 png, info = mgr.capture_region(p["region"], p.get("screenshot_id"))
             else:
-                win = windows.find_window(p["window_id"], mgr.list_displays())
+                win = (_granted_window(p["window_id"]) if action_lease is not None
+                       else windows.find_window(p["window_id"], mgr.list_displays()))
                 if not win.bounds:
                     raise ActionError("INVALID_ARGUMENT",
                                       "that window is minimized; focus_window it first")
@@ -983,6 +1093,8 @@ def create_computer_use_server(
             mods, main = parse_chord(str(p.get("text") or ""))
             repeat = max(1, min(100, int(p.get("repeat", 1) or 1)))
             for _ in range(repeat):
+                if action_lease is not None:
+                    _keyboard_target()
                 _chord(mods, main)
             return [_text_item({"success": True, "action": action})]
         if action == "hold_key":
@@ -1041,7 +1153,7 @@ def create_computer_use_server(
 
     def _window_payload(win: "windows.WindowInfo") -> dict:
         out = win.to_dict()
-        out["granted"] = windows.is_granted(win, access.info(session_id)["apps"])
+        out["granted"] = windows.is_granted(win, _grant_info()["apps"])
         if win.bounds:
             x, y, w, h = win.bounds
             shot = mgr.screenshot_rect(x, y, x + w, y + h)
@@ -1053,7 +1165,7 @@ def create_computer_use_server(
         # Control is limited to listed windows of granted apps; request_access
         # is the only way to add an app.
         win = windows.find_window(window_id, mgr.list_displays())
-        apps = access.info(session_id)["apps"]
+        apps = _grant_info()["apps"]
         if not windows.is_granted(win, apps):
             raise _not_granted(win, apps)
         return win
@@ -1068,7 +1180,7 @@ def create_computer_use_server(
         # screenshot(window_id): a grant that names apps limits it to their
         # windows; without named apps the full screenshot shows it anyway.
         win = windows.find_window(window_id, mgr.list_displays())
-        apps = access.info(session_id)["apps"]
+        apps = _grant_info()["apps"]
         if not windows.capture_allowed(win, apps):
             raise _not_granted(win, apps)
         if not win.bounds:
@@ -1261,7 +1373,7 @@ def create_computer_use_server(
         except Exception:
             logger.debug("computer-use: window lookup for open_application failed", exc_info=True)
             return None
-        apps = access.info(session_id)["apps"]
+        apps = _grant_info()["apps"]
         return next((w for w in listed if windows.name_matches(name, w.names)
                      and windows.is_granted(w, apps)), None)
 
@@ -1292,8 +1404,10 @@ def create_computer_use_server(
         if not focused:
             raise ActionError("FOCUS_BLOCKED", "Start/Search did not take focus. The application "
                               "name was not typed. Take a screenshot before retrying.")
-        _type_text(name)
+        _type_text(name, launching=True)
         inputs.sleep(0.6)
+        if action_lease is not None and not windows.start_search_focused():
+            raise ActionError("TARGET_CHANGED", "Start Search lost focus.")
         _chord([], Key.enter)
         inputs.sleep(0.8)
         return {"method": "start_menu",
@@ -1329,7 +1443,8 @@ def create_computer_use_server(
 
     # ----- async wrapper -----------------------------------------------------
 
-    def _serialized(fn, token):
+    def _serialized(fn, token, lease):
+        nonlocal action_lease, call_observation
         # Multiple calls and sessions share one desktop. Never interleave a
         # click/type batch, a display switch, and another action's coordinates.
         # Don't queue stale actions behind an owner: Escape must not hand the
@@ -1338,7 +1453,16 @@ def create_computer_use_server(
             raise ActionError("DESKTOP_BUSY",
                               "Computer use is busy with another action. Retry after it finishes.")
         try:
-            if inputs.token != token:
+            if talk_control.current(session_id) is not lease:
+                raise _Aborted()
+            action_lease = lease
+            # Even in a pooled server, observations and holds never cross
+            # between a call and the session's ordinary desktop authority.
+            if inputs.token != token or call_observation != (lease is not None):
+                if call_observation != (lease is not None):
+                    inputs.release_all()
+                    elements.update(shot=None, next=0, items={})
+                    call_observation = lease is not None
                 mgr._map.clear()
                 pinned["window"] = None
             inputs.token = token
@@ -1348,11 +1472,18 @@ def create_computer_use_server(
                 raise ActionError("DESKTOP_BUSY",
                                   "Another chat is using the desktop. Do other work and retry later.")
             try:
-                return fn()
+                if lease is not None:
+                    _grant_info()
+                result = fn()
+                if lease is not None:
+                    inputs.check()
+                    _grant_info()
+                return result
             except BaseException:
                 inputs.release_all()
                 raise
         finally:
+            action_lease = None
             activity.idle(session_id)
             safety.DESKTOP_LOCK.release()
 
@@ -1381,13 +1512,14 @@ def create_computer_use_server(
                               detail=f"{what} call cancelled (tool timeout or turn interrupt)")
 
     async def _run(action: str, params: dict) -> dict:
-        err = _guard()
+        token = abort.generation(session_id)
+        lease = talk_control.current(session_id)
+        err = await _guard(lease, action, params)
         if err:
             return err
         sent_before = inputs.sent
         try:
-            token = abort.generation(session_id)
-            content = await asyncio.to_thread(_serialized, lambda: _execute(action, params), token)
+            content = await asyncio.to_thread(_serialized, lambda: _execute(action, params), token, lease)
             return {"content": content}
         except _Aborted:
             return _fail(_aborted_payload(sent_before))
@@ -1487,6 +1619,16 @@ def create_computer_use_server(
         },
     )
     async def request_access(args: dict) -> dict:
+        lease = talk_control.current(session_id)
+        if lease is not None:
+            err = await _guard(lease, "request_access", args)
+            if err:
+                return err
+            try:
+                return _granted(lease.grant(args["apps"]))
+            except ValueError as e:
+                return _err(str(e), code="PERMISSION_REQUIRED", outcome="rejected")
+
         # The runtime's allow decision is a server-side record, not an
         # assumption: fluid's gate reports each allowed call (prompt, hook,
         # rule or mode) and the adapter records one per call; bypass mode is
@@ -1505,12 +1647,17 @@ def create_computer_use_server(
                             "do not control the screen without it.")
             if is_stopped(session_id):
                 return _fail(_halt_payload(session_id))
+        if talk_control.current(session_id) is not None:
+            return _err("The desktop session changed. Request access again.")
         granted = access.grant(
             session_id, args.get("apps") or [],
             clipboard_read=bool(args.get("clipboardRead")),
             clipboard_write=bool(args.get("clipboardWrite")),
             system_keys=bool(args.get("systemKeyCombos")),
         )
+        return _granted(granted)
+
+    def _granted(granted: dict) -> dict:
         return _ok({
             "granted_apps": granted["apps"], "denied_apps": [],
             "clipboard_read": granted["clipboard_read"],
@@ -1524,7 +1671,16 @@ def create_computer_use_server(
           "List this session's granted apps and grant flags, plus host capabilities.",
           {"type": "object", "properties": {}})
     async def list_granted_applications(args: dict) -> dict:
-        return _ok({**access.info(session_id),
+        lease = talk_control.current(session_id)
+        if lease is not None:
+            err = await _guard(lease, "list_granted_applications", args)
+            if err:
+                return err
+            info = lease.info() or {"apps": [], "clipboard_read": False,
+                                    "clipboard_write": False, "system_keys": False}
+        else:
+            info = access.info(session_id)
+        return _ok({**info,
                     "capabilities": capabilities(escape_available=safety.escape_available())})
     tools.append(list_granted_applications)
 
@@ -1568,8 +1724,20 @@ def create_computer_use_server(
     @tool("list_displays", "List monitors: index, physical size and position, which is selected.",
           {"type": "object", "properties": {}})
     async def list_displays(args: dict) -> dict:
+        token = abort.generation(session_id)
+        lease = talk_control.current(session_id)
         try:
-            ds = await asyncio.to_thread(mgr.list_displays)
+            if lease is None:
+                ds = await asyncio.to_thread(mgr.list_displays)
+            else:
+                err = await _guard(lease, "list_displays", args)
+                if err:
+                    return err
+                ds = await asyncio.to_thread(_serialized, mgr.list_displays, token, lease)
+        except _Aborted:
+            return _fail(_aborted_payload(inputs.sent))
+        except ActionError as e:
+            return _fail(e.payload())
         except Exception as e:
             return _err(f"could not list displays: {e}")
         return _ok({"displays": [{**d.to_dict(), "name": f"Display {d.index}"} for d in ds],
@@ -1581,7 +1749,9 @@ def create_computer_use_server(
           "'auto'. Invalidates the old screenshot; take a new one before clicking.",
           {"type": "object", "properties": {"display": {"type": "string"}}, "required": ["display"]})
     async def switch_display(args: dict) -> dict:
-        err = _guard()
+        token = abort.generation(session_id)
+        lease = talk_control.current(session_id)
+        err = await _guard(lease, "switch_display", args)
         if err:
             return err
         s = str(args.get("display") or "").strip()
@@ -1603,7 +1773,7 @@ def create_computer_use_server(
                         "display": {**info.to_dict(), "name": f"Display {info.index}"},
                         "note": "Take a screenshot before clicking."})
         try:
-            return await asyncio.to_thread(_serialized, switch, abort.generation(session_id))
+            return await asyncio.to_thread(_serialized, switch, token, lease)
         except _Aborted:
             return _fail(_aborted_payload(inputs.sent))
         except asyncio.CancelledError:
@@ -1865,7 +2035,9 @@ def create_computer_use_server(
            "required": ["actions"]},
           annotations=big)
     async def computer_batch(args: dict) -> dict:
-        err = _guard()
+        token = abort.generation(session_id)
+        lease = talk_control.current(session_id)
+        err = await _guard(lease, "computer_batch", args)
         if err:
             return err
         actions = args.get("actions") or []
@@ -1911,7 +2083,7 @@ def create_computer_use_server(
 
         sent_before = inputs.sent
         try:
-            return await asyncio.to_thread(_serialized, _run_all, abort.generation(session_id))
+            return await asyncio.to_thread(_serialized, _run_all, token, lease)
         except _Aborted:
             return _fail(_aborted_payload(sent_before))
         except asyncio.CancelledError:

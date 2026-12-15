@@ -1,0 +1,119 @@
+"""A spoken correction reaches the running agent, not a second desktop job.
+
+Only the provider, storage and native devices are stand-ins. The normal
+voice producer, steer sweep, receipt, SDK handlers and input guard run.
+"""
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from app.core import (
+    session_runtime,
+    talk_control,
+    turn_manager,
+    voice_remote,
+    voice_stream,
+)
+from app.core.voice_models import LIVE_MODEL
+from app.mcp import computer_use_sdk as sdk
+from app.mcp.computer_use import access, safety
+from tests.mcp import test_computer_use_tools as devices
+
+desktop = devices.desktop
+payload = devices.payload
+
+
+@pytest.mark.asyncio
+async def test_spoken_edit_interrupts_then_corrects_in_place(desktop, monkeypatch):
+    sid = "test"
+    session = {"id": sid, "model": "example", "mode": "code", "profile_id": "main"}
+    monkeypatch.setattr(voice_stream.database, "get_session", lambda _: session)
+    monkeypatch.setattr(voice_remote, "owner_of", lambda _: None)
+    monkeypatch.setattr(sdk, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(safety.SafeInput, "sleep", lambda self, seconds: self.check())
+    access.revoke(sid)  # No prior approval, even though the device fixture normally has one.
+    tools = sdk.create_computer_use_server(enabled=True, session_id=sid, permission_mode="default")
+    lease = talk_control.Lease(sid)
+    monkeypatch.setattr(talk_control, "_call", lease)
+    rows = {}
+
+    async def submit(session_id, source, **fields):
+        assert session_id == sid and source == "user"
+        tid = f"voice-{len(rows)}"
+        rows[tid] = dict(fields, session_id=session_id, source=source, id=tid, state="queued")
+        return tid
+
+    monkeypatch.setattr(turn_manager, "submit_async", submit)
+    monkeypatch.setattr(session_runtime.turns_db, "get_turn", rows.get)
+    monkeypatch.setattr(session_runtime.turns_db, "get_queued_turns",
+                        lambda _: [r for r in rows.values() if r["state"] == "queued"])
+    monkeypatch.setattr(session_runtime, "_broadcast_queue_after_start", AsyncMock())
+    call = voice_stream.VoiceStream(
+        SimpleNamespace(send_json=AsyncMock()), session,
+        {"model": LIVE_MODEL, "voice": "marin", "conversation_surface": True},
+        "unused", 1, caller="authenticated",
+    )
+    call.lease = lease
+    call.progress = SimpleNamespace(submitted=AsyncMock(), heard=Mock())
+    call.flush = AsyncMock()
+    call.settle_speech = AsyncMock()
+    call.send = AsyncMock()
+    mic = b"\x01\x00" * 50
+
+    async def transcribed(text):
+        await call.caption("user", text)
+        call.settling = [f"handoff-{len(rows)}"]
+        await call.dispatch_when_settled()
+
+    call.count_mic(mic)
+    await transcribed("Open Paint. Put a title in Notepad.")
+    initial = rows["voice-0"]
+    assert lease.instructions in initial["payload"]["voice_instructions"]
+    initial["state"] = "running"
+    live = session_runtime.SessionRuntime(initial)
+    adapter = SimpleNamespace(steer=AsyncMock())
+    monkeypatch.setattr(live, "_live_adapter", lambda: adapter)
+    monkeypatch.setattr(live, "_turn_is_dying", AsyncMock(return_value=False))
+    monkeypatch.setattr(live, "_absorb_delivered_row", AsyncMock(return_value=True))
+    monkeypatch.setitem(session_runtime._live_runtimes, sid, live)
+    token = talk_control.bind(live)
+    try:
+        grant = await tools["request_access"]({"apps": ["Paint", "Notepad"], "reason": "Edit"})
+        assert set(payload(grant)["granted_apps"]) == {"Paint", "Notepad"}
+        assert not access.is_granted(sid)
+        assert payload(await tools["open_application"]({"app": "Paint"}))["method"] == "start_menu"
+        assert payload(await tools["open_application"]({"app": "Notepad"}))["window"]["id"] == 101
+        desktop.keyboard.type.reset_mock()
+
+        loop = asyncio.get_running_loop()
+
+        async def microphone():
+            call.count_mic(mic)
+
+        def interrupt_between_keys(controller, seconds):
+            if desktop.keyboard.type.call_count == 1:
+                asyncio.run_coroutine_threadsafe(microphone(), loop).result(timeout=3)
+            controller.check()
+
+        monkeypatch.setattr(safety.SafeInput, "sleep", interrupt_between_keys)
+        assert (await tools["type"]({"text": "abc"}))["isError"]
+        desktop.keyboard.type.assert_called_once_with("a")
+        monkeypatch.setattr(safety.SafeInput, "sleep", lambda self, seconds: self.check())
+        assert talk_control.current(sid).paused
+        await transcribed("No, use x instead.")
+        adapter.steer.assert_awaited_once()
+        assert "use x instead" in adapter.steer.await_args.args[0]
+        assert (await tools["type"]({"text": "b"}))["isError"]
+        await live._on_steer_delivered(None, {"steers": [{"id": adapter.steer.await_args.kwargs["id"]}]})
+        assert not talk_control.current(sid).paused
+        await tools["focus_window"]({"window_id": 101})
+        assert not (await tools["type"]({"text": "x"})).get("isError")
+        call.revoke_control()
+        assert (await tools["type"]({"text": "late"}))["isError"]
+        assert [c.args[0] for c in desktop.keyboard.type.call_args_list] == ["a", "x"]
+        assert not access.is_granted(sid)
+    finally:
+        lease.close()
+        talk_control.unbind(token)

@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import type { Writable } from 'svelte/store';
-const mocks = vi.hoisted(() => ({ isVoiceEnabled: vi.fn(), startCallForSession: vi.fn(), startSessionWithoutPrompt: vi.fn(), confirmCallReplacement: vi.fn(), banner: vi.fn(() => 'banner-id'), dismissLive: vi.fn() }));
+const mocks = vi.hoisted(() => ({ getVoiceComputerControl: vi.fn(), isVoiceEnabled: vi.fn(), startCallForSession: vi.fn(), startSessionWithoutPrompt: vi.fn(), confirmCallReplacement: vi.fn(), banner: vi.fn(() => 'banner-id'), dismissLive: vi.fn() }));
 vi.mock('$lib/stores/notifications', () => ({ notify: { banner: mocks.banner, dismissLive: mocks.dismissLive } }));
-vi.mock('$lib/api/voice', () => ({ isVoiceEnabled: mocks.isVoiceEnabled }));
+vi.mock('$lib/api/voice', () => ({ getVoiceComputerControl: mocks.getVoiceComputerControl, isVoiceEnabled: mocks.isVoiceEnabled }));
 vi.mock('$lib/stores/active-session', async () => ({ activeSession: Object.assign((await import('svelte/store')).writable({}), { startSessionWithoutPrompt: mocks.startSessionWithoutPrompt }) }));
 vi.mock('$lib/stores/app-data.svelte', async () => ({ sessions: (await import('svelte/store')).writable([]) }));
 vi.mock('$lib/services/voiceCall', async () => ({ startCallForSession: mocks.startCallForSession, confirmCallReplacement: mocks.confirmCallReplacement, voiceCallState: (await import('svelte/store')).writable({ status: 'idle' }), isCallSurfaceActive: () => false }));
@@ -17,6 +17,47 @@ const ready: State = { sessionId: 'home', mode: 'code', isStreaming: false, acti
 const callButton = () => screen.findByRole('button', { name: 'Start a call in this conversation' });
 beforeEach(() => { vi.clearAllMocks(); mocks.isVoiceEnabled.mockResolvedValue(true); mocks.confirmCallReplacement.mockResolvedValue(true); active.set(ready); rows.set([]); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+describe('Talk & control this PC', () => {
+ const options = () => screen.findByRole('button', { name: 'Talk & control this PC options' });
+ const action = () => screen.getByRole('button', { name: 'Talk & control this PC' });
+ it.each(['home', null])('checks eligibility only on demand and opts in explicitly (%s)', async sessionId => {
+  active.set({ ...ready, sessionId });
+  mocks.getVoiceComputerControl.mockResolvedValue({ available: true, reason: '' });
+  mocks.startSessionWithoutPrompt.mockResolvedValue('new');
+  render(VoiceCallButton, { variant: 'circle' });
+  const trigger = await options();
+  expect(mocks.getVoiceComputerControl).not.toHaveBeenCalled();
+  await fireEvent.click(trigger);
+  expect(mocks.startSessionWithoutPrompt).not.toHaveBeenCalled();
+  expect(mocks.startCallForSession).not.toHaveBeenCalled();
+  await fireEvent.click(action());
+  await vi.waitFor(() => expect(mocks.startCallForSession).toHaveBeenCalledWith(sessionId ?? 'new', { attach: true, computerControl: true }));
+  expect(mocks.startSessionWithoutPrompt).toHaveBeenCalledTimes(sessionId ? 0 : 1);
+ });
+ it('blocks unsupported workers without starting even a normal call or creating a chat', async () => {
+  active.set({ ...ready, sessionId: null });
+  mocks.getVoiceComputerControl.mockRejectedValueOnce({ status: 404 }).mockResolvedValueOnce({ available: false, reason: 'Windows only' });
+  render(VoiceCallButton, { variant: 'circle' });
+  const trigger = await options();
+  for (const reason of ['PC control is unavailable on this worker.', 'Windows only']) {
+   await fireEvent.click(trigger);
+   await screen.findByText(reason);
+   expect(action().hasAttribute('disabled')).toBe(true);
+   await fireEvent.keyDown(trigger, { key: 'Escape' });
+  }
+  expect(mocks.startSessionWithoutPrompt).not.toHaveBeenCalled();
+  expect(mocks.startCallForSession).not.toHaveBeenCalled();
+ });
+ it('does not transfer an open choice to another chat or the plain Talk button', async () => {
+  mocks.getVoiceComputerControl.mockResolvedValue({ available: true, reason: '' });
+  render(VoiceCallButton, { variant: 'circle' });
+  await fireEvent.click(await options());
+  active.set({ ...ready, sessionId: 'other' });
+  await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Talk & control this PC' })).toBeNull());
+  await fireEvent.click(await callButton());
+  expect(mocks.startCallForSession).toHaveBeenCalledWith('other', { attach: true });
+ });
+});
 describe('call action on a conversation', () => {
  it('does not use stale archive metadata as a read-only call gate', async () => {
   rows.set([{ id: 'home', status: 'archived', is_active: false }]);
