@@ -213,10 +213,13 @@ def is_stopped(session_id: str | None = None) -> bool:
 
 def stop_active(reason: str = "escape", detail: str | None = None) -> int:
     """Physical Escape and the UI stop sessions currently using this host."""
+    from app.core import talk_control
     from app.mcp.computer_use import activity, access
     with _LOCK:
         sessions = activity.active_sessions()
         for sid in sessions:
             request_stop(sid, reason=reason, detail=detail)
             access.revoke(sid)
+        # A call may be thinking between desktop actions, not yet in activity.
+        talk_control.stop()
         return len(sessions)

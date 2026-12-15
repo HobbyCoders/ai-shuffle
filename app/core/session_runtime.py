@@ -41,6 +41,7 @@ from weakref import WeakValueDictionary
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Coroutine, Dict, List, Optional, Set
 
+from app.core import talk_control
 from app.core.config import settings
 from app.core.permission_handler import permission_handler
 from app.core.turn_recorder import (
@@ -1133,6 +1134,7 @@ class SessionRuntime:
 
         outcome: Optional[str] = None
         settled_here = False
+        talk_token = None
         try:
             from app.core.provider import session_admission
 
@@ -1178,6 +1180,7 @@ class SessionRuntime:
             # the command→runtime interrupt seam (turn_manager.interrupt →
             # boot-wired executor → get_live_runtime(sid).interrupt(mode)) can
             # reach us. Self-guarded pop in the outer finally.
+            talk_token = talk_control.bind(self)
             _live_runtimes[sid] = self
             task_registry.note_turn_live(sid, self.admission_order)
             from app.core.lifecycle_events import enqueue
@@ -1436,6 +1439,8 @@ class SessionRuntime:
             # armed for, however the turn ends (done, Stop, settle).
             from app.core import owner_confirm as _confirm
 
+            if talk_token is not None:
+                talk_control.unbind(talk_token)
             _confirm.drop_passes(sid, self.turn_id)
             # Deregister ourselves as the live runtime (self-guarded so a fresh
             # runtime that already took over the session is never evicted).
@@ -2621,6 +2626,8 @@ class SessionRuntime:
         The answer names the rule (and for a binding, the key) and never any
         prompt text, so it is safe to log.
         """
+        if talk_control.separate(self, row.get("id")):
+            return "computer calls and ordinary turns run separately"
         payload = row.get("payload") or {}
         if payload.get("compact_before_turn_id"):
             return "a compact-first follow-up runs as its own turn"
@@ -2804,6 +2811,7 @@ class SessionRuntime:
                     row_id, row.get("state"), self.session_id,
                 )
                 continue
+            talk_control.delivered(self, row_id)
             # Attachments written into this turn's folder are named by the
             # paths the model was given (``_prepare_steer_uploads``).
             prepared = self._steer_prepared.get(row_id) or {}
