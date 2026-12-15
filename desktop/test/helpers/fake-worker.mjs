@@ -1,10 +1,10 @@
 // Stand-in for `python -m app.main` in supervisor tests: answers the health
 // routes the desktop probes, reports the attach token hash like the real
 // /health, refuses other routes without the listener token, records every
-// spawn, and can crash shortly after becoming ready.
+// spawn, and can crash or freeze shortly after becoming ready.
 import http from 'node:http';
 import { createHash } from 'node:crypto';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 
 const port = Number(process.env.PORT);
 const token = process.env.SHUFFLE_DESKTOP_ATTACH_TOKEN;
@@ -19,6 +19,14 @@ if (process.env.FAKE_WORKER_EXIT_BEFORE_READY) {
 	process.stderr.write('fatal: could not parse settings\n');
 	process.exit(Number(process.env.FAKE_WORKER_EXIT_BEFORE_READY));
 }
+// The first spawn freezes once the supervisor has published it ready: it keeps
+// its port and its process, answers nothing and ignores a polite stop, like a
+// wedged interpreter. Later spawns stay healthy.
+const freezeFirstSpawn = process.env.FAKE_WORKER_FREEZE_FIRST === '1'
+	&& readFileSync(process.env.FAKE_WORKER_LOG, 'utf8').trim().split('\n').length === 1;
+// A revision older than /health/live answers it with 404.
+const noLiveRoute = process.env.FAKE_WORKER_NO_LIVE_ROUTE === '1';
+let frozen = false;
 let exiting = false;
 let reportedReady = false;
 const started = Date.now();
@@ -26,6 +34,10 @@ const timing = (event) => process.stdout.write(`fake-worker: ${event} at ${Date.
 // HTTP /health/ready precedes identity verification, persistence and startup
 // sync. The test supervisor acknowledges its *published* ready state explicitly.
 process.on('SIGUSR2', () => {
+	if (freezeFirstSpawn && !frozen) {
+		frozen = true;
+		timing('frozen after supervisor ready');
+	}
 	if (exitAfterReady && !exiting) {
 		exiting = true;
 		timing('crash armed after supervisor ready');
@@ -33,7 +45,13 @@ process.on('SIGUSR2', () => {
 	}
 });
 const server = http.createServer((req, res) => {
+	// A frozen worker accepts the connection and never answers it.
+	if (frozen) return;
 	res.setHeader('content-type', 'application/json');
+	if (req.url === '/health/live') {
+		if (noLiveRoute) res.statusCode = 404;
+		return res.end(noLiveRoute ? '{}' : '{"status":"alive"}');
+	}
 	if (req.url === '/health') {
 		res.end(JSON.stringify({ status: 'healthy', service: 'ai-shuffle', version: 'test', ...(token ? { attach: createHash('sha256').update(token).digest('hex') } : {}) }));
 		return;
@@ -63,4 +81,4 @@ const server = http.createServer((req, res) => {
 	res.end('{}');
 });
 server.listen(port, '127.0.0.1');
-process.on('SIGTERM', () => process.exit(0));
+process.on('SIGTERM', () => { if (!frozen) process.exit(0); });

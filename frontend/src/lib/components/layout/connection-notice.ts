@@ -49,24 +49,31 @@ export function connectionNoticeCopy(s: {
 	manual: ManualReconnectState;
 	/** The worker this page talks to; blank when not known yet. */
 	workerName?: string | null;
+	/**
+	 * The page is the desktop app's own window, which only ever shows the worker
+	 * on the same computer. Naming that worker like another machine reads as a
+	 * network fault to fix; it is a local process that has stopped answering.
+	 */
+	local?: boolean;
 }): ConnectionNoticeCopy {
 	const worker = s.workerName?.trim() || 'your worker';
 	if (s.manual === 'connecting') {
 		return {
-			message: `Connecting to ${worker}… This can take a few seconds.`,
+			message: s.local
+				? 'Checking the worker on this computer… This can take a few seconds.'
+				: `Connecting to ${worker}… This can take a few seconds.`,
 			actionLabel: 'Reconnecting…',
-			pillLabel: `Connecting to ${worker}…`,
+			pillLabel: s.local ? "Checking this computer's worker…" : `Connecting to ${worker}…`,
 			pillHint: '',
 			busy: true
 		};
 	}
 	if (s.manual === 'failed') {
+		const failed = s.local ? "The worker on this computer isn't answering." : `Couldn't reach ${worker}.`;
 		return {
-			message: s.reconnectRequired
-				? `Couldn't reach ${worker}. Try again in a moment.`
-				: `Couldn't reach ${worker}. Still retrying in the background.`,
+			message: `${failed} ${s.reconnectRequired ? 'Try again in a moment.' : 'Still retrying in the background.'}`,
 			actionLabel: 'Try again',
-			pillLabel: `Couldn't reach ${worker}`,
+			pillLabel: s.local ? "This computer's worker isn't answering" : `Couldn't reach ${worker}`,
 			pillHint: 'Try again',
 			busy: false
 		};

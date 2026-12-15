@@ -21,6 +21,7 @@
 	import { connectionNoticeTier, RECONNECT_BANNER_ESCALATE_MS } from './connection-notice';
 	import Banner from '$lib/components/Banner.svelte';
 	import ConnectionNotice from './ConnectionNotice.svelte';
+	import { isDesktop } from '$lib/services/desktop';
 	import { workerInstalls } from '$lib/stores/worker-presence';
 	import { workerDisplayName } from '$lib/components/ui/worker-name';
 	import { forkOfferedSessionHere } from '$lib/components/chat/fork-here';
@@ -575,6 +576,7 @@
 					reconnectRequired={$activeSession.wsReconnectRequired}
 					manual={$activeSession.wsManualReconnect}
 					workerName={selfWorker}
+					local={isDesktop}
 					onReconnect={handleReconnect}
 					bind:pillHeight={reconnectPillHeight}
 				/>

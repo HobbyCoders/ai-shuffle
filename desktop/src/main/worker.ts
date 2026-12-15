@@ -436,9 +436,25 @@ export interface SupervisorOptions {
 	healthTotalMs?: number;
 	/** worker.log size at which it rotates to worker.prev.log during a run; defaults to WORKER_LOG_MAX_BYTES. */
 	logMaxBytes?: number;
+	/** Pause between liveness checks of a ready worker; defaults to LIVENESS_INTERVAL_MS. */
+	livenessIntervalMs?: number;
+	/** Unanswered liveness checks in a row that end a ready worker; defaults to LIVENESS_FAILURES. */
+	livenessFailures?: number;
 }
 
 export const ATTACH_ANY_ENV = 'SHUFFLE_DESKTOP_ATTACH_ANY';
+/**
+ * A ready worker this app started is asked this often whether its event loop
+ * still answers, and ended so it can restart after this many unanswered checks
+ * in a row: five minutes, the container supervisor's rule for a frozen
+ * interpreter (docker/container_runtime.py, #436). A busy worker answers
+ * late, not never.
+ */
+export const LIVENESS_INTERVAL_MS = 30_000;
+export const LIVENESS_FAILURES = 10;
+export const LIVENESS_TIMEOUT_MS = 10_000;
+/** A wedged interpreter runs no signal handler, so the polite stop is kept short. */
+const HUNG_WORKER_GRACE_MS = 3000;
 /** worker.log rotates to worker.prev.log at each start and whenever it grows past this during a run. */
 export const WORKER_LOG_MAX_BYTES = 20 * 1024 ** 2;
 
@@ -458,6 +474,9 @@ export class WorkerSupervisor extends EventEmitter {
 	/** Set by a post-ready crash so the scheduled start() proceeds although the phase already says 'starting'. */
 	private restartPending = false;
 	private restartTimer: NodeJS.Timeout | null = null;
+	private livenessTimer: NodeJS.Timeout | null = null;
+	/** The child this app ended for not answering, so its exit is reported as a freeze. */
+	private hung: ChildProcess | null = null;
 	private readonly processFile: string;
 	/** The listener token of the worker this app talks to; null when it does not know one. */
 	private listener: string | null = null;
@@ -647,6 +666,7 @@ export class WorkerSupervisor extends EventEmitter {
 				if (this.child !== child || child.exitCode !== null || child.signalCode !== null) throw new Error('Worker exited before its identity could be confirmed');
 				await writePrivateFile(this.processFile, JSON.stringify({ version: 1, pid: child.pid, token: attachToken, port, listener, identity }));
 				await this.finishStartup(port);
+				this.watchLiveness(child, port);
 				return this.state;
 			}
 			await sleep(700);
@@ -659,6 +679,51 @@ export class WorkerSupervisor extends EventEmitter {
 		return this.state;
 	}
 
+	/** True while `child` is the ready worker this app runs and is not stopping. */
+	private serving(child: ChildProcess): boolean {
+		return this.child === child && !this.stopping && this.state.phase === 'ready';
+	}
+
+	/**
+	 * A worker can stop answering without exiting: its interpreter is wedged,
+	 * so no exit ever arrives and nothing restarts it, while its window keeps
+	 * retrying a socket that cannot come back. Ask the event loop itself
+	 * (/health/live touches no database, pool or lock). Any HTTP answer counts,
+	 * also from a revision without that route; only an unbroken run of silent
+	 * checks ends the process, and its exit then takes the crash path below.
+	 * Checks are counted, not timed, so a suspended computer adds none.
+	 */
+	private watchLiveness(child: ChildProcess, port: number): void {
+		if (!this.serving(child)) return;
+		const limit = this.opts.livenessFailures ?? LIVENESS_FAILURES;
+		const interval = this.opts.livenessIntervalMs ?? LIVENESS_INTERVAL_MS;
+		let silent = 0;
+		const check = async (): Promise<void> => {
+			this.livenessTimer = null;
+			if (!this.serving(child)) return;
+			const reply = await fetchHealth(port, '/health/live', LIVENESS_TIMEOUT_MS, this.opts.healthTotalMs ?? LIVENESS_TIMEOUT_MS);
+			if (!this.serving(child)) return;
+			silent = reply.ok || reply.status !== undefined ? 0 : silent + 1;
+			if (silent >= limit && child.pid) {
+				silent = 0;
+				this.log(`worker has not answered ${limit} checks in a row; ending it so it can restart`);
+				this.hung = child;
+				const ended = await terminateProcessTree(child.pid, HUNG_WORKER_GRACE_MS).catch(() => false);
+				if (!ended && this.child === child) {
+					this.hung = null;
+					this.log('the unresponsive worker could not be ended; still watching it');
+				}
+			}
+			if (this.serving(child)) this.livenessTimer = setTimeout(() => void check(), interval);
+		};
+		this.livenessTimer = setTimeout(() => void check(), interval);
+	}
+
+	private clearLiveness(): void {
+		if (this.livenessTimer) clearTimeout(this.livenessTimer);
+		this.livenessTimer = null;
+	}
+
 	private onExit(code: number | null, exited: ChildProcess): void {
 		// A child that outlived its stop (it ignored even SIGKILL for a while) and
 		// exits after a newer one was spawned must not end the newer one's state,
@@ -666,6 +731,9 @@ export class WorkerSupervisor extends EventEmitter {
 		if (this.child !== null && this.child !== exited) return;
 		const child = this.child;
 		this.child = null;
+		this.clearLiveness();
+		const froze = this.hung === exited;
+		this.hung = null;
 		this.closeLog(`--- worker ${this.stopping ? 'stopped by the app' : `exited (${code ?? 'signal'})`} ${new Date().toISOString()} ---`);
 		void fs.rm(this.processFile, { force: true }).catch(() => {});
 		if (this.stopping) {
@@ -682,14 +750,14 @@ export class WorkerSupervisor extends EventEmitter {
 		if (child && this.crashRestarts.length < 2) {
 			this.crashRestarts.push(now);
 			this.restartPending = true;
-			this.set({ phase: 'starting', pid: null, exitCode: code, error: this.describeExit(code, 'The worker stopped unexpectedly; restarting it.') });
+			this.set({ phase: 'starting', pid: null, exitCode: code, error: this.describeExit(code, `The worker stopped ${froze ? 'responding' : 'unexpectedly'}; restarting it.`) });
 			this.restartTimer = setTimeout(() => {
 				this.restartTimer = null;
 				if (this.restartPending) void this.start();
 			}, 1500);
 			return;
 		}
-		this.set({ phase: 'failed', pid: null, exitCode: code, error: this.describeExit(code, 'The worker keeps stopping unexpectedly.') });
+		this.set({ phase: 'failed', pid: null, exitCode: code, error: this.describeExit(code, froze ? 'The worker keeps freezing.' : 'The worker keeps stopping unexpectedly.') });
 	}
 
 	private describeExit(code: number | null, lead: string): string {
@@ -779,6 +847,7 @@ export class WorkerSupervisor extends EventEmitter {
 		}
 		this.stopping = true;
 		this.restartPending = false;
+		this.clearLiveness();
 		if (this.restartTimer) {
 			clearTimeout(this.restartTimer);
 			this.restartTimer = null;

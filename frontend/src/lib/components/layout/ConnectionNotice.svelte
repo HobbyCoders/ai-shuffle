@@ -22,6 +22,7 @@
 		reconnectRequired,
 		manual,
 		workerName = null,
+		local = false,
 		onReconnect,
 		pillHeight = $bindable(0)
 	}: {
@@ -29,11 +30,13 @@
 		reconnectRequired: boolean;
 		manual: ManualReconnectState;
 		workerName?: string | null;
+		/** The desktop app's own window: the worker is on this computer. */
+		local?: boolean;
 		onReconnect: () => void;
 		pillHeight?: number;
 	} = $props();
 
-	const copy = $derived(connectionNoticeCopy({ reconnectRequired, manual, workerName }));
+	const copy = $derived(connectionNoticeCopy({ reconnectRequired, manual, workerName, local }));
 
 	function tap() {
 		if (!copy.busy) onReconnect();
