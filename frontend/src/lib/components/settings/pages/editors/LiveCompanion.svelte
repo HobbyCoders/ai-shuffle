@@ -186,49 +186,51 @@
 		{/if}
 	{:else}
 		{@const { session, revision, phase } = snapshot}
-		<div class="response" role="status">
-			<strong>{phases[phase]}</strong>{#if pinned}{' · '}<bdi>{snapshot.target}</bdi>{/if}
-			{#if snapshot.message}<p>{snapshot.message}</p>{/if}
-			{#if phase === 'approval'}<p>Confirm this input on the PC or decline it here.</p>{/if}
-		</div>
-		{#if pinned}
-			<div class="line">
-				<Segmented label="Next request" options={modes} bind:value={mode} disabled={!!busy} />
-				<span>{snapshot.model}{#if snapshot.latency_ms != null} · {snapshot.latency_ms} ms{/if}</span>
-			</div>
-			<textarea class="st-area" rows="2" aria-label="Live prompt"
-				placeholder={snapshot.model === 'Local controls' ? 'Show me Square root' : 'Where do I change the page size?'}
-				maxlength={limit} bind:value={prompt} readonly={!!voice || !!busy}></textarea>
-			<p class="st-note">Dictate uses your mic and speech service. Review before sending.{pending ? ' Starting dictation cancels the pending request.' : ''}</p>
-			{#if voiceError}<p class="st-msg err" role="alert">{voiceError}</p>{/if}
-			{#if prompt.length > limit}<p class="st-msg err" role="alert">Shorten the prompt to {limit} characters.</p>{/if}
-			<div class="st-acts">
-				{#if voice}
-					<button type="button" class="st-btn danger st-left" disabled={!$globalSttState.isRecording}
-						onclick={() => { if (voice && $globalSttState.isRecording) triggerToggle(); }}>
-						<Square /> {$globalSttState.isRecording ? 'Finish dictation' : $globalSttState.isPreparing ? 'Starting…' : 'Transcribing…'}
-					</button>
-					<button type="button" class="st-btn" onclick={discardVoice}>Discard</button>
-				{:else}
-					<button type="button" class="st-btn st-left" onclick={dictate} disabled={!!busy || micBusy}><Mic /> Dictate</button>
-					<button type="button" class="st-btn primary" disabled={!!busy || !prompt.trim() || prompt.length > limit}
-						onclick={() => update({ action: 'ask', session, revision, mode, prompt: prompt.trim() })}>
-						{busy === 'ask' ? 'Sending…' : pending ? 'Replace request' : 'Send'}
-					</button>
-				{/if}
-			</div>
-		{/if}
-		<div class="st-acts">
-			{#if pinned}
-				<button type="button" class="st-btn" disabled={!!busy} onclick={() => update({ action: 'clear', session, revision })}>
-					{phase === 'approval' ? 'Decline' : 'Clear'}
-				</button>
-				<button type="button" class="st-btn danger" disabled={busy === 'stop' || busy === 'close'}
-					onclick={() => update({ action: 'stop', session })}>Stop sharing</button>
-			{/if}
+		<div class="st-acts bar">
+			<p class="st-note">Leaving these controls keeps the bar open on the PC.</p>
 			<button type="button" class="st-btn" disabled={busy === 'close'} onclick={() => update({ action: 'close', session })}>Close bar</button>
 		</div>
-		<p class="st-note">Leaving these controls keeps the bar open on the PC.</p>
+		<div class="request">
+			<div class="response" role="status">
+				<strong>{phases[phase]}</strong>{#if pinned}{' · '}<bdi>{snapshot.target}</bdi>{/if}
+				{#if snapshot.message}<p>{snapshot.message}</p>{/if}
+				{#if phase === 'approval'}<p>Confirm this input on the PC or decline it here.</p>{/if}
+			</div>
+			{#if pinned}
+				<div class="line">
+					<Segmented label="Next request" options={modes} bind:value={mode} disabled={!!busy} />
+					<span>{snapshot.model}{#if snapshot.latency_ms != null} · {snapshot.latency_ms} ms{/if}</span>
+				</div>
+				<textarea class="st-area" rows="2" aria-label="Live prompt"
+					placeholder={snapshot.model === 'Local controls' ? 'Show me Square root' : 'Where do I change the page size?'}
+					maxlength={limit} bind:value={prompt} readonly={!!voice || !!busy}></textarea>
+				<p class="st-note">Dictate uses your mic and speech service. Review before sending.{pending ? ' Starting dictation cancels the pending request.' : ''}</p>
+				{#if voiceError}<p class="st-msg err" role="alert">{voiceError}</p>{/if}
+				{#if prompt.length > limit}<p class="st-msg err" role="alert">Shorten the prompt to {limit} characters.</p>{/if}
+				<div class="st-acts">
+					{#if voice}
+						<button type="button" class="st-btn danger st-left" disabled={!$globalSttState.isRecording}
+							onclick={() => { if (voice && $globalSttState.isRecording) triggerToggle(); }}>
+							<Square /> {$globalSttState.isRecording ? 'Finish dictation' : $globalSttState.isPreparing ? 'Starting…' : 'Transcribing…'}
+						</button>
+						<button type="button" class="st-btn" onclick={discardVoice}>Discard</button>
+					{:else}
+						<button type="button" class="st-btn st-left" onclick={dictate} disabled={!!busy || micBusy}><Mic /> Dictate</button>
+						<button type="button" class="st-btn primary" disabled={!!busy || !prompt.trim() || prompt.length > limit}
+							onclick={() => update({ action: 'ask', session, revision, mode, prompt: prompt.trim() })}>
+							{busy === 'ask' ? 'Sending…' : pending ? 'Replace request' : 'Send'}
+						</button>
+					{/if}
+				</div>
+				<div class="st-acts">
+					<button type="button" class="st-btn" disabled={!!busy} onclick={() => update({ action: 'clear', session, revision })}>
+						{phase === 'approval' ? 'Decline' : 'Clear'}
+					</button>
+					<button type="button" class="st-btn danger" disabled={busy === 'stop' || busy === 'close'}
+						onclick={() => update({ action: 'stop', session })}>Stop sharing</button>
+				</div>
+			{/if}
+		</div>
 	{/if}
 </div>
 
@@ -250,6 +252,14 @@
 		border: 1px solid var(--st-border-strong);
 		border-radius: var(--st-radius-sm);
 		padding: 1px 4px;
+	}
+	.bar .st-note { flex: 1; margin: 0; }
+	/* Pinning happens on the PC, not here. Leave room for the request controls
+	   with a wrapped window name and the Ready message. On phones the mode
+	   switch and model stack. Longer replies can still grow the panel. */
+	.request { min-height: 23em; }
+	@media (max-width: 600px) {
+		.request { min-height: 33em; }
 	}
 	.response {
 		margin-block: 12px;
