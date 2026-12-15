@@ -36,7 +36,15 @@ import re
 from collections.abc import Iterator
 from typing import Any
 
+from fluid.audio import (
+    CHATGPT_AUDIO_MODEL,
+    INVALID_AUDIO,
+    MAX_CLIPS,
+    UNSUPPORTED_AUDIO,
+    valid_pcm,
+)
 from fluid.messages import (
+    Audio,
     Image,
     Message,
     Reasoning,
@@ -118,7 +126,7 @@ def _tool_result_output(block: ToolResultBlock) -> str | list[dict[str, Any]]:
     return out
 
 
-def _message_items(msg: Message, model: str) -> Iterator[dict[str, Any]]:
+def _message_items(msg: Message, model: str, *, input_audio: bool = False) -> Iterator[dict[str, Any]]:
     """Flatten one fluid ``Message`` into Responses input items, in block order.
 
     Text/Image blocks coalesce into a single ``message`` item; a tool_use,
@@ -133,6 +141,7 @@ def _message_items(msg: Message, model: str) -> Iterator[dict[str, Any]]:
     text_type = "output_text" if role == "assistant" else "input_text"
 
     content_parts: list[dict[str, Any]] = []
+    audio_count = 0
 
     def flush() -> Iterator[dict[str, Any]]:
         if content_parts:
@@ -144,6 +153,20 @@ def _message_items(msg: Message, model: str) -> Iterator[dict[str, Any]]:
             content_parts.append({"type": text_type, "text": block.text})
         elif isinstance(block, Image):
             content_parts.append(_image_part(block))
+        elif isinstance(block, Audio):
+            if not input_audio or model != CHATGPT_AUDIO_MODEL or role != "user":
+                content_parts.append({"type": text_type, "text": UNSUPPORTED_AUDIO})
+            elif audio_count >= MAX_CLIPS:
+                content_parts.append({"type": text_type, "text": "[Audio omitted: clip limit reached.]"})
+            elif not valid_pcm(block.data, block.sample_rate):
+                content_parts.append({"type": text_type, "text": INVALID_AUDIO})
+            else:
+                audio_count += 1
+                content_parts.append({
+                    "type": "input_audio",
+                    "audio_url": f"data:audio/pcm;base64,{block.data}",
+                    "format": {"type": "audio/pcm", "sample_rate": block.sample_rate},
+                })
         elif isinstance(block, Thinking):
             continue  # visible thinking is carried by its Reasoning envelope
         elif isinstance(block, Reasoning):
@@ -280,7 +303,7 @@ def system_in_input(request: ProviderRequest) -> str | None:
     return flatten_system(request.system) or None
 
 
-def build_request_body(request: ProviderRequest) -> dict[str, Any]:
+def build_request_body(request: ProviderRequest, *, input_audio: bool = False) -> dict[str, Any]:
     input_items: list[dict[str, Any]] = []
     moved_system = system_in_input(request)
     if moved_system is not None:
@@ -290,7 +313,7 @@ def build_request_body(request: ProviderRequest) -> dict[str, Any]:
             "content": [{"type": "input_text", "text": moved_system}],
         })
     for msg in request.messages:
-        input_items.extend(_message_items(msg, request.model))
+        input_items.extend(_message_items(msg, request.model, input_audio=input_audio))
 
     body: dict[str, Any] = {
         "model": request.model,

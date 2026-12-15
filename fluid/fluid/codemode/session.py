@@ -42,6 +42,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from fluid.audio import MAX_CLIPS
 from fluid.codemode.bridge import HostBridge
 from fluid.codemode.journal import (
     FrictionDetector, LearnerDrain, append_friction, conversation_entry, notify_learner,
@@ -59,7 +60,7 @@ from fluid.store.base import new_id
 from fluid.tools import spill
 from fluid.tools.fragments import CODE_MODE_ERROR_RULE, DEPENDENCY_AWARE_BATCHING
 from fluid.tools.hardening import fence_shell_output
-from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
+from fluid.tools.registry import ToolAudio, ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
 
 CODE_MODE_SOURCE = "codemode"
 SKILLS_SOURCE = "skills"
@@ -643,6 +644,8 @@ class CodeModeSession:
         # caption as text, and the real blocks ride out on this cell's outcome
         # so the model can actually see them (JSON-path parity).
         collected_images: list[Any] = []
+        collected_audio: list[ToolAudio] = []
+        audio_dropped = False
         # Harness context from inner calls (just-in-time memory) is host-side
         # too: it goes on this cell's result, outside the output fence, since
         # the cell's program may never print the inner result it came with.
@@ -687,11 +690,15 @@ class CodeModeSession:
                 # the cell outcome, the call record, friction, harvested facts,
                 # the ToolResult event) happens here, once, whether the reply
                 # came back normally or was salvaged at the per-call ceiling.
-                nonlocal finished
+                nonlocal finished, audio_dropped
                 if finished:
                     return
                 finished = True
                 collected_images.extend(reply.images)
+                if reply.audio:
+                    collected_audio.extend(reply.audio[-MAX_CLIPS:])
+                    audio_dropped |= len(reply.audio) > MAX_CLIPS or len(collected_audio) > MAX_CLIPS
+                    del collected_audio[:-MAX_CLIPS]
                 collected_attachments.extend(reply.attachments)
                 record["ok"] = reply.result is not None
                 record["shell_exit_code"] = reply.shell_exit_code
@@ -809,6 +816,8 @@ class CodeModeSession:
                 f"{_CELL_IMAGE_CAP} are attached. Read fewer per cell.)"
             )
             collected_images = collected_images[dropped:]
+        if audio_dropped:
+            text += f"\n[Earlier audio omitted: only the last {MAX_CLIPS} clips are attached.]"
         if collected_attachments:
             from fluid.hooks.bus import place_attachments
 
@@ -818,6 +827,7 @@ class CodeModeSession:
             text=text,
             is_error=bool(result.error),
             images=tuple(collected_images),
+            audio=tuple(collected_audio),
         )
 
     # ── continual harness hooks ──

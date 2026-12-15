@@ -1,4 +1,5 @@
 from fluid.messages.content import (
+    Audio,
     ContentBlock,
     Image,
     Message,
@@ -12,6 +13,7 @@ from fluid.messages.content import (
 )
 
 __all__ = [
+    "Audio",
     "ContentBlock",
     "Image",
     "Message",

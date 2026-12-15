@@ -819,7 +819,11 @@ def _call_answer(outcome: ToolOutcome) -> dict[str, Any]:
     rather than seeing a result that silently lacks it. A result without
     images keeps the two-key shape.
     """
-    resp: dict[str, Any] = {"text": outcome.text, "is_error": outcome.is_error}
+    # The delegated CLI bridge has no audio input capability.
+    text = outcome.text
+    if outcome.audio:
+        text += "\n[Audio omitted: this tool bridge does not support audio input.]"
+    resp: dict[str, Any] = {"text": text, "is_error": outcome.is_error}
     if not outcome.images:
         return resp
     images: list[dict[str, str]] = []
@@ -843,7 +847,7 @@ def _call_answer(outcome: ToolOutcome) -> dict[str, Any]:
     if images:
         resp["images"] = images
     if omitted:
-        resp["text"] = "\n".join([outcome.text, *omitted]) if outcome.text else "\n".join(omitted)
+        resp["text"] = "\n".join([text, *omitted]) if text else "\n".join(omitted)
     return resp
 
 

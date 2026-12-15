@@ -187,6 +187,8 @@ _PEM_ONE_LINE = (
 # its label (the header scheme, the URL's user and host) so a redacted
 # diagnostic still says what it was about.
 _REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    # Provider errors can echo an offending media URL, including a partial one.
+    (re.compile(r"data:(?:audio|image)/[\w.+-]+;base64,[A-Za-z0-9+/=]+", re.IGNORECASE), REDACTED),
     # A private key only when key material follows the BEGIN line (see
     # _PEM_MULTILINE): a lone marker, such as a quoted header constant in
     # source, stays. The END line goes with it when present; without one (a
