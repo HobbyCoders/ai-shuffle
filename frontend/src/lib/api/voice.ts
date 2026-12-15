@@ -326,9 +326,9 @@ export async function previewVoice(voice: string, signal?: AbortSignal, model = 
 	return response.blob();
 }
 
-/** Check on demand, never from cached voice settings or a previous call. */
+/** Only local_windows controls visibility. Always check available again on press. */
 export function getVoiceComputerControl(signal: AbortSignal) {
-	return api.get<{ available: boolean; reason: string }>('/voice/computer-control', { signal, cache: 'no-store' });
+	return api.get<{ available: boolean; reason: string; local_windows?: boolean }>('/voice/computer-control', { signal, cache: 'no-store' });
 }
 
 /** Bind a new call to a permitted conversation using the current voice settings; never alter its text context. */

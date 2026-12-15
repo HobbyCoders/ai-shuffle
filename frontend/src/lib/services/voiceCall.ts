@@ -37,7 +37,7 @@
 
 import { get, writable } from 'svelte/store';
 import { attachVoiceCall, hangupVoiceCall, mintVoiceSecret, prepareConversationCall, getVoiceCallState, type VoiceOptions } from '$lib/api/voice';
-import { isLiveApiModel, usesAudioStream, usesDelegation } from '$lib/constants/voice-engines';
+import { ASTRA_CONTROL_MODEL, isLiveApiModel, usesAudioStream, usesDelegation } from '$lib/constants/voice-engines';
 import { createVoiceOutput } from './voiceVolume';
 import { CALL_LOAD_FAILED_MESSAGE, registerReloadBlocker, reportChunkLoadFailure } from './app-update';
 import type { VoiceAudioStream, VoiceStreamEndReason, VoiceTextUploads } from './voiceAudioStream';
@@ -1271,6 +1271,10 @@ export function sendVoiceText(owner: string, text: string, uploads?: VoiceTextUp
 	const state = get(voiceCallState);
 	if (state.sessionId !== owner || state.status !== 'live' || !text.trim()) return false;
 	if (audioStream) {
+		if (state.computerControl && state.model === ASTRA_CONTROL_MODEL) {
+			if (uploads) throw new Error('Remove attachments to send a correction, or end PC control to send your draft in chat.');
+			return audioStream.sendText(text);
+		}
 		if (!usesDelegation(state.model, state.options)) throw new Error('This voice engine does not support text or attachments. End the call to send your draft in chat.');
 		return uploads ? audioStream.sendText(text, uploads) : audioStream.sendText(text);
 	}

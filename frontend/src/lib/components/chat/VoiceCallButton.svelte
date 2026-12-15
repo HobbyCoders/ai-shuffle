@@ -39,7 +39,8 @@
 		available = $bindable(false), showTalk = true, controlVisible = $bindable(false)
 	}: Props = $props();
 
-	let voiceEnabled = $state(false);
+	let voiceEnabled = $state<boolean | null>(null);
+	let localWindows = $state(false);
 	let startingVoice = $state(false);
 
 	const sessionRow = $derived(
@@ -52,8 +53,8 @@
 	// and forwards to that worker (#700).
 	const permittedSurface = $derived(freshComposer || (!sessionRow?.hidden && !sessionRow?.parent_session_id));
 	const canCallHere = $derived(permittedSurface && !isCallSurfaceActive($voiceCallState, $activeSession.sessionId));
-	const show = $derived(voiceEnabled && canCallHere);
-	const showControl = $derived(variant === 'circle' && canCallHere && !legacyVoice);
+	const show = $derived(voiceEnabled === true && canCallHere);
+	const showControl = $derived(variant === 'circle' && localWindows && voiceEnabled !== null && canCallHere && !legacyVoice);
 	// Every conversation takes a call at any time, even while it works (see
 	// callBusyReason); only one whose worker is offline is refused.
 	const blockedReason = $derived(
@@ -74,9 +75,18 @@
 	// tappable (aria-disabled) and a tap says why.
 	let touch = $state(false);
 
-	onMount(async () => {
+	onMount(() => {
 		touch = prefersTouch();
-		voiceEnabled = await isVoiceEnabled();
+		void isVoiceEnabled().then(enabled => { voiceEnabled = enabled; });
+		if (variant !== 'circle') return;
+		// Don't flash Control on other platforms. Older workers and previews
+		// may omit this hint; keep the button discoverable there.
+		const probe = new AbortController();
+		const { signal } = probe;
+		void getVoiceComputerControl(signal).catch(() => null).then(capability => {
+			if (!signal.aborted) localWindows = capability?.local_windows !== false;
+		});
+		return () => probe.abort();
 	});
 
 	const controlScope = 'Start a microphone call. The agent can see your screen and use your mouse and keyboard across apps without asking at each step. End the call to stop control.';
@@ -90,7 +100,7 @@
 		? 'Use a chat running on this PC to control the computer.'
 		: !voiceEnabled ? 'Turn on Voice calls in Settings > Voice to control the computer.' : null));
 
-	// Only the explicit press checks PC access. Never carry a pending request
+	// Only the explicit press may act on PC access. Never carry a pending request
 	// over to another chat or runner, or fall back to plain Talk on refusal.
 	let check: AbortController | undefined;
 	$effect(() => {
@@ -114,7 +124,8 @@
 				const capability = await getVoiceComputerControl(signal).catch(() => null);
 				if (signal.aborted || !showControl) return;
 				if (controlBlocked) return explainBlockedCall(controlBlocked);
-				if (capability?.available !== true) {
+				if (capability?.local_windows === false) localWindows = false;
+				if (!localWindows || capability?.available !== true) {
 					return explainBlockedCall(capability?.reason || 'PC control is unavailable on this worker.');
 				}
 			} else if (blockedReason) {

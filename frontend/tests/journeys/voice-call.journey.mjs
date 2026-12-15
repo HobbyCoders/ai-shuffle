@@ -79,11 +79,33 @@ function expectSaidOnce(entries, spoken, what) {
 }
 
 const controlButton = page => page.getByRole('button', { name: 'Control computer', exact: true });
+const controlUnavailable = {
+	name: 'computer-control-not-local-windows',
+	viewports: ['desktop', 'phone'],
+	throttles: ['fast'],
+	async setup({ page, status }) {
+		await page.context().route('**/api/v1/voice/computer-control', route =>
+			route.fulfill({ json: { local_windows: false, available: false, reason: 'Requires a local Windows PC.' } }));
+		await gotoApp(page, status);
+		await page.getByRole('button', { name: /^Talk to |^Start a call in a new conversation/ }).waitFor();
+	},
+	async act({ page, mark }) {
+		await mark('only Talk on a non-local or non-Windows worker');
+		expect(await controlButton(page).count() === 0, 'do not advertise PC control outside local Windows');
+		await typeAndSend(page, 'Start a conversation');
+		await waitTurnSettled(page, { messagesAtLeast: 2 });
+		await callButton(page).first().waitFor();
+		expect(await controlButton(page).count() === 0, 'still hidden on an existing chat');
+	}
+};
+
 const controlVoiceOff = {
 	name: 'computer-control-voice-off',
 	viewports: ['desktop', 'phone'],
 	throttles: ['fast'],
 	async setup({ page, status }) {
+		await page.context().route('**/api/v1/voice/computer-control', route =>
+			route.fulfill({ json: { local_windows: true, available: false, reason: 'Voice disabled' } }));
 		await page.context().route('**/api/v1/settings/voice', async route => {
 			const response = await route.fetch();
 			await route.fulfill({ response, json: { ...await response.json(), voice_mode_enabled: false } });
@@ -94,10 +116,15 @@ const controlVoiceOff = {
 	async act({ page, mark }) {
 		await mark('explain why control cannot start without voice');
 		const button = controlButton(page);
+		await button.waitFor();
 		expect(await button.isVisible() && await button.isDisabled(), 'control remains visible with voice off');
 		await button.press('Enter');
 		await page.getByRole('status').filter({ hasText: 'Turn on Voice calls' }).first().waitFor();
 		expect(await page.getByRole('region', { name: 'New chat' }).isVisible(), 'no chat was created');
+		await typeAndSend(page, 'Start a conversation');
+		await waitTurnSettled(page, { messagesAtLeast: 2 });
+		await button.waitFor();
+		expect(await button.isDisabled() && (await button.getAttribute('title')).includes('Settings > Voice'), 'existing local chats explain how to enable calls too');
 	}
 };
 
@@ -111,8 +138,13 @@ const computerControl = {
 	async setup(ctx) {
 		const { page } = ctx;
 		ctx.sockets = [];
-		ctx.checks = 0;
+		ctx.capability = { local_windows: true, available: false, reason: 'Turn on Computer use in Settings first.' };
 		ctx.attachments = [];
+		ctx.corrections = [];
+		ctx.firstCorrection = new Promise(resolve => { ctx.corrected = resolve; });
+		// The preview cookie cannot save execution settings; answer that one save.
+		await page.context().route('**/api/v1/voice/sessions/*/context', route => route.request().method() === 'PATCH'
+			? route.fulfill({ json: route.request().postDataJSON() }) : route.continue());
 		ctx.firstMicFrame = new Promise(resolve => { ctx.heard = resolve; });
 		await page.context().route('**/api/v1/voice/sessions/*/attach', async route => {
 			ctx.attachments.push(route.request().postDataJSON());
@@ -121,14 +153,18 @@ const computerControl = {
 			await route.fulfill({ response, json: { ...await response.json(), model: 'gpt-6.3-astra' } });
 		});
 		// The built app's service worker forwards API requests outside the page.
-		await page.context().route('**/api/v1/voice/computer-control', route => {
-			const available = ++ctx.checks > 1;
-			return route.fulfill({ json: { available, reason: available ? '' : 'Requires a local Windows PC.' } });
-		});
+		await page.context().route('**/api/v1/voice/computer-control', route => route.fulfill({ json: ctx.capability }));
 		await page.routeWebSocket(/\/api\/v1\/voice\/sessions\/[^/]+\/audio/, socket => {
 			ctx.sockets.push(socket);
 			socket.onMessage(data => {
 				if (typeof data !== 'string' && data.length) ctx.heard();
+				if (typeof data === 'string') {
+					const frame = JSON.parse(data);
+					if (frame.type !== 'input_text') return;
+					ctx.corrections.push(frame);
+					ctx.corrected();
+					socket.send(JSON.stringify({ type: 'text.accepted', id: frame.id }));
+				}
 			});
 			socket.send(JSON.stringify({ type: 'ready' }));
 		});
@@ -149,13 +185,15 @@ const computerControl = {
 		const { page, mark, sockets } = ctx;
 		const hangup = () => page.waitForResponse(response => response.url().endsWith('/hangup') && response.ok());
 		const action = controlButton(page);
+		await action.waitFor();
 		expect(await action.isVisible(), 'Control computer is visible on the untouched start page');
 		const dock = page.getByTestId('voice-call-dock');
 		const live = dock.getByRole('status').filter({ hasText: /PC control ·\s*(Listening|Speaking|Hearing)/ });
 		const end = dock.getByRole('button', { name: 'End call and stop PC control' });
 		await mark('unavailable control never opens a voice socket');
 		await action.click();
-		await page.getByText('Requires a local Windows PC.').first().waitFor();
+		await page.getByText('Turn on Computer use in Settings first.').first().waitFor();
+		Object.assign(ctx.capability, { available: true, reason: '' });
 		expect(sockets.length === 0 && await page.getByRole('region', { name: 'New chat' }).isVisible(), 'unsupported mode starts neither a call nor a chat');
 		await mark('explicit control on a fresh composer');
 		const [creation] = await Promise.all([
@@ -181,6 +219,27 @@ const computerControl = {
 		expect(ctx.attachments.length === 2 && ctx.attachments.every(body => body.computer_control === true), 'both calls opt in at attach');
 		expect(sockets.length === 2 && sockets.every(socket => new URL(socket.url()).searchParams.get('computer_control') === '1'), 'both calls explicitly request control');
 		expect(sockets[0].url() === sockets[1].url(), 'both calls use the same conversation');
+		await mark('type a correction into the direct call');
+		const correction = 'Use the second tab instead';
+		await typeAndSend(page, correction);
+		await Promise.race([
+			ctx.firstCorrection,
+			page.waitForTimeout(5000).then(() => { throw new Error('No correction reached the control socket'); })
+		]);
+		await composer(page).filter({ hasText: correction }).waitFor({ state: 'hidden', timeout: 5000 });
+		expect(ctx.corrections.length === 1 && ctx.corrections[0].text === correction, 'one correction reached Astra on the audio socket');
+		await mark('keep the draft when a correction includes an attachment');
+		const box = composer(page);
+		await page.locator('input[type="file"]').setInputFiles({ name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('test') });
+		const chip = box.locator('[data-file-chip]').first();
+		await chip.waitFor();
+		await box.focus();
+		await page.keyboard.press('ControlOrMeta+End');
+		await box.pressSequentially(' Keep this draft');
+		await page.getByRole('button', { name: 'Send', exact: true }).click();
+		await page.getByText(/Remove attachments to send a correction/).first().waitFor({ timeout: 5000 });
+		await box.filter({ hasText: 'Keep this draft' }).waitFor({ timeout: 5000 });
+		expect(await chip.isVisible() && ctx.corrections.length === 1, 'the attachment stays in the composer and no partial correction goes out');
 		const bar = page.getByTestId('active-voice-call-bar');
 		if (ctx.variant.viewport === 'desktop') {
 			await mark('control stays visible and can be ended from another chat');
@@ -300,6 +359,6 @@ const attachmentDuringCall = {
 await runJourney({
 	name: 'voice-call',
 	browser: voiceBrowser,
-	cases: [startEnd, relay, attachmentDuringCall, computerControl, controlVoiceOff],
+	cases: [startEnd, relay, attachmentDuringCall, computerControl, controlVoiceOff, controlUnavailable],
 	allow: [...DEV_INSTANCE_NOISE]
 });
