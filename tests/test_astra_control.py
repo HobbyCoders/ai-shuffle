@@ -272,6 +272,10 @@ async def test_typed_correction_preserves_lease_and_dedupes(local, monkeypatch):
     await call.receive_text('{"type":"input_text","id":"c","text":"rejected draft"}')
     assert call.websocket.send_json.await_args.args[0]["type"] == "text.rejected"
     assert all(text != "rejected draft" for _, text in call.clips)
+    monkeypatch.setattr(voice_stream, "delegate_to_selected_model", AsyncMock(side_effect=ValueError("stopped")))
+    await call.receive_text('{"type":"input_text","id":"d","text":"cancelled draft"}')
+    assert call.websocket.send_json.await_args.args[0]["type"] == "text.rejected"
+    assert not call.closed and all(text != "cancelled draft" for _, text in call.clips)
     await call.close()
 
 
@@ -318,6 +322,49 @@ async def test_background_producer_esc_and_end_release_frames(local, monkeypatch
         await call.close()
         await asyncio.wait_for(task, 2)
     assert not call.feed.frames and not await call.feed.take()
+
+
+@pytest.mark.asyncio
+async def test_display_feed_and_input_never_block_each_other(local, monkeypatch):
+    import sys
+    import threading
+    from unittest.mock import MagicMock
+    from app.core import desktop_feed as video
+
+    call = await direct(local, monkeypatch)
+    source = MagicMock()
+    source.monitors = [{}, {"left": 0, "top": 0}]
+    monkeypatch.setitem(sys.modules, "mss", SimpleNamespace(mss=lambda: MagicMock(__enter__=lambda self: source)))
+    monkeypatch.setattr(scaling, "_ensure_dpi_awareness", lambda: None)
+    monkeypatch.setattr(video, "_allowed", lambda *a: True)
+    monkeypatch.setattr(video, "_jpeg", lambda raw: raw)
+    entered, finish = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def grab(region):
+        loop.call_soon_threadsafe(entered.set)
+        assert finish.wait(timeout=3)
+        return b"before"
+
+    source.grab.side_effect = grab
+    capture = asyncio.create_task(call.feed.sample())
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        # The SDK and release_control both fail immediately if this is busy.
+        acquired = safety.DESKTOP_LOCK.acquire(blocking=False)
+        if acquired:
+            safety.DESKTOP_LOCK.release()
+    finally:
+        finish.set()
+        await capture
+    source.grab.side_effect = None
+    source.grab.return_value = b"during"
+    with safety.DESKTOP_LOCK:
+        await asyncio.wait_for(call.feed.sample(), 2)
+    try:
+        assert (acquired, [data for _, data in call.feed.frames]) == (True, [b"before", b"during"])
+    finally:
+        await call.close()
 
 
 @pytest.mark.asyncio

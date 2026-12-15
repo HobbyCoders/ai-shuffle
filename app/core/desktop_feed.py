@@ -25,7 +25,7 @@ def _allowed(session_id, profile_id):
 def _jpeg(raw):
     from PIL import Image
 
-    # Avoid mss's Python RGB copy and release desktop input before resizing.
+    # Avoid mss's Python RGB copy before resizing.
     frame = Image.frombytes("RGB", (raw.width, raw.height), raw.raw, "raw", "BGRX")
     frame.thumbnail((768, 480), Image.Resampling.BILINEAR)
     buf = io.BytesIO()
@@ -35,21 +35,18 @@ def _jpeg(raw):
 
 def _capture(session_id, profile_id, valid):
     import mss
-    from app.mcp.computer_use import safety, scaling
+    from app.mcp.computer_use import scaling
 
     if not valid() or not _allowed(session_id, profile_id):
         return None
     scaling._ensure_dpi_awareness()
     with mss.mss() as source:
         primary = next((m for m in source.monitors[1:] if m["left"] == m["top"] == 0), None)
-        if not primary or not safety.DESKTOP_LOCK.acquire(blocking=False):
+        # Passive capture has its own MSS handle and never updates the SDK's
+        # coordinate map. Input must not see a busy desktop during a grab.
+        if not primary or not valid():
             return None
-        try:
-            if not valid():
-                return None
-            raw = source.grab(primary)
-        finally:
-            safety.DESKTOP_LOCK.release()
+        raw = source.grab(primary)
     return _jpeg(raw) if valid() else None
 
 

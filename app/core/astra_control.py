@@ -134,10 +134,14 @@ class ComputerStream(voice_stream.VoiceStream):
         self.remember_input(text)
         # A spoken submitter in flight will see its revision superseded. It
         # never submits a text correction; the socket owns its acknowledgement.
-        error = await voice_stream.delegate_to_selected_model(
-            self.session_id, text, caller=self.caller, lease=self.lease,
-            direct_provider=self.config["provider_id"], direct_text=True,
-        )
+        try:
+            error = await voice_stream.delegate_to_selected_model(
+                self.session_id, text, caller=self.caller, lease=self.lease,
+                direct_provider=self.config["provider_id"], direct_text=True,
+            )
+        except ValueError:
+            # Esc or a changed binding superseded this draft during admission.
+            error = "cancelled"
         if error and not self.closed:
             self.clips, self.anchor, self.moments = previous
         return not error
