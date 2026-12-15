@@ -2850,7 +2850,21 @@ async def _stream_to_websocket_turn(
                 # permission mode); individual actions are auto-allowed here — they
                 # enforce the granted state themselves, so we never prompt per click.
                 if tool_name.startswith("mcp__computer-use__"):
-                    if tool_name == "mcp__computer-use__request_access":
+                    if tool_name == COMPUTER_USE_REQUEST_ACCESS:
+                        from app.core import talk_control
+
+                        lease = talk_control.current(_sid)
+                        if lease is not None:
+                            from app.mcp.computer_use_sdk import talk_denial
+
+                            if _owner_asks or _ctx_safety_check:
+                                return PermissionResultDeny(message="This request requires separate approval.")
+                            denial = await talk_denial(lease, _sid, _profile_id, "request_access", tool_input)
+                            if denial:
+                                return PermissionResultDeny(message=denial)
+                            # Only the actual tool extends the call's grant.
+                            return PermissionResultAllow()
+
                         # An allow here is recorded for the tool when fluid's
                         # gate lets the call through (HarnessAdapter.
                         # _on_tool_allowed), not here, so it counts once.
@@ -2896,6 +2910,8 @@ async def _stream_to_websocket_turn(
                             return PermissionResultDeny(message="Computer-use access deferred by user")
                         if getattr(result, "behavior", None) == "deny":
                             return result
+                        if talk_control.current(_sid) is not None:
+                            return PermissionResultDeny(message="The desktop session changed.")
                         if first_use:
                             cu_access.confirm_first_use(_sid)
                         return PermissionResultAllow()

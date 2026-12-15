@@ -2605,6 +2605,21 @@ class HarnessAdapter:
                       self._agent_state_note(), self._away_note(), self._memory_jit_note(query),
                       self._memory_turn_note(query),
                       self._native_scratch_note()]
+        # Volatile: pooled adapters outlive the call. Never put this in the
+        # cached system prompt or in the pinned memory/scratch range.
+        from app.core import talk_control
+
+        sid = (getattr(self._options, "extra", None) or {}).get("app_session_id")
+        lease = talk_control.current(sid) if sid else None
+        if lease is not None and not lease.paused:
+            blocks.insert(0, (
+                "<system•reminder>Talk & control this PC is active for this turn only. "
+                "Call request_access alone with the exact app names needed and a reason, "
+                "again for each new app. No picker or extra approval for routine actions. "
+                "Use list_windows and focus_window, or open_application if absent. "
+                "No clipboard or system shortcuts. Stop on interruption; follow the latest "
+                "spoken correction before continuing.</system•reminder>"
+            ))
         present = [block for block in blocks if block]
         return "\n\n".join(present) if present else None
 
@@ -4782,10 +4797,14 @@ class HarnessAdapter:
         name = self._permission_tool_name(str(payload.get("name") or ""))
         if name != "mcp__computer-use__request_access":
             return
+        from app.core import talk_control
         from app.mcp.computer_use import access
 
-        # The fallback leg of the id lookup is a blocking DB read.
-        access.approve_request(await run_sync(self._resolve_app_session_id))
+        # The fallback leg of the id lookup is a blocking DB read. Never turn
+        # a call-local allow (even a late one) into a normal session approval.
+        sid = await run_sync(self._resolve_app_session_id)
+        if talk_control.current(sid) is None:
+            access.approve_request(sid)
 
     def _permission_tool_name(self, name: str) -> str:
         """Resolve a bundled CLI alias only through this engine's registry.
