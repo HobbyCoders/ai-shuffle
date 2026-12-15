@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.api.auth import require_admin
+from app.api.return_origin import request_origin
 from app.core import encryption
 from app.core.connectors.plaid import plaid_request
 from app.db import database
@@ -44,6 +45,7 @@ def app_config():
 
 
 def validate_redirect(uri, origin):
+    # origin: request_origin(), None when this request has no trusted origin.
     parts = urlsplit(uri)
     if (f"{parts.scheme}://{parts.netloc}" != origin or parts.path != "/plaid-link"
             or parts.query or parts.fragment or parts.username or parts.password
@@ -54,14 +56,15 @@ def validate_redirect(uri, origin):
 @router.get("/status")
 async def status(request: Request, token: str = Depends(require_admin)):
     config = await run_sync(app_config)
+    origin = request_origin(request)
     return {"configured": bool(config), **{k: v for k, v in config.items() if k != "client_secret"},
-            "suggested_redirect_uri": str(request.base_url).rstrip("/") + "/plaid-link"}
+            "suggested_redirect_uri": origin + "/plaid-link" if origin else ""}
 
 
 @router.put("/app")
 async def configure(data: PlaidApp, request: Request, token: str = Depends(require_admin)):
     try:
-        validate_redirect(data.redirect_uri, str(request.base_url).rstrip("/"))
+        validate_redirect(data.redirect_uri, request_origin(request))
         def save():
             config = data.model_dump()
             config["client_secret"] = encryption.encrypt_value(config["client_secret"])
@@ -81,7 +84,7 @@ async def start(request: Request, token: str = Depends(require_admin)):
         config = await run_sync(app_config)
         if not config:
             raise ValueError("An administrator must configure Plaid first")
-        validate_redirect(config["redirect_uri"], str(request.base_url).rstrip("/"))
+        validate_redirect(config["redirect_uri"], request_origin(request))
         await run_sync(require_installed, "plaid")
         now = time.monotonic()
         for key in list(_pending):

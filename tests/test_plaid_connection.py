@@ -44,6 +44,40 @@ def test_settings_are_encrypted_and_redirect_is_same_origin(client):
         with pytest.raises(ValueError): oauth.validate_redirect(uri, "https://localhost")
 
 
+def test_managed_https_connection_uses_its_verified_origin(client, monkeypatch):
+    """TLS ends at the managed tunnel (the request's own scheme stays http):
+    its hub-verified https origin is the one to allowlist. A spoofed
+    X-Forwarded-Proto on another listener stays plain http."""
+    from app.core import managed_connection
+    from app.serve import IngressApplication
+
+    monkeypatch.setattr(managed_connection, "_url", "https://worker-1.example.test")
+    ingress = IngressApplication(client.app, 8000, 8001)
+
+    def listener(port, peer):
+        async def asgi(scope, receive, send):
+            if scope["type"] == "http":
+                scope = dict(scope, server=("127.0.0.1", port), client=(peer, 50000))
+            await ingress(scope, receive, send)
+        return TestClient(asgi, base_url="http://worker-1.example.test", headers={"x-forwarded-proto": "https"})
+
+    def save(c):
+        return c.put("/api/v1/connectors/oauth/plaid/app", json={
+            "client_id": "test-id", "client_secret": "private-secret", "environment": "sandbox",
+            "country_codes": ["US"], "redirect_uri": "https://worker-1.example.test/plaid-link"})
+
+    with listener(8000, "192.0.2.10") as lan:
+        assert lan.get("/api/v1/connectors/oauth/plaid/status").json()["suggested_redirect_uri"] == (
+            "http://worker-1.example.test/plaid-link")
+        assert save(lan).status_code == 400
+    monkeypatch.setattr(oauth, "plaid_request", AsyncMock(return_value={"link_token": "link"}))
+    with listener(8001, "127.0.0.1") as tunnel:
+        assert tunnel.get("/api/v1/connectors/oauth/plaid/status").json()["suggested_redirect_uri"] == (
+            "https://worker-1.example.test/plaid-link")
+        assert save(tunnel).status_code == 200
+        assert tunnel.post("/api/v1/connectors/oauth/plaid/start").status_code == 200
+
+
 def test_start_requires_config_and_only_requests_transactions(client, monkeypatch):
     assert client.post("/api/v1/connectors/oauth/plaid/start").status_code == 400
     configure(client)

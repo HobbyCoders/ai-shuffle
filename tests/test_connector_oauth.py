@@ -118,6 +118,117 @@ def test_callback_produces_encrypted_account_and_reconnect_preserves_id(client, 
     assert "same Google account" in response.text
     assert decrypt_config(database.get_connector(row["id"])["config"], "gmail")["email_address"] == "person@example.com"
 
+TUNNEL = "https://worker-1.example.test"
+LOCAL_PORT, TUNNEL_PORT = 8000, 8001
+
+
+@pytest.fixture
+def listeners(client, monkeypatch):
+    """The routes behind serve.IngressApplication, reached as a given listener
+    and peer. ``tunnel``: the protected loopback listener the managed HTTPS
+    connection forwards to; otherwise the local listener from ``peer``."""
+    from app.core import managed_connection
+    from app.serve import IngressApplication
+
+    monkeypatch.setattr(managed_connection, "_url", TUNNEL)
+    ingress = IngressApplication(client.app, LOCAL_PORT, TUNNEL_PORT)
+
+    def open_as(base_url, *, tunnel=False, peer="127.0.0.1"):
+        async def asgi(scope, receive, send):
+            if scope["type"] == "http":
+                scope = dict(scope, server=("127.0.0.1", TUNNEL_PORT if tunnel else LOCAL_PORT),
+                             client=(peer, 50000))
+            await ingress(scope, receive, send)
+        return TestClient(asgi, base_url=base_url, headers={"x-forwarded-proto": "https"})
+
+    return open_as
+
+
+def _save(client, redirect_uri):
+    return client.put("/api/v1/connectors/oauth/google/app", json={
+        "client_id": "test.apps.googleusercontent.com", "client_secret": "private-client-secret",
+        "redirect_uri": redirect_uri})
+
+
+def _binding_cookie(response):
+    header = next(v for k, v in response.headers.multi_items()
+                  if k == "set-cookie" and v.startswith("gmail_oauth_"))
+    pair, _, attributes = header.partition(";")
+    return pair, attributes.lower()
+
+
+def test_managed_https_connection_uses_its_verified_origin(listeners, monkeypatch):
+    """TLS ends at the managed tunnel, so the request's own scheme stays http.
+    Status, save, start and the callback all use the hub-verified https origin."""
+    credentials = {"client_id": "client", "client_secret": "secret", "refresh_token": "refresh-secret",
+                   "email_address": "person@example.com", "oauth_managed": True}
+    monkeypatch.setattr(oauth, "_credentials", AsyncMock(return_value=credentials))
+    with listeners("http://worker-1.example.test", tunnel=True) as tunnel:
+        status = tunnel.get("/api/v1/connectors/oauth/google/status").json()
+        assert status["suggested_redirect_uri"] == TUNNEL + oauth.CALLBACK
+        assert _save(tunnel, "http://worker-1.example.test" + oauth.CALLBACK).status_code == 400
+        assert _save(tunnel, TUNNEL + oauth.CALLBACK).status_code == 200
+        started = tunnel.post("/api/v1/connectors/oauth/google/start", json={})
+        assert started.status_code == 200, started.text
+        query = parse_qs(urlsplit(started.json()["authorization_url"]).query)
+        assert query["redirect_uri"] == [TUNNEL + oauth.CALLBACK]
+        cookie, attributes = _binding_cookie(started)
+        assert "secure" in attributes and "httponly" in attributes
+        state = started.json()["flow_id"]
+
+    # The same host on the plain-http listener is another origin: refused,
+    # and the flow is kept for the browser that started it.
+    with listeners("http://worker-1.example.test", peer="192.0.2.10") as lan:
+        refused = lan.get(oauth.CALLBACK, params={"state": state, "code": "code"}, headers={"cookie": cookie})
+        assert refused.status_code == 400 and state in oauth._pending
+
+    with listeners("http://worker-1.example.test", tunnel=True) as tunnel:
+        done = tunnel.get(oauth.CALLBACK, params={"state": state, "code": "one-time-code"},
+                          headers={"cookie": cookie})
+        assert done.status_code == 200 and "Google account connected" in done.text
+        assert json.dumps(TUNNEL) in done.text
+    assert [row["name"] for row in database.get_all_connectors()] == ["person@example.com"]
+
+
+def test_tunnel_requests_without_the_verified_host_are_refused(listeners, monkeypatch):
+    from app.core import managed_connection
+
+    # Another Host through the tunnel listener, even naming the right one in
+    # a forwarded host header, gets no origin.
+    with listeners("http://attacker.example", tunnel=True) as tunnel:
+        tunnel.headers["x-forwarded-host"] = "worker-1.example.test"
+        assert tunnel.get("/api/v1/connectors/oauth/google/status").json()["suggested_redirect_uri"] == ""
+        for uri in (TUNNEL + oauth.CALLBACK, "http://attacker.example" + oauth.CALLBACK):
+            assert _save(tunnel, uri).status_code == 400
+    # No verified address yet (the connection is not up): refused too.
+    monkeypatch.setattr(managed_connection, "_url", None)
+    with listeners("http://worker-1.example.test", tunnel=True) as tunnel:
+        assert _save(tunnel, TUNNEL + oauth.CALLBACK).status_code == 400
+    assert database.get_system_setting(oauth.SETTING) is None
+
+
+def test_forwarded_proto_on_a_plain_http_listener_is_not_trusted(listeners):
+    """The LAN refusal stays: an X-Forwarded-Proto header off the tunnel
+    listener does not make the address https."""
+    with listeners("http://worker-1.example.test", peer="192.0.2.10") as lan:
+        status = lan.get("/api/v1/connectors/oauth/google/status").json()
+        assert status["suggested_redirect_uri"] == "http://worker-1.example.test" + oauth.CALLBACK
+        for uri in (TUNNEL + oauth.CALLBACK, "http://worker-1.example.test" + oauth.CALLBACK):
+            response = _save(lan, uri)
+            assert response.status_code == 400 and "HTTPS origin" in response.json()["detail"]
+    assert database.get_system_setting(oauth.SETTING) is None
+
+
+def test_loopback_http_still_works(listeners):
+    with listeners("http://localhost:8000") as local:
+        status = local.get("/api/v1/connectors/oauth/google/status").json()
+        assert status["suggested_redirect_uri"] == "http://localhost:8000" + oauth.CALLBACK
+        assert _save(local, "http://localhost:8000" + oauth.CALLBACK).status_code == 200
+        started = local.post("/api/v1/connectors/oauth/google/start", json={})
+        assert started.status_code == 200, started.text
+        assert "secure" not in _binding_cookie(started)[1]
+
+
 @pytest.mark.asyncio
 async def test_token_exchange_sends_pkce_and_requires_offline_scope(monkeypatch):
     import httpx

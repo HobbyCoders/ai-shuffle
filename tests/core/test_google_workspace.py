@@ -125,7 +125,7 @@ def google(monkeypatch):
     asyncio.run(connector_oauth.configure(connector_oauth.GoogleApp(
         client_id=CLIENT_ID, client_secret=CLIENT_SECRET,
         redirect_uri="https://preview.test" + connector_oauth.CALLBACK),
-        SimpleNamespace(base_url="https://preview.test/")))
+        SimpleNamespace(base_url="https://preview.test/", scope={})))
     grant.forget_tokens()
     grant._refused.clear()
     backend.reset()
@@ -224,7 +224,7 @@ async def test_status_names_why_a_worker_cannot_renew(google):
     await connector_oauth.configure(connector_oauth.GoogleApp(
         client_id="other.apps.googleusercontent.com", client_secret=CLIENT_SECRET,
         redirect_uri="https://preview.test" + connector_oauth.CALLBACK),
-        SimpleNamespace(base_url="https://preview.test/"))
+        SimpleNamespace(base_url="https://preview.test/", scope={}))
     state = gw.status()
     assert state["problem"] == "client_changed" and "sign in to Google again" in state["message"]
     grant.forget_tokens()

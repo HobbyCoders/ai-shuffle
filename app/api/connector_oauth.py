@@ -15,6 +15,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from app.api.auth import require_admin
+from app.api.return_origin import request_origin
 from app.core import encryption
 from app.db import database
 from app.db.async_database import run_sync
@@ -64,7 +65,8 @@ def _origin(uri: str) -> str:
     return f"{parts.scheme}://{parts.netloc}"
 
 
-def _validate_redirect(uri: str, origin: str) -> None:
+def _validate_redirect(uri: str, origin: str | None) -> None:
+    # origin: request_origin(), None when this request has no trusted origin.
     parsed = urlsplit(uri)
     if (_origin(uri) != origin or parsed.path != CALLBACK or parsed.query or parsed.fragment
             or parsed.username or parsed.password
@@ -75,15 +77,16 @@ def _validate_redirect(uri: str, origin: str) -> None:
 @router.get("/status")
 async def status(request: Request, token: str = Depends(require_admin)):
     config = await run_sync(app_config)
+    origin = request_origin(request)
     return {"configured": all(config.values()), "client_id": config["client_id"],
-            "redirect_uri": config["redirect_uri"], "suggested_redirect_uri": str(request.base_url).rstrip("/") + CALLBACK,
+            "redirect_uri": config["redirect_uri"], "suggested_redirect_uri": origin + CALLBACK if origin else "",
             "environment_managed": any(os.getenv(k) for k in ("SHUFFLE_GOOGLE_CLIENT_ID", "SHUFFLE_GOOGLE_CLIENT_SECRET", "SHUFFLE_GOOGLE_REDIRECT_URI"))}
 
 
 @router.put("/app")
 async def configure(data: GoogleApp, request: Request, token: str = Depends(require_admin)):
     try:
-        _validate_redirect(data.redirect_uri, str(request.base_url).rstrip("/"))
+        _validate_redirect(data.redirect_uri, request_origin(request))
         if any(os.getenv(k) for k in ("SHUFFLE_GOOGLE_CLIENT_ID", "SHUFFLE_GOOGLE_CLIENT_SECRET", "SHUFFLE_GOOGLE_REDIRECT_URI")):
             raise ValueError("Google app settings are managed by this host's environment")
         def persist():
@@ -105,7 +108,7 @@ async def start(data: StartAccount, request: Request, token: str = Depends(requi
         config = await run_sync(app_config)
         if not all(config.values()):
             raise ValueError("An administrator must configure a Google OAuth app for this installation first")
-        _validate_redirect(config["redirect_uri"], str(request.base_url).rstrip("/"))
+        _validate_redirect(config["redirect_uri"], request_origin(request))
         await run_sync(require_installed, "gmail")
         if data.connector_id:
             row = await run_sync(database.get_connector, data.connector_id)
@@ -179,7 +182,7 @@ async def callback(request: Request, state: str = "", code: str = "", error: str
     browser = request.cookies.get("gmail_oauth_" + state[:16], "")
     if (not pending or pending["expires"] <= time.monotonic() or not browser
             or not secrets.compare_digest(hashlib.sha256(browser.encode()).hexdigest(), pending["browser"])
-            or _origin(str(request.url)) != _origin(pending["app"]["redirect_uri"])):
+            or request_origin(request) != _origin(pending["app"]["redirect_uri"])):
         raise HTTPException(400, "This Google sign-in has expired or belongs to another browser. Start again from Plugins.")
     # Consume before any network or database await. Replays cannot create accounts.
     del _pending[state]

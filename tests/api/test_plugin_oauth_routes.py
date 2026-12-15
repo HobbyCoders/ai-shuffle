@@ -715,6 +715,44 @@ async def test_a_plain_http_lan_address_cannot_use_a_shipped_client(app, store, 
         assert "Signed in to example" in page.text and ',"http://localhost:8000");' in page.text
 
 
+def _through_tunnel(app, *, host_ok: bool = True):
+    """``app`` reached through the managed HTTPS connection: TLS ends at the
+    tunnel, so the request's own scheme stays http and only
+    ``shuffle.forwarded_https`` (set by serve.py) says otherwise."""
+    async def asgi(scope, receive, send):
+        if scope["type"] == "http":
+            scope = dict(scope, client=("127.0.0.1", 50000), **{"shuffle.forwarded_https": True})
+        await app(scope, receive, send)
+    return AsyncClient(transport=ASGITransport(asgi),
+                       base_url="http://worker-1.example.test" if host_ok else "http://attacker.example")
+
+
+async def test_the_managed_https_connection_returns_to_its_verified_origin(app, store, plugin, provider,
+                                                                          monkeypatch):
+    from app.core import managed_connection
+
+    tunnel = "https://worker-1.example.test"
+    monkeypatch.setattr(managed_connection, "_url", tunnel)
+    async with _through_tunnel(app) as client:
+        await _configure(client)
+        status = (await client.get("/api/v1/plugins/oauth/status", params={"plugin": PLUGIN})).json()
+        assert status["redirect_uri"] == tunnel + api.CALLBACK
+        response = await _start_raw(client)
+        assert response.status_code == 200, response.text
+        started = response.json()
+        assert started["redirect_uri"] == tunnel + api.CALLBACK and started["return_origin"] == tunnel
+        assert "secure" in _cookie(response)[1].lower()
+        page = await client.get(api.CALLBACK, params={"state": _query(started["authorization_url"])["state"],
+                                                      "code": CODE},
+                                headers={"Cookie": _cookie(response)[0]})
+        assert page.status_code == 200 and "Signed in to example" in page.text
+    # Another Host through the tunnel listener has no return address.
+    async with _through_tunnel(app, host_ok=False) as client:
+        response = await _start_raw(client, headers={"x-forwarded-host": "worker-1.example.test"})
+        assert response.status_code == 400
+        assert response.json()["detail"] == plugin_oauth._MESSAGES["invalid_redirect"]
+
+
 async def test_a_misconfigured_account_origin_cannot_use_a_shipped_client(app, store, plugin, provider, hub,
                                                                           monkeypatch):
     plugin.manifest = _manifest(client_id="shipped-1")
