@@ -192,7 +192,7 @@ describe('voice owner lifecycle', () => {
 		expect(api.hangupVoiceCall).toHaveBeenCalledWith('owner', 'provider-closed');
 		expect(console.info).toHaveBeenCalledWith('[voice] call ended:', 'provider-closed');
 	});
-	it('streams a direct Astra control call without WebRTC, typed attachments or a reconnect', async () => {
+	it('streams typed corrections to direct Astra without WebRTC, attachments or a reconnect', async () => {
 		const { openVoiceAudioStream } = await import('./voiceAudioStream');
 		api.prepareConversationCall.mockResolvedValueOnce({ client_secret: '', model: 'gpt-6.3-astra' });
 		await startCallForSession('owner', { attach: true, computerControl: true });
@@ -200,7 +200,10 @@ describe('voice owner lifecycle', () => {
 		expect(get(voiceCallState)).toMatchObject({ status: 'live', computerControl: true, model: 'gpt-6.3-astra' });
 		expect(vi.mocked(openVoiceAudioStream).mock.calls[0].slice(5)).toEqual([false, true]);
 		expect(api.attachVoiceCall).not.toHaveBeenCalled();
-		expect(() => sendVoiceText('owner', 'draft')).toThrow('does not support text or attachments');
+		expect(await sendVoiceText('owner', 'Use the second tab')).toBe(true);
+		expect(streamed.sendText).toHaveBeenCalledWith('Use the second tab');
+		expect(() => sendVoiceText('owner', 'draft', { paths: ['/uploads/file.txt'] })).toThrow('Remove attachments');
+		expect(streamed.sendText).toHaveBeenCalledOnce();
 		streamHandlers.current!.closed('Dropped', 'connection-dropped');
 		await vi.waitFor(() => expect(get(voiceCallState).status).toBe('error'));
 		expect(openVoiceAudioStream).toHaveBeenCalledTimes(1);

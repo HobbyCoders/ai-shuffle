@@ -362,7 +362,7 @@
 		</SettingRow>
 		<SettingRow
 			id="security.live"
-			hint="On this Windows PC, turn on Computer use and Voice calls. In a new or existing local chat, click Control computer and speak. The agent can see your screen and use your mouse and keyboard across apps without asking at each step. End the call to stop control."
+			hint="On this Windows PC, turn on Computer use and Voice calls. In a new or existing local chat, click Control computer. Speak or type corrections during the call. The agent can see your screen and use your mouse and keyboard across apps without asking at each step. End the call to stop control."
 			expanded={liveOpen ? livePanel : undefined}
 			wrapHint
 		>

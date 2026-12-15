@@ -53,7 +53,7 @@ await runJourney({
 			await controls.getByText(/across apps without asking/).first().waitFor();
 			expect(await button('Open Live bar').count() === 0, 'single-window controls are secondary');
 			await button('About Control computer').click();
-			await page.getByText(/GPT 6.3 Astra.*speech and screen snapshots directly/).first().waitFor();
+			await page.getByText(/GPT 6.3 Astra.*microphone audio and desktop snapshots taken at regular intervals.*directly to Astra.*text in chat.*Other models and providers use a voice assistant/).first().waitFor();
 			await page.keyboard.press('Escape');
 			await mark('Show single-window controls');
 			await controls.getByRole('button', { name: /Single window/ }).click();
