@@ -1,6 +1,6 @@
 /**
- * The composer's circles: attach left of the text; dictate, then one slot
- * with PC control and Talk when empty, Send once there is text, then
+ * The composer's circles: attach left of the text; dictate, Control computer,
+ * then one slot with Talk when empty, Send once there is text, then
  * Stop while work runs. Attach, dictate and the call are not in the controls
  * row any more.
  */
@@ -62,12 +62,12 @@ function startTurn(sessionId = 'local-working') {
 describe('Talk turns into Send', () => {
 	it('shows Talk, not Send, in an empty composer, and Send once there is text', async () => {
 		const { container } = render(ChatInput);
-		const empty = ['Start voice input', 'Talk & control this PC options', 'Start a call in a new conversation'];
+		const empty = ['Start voice input', 'Control computer', 'Start a call in a new conversation'];
 		await waitFor(() => expect(circles(container)).toEqual(empty));
 		expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
 
 		await type(container, 'Fix the flaky test');
-		await waitFor(() => expect(circles(container)).toEqual(['Start voice input', 'Send']));
+		await waitFor(() => expect(circles(container)).toEqual(['Start voice input', 'Control computer', 'Send']));
 		expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(false);
 		// Talk stays mounted (hidden), so a keystroke never tears down a starting call.
 		expect(container.querySelector('.talk-slot[hidden] .call-circle')).toBeTruthy();

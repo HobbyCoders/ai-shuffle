@@ -162,7 +162,7 @@
 		<span>Windows PC</span>
 		<SelectField label="Live worker" options={workers} bind:value={device} onchange={refresh} />
 	</div>
-	{#if directoryError}<p class="st-msg err" role="alert">Could not list paired workers. Reopen Live controls to retry.</p>{/if}
+	{#if directoryError}<p class="st-msg err" role="alert">Could not list paired workers. Reopen Single window to retry.</p>{/if}
 	<p class="st-note">
 		{#if device}Paired workers need HTTPS.{' '}{/if}With the bar open, focus a window on the PC and press <kbd>{snapshot?.shortcut || 'Ctrl+Alt+Space'}</kbd> to pin it.
 		Exact control names work locally. Broader requests use your ChatGPT subscription and send the visible part of the window and its controls to ChatGPT. Hide sensitive information first.

@@ -20,6 +20,7 @@
  * and account boundaries invalidate that cache; mounted editors refresh safely.
  */
 
+import { ASTRA_CONTROL_MODEL } from '$lib/constants/voice-engines';
 import { apiBase, withAuth } from './runtime';
 import { api, type ApiError } from './client';
 import { invalidateSttCapability } from '$lib/services/sttStream';
@@ -32,6 +33,7 @@ import { sessionOwnerBoundary, sessionOwnerEpoch } from '$lib/stores/session-own
 
 /** Labels for current and already-pinned legacy calls, not model choices. */
 const voiceModelLabels: Record<string, string> = {
+ [ASTRA_CONTROL_MODEL]: 'GPT 6.3 Astra',
  'gpt-live-1': 'GPT Live 1',
  'gpt-live-1.1': 'GPT-Live-1.1',
  'grok-voice-latest': 'Grok Voice',
@@ -330,8 +332,9 @@ export function getVoiceComputerControl(signal: AbortSignal) {
 }
 
 /** Bind a new call to a permitted conversation using the current voice settings; never alter its text context. */
-export function prepareConversationCall(sessionId: string): Promise<VoiceSessionCreated> {
-	return api.post<VoiceSessionCreated>(`/voice/sessions/${encodeURIComponent(sessionId)}/attach`, {});
+export function prepareConversationCall(sessionId: string, computerControl = false): Promise<VoiceSessionCreated> {
+	return api.post<VoiceSessionCreated>(`/voice/sessions/${encodeURIComponent(sessionId)}/attach`,
+		computerControl ? { computer_control: true } : {});
 }
 
 // ============================================================================

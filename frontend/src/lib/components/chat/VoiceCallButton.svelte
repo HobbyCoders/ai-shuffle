@@ -6,6 +6,7 @@
 	import { AudioLines, MonitorCog } from 'lucide-svelte';
 	import { activeSession } from '$lib/stores/active-session';
 	import { sessions } from '$lib/stores/app-data.svelte';
+	import { isLocalRunner, workerInstalls } from '$lib/stores/worker-presence';
 	import { getVoiceComputerControl, isVoiceEnabled } from '$lib/api/voice';
 	import { confirmCallReplacement, startCallForSession, voiceCallState, isCallSurfaceActive } from '$lib/services/voiceCall';
 	import { reportCallStartFailure } from '$lib/services/voiceCallOutcome';
@@ -29,9 +30,14 @@
 		 * place when it does not.
 		 */
 		available?: boolean;
+		showTalk?: boolean;
+		controlVisible?: boolean;
 	}
 
-	let { disabled = false, disabledReason = null, variant = 'icon', agentName = null, available = $bindable(false) }: Props = $props();
+	let {
+		disabled = false, disabledReason = null, variant = 'icon', agentName = null,
+		available = $bindable(false), showTalk = true, controlVisible = $bindable(false)
+	}: Props = $props();
 
 	let voiceEnabled = $state(false);
 	let startingVoice = $state(false);
@@ -45,7 +51,9 @@
 	// A conversation another worker runs takes a call too: the call runs here
 	// and forwards to that worker (#700).
 	const permittedSurface = $derived(freshComposer || (!sessionRow?.hidden && !sessionRow?.parent_session_id));
-	const show = $derived(voiceEnabled && permittedSurface && !isCallSurfaceActive($voiceCallState, $activeSession.sessionId));
+	const canCallHere = $derived(permittedSurface && !isCallSurfaceActive($voiceCallState, $activeSession.sessionId));
+	const show = $derived(voiceEnabled && canCallHere);
+	const showControl = $derived(variant === 'circle' && canCallHere && !legacyVoice);
 	// Every conversation takes a call at any time, even while it works (see
 	// callBusyReason); only one whose worker is offline is refused.
 	const blockedReason = $derived(
@@ -60,6 +68,7 @@
 	);
 	$effect(() => {
 		available = show;
+		controlVisible = showControl;
 	});
 	// On a touch screen the tooltip never shows, so the blocked button stays
 	// tappable (aria-disabled) and a tap says why.
@@ -70,63 +79,53 @@
 		voiceEnabled = await isVoiceEnabled();
 	});
 
-	const controlLabel = 'Talk & control this PC';
+	const controlScope = 'Start a microphone call. The agent can see your screen and use your mouse and keyboard across apps without asking at each step. End the call to stop control.';
 	const controlDescription = $props.id();
 	const conversation = $derived($activeSession.sessionId);
-	const localChat = $derived(!legacyVoice && !(freshComposer ? $activeSession.deviceIntent : sessionRow?.is_remote));
-	let controlMenu = $state<HTMLSpanElement>();
-	let trigger = $state<HTMLButtonElement>();
-	let expanded = $state(false);
-	let capability = $state<{ available: boolean; reason: string } | null>(null);
-	const unavailable = 'PC control is unavailable on this worker.';
+	const runner = $derived(freshComposer ? $activeSession.deviceIntent?.id : null);
+	const remote = $derived(freshComposer
+		? !isLocalRunner($workerInstalls, runner)
+		: ($activeSession.isRemote || sessionRow?.is_remote));
+	const controlBlocked = $derived(blockedReason ?? (remote
+		? 'Use a chat running on this PC to control the computer.'
+		: !voiceEnabled ? 'Turn on Voice calls in Settings > Voice to control the computer.' : null));
 
-	// A different conversation must never inherit an open menu or its eligibility.
+	// Only the explicit press checks PC access. Never carry a pending request
+	// over to another chat or runner, or fall back to plain Talk on refusal.
+	let check: AbortController | undefined;
 	$effect(() => {
 		conversation;
-		if (!controlMenu) return;
-		return () => { expanded = false; };
-	});
-	$effect(() => {
-		if (!expanded || !controlMenu) return;
-		const request = new AbortController();
-		const { signal } = request;
-		capability = null;
-		getVoiceComputerControl(signal).then(result => {
-			if (signal.aborted) return;
-			capability = result?.available === true
-				? result : { available: false, reason: result?.reason || unavailable };
-		}).catch(() => {
-			if (!signal.aborted) capability = { available: false, reason: unavailable };
-		});
-		const outside = (event: Event) => {
-			if (!controlMenu?.contains(event.target as Node)) expanded = false;
-		};
-		document.addEventListener('pointerdown', outside, { signal });
-		document.addEventListener('focusin', outside, { signal });
-		document.addEventListener('keydown', event => {
-			if (event.key !== 'Escape') return;
-			event.preventDefault();
-			expanded = false;
-			trigger?.focus();
-		}, { signal });
-		return () => request.abort();
+		runner;
+		showControl;
+		return () => check?.abort();
 	});
 
 	async function startVoiceCall(computerControl = false) {
-		if (computerControl && (!localChat || !expanded || !capability?.available)) return;
-		if (blockedReason) {
-			if (touch) explainBlockedCall(blockedReason);
-			return;
-		}
 		if (startingVoice) return;
-		expanded = false;
 		startingVoice = true;
 		let sessionId = $activeSession.sessionId;
 		try {
+			if (computerControl) {
+				check = new AbortController();
+				const { signal } = check;
+				voiceEnabled = await isVoiceEnabled();
+				if (signal.aborted || !showControl) return;
+				if (controlBlocked) return explainBlockedCall(controlBlocked);
+				const capability = await getVoiceComputerControl(signal).catch(() => null);
+				if (signal.aborted || !showControl) return;
+				if (controlBlocked) return explainBlockedCall(controlBlocked);
+				if (capability?.available !== true) {
+					return explainBlockedCall(capability?.reason || 'PC control is unavailable on this worker.');
+				}
+			} else if (blockedReason) {
+				if (touch) explainBlockedCall(blockedReason);
+				return;
+			}
 			if (!sessionId) {
 				// Settle a call running elsewhere before anything is created, so
 				// declining leaves no new session behind.
 				if (!(await confirmCallReplacement(null))) return;
+				if (computerControl && (check?.signal.aborted || controlBlocked)) return;
 				// Errors surface where a failed first send shows them.
 				sessionId = await activeSession.startSessionWithoutPrompt();
 				if (!sessionId) return;
@@ -139,43 +138,40 @@
 			console.error('[voice] call start failed:', e);
 			reportCallStartFailure(e, sessionId);
 		} finally {
+			check = undefined;
 			startingVoice = false;
 		}
 	}
 </script>
 
-{#if show && variant === 'circle'}
-	{#if localChat}
-		<span class="control-menu" bind:this={controlMenu}>
-			<button type="button" class="control-trigger" bind:this={trigger}
-				aria-label={controlLabel + ' options'} title={controlLabel}
-				aria-expanded={expanded} disabled={startingVoice} onclick={() => expanded = !expanded}>
-				<MonitorCog size={17} aria-hidden="true" />
-			</button>
-			{#if expanded}
-				<span class="control-options">
-					<span id={controlDescription}>For this call only, the agent can see your screen and operate across apps without asking at each step. End the call to stop control.</span>
-					<span role="status">{blockedReason ?? (capability ? capability.reason : 'Checking availability…')}</span>
-					<button type="button" aria-describedby={controlDescription} disabled={!!blockedReason || !capability?.available || startingVoice}
-						onclick={() => startVoiceCall(true)}>{controlLabel}</button>
-				</span>
-			{/if}
-		</span>
-	{/if}
-	<button
-		type="button"
-		class="call-circle"
-		class:starting={startingVoice}
-		class:blocked={!!blockedReason}
-		onclick={() => startVoiceCall()}
-		disabled={(!!blockedReason && !touch) || startingVoice}
-		aria-disabled={blockedReason ? 'true' : undefined}
-		aria-busy={startingVoice || undefined}
-		aria-label={label}
-		title={blockedReason ?? label}
-	>
-		<AudioLines size={17} strokeWidth={1.9} aria-hidden="true" />
+{#if showControl}
+	<button type="button" class="control-trigger"
+		aria-label="Control computer" aria-describedby={controlDescription}
+		title={controlBlocked ?? controlScope} aria-disabled={controlBlocked ? 'true' : undefined}
+		disabled={startingVoice} aria-busy={startingVoice || undefined}
+		onclick={() => startVoiceCall(true)}>
+		<MonitorCog size={17} aria-hidden="true" />
+		<span>Control<span class="control-object">{' '}computer</span></span>
+		<span id={controlDescription} class="sr-only">{controlBlocked ?? controlScope}</span>
 	</button>
+{/if}
+{#if show && variant === 'circle'}
+	<span class="talk-slot" hidden={!showTalk}>
+		<button
+			type="button"
+			class="call-circle"
+			class:starting={startingVoice}
+			class:blocked={!!blockedReason}
+			onclick={() => startVoiceCall()}
+			disabled={(!!blockedReason && !touch) || startingVoice}
+			aria-disabled={blockedReason ? 'true' : undefined}
+			aria-busy={startingVoice || undefined}
+			aria-label={label}
+			title={blockedReason ?? label}
+		>
+			<AudioLines size={17} strokeWidth={1.9} aria-hidden="true" />
+		</button>
+	</span>
 {:else if show}
 	<button
 		type="button"
@@ -193,29 +189,36 @@
 {/if}
 
 <style>
-	.control-menu { display: contents; }
+	.talk-slot { display: contents; }
+	.talk-slot[hidden] { display: none; }
 	.control-trigger {
-		display: grid; place-items: center; width: 32px; height: 32px;
-		border: none; background: transparent; color: var(--muted-foreground);
-		border-radius: var(--composer-btn-radius, 50%); cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 6px;
+		height: 32px;
+		padding: 0 10px;
+		border: 1px solid var(--border);
+		border-radius: min(16px, var(--composer-btn-radius));
+		background: transparent;
+		color: var(--foreground);
+		font-size: 12px;
+		font-weight: 500;
+		white-space: nowrap;
+		cursor: pointer;
 	}
-	.control-trigger:hover, .control-trigger[aria-expanded='true'] { background: var(--muted); color: var(--foreground); }
-	.control-options {
-		position: absolute; right: 0; bottom: calc(100% + 8px);
-		display: grid; gap: 10px; width: min(284px, calc(100vw - 56px));
-		padding: 14px; font-size: 13px; line-height: 1.45; white-space: normal; overflow-wrap: anywhere;
-		background: var(--popover); color: var(--popover-foreground);
-		border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-l);
+	.control-trigger:hover:not(:disabled) { background: var(--hover-overlay); }
+	.control-trigger:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+	.control-trigger[aria-disabled='true'] { color: var(--muted-foreground); cursor: help; }
+	.control-trigger:disabled { opacity: 0.6; cursor: wait; }
+	:global(.phone-composer) .control-trigger { height: 40px; }
+	:global(.phone-composer) .control-object { display: none; }
+	:global(.phone-composer .send-cluster:has(.stop-btn, .expanded, .transcribing, .preparing)) .control-trigger {
+		width: 40px;
+		padding: 0;
+		border-radius: var(--composer-btn-radius);
 	}
-	.control-options [role='status'] { color: var(--muted-foreground); }
-	.control-options [role='status']:empty { display: none; }
-	.control-options button {
-		min-height: 40px; border: none; border-radius: var(--radius); font-weight: 600;
-		background: var(--action); color: var(--action-foreground); cursor: pointer;
-	}
-	.control-options button:hover:not(:disabled) { background: var(--action-hover); }
-	.control-menu button:disabled { opacity: 0.55; cursor: not-allowed; }
-	.control-menu button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+	:global(.phone-composer .send-cluster:has(.stop-btn, .expanded, .transcribing, .preparing)) .control-trigger > span:not(.sr-only) { display: none; }
 
 	/* Same footprint as the VoiceRecorder's .voice-btn so the three actions
 	   (call, STT, send) read as one cluster — primary accent so it reads as a

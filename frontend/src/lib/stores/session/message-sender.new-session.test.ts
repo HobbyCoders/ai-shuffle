@@ -23,6 +23,10 @@ import type { InternalMutableState } from './ws-message-handlers';
 import { classifyChatSurface, type ChatSurface } from '$lib/components/layout/chat-empty-state';
 import { feedController } from './v2/feed-controller';
 
+vi.mock('../worker-presence', async importOriginal => ({
+	...await importOriginal<typeof import('../worker-presence')>(),
+	workerInstalls: (await import('svelte/store')).readable([{ id: 'here', is_self: true }])
+}));
 vi.mock('$lib/services/voiceCall', () => ({ isCallActiveFor: vi.fn(() => false), sendVoiceText: vi.fn() }));
 vi.mock('$lib/services/voiceExecutionContext', () => ({ persistVoiceContext: vi.fn(async () => {}), voiceContextFor: vi.fn(() => ({})) }));
 vi.mock('$lib/api/git', () => ({
@@ -149,6 +153,11 @@ describe('newSessionWorker', () => {
 	it('is this worker unless the composer picked another one', () => {
 		expect(newSessionWorker({ sessionId: null, deviceIntent: null })).toEqual({ isRemote: false, ownerDeviceName: null, createdFromComposer: true });
 		expect(newSessionWorker({ sessionId: null, deviceIntent: PICK })).toEqual({ isRemote: true, ownerDeviceName: 'Other worker', createdFromComposer: true });
+	});
+
+	it('keeps a saved pick of this worker local when a call creates the chat', () => {
+		expect(newSessionWorker({ sessionId: null, deviceIntent: { id: 'here', name: 'Local' } }))
+			.toEqual({ isRemote: false, ownerDeviceName: null, createdFromComposer: true });
 	});
 
 	it('says nothing about a bound session (its row and /live own that)', () => {

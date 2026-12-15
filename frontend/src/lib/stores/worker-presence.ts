@@ -93,6 +93,11 @@ export function matches(install: Install, id: string): boolean {
 	return install.id === id || install.device_id === id || install.legacy_instance_id === id;
 }
 
+/** A saved Runs on pick can name this worker by either device or instance id. */
+export function isLocalRunner(installs: Install[] | null, id?: string | null): boolean {
+	return !id || !!installs?.some(worker => worker.is_self && matches(worker, id));
+}
+
 /**
  * Presence of one worker, looked up by any of its ids, else by its display
  * name. `null` means unknown: not loaded yet, or not in the registry.
