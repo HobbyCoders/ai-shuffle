@@ -523,7 +523,7 @@ class ComProvider:
             return None
         return self._element(el, cached=True), el
 
-    def perform(self, handle, route, value=None):
+    def perform(self, handle, route, value=None, *, before_input=None):
         U = self.UIA
         iface = {"invoke": U.IUIAutomationInvokePattern, "toggle": U.IUIAutomationTogglePattern,
                  "select": U.IUIAutomationSelectionItemPattern,
@@ -535,6 +535,10 @@ class ComProvider:
             raise ActionError("UNSUPPORTED_CAPABILITY",
                               f"The element no longer supports {route}. " + FALLBACK)
         pattern = unknown.QueryInterface(iface)
+        # Pattern lookup can block in another process. Live must revalidate the
+        # window, pixels and stop token *after* that lookup, before dispatch.
+        if before_input is not None:
+            before_input()
         if route == "invoke":
             pattern.Invoke()
         elif route == "toggle":
@@ -622,7 +626,8 @@ def act(backend: Backend, hwnd: int, stored: Element, *, route_for: Callable[[El
     """Re-resolve ``stored`` in its window, verify it is the same target, then
     run its pattern action. Returns route "mouse" without acting when the
     caller should click its centre instead."""
-    state = {"dispatched": False}
+    state = {"dispatched": False, "expired": False}
+    dispatch_lock = threading.Lock()
 
     def run(provider: Provider) -> ActResult:
         found = provider.find(hwnd, stored.runtime_id)
@@ -642,10 +647,25 @@ def act(backend: Backend, hwnd: int, stored: Element, *, route_for: Callable[[El
             return ActResult("mouse", current, None)
         if not current.enabled:
             raise ActionError("ACTION_FAILED", "The element is disabled. Nothing was done.")
-        check()  # last stop check before anything reaches the app
-        state["dispatched"] = True
-        on_dispatch()
-        provider.perform(handle, route, value)
+        check()
+
+        def dispatch():
+            if state["expired"]:
+                raise Aborted()
+            check()
+            on_dispatch()
+            check()
+            # A blocked COM lookup can finish long after its caller timed out.
+            with dispatch_lock:
+                if state["expired"]:
+                    raise Aborted()
+                state["dispatched"] = True
+
+        if isinstance(provider, ComProvider):
+            provider.perform(handle, route, value, before_input=dispatch)
+        else:
+            dispatch()
+            provider.perform(handle, route, value)
         try:
             after = provider.read(handle)
         except Exception:
@@ -653,6 +673,8 @@ def act(backend: Backend, hwnd: int, stored: Element, *, route_for: Callable[[El
         return ActResult(route, current, after)
 
     def timed_out() -> ActionError:
+        with dispatch_lock:
+            state["expired"] = True
         if state["dispatched"]:
             return ActionError(
                 "EXECUTION_OUTCOME_UNKNOWN",

@@ -421,6 +421,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        await computer_use.desktop_live.shutdown()
         # A retired query's HTTP owner may already be gone. Let its isolated
         # finalizer use the remaining absolute drain deadline before DB teardown.
         from app.core import query_shutdown
