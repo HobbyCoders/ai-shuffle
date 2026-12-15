@@ -78,6 +78,35 @@ def delegate(monkeypatch):
     return handoff
 
 
+@pytest.mark.parametrize("late", ["Yeah.", "How’s it going?"])
+async def test_old_caption_cannot_release_a_newer_microphone_hold(late):
+    call = stream()
+    for _ in range(2):
+        call.count_mic(b"\x01\x00" * 50)
+        call.count_mic(bytes(100))
+    deadline = call._control_wait_until
+    assert deadline > 0
+    await call.caption("user", late)
+    call._settle_control(call.lease.revision)
+    assert not call.lease.events
+    assert call._control_wait_until >= deadline
+    if late.endswith("?"):
+        call.progress = SimpleNamespace(submitted=AsyncMock())
+        call.settling = ["status"]
+        call.settle_speech = AsyncMock()
+        call.answer_status = AsyncMock()
+        await call.dispatch_when_settled()
+        call.answer_status.assert_awaited_once()
+        call._settle_control(call.lease.revision)
+        assert not call.lease.events
+        call.progress = None
+    await call.caption("user", " No, wait, don't save.")
+    call._control_wait_until = 0.0
+    call._settle_control(call.lease.revision)
+    assert not call.lease.events
+    await call.close()
+
+
 async def test_control_does_not_treat_late_transcript_as_noise():
     call = stream()
     call.count_mic(b"\x01\x00" * 50)

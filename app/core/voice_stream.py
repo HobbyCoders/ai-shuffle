@@ -752,11 +752,13 @@ class VoiceStream:
         # Delegation advances delegated_seq before the storage write. Do not
         # mistake a command in that gap for an empty noise-only utterance.
         self._control_from_seq = self.delegated_seq
-        # No caption yet is not a noise verdict. Live may transcribe the
-        # caller after its own reply. Keep the longer unanswered-speech hold
-        # until actual caller words replace this timer, even across silence.
-        self._control_wait_until = time.monotonic() + HOLD_UNANSWERED_S if noise else 0.0
-        self._control_settle_after(HOLD_UNANSWERED_S if noise else SETTLE_QUIET_S, self.lease.revision)
+        # Captions have no reliable correspondence to the latest mic onset.
+        # Only audio can move the hold deadline; a late aside from a previous
+        # utterance must never shorten it. Real corrections use delivery instead.
+        if noise:
+            self._control_wait_until = time.monotonic() + HOLD_UNANSWERED_S
+        delay = max(SETTLE_QUIET_S, self._control_wait_until - time.monotonic())
+        self._control_settle_after(delay, self.lease.revision)
 
     def _control_settle_after(self, delay: float, revision: int) -> None:
         if self._control_timer:
@@ -1195,8 +1197,11 @@ class VoiceStream:
                     await self.run_delegation(ids[0], entries)
                     return
                 revision = next((e["speech_revision"] for e in reversed(entries) if "speech_revision" in e), None)
-                if revision is not None:
-                    self.lease.continue_work(revision)
+                if revision == self.lease.revision:
+                    # This handoff consumed only asides. The same quiet check
+                    # still applies: the question's caption may itself be late.
+                    self._control_from_seq = self.delegated_seq
+                    self._control_settle_after(SETTLE_QUIET_S, revision)
             if already_told:
                 # check_work answered this caller turn's status question (and
                 # spent its words): close the handoff quietly.
@@ -1492,8 +1497,7 @@ class VoiceStream:
             # first voiced frame, not every sample of a continuous utterance.
             if now - self._last_voiced_at >= SETTLE_QUIET_S:
                 self._control_pause(noise=True)
-            if self._control_wait_until:
-                self._control_wait_until = now + HOLD_UNANSWERED_S
+            self._control_wait_until = now + HOLD_UNANSWERED_S
             self._last_voiced_at = now
         seconds = len(data) / 48_000
         self.mic_voiced_s += seconds
