@@ -305,7 +305,8 @@ async def conversation_model(row):
 async def delegate_to_selected_model(session_id: str, transcript: str, on_submitted=None, *,
                                      spoken: str | None = None, command: str | None = None,
                                      caller: str | None = None, uploads: dict | None = None,
-                                     lease=None, direct_provider: str | None = None) -> str:
+                                     lease=None, direct_provider: str | None = None,
+                                     direct_text: bool = False) -> str:
     """Hand one voice request to the conversation's chat agent.
 
     ``spoken`` is the caller's own words when ``transcript`` is a context
@@ -388,7 +389,7 @@ async def delegate_to_selected_model(session_id: str, transcript: str, on_submit
     # It is never the owner's own answer to an assistant_confirm question;
     # turn_manager skips it, and spoken approvals are decided from the caller's
     # audio transcript by app.core.voice_approval instead.
-    payload: dict = {"user_message_already_recorded": True, turn_manager.VOICE_DELEGATION: True,
+    payload: dict = {"user_message_already_recorded": not direct_text, turn_manager.VOICE_DELEGATION: True,
                      VOICE_INSTRUCTIONS: instructions, **(uploads or {})}
     # The delegated turn runs as the key that owns the session, never as the
     # owner (a key may open the audio socket on its own session).
@@ -1371,6 +1372,9 @@ class VoiceStream:
                 upload_transfer.lift_send_uploads, local, row.get("project_id"), self.session_id)
         return recorded, "", uploads
 
+    async def direct_correction(self, text: str) -> bool:
+        return False
+
     async def receive_text(self, raw: str):
         """Admit user input only, never browser-supplied provider/tool events."""
         import re
@@ -1400,6 +1404,19 @@ class VoiceStream:
             await self.emit({"type": "text.rejected", "id": identity, "message": message})
         if not text or len(event["text"].encode("utf-8")) > MAX_TEXT_BYTES:
             await reject("Voice messages must contain text and be at most 16,000 bytes. Your draft has been kept.")
+            return
+        if getattr(self.lease, "direct", False):
+            if event.get("upload_paths") or event.get("upload_references"):
+                await reject("Send attachments after ending computer control. Your draft has been kept.")
+                return
+            if identity not in self.typed_ids:
+                if not await self.direct_correction(text):
+                    await reject("Could not send the correction. Your draft has been kept.")
+                    return
+                self.typed_ids[identity] = None
+                while len(self.typed_ids) > MAX_TYPED_IDS:
+                    del self.typed_ids[next(iter(self.typed_ids))]
+            await self.emit({"type": "text.accepted", "id": identity})
             return
         if not self.is_live or (self.options.get("delegation_type", "client") == "responses" and not self.config.get("conversation_surface")):
             await reject("This voice engine does not support text or attachments. End the call to send your draft in chat.")

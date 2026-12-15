@@ -47,10 +47,12 @@ def _availability(request, row=None) -> str:
 
 
 async def capability(request) -> dict:
+    from app.core import owner_auth
     from app.db.async_database import run_sync
 
     reason = await run_sync(_availability, request)
-    return {"available": not reason, "reason": reason}
+    return {"available": not reason, "reason": reason,
+            "local_windows": sys.platform == "win32" and owner_auth.loopback_request(request)}
 
 
 async def start(request, row: dict) -> Lease:
@@ -93,6 +95,12 @@ class Lease:
         self.apps: set[str] = set()
         # Direct audio is delivered transiently, after the queue's text marker.
         self.direct = False
+        self.last_stop = -1
+
+    def recording(self, epoch: int) -> bool:
+        with _lock:
+            return (self is _call and self.direct and self.last_stop == epoch
+                    and self.revision > self.last_stop)
 
     def require_current(self, revision: int) -> None:
         with _lock:
@@ -245,6 +253,7 @@ def stop(reason: str) -> None:
         if not call:
             return
         call.revision += 1
+        call.last_stop = call.revision
         call.apps.clear()
         call.pending.clear()
         running = call.running

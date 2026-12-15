@@ -14,7 +14,7 @@ Turn on **Computer use** in **Settings → Security** and **Voice calls** in **S
 
 Try “Open Paint and draw a blue circle.” Speak again to change the request while the agent works. Press **Esc** to stop the current task. **End** stops computer control. A disconnected control call doesn't reconnect automatically.
 
-During the call, the agent can see the screen and use the mouse and keyboard across apps without asking at every step. Astra receives your speech directly after a short pause and gets a fresh screen snapshot at each model step when capture is available. It replies in chat. Other chat models use the configured voice engine to pass requests to the chat. **Talk** alone doesn't start computer control.
+During the call, the agent can see the screen and use the mouse and keyboard across apps without asking at every step. With Astra on a ChatGPT subscription, AI Shuffle samples the primary display about four times a second and keeps up to five seconds in memory. After a short pause in your speech, Astra receives the audio directly. Each model request includes up to four recent frames in time order. Brief changes can be missed. You can also type corrections. Astra replies in chat. Other models and accounts use the configured voice engine. **Talk** alone doesn't start computer control.
 
 ## Set up
 
