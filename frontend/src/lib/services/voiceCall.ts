@@ -1113,7 +1113,7 @@ export async function startCallForSession(sessionIdIn: string, options: { attach
 		// Only an explicit call action creates a normal conversation's audio binding.
 		// Historical voice sessions use the secret endpoint; starting a call there
 		// binds the current voice settings, while timed reconnects keep the call's.
-		cred = options.attach ? await prepareConversationCall(sessionIdIn) : await mintVoiceSecret(sessionIdIn, { newCall: true });
+		cred = options.attach ? await prepareConversationCall(sessionIdIn, options.computerControl) : await mintVoiceSecret(sessionIdIn, { newCall: true });
 		if (attempt !== generation) return;
 	} catch (e) {
 		if (attempt !== generation) return;

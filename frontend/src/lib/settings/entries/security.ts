@@ -57,9 +57,10 @@ export const entries: SettingEntry[] = [
 		id: 'security.live',
 		category: 'security',
 		section: 'Agent safety',
-		label: 'AI Shuffle Live',
-		hint: 'Help in one Windows window',
-		keywords: ['guide', 'assist', 'desktop', 'computer use', 'highlight', 'voice', 'dictate', 'screen', 'worker']
+		label: 'Control computer',
+		hint: 'Start a call from chat to control apps on this Windows PC.',
+		help: 'Choose GPT 6.3 Astra with your ChatGPT subscription as the chat model to send it speech and screen snapshots directly. Replies appear as text in chat. Other models use a voice assistant. Talk alone does not grant PC control. For help in one window, choose Single window and pin it in the Live bar.',
+		keywords: ['AI Shuffle Live', 'single window', 'guide', 'assist', 'desktop', 'computer use', 'highlight', 'voice', 'dictate', 'screen', 'worker']
 	},
 	{
 		id: 'security.peerTerminals',

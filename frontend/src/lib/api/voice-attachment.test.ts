@@ -11,6 +11,14 @@ describe('existing conversation call attachment', () => {
   expect(fetch).toHaveBeenNthCalledWith(1, '/api/v1/voice/sessions/home/call', expect.objectContaining({ body: '{"call_id":"first","computer_control":true}' }));
   expect(fetch).toHaveBeenNthCalledWith(2, '/api/v1/voice/sessions/home/call', expect.objectContaining({ body: '{"call_id":"next"}' }));
  });
+ it('requests computer control on attach only for the explicit call', async () => {
+  const fetch = vi.fn(async () => new Response(JSON.stringify({ model: 'gpt-6.3-astra' })));
+  vi.stubGlobal('fetch', fetch);
+  await prepareConversationCall('home', true);
+  await prepareConversationCall('home');
+  expect(fetch).toHaveBeenNthCalledWith(1, '/api/v1/voice/sessions/home/attach', expect.objectContaining({ body: '{"computer_control":true}' }));
+  expect(fetch).toHaveBeenNthCalledWith(2, '/api/v1/voice/sessions/home/attach', expect.objectContaining({ body: '{}' }));
+ });
  it('sends no agent, model, permission or project override and consumes the same-session credential', async () => {
   const reply = { session_id: 'home', client_secret: '', expires_at: null, model: 'configured-call-model', options: {} };
   const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify(reply), { status: 200 }));
