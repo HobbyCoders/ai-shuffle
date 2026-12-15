@@ -31,7 +31,8 @@ def local(monkeypatch):
     request.state.auth_token = "local-owner"
     abort.resume(SID)
     yield request
-    control.stop()
+    if control._call:
+        control._call.close()
     abort.resume(SID)
 
 
@@ -111,11 +112,62 @@ async def test_interruption_invalidates_input_until_latest_runtime_receipt(local
         assert not permit.paused and permit.info()["apps"] == ["Blender"]
         assert not lease.pending
         monkeypatch.setattr("app.mcp.computer_use.activity.active_sessions", list)
+        interrupted = lease.revision
         abort.stop_active("escape")
-        assert permit.paused
+        assert permit.paused and abort.is_stopped(SID)
         with pytest.raises(ValueError):
-            lease.require_current(lease.revision)
+            lease.require_current(interrupted)
+        # Esc stops this work, not the conversation. Only new speech in a
+        # fresh runtime can take the desktop again, never the halted turn.
+        lease.pause()
+        lease.submitted("again", lease.revision)
+        assert control.separate(live, "again")
     finally:
+        control.unbind(token)
+    abort.resume(SID)  # The normal runtime's new-turn boundary.
+    token = control.bind(runtime("again"))
+    try:
+        new = control.current(SID)
+        assert not new.paused and new.info() is None and permit.paused
+        assert new.grant(["Calculator"])["apps"] == ["Calculator"]
+    finally:
+        control.unbind(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("words", ["Okay.", "How's it going?", ""])
+async def test_non_work_speech_resumes_only_current_input(local, words):
+    from app.core.voice_models import LIVE_MODEL
+    from app.core.voice_stream import VoiceStream
+
+    lease = await control.start(local, ROW)
+    lease.submitted("first", 0)
+    live = runtime()
+    token = control.bind(live)
+    call = VoiceStream(SimpleNamespace(send_json=AsyncMock()), ROW,
+                       {"model": LIVE_MODEL, "voice": "marin", "conversation_surface": True}, "unused", 1)
+    call.lease = lease
+    try:
+        permit = control.current(SID)
+        call.count_mic(b"\x01\x00" * 20)
+        call.count_mic(bytes(40))
+        if words:
+            await call.caption("user", words)
+        assert permit.paused
+        revision = lease.revision
+        call._settle_control(revision)
+        assert not permit.paused
+        await call.caption("user", " No, remove it.")
+        call._settle_control(revision)
+        call.delegated_seq = call.transcript_seq  # A handoff waiting on its storage write.
+        call._settle_control(lease.revision)
+        assert permit.paused
+        lease.submitted("remove", lease.revision)
+        lease.pause()
+        lease.continue_work(lease.revision)
+        assert permit.paused  # No skipping a pending correction.
+    finally:
+        call.revoke_control()
         control.unbind(token)
 
 

@@ -37,6 +37,9 @@ class Lease:
     def pause(self):
         self.revision += 1
 
+    def continue_work(self, revision):
+        self.events.append(("continue", revision))
+
     def close(self):
         self.closed = True
 
@@ -199,6 +202,22 @@ async def test_sideband_matches_one_audio_response_even_if_transcript_arrives_la
     await call._maybe_service_call("text", "submit_to_chat", tool["arguments"], "response-audio")
     assert "lease" not in delegate.await_args.kwargs
     assert call.lease.revision == 1
+
+
+@pytest.mark.parametrize("late", [True, False])
+async def test_only_current_unclaimed_status_response_resumes_desktop(late):
+    call = bridge()
+    await microphone(call, "old")
+    await microphone(call, "new")
+    await call._handle_event({"type": "response.done", "response": {"id": "response-old"}})
+    assert not call.lease.events
+    words = {"type": "conversation.item.input_audio_transcription.completed",
+             "item_id": "new", "transcript": "How's it going?"}
+    done = {"type": "response.done", "response": {"id": "response-new"}}
+    await call._handle_event(done if late else words)
+    assert not call.lease.events
+    await call._handle_event(words if late else done)
+    assert call.lease.events == [("continue", 2)]
 
 
 async def test_late_sideband_response_cannot_borrow_a_new_speech_revision(delegate):

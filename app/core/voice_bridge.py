@@ -871,6 +871,7 @@ class _ControlSpeech:
         self.committed = False
         self.response_id: str | None = None
         self.claimed = False
+        self.answered = False
         self.words: asyncio.Future[str] = asyncio.get_running_loop().create_future()
 
 
@@ -1489,6 +1490,15 @@ class VoiceBridge:
         except Exception:  # noqa: BLE001 - a failed answer must not end the call
             logger.warning("Voice: spoken approval failed for %s", self.session_id, exc_info=True)
 
+    def _resume_after_aside(self, speech: _ControlSpeech) -> None:
+        # The transcript may precede or follow the response, and a handoff
+        # may be announced only in response.done's output list.
+        from app.core.voice_stream import control_aside
+
+        if (speech.answered and not speech.claimed and speech.words.done()
+                and not speech.words.cancelled() and control_aside(speech.words.result())):
+            self.lease.continue_work(speech.revision)
+
     def _track_control_speech(self, kind: str, event: dict) -> None:
         # A response can outlive its caller's speech and a transcript can
         # arrive after the function call. Never assign either to the next ask.
@@ -1508,6 +1518,7 @@ class VoiceBridge:
                 speech.committed = True
                 if not speech.words.done():
                     speech.words.set_result(_clean(event.get("transcript")))
+                    self._resume_after_aside(speech)
             elif kind == "response.created" and speech.committed and not speech.response_id:
                 speech.response_id = (event.get("response") or {}).get("id")
 
@@ -1584,6 +1595,10 @@ class VoiceBridge:
                     self._maybe_service_call(
                         item.get("call_id"), item.get("name"), item.get("arguments"), response.get("id"),
                     )
+            speech = self._control_speech
+            if speech and speech.response_id and response.get("id") == speech.response_id:
+                speech.answered = True
+                self._resume_after_aside(speech)
             usage = response.get("usage")
             usage = usage if isinstance(usage, dict) else {}
             self._accumulate_usage(usage)

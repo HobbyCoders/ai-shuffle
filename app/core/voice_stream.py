@@ -161,6 +161,13 @@ def is_noise(text: str) -> bool:
     return all(word in _NOISE_WORDS for word in re.findall(r"\w+", text.lower()))
 
 
+def control_aside(words: str) -> bool:
+    """Recognizable no-work speech only. An unclaimed command is not consent to continue."""
+    from app.core.voice_status import is_status_question
+
+    return is_noise(words) or is_backchannel(words) or is_status_question(words)
+
+
 def newest_utterance(entries) -> str:
     """The caller's newest utterance in ``entries``: their words back to the
     voice's last spoken words.
@@ -552,6 +559,8 @@ class VoiceStream:
         self.lease = None  # Held by this socket only; never recovered by session id.
         self._last_voiced_at = float("-inf")
         self._last_speech_ms = float("-inf")
+        self._control_timer: asyncio.TimerHandle | None = None
+        self._control_from_seq = 0
         # The browser reopened a dropped audio socket (``resume=1``): this is
         # the same call carrying on, so it never greets again.
         self.resumed = resumed
@@ -730,7 +739,36 @@ class VoiceStream:
             async with self.send_lock:
                 await self.websocket.send_json(event)
 
+    def _control_pause(self, *, noise=False) -> None:
+        self.lease.pause()
+        # Delegation advances delegated_seq before the storage write. Do not
+        # mistake a command in that gap for an empty noise-only utterance.
+        self._control_from_seq = self.delegated_seq
+        self._control_settle_after(SETTLE_MAX_S if noise else SETTLE_QUIET_S, self.lease.revision)
+
+    def _control_settle_after(self, delay: float, revision: int) -> None:
+        if self._control_timer:
+            self._control_timer.cancel()
+        self._control_timer = asyncio.get_running_loop().call_later(delay, self._settle_control, revision)
+
+    def _settle_control(self, revision: int) -> None:
+        # The provider doesn't necessarily emit a response for a cough or
+        # acknowledgement. Wait out continuous audio and classify the whole
+        # utterance, not its first caption ("okay ... no, remove that").
+        if self.closed or self.lease is None or self.lease.revision != revision:
+            return
+        if time.monotonic() - self._last_voiced_at < SETTLE_QUIET_S or getattr(self, "speech_active", False):
+            self._control_settle_after(SETTLE_QUIET_S, revision)
+            return
+        words = newest_utterance([e for e in self.transcript
+                                  if e["seq"] > self._control_from_seq and not e.get("typed")])
+        if not self.settling and control_aside(words):
+            self.lease.continue_work(revision)
+
     def revoke_control(self) -> None:
+        if self._control_timer:
+            self._control_timer.cancel()
+            self._control_timer = None
         if self.lease is not None:
             self.lease.close()
 
@@ -930,7 +968,7 @@ class VoiceStream:
                 if start_ms < self._last_speech_ms:
                     return  # A late fragment of an earlier utterance.
                 self._last_speech_ms = start_ms
-            self.lease.pause()
+            self._control_pause()
             stamp["speech_revision"] = self.lease.revision
         if role == "assistant" and self.last_caption_role == "user" and self.approval_waiting():
             # The voice is replying, so GPT Live heard the end of the caller's turn.
@@ -1051,6 +1089,8 @@ class VoiceStream:
                 if revision is not None:
                     self.lease.require_current(revision)
                     self._last_voiced_at = float("-inf")
+                    if self._control_timer:
+                        self._control_timer.cancel()
                     extra["lease"] = self.lease
             if self.progress is not None:
                 followed = []
@@ -1130,6 +1170,10 @@ class VoiceStream:
         if self.progress is not None:
             from app.core.voice_status import is_status_question
             spoken = newest_utterance(entries)  # Older words are context, not the question.
+            if self.lease is not None and control_aside(spoken):
+                revision = next((e["speech_revision"] for e in reversed(entries) if "speech_revision" in e), None)
+                if revision is not None:
+                    self.lease.continue_work(revision)
             if self.has_check_work and self.status_told_turn == turn and (
                     is_status_question(spoken) or not spoken.strip()):
                 # check_work answered this caller turn's status question (and
@@ -1425,7 +1469,7 @@ class VoiceStream:
             # Mic frames are already gated in the browser. Interrupt on the
             # first voiced frame, not every sample of a continuous utterance.
             if now - self._last_voiced_at >= SETTLE_QUIET_S:
-                self.lease.pause()
+                self._control_pause(noise=True)
             self._last_voiced_at = now
         seconds = len(data) / 48_000
         self.mic_voiced_s += seconds

@@ -73,6 +73,7 @@ _CAUSES = {
     "stopped": "this chat's turn was stopped",
     "disabled": "computer use was turned off in Settings",
     "completed": "the turn that held control ended",
+    "call_ended": "the computer call ended",
 }
 
 
@@ -221,5 +222,5 @@ def stop_active(reason: str = "escape", detail: str | None = None) -> int:
             request_stop(sid, reason=reason, detail=detail)
             access.revoke(sid)
         # A call may be thinking between desktop actions, not yet in activity.
-        talk_control.stop()
+        talk_control.stop(reason)
         return len(sessions)

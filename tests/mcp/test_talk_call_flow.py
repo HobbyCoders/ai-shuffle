@@ -3,6 +3,7 @@
 Only the provider, storage and native devices are stand-ins. The normal
 voice producer, steer sweep, receipt, SDK handlers and input guard run.
 """
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -86,13 +87,20 @@ async def test_spoken_edit_interrupts_then_corrects_in_place(desktop, monkeypatc
         assert payload(await tools["open_application"]({"app": "Notepad"}))["window"]["id"] == 101
         desktop.keyboard.type.reset_mock()
 
-        def interrupt(ch):
-            if ch == "a":
-                call.count_mic(mic)
+        loop = asyncio.get_running_loop()
 
-        desktop.keyboard.type.side_effect = interrupt
+        async def microphone():
+            call.count_mic(mic)
+
+        def interrupt_between_keys(controller, seconds):
+            if desktop.keyboard.type.call_count == 1:
+                asyncio.run_coroutine_threadsafe(microphone(), loop).result(timeout=3)
+            controller.check()
+
+        monkeypatch.setattr(safety.SafeInput, "sleep", interrupt_between_keys)
         assert (await tools["type"]({"text": "abc"}))["isError"]
         desktop.keyboard.type.assert_called_once_with("a")
+        monkeypatch.setattr(safety.SafeInput, "sleep", lambda self, seconds: self.check())
         assert talk_control.current(sid).paused
         await transcribed("No, use x instead.")
         adapter.steer.assert_awaited_once()

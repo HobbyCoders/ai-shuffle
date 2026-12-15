@@ -522,7 +522,7 @@ class GrokVoiceStream(VoiceStream):
                     await self.request_speech()
             elif kind == "input_audio_buffer.speech_started":
                 if self.lease is not None:
-                    self.lease.pause()
+                    self._control_pause(noise=True)
                     self._speech_item = event.get("item_id")
                 await self.cancel_speech_resume()
                 self.speech_active = True

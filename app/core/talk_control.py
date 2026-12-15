@@ -2,7 +2,8 @@
 
 A call is not a permission mode. Only the in-process submitter can enroll a
 turn. The queue, saved transcripts and a later call in the same chat cannot
-recreate this link. Input stays paused until the *delivery* of a correction.
+recreate this link. A correction takes effect on delivery; a status question
+or non-speech interruption lets the old turn re-observe without replaying input.
 """
 from __future__ import annotations
 
@@ -111,6 +112,12 @@ class Lease:
         if running:
             abort.cancel_inflight(self.session_id, reason="caller speaking")
 
+    def continue_work(self, revision: int) -> None:
+        """Release a transient speech pause, never a stop or queued correction."""
+        with _lock:
+            if self is _call and self.running and revision == self.revision and not self.pending:
+                self.running.revision = revision
+
     def close(self) -> None:
         global _call
         with _lock:
@@ -121,7 +128,7 @@ class Lease:
             self.pending.clear()
             running = self.running is not None
         if running:
-            abort.request_stop(self.session_id, reason="user")
+            abort.request_stop(self.session_id, reason="call_ended")
 
 
 class Permit:
@@ -198,7 +205,9 @@ def separate(runtime, row_id: str) -> bool:
     with _lock:
         permit = getattr(runtime, "talk_permit", None)
         queued = _call if _call and row_id in _call.pending else None
-        return (permit.call if permit else None) is not queued
+        if permit:
+            return permit.call is not queued or permit.call.running is not permit
+        return queued is not None
 
 
 def delivered(runtime, row_id: str) -> None:
@@ -211,7 +220,16 @@ def delivered(runtime, row_id: str) -> None:
             permit.revision = revision
 
 
-def stop() -> None:
-    call = _call
-    if call:
-        call.close()
+def stop(reason: str) -> None:
+    """Stop this job, not the conversation. A new ask needs a new runtime."""
+    with _lock:
+        call = _call
+        if not call:
+            return
+        call.revision += 1
+        call.apps.clear()
+        call.pending.clear()
+        running = call.running
+        call.running = None
+    if running and not abort.is_stopped(call.session_id):
+        abort.request_stop(call.session_id, reason=reason)
