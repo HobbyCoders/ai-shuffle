@@ -701,6 +701,9 @@ export class WorkerSupervisor extends EventEmitter {
 		const check = async (): Promise<void> => {
 			this.livenessTimer = null;
 			if (!this.serving(child)) return;
+			// The interval runs between check starts: a silent check uses its whole
+			// timeout, and that wait must not be added on top of the interval.
+			const began = performance.now();
 			const reply = await fetchHealth(port, '/health/live', LIVENESS_TIMEOUT_MS, this.opts.healthTotalMs ?? LIVENESS_TIMEOUT_MS);
 			if (!this.serving(child)) return;
 			silent = reply.ok || reply.status !== undefined ? 0 : silent + 1;
@@ -714,7 +717,8 @@ export class WorkerSupervisor extends EventEmitter {
 					this.log('the unresponsive worker could not be ended; still watching it');
 				}
 			}
-			if (this.serving(child)) this.livenessTimer = setTimeout(() => void check(), interval);
+			if (!this.serving(child)) return;
+			this.livenessTimer = setTimeout(() => void check(), Math.max(0, interval - (performance.now() - began)));
 		};
 		this.livenessTimer = setTimeout(() => void check(), interval);
 	}

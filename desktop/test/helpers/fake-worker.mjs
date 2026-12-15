@@ -45,8 +45,12 @@ process.on('SIGUSR2', () => {
 	}
 });
 const server = http.createServer((req, res) => {
-	// A frozen worker accepts the connection and never answers it.
-	if (frozen) return;
+	// A frozen worker accepts the connection and never answers it. The arrival
+	// times let a test read the supervisor's check cadence.
+	if (frozen) {
+		if (req.url === '/health/live') timing('silent check');
+		return;
+	}
 	res.setHeader('content-type', 'application/json');
 	if (req.url === '/health/live') {
 		if (noLiveRoute) res.statusCode = 404;
