@@ -419,7 +419,7 @@ curl -X PUT http://localhost:8000/api/v1/connectors/oauth/google/app \
   }'
 ```
 
-`redirect_uri` must be the address you reach AI Shuffle on followed by `/api/v1/connectors/oauth/google/callback`, over HTTPS (plain HTTP only for `localhost`). Returns `{"configured": true}`, `400` for a redirect URI that does not match, or `409` while credential storage is locked.
+`redirect_uri` must be the address you reach AI Shuffle on followed by `/api/v1/connectors/oauth/google/callback`, over HTTPS (plain HTTP only for `localhost`). Through the managed HTTPS remote address, that is its `https://` address, as `suggested_redirect_uri` shows. Returns `{"configured": true}`, `400` for a redirect URI that does not match, or `409` while credential storage is locked.
 
 ### POST /api/v1/connectors/oauth/google/start
 
