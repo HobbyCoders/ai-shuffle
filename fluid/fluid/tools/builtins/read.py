@@ -3,7 +3,10 @@
 Reading registers the file in ``ctx.read_files`` so Edit can enforce
 read-before-write within the session (the Anthropic tool-discipline rule).
 
-Three content paths, in order of dispatch:
+Four content paths:
+
+* **Video and audio** use an optional host decoder on a local file handle.
+  A clip does not count as reading the file for Edit or Write.
 
 * **Images** (png/jpeg/gif/webp) are returned as a base64 ``ToolImage`` so the
   model *sees* them. They are never decoded as text — a multi-MB image pushed
@@ -19,12 +22,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager
 from io import BytesIO
 from itertools import islice
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, BinaryIO, TextIO
 
+from fluid.tools import read_window, view
 from fluid.tools.builtins._util import (
     is_binary,
     missing_path_note,
@@ -32,7 +37,6 @@ from fluid.tools.builtins._util import (
     result_digest,
     unchanged_read_note,
 )
-from fluid.tools import read_window, view
 from fluid.tools.registry import (
     ContentWindow,
     ToolCtx,
@@ -48,6 +52,15 @@ IMAGE_MEDIA_TYPES = {
     ".jpeg": "image/jpeg",
     ".gif": "image/gif",
     ".webp": "image/webp",
+}
+
+# Only single-file containers. Hosts can force the corresponding demuxer rather
+# than auto-probing untrusted input (which could be a renamed playlist).
+MEDIA_FORMATS = {
+    ".mp4": "mov", ".mov": "mov", ".m4v": "mov", ".m4a": "mov",
+    ".webm": "matroska", ".mkv": "matroska", ".avi": "avi",
+    ".ogg": "ogg", ".oga": "ogg", ".opus": "ogg",
+    ".wav": "wav", ".mp3": "mp3", ".aac": "aac", ".flac": "flac",
 }
 
 # Providers cap a base64 image around 5MB; 3.75MB of raw bytes encodes to 5MB.
@@ -76,7 +89,8 @@ def describe(tools: frozenset[str] | None = None) -> str:
         f"most {MAX_TEXT_CHARS:,} characters per page. For a larger file pass "
         "offset/limit; a truncation marker names the offset to continue from.\n"
         f"- Lines over {MAX_LINE_CHARS} characters are cut with a marker. A "
-        "missing path or non-image binary returns a short diagnostic."
+        "missing path or unsupported binary returns a short diagnostic.\n"
+        "- Where supported, read audio/video clips as timed frames and/or sound."
     )
 
 SPEC = ToolSpec(
@@ -94,6 +108,8 @@ SPEC = ToolSpec(
                 "type": "integer",
                 "description": f"Maximum lines to return (default {DEFAULT_LINE_LIMIT}).",
             },
+            "start_seconds": {"type": "number", "description": "Clip start (default 0)."},
+            "duration_seconds": {"type": "number", "description": "Clip length (default/max 12)."},
         },
         "required": ["file_path"],
     },
@@ -208,7 +224,33 @@ def _read_text(path: Path, offset: int, limit: int | None) -> tuple[str, bool, i
     return numbered, more, len(out)
 
 
+def remote_media_path(raw: str) -> bool:
+    """Exclude URLs and UNC shares before resolving a media path."""
+    name = str(raw).replace("\\", "/")
+    return (name.startswith("//") or "://" in name) and Path(name).suffix.lower() in MEDIA_FORMATS
+
+
+async def read_media_clip(
+    path: Path,
+    arguments: dict[str, Any],
+    ctx: ToolCtx,
+    opener: Callable[[], AbstractContextManager[BinaryIO]],
+) -> ToolOutcome:
+    """Keep the authorized handle pinned through decoding, even on cancellation."""
+    reader = ctx.extra.get("read_media")
+    if not reader:
+        return ToolOutcome(text="Audio/video Read is unavailable in this session.", is_error=True)
+
+    def decode() -> ToolOutcome:
+        with opener() as stream:
+            return reader(stream, path.suffix.lower(), arguments)
+
+    return await asyncio.to_thread(decode)
+
+
 async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
+    if remote_media_path(input["file_path"]):
+        return ToolOutcome(text="Read requires a local media file.", is_error=True)
     path: Path = resolve(input["file_path"], ctx)
     if not path.exists() or not path.is_file():
         note = missing_path_note(str(input["file_path"]), path)
@@ -216,6 +258,12 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
             text=f"file not found: {path}{note}", is_error=True,
             error_code="missing_path" if not path.exists() else None,
         )
+
+    if path.suffix.lower() in MEDIA_FORMATS:
+        try:
+            return await read_media_clip(path, input, ctx, lambda: path.open("rb"))
+        except OSError:
+            return ToolOutcome(text="Cannot open media file.", is_error=True)
 
     media_type = IMAGE_MEDIA_TYPES.get(path.suffix.lower())
     if media_type is not None:
@@ -229,7 +277,7 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
         return ToolOutcome(
             text=(
                 f"binary file: {path} ({path.stat().st_size} bytes) — "
-                "Read shows text and images only"
+                "unsupported format for Read"
             ),
             is_error=True,
         )
