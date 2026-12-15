@@ -16,6 +16,7 @@ from starlette.requests import Request
 import app.api.sessions_attach as attach_api
 from app.api.sessions_attach import AttachProjectRequest, attach_project
 from app.db import database as db
+from app.db import owner_agents
 
 
 def _request():
@@ -395,6 +396,36 @@ def checkout(seeded, tmp_path):
     folder.mkdir()
     db.create_project(project_id="owner-proj", name="Web app", description=None, path=str(folder))
     return project_resolver.resolve_project_v2({"project_id": "owner-proj"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("relayed", [False, True])
+async def test_persistent_agent_cannot_take_a_project(checkout, quiet, relayed):
+    from app.network import control
+
+    agent = owner_agents.claim(profile_id="attach-agent", home_device_id="dev-home")
+    with db.get_db() as conn:
+        assert owner_agents.finish_claim(agent["id"], "attach-chat", "attach-agent", conn)
+
+    with pytest.raises(HTTPException) as exc:
+        if relayed:
+            await control.handle("attach-project", {
+                "session_id": "attach-chat", "project_v2_id": checkout["id"],
+            }, from_device="dev-a")
+        else:
+            await _attach("attach-chat")
+    assert exc.value.status_code == 409
+    assert "agent" in exc.value.detail.lower()
+    row = db.get_session("attach-chat")
+    assert row["mode"] == "chat"
+    assert row["project_id"] is None and row["project_v2_id"] is None
+    pool, broadcast = quiet
+    pool.remove.assert_not_awaited()
+    broadcast.assert_not_awaited()
+
+    # Retirement returns the conversation to ordinary chat rules.
+    assert owner_agents.set_aside(agent["id"])
+    assert (await _attach("attach-chat")).mode == "code"
 
 
 @pytest.mark.asyncio

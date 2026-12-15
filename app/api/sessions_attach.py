@@ -39,6 +39,7 @@ from pydantic import BaseModel
 from app.api.auth import get_api_user_from_request, require_admin
 from app.api.common import require_origin_access
 from app.api.sessions_helpers import require_session
+from app.core import owner_agent
 from app.db import database
 from app.db.async_database import run_sync
 from app.network import control
@@ -202,6 +203,10 @@ async def apply_attach_project(
     _check_attachable(session)
     if not _owned_here(session):
         raise HTTPException(status.HTTP_409_CONFLICT, NOT_HERE)
+    # Local and forwarded requests meet here. The agent's home worker knows
+    # its conversation even when the viewer hasn't received the directory yet.
+    if await run_sync(owner_agent.is_conversation, session_id):
+        raise HTTPException(status.HTTP_409_CONFLICT, "You can't attach a project to the agent's chat.")
     if _live_here(session_id) or await run_sync(_has_live_run, session_id):
         raise HTTPException(status.HTTP_409_CONFLICT, BUSY)
 
