@@ -16,7 +16,14 @@ export interface McpImageContent {
   [key: string]: unknown;
 }
 
-export type McpContent = McpTextContent | McpImageContent;
+export interface McpAudioContent {
+  type: "audio";
+  data: string;
+  mimeType: "audio/pcm";
+  [key: string]: unknown;
+}
+
+export type McpContent = McpTextContent | McpImageContent | McpAudioContent;
 
 export interface McpToolResult {
   content: McpContent[];

@@ -683,6 +683,7 @@ TOOL_LEVELS: Dict[str, Level] = {
             "browser_status",
             "browser_snapshot",
             "browser_screenshot",
+            "browser_watch",
             "browser_read_text",
             "browser_find",
             "browser_tabs",

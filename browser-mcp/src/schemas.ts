@@ -231,6 +231,14 @@ export const recordSchema: JsonSchema = {
   },
 };
 
+export const watchSchema: JsonSchema = {
+  type: "object",
+  properties: {
+    seconds: { type: "number", minimum: 1, maximum: 12, description: "Clip length in seconds (default 6)." },
+  },
+  additionalProperties: false,
+};
+
 export const TOOL_SCHEMAS = {
   browser_status: statusSchema,
   browser_wait: waitSchema,
@@ -238,6 +246,7 @@ export const TOOL_SCHEMAS = {
   browser_snapshot: snapshotSchema,
   browser_act: actSchema,
   browser_screenshot: screenshotSchema,
+  browser_watch: watchSchema,
   browser_find: findSchema,
   browser_read_text: readTextSchema,
   browser_eval: evalSchema,

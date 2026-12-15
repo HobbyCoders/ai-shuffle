@@ -108,6 +108,8 @@ export function parseBatchAction(raw: unknown): { action?: ParsedAction; error?:
   if (obj.tool === "browser_batch") {
     return { error: "browser_batch cannot be nested" };
   }
+  // One clip per call: batching could hold the workspace for minutes.
+  if (obj.tool === "browser_watch") return { error: "call browser_watch separately" };
   let input: Record<string, unknown> = {};
   if (obj.input !== undefined) {
     if (typeof obj.input !== "object" || obj.input === null || Array.isArray(obj.input)) {
@@ -243,7 +245,7 @@ export async function runBatch(
       ? available : Math.min(1200, available);
     let budget = Math.max(0, allowance);
     for (const c of o.result.content) {
-      if (c.type === "image") { content.push(c); continue; }
+      if (c.type !== "text") { content.push(c); continue; }
       const marker = "\n[batch output truncated; call this tool separately for the rest]";
       const value = c.text.length <= budget ? c.text
         : budget >= marker.length ? capText(c.text, budget - marker.length).text + marker : "";
