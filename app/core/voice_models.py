@@ -8,6 +8,8 @@ LIVE_MODELS = (LIVE_MODEL, LIVE_11_MODEL)
 # ChatGPT subscription path; explicit opt-in only. ChatGPT and Codex run
 # GPT-Live-1.1 here since 2026-10-15, but the wire model id is unchanged.
 CODEX_MODEL = "gpt-live-1-codex"
+# Chat model, never an ordinary voice engine. Only explicit PC calls bind it.
+DIRECT_MODEL = "gpt-6.3-astra"
 GROK_MODEL = "grok-voice-latest"
 # SuperGrok subscription path over the same xAI realtime socket and upstream
 # model. Explicit selection only; never funded by an xAI API key.
@@ -65,7 +67,7 @@ def voices_for(model: str) -> tuple[str, ...]:
 
 
 def transport_for(model: str) -> str:
-    return "stream" if model in (*LIVE_MODELS, GROK_MODEL, SUPERGROK_MODEL, CODEX_MODEL, PERSONAPLEX_MODEL) else "webrtc"
+    return "stream" if model in (*LIVE_MODELS, GROK_MODEL, SUPERGROK_MODEL, CODEX_MODEL, PERSONAPLEX_MODEL, DIRECT_MODEL) else "webrtc"
 
 
 def model_details(model: str, options: dict | None = None) -> dict:

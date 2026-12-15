@@ -91,6 +91,8 @@ class Lease:
         self.pending: dict[str, int] = {}
         self.running: Permit | None = None
         self.apps: set[str] = set()
+        # Direct audio is delivered transiently, after the queue's text marker.
+        self.direct = False
 
     def require_current(self, revision: int) -> None:
         with _lock:
@@ -142,9 +144,20 @@ class Permit:
     def __init__(self, call: Lease, revision: int):
         self.call = call
         self.revision = revision
+        self.heard_revision = None
 
     @property
     def paused(self) -> bool:
+        with _lock:
+            return self.awaiting_speech or (self.call.direct and self.heard_revision != self.revision)
+
+    def heard(self, revision: int) -> None:
+        with _lock:
+            if revision == self.revision and not self.awaiting_speech:
+                self.heard_revision = revision
+
+    @property
+    def awaiting_speech(self) -> bool:
         with _lock:
             return (self.call is not _call or self.call.running is not self
                     or self.revision != self.call.revision or self.revision in self.call.pending.values())

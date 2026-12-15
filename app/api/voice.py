@@ -46,7 +46,7 @@ from app.api.sessions_helpers import check_session_access_for_api_user
 from app.db import database
 from app.db.async_database import run_sync
 from app.core.voice_models import (
-    CODEX_MODEL, FAL_PROVIDER_ID, GROK_MODEL, LIVE_11_MODEL, LIVE_MODEL, LIVE_MODELS, PERSONAPLEX_MODEL, SUPERGROK_MODEL,
+    CODEX_MODEL, DIRECT_MODEL, FAL_PROVIDER_ID, GROK_MODEL, LIVE_11_MODEL, LIVE_MODEL, LIVE_MODELS, PERSONAPLEX_MODEL, SUPERGROK_MODEL,
     session_config, transport_for,
 )
 
@@ -1192,6 +1192,7 @@ async def _bind_new_call(
 
 
 class VoiceAttachRequest(BaseModel):
+    computer_control: bool = False
     # Call funding only; never rebinds the conversation agent/text provider.
     provider_id: Optional[str] = None
 
@@ -1219,8 +1220,26 @@ async def prepare_voice_attachment(
     else:
         await run_sync(_refuse_remote_voice_lane, row)
     _reject_when_capped(session_id)
+    if request.computer_control and row.get("mode") != "voice":
+        from app.core import astra_control
+        direct = await astra_control.binding(row)
+        if direct:
+            from app.core import owner_auth, talk_control
+            owner_auth.same_origin(http_request)
+            reason = await run_sync(talk_control._availability, http_request, row)
+            if reason:
+                raise HTTPException(403, reason)
+            if _call_in_progress(session_id):
+                raise HTTPException(409, "End the current call first.")
+            # No realtime credential. The socket still checks the owner, the
+            # model binding and the explicit control flag before listening.
+            from app.db.sessions import set_session_voice_binding
+            await run_sync(set_session_voice_binding, session_id, direct)
+            return VoiceSessionResponse(session_id=session_id, client_secret="", model=DIRECT_MODEL)
     if _call_in_progress(session_id) and _stored_binding(row):
         config = _stored_binding(row)
+        if config.get("model") == DIRECT_MODEL:
+            raise HTTPException(409, "End the computer call first.")
         if request.provider_id and request.provider_id != config.get("provider_id"):
             raise HTTPException(409, "A call is already running in this conversation. Hang up to change its provider.")
         provider_row = await run_sync(_resolve_provider_row, config.get("provider_id"), None, api_user, config["model"])
@@ -1266,6 +1285,8 @@ async def mint_voice_session_secret(
 
     if not (request and request.new_call) or _call_in_progress(session_id):
         config = session_config(session_row, voice_settings)
+        if config.get("model") == DIRECT_MODEL:
+            raise HTTPException(409, "Start a new call from the conversation.")
         provider_row = await run_sync(_resolve_provider_row, config["provider_id"], None, api_user, config["model"])
         api_key = await _provider_api_key(provider_row, api_user=api_user)
     else:
@@ -1404,6 +1425,8 @@ async def attach_voice_call(
     # for the client's session mode (browser calls have none), plus, for a
     # call on a chat, the conversation overlay and the agent's capped prompt.
     config = session_config(session_row, voice_settings)
+    if config.get("model") == DIRECT_MODEL:
+        raise HTTPException(400, "Use the local computer audio connection.")
     from app.core.voice_options import effective_options
     options = effective_options(config)
     instructions_override = options["instructions"] or voice_bridge.VOICE_INSTRUCTIONS
@@ -1635,20 +1658,28 @@ async def voice_audio_socket(websocket: WebSocket, session_id: str, token: Optio
         _check_voice_session_access(api_user, row)
         _reject_when_capped(session_id)
         config = session_config(row, settings)
+        direct = config["model"] == DIRECT_MODEL
+        if direct and computer_control != "1":
+            raise HTTPException(400, "Start a new computer call.")
         if computer_control == "1":
             if resume == "1":
                 raise HTTPException(400, "Computer control cannot resume. Start a new call.")
-            if row.get("mode") == "voice" or config["model"] not in _DELEGATING_STREAM_MODELS:
+            if row.get("mode") == "voice" or (not direct and config["model"] not in _DELEGATING_STREAM_MODELS):
                 raise HTTPException(400, "Computer control requires a conversation call.")
         if transport_for(config["model"]) != "stream":
             raise HTTPException(400, "This voice model uses WebRTC.")
-        provider = await run_sync(_resolve_provider_row, config["provider_id"], None, api_user, config["model"])
+        if direct:
+            from app.core import astra_control
+            if api_user or await astra_control.binding(row) != config:
+                raise HTTPException(409, "The chat model changed. Start a new computer call.")
+        else:
+            provider = await run_sync(_resolve_provider_row, config["provider_id"], None, api_user, config["model"])
         if config["model"] == CODEX_MODEL:
             from app.core.voice_dependencies import ensure_available
             available, reason = await ensure_available()
             if not available:
                 raise HTTPException(400, reason)
-        key = await _provider_api_key(provider, api_user=api_user)
+        key = "" if direct else await _provider_api_key(provider, api_user=api_user)
         if resume == "1":
             # The caller already has access to this session, which is all the
             # hangup endpoint asks to end the same call.
@@ -1658,7 +1689,9 @@ async def voice_audio_socket(websocket: WebSocket, session_id: str, token: Optio
         if len(voice_stream.calls) >= voice_stream.MAX_CONNECTIONS:
             raise HTTPException(429, "Too many voice calls are connected.")
         from app.core.voice_grok import GrokVoiceStream, SuperGrokVoiceStream
-        if config["model"] == CODEX_MODEL:
+        if direct:
+            stream_cls = astra_control.ComputerStream
+        elif config["model"] == CODEX_MODEL:
             from app.core.voice_codex import CodexVoiceStream  # Only when this engine is used.
             stream_cls = CodexVoiceStream
         elif config["model"] == SUPERGROK_MODEL:
@@ -1693,6 +1726,7 @@ async def voice_audio_socket(websocket: WebSocket, session_id: str, token: Optio
                 return
             if call.closed:  # A hangup during admission must win.
                 return
+            lease.direct = direct
             call.lease = lease
         await websocket.accept()
         # A revoked API key loses the call and the provider connection it

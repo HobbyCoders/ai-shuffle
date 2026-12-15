@@ -1368,6 +1368,22 @@ class HarnessAdapter:
                 allowed_tools=_tool_allowlist(options),
                 disallowed_tools=list(options.disallowed_tools or ()) or None,
             )
+            from app.core.astra_control import media_source
+            from app.core.media_read import read_media
+
+            def accepts_audio():
+                supports = getattr(provider_client, "supports_input_audio", None)
+                return bool(supports and supports(self._engine.model))
+
+            def read_clip(*args, **kwargs):
+                return read_media(*args, include_audio=accepts_audio(), **kwargs)
+
+            native_ctx.extra["read_media"] = read_clip
+            if kind == "openai_responses" and app_session_id:
+                self._engine.media_context = media_source(
+                    self._engine, app_session_id, options.extra.get("profile_id"),
+                    options.extra.get("provider_id"),
+                )
             # The prompt never describes a tool the session cannot call; the
             # same holds on the pricing side: when the compiled prompt
             # carries no agents index (``Task`` not permitted, or a compiler

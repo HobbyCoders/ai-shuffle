@@ -142,7 +142,9 @@ curl -X POST http://localhost:8000/api/v1/voice/sessions \
 
 ## Call control
 
-These endpoints act on a session created by [POST /api/v1/voice/sessions](#post-apiv1voicesessions). They return `404` when the session does not exist or is not a voice session.
+These endpoints act on a voice session or a conversation with an attached call. They return `404` for a missing or unattached session.
+
+For local Windows computer control, the owner starts a call with `POST /api/v1/voice/sessions/{session_id}/attach` and `computer_control: true`. With GPT 6.3 Astra on a ChatGPT subscription, the response names `gpt-6.3-astra` and has an empty `client_secret`. Connect the audio WebSocket with `computer_control=1` and wait for `ready` before sending 24 kHz mono signed 16-bit little-endian PCM. Send silence as zeros between requests. The chat receives the replies. This call cannot resume or move to another device.
 
 An API key can only use them on voice sessions it started, and only while the session is inside the key's project and agent restrictions, as described in [Own Sessions](/docs/api-reference/api-users#own-sessions). Any other voice session, including one the owner started, returns `403`, so a key cannot get a client secret for, end, change or read another caller's call. The owner can use them on every voice session. The audio WebSocket applies the same check and closes with `4403` (`4404` for a session that does not exist or is not a voice session).
 
