@@ -80,6 +80,8 @@ export interface VoiceCaption {
 export interface VoiceCallStoreState {
 	/** The ai-shuffle session this call belongs to (null when idle). */
 	sessionId: string | null;
+	/** Explicit for this call only; never inherited from session metadata. */
+	computerControl?: boolean;
 	status: VoiceCallStatus;
 	micMuted: boolean;
 	agentMuted: boolean;
@@ -215,6 +217,7 @@ let audioEl: HTMLAudioElement | null = null;
 let playbackContext: AudioContext | null = null;
 let playbackOutput: ReturnType<typeof createVoiceOutput> | null = null;
 let removeDeviceListeners: (() => void) | null = null;
+let removeControlListeners: (() => void) | null = null;
 let playbackSource: MediaStreamAudioSourceNode | null = null;
 let pendingMicStream: MediaStream | null = null;
 let micHandover: Promise<void> = Promise.resolve();
@@ -634,10 +637,9 @@ async function openConnection(
  * End the call with an error when the LIVE connection fails mid-call. Armed on
  * the first connection and again on each re-handshake's replacement.
  */
-function watchForDrop(conn: Connection, owner: string, epoch: number): void {
-	conn.pc.addEventListener('connectionstatechange', () => {
+function watchForDrop(conn: Connection, owner: string, epoch: number, computerControl = false): void {
+	const dropped = () => {
 		if (epoch !== generation || connection !== conn) return;
-		if (conn.pc.connectionState !== 'failed') return;
 		// teardown() resets the store once its awaits settle; the reason is
 		// written after that, or it would be wiped.
 		const ending = teardown({ notifyBackend: true, status: 'error', reason: 'webrtc-failed' });
@@ -645,7 +647,15 @@ function watchForDrop(conn: Connection, owner: string, epoch: number): void {
 		void ending.then(() => {
 			if (endedGeneration === generation) patch({ sessionId: owner, error: 'The voice connection dropped.' });
 		});
+	};
+	conn.pc.addEventListener('connectionstatechange', () => {
+		const state = conn.pc.connectionState;
+		if (state === 'failed' || (computerControl && (state === 'disconnected' || state === 'closed'))) dropped();
 	});
+	if (computerControl) {
+		conn.dc.addEventListener('close', dropped);
+		conn.dc.addEventListener('error', dropped);
+	}
 }
 
 function closeConnection(conn: Connection | null): void {
@@ -836,7 +846,8 @@ export function toggleAgent(): void {
  */
 export async function startCall(
 	sessionIdIn: string,
-	cred: { client_secret: string; model: string; options?: VoiceOptions }
+	cred: { client_secret: string; model: string; options?: VoiceOptions },
+	computerControl = false
 ): Promise<void> {
 	const current = get(voiceCallState);
 	if (isCallSurfaceActive(current, current.sessionId)) {
@@ -853,11 +864,22 @@ export async function startCall(
 		...INITIAL,
 		sessionId: sessionIdIn,
 		status: 'connecting',
+		computerControl,
 		model: cred.model,
 		options: cred.options,
 	});
 
 	try {
+		if (computerControl) {
+			// A disconnected page must never resume a control call (including bfcache).
+			const leave = () => { void hangup('connection-dropped'); };
+			window.addEventListener('offline', leave);
+			window.addEventListener('pagehide', leave);
+			removeControlListeners = () => {
+				window.removeEventListener('offline', leave);
+				window.removeEventListener('pagehide', leave);
+			};
+		}
 		nativeVoiceRouting(true);
 		const acquired = await acquireMic();
 		if (myGeneration !== generation) {
@@ -904,7 +926,12 @@ export async function startCall(
 				// The server is restoring its provider connection; the caller
 				// sees "reconnecting" until it reports the call live again.
 				reconnecting: active => {
-					if (myGeneration !== generation || !audioStream) return;
+					if (myGeneration !== generation) return;
+					if (computerControl && active) {
+						endStream('The voice connection dropped. PC control ended.', 'connection-dropped');
+						return;
+					}
+					if (!audioStream) return;
 					patch(active ? { status: 'reconnecting', agentSpeaking: false } : { status: 'live' });
 				},
 				micHealth: ok => { if (myGeneration === generation) patch({ micProblem: !ok }); },
@@ -921,10 +948,10 @@ export async function startCall(
 					// GPT Live resumes from the saved conversation; PersonaPlex
 					// would start over, so its call ends as before.
 					const recoverable = reason === 'connection-dropped' || reason === 'client-inactive';
-					if (recoverable && isLiveApiModel(cred.model)) void restoreStream(reason);
+					if (!computerControl && recoverable && isLiveApiModel(cred.model)) void restoreStream(reason);
 					else endStream(message, reason);
 				},
-			}, signal, cred.options?.mic_threshold_db, resume);
+			}, signal, cred.options?.mic_threshold_db, resume, computerControl);
 			// One reconnect attempt: hang-up (the call's abort) cancels it at
 			// once, and an attempt that hangs is given up after its limit.
 			const openAttempt = async () => {
@@ -1013,13 +1040,22 @@ export async function startCall(
 
 		startLevelMonitor(micStream);
 		listenForRealtimeDevices(myGeneration);
-		if (conn.callId) await attachVoiceCall(sessionIdIn, conn.callId);
+		if (computerControl) {
+			// Unlike plain Talk, audio alone is not a successful connection.
+			if (!conn.callId || conn.pc.connectionState !== 'connected' || conn.dc.readyState === 'closed') {
+				throw new Error('Could not connect PC control.');
+			}
+			watchForDrop(conn, sessionIdIn, myGeneration, true);
+			const result = await attachVoiceCall(sessionIdIn, conn.callId, true);
+			if (result?.ok !== true) throw new Error('PC control is unavailable on this worker.');
+		} else {
+			if (conn.callId) await attachVoiceCall(sessionIdIn, conn.callId);
+			watchForDrop(conn, sessionIdIn, myGeneration);
+		}
 		if (myGeneration !== generation) return;
 
-		watchForDrop(conn, sessionIdIn, myGeneration);
-
 		patch({ status: 'live', startedAt: Date.now() });
-		armReconnectTimer();
+		if (!computerControl) armReconnectTimer();
 	} catch (e) {
 		if (myGeneration !== generation) return;
 		const capped = callCapMessage(e);
@@ -1036,8 +1072,10 @@ export async function startCall(
 			? CALL_LOAD_FAILED_MESSAGE
 			: e instanceof Error && e.name ? micErrorOrMessage(e) : String(e ?? 'Unknown error');
 		console.error('[voice] failed to start call:', e);
-		await teardown({ notifyBackend: false, status: 'error' });
-		patch({ sessionId: sessionIdIn, status: 'error', error: message });
+		const ending = teardown({ notifyBackend: computerControl, status: 'error' });
+		const endedGeneration = generation;
+		await ending;
+		if (endedGeneration === generation) patch({ sessionId: sessionIdIn, status: 'error', error: message });
 	}
 }
 
@@ -1054,14 +1092,14 @@ function micErrorOrMessage(e: Error): string {
  * The re-mint route is VW3's, so a missing route is reported as a plain,
  * non-fatal message rather than an error state the user cannot clear.
  */
-export async function startCallForSession(sessionIdIn: string, options: { attach?: boolean } = {}): Promise<void> {
+export async function startCallForSession(sessionIdIn: string, options: { attach?: boolean; computerControl?: boolean } = {}): Promise<void> {
 	if (isCallActiveFor(sessionIdIn)) return;
 	if (!(await confirmCallReplacement(sessionIdIn))) return;
 	// Another start may have won while confirmation/hangup was pending.
 	const settled = get(voiceCallState);
 	if (isCallSurfaceActive(settled, settled.sessionId)) return;
 	const attempt = ++generation;
-	patch({ sessionId: sessionIdIn, status: 'connecting', error: null, notice: null });
+	patch({ sessionId: sessionIdIn, status: 'connecting', computerControl: options.computerControl, error: null, notice: null });
 	let cred: Awaited<ReturnType<typeof mintVoiceSecret>>;
 	try {
 		// Only an explicit call action creates a normal conversation's audio binding.
@@ -1091,7 +1129,7 @@ export async function startCallForSession(sessionIdIn: string, options: { attach
 		});
 		return;
 	}
-	await startCall(sessionIdIn, cred);
+	await startCall(sessionIdIn, cred, options.computerControl);
 }
 
 /**
@@ -1112,6 +1150,7 @@ async function teardown(opts: {
 	streamRestoring = false;
 	micHandover = Promise.resolve();
 	pendingMicStream?.getTracks().forEach(t => t.stop()); pendingMicStream = null;
+	removeControlListeners?.(); removeControlListeners = null;
 	removeDeviceListeners?.(); removeDeviceListeners = null;
 	nativeVoiceRouting(false);
 	responseInProgress = false;

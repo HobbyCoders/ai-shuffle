@@ -3,10 +3,10 @@
 	 * keep their original reconnect path. On the new-session composer the
 	 * press creates a normal conversation from the composer's picks first. */
 	import { onMount } from 'svelte';
-	import { AudioLines } from 'lucide-svelte';
+	import { AudioLines, MonitorCog } from 'lucide-svelte';
 	import { activeSession } from '$lib/stores/active-session';
 	import { sessions } from '$lib/stores/app-data.svelte';
-	import { isVoiceEnabled } from '$lib/api/voice';
+	import { getVoiceComputerControl, isVoiceEnabled } from '$lib/api/voice';
 	import { confirmCallReplacement, startCallForSession, voiceCallState, isCallSurfaceActive } from '$lib/services/voiceCall';
 	import { reportCallStartFailure } from '$lib/services/voiceCallOutcome';
 	import { callBusyReason, explainBlockedCall, freshCallReason, prefersTouch } from './call-gate';
@@ -70,12 +70,54 @@
 		voiceEnabled = await isVoiceEnabled();
 	});
 
-	async function startVoiceCall() {
+	const controlLabel = 'Talk & control this PC';
+	const localChat = $derived(!legacyVoice && !(freshComposer ? $activeSession.deviceIntent : sessionRow?.is_remote));
+	let controlMenu = $state<HTMLSpanElement>();
+	let trigger = $state<HTMLButtonElement>();
+	let expanded = $state(false);
+	let capability = $state<{ available: boolean; reason: string } | null>(null);
+	const unavailable = 'PC control is unavailable on this worker.';
+
+	// A different conversation must never inherit an open menu or its eligibility.
+	$effect(() => {
+		$activeSession.sessionId;
+		if (!controlMenu) return;
+		return () => { expanded = false; };
+	});
+	$effect(() => {
+		if (!expanded || !controlMenu) return;
+		const request = new AbortController();
+		const { signal } = request;
+		capability = null;
+		getVoiceComputerControl(signal).then(result => {
+			if (signal.aborted) return;
+			capability = result?.available === true
+				? result : { available: false, reason: result?.reason || unavailable };
+		}).catch(() => {
+			if (!signal.aborted) capability = { available: false, reason: unavailable };
+		});
+		const outside = (event: Event) => {
+			if (!controlMenu?.contains(event.target as Node)) expanded = false;
+		};
+		document.addEventListener('pointerdown', outside, { signal });
+		document.addEventListener('focusin', outside, { signal });
+		document.addEventListener('keydown', event => {
+			if (event.key !== 'Escape') return;
+			event.preventDefault();
+			expanded = false;
+			trigger?.focus();
+		}, { signal });
+		return () => request.abort();
+	});
+
+	async function startVoiceCall(computerControl = false) {
+		if (computerControl && (!localChat || !expanded || !capability?.available)) return;
 		if (blockedReason) {
 			if (touch) explainBlockedCall(blockedReason);
 			return;
 		}
 		if (startingVoice) return;
+		expanded = false;
 		startingVoice = true;
 		let sessionId = $activeSession.sessionId;
 		try {
@@ -87,7 +129,7 @@
 				sessionId = await activeSession.startSessionWithoutPrompt();
 				if (!sessionId) return;
 			}
-			await startCallForSession(sessionId, { attach: !legacyVoice });
+			await startCallForSession(sessionId, computerControl ? { attach: true, computerControl } : { attach: !legacyVoice });
 		} catch (e) {
 			// A start the call controller refused outright (another call came up
 			// meanwhile) would otherwise be an unhandled rejection with no reason
@@ -101,12 +143,29 @@
 </script>
 
 {#if show && variant === 'circle'}
+	{#if localChat}
+		<span class="control-menu" bind:this={controlMenu}>
+			<button type="button" class="control-trigger" bind:this={trigger}
+				aria-label={controlLabel + ' options'} title={controlLabel}
+				aria-expanded={expanded} disabled={startingVoice} onclick={() => expanded = !expanded}>
+				<MonitorCog size={17} aria-hidden="true" />
+			</button>
+			{#if expanded}
+				<span class="control-options">
+					<span>For this call only, the agent can see your screen and operate across apps without asking at each step. End the call to stop control.</span>
+					<span role="status">{blockedReason ?? (capability ? capability.reason : 'Checking availability…')}</span>
+					<button type="button" disabled={!!blockedReason || !capability?.available || startingVoice}
+						onclick={() => startVoiceCall(true)}>{controlLabel}</button>
+				</span>
+			{/if}
+		</span>
+	{/if}
 	<button
 		type="button"
 		class="call-circle"
 		class:starting={startingVoice}
 		class:blocked={!!blockedReason}
-		onclick={startVoiceCall}
+		onclick={() => startVoiceCall()}
 		disabled={(!!blockedReason && !touch) || startingVoice}
 		aria-disabled={blockedReason ? 'true' : undefined}
 		aria-busy={startingVoice || undefined}
@@ -120,7 +179,7 @@
 		type="button"
 		class="voice-call-btn"
 		class:starting={startingVoice}
-		onclick={startVoiceCall}
+		onclick={() => startVoiceCall()}
 		class:blocked={!!blockedReason}
 		disabled={(!!blockedReason && !touch) || startingVoice}
 		aria-disabled={blockedReason ? 'true' : undefined}
@@ -132,6 +191,30 @@
 {/if}
 
 <style>
+	.control-menu { display: contents; }
+	.control-trigger {
+		display: grid; place-items: center; width: 32px; height: 32px;
+		border: none; background: transparent; color: var(--muted-foreground);
+		border-radius: var(--composer-btn-radius, 50%); cursor: pointer;
+	}
+	.control-trigger:hover, .control-trigger[aria-expanded='true'] { background: var(--muted); color: var(--foreground); }
+	.control-options {
+		position: absolute; right: 0; bottom: calc(100% + 8px);
+		display: grid; gap: 10px; width: min(284px, calc(100vw - 56px));
+		padding: 14px; font-size: 13px; line-height: 1.45; white-space: normal; overflow-wrap: anywhere;
+		background: var(--popover); color: var(--popover-foreground);
+		border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-l);
+	}
+	.control-options [role='status'] { color: var(--muted-foreground); }
+	.control-options [role='status']:empty { display: none; }
+	.control-options button {
+		min-height: 40px; border: none; border-radius: var(--radius); font-weight: 600;
+		background: var(--action); color: var(--action-foreground); cursor: pointer;
+	}
+	.control-options button:hover:not(:disabled) { background: var(--action-hover); }
+	.control-menu button:disabled { opacity: 0.55; cursor: not-allowed; }
+	.control-menu button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+
 	/* Same footprint as the VoiceRecorder's .voice-btn so the three actions
 	   (call, STT, send) read as one cluster — primary accent so it reads as a
 	   mode choice rather than another input control. */

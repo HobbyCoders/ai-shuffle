@@ -151,8 +151,10 @@
 				onclick={() => toggleMic()} aria-label={call.micMuted ? 'Mic muted' : 'Mute mic'} title={call.micMuted ? 'Unmute your microphone' : 'Mute your microphone'}>
 				{#if call.micMuted}<MicOff size={18} />{:else}<Mic size={18} />{/if}
 			</button>
-			<button type="button" class="vp-btn danger" onclick={() => hangup()} aria-label="Stop voice agent" title="End call; background work continues">
-				<PhoneOff size={18} />
+			<button type="button" class="vp-btn danger" onclick={() => hangup()}
+				aria-label={call.computerControl ? 'End call and stop PC control' : 'Stop voice agent'}
+				title={call.computerControl ? 'End call and stop PC control' : 'End call; background work continues'}>
+				{#if call.computerControl}End{:else}<PhoneOff size={18} />{/if}
 			</button>
 			<button type="button" class="vp-btn audio" class:active={call.agentMuted} aria-pressed={call.agentMuted}
 				onclick={() => toggleAgent()} aria-label={call.agentMuted ? 'Agent muted' : 'Mute agent audio'} title={call.agentMuted ? 'Unmute the agent' : 'Mute the agent audio'}>
@@ -160,7 +162,7 @@
 			</button>
 		</div>
 	</div>
-	<p class="vp-status" class:speaking={live && call.agentSpeaking && !micProblem} class:mic-problem={micProblem} role="status">{statusLabel}</p>
+	<p class="vp-status" class:speaking={live && call.agentSpeaking && !micProblem} class:mic-problem={micProblem} role="status">{#if call.computerControl}<strong>PC control</strong> · {/if}{statusLabel}</p>
 	{#if realtime && live && workingLabel}<p class="vp-working">{workingLabel}</p>{/if}
 	{#if realtime && costLabel}<span class="vp-cost" title="Estimated OpenAI spend for this call">{costLabel}</span>{/if}
 </div>
