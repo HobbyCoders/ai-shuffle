@@ -360,8 +360,13 @@
 				onchange={(on) => void setDedicatedDesktop(on)}
 			/>
 		</SettingRow>
-		<SettingRow id="security.live" expanded={liveOpen ? livePanel : undefined} wrapHint>
-			<ExpandToggle value="Live controls" bind:open={liveOpen} />
+		<SettingRow
+			id="security.live"
+			hint="On this Windows PC, turn on Computer use and Voice calls. In a new or existing local chat, click Control computer and speak. The agent can see your screen and use your mouse and keyboard across apps without asking at each step. End the call to stop control."
+			expanded={liveOpen ? livePanel : undefined}
+			wrapHint
+		>
+			<ExpandToggle value="Single window" bind:open={liveOpen} />
 		</SettingRow>
 	</RowGroup>
 

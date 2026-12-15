@@ -35,7 +35,7 @@
 //   attachment-during-call (#1265) a file sent while a call is live goes as fields beside the words
 //               and shows as a chip on the message
 import { runJourney } from './runner.mjs';
-import { PROJECT, composer, countUserRows, expect, openNewChat, pickAccess, typeAndSend, uniq, waitTurnSettled } from './lib/app.mjs';
+import { PROJECT, composer, countUserRows, expect, gotoApp, openNewChat, pickAccess, typeAndSend, uniq, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 import {
 	VOICE_REPLY_SPOKEN,
@@ -78,8 +78,32 @@ function expectSaidOnce(entries, spoken, what) {
 	return said[0];
 }
 
-// Linux has no local Windows desktop. Stand in for the capability and the
-// audio socket only: use real composer creation, attach, dock, and hangup.
+const controlButton = page => page.getByRole('button', { name: 'Control computer', exact: true });
+const controlVoiceOff = {
+	name: 'computer-control-voice-off',
+	viewports: ['desktop', 'phone'],
+	throttles: ['fast'],
+	async setup({ page, status }) {
+		await page.context().route('**/api/v1/settings/voice', async route => {
+			const response = await route.fetch();
+			await route.fulfill({ response, json: { ...await response.json(), voice_mode_enabled: false } });
+		});
+		await gotoApp(page, status);
+		await page.getByRole('region', { name: 'New chat' }).waitFor();
+	},
+	async act({ page, mark }) {
+		await mark('explain why control cannot start without voice');
+		const button = controlButton(page);
+		expect(await button.isVisible() && await button.isDisabled(), 'control remains visible with voice off');
+		await button.press('Enter');
+		await page.getByRole('status').filter({ hasText: 'Turn on Voice calls' }).first().waitFor();
+		expect(await page.getByRole('region', { name: 'New chat' }).isVisible(), 'no chat was created');
+	}
+};
+
+// Linux has no local Windows desktop. Stand in for the capability and audio
+// socket; use real session creation, attach, dock, and hangup. Substitute the
+// direct model in the second attach reply to exercise both streamed routes.
 const computerControl = {
 	name: 'computer-control',
 	viewports: ['desktop', 'phone'],
@@ -88,6 +112,14 @@ const computerControl = {
 		const { page } = ctx;
 		ctx.sockets = [];
 		ctx.checks = 0;
+		ctx.attachments = [];
+		ctx.firstMicFrame = new Promise(resolve => { ctx.heard = resolve; });
+		await page.context().route('**/api/v1/voice/sessions/*/attach', async route => {
+			ctx.attachments.push(route.request().postDataJSON());
+			if (ctx.attachments.length === 1) return route.continue();
+			const response = await route.fetch();
+			await route.fulfill({ response, json: { ...await response.json(), model: 'gpt-6.3-astra' } });
+		});
 		// The built app's service worker forwards API requests outside the page.
 		await page.context().route('**/api/v1/voice/computer-control', route => {
 			const available = ++ctx.checks > 1;
@@ -95,35 +127,58 @@ const computerControl = {
 		});
 		await page.routeWebSocket(/\/api\/v1\/voice\/sessions\/[^/]+\/audio/, socket => {
 			ctx.sockets.push(socket);
+			socket.onMessage(data => {
+				if (typeof data !== 'string' && data.length) ctx.heard();
+			});
 			socket.send(JSON.stringify({ type: 'ready' }));
 		});
-		await openNewChat(ctx);
+		// A restored Runs on pick may name this very worker instead of null.
+		// Exercise both forms without picking a project, agent, or sending first.
+		if (ctx.variant.viewport === 'desktop') {
+			const response = await page.request.get(new URL('/api/v1/cluster/installs', ctx.status.urls.ui).href);
+			const self = (await response.json()).installs.find(worker => worker.is_self);
+			expect(self, 'the dev worker identifies itself');
+			await page.addInitScript(pick => localStorage.setItem('aihub_workerSelection', JSON.stringify(pick)),
+				{ id: self.id, name: self.device_name });
+		}
+		await gotoApp(page, ctx.status);
+		await page.getByRole('region', { name: 'New chat' }).waitFor();
+		await page.getByRole('button', { name: /^Talk to |^Start a call in a new conversation/ }).waitFor();
 	},
 	async act(ctx) {
 		const { page, mark, sockets } = ctx;
 		const hangup = () => page.waitForResponse(response => response.url().endsWith('/hangup') && response.ok());
-		const options = page.getByRole('button', { name: 'Talk & control this PC options' });
-		const action = page.getByRole('button', { name: 'Talk & control this PC', exact: true });
+		const action = controlButton(page);
+		expect(await action.isVisible(), 'Control computer is visible on the untouched start page');
 		const dock = page.getByTestId('voice-call-dock');
 		const live = dock.getByRole('status').filter({ hasText: /PC control ·\s*(Listening|Speaking|Hearing)/ });
 		const end = dock.getByRole('button', { name: 'End call and stop PC control' });
 		await mark('unavailable control never opens a voice socket');
-		await options.click();
-		await page.getByText('Requires a local Windows PC.').waitFor();
-		expect(await action.isDisabled() && sockets.length === 0, 'unsupported mode is disabled');
-		await page.keyboard.press('Escape');
-		await mark('explicit control on a fresh composer');
-		await options.click();
 		await action.click();
+		await page.getByText('Requires a local Windows PC.').first().waitFor();
+		expect(sockets.length === 0 && await page.getByRole('region', { name: 'New chat' }).isVisible(), 'unsupported mode starts neither a call nor a chat');
+		await mark('explicit control on a fresh composer');
+		const [creation] = await Promise.all([
+			page.waitForRequest(req => req.url().endsWith('/api/v1/sessions') && req.method() === 'POST'),
+			action.click()
+		]);
+		const body = creation.postDataJSON();
+		expect(body.mode === 'chat' && !body.project_id && !body.project_v2_id, 'default no-project creation');
+		expect(!!body.target_instance_id === (ctx.variant.viewport === 'desktop'), 'restored self pick and implicit local are both exercised');
 		await live.waitFor();
 		expect(await end.isVisible(), 'End is visible while PC control is live');
+		await Promise.race([
+			ctx.firstMicFrame,
+			page.waitForTimeout(5000).then(() => { throw new Error('No microphone audio reached the control socket'); })
+		]);
 		await mark('end PC control and return to the empty composer');
 		await Promise.all([hangup(), end.click()]);
 		await callButton(page).first().waitFor();
 		await mark('start control explicitly on that same existing chat');
-		await options.click();
 		await action.click();
 		await live.waitFor();
+		await live.filter({ hasText: /Astra sees screen snapshots.*Replies appear as text in chat/ }).waitFor();
+		expect(ctx.attachments.length === 2 && ctx.attachments.every(body => body.computer_control === true), 'both calls opt in at attach');
 		expect(sockets.length === 2 && sockets.every(socket => new URL(socket.url()).searchParams.get('computer_control') === '1'), 'both calls explicitly request control');
 		expect(sockets[0].url() === sockets[1].url(), 'both calls use the same conversation');
 		const bar = page.getByTestId('active-voice-call-bar');
@@ -137,7 +192,7 @@ const computerControl = {
 		await Promise.all([hangup(), sockets[1].close({ code: 4100 })]);
 		await dock.waitFor({ state: 'detached' });
 		await bar.waitFor({ state: 'detached' });
-		await options.waitFor();
+		await action.waitFor();
 		expect(sockets.length === 2, 'no new socket opened');
 	}
 };
@@ -245,6 +300,6 @@ const attachmentDuringCall = {
 await runJourney({
 	name: 'voice-call',
 	browser: voiceBrowser,
-	cases: [startEnd, relay, attachmentDuringCall, computerControl],
+	cases: [startEnd, relay, attachmentDuringCall, computerControl, controlVoiceOff],
 	allow: [...DEV_INSTANCE_NOISE]
 });
