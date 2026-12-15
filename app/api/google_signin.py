@@ -52,6 +52,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from app.api.auth import require_admin
 from app.api.plugin_oauth import _web_origin, optional_owner
+from app.api.return_origin import tunnel_origin
 from app.core.google_workspace import GoogleError, grant
 from app.db.async_database import run_sync
 
@@ -97,25 +98,12 @@ def _digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def _tunnel_origin(request: Request) -> str | None:
-    from urllib.parse import urlsplit
-
-    from app.core import managed_connection
-
-    origin = managed_connection.public_origin()
-    if origin is None:
-        return None
-    host = request.headers.get("host", "").lower()
-    expected = urlsplit(origin).hostname or ""
-    return origin if host in (expected, expected + ":443") else None
-
-
 def _origin(request: Request) -> str | None:
     """This request's trusted return origin, or ``None`` (refuse)."""
     from app.core.owner_auth import loopback_request
 
     if request.scope.get("shuffle.forwarded_https") is True:
-        return _tunnel_origin(request)
+        return tunnel_origin(request)
     if request.url.scheme == "https" or loopback_request(request):
         return _web_origin(str(request.base_url))
     return None

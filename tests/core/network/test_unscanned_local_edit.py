@@ -714,7 +714,7 @@ def _nested_case(kind):
     from types import SimpleNamespace
     from app.api import connector_oauth
     from app.core import automation_service, connector_service
-    request = SimpleNamespace(base_url="https://preview.test/")
+    request = SimpleNamespace(base_url="https://preview.test/", scope={})
 
     def oauth(client_id):
         asyncio.run(connector_oauth.configure(connector_oauth.GoogleApp(

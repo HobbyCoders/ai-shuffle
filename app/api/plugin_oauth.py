@@ -9,8 +9,10 @@ started it, and the callback re-reads the plugin: it must still be switched
 on, approved and declare the same sign-in.
 
 The return address is derived from the address the owner's browser used to
-reach this worker (``request.base_url``) plus :data:`CALLBACK`, exactly as the
-Gmail connector derives and checks its redirect URI. It must be ``https://``
+reach this worker (``app.api.return_origin.request_origin``: the request's
+base URL, or the verified ``https`` address through the managed connection)
+plus :data:`CALLBACK`, exactly as the Gmail connector derives and checks its
+redirect URI. It must be ``https://``
 or ``http://localhost``. With an owner-entered client the owner registers that
 address with the provider; a client registered automatically
 (``registration_url``) is registered for each address on its first sign-in.
@@ -43,6 +45,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
 from app.api.auth import require_admin
+from app.api.return_origin import request_origin
 from app.core import account_hub, owner_auth
 from app.core import plugin_oauth as core
 from app.core.plugin_oauth import AuthorizationRequest, OAuthConfig, PluginOAuthError
@@ -122,8 +125,11 @@ def _web_origin(uri: str) -> str:
 
 def redirect_uri(request: Request) -> str:
     """This worker's return address as the owner's browser reaches it, the same
-    derivation as the Gmail connector's suggested redirect URI."""
-    return str(request.base_url).rstrip("/") + CALLBACK
+    derivation as the Gmail connector's suggested redirect URI (through the
+    managed HTTPS connection, its verified ``https`` address). ``""`` when
+    the request has no trusted origin: every check refuses it."""
+    origin = request_origin(request)
+    return origin + CALLBACK if origin else ""
 
 
 def relay_uri() -> str:
@@ -375,7 +381,7 @@ async def callback(request: Request, state: str = "", code: str = "", error: str
     if (pending is None or not browser or owner is None
             or not secrets.compare_digest(_digest(browser), pending.browser)
             or not secrets.compare_digest(_digest(owner), pending.owner)
-            or _web_origin(str(request.url)) != pending.return_origin):
+            or _web_origin(redirect_uri(request)) != pending.return_origin):
         raise HTTPException(400, "This sign-in has expired, was already used, or belongs to another "
                                  "browser. Start it again from AI Shuffle.")
     # Consume before any await: a replayed callback finds nothing.

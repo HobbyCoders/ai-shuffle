@@ -53,7 +53,7 @@ def produce():
         triggers=[{"type": "webhook", "config": {"secret": SECRET}},
                   {"type": "webhook", "config": {"secret": SECRET + "-second"}},
                   {"type": "interval", "config": {"seconds": 60, "label": "enc:literal"}}]))
-    request = SimpleNamespace(base_url="https://preview.test/")
+    request = SimpleNamespace(base_url="https://preview.test/", scope={})
     asyncio.run(connector_oauth.configure(connector_oauth.GoogleApp(
         client_id="test-client", client_secret=SECRET,
         redirect_uri="https://preview.test" + connector_oauth.CALLBACK), request))
