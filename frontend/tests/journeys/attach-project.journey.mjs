@@ -17,7 +17,9 @@
 //                                 sheet.
 import { readFile } from 'node:fs/promises';
 import { fakeAiTag, runJourney } from './runner.mjs';
-import { PROJECT, composer, expect, openNewChat, typeAndSend, uniq, waitChat, waitTurnSettled } from './lib/app.mjs';
+import { PROJECT, composer, expect, gotoApp, openNewChat, typeAndSend, uniq, waitChat, waitChatOpen, waitTurnSettled } from './lib/app.mjs';
+import { simulateOwnerAgent } from './lib/owner-agent.mjs';
+import { trackCaseChats } from './lib/case-chats.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const PILL = 'No project. Attach a project to this session';
@@ -105,6 +107,29 @@ async function openSheetAndPick(page) {
 await runJourney({
 	name: 'attach-project',
 	cases: [
+		{
+			name: 'agent-stays-projectless',
+			viewports: ['desktop', 'phone'],
+			throttles: ['fast'],
+			async setup(ctx) {
+				const { page, status, variant } = ctx;
+				// The legacy no_project seed lacks mode=chat. Start a genuinely attachable
+				// chat and show the same conversation as the persistent agent on reload.
+				const created = trackCaseChats(page.context());
+				await openNewChat(ctx);
+				await sendAndSettle(page, variant, `agent-${uniq()}`, 2);
+				await pill(page).waitFor({ timeout: 15_000 });
+				const [id] = await created();
+				await simulateOwnerAgent(page, { seed: { chats: { agent: id } } }, { conversation: 'agent' });
+				const base = process.argv.includes('--mobile-shell') ? '/mobile/' : '/';
+				await gotoApp(page, status, `${base}?session=${encodeURIComponent(id)}`);
+				await waitChatOpen(page);
+				expect(new URL(page.url()).pathname === base, `the chat opened in ${base}`);
+			},
+			async act({ page }) {
+				expect(await pill(page).count() === 0, 'the persistent agent cannot be given a project');
+			}
+		},
 		{
 			name: 'rewound-attachment-resends',
 			viewports: ['desktop'],

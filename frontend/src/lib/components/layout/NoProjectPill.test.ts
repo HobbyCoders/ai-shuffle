@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
 	session: null as unknown as import('svelte/store').Writable<Record<string, unknown>>,
 }));
 
+vi.mock('$lib/api/owner-agent', () => ({ getOwnerAgent: vi.fn() }));
 vi.mock('$lib/stores/active-session', async () => {
 	const { writable, get } = await import('svelte/store');
 	mocks.session = writable<Record<string, unknown>>({});
@@ -48,18 +49,45 @@ vi.mock('$lib/api/sessions', () => ({ attachProject: mocks.attachProject }));
 vi.mock('$lib/stores/notifications', () => ({ notify: vi.fn() }));
 
 import { tick } from 'svelte';
+import { getOwnerAgent } from '$lib/api/owner-agent';
+import { ownerAgent } from '$lib/stores/agent.svelte';
 import NoProjectPill from './NoProjectPill.svelte';
 
 const chat = (sessionId: string) => ({ sessionId, mode: 'chat', project: null, projectV2Id: null, profile: 'agent', isRemote: false });
 const dialog = () => screen.queryByRole('dialog');
 const pill = () => screen.getByRole('button', { name: /attach a project to this session/i });
 
-beforeEach(() => {
+beforeEach(async () => {
+	ownerAgent.reset();
+	vi.mocked(getOwnerAgent).mockResolvedValue(null);
+	await ownerAgent.refresh();
 	mocks.attachProject.mockReset();
 	mocks.session.set(chat('chat-a'));
 });
 
 describe('NoProjectPill', () => {
+	it.each(['chip', 'compact'] as const)('keeps the %s hidden until the agent is known and off its chat', async (variant) => {
+		ownerAgent.reset();
+		render(NoProjectPill, { props: { variant } });
+		const attach = () => screen.queryByRole('button', { name: /attach a project to this session/i });
+		expect(attach()).toBeNull();
+		vi.mocked(getOwnerAgent).mockResolvedValueOnce({
+			id: 'agent-1', name: 'Agent', conversation_session_id: 'chat-a',
+			home_device_id: 'worker-b', remote: true, status: 'idle', waiting_count: 0,
+		});
+		await ownerAgent.refresh();
+		await tick();
+		expect(attach()).toBeNull();
+		mocks.session.set(chat('chat-b'));
+		await tick();
+		await fireEvent.click(pill());
+		expect(dialog()).toBeTruthy();
+		mocks.session.set(chat('chat-a'));
+		await tick();
+		expect(dialog()).toBeNull();
+		expect(attach()).toBeNull();
+	});
+
 	it('closes the sheet, pick and all, when the page moves to another chat', async () => {
 		render(NoProjectPill);
 		await fireEvent.click(pill());

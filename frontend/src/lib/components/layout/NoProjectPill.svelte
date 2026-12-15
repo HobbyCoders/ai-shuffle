@@ -10,6 +10,7 @@
 	 */
 	import { ChevronDown, FolderClosed, FolderPlus } from 'lucide-svelte';
 	import { activeSession } from '$lib/stores/active-session';
+	import { ownerAgent } from '$lib/stores/agent.svelte';
 	import { profiles, sessions } from '$lib/stores/app-data.svelte';
 	import { archivedChats } from '$lib/stores/archived-chats';
 	import { subagentChats } from '$lib/stores/subagent-chats';
@@ -57,7 +58,8 @@
 		subagent: !!(sessionId && $subagentChats.has(sessionId)),
 		hidden: !!row?.hidden
 	});
-	const visible = $derived(noProjectPillVisible(attachState));
+	// Don't offer attachment on a restored agent chat before its identity arrives.
+	const visible = $derived(ownerAgent.loaded && !ownerAgent.isConversation(sessionId) && noProjectPillVisible(attachState));
 	const blockedReason = $derived(attachBlockedReason(attachState));
 	const agentName = $derived($profiles.find((p) => p.id === $activeSession.profile)?.name ?? null);
 </script>
