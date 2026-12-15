@@ -11,7 +11,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const { resolveRuntime, buildWorkerEnv, fetchHealth, attachTokenHash, readWorkerProcessRecord, requestBrowserHandoff, WorkerSupervisor, ATTACH_ANY_ENV} = require('../dist/main/worker.js');
+const { resolveRuntime, buildWorkerEnv, fetchHealth, attachTokenHash, isProcessAlive, readWorkerProcessRecord, requestBrowserHandoff, WorkerSupervisor, ATTACH_ANY_ENV} = require('../dist/main/worker.js');
 const { writePrivateFile } = require('../dist/main/private-file.js');
 const { readProcessIdentity } = require('../dist/main/process-identity.js');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -217,7 +217,7 @@ async function fakeSupervisor(t, extraEnv = {}, options = {}) {
 	supervisor.on('state', (state) => {
 		states.push(state);
 		timeline.push({ ms: Date.now() - started, phase: state.phase, step: state.startupStep, exitCode: state.exitCode });
-		if (extraEnv.FAKE_WORKER_EXIT_AFTER_READY && state.phase === 'ready' && state.pid && !acknowledged.has(state.pid)) {
+		if ((extraEnv.FAKE_WORKER_EXIT_AFTER_READY || extraEnv.FAKE_WORKER_FREEZE_FIRST) && state.phase === 'ready' && state.pid && !acknowledged.has(state.pid)) {
 			acknowledged.add(state.pid);
 			process.kill(state.pid, 'SIGUSR2');
 		}
@@ -298,6 +298,45 @@ test('DESK-01: a worker that crashes after becoming ready is respawned, twice pe
 	assert.equal(f.supervisor.state.pid, null);
 	await sleep(2000);
 	assert.equal((await f.spawns()).length, 3, 'no further spawn after giving up');
+});
+
+test('DESK-01: a ready worker that stops answering without exiting is ended and restarted', { skip: !posix }, async (t) => {
+	const f = await fakeSupervisor(t, { FAKE_WORKER_FREEZE_FIRST: '1' }, { livenessIntervalMs: 1000, livenessFailures: 3, healthTotalMs: 800 });
+	// The replacement starts a fresh in-memory tail, so collect the lines of both runs.
+	const lines = [];
+	f.supervisor.on('log', (line) => lines.push(line));
+	const first = await f.supervisor.start();
+	assert.equal(first.phase, 'ready');
+	const restarting = await waitFor(f.supervisor, (s) => s.phase === 'starting' && s.pid === null);
+	assert.match(restarting.error, /stopped responding; restarting it/);
+	const second = await waitFor(f.supervisor, (s) => s.phase === 'ready');
+	assert.notEqual(second.pid, first.pid);
+	assert.equal(isProcessAlive(first.pid), false, 'the frozen worker is gone, not left holding the port');
+	assert.ok(lines.some((line) => /has not answered 3 checks in a row/.test(line)));
+	// The interval runs from one check's start to the next: 1000 ms apart, not
+	// 1800 ms (the interval added after each check's 800 ms unanswered wait).
+	const arrivals = lines.map((line) => /^fake-worker: silent check at (\d+)ms/.exec(line)).filter(Boolean).map((m) => Number(m[1]));
+	assert.equal(arrivals.length, 3, `expected three silent checks, got ${arrivals.join(', ')}`);
+	for (let i = 1; i < arrivals.length; i++) {
+		const gap = arrivals[i] - arrivals[i - 1];
+		assert.ok(gap >= 900 && gap < 1500, `checks ${i} and ${i + 1} started ${gap} ms apart`);
+	}
+	// The healthy replacement outlives more checks than the limit.
+	await sleep(4500);
+	assert.equal(f.supervisor.state.phase, 'ready');
+	assert.equal(f.supervisor.state.pid, second.pid);
+	assert.equal((await f.spawns()).length, 2);
+});
+
+test('DESK-01: a worker that answers its liveness check with an error is left running', { skip: !posix }, async (t) => {
+	// A revision older than /health/live answers 404: its event loop is alive.
+	const f = await fakeSupervisor(t, { FAKE_WORKER_NO_LIVE_ROUTE: '1' }, { livenessIntervalMs: 50, livenessFailures: 2, healthTotalMs: 300 });
+	const first = await f.supervisor.start();
+	assert.equal(first.phase, 'ready');
+	await sleep(1000);
+	assert.equal(f.supervisor.state.phase, 'ready');
+	assert.equal(f.supervisor.state.pid, first.pid);
+	assert.equal((await f.spawns()).length, 1);
 });
 
 test('DESK-03: a worker this app did not start is not attached and nothing is spawned', { skip: !posix }, async (t) => {
