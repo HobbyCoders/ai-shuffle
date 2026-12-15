@@ -101,6 +101,11 @@ class Lease:
         with _lock:
             self.require_current(revision)
             self.pending[turn_id] = revision
+            # A delayed provider handoff may follow an apparent aside. Its
+            # delivery must win over any earlier decision to keep working.
+            resumed = self.running is not None and self.running.revision == revision
+        if resumed:
+            abort.cancel_inflight(self.session_id, reason="correction pending")
 
     def pause(self) -> None:
         with _lock:
@@ -142,7 +147,7 @@ class Permit:
     def paused(self) -> bool:
         with _lock:
             return (self.call is not _call or self.call.running is not self
-                    or self.revision != self.call.revision)
+                    or self.revision != self.call.revision or self.revision in self.call.pending.values())
 
     def info(self) -> dict | None:
         with _lock:

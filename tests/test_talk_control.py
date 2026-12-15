@@ -156,6 +156,15 @@ async def test_non_work_speech_resumes_only_current_input(local, words):
         assert permit.paused
         revision = lease.revision
         call._settle_control(revision)
+        if not words:
+            # A short silence is not evidence that the caller only coughed.
+            assert permit.paused
+            call._control_wait_until = 0.0  # Long unanswered hold elapsed.
+            call._settle_control(revision)
+        assert not permit.paused
+        lease.submitted("late-handoff", revision)
+        assert permit.paused
+        control.delivered(live, "late-handoff")
         assert not permit.paused
         await call.caption("user", " No, remove it.")
         call._settle_control(revision)

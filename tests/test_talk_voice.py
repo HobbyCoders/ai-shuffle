@@ -78,6 +78,38 @@ def delegate(monkeypatch):
     return handoff
 
 
+async def test_control_does_not_treat_late_transcript_as_noise():
+    call = stream()
+    call.count_mic(b"\x01\x00" * 50)
+    call.count_mic(bytes(100))
+    await call.caption("assistant", "Sure.")
+    onset = call.lease.revision
+    call._settle_control(onset)
+    assert not call.lease.events
+    await call.caption("user", "No, use the other folder.")
+    call._settle_control(onset)
+    call._settle_control(call.lease.revision)
+    assert not call.lease.events
+    await call.close()
+
+
+@pytest.mark.parametrize("follow_up", ["Yeah.", "How’s it going?"])
+async def test_confirmation_does_not_unpause_an_earlier_correction(delegate, follow_up):
+    call = stream()
+    await call.caption("user", "Move it to the other folder.")
+    await call.caption("assistant", "The other folder?")
+    await call.caption("user", follow_up)
+    call._settle_control(call.lease.revision)
+    assert not call.lease.events
+    call.progress = SimpleNamespace(submitted=AsyncMock())
+    call.settling = ["confirm"]
+    call.settle_speech = AsyncMock()
+    await call.dispatch_when_settled()
+    assert "Move it" in delegate.await_args.args[1]
+    assert not call.lease.events
+    await call.close()
+
+
 @pytest.mark.parametrize("progress", [True, False])
 async def test_stream_only_real_speech_interrupts_and_carries_control(delegate, progress):
     call = stream()

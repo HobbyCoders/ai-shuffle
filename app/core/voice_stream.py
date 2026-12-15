@@ -13,6 +13,7 @@ import re
 import time
 import uuid
 from collections import deque
+from itertools import groupby
 
 from fastapi import WebSocket, WebSocketDisconnect
 from websockets.asyncio.client import connect
@@ -166,6 +167,12 @@ def control_aside(words: str) -> bool:
     from app.core.voice_status import is_status_question
 
     return is_noise(words) or is_backchannel(words) or is_status_question(words)
+
+
+def only_control_asides(entries) -> bool:
+    """A confirmation must not hide an earlier instruction in the same handoff."""
+    return all(control_aside("".join(e["text"] for e in group))
+               for role, group in groupby(entries, key=lambda e: e["role"]) if role == "user")
 
 
 def newest_utterance(entries) -> str:
@@ -561,6 +568,7 @@ class VoiceStream:
         self._last_speech_ms = float("-inf")
         self._control_timer: asyncio.TimerHandle | None = None
         self._control_from_seq = 0
+        self._control_wait_until = 0.0
         # The browser reopened a dropped audio socket (``resume=1``): this is
         # the same call carrying on, so it never greets again.
         self.resumed = resumed
@@ -744,7 +752,11 @@ class VoiceStream:
         # Delegation advances delegated_seq before the storage write. Do not
         # mistake a command in that gap for an empty noise-only utterance.
         self._control_from_seq = self.delegated_seq
-        self._control_settle_after(SETTLE_MAX_S if noise else SETTLE_QUIET_S, self.lease.revision)
+        # No caption yet is not a noise verdict. Live may transcribe the
+        # caller after its own reply. Keep the longer unanswered-speech hold
+        # until actual caller words replace this timer, even across silence.
+        self._control_wait_until = time.monotonic() + HOLD_UNANSWERED_S if noise else 0.0
+        self._control_settle_after(HOLD_UNANSWERED_S if noise else SETTLE_QUIET_S, self.lease.revision)
 
     def _control_settle_after(self, delay: float, revision: int) -> None:
         if self._control_timer:
@@ -760,9 +772,14 @@ class VoiceStream:
         if time.monotonic() - self._last_voiced_at < SETTLE_QUIET_S or getattr(self, "speech_active", False):
             self._control_settle_after(SETTLE_QUIET_S, revision)
             return
-        words = newest_utterance([e for e in self.transcript
-                                  if e["seq"] > self._control_from_seq and not e.get("typed")])
-        if not self.settling and control_aside(words):
+        remaining = self._control_wait_until - time.monotonic()
+        if remaining > 0:
+            self._control_settle_after(remaining, revision)
+            return
+        if self.settling or self.delegated_seq > self._control_from_seq:
+            return  # The handoff now decides whether the words were a request.
+        entries = (e for e in self.transcript if e["seq"] > self._control_from_seq and not e.get("typed"))
+        if only_control_asides(entries):
             self.lease.continue_work(revision)
 
     def revoke_control(self) -> None:
@@ -1170,18 +1187,23 @@ class VoiceStream:
         if self.progress is not None:
             from app.core.voice_status import is_status_question
             spoken = newest_utterance(entries)  # Older words are context, not the question.
-            if self.lease is not None and control_aside(spoken):
+            status = is_status_question(spoken)
+            already_told = self.has_check_work and self.status_told_turn == turn and (status or not spoken.strip())
+            if self.lease is not None and (already_told or status):
+                if not only_control_asides(entries):
+                    # A status question after an instruction cannot consume it.
+                    await self.run_delegation(ids[0], entries)
+                    return
                 revision = next((e["speech_revision"] for e in reversed(entries) if "speech_revision" in e), None)
                 if revision is not None:
                     self.lease.continue_work(revision)
-            if self.has_check_work and self.status_told_turn == turn and (
-                    is_status_question(spoken) or not spoken.strip()):
+            if already_told:
                 # check_work answered this caller turn's status question (and
                 # spent its words): close the handoff quietly.
                 await self.send({"type": "session.thinking.append", "delegation_id": ids[0],
                                  "content": STATUS_TOLD_NOTE})
                 return
-            if is_status_question(spoken):
+            if status:
                 # A quick status question reads the app's task state directly.
                 await self.answer_status(ids[0], turn)
                 return
@@ -1470,6 +1492,8 @@ class VoiceStream:
             # first voiced frame, not every sample of a continuous utterance.
             if now - self._last_voiced_at >= SETTLE_QUIET_S:
                 self._control_pause(noise=True)
+            if self._control_wait_until:
+                self._control_wait_until = now + HOLD_UNANSWERED_S
             self._last_voiced_at = now
         seconds = len(data) / 48_000
         self.mic_voiced_s += seconds
