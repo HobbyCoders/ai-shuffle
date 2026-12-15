@@ -78,6 +78,70 @@ function expectSaidOnce(entries, spoken, what) {
 	return said[0];
 }
 
+// Linux has no local Windows desktop. Stand in for the capability and the
+// audio socket only: use real composer creation, attach, dock, and hangup.
+const computerControl = {
+	name: 'computer-control',
+	viewports: ['desktop', 'phone'],
+	throttles: ['fast'],
+	async setup(ctx) {
+		const { page } = ctx;
+		ctx.sockets = [];
+		ctx.checks = 0;
+		// The built app's service worker forwards API requests outside the page.
+		await page.context().route('**/api/v1/voice/computer-control', route => {
+			const available = ++ctx.checks > 1;
+			return route.fulfill({ json: { available, reason: available ? '' : 'Requires a local Windows PC.' } });
+		});
+		await page.routeWebSocket(/\/api\/v1\/voice\/sessions\/[^/]+\/audio/, socket => {
+			ctx.sockets.push(socket);
+			socket.send(JSON.stringify({ type: 'ready' }));
+		});
+		await openNewChat(ctx);
+	},
+	async act(ctx) {
+		const { page, mark, sockets } = ctx;
+		const hangup = () => page.waitForResponse(response => response.url().endsWith('/hangup') && response.ok());
+		const options = page.getByRole('button', { name: 'Talk & control this PC options' });
+		const action = page.getByRole('button', { name: 'Talk & control this PC', exact: true });
+		const dock = page.getByTestId('voice-call-dock');
+		const live = dock.getByRole('status').filter({ hasText: /PC control ·\s*(Listening|Speaking|Hearing)/ });
+		const end = dock.getByRole('button', { name: 'End call and stop PC control' });
+		await mark('unavailable control never opens a voice socket');
+		await options.click();
+		await page.getByText('Requires a local Windows PC.').waitFor();
+		expect(await action.isDisabled() && sockets.length === 0, 'unsupported mode is disabled');
+		await page.keyboard.press('Escape');
+		await mark('explicit control on a fresh composer');
+		await options.click();
+		await action.click();
+		await live.waitFor();
+		expect(await end.isVisible(), 'End is visible while PC control is live');
+		await mark('end PC control and return to the empty composer');
+		await Promise.all([hangup(), end.click()]);
+		await callButton(page).first().waitFor();
+		await mark('start control explicitly on that same existing chat');
+		await options.click();
+		await action.click();
+		await live.waitFor();
+		expect(sockets.length === 2 && sockets.every(socket => new URL(socket.url()).searchParams.get('computer_control') === '1'), 'both calls explicitly request control');
+		expect(sockets[0].url() === sockets[1].url(), 'both calls use the same conversation');
+		const bar = page.getByTestId('active-voice-call-bar');
+		if (ctx.variant.viewport === 'desktop') {
+			await mark('control stays visible and can be ended from another chat');
+			await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'New chat', exact: true }).click();
+			await bar.getByText('PC control · live', { exact: true }).waitFor();
+			expect(await bar.getByRole('button', { name: 'End call and stop PC control' }).isVisible(), 'End remains visible away from the call');
+		}
+		await mark('losing audio ends the call, without reconnecting');
+		await Promise.all([hangup(), sockets[1].close({ code: 4100 })]);
+		await dock.waitFor({ state: 'detached' });
+		await bar.waitFor({ state: 'detached' });
+		await options.waitFor();
+		expect(sockets.length === 2, 'no new socket opened');
+	}
+};
+
 const startEnd = {
 	name: 'start-end',
 	viewports: ['desktop'],
@@ -181,6 +245,6 @@ const attachmentDuringCall = {
 await runJourney({
 	name: 'voice-call',
 	browser: voiceBrowser,
-	cases: [startEnd, relay, attachmentDuringCall],
+	cases: [startEnd, relay, attachmentDuringCall, computerControl],
 	allow: [...DEV_INSTANCE_NOISE]
 });

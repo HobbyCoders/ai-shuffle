@@ -324,6 +324,11 @@ export async function previewVoice(voice: string, signal?: AbortSignal, model = 
 	return response.blob();
 }
 
+/** Check on demand, never from cached voice settings or a previous call. */
+export function getVoiceComputerControl(signal: AbortSignal) {
+	return api.get<{ available: boolean; reason: string }>('/voice/computer-control', { signal, cache: 'no-store' });
+}
+
 /** Bind a new call to a permitted conversation using the current voice settings; never alter its text context. */
 export function prepareConversationCall(sessionId: string): Promise<VoiceSessionCreated> {
 	return api.post<VoiceSessionCreated>(`/voice/sessions/${encodeURIComponent(sessionId)}/attach`, {});
@@ -347,9 +352,11 @@ export function mintVoiceSecret(sessionId: string, opts: { newCall?: boolean } =
 }
 
 /** Hand the backend the OpenAI `call_id` so it can attach its sideband. */
-export function attachVoiceCall(sessionId: string, callId: string): Promise<{ ok: boolean } | null> {
+export function attachVoiceCall(sessionId: string, callId: string, computerControl = false): Promise<{ ok: boolean } | null> {
 	return optional('attach call', () =>
-		api.post<{ ok: boolean }>(`/voice/sessions/${sessionId}/call`, { call_id: callId })
+		api.post<{ ok: boolean }>(`/voice/sessions/${sessionId}/call`, {
+			call_id: callId, ...(computerControl && { computer_control: true })
+		})
 	);
 }
 

@@ -166,7 +166,7 @@ export function createInputGate(thresholdDb = DEFAULT_MIC_THRESHOLD_DB): InputGa
  * `resume` reopens a dropped call: the server replaces the session's leftover
  * audio connection instead of refusing a second one.
  */
-export async function openVoiceAudioStream(sessionId: string, mic: MediaStream, handlers: Handlers, signal: AbortSignal, micThresholdDb = DEFAULT_MIC_THRESHOLD_DB, resume = false): Promise<VoiceAudioStream> {
+export async function openVoiceAudioStream(sessionId: string, mic: MediaStream, handlers: Handlers, signal: AbortSignal, micThresholdDb = DEFAULT_MIC_THRESHOLD_DB, resume = false, computerControl = false): Promise<VoiceAudioStream> {
  const context = new AudioContext();
  const output = createVoiceOutput(context);
  let socket: WebSocket | null = null;
@@ -272,7 +272,7 @@ export async function openVoiceAudioStream(sessionId: string, mic: MediaStream, 
     stats.max_lead_ms = Math.max(stats.max_lead_ms, message.maxLeadMs ?? 0);
    }
   };
-  socket = new WebSocket(wsUrl(`/api/v1/voice/sessions/${encodeURIComponent(sessionId)}/audio`, { resume: resume ? '1' : null }));
+  socket = new WebSocket(wsUrl(`/api/v1/voice/sessions/${encodeURIComponent(sessionId)}/audio`, computerControl ? { computer_control: '1' } : { resume: resume ? '1' : null }));
   socket.binaryType = 'arraybuffer';
   const ws = socket;
   await new Promise<void>((resolve, reject) => {
