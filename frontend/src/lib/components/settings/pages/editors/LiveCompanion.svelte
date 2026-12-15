@@ -255,10 +255,11 @@
 	}
 	.bar .st-note { flex: 1; margin: 0; }
 	/* Pinning happens on the PC, not here. Leave room for the request controls
-	   with a wrapped window name and the Ready message. On phones the mode
-	   switch and model stack. Longer replies can still grow the panel. */
+	   with a wrapped window name and the Ready message. Match the Settings
+	   kit's touch sizing. Longer replies can still grow the panel. */
 	.request { min-height: 23em; }
-	@media (max-width: 600px) {
+	:global(.settings-shell[data-stacked]) .request { min-height: 33em; }
+	@media (max-width: 600px), (pointer: coarse) {
 		.request { min-height: 33em; }
 	}
 	.response {
