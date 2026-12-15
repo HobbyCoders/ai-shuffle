@@ -268,7 +268,8 @@ def commentary_chunks(text: str, size: int | None = MAX_NOTE_BYTES):
 
 async def delegate_to_selected_model(session_id: str, transcript: str, on_submitted=None, *,
                                      spoken: str | None = None, command: str | None = None,
-                                     caller: str | None = None, uploads: dict | None = None) -> str:
+                                     caller: str | None = None, uploads: dict | None = None,
+                                     lease=None) -> str:
     """Hand one voice request to the conversation's chat agent.
 
     ``spoken`` is the caller's own words when ``transcript`` is a context
@@ -294,8 +295,13 @@ async def delegate_to_selected_model(session_id: str, transcript: str, on_submit
     from app.core.provider_agent import validate_provider_model
     from app.core.query_options import decode_provider_model
 
+    # The transport checked the speech stamp before entering here. Pin it
+    # across every await, including admission into the ordinary chat queue.
+    revision = lease.revision if lease is not None else None
     row = await run_sync(database.get_session, session_id)
     owner = voice_remote.owner_of(row)
+    if lease is not None and (owner or uploads is not None or not row or row.get("mode") == "voice"):
+        raise ValueError("Computer control requires local conversation speech.")
     if owner:
         return await _delegate_to_owner(owner, row, transcript, on_submitted, spoken, command, caller, uploads)
     selected = (row or {}).get("model")
@@ -337,6 +343,8 @@ async def delegate_to_selected_model(session_id: str, transcript: str, on_submit
     if binding.get("model") in (*LIVE_MODELS, GROK_MODEL, SUPERGROK_MODEL, CODEX_MODEL):
         options = validate_options(binding["model"], binding.get("options") or {})
         instructions = options["delegation_instructions"] or DELEGATION_INSTRUCTIONS
+    if lease is not None:
+        instructions += "\n\n" + lease.instructions
     # Submit to the SAME session: reuse its history/client and normal queue,
     # approval, stop, placement and model-switch semantics. No worker creation.
     overrides = {key: row.get(key) for key in ("effort", "permission_mode", "context_window", "fast")}
@@ -360,6 +368,8 @@ async def delegate_to_selected_model(session_id: str, transcript: str, on_submit
     api_user_id = await run_sync(api_user_scope.session_api_user_id, row)
     if api_user_id:
         payload["api_user_id"] = api_user_id
+    if lease is not None:
+        lease.require_current(revision)
     turn_id = await turn_manager.submit_async(
         session_id, "user", prompt=transcript, profile_id=row["profile_id"],
         project_id=row.get("project_id"), worktree_id=row.get("worktree_id"),
@@ -367,6 +377,8 @@ async def delegate_to_selected_model(session_id: str, transcript: str, on_submit
         payload=payload,
         caller=caller,
     )
+    if lease is not None:
+        lease.submitted(turn_id, revision)
     # submit_async only kicks the scheduler, which never runs a row while a
     # turn is live. Hand the row to that running turn at its next tool
     # boundary, as a typed message is (#1990). The queue stays the
@@ -537,6 +549,9 @@ class VoiceStream:
         # (``session_modes.caller_of``). Stamped on every request this call
         # submits, as the chat socket stamps a typed send (#654).
         self.caller = caller
+        self.lease = None  # Held by this socket only; never recovered by session id.
+        self._last_voiced_at = float("-inf")
+        self._last_speech_ms = float("-inf")
         # The browser reopened a dropped audio socket (``resume=1``): this is
         # the same call carrying on, so it never greets again.
         self.resumed = resumed
@@ -677,10 +692,14 @@ class VoiceStream:
         try:
             await self.upstream.send(json.dumps({k: v for k, v in event.items() if k != EPHEMERAL}))
         except ConnectionClosed:
+            self.revoke_control()
             if not self.is_live:
                 raise
-            # The reader sees the same closure and restores the connection.
+            # The reader sees the same closure and restores an ordinary call.
             self.hold(event)
+        except OSError:
+            self.revoke_control()
+            raise
 
     def hold(self, event: dict):
         """Keep a non-audio event for the next provider session.
@@ -711,7 +730,12 @@ class VoiceStream:
             async with self.send_lock:
                 await self.websocket.send_json(event)
 
+    def revoke_control(self) -> None:
+        if self.lease is not None:
+            self.lease.close()
+
     async def close(self):
+        self.revoke_control()
         if self.closed:
             return
         self.closed = True
@@ -897,6 +921,17 @@ class VoiceStream:
         :meth:`receive_text`), never by a spoken one."""
         if not delta:
             return
+        # Stamp the caption before any flush can yield to a new interruption.
+        # Captions are also a fallback when there was no distinct mic onset.
+        stamp = {}
+        if (self.lease is not None and role == "user" and typed_uploads is None
+                and typed is None and not is_noise(delta)):
+            if start_ms is not None:
+                if start_ms < self._last_speech_ms:
+                    return  # A late fragment of an earlier utterance.
+                self._last_speech_ms = start_ms
+            self.lease.pause()
+            stamp["speech_revision"] = self.lease.revision
         if role == "assistant" and self.last_caption_role == "user" and self.approval_waiting():
             # The voice is replying, so GPT Live heard the end of the caller's turn.
             self.listen_for_approval(now=True)
@@ -947,7 +982,7 @@ class VoiceStream:
         self.last_caption_role = role
         self.transcript_seq += 1
         self.transcript.append({"role": role, "text": delta, "offset_ms": offset, "start_ms": start_ms,
-                                "seq": self.transcript_seq, **({"typed": typed} if typed else {})})
+                                "seq": self.transcript_seq, **stamp, **({"typed": typed} if typed else {})})
         if role == "assistant":
             if start_ms is None:
                 self.reply_timed = False
@@ -981,8 +1016,9 @@ class VoiceStream:
         try:
             # Keep the read loop free. Group partial captions into readable
             # turns; the Live delegation event itself carries no task text.
+            entries = list(self.transcript if entries is None else entries)
             conversation = []
-            for entry in (self.transcript if entries is None else entries):
+            for entry in entries:
                 if conversation and conversation[-1]["role"] == entry["role"]:
                     conversation[-1]["text"] += entry["text"]
                 else:
@@ -1004,6 +1040,18 @@ class VoiceStream:
                               if e["role"] == "user" and not is_noise(e["text"])).strip().removeprefix(TYPED_MESSAGE_PREFIX)
             from app.core.voice_remote import command_id
             command = command_id(self.call_key, request_key or delegation_id)
+            extra = {"uploads": uploads} if uploads else {}
+            # Typed sends (including text without files) never have a speech
+            # stamp. Grok's check_work conversion *does* have one, even though
+            # its request has no delegation_id.
+            if (self.lease is not None and uploads is None and not file_note
+                    and not any(e.get("typed") for e in entries)):
+                revision = next((e["speech_revision"] for e in reversed(entries)
+                                 if "speech_revision" in e), None)
+                if revision is not None:
+                    self.lease.require_current(revision)
+                    self._last_voiced_at = float("-inf")
+                    extra["lease"] = self.lease
             if self.progress is not None:
                 followed = []
 
@@ -1012,7 +1060,7 @@ class VoiceStream:
                     await self.progress.submitted(turn_id, delegation_id)
                 result = await delegate_to_selected_model(self.session_id, context, on_submitted=submitted,
                                                           spoken=spoken, command=command, caller=self.caller,
-                                                          **({"uploads": uploads} if uploads else {}))
+                                                          **extra)
                 if not result and followed:
                     return  # Progress and final results arrive on the event stream.
                 if not result:
@@ -1022,7 +1070,7 @@ class VoiceStream:
                     result = SENT_NOTE
             else:
                 result = await delegate_to_selected_model(self.session_id, context, spoken=spoken, command=command,
-                                                          caller=self.caller, **({"uploads": uploads} if uploads else {}))
+                                                          caller=self.caller, **extra)
             # Live appends have a 500-token ceiling. <=400 UTF-8 bytes is a
             # conservative bound even without the provider's tokenizer.
             for content in commentary_chunks(result or "The chat task returned no result.", self.append_bytes):
@@ -1124,6 +1172,12 @@ class VoiceStream:
             await asyncio.gather(task, return_exceptions=True)
 
     async def receive_upstream(self):
+        try:
+            await self._read_provider()
+        finally:
+            self.revoke_control()
+
+    async def _read_provider(self):
         import msgpack
         first = True
         async for raw in self.upstream_frames():
@@ -1300,6 +1354,12 @@ class VoiceStream:
         await self.emit({"type": "text.accepted", "id": identity})
 
     async def receive_browser(self):
+        try:
+            await self._read_browser()
+        finally:
+            self.revoke_control()
+
+    async def _read_browser(self):
         import msgpack
         audio_bytes = 0
         audio_started = time.monotonic()
@@ -1359,7 +1419,14 @@ class VoiceStream:
         self.mic_bytes += len(data)
         self.last_mic_at = now
         if data.count(0) == len(data):
+            self._last_voiced_at = float("-inf")
             return
+        if self.lease is not None:
+            # Mic frames are already gated in the browser. Interrupt on the
+            # first voiced frame, not every sample of a continuous utterance.
+            if now - self._last_voiced_at >= SETTLE_QUIET_S:
+                self.lease.pause()
+            self._last_voiced_at = now
         seconds = len(data) / 48_000
         self.mic_voiced_s += seconds
         if self.config["model"] not in LIVE_MODELS or self.restoring:
@@ -1416,7 +1483,10 @@ class VoiceStream:
                                  "mic_age_ms": None if mic_age is None else int(mic_age * 1000),
                                  "mic_frames": self.mic_frames})
             except (RuntimeError, WebSocketDisconnect, OSError):
-                pass  # The browser leg ends the call on its own.
+                if self.lease is not None:
+                    self.revoke_control()
+                    return
+                # Ordinary calls let the browser leg end on its own.
             if now - last_log >= HEALTH_LOG_S:
                 last_log = now
                 logger.info(self.health_line())
@@ -1434,7 +1504,7 @@ class VoiceStream:
         if self.config.get("conversation_surface"):
             from app.core.voice_bridge import conversation_instructions
             row = await run_sync(database.get_session, self.session_id)
-            overlay = await run_sync(conversation_instructions, row)
+            overlay = await run_sync(conversation_instructions, row, self.lease is not None)
             live_config["instructions"] += "\n\n" + overlay
         await self.send({"type": "session.start", "session": live_config})
         event = json.loads(await asyncio.wait_for(self.upstream.recv(), 20))
@@ -1737,7 +1807,12 @@ class VoiceStream:
                         # A session that stopped hearing the caller is replaced (#1824).
                         provider.append(asyncio.create_task(self.deaf.wait()))
                     done, _ = await asyncio.wait(tasks + provider, return_when=asyncio.FIRST_COMPLETED)
-                    reason = None if done & set(tasks) else self.reconnect_reason(reader, done)
+                    if self.lease is not None:
+                        # No renewal, reconnect or replay of a control call.
+                        self.revoke_control()
+                        reason = None
+                    else:
+                        reason = None if done & set(tasks) else self.reconnect_reason(reader, done)
                     if reason:
                         # Hold work notes from now on: one sent to the old
                         # session while it is being closed would be lost.
@@ -1759,9 +1834,11 @@ class VoiceStream:
                         await asyncio.gather(restore, return_exceptions=True)
                     for task in done:
                         task.result()
-                    await self.report_quiet_end(upstream_ended=reader in done)
+                    ended = reader in done if self.lease is None else bool(done & set(provider))
+                    await self.report_quiet_end(upstream_ended=ended)
                     return
         except TimeoutError:
+            self.revoke_control()
             if budget.expired():
                 from app.core.voice_bridge import registry
                 await run_sync(registry.mark_capped, self.session_id, self.max_seconds // 60)
@@ -1772,6 +1849,7 @@ class VoiceStream:
         except (WebSocketDisconnect, asyncio.CancelledError):
             pass
         except Exception as exc:
+            self.revoke_control()
             # The close codes and reasons say which side ended the socket and
             # why ("no close frame received or sent" is a TCP-level drop).
             logger.warning("Voice audio stream failed for %s after %d s: %s", self.session_id,
@@ -1786,6 +1864,7 @@ class VoiceStream:
             except (RuntimeError, WebSocketDisconnect, OSError):
                 pass  # The browser leg is gone as well; nobody is left to tell.
         finally:
+            self.revoke_control()
             try:
                 if self.approval_task is not None:
                     provider.append(self.approval_task)

@@ -67,6 +67,7 @@ class CodexVoiceStream(VoiceStream):
         try:
             await super().send(event)
         except CodexPeerClosed:
+            self.revoke_control()
             self.hold(event)  # The reader observes the same end; never lose a note.
 
     async def start_live(self, history):
@@ -85,7 +86,7 @@ class CodexVoiceStream(VoiceStream):
         session = codex_session(self.config, options, history)
         if self.config.get("conversation_surface"):
             row = await run_sync(database.get_session, self.session_id)
-            session["instructions"] += "\n\n" + await run_sync(conversation_instructions, row)
+            session["instructions"] += "\n\n" + await run_sync(conversation_instructions, row, self.lease is not None)
         self.expires_at = None
         self.opening_event_id = None
         self.heard_this_session = False
