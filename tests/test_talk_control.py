@@ -7,7 +7,8 @@ import pytest
 from fastapi import HTTPException, Request
 
 from app.api import computer_use
-from app.core import owner_auth, session_runtime, talk_control as control
+from app.core import owner_auth, session_runtime
+from app.core import talk_control as control
 from app.mcp.computer_use import abort, access, safety, scaling
 from app.network import control as network
 
@@ -109,7 +110,7 @@ async def test_interruption_invalidates_input_until_latest_runtime_receipt(local
         await live._on_steer_delivered(None, {"steers": [{"id": "resize"}]})
         assert not permit.paused and permit.info()["apps"] == ["Blender"]
         assert not lease.pending
-        monkeypatch.setattr("app.mcp.computer_use.activity.active_sessions", lambda: [])
+        monkeypatch.setattr("app.mcp.computer_use.activity.active_sessions", list)
         abort.stop_active("escape")
         assert permit.paused
         with pytest.raises(ValueError):

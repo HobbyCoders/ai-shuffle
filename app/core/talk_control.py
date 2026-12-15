@@ -35,12 +35,12 @@ def _availability(request, row=None) -> str:
         return "Start this call as the owner on this PC."
     if not computer_use.get_computer_use_enabled():
         return "Turn on Computer use in Settings first."
-    if row is not None:
-        if (not row.get("id") or owner_of(row) or row.get("api_user_id") or row.get("is_worker")
-                or row.get("google_data_at")
-                or row.get("automation_id") or row.get("hidden")
-                or session_modes.runtime_session_mode(row, caller=session_modes.CALLER_AUTHENTICATED) != "code"):
-            return "Start this call in your own conversation running on this PC."
+    if row is not None and (
+        not row.get("id") or owner_of(row) or row.get("api_user_id") or row.get("is_worker")
+        or row.get("google_data_at") or row.get("automation_id") or row.get("hidden")
+        or session_modes.runtime_session_mode(row, caller=session_modes.CALLER_AUTHENTICATED) != "code"
+    ):
+        return "Start this call in your own conversation running on this PC."
     available, reason = computer_use_available()
     return "" if available else reason or "Desktop control is unavailable."
 
@@ -149,7 +149,7 @@ class Permit:
         # paths, URLs, switches, control characters or free-form search text.
         if not isinstance(apps, list) or not apps or any(
             not isinstance(name, str) or len(name) > 160
-            or " -" in name or not re.fullmatch(r"\w[\w+ -]*(?:\.\d+)*(?:\.exe)?", name, re.I)
+            or " -" in name or not re.fullmatch(r"\w[\w+ -]*(?:\.\d+)*(?:\.exe)?", name, re.IGNORECASE)
             for name in apps
         ):
             raise ValueError("Name the applications to use.")
