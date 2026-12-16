@@ -497,7 +497,8 @@
 		if (permissionUpdating) return;
 		permissionUpdating = true;
 		try {
-			await activeSession.setPermissionModeOverride(mode);
+			// Clicking the checked direct-request default must not grant Bypass to background turns.
+			if (!agentDefault || mode !== permissionValue) await activeSession.setPermissionModeOverride(mode);
 			// A pick closes the menu as Escape does: focus goes back to the chip, not
 			// to the page (#1415). The phone sheet's picks leave no dock menu open.
 			if (openPopover === 'permission') dismissPopover();
