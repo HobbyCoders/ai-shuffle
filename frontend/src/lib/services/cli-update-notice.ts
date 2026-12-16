@@ -1,6 +1,5 @@
 /**
- * A newer Claude Code or Antigravity the worker found when it started: one
- * small banner per CLI, with Update.
+ * One notice for all the provider updates this worker found at startup.
  *
  * The worker only looks. Nothing is installed until the owner presses Update
  * here or in Settings > Providers, where each provider also has the switch
@@ -21,10 +20,10 @@ const POLL_MS = 2000;
 const JOB_LIMIT_MS = 15 * 60_000;
 const RESULT_MS = 8000;
 
-/** The banner on screen for each CLI and the version it offers. */
-const shown = new Map<Provider, { id: string; version: string }>();
-/** CLIs whose update the owner started from a banner. */
-const working = new Set<Provider>();
+/** The action always applies to the exact list the owner saw. */
+let shown: { id: string; updates: CliUpdate[]; stage: 'offer' | 'progress' | 'result' } | null = null;
+let running = false;
+let recheckAfterUpdate = false;
 let installed = false;
 let asking = false;
 let timer: ReturnType<typeof setTimeout> | null = null;
@@ -39,34 +38,45 @@ function dismissedVersions(): Record<string, string> {
 	}
 }
 
-function rememberDismissed(provider: Provider, version: string): void {
+function rememberDismissed(updates: CliUpdate[]): void {
 	try {
-		localStorage.setItem(DISMISSED_KEY, JSON.stringify({ ...dismissedVersions(), [provider]: version }));
+		const versions = dismissedVersions();
+		for (const update of updates) versions[update.provider] = update.latest_version;
+		localStorage.setItem(DISMISSED_KEY, JSON.stringify(versions));
 	} catch { /* storage off: the banner shows again on the next load */ }
 }
 
-/** Take a banner down without counting it as closed by the owner. */
-function drop(provider: Provider): void {
-	const banner = shown.get(provider);
-	if (!banner) return;
-	shown.delete(provider);
-	notify.dismissLive(banner.id);
+/** Programmatic replacement is not a dismissal by the owner. */
+function drop(): void {
+	if (shown) notify.dismissLive(shown.id);
+	shown = null;
 }
 
-function show(update: CliUpdate): void {
-	const { provider, latest_version: version } = update;
-	if (working.has(provider) || shown.get(provider)?.version === version) return;
-	if (dismissedVersions()[provider] === version) return;
-	drop(provider);
-	const id = notify.banner(`${update.name} ${version} is available. This worker has ${update.installed_version}.`, {
-		severity: 'info',
-		category: 'cli-update',
-		duration_ms: 0,
-		action: { label: 'Update', onClick: () => void runUpdate(update) },
-		// Only the owner's Close hides a version. Newer banners pushing this one off do not.
-		onDismiss: () => rememberDismissed(provider, version)
+function show(available: CliUpdate[]): void {
+	const dismissed = dismissedVersions();
+	const updates = available.filter((u) => Object.hasOwn(jobs, u.provider) && dismissed[u.provider] !== u.latest_version);
+	if (!updates.length) {
+		if (shown?.stage === 'offer') drop();
+		return;
+	}
+	// A settle/reconnect check can still list failed or unfinished jobs. Don't
+	// replace their result with a second offer for those same versions.
+	if (shown?.stage === 'result' && updates.every((u) => shown?.updates.some((prev) =>
+		prev.provider === u.provider && prev.latest_version === u.latest_version))) return;
+	if (shown?.stage === 'offer' && JSON.stringify(shown.updates) === JSON.stringify(updates)) return;
+	drop();
+	const multiple = updates.length > 1;
+	const [first] = updates;
+	const message = multiple
+		? updates.map((u) => `${u.name} ${u.installed_version} → ${u.latest_version}`).join('; ')
+		: `${first.name} ${first.latest_version} is available. This worker has ${first.installed_version}.`;
+	const id = notify.banner(message, {
+		title: multiple ? `${updates.length} provider updates on this worker` : undefined,
+		severity: 'info', category: 'cli-update', duration_ms: 0,
+		action: { label: multiple ? 'Update all' : 'Update', onClick: () => void runUpdates(updates) },
+		onDismiss: () => rememberDismissed(updates)
 	});
-	shown.set(provider, { id, version });
+	shown = { id, updates, stage: 'offer' };
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -94,41 +104,67 @@ async function antigravityJob(): Promise<JobResult> {
 	return { state: job.state, message: job.message ?? job.error ?? null };
 }
 
-/** The owner pressed Update: run the worker's own update job and report how it ended. */
-async function runUpdate(update: CliUpdate): Promise<void> {
-	const { provider, name } = update;
-	if (working.has(provider)) return;
-	working.add(provider);
+// Adding a provider to CliUpdate requires an explicit local update job.
+const jobs: Record<Provider, () => Promise<JobResult>> = { claude: claudeJob, antigravity: antigravityJob };
+
+/** Keep failures local to one job so every selected provider gets a result. */
+async function runJob({ provider, name }: CliUpdate) {
 	const failed = `${name} could not be updated. Try again in Settings > Providers.`;
-	const progress = notify.banner(`Updating ${name}`, { severity: 'info', category: 'cli-update', duration_ms: 0 });
 	try {
-		const job = await (provider === 'claude' ? claudeJob() : antigravityJob());
-		if (job.state === 'succeeded') {
-			notify.banner(job.message || `${name} is up to date.`, { severity: 'success', category: 'cli-update', duration_ms: RESULT_MS });
-		} else if (job.state === 'running') {
-			notify.banner(`${name} is still updating. Settings > Providers shows the result.`, { severity: 'info', category: 'cli-update', duration_ms: RESULT_MS });
-		} else {
-			notify.banner(job.message || failed, { severity: 'error', category: 'cli-update', duration_ms: 0 });
+		const job = await jobs[provider]();
+		if (job.state === 'succeeded') return { state: job.state, message: job.message || `${name} is up to date.` };
+		if (job.state === 'running') {
+			return { state: job.state, message: `${name} is still updating. Settings > Providers shows the result.` };
 		}
+		return { state: 'failed', message: job.message || failed };
 	} catch (e) {
-		notify.banner(getErrorMessage(e, failed), { severity: 'error', category: 'cli-update', duration_ms: 0 });
+		return { state: 'failed', message: getErrorMessage(e, failed) };
+	}
+}
+
+async function runUpdates(updates: CliUpdate[]): Promise<void> {
+	if (running || shown?.updates !== updates || shown.stage !== 'offer') return;
+	running = true;
+	const names = new Intl.ListFormat('en').format(updates.map((u) => u.name));
+	drop();
+	const progress = notify.banner(`Updating ${names}`, { severity: 'info', category: 'cli-update', duration_ms: 0 });
+	shown = { id: progress, updates, stage: 'progress' };
+	try {
+		const results = await Promise.all(updates.map(runJob));
+		if (!installed) return;
+		const severity = results.some((r) => r.state === 'failed') ? 'error'
+			: results.some((r) => r.state === 'running') ? 'info' : 'success';
+		const message = results.map(({ message }, i) => {
+			const { name } = updates[i];
+			return results.length === 1 || message.includes(name) ? message : `${name}: ${message}`;
+		}).join(' ');
+		drop();
+		const id = notify.banner(message, {
+			severity, category: 'cli-update', duration_ms: severity === 'error' ? 0 : RESULT_MS
+		});
+		shown = { id, updates, stage: 'result' };
 	} finally {
-		notify.dismissLive(progress);
-		working.delete(provider);
+		running = false;
+		if (recheckAfterUpdate) {
+			recheckAfterUpdate = false;
+			void checkCliUpdates();
+		}
 	}
 }
 
 /** Ask the worker what its start-time check found and show what is new. */
 export async function checkCliUpdates(): Promise<void> {
 	if (!installed || asking) return;
+	if (running) {
+		recheckAfterUpdate = true;
+		return;
+	}
 	asking = true;
 	try {
 		const { updates } = await getCliUpdates();
 		if (!installed) return;
-		const offered = new Set(updates.map((u) => u.provider));
-		// Updated elsewhere (Settings, another device, by hand) since the banner went up.
-		for (const provider of [...shown.keys()]) if (!offered.has(provider)) drop(provider);
-		for (const update of updates) show(update);
+		if (running) recheckAfterUpdate = true;
+		else show(updates);
 	} catch {
 		/* A worker that cannot answer has nothing to offer; the next ask tries again. */
 	} finally {
@@ -151,19 +187,16 @@ export function recheckCliUpdates(): void {
 export function installCliUpdateNotice(): () => void {
 	if (typeof window === 'undefined' || installed) return () => {};
 	installed = true;
-	// Forget a banner that left the screen (closed, pressed, or pushed off by newer
-	// banners), so the next ask can show it again unless the owner closed it.
+	// Closing or eviction clears the visible notice, not the job in flight.
 	stopWatching = liveBanners.subscribe((live) => {
-		for (const [provider, banner] of [...shown]) {
-			if (!live.some((b) => b.id === banner.id)) shown.delete(provider);
-		}
+		if (shown && !live.some((b) => b.id === shown?.id)) shown = null;
 	});
 	recheckCliUpdates();
 	return () => {
 		installed = false;
 		if (timer) clearTimeout(timer);
 		timer = null;
-		for (const provider of [...shown.keys()]) drop(provider);
+		drop();
 		stopWatching?.();
 		stopWatching = null;
 	};

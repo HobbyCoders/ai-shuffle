@@ -146,7 +146,7 @@ Without an agent: on Docker, [update the Docker image](#updating-the-docker-imag
 
 AI Shuffle does not install, update or remove the Claude Code CLI or Google's Antigravity agent on its own. You do that in **Settings → Providers**, or by hand outside the app. Updating AI Shuffle does not reinstall either one.
 
-When a worker starts, it asks Anthropic and Google for the current version of whichever of the two is installed. If yours is older, the app shows a small notice with an **Update** button. Close the notice and it stays away until a newer version comes out.
+When a worker starts, it checks for newer versions of the providers installed on it. One notice lists the available updates. Choose **Update** for a single provider or **Update all** to update every provider listed on this worker. To update just one of several, go to **Settings → Providers**. Closing the notice hides the listed versions in this browser until a newer version comes out.
 
 Each provider's page in **Settings → Providers** has a **Check for updates at startup** switch. It is on by default and applies to that worker only. Turning it off stops the check and the notice; **Check for update** on the same page still works.
 

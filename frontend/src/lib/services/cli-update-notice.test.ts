@@ -53,7 +53,7 @@ afterEach(() => {
 });
 
 describe('cli update notice', () => {
-	it('shows one banner per CLI with a newer version, and nothing when there is none', async () => {
+	it('offers all available providers in one banner and stays quiet when there are none', async () => {
 		teardown = installCliUpdateNotice();
 		await settle();
 		expect(banners()).toHaveLength(0);
@@ -62,13 +62,74 @@ describe('cli update notice', () => {
 		updates = [claude, agy];
 		recheckCliUpdates();
 		await settle();
-		expect(messages()).toEqual([
-			'Claude Code 2.1.330 is available. This worker has 2.1.323.',
-			'Antigravity 1.5.13 is available. This worker has 1.5.7.'
-		]);
-		expect(banners().every((b) => b.action?.label === 'Update' && b.duration_ms === 0)).toBe(true);
+		expect(messages()).toEqual(['Claude Code 2.1.323 → 2.1.330; Antigravity 1.5.7 → 1.5.13']);
+		expect(banners()[0]).toMatchObject({ title: '2 provider updates on this worker', action: { label: 'Update all' }, duration_ms: 0 });
 		// Looking is all it does: no install or update request without a press.
 		expect(mocks.post).not.toHaveBeenCalled();
+	});
+
+	it('replaces a single offer as checks settle and remembers only the versions closed together', async () => {
+		updates = [agy];
+		teardown = installCliUpdateNotice();
+		await settle();
+		expect(banners()[0].action?.label).toBe('Update');
+		updates = [claude, agy];
+		await vi.advanceTimersByTimeAsync(SETTLE_MS);
+		expect(banners()).toHaveLength(1);
+		const id = banners()[0].id;
+		recheckCliUpdates();
+		await settle();
+		expect(banners()[0].id).toBe(id);
+		close(/Claude Code.*Antigravity/);
+		recheckCliUpdates();
+		await settle();
+		expect(banners()).toHaveLength(0);
+		updates = [claude, { ...agy, latest_version: '1.5.14' }];
+		recheckCliUpdates();
+		await settle();
+		expect(messages()).toEqual(['Antigravity 1.5.14 is available. This worker has 1.5.7.']);
+		expect(banners()[0].action?.label).toBe('Update');
+		expect(mocks.post).not.toHaveBeenCalled();
+	});
+
+	it('starts each local job once, keeps one progress banner until both finish, and reports together', async () => {
+		updates = [claude, agy];
+		mocks.post.mockResolvedValueOnce({ job: { state: 'running' } }).mockResolvedValueOnce({ state: 'running' });
+		teardown = installCliUpdateNotice();
+		await settle();
+		const action = banners()[0].action!;
+		press(/Claude Code.*Antigravity/);
+		action.onClick();
+		await settle();
+		expect(mocks.post.mock.calls).toEqual([['/settings/claude-cli/update?local=true', {}], ['/antigravity/update']]);
+		expect(messages()).toEqual(['Updating Claude Code and Antigravity']);
+		mocks.get.mockResolvedValueOnce({ job: { state: 'succeeded', message: 'Claude Code updated.' } })
+			.mockResolvedValueOnce({ install: { state: 'running' } })
+			.mockResolvedValueOnce({ install: { state: 'succeeded', message: 'Antigravity updated.' } });
+		await vi.advanceTimersByTimeAsync(2000);
+		recheckCliUpdates();
+		await settle();
+		expect(messages()).toEqual(['Updating Claude Code and Antigravity']);
+		updates = [];
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(messages()).toEqual(['Claude Code updated. Antigravity updated.']);
+		expect(banners()[0].severity).toBe('success');
+		expect(localStorage.getItem('ai-shuffle-cli-update-dismissed')).toBeNull();
+	});
+
+	it('reports a failed start alongside success and does not route unknown providers to another installer', async () => {
+		updates = [claude, { ...agy, provider: 'unknown', name: 'Other' }, agy];
+		mocks.post.mockRejectedValueOnce(new Error('Could not connect.')).mockResolvedValueOnce({ state: 'succeeded' });
+		teardown = installCliUpdateNotice();
+		await settle();
+		expect(messages()[0]).not.toContain('Other');
+		press(/Claude Code.*Antigravity/);
+		await settle();
+		updates = [claude];
+		await vi.advanceTimersByTimeAsync(SETTLE_MS);
+		expect(mocks.post).toHaveBeenCalledTimes(2);
+		expect(messages()).toEqual(['Claude Code: Could not connect. Antigravity is up to date.']);
+		expect(banners()[0]).toMatchObject({ severity: 'error', duration_ms: 0 });
 	});
 
 	it('does not repeat a banner already on screen, and removes one the worker no longer offers', async () => {
@@ -194,7 +255,7 @@ describe('cli update notice', () => {
 		updates = [claude, agy];
 		teardown = installCliUpdateNotice();
 		await settle();
-		expect(banners()).toHaveLength(2);
+		expect(messages()).toEqual([expect.stringMatching(/Claude Code.*Antigravity/)]);
 
 		mocks.post.mockResolvedValue({ installed: true, version: '2.1.330', check_updates: true, latest_version: null,
 			job: { kind: 'update', state: 'succeeded', started_at: '2026-11-20T00:00:00Z', message: 'Claude Code updated.' } });
