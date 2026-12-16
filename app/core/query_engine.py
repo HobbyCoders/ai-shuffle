@@ -2012,21 +2012,6 @@ async def _stream_to_websocket_turn(
     # No source or parent heuristic can distinguish copied user messages.
     permission_context = dict(overrides or {})
     config = profile.get("config", {})
-    permission_mode = turn_permission_mode(permission_context, session, config, resume=resume)
-    overrides = {**(overrides or {}), "permission_mode": permission_mode}
-
-    # The retired 'plan' runs as 'default' on every session, with or without a
-    # project. Same coercion as build_options_from_profile, applied here
-    # because this build is independent.
-    from app.core.session_modes import (
-        permission_mode_for_session_mode,
-    )
-
-    permission_mode = permission_mode_for_session_mode(
-        permission_mode, (session or {}).get("mode")
-    )
-
-    logger.debug(f"[WS] Permission mode for session {session_id}: {permission_mode} (session binding: {(session or {}).get('permission_mode')}, agent config: {config.get('permission_mode')}, override: {overrides.get('permission_mode') if overrides else None})")
     logger.debug(f"[WS] broadcast_func provided: {broadcast_func is not None}")
 
     # Get tool restrictions for use in callback. The mode decides,
@@ -2038,7 +2023,7 @@ async def _stream_to_websocket_turn(
     # inside the options builder, so without the same narrowing the callback
     # would happily approve a tool the options surface excluded — a real
     # divergence, not a redundancy.
-    from app.core.session_modes import runtime_session_mode, turn_caller
+    from app.core.session_modes import CALLER_AUTHENTICATED, runtime_session_mode, turn_caller
     from app.core.session_orchestration import is_owner_session
 
     def _lane_blocking() -> tuple:
@@ -2121,7 +2106,17 @@ async def _stream_to_websocket_turn(
     runtime = get_live_runtime(session_id)
     if loop_guard_turn and runtime and runtime.turn_id == loop_guard_turn.get("id"):
         permission_context = runtime.turn.get("overrides") or {}
-    permission_mode = turn_permission_mode(permission_context, session, config, resume=resume)
+    # Only the active agent's direct owner requests default to Bypass. Never
+    # save it on the chat or profile: watches, connectors and automatic turns
+    # share this conversation. Explicit choices and ceilings still win, both
+    # here and at the final live binding check before sending.
+    permission_config = config
+    if (agent_conversation and session_mode == "code" and assistant_proactive is None
+            and not resume and turn_caller(permission_context) == CALLER_AUTHENTICATED
+            and turns_db.person_entered(loop_guard_turn)):
+        permission_config = {**config, "permission_mode": "bypassPermissions"}
+    permission_mode = turn_permission_mode(permission_context, session, permission_config, resume=resume)
+    logger.debug("[WS] Permission mode for session %s: %s", session_id, permission_mode)
     overrides = {**(overrides or {}), "permission_mode": permission_mode}
     _build_timing: dict = {}
 
@@ -3306,7 +3301,7 @@ async def _stream_to_websocket_turn(
             runtime = get_live_runtime(session_id)
             if loop_guard_turn and runtime and runtime.turn_id == loop_guard_turn.get("id"):
                 permission_context = runtime.turn.get("overrides") or {}
-            permission_mode = turn_permission_mode(permission_context, latest_session, config, resume=resume)
+            permission_mode = turn_permission_mode(permission_context, latest_session, permission_config, resume=resume)
             # The owner's assistant (its home, the chats it starts and their
             # workers) runs its engine in Bypass whatever the binding says, and
             # its own approver asks the owner for the high-risk calls

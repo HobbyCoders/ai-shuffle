@@ -11,8 +11,8 @@ The rule under test: a turn's own permission mode counts only when the owner
 chose it at enqueue (``_permission_explicit``); every other turn uses the
 session's CURRENT binding, capped by the session's durable dispatch ceiling
 and any ceiling the turn carries. A NULL binding means the session's agent
-profile decides (the configuration the app used before turn provenance),
-and only a missing session or profile fails closed to Ask.
+profile decides, except for the owner's direct requests to the persistent
+agent. A missing session or profile fails closed to Ask.
 """
 
 from contextlib import ExitStack
@@ -109,8 +109,32 @@ async def test_session_without_a_binding_runs_in_its_agents_mode(mock_db, tmp_pa
     sessions.create_session("plain", "agent", title="plain")
     assert database.get_session("plain")["permission_mode"] is None
     tid = turn_manager.submit("plain", "user", prompt="go", profile_id="agent",
-                              explicit_permission=True, no_kick=True)
+                              caller="authenticated", person_entered=True, explicit_permission=True, no_kick=True)
     assert await _engine_mode("plain", turns.get_turn(tid), tmp_path) == expected
+
+
+@pytest.mark.parametrize("source, caller, entered, overrides, expected", [
+    ("user", "authenticated", True, {}, BYPASS),
+    ("queue", "authenticated", True, {}, BYPASS),
+    ("user", "preview", True, {}, "default"),
+    ("user", None, True, {"_caller": "authenticated"}, "default"),
+    ("user", "authenticated", False, {}, "default"),
+    ("user", "authenticated", True, {"_permission_ceiling": "default"}, "default"),
+    ("user", "authenticated", True, {"permission_mode": "default"}, "default"),
+])
+async def test_owner_agent_direct_request_mode(mock_db, tmp_path, source, caller, entered, overrides, expected):
+    """Only an owner's own request gets the no-prompt default, never a saved grant."""
+    from app.core import owner_agent, turn_manager
+    from app.db import database, owner_agents, turns
+
+    _profile("personal", "default")
+    claim = owner_agents.claim(profile_id="personal", home_device_id="home")
+    assert owner_agent._finish_claim(claim)
+    sid = owner_agent.local_active()["conversation_session_id"]
+    tid = turn_manager.submit(sid, source, prompt="go", profile_id="personal", no_kick=True,
+                              caller=caller, person_entered=entered, overrides=overrides, explicit_permission=True)
+    assert await _engine_mode(sid, turns.get_turn(tid), tmp_path) == expected
+    assert database.get_session(sid)["permission_mode"] == overrides.get("permission_mode")
 
 
 def test_null_binding_rule_table():
