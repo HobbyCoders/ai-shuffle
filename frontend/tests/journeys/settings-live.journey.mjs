@@ -82,6 +82,9 @@ await runJourney({
 			expect(commands.map(c => c.action).join() === 'open,ask,clear,close', 'only explicit requests');
 			expect(commands[1].session === 'pinned' && commands[1].revision === 2 && commands[1].mode === 'assist', 'ask uses the pinned revision');
 			expect(commands[2].revision === 3, 'decline addresses the pending action');
+			await mark('Open Voice calls from Control computer');
+			await controls.locator('[data-setting-anchor="security.live"]').getByRole('button', { name: 'Voice calls', exact: true }).click();
+			await controls.locator('[data-setting-anchor="voice.calls"]').waitFor();
 		}
 	}]
 });

@@ -48,6 +48,9 @@ describe('Control computer', () => {
   mocks.startSessionWithoutPrompt.mockResolvedValue('new');
   render(VoiceCallButton, { variant: 'circle' });
   await vi.waitFor(() => expect(action().title).toMatch(/microphone.*across apps.*End the call/));
+  expect(action().querySelector('svg')).not.toBeNull();
+  expect(action().textContent?.trim()).toBe('');
+  expect(action().title).toMatch(/^Control computer/);
   expect(mocks.getVoiceComputerControl).toHaveBeenCalledOnce();
   await fireEvent.click(action());
   await vi.waitFor(() => expect(mocks.startCallForSession).toHaveBeenCalledWith(sessionId ?? 'new', { attach: true, computerControl: true }));
