@@ -24,6 +24,7 @@
 	import ValueText from '../rows/ValueText.svelte';
 	import PeerDeviceLinks from '$lib/components/terminal/PeerDeviceLinks.svelte';
 	import ExpandToggle from '../rows/ExpandToggle.svelte';
+	import LinkValue from '../rows/LinkValue.svelte';
 	import InlineConfirm from '../rows/InlineConfirm.svelte';
 	import OwnerPasswordForm from './editors/OwnerPasswordForm.svelte';
 	import LiveCompanion from './editors/LiveCompanion.svelte';
@@ -362,11 +363,13 @@
 		</SettingRow>
 		<SettingRow
 			id="security.live"
-			hint="On this Windows PC, turn on Computer use and Voice calls. In a new or existing local chat, click Control computer. Speak or type corrections during the call. The agent can see your screen and use your mouse and keyboard across apps without asking at each step. End the call to stop control."
-			expanded={liveOpen ? livePanel : undefined}
+			hint="Turn on Computer use and Voice calls. In a chat on this Windows PC, click the monitor icon and speak. The agent can see your screen and act across apps without asking at each step. End the call to stop."
 			wrapHint
 		>
-			<ExpandToggle value="Single window" bind:open={liveOpen} />
+			<LinkValue label="Voice calls" target={{ category: 'voice', anchor: 'voice.calls' }} />
+		</SettingRow>
+		<SettingRow id="security.singleWindow" expanded={liveOpen ? livePanel : undefined}>
+			<ExpandToggle value="Live bar" bind:open={liveOpen} />
 		</SettingRow>
 	</RowGroup>
 

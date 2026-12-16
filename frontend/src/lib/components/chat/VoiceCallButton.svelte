@@ -158,13 +158,12 @@
 {#if showControl}
 	<button type="button" class="control-trigger"
 		aria-label="Control computer" aria-describedby={controlDescription}
-		title={controlBlocked ?? controlScope} aria-disabled={controlBlocked ? 'true' : undefined}
+		title={`Control computer: ${controlBlocked ?? controlScope}`} aria-disabled={controlBlocked ? 'true' : undefined}
 		disabled={startingVoice} aria-busy={startingVoice || undefined}
 		onclick={() => startVoiceCall(true)}>
-		<MonitorCog size={17} aria-hidden="true" />
-		<span>Control<span class="control-object">{' '}computer</span></span>
-		<span id={controlDescription} class="sr-only">{controlBlocked ?? controlScope}</span>
+		<MonitorCog size={16} strokeWidth={1.75} aria-hidden="true" />
 	</button>
+	<span id={controlDescription} hidden>{controlBlocked ?? controlScope}</span>
 {/if}
 {#if show && variant === 'circle'}
 	<span class="talk-slot" hidden={!showTalk}>
@@ -203,33 +202,23 @@
 	.talk-slot { display: contents; }
 	.talk-slot[hidden] { display: none; }
 	.control-trigger {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		gap: 6px;
-		height: 32px;
-		padding: 0 10px;
-		border: 1px solid var(--border);
-		border-radius: min(16px, var(--composer-btn-radius));
+		display: grid;
+		place-items: center;
+		flex: none;
+		width: 28px;
+		height: 28px;
+		padding: 0;
 		background: transparent;
-		color: var(--foreground);
-		font-size: 12px;
-		font-weight: 500;
-		white-space: nowrap;
+		border: 0;
+		border-radius: var(--radius-control);
+		color: var(--muted-foreground);
 		cursor: pointer;
 	}
-	.control-trigger:hover:not(:disabled) { background: var(--hover-overlay); }
+	.control-trigger:hover:not(:disabled) { background: var(--hover-overlay); color: var(--foreground); }
 	.control-trigger:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-	.control-trigger[aria-disabled='true'] { color: var(--muted-foreground); cursor: help; }
+	.control-trigger[aria-disabled='true'] { opacity: 0.55; cursor: help; }
 	.control-trigger:disabled { opacity: 0.6; cursor: wait; }
-	:global(.phone-composer) .control-trigger { height: 40px; }
-	:global(.phone-composer) .control-object { display: none; }
-	:global(.phone-composer .send-cluster:has(.stop-btn, .expanded, .transcribing, .preparing)) .control-trigger {
-		width: 40px;
-		padding: 0;
-		border-radius: var(--composer-btn-radius);
-	}
-	:global(.phone-composer .send-cluster:has(.stop-btn, .expanded, .transcribing, .preparing)) .control-trigger > span:not(.sr-only) { display: none; }
+	:global(.phone-composer) .control-trigger { width: 40px; height: 40px; }
 
 	/* Same footprint as the VoiceRecorder's .voice-btn so the three actions
 	   (call, STT, send) read as one cluster — primary accent so it reads as a
