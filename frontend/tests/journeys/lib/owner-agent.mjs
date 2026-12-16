@@ -103,6 +103,11 @@ export async function simulateOwnerAgent(page, status, { conversation, waiting =
 			window.fetch = async (input, init) => {
 				const method = (init?.method || (typeof input === 'object' && input.method) || 'GET').toUpperCase();
 				const path = pathOf(input);
+				if (method === 'PUT' && path === `/api/v1/sessions/${id}/permission-mode`) {
+					// Never change the shared seed if a click on the checked default regresses.
+					window.__agentPermissionWrite = true;
+					return json({ permission_mode: JSON.parse(init.body).permission_mode });
+				}
 				if (rows && path === '/api/v1/owner/agent/actions' && method === 'GET') return listActions(input);
 				const decide = rows && method === 'POST' && path.match(/^\/api\/v1\/owner\/agent\/actions\/([^/]+)\/decide$/);
 				if (decide) return decideAction(decodeURIComponent(decide[1]), JSON.parse(init?.body || '{}'));
