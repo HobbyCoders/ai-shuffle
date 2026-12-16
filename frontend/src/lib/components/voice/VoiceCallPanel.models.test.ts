@@ -37,6 +37,17 @@ it.each([
  expect(screen.getByRole('button', {name:'Mute mic'})).toBeTruthy();
  expect(screen.getByRole('button', {name:'Mute agent audio'})).toBeTruthy();
 });
+it('shows what Astra receives and how it replies, without a playback toggle', async () => {
+ voiceCallState.update(s => ({...s, model:'gpt-6.3-astra', sessionId:'call', status:'live', computerControl:true}));
+ render(VoiceCallPanel, {sessionId:'call',compact:true});
+ expect(screen.getByRole('status').textContent).toMatch(/PC control · Listening.*screen snapshots and hears your speech.*Replies appear as text in chat/s);
+ expect(screen.getByRole('button', {name:'End call and stop PC control'})).toBeTruthy();
+ expect(screen.queryByRole('button', {name:'Mute agent audio'})).toBeNull();
+ expect(api.getVoiceCallState).not.toHaveBeenCalled();
+ voiceCallState.update(s => ({...s, micMuted:true}));
+ await screen.findByText('Astra sees screen snapshots. Replies appear as text in chat.');
+ voiceCallState.update(s => ({...s, micMuted:false, computerControl:false}));
+});
 it('never shows a healthy call while the microphone is not reaching it', async () => {
  voiceCallState.update(s => ({...s, model:'gpt-live-1', sessionId:'call', status:'live', micMuted:false, micProblem:true}));
  render(VoiceCallPanel, {sessionId:'call'});

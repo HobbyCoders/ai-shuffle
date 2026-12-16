@@ -15,6 +15,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from typing import Any
 
+from fluid.audio import PCM_RATE
+
 
 @dataclass
 class ContentBlock:
@@ -85,6 +87,17 @@ class ToolResultBlock(ContentBlock):
 class Image(ContentBlock):
     media_type: str
     data: str  # base64
+
+
+@dataclass
+class Audio(ContentBlock):
+    """Request-only PCM. Never serialize samples into conversation history."""
+
+    data: str = field(repr=False)
+    sample_rate: int = PCM_RATE
+
+    def to_dict(self) -> dict[str, Any]:
+        return Text("[Transient audio omitted]").to_dict()
 
 
 @dataclass

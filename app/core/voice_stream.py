@@ -280,10 +280,33 @@ def commentary_chunks(text: str, size: int | None = MAX_NOTE_BYTES):
     yield from split_bytes(text, size)
 
 
+async def conversation_model(row):
+    """Use the same selection at call attachment and when accepting speech."""
+    selected = (row or {}).get("model")
+    normal_conversation = row is not None and "mode" in row and row.get("mode") != "voice"
+    if not selected and normal_conversation:
+        profile = await run_sync(database.get_profile, row.get("profile_id")) or {}
+        profile_config = profile.get("config") or {}
+        if isinstance(profile_config, str):
+            profile_config = json.loads(profile_config)
+        selected = row.get("launched_model") or profile_config.get("model")
+        if not selected and not row.get("provider_id"):
+            # No model named: the same default build_options_from_profile uses.
+            from app.core.credential_gate import default_run_selection
+            # A voice delegation is not a typed owner turn: keep the
+            # unattended order rather than the most used chat model. Its
+            # pick is validated with the servable rule below, so no gateway.
+            selected = await run_sync(
+                default_run_selection, prefer_most_used=False, servable_only=True,
+            )
+    return selected
+
+
 async def delegate_to_selected_model(session_id: str, transcript: str, on_submitted=None, *,
                                      spoken: str | None = None, command: str | None = None,
                                      caller: str | None = None, uploads: dict | None = None,
-                                     lease=None) -> str:
+                                     lease=None, direct_provider: str | None = None,
+                                     direct_text: bool = False) -> str:
     """Hand one voice request to the conversation's chat agent.
 
     ``spoken`` is the caller's own words when ``transcript`` is a context
@@ -318,23 +341,8 @@ async def delegate_to_selected_model(session_id: str, transcript: str, on_submit
         raise ValueError("Computer control requires local conversation speech.")
     if owner:
         return await _delegate_to_owner(owner, row, transcript, on_submitted, spoken, command, caller, uploads)
-    selected = (row or {}).get("model")
+    selected = await conversation_model(row)
     normal_conversation = row is not None and "mode" in row and row.get("mode") != "voice"
-    if not selected and normal_conversation:
-        profile = await run_sync(database.get_profile, row.get("profile_id")) or {}
-        profile_config = profile.get("config") or {}
-        if isinstance(profile_config, str):
-            profile_config = json.loads(profile_config)
-        selected = row.get("launched_model") or profile_config.get("model")
-        if not selected and not row.get("provider_id"):
-            # No model named: the same default build_options_from_profile uses.
-            from app.core.credential_gate import default_run_selection
-            # A voice delegation is not a typed owner turn: keep the
-            # unattended order rather than the most used chat model. Its
-            # pick is validated with the servable rule below, so no gateway.
-            selected = await run_sync(
-                default_run_selection, prefer_most_used=False, servable_only=True,
-            )
     if not selected:
         return "No chat model is selected. Ask the user to choose one in the composer."
     decoded = decode_provider_model(selected)
@@ -347,12 +355,15 @@ async def delegate_to_selected_model(session_id: str, transcript: str, on_submit
         validation = await run_sync(validate_provider_model, provider_id, model_id, require_servable=False)
         if not validation.ok:
             return "The selected chat model is unavailable. Ask the user to choose another model."
+    if direct_provider:
+        from app.core.astra_control import binding as direct_binding
+        if not lease or (await direct_binding(row) or {}).get("provider_id") != direct_provider:
+            raise ValueError("The computer call model changed.")
     binding = row.get("voice_config") or {}
     if isinstance(binding, str):
         binding = json.loads(binding)
-    # Only a live binding carries LiveOptions; a WebRTC binding stores the
-    # realtime option set, which LiveOptions rejects as extra fields.
-    instructions = DELEGATION_INSTRUCTIONS
+    # Direct speech is the user input, not a voice assistant's delegation.
+    instructions = "" if direct_provider else DELEGATION_INSTRUCTIONS
     from app.core.voice_models import CODEX_MODEL, GROK_MODEL, SUPERGROK_MODEL
     if binding.get("model") in (*LIVE_MODELS, GROK_MODEL, SUPERGROK_MODEL, CODEX_MODEL):
         options = validate_options(binding["model"], binding.get("options") or {})
@@ -362,7 +373,10 @@ async def delegate_to_selected_model(session_id: str, transcript: str, on_submit
     # Submit to the SAME session: reuse its history/client and normal queue,
     # approval, stop, placement and model-switch semantics. No worker creation.
     overrides = {key: row.get(key) for key in ("effort", "permission_mode", "context_window", "fast")}
-    if provider_id is None and normal_conversation:
+    if direct_provider:
+        overrides["effort"] = "low"
+        provider_id = direct_provider
+    elif provider_id is None and normal_conversation:
         provider_id = row.get("provider_id")
     # The voice guidance is NOT a system-prompt append: that changed the
     # cached prefix on every switch between typed and spoken turns. It rides
@@ -375,7 +389,7 @@ async def delegate_to_selected_model(session_id: str, transcript: str, on_submit
     # It is never the owner's own answer to an assistant_confirm question;
     # turn_manager skips it, and spoken approvals are decided from the caller's
     # audio transcript by app.core.voice_approval instead.
-    payload: dict = {"user_message_already_recorded": True, turn_manager.VOICE_DELEGATION: True,
+    payload: dict = {"user_message_already_recorded": not direct_text, turn_manager.VOICE_DELEGATION: True,
                      VOICE_INSTRUCTIONS: instructions, **(uploads or {})}
     # The delegated turn runs as the key that owns the session, never as the
     # owner (a key may open the audio socket on its own session).
@@ -410,6 +424,10 @@ async def delegate_to_selected_model(session_id: str, transcript: str, on_submit
         # The call-wide event subscriber follows progress, parking and later
         # wakes. Do not hold the handoff open or lose results after ten minutes.
         await on_submitted(turn_id)
+        return ""
+    if direct_provider:
+        # There is no narrator waiting for a result. Keep listening for
+        # corrections while the ordinary chat owns completion and display.
         return ""
     settled = await turn_manager.wait_settled(turn_id, timeout=600)
     if settled is None or settled["state"] == "parked":
@@ -1354,6 +1372,9 @@ class VoiceStream:
                 upload_transfer.lift_send_uploads, local, row.get("project_id"), self.session_id)
         return recorded, "", uploads
 
+    async def direct_correction(self, text: str) -> bool:
+        return False
+
     async def receive_text(self, raw: str):
         """Admit user input only, never browser-supplied provider/tool events."""
         import re
@@ -1383,6 +1404,19 @@ class VoiceStream:
             await self.emit({"type": "text.rejected", "id": identity, "message": message})
         if not text or len(event["text"].encode("utf-8")) > MAX_TEXT_BYTES:
             await reject("Voice messages must contain text and be at most 16,000 bytes. Your draft has been kept.")
+            return
+        if getattr(self.lease, "direct", False):
+            if event.get("upload_paths") or event.get("upload_references"):
+                await reject("Send attachments after ending computer control. Your draft has been kept.")
+                return
+            if identity not in self.typed_ids:
+                if not await self.direct_correction(text):
+                    await reject("Could not send the correction. Your draft has been kept.")
+                    return
+                self.typed_ids[identity] = None
+                while len(self.typed_ids) > MAX_TYPED_IDS:
+                    del self.typed_ids[next(iter(self.typed_ids))]
+            await self.emit({"type": "text.accepted", "id": identity})
             return
         if not self.is_live or (self.options.get("delegation_type", "client") == "responses" and not self.config.get("conversation_surface")):
             await reject("This voice engine does not support text or attachments. End the call to send your draft in chat.")
@@ -1431,7 +1465,6 @@ class VoiceStream:
             self.revoke_control()
 
     async def _read_browser(self):
-        import msgpack
         audio_bytes = 0
         audio_started = time.monotonic()
         while True:
@@ -1454,14 +1487,18 @@ class VoiceStream:
             audio_bytes += len(data)
             if audio_bytes > 48_000 * (time.monotonic() - audio_started + 5):
                 raise ValueError("Audio arrived faster than realtime.")
-            self.count_mic(data)
-            if self.is_live:
-                await self.send({"type": "session.input_audio.append", "audio": base64.b64encode(data).decode()})
-            else:
-                await self.upstream.send(msgpack.packb({
-                    "audio": data, "voice": self.config["voice"],
-                    "prompt": self.options["instructions"] or PERSONAPLEX_INSTRUCTIONS,
-                }))
+            await self.receive_pcm(data)
+
+    async def receive_pcm(self, data: bytes) -> None:
+        import msgpack
+        self.count_mic(data)
+        if self.is_live:
+            await self.send({"type": "session.input_audio.append", "audio": base64.b64encode(data).decode()})
+        else:
+            await self.upstream.send(msgpack.packb({
+                "audio": data, "voice": self.config["voice"],
+                "prompt": self.options["instructions"] or PERSONAPLEX_INSTRUCTIONS,
+            }))
 
     async def checkpoint(self):
         while True:

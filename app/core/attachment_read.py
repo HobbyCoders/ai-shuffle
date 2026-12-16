@@ -4,20 +4,33 @@ import io
 from itertools import islice
 from pathlib import Path
 
+from fluid.tools.builtins.read import (
+    DEFAULT_LINE_LIMIT,
+    IMAGE_MEDIA_TYPES,
+    MAX_IMAGE_BYTES,
+    MAX_LINE_CHARS,
+    MEDIA_FORMATS,
+    read_media_clip,
+    remote_media_path,
+)
+from fluid.tools.registry import ToolImage, ToolOutcome
+
 from app.core.confined_files import open_attachment
 from app.core.session_modes import chat_uploads_dir
-from fluid.tools.builtins.read import IMAGE_MEDIA_TYPES, MAX_IMAGE_BYTES, DEFAULT_LINE_LIMIT, MAX_LINE_CHARS
-from fluid.tools.registry import ToolOutcome, ToolImage
 
 DELEGATED_READ = "mcp__attachments__Read"
 
 
 async def read_attachment(arguments, ctx, *, root=None):
     root = root or chat_uploads_dir()
+    if remote_media_path(arguments["file_path"]):
+        return ToolOutcome(text="Read requires a local media file.", is_error=True)
     path = Path(arguments["file_path"])
     if not path.is_absolute():
-        path = chat_uploads_dir() / path
+        path = root / path
     try:
+        if path.suffix.lower() in MEDIA_FORMATS:
+            return await read_media_clip(path, arguments, ctx, lambda: open_attachment(root, path))
         with open_attachment(root, path) as stream:
             media_type = IMAGE_MEDIA_TYPES.get(path.suffix.lower())
             if media_type:
@@ -28,7 +41,7 @@ async def read_attachment(arguments, ctx, *, root=None):
                     images=(ToolImage(media_type=media_type, data=base64.b64encode(data).decode('ascii')),))
             sample = stream.read(8192)
             if b'\x00' in sample:
-                return ToolOutcome(text="Read shows text and images only.", is_error=True)
+                return ToolOutcome(text="Unsupported binary attachment.", is_error=True)
             stream.seek(0)
             offset = max(1, int(arguments.get('offset', 1)))
             limit = min(DEFAULT_LINE_LIMIT, max(1, int(arguments.get('limit') or DEFAULT_LINE_LIMIT)))

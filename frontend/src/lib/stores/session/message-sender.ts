@@ -5,6 +5,8 @@
  * Plain .ts file — no $state/$derived/$effect runes (rune-free so it can be imported before component init).
  */
 
+import { get } from 'svelte/store';
+import { isLocalRunner, workerInstalls } from '../worker-presence';
 import type { ActiveSessionState } from '../active-session';
 import type { InternalMutableState } from './ws-message-handlers';
 import { api } from '$lib/api/client';
@@ -105,7 +107,7 @@ export function newSessionWorker(
 	state: Pick<ActiveSessionState, 'sessionId' | 'deviceIntent'>
 ): Pick<ActiveSessionState, 'isRemote' | 'ownerDeviceName' | 'createdFromComposer'> | null {
 	if (state.sessionId) return null;
-	const target = state.deviceIntent?.id ? state.deviceIntent : null;
+	const target = state.deviceIntent && !isLocalRunner(get(workerInstalls), state.deviceIntent.id) ? state.deviceIntent : null;
 	return { isRemote: target !== null, ownerDeviceName: target?.name ?? null, createdFromComposer: true };
 }
 

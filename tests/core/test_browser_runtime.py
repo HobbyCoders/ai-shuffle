@@ -311,6 +311,30 @@ async def test_raw_client_preserves_mcp_schema_images_and_errors():
     assert await client._do_call(session, "browser_screenshot", {}) == payload
 
 
+@pytest.mark.asyncio
+async def test_watch_registered_as_observation_and_preserves_mcp_media():
+    from mcp.types import CallToolResult
+
+    from app.core.background_permissions import LOW, TOOL_LEVELS
+    from app.core.generation.tool_mapping import BROWSER_TOOLS
+
+    assert "browser_watch" in runtime.TOOL_NAMES
+    assert "mcp__browser__browser_watch" in BROWSER_TOOLS
+    assert TOOL_LEVELS["mcp__browser__browser_watch"] == LOW
+    payload = {
+        "content": [
+            {"type": "text", "text": '{"frame_times_s":[1.0],"sample_rate":24000}'},
+            {"type": "image", "data": "YQ==", "mimeType": "image/jpeg"},
+            {"type": "audio", "data": "AQD//w==", "mimeType": "audio/pcm"},
+        ],
+        "isError": False,
+    }
+    session = AsyncMock()
+    session.call_tool.return_value = CallToolResult.model_validate(payload)
+    client = runtime.RawMcpClient("browser", {})
+    assert await client._do_call(session, "browser_watch", {"seconds": 1}) == payload
+
+
 def test_cold_config_uses_session_project_profile_policy_and_direct_mode(monkeypatch, tmp_path):
     from app.core import environment, mcp_config, profiles, project_resolver
     from app.db import database

@@ -60,6 +60,7 @@ from typing import Protocol, runtime_checkable
 
 import httpx
 
+from fluid.audio import CHATGPT_AUDIO_MODEL
 from fluid.providers._trace import trace_request
 
 from fluid.providers._retry import RetryPolicy
@@ -231,6 +232,14 @@ class OpenAIResponsesClient(InjectedClientMixin):
     def classify_error(self, error: dict) -> ErrorClass:
         """Retry class of an in-stream error; never drops the affinity key."""
         return _classify_error(error)
+
+    def supports_input_audio(self, model: str) -> bool:
+        # Only the subscription endpoint has been verified. Never infer this
+        # from a model name shared by a proxy or a public API client.
+        return (
+            self._base_url == CODEX_RESPONSES_URL and self._auth is not None
+            and model == CHATGPT_AUDIO_MODEL
+        )
 
     def _is_codex_backend(self) -> bool:
         """True when this client is pointed at the ChatGPT/Codex responses URL.
@@ -406,7 +415,9 @@ class OpenAIResponsesClient(InjectedClientMixin):
         self, request: ProviderRequest, secrets: list[str]
     ) -> AsyncIterator[StreamChunk]:
         # A resumed history (or an LRU eviction) can require image encoding.
-        body = await asyncio.to_thread(build_request_body, request)
+        body = await asyncio.to_thread(
+            build_request_body, request, input_audio=self.supports_input_audio(request.model),
+        )
         if self._is_codex_backend():
             # The ChatGPT/Codex backend is not the public Responses API and
             # answers an output ceiling with HTTP 400 (the Codex CLI never

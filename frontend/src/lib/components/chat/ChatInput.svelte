@@ -763,6 +763,7 @@
 	// while there is nothing to send and a call can start here, and Send once
 	// there is. Stop follows it while work runs (composer-wrap.ts).
 	let callAvailable = $state(false);
+	let controlVisible = $state(false);
 	// Sends that still hold the Send circle's seat (holdSendCircle).
 	let sendCircleHolds = $state(0);
 	const circles = $derived(composerCircles({
@@ -785,7 +786,7 @@
 	const arrivals = createArrivalGuard();
 	let placed: { inChat: boolean; chat: string | null } | null = null;
 	$effect(() => {
-		const row: RowButton[] = ['mic', ...circles];
+		const row: RowButton[] = controlVisible ? ['mic', 'control', ...circles] : ['mic', ...circles];
 		const now = { inChat: compact, chat: $activeSession.sessionId };
 		const newRow = !placed || placed.inChat !== now.inChat || placed.chat !== now.chat;
 		placed = now;
@@ -796,6 +797,7 @@
 		((target as Element | null)?.closest?.('button') as HTMLButtonElement | null) ?? null;
 	function rowButtonKind(button: HTMLButtonElement | null): RowButton | null {
 		return button?.classList.contains('voice-btn') ? 'mic'
+			: button?.classList.contains('control-trigger') ? 'control'
 			: button?.classList.contains('call-circle') ? 'talk'
 			: button?.classList.contains('stop-btn') ? 'stop' : null;
 	}
@@ -2267,6 +2269,9 @@
 							onRestore={restoreStashed}
 							onDelete={deleteStashed}
 						/>
+						<!-- Only Talk trades places with Send. Keep Control computer
+						     and any starting call mounted even while typing. -->
+						{@render talk()}
 						{#if circles.includes('busy')}
 							<!-- Creating worktree, or a send held for the project catalog or a project setup - show spinner -->
 							{#if heldForCatalog}<span class="sr-only" role="status">Loading projects…</span>{/if}
@@ -2291,10 +2296,6 @@
 								<ArrowUp size={16} strokeWidth={2.4} aria-hidden="true" />
 							</button>
 						{/if}
-						<!-- Always mounted (hidden when it does not hold the slot), so
-						     voice availability is read once and a starting call is
-						     never torn down by a keystroke. -->
-						<span class="talk-slot" hidden={!showTalk}>{@render talk()}</span>
 						{#if circles.includes('stop')}
 							<StopButton
 								activeTasks={$activeSession.activeTasks}
@@ -2393,6 +2394,8 @@
 		variant="circle"
 		agentName={newSession ? agentName : null}
 		bind:available={callAvailable}
+		bind:controlVisible
+		{showTalk}
 		disabled={isUploading || isRecording || isTranscribing}
 		disabledReason={isUploading ? 'Uploading files...' : isRecording ? 'Recording...' : isTranscribing ? 'Transcribing...' : null}
 	/>
@@ -2604,10 +2607,6 @@
 		gap: 6px;
 		flex-shrink: 0;
 	}
-
-	/* Only one of Talk and Send shows; the hidden one stays mounted. */
-	.talk-slot { display: contents; }
-	.talk-slot[hidden] { display: none; }
 
 	/* Dictate: a quiet circle at rest. Listening, preparing and transcribing
 	   keep VoiceRecorder's own widths and tints. */

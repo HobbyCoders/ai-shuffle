@@ -26,6 +26,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from fluid.audio import INVALID_AUDIO, MAX_CLIPS, PCM_RATE, valid_pcm
+from fluid.tools.mcp.client import _map_call_result
 from fluid.tools.mcp.manager import McpManager
 
 log = logging.getLogger(__name__)
@@ -255,6 +257,14 @@ class ToolImage:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ToolAudio:
+    """Base64 mono PCM16 LE for the model, never a UI or kernel payload."""
+
+    data: str = field(repr=False)
+    sample_rate: int = PCM_RATE
+
+
+@dataclass(frozen=True, kw_only=True)
 class BackgroundTaskReceipt:
     """Durable identity returned after a host detached a background worker."""
 
@@ -313,6 +323,7 @@ class ToolOutcome:
     result_fields: dict[str, Any] | None = None
     input_required: InputRequired | None = None
     images: tuple[ToolImage, ...] = ()
+    audio: tuple[ToolAudio, ...] = ()
     background_task: BackgroundTaskReceipt | None = None
     # Opaque identity of the payload in ``text``: two outcomes carrying the same
     # ``content_id`` carry byte-identical content. Read stamps it with the file
@@ -340,6 +351,31 @@ class _Entry:
     call_timeout: float | None = None
 
 
+def _normalized_result(raw: dict[str, Any]) -> ToolOutcome:
+    """Shared by external MCP, in-process proxies and normalized host results.
+
+    Never use the raw envelope as UI data or stringify its binary parts.
+    """
+    images = tuple(
+        ToolImage(media_type=i["media_type"], data=i["data"])
+        for i in raw.get("images", [])
+    )
+    text = raw.get("text", "")
+    items = raw.get("audio") or ()
+    if len(items) > MAX_CLIPS:
+        text += f"\n[Earlier audio omitted: only the last {MAX_CLIPS} clips are attached.]"
+    audio = []
+    for item in items[-MAX_CLIPS:]:
+        if not isinstance(item, dict) or not valid_pcm(item.get("data"), item.get("sample_rate", PCM_RATE)):
+            text += "\n" + INVALID_AUDIO
+            continue
+        audio.append(ToolAudio(data=item["data"]))
+    return ToolOutcome(
+        text=text, is_error=raw.get("is_error", False), images=images, audio=tuple(audio),
+        error_code=raw.get("error_code"),
+    )
+
+
 def _normalize(result: Any) -> ToolOutcome:
     """Coerce a handler return into a ToolOutcome.
 
@@ -351,7 +387,13 @@ def _normalize(result: Any) -> ToolOutcome:
         return result
     if isinstance(result, str):
         return ToolOutcome(text=result)
+    if isinstance(result, dict) and "audio" in result and "content" not in result:
+        return _normalized_result(result)
     if isinstance(result, dict) and "content" in result:
+        if "audio" in result or any(isinstance(c, dict) and c.get("type") == "audio" for c in result["content"]):
+            raw = _map_call_result(result)
+            raw.setdefault("audio", result.get("audio"))
+            return _normalized_result(raw)
         parts: list[str] = []
         images: list[ToolImage] = []
         for c in result.get("content", []):

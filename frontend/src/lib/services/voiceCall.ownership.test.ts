@@ -94,7 +94,7 @@ describe('voice owner lifecycle', () => {
  it('attaches ordinary audio to the same conversation using the returned credential, without a second mint', async () => {
   api.prepareConversationCall.mockResolvedValue({ session_id: 'owner', client_secret: 'attached', model: 'test-model' });
   await startCallForSession('owner', { attach: true });
-  expect(api.prepareConversationCall).toHaveBeenCalledWith('owner');
+  expect(api.prepareConversationCall).toHaveBeenCalledWith('owner', undefined);
   expect(api.mintVoiceSecret).not.toHaveBeenCalled();
   expect(get(voiceCallState).sessionId).toBe('owner');
   expect(capture).toHaveBeenCalledTimes(1);
@@ -191,6 +191,23 @@ describe('voice owner lifecycle', () => {
 		expect(get(voiceCallState)).toMatchObject({ sessionId: 'owner', status: 'ended', error: null, endReason: 'provider-closed' });
 		expect(api.hangupVoiceCall).toHaveBeenCalledWith('owner', 'provider-closed');
 		expect(console.info).toHaveBeenCalledWith('[voice] call ended:', 'provider-closed');
+	});
+	it('streams typed corrections to direct Astra without WebRTC, attachments or a reconnect', async () => {
+		const { openVoiceAudioStream } = await import('./voiceAudioStream');
+		api.prepareConversationCall.mockResolvedValueOnce({ client_secret: '', model: 'gpt-6.3-astra' });
+		await startCallForSession('owner', { attach: true, computerControl: true });
+		expect(api.prepareConversationCall).toHaveBeenCalledWith('owner', true);
+		expect(get(voiceCallState)).toMatchObject({ status: 'live', computerControl: true, model: 'gpt-6.3-astra' });
+		expect(vi.mocked(openVoiceAudioStream).mock.calls[0].slice(5)).toEqual([false, true]);
+		expect(api.attachVoiceCall).not.toHaveBeenCalled();
+		expect(await sendVoiceText('owner', 'Use the second tab')).toBe(true);
+		expect(streamed.sendText).toHaveBeenCalledWith('Use the second tab');
+		expect(() => sendVoiceText('owner', 'draft', { paths: ['/uploads/file.txt'] })).toThrow('Remove attachments');
+		expect(streamed.sendText).toHaveBeenCalledOnce();
+		streamHandlers.current!.closed('Dropped', 'connection-dropped');
+		await vi.waitFor(() => expect(get(voiceCallState).status).toBe('error'));
+		expect(openVoiceAudioStream).toHaveBeenCalledTimes(1);
+		expect(track.stop).toHaveBeenCalled();
 	});
 	it.each(['connection-dropped', 'client-inactive', 'provider-reconnecting'])('ends PC control instead of restoring on %s', async reason => {
 		const { openVoiceAudioStream } = await import('./voiceAudioStream');

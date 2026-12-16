@@ -20,7 +20,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
-from fluid.tools.registry import ContentWindow, ToolImage
+from fluid.tools.registry import ContentWindow, ToolAudio, ToolImage
 
 
 @dataclass(frozen=True)
@@ -68,6 +68,7 @@ class HostReply:
     # program may never print this call's result, so the host puts these on
     # the enclosing cell's result, outside its output fence.
     attachments: tuple = ()
+    audio: tuple[ToolAudio, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -42,7 +42,7 @@ def runtime(turn="first"):
 
 @pytest.mark.asyncio
 async def test_start_is_the_only_opt_in_and_does_not_arm_chat(local, monkeypatch):
-    assert await control.capability(local) == {"available": True, "reason": ""}
+    assert await control.capability(local) == {"available": True, "reason": "", "local_windows": True}
     lease = await control.start(local, ROW)
     with pytest.raises(HTTPException) as busy:
         await control.start(local, ROW)

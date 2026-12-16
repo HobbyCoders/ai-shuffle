@@ -5,7 +5,7 @@
 	import { Mic, MicOff, PhoneOff, Volume2, VolumeX } from 'lucide-svelte';
 	import { voiceCallState, hangup, toggleAgent, toggleMic, MIC_PROBLEM_LABEL } from '$lib/services/voiceCall';
 	import { getVoiceCallState, voiceModelLabel, usesDelegation, usesAudioStream } from '$lib/api/voice';
-	import { isLiveApiModel } from '$lib/constants/voice-engines';
+	import { ASTRA_CONTROL_MODEL, isLiveApiModel } from '$lib/constants/voice-engines';
 
 	interface Props {
 		sessionId: string;
@@ -25,7 +25,12 @@
 	const delegated = $derived(mine && usesDelegation(call.model, call.options));
 	const realtime = $derived(mine && !!call.model && !usesAudioStream(call.model));
 	const engineLabel = $derived(mine && call.model ? voiceModelLabel(call.model) : 'Voice agent');
-	const modeLabel = $derived(delegated ? 'Conversation + your chat agent' : isLiveApiModel(call.model) ? 'OpenAI Responses delegation' : realtime ? (call.options?.turn_detection === 'server_vad' ? 'Realtime agent tools · Normal VAD' : 'Realtime agent tools') : 'Full-duplex conversation');
+	const direct = $derived(call.computerControl && boundModel === ASTRA_CONTROL_MODEL);
+	const modeLabel = $derived(direct ? 'Speech and screen snapshots · Text replies'
+		: delegated ? 'Conversation + your chat agent'
+		: isLiveApiModel(call.model) ? 'OpenAI Responses delegation'
+		: realtime ? (call.options?.turn_detection === 'server_vad' ? 'Realtime agent tools · Normal VAD' : 'Realtime agent tools')
+		: 'Full-duplex conversation');
 
 	// Never show a healthy call while the microphone is not reaching it (#1824).
 	const micProblem = $derived(status === 'live' && !call.micMuted && call.micProblem);
@@ -39,7 +44,7 @@
 					? 'Speaking…'
 					: call.userSpeaking
 						? 'Hearing you…'
-						: realtime || isLiveApiModel(call.model) || call.model === 'grok-voice-latest' || call.model === 'grok-voice-supergrok' || call.model === 'gpt-live-1-codex' ? 'Listening' : 'Audio connected'
+						: direct || realtime || isLiveApiModel(call.model) || call.model === 'grok-voice-latest' || call.model === 'grok-voice-supergrok' || call.model === 'gpt-live-1-codex' ? 'Listening' : 'Audio connected'
 			: status === 'connecting'
 				? 'Connecting…'
 				: status === 'reconnecting'
@@ -156,13 +161,19 @@
 				title={call.computerControl ? 'End call and stop PC control' : 'End call; background work continues'}>
 				{#if call.computerControl}End{:else}<PhoneOff size={18} />{/if}
 			</button>
-			<button type="button" class="vp-btn audio" class:active={call.agentMuted} aria-pressed={call.agentMuted}
-				onclick={() => toggleAgent()} aria-label={call.agentMuted ? 'Agent muted' : 'Mute agent audio'} title={call.agentMuted ? 'Unmute the agent' : 'Mute the agent audio'}>
-				{#if call.agentMuted}<VolumeX size={18} />{:else}<Volume2 size={18} />{/if}
-			</button>
+			{#if !direct}
+				<button type="button" class="vp-btn audio" class:active={call.agentMuted} aria-pressed={call.agentMuted}
+					onclick={() => toggleAgent()} aria-label={call.agentMuted ? 'Agent muted' : 'Mute agent audio'} title={call.agentMuted ? 'Unmute the agent' : 'Mute the agent audio'}>
+					{#if call.agentMuted}<VolumeX size={18} />{:else}<Volume2 size={18} />{/if}
+				</button>
+			{/if}
 		</div>
 	</div>
-	<p class="vp-status" class:speaking={live && call.agentSpeaking && !micProblem} class:mic-problem={micProblem} role="status">{#if call.computerControl}<strong>PC control</strong>{' · '}{/if}{statusLabel}</p>
+	<p class="vp-status" class:speaking={live && call.agentSpeaking && !micProblem} class:mic-problem={micProblem} role="status">
+		{#if call.computerControl}<strong>PC control</strong>{' · '}{/if}{statusLabel}{#if direct && live}
+			<span class="direct-input">Astra sees screen snapshots{!micProblem && !call.micMuted ? ' and hears your speech' : ''}. Replies appear as text in chat.</span>
+		{/if}
+	</p>
 	{#if realtime && live && workingLabel}<p class="vp-working">{workingLabel}</p>{/if}
 	{#if realtime && costLabel}<span class="vp-cost" title="Estimated OpenAI spend for this call">{costLabel}</span>{/if}
 </div>
@@ -196,6 +207,8 @@
 	.vp-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
 	.vp-btn.active { color: var(--warning, #d97706); background: color-mix(in oklab, var(--warning, #d97706) 12%, var(--background)); }
 	.vp-status, .vp-working { margin: 0; font-size: 11px; line-height: 1.4; color: var(--muted-foreground); }
+	.direct-input { display: block; text-wrap: balance; }
+	.vp-status:has(.direct-input) { text-align: center; }
 	.vp-status.speaking { color: var(--primary); }
 	.vp-status.mic-problem { color: var(--warning); }
 	.vp-cost { font-size: 10px; color: var(--muted-foreground); }

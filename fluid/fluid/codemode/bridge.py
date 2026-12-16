@@ -513,6 +513,7 @@ class HostBridge:
         return HostReply(
             result=outcome.text,
             images=outcome.images,
+            audio=outcome.audio,
             content_id=outcome.content_id,
             window_of=outcome.window_of,
             shell_exit_code=outcome.shell_result[1] if outcome.shell_result is not None else None,

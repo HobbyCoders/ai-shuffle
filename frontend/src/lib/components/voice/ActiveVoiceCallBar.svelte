@@ -23,6 +23,7 @@
 	import NotificationSlot from '$lib/components/NotificationSlot.svelte';
 	import { DOCK_ORDER } from '$lib/stores/notification-dock.svelte';
 	import { voiceCallState, isCallSurfaceActive, toggleMic, toggleAgent, hangup, reconcileVoiceCall, showCallNotice, MIC_PROBLEM_LABEL } from '$lib/services/voiceCall';
+	import { ASTRA_CONTROL_MODEL } from '$lib/constants/voice-engines';
 	import { nativeCallControls, NOTIFICATIONS_OFF_NOTICE } from '$lib/services/voiceCallNative';
 	import { loadCallBarPosition, saveCallBarPosition, toFraction, type CallBarPosition } from '$lib/services/voiceCallBarPosition';
 	import { desktop, type DesktopCallState } from '$lib/services/desktop';
@@ -203,9 +204,11 @@
 		<button aria-label={call.micMuted ? 'Unmute microphone' : 'Mute microphone'} aria-pressed={call.micMuted} onclick={toggleMic}>
 			{#if call.micMuted}<MicOff size={18} />{:else}<Mic size={18} />{/if}
 		</button>
-		<button aria-label={call.agentMuted ? 'Unmute speaker' : 'Mute speaker'} aria-pressed={call.agentMuted} onclick={toggleAgent}>
-			{#if call.agentMuted}<VolumeX size={18} />{:else}<Volume2 size={18} />{/if}
-		</button>
+		{#if !call.computerControl || call.model !== ASTRA_CONTROL_MODEL}
+			<button aria-label={call.agentMuted ? 'Unmute speaker' : 'Mute speaker'} aria-pressed={call.agentMuted} onclick={toggleAgent}>
+				{#if call.agentMuted}<VolumeX size={18} />{:else}<Volume2 size={18} />{/if}
+			</button>
+		{/if}
 		{#if popout}
 			<button aria-label="Pop out call controls" title="Keep the call controls on top of other apps" onclick={popOut}><PictureInPicture2 size={18} /></button>
 		{/if}

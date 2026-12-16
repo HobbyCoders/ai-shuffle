@@ -8,6 +8,14 @@ order: 10
 
 Voice mode adds a spoken conversation to a chat. You talk, the assistant answers out loud, and anything that needs real work is handed to the chat's agent while you keep talking.
 
+## Control your Windows PC
+
+Turn on **Computer use** in **Settings → Security** and **Voice calls** in **Settings → Voice**. Open **New chat** on the PC you want to control, or use an existing local chat. Select **GPT 6.3 Astra** on your ChatGPT subscription for direct input. Click **Control computer** and speak. You don't need to send a message first or pick a window.
+
+Try “Open Paint and draw a blue circle.” Speak again to change the request while the agent works. Press **Esc** to stop the current task. **End** stops computer control. A disconnected control call doesn't reconnect automatically.
+
+During the call, the agent can see the screen and use the mouse and keyboard across apps without asking at every step. With Astra on a ChatGPT subscription, AI Shuffle samples the primary display about four times a second and keeps up to five seconds in memory. After a short pause in your speech, Astra receives the audio directly. Each model request includes up to four recent frames in time order. Brief changes can be missed. You can also type corrections. Astra replies in chat. Other models and accounts use the configured voice engine. **Talk** alone doesn't start computer control.
+
 ## Set up
 
 1. **Add an API key** under **Settings → Providers**: OpenAI for GPT Live, or xAI for Grok Voice. To use a ChatGPT subscription instead, connect your ChatGPT login under **Settings → Providers** and choose **GPT-Live-1.1 · ChatGPT subscription** as the voice engine in **Settings → Voice** (`voice_model: "gpt-live-1-codex"` in the API). It uses your ChatGPT subscription login; it doesn't fall back to an API key. It stays off until you select it, offers the 25 ChatGPT voices (Cove by default), and has no voice samples. Long-running provider sessions can be renewed, but a failed call start is not retried automatically. When your OpenAI API key can use GPT-Live-1.1, it also appears in the engine list as **GPT-Live-1.1**. See the [Voice API](/docs/api-reference/voice). To use a SuperGrok subscription instead of an xAI API key, connect your SuperGrok login under **Settings → Providers** and choose **Grok voice (SuperGrok subscription)**; it never falls back to an xAI API key.
@@ -20,7 +28,7 @@ The **Dictation** settings on the same page, including the **Voice input hotkey*
 
 ## Start a call
 
-In any chat, press the round **Talk** button (a waveform) to the right of the message box, next to the microphone. Talk shows while the message box is empty; once you type or attach something it turns into **Send**, and clearing the box brings Talk back. In a new chat it reads **Talk to** the agent's name and creates the chat first.
+In any chat, press the round **Talk** button (a waveform) to the right of the message box. Talk shows while the message box is empty; once you type or attach something it turns into **Send**, and clearing the box brings Talk back. In a new chat it reads **Talk to** the agent's name and creates the chat first.
 
 You can also choose **Voice** in the session mode switcher, then **Start a voice call**. To call again on an existing voice chat, use **Start a call on this voice session** in the composer. When you start a call, the voice picks up first with a short hello, using your first name when the app knows it (never a username). On a chat that already has history it welcomes you back instead, and it never greets again after a reconnect. Each new call uses your current voice settings, so changing the engine or voice in Settings applies to the next call in any chat. A call that is already running keeps its engine and voice until you hang up.
 

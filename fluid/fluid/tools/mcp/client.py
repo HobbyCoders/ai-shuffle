@@ -34,6 +34,8 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
+from fluid.audio import PCM_RATE
+
 log = logging.getLogger(__name__)
 
 DEFAULT_CONNECT_TIMEOUT_S = 30.0
@@ -680,6 +682,7 @@ def _map_call_result(result: Any) -> dict[str, Any]:
     content = _field(result, "content") or []
     text_parts: list[str] = []
     images: list[dict[str, str]] = []
+    audio: list[dict[str, Any]] = []
     for c in content:
         ctype = _field(c, "type")
         if ctype == "text" and _field(c, "text") is not None:
@@ -699,11 +702,18 @@ def _map_call_result(result: Any) -> dict[str, Any]:
             text_parts.append(f"[resource link: {uri}{' ' + title if title else ''}]")
         elif ctype == "audio":
             mime = _field(c, "mime_type", "mimeType") or "audio"
-            size = len(_field(c, "data") or "")
-            text_parts.append(f"[audio result omitted: {mime}, {size} base64 chars]")
+            if mime == "audio/pcm":
+                rate = _field(c, "sample_rate", "sampleRate")
+                audio.append({
+                    "data": _field(c, "data"),
+                    "sample_rate": PCM_RATE if rate is None else rate,
+                })
+            else:
+                size = len(_field(c, "data") or "")
+                text_parts.append(f"[audio result omitted: {mime}, {size} base64 chars]")
     structured = _model_dump(_field(result, "structured_content", "structuredContent"))
     text = "".join(text_parts)
-    if not text and structured:
+    if not text and structured and not audio:
         # A tool that answers only through structuredContent: the structure
         # is the answer, not an empty success.
         import json
@@ -713,6 +723,7 @@ def _map_call_result(result: Any) -> dict[str, Any]:
         "kind": "result",
         "text": text,
         "images": images,
+        **({"audio": audio} if audio else {}),
         "is_error": bool(_field(result, "is_error", "isError")),
         "structured": structured,
     }

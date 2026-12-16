@@ -220,6 +220,10 @@ def register_native_browser_proxy(registry, config) -> bool:
             from fluid.tools.registry import _normalize
 
             outcome = _normalize(await forward_tool(name, arguments, routing))
+            if name == "browser_watch":
+                # Media travels in the model's typed content, not a second
+                # base64 copy in the raw MCP envelope sent to UI clients.
+                outcome = replace(outcome, ui=None)
             # Transport is local; page content is not. Preserve dispatch's MCP
             # hardening instead of treating browser output as trusted host text.
             if outcome.is_error:

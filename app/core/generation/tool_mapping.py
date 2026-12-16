@@ -19,6 +19,7 @@ BROWSER_TOOLS: List[str] = [
     "mcp__browser__browser_snapshot",
     "mcp__browser__browser_act",
     "mcp__browser__browser_screenshot",
+    "mcp__browser__browser_watch",
     "mcp__browser__browser_read_text",
     "mcp__browser__browser_eval",
     "mcp__browser__browser_console",

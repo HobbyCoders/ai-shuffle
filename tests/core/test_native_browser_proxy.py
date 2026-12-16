@@ -50,6 +50,31 @@ def managed(tmp_path, monkeypatch):
     return {"command": "node", "args": [str(entry)], "env": dict(ENV)}, catalog
 
 
+@pytest.mark.asyncio
+async def test_watch_media_uses_normalizer_without_raw_ui_copy(managed, monkeypatch):
+    config, catalog = managed
+    name = "mcp__browser__browser_watch"
+    watch = {"name": "browser_watch", "description": "Watch", "inputSchema": {"type": "object"}}
+    catalog.write_text(json.dumps({"version": 1, "tools": [watch]}))
+    result = {
+        "content": [
+            {"type": "text", "text": '{"frame_times_s":[1.0],"sample_rate":24000}'},
+            {"type": "image", "data": "YQ==", "mimeType": "image/jpeg"},
+            {"type": "audio", "data": "AQD//w==", "mimeType": "audio/pcm"},
+        ],
+    }
+    monkeypatch.setattr(proxy, "forward_tool", AsyncMock(return_value=result))
+    registry = ToolRegistry()
+    assert proxy.register_native_browser_proxy(registry, config)
+    registry.load_schema(name)
+    outcome = await registry.dispatch(name, {})
+    assert not outcome.is_error
+    assert outcome.ui is None
+    assert outcome.images[0].data == "YQ=="
+    assert "frame_times_s" in outcome.text and "AQD//w==" not in outcome.text
+    await registry.aclose()
+
+
 def test_catalog_never_replaces_existing_inproc_tools(managed):
     from fluid.tools.inproc import InprocTool, create_inproc_server
 

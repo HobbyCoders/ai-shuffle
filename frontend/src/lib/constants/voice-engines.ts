@@ -6,8 +6,10 @@ export const LIVE_11_VOICE_MODEL = 'gpt-live-1.1';
 export const isLiveApiModel = (model: string | null | undefined): boolean => model === 'gpt-live-1' || model === LIVE_11_VOICE_MODEL;
 /** Grok voice funded by a connected SuperGrok subscription login (never an xAI API key). */
 export const SUPERGROK_VOICE_MODEL = 'grok-voice-supergrok';
+/** Direct speech and screen input for an explicit PC control call, not a voice setting. */
+export const ASTRA_CONTROL_MODEL = 'gpt-6.3-astra';
 /** Transport capabilities, independent of saved settings and provider credentials. */
 export const usesDelegation = (model: string | null | undefined, options?: { delegation_type?: string }): boolean =>
  model === 'gpt-live-1-codex' || model === 'grok-voice-latest' || model === 'grok-voice-supergrok' || (isLiveApiModel(model) && options?.delegation_type !== 'responses');
 export const usesAudioStream = (model: string | null | undefined): boolean =>
- model === 'gpt-live-1-codex' || isLiveApiModel(model) || model === 'grok-voice-latest' || model === 'grok-voice-supergrok' || model === 'fal-ai/personaplex/realtime';
+ model === ASTRA_CONTROL_MODEL || model === 'gpt-live-1-codex' || isLiveApiModel(model) || model === 'grok-voice-latest' || model === 'grok-voice-supergrok' || model === 'fal-ai/personaplex/realtime';

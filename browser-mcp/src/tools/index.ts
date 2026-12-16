@@ -12,6 +12,7 @@ import { runNavigate } from "./navigate.js";
 import { runSnapshot } from "./snapshot.js";
 import { runAct, isDialogAnswer, type ActInput } from "./act.js";
 import { runScreenshot, type ScreenshotInput } from "./screenshot.js";
+import { runWatch } from "./watch.js";
 import { runFind } from "./find.js";
 import { runReadText } from "./read_text.js";
 import { runEval } from "./eval.js";
@@ -47,6 +48,7 @@ const HANDLERS: Record<BrowserToolName, ToolDefinition["run"]> = {
       ),
   browser_act: (session, input) => runAct(session, input as unknown as ActInput),
   browser_screenshot: (session, input) => runScreenshot(session, input as ScreenshotInput),
+  browser_watch: runWatch,
   browser_find: (session, input) => runFind(session, input as { query: string }),
   browser_read_text: (session, input) => runReadText(session, input as { offset?: number }),
   browser_eval: (session, input) => runEval(session, input as { code: string }),
