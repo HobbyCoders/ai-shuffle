@@ -413,6 +413,7 @@
 			"journeys": ["agent-row", "agent-post", "agent-progress", "agent-actions"],
 			"globs": [
 				"frontend/tests/journeys/lib/owner-agent.mjs",
+				"frontend/src/lib/components/chat/ControlsDock.svelte",
 				"frontend/src/lib/components/chat/AgentPostProgress.svelte",
 				"frontend/src/lib/components/chat/AgentPostFiles.svelte",
 				"frontend/src/lib/components/chat/AgentActionCard.svelte",

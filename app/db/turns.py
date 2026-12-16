@@ -2678,6 +2678,31 @@ def get_latest_run_turn(session_id: str) -> Optional[Dict[str, Any]]:
     return _row(row)
 
 
+def owner_retry_target(turn: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Original request behind an owner Retry, never a later queued message.
+
+    Walk started rows as in the unattended-provider guard. Every Retry in
+    the chain must itself be the owner's. Missing or older evidence grants
+    nothing. The caller must still check the original request's authority.
+    """
+    if (turn.get("source") != "resume" or not turn.get("id")
+            or (turn.get("payload") or {}).get(PERSON_ENTERED_KEY) is not True):
+        return None
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT source, payload, overrides FROM turns WHERE session_id=%s AND id<>%s "
+            "AND started_at IS NOT NULL ORDER BY started_at DESC, insert_order DESC LIMIT 20",
+            (turn["session_id"], turn["id"]),
+        )
+        for row in _rows(cursor.fetchall()):
+            if row["source"] != "resume":
+                return row
+            if row["payload"].get(PERSON_ENTERED_KEY) is not True:
+                break
+    return None
+
+
 def get_latest_started_turn(session_id: str) -> Optional[Dict[str, Any]]:
     """The latest turn that actually executed, ignoring never-started queue rows.
 

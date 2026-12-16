@@ -2111,10 +2111,14 @@ async def _stream_to_websocket_turn(
     # share this conversation. Explicit choices and ceilings still win, both
     # here and at the final live binding check before sending.
     permission_config = config
-    if (agent_conversation and session_mode == "code" and assistant_proactive is None
-            and not resume and turn_caller(permission_context) == CALLER_AUTHENTICATED
-            and turns_db.person_entered(loop_guard_turn)):
-        permission_config = {**config, "permission_mode": "bypassPermissions"}
+    if agent_conversation and session_mode == "code" and assistant_proactive is None and loop_guard_turn:
+        request = loop_guard_turn
+        if resume:
+            request = await async_database.run_sync(turns_db.owner_retry_target, loop_guard_turn)
+        origin = (request or {}).get("overrides") or {}
+        if (turns_db.person_entered(request) and turn_caller(origin) == CALLER_AUTHENTICATED
+                and origin.get("_assistant_proactive") is None and not origin.get("_permission_ceiling")):
+            permission_config = {**config, "permission_mode": "bypassPermissions"}
     permission_mode = turn_permission_mode(permission_context, session, permission_config, resume=resume)
     logger.debug("[WS] Permission mode for session %s: %s", session_id, permission_mode)
     overrides = {**(overrides or {}), "permission_mode": permission_mode}

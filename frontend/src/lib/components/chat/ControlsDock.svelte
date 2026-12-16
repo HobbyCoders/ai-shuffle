@@ -32,6 +32,7 @@
 	 */
 	import { onDestroy, tick } from 'svelte';
 	import { activeSession, ultrafastRefusedHere } from '$lib/stores/active-session';
+	import { ownerAgent } from '$lib/stores/agent.svelte';
 	import { fastChangeWaits } from '$lib/utils/fast-outcome';
 	import { standardContextCap } from '$lib/stores/session/context-window';
 	import { contextCapRevision } from '$lib/stores/composer-preferences';
@@ -266,7 +267,9 @@
 	// Fast off — and a send leaves them out until they do.
 	const permissionPending = $derived(!!$activeSession.sessionId && !!$activeSession.bindingUnhydrated?.permission);
 	const fastPending = $derived(!!$activeSession.sessionId && !!$activeSession.bindingUnhydrated?.fast);
-	const permissionValue = $derived(permissionPending ? null : effectiveAccessMode($activeSession.permissionModeOverride, accessContext));
+	// Display the direct-request default without writing a grant to the shared chat.
+	const agentDefault = $derived(ownerAgent.isConversation($activeSession.sessionId) && $activeSession.permissionModeOverride == null);
+	const permissionValue = $derived(permissionPending ? null : agentDefault ? 'bypassPermissions' : effectiveAccessMode($activeSession.permissionModeOverride, accessContext));
 
 	// ── Model override ──────────────────────────────────────────────
 	// Live model-switch options — the FULL provider-grouped library (PA13), built
