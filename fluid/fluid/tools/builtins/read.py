@@ -82,15 +82,13 @@ def describe(tools: frozenset[str] | None = None) -> str:
     # it whenever Read exists), next to the call it gates.
     # Bash's description routes cat/head/tail here.
     return (
-        f"Read a file. {line_prefix}. Images (png/jpg/gif/webp) are "
-        f"returned visually; one over {MAX_IMAGE_BYTES:,} bytes is refused "
-        "(downscale or crop it first).\n"
-        f"- Up to {DEFAULT_LINE_LIMIT} lines from the start by default, and at "
-        f"most {MAX_TEXT_CHARS:,} characters per page. For a larger file pass "
-        "offset/limit; a truncation marker names the offset to continue from.\n"
-        f"- Lines over {MAX_LINE_CHARS} characters are cut with a marker. A "
-        "missing path or unsupported binary returns a short diagnostic.\n"
-        "- Where supported, read audio/video clips as timed frames and/or sound."
+        f"Read a file. {line_prefix}.\n"
+        f"- Defaults to {DEFAULT_LINE_LIMIT} lines from line 1. Page cap: {MAX_TEXT_CHARS:,} characters. "
+        "Use offset/limit; the marker gives the next offset. "
+        f"Lines over {MAX_LINE_CHARS} characters are marked and cut.\n"
+        f"- Shows png/jpg/gif/webp. Crop or downscale above {MAX_IMAGE_BYTES:,} bytes.\n"
+        "- Audio/video clips: timed frames and/or sound where supported.\n"
+        "- Reports missing paths and unsupported binaries."
     )
 
 SPEC = ToolSpec(
