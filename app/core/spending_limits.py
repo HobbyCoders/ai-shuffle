@@ -1,16 +1,25 @@
-"""The owner's spending and run-time limits for coordination work.
+"""The owner's spending and run-time limits: the one policy for background work.
 
 The app enforces these, never the model. Only the owner-only limits API changes
 them (``/api/v1/owner/limits``, shown in Settings > Usage); no
 model-facing tool can raise, switch off or reset them. Historical SQL and peer
 accounting identifiers are compatibility, not a dedicated assistant runner.
 
+They are the only money and run-time control for background work. The
+owner's agent, its duties and tasks, watches and the chats a task hands work
+to have no budget, cap or time limit of their own; columns older builds kept
+for those are not read. With a limit off, nothing stops that work for money
+or time; with it on, everything below is counted together and stopped here.
+
 What counts
 -----------
 Owner coordination chats (``orchestration_limits.role``: a no-project owner
 chat) and every job they start: Task workers and the chats they start with
-StartSession, nested or not. Watch alert generation is charged from admission;
-watch investigation chats and live watch turns are charged through usage_log.
+StartSession, nested or not, and the project chats a task hands work to
+(``task_handoffs``). Watch alert generation is charged from admission; a
+duty's run holds its reservation while in flight (``_work_held``); watch
+investigation chats, duty runs and live watch turns are charged through
+usage_log. Investigation chats and duty runs are jobs for the job time limit.
 
 Task workers and chats a coordination chat started on another worker count too
 (``assistant_remote_jobs``). That worker books their turns in its own
@@ -543,10 +552,11 @@ def _job_minutes(session, now):
 
 
 def _created_by_assistant(cursor: Any, session: dict[str, Any]) -> bool:
-    """Whether the research loop created ``session`` for its run."""
+    """Whether a watch created ``session`` for its run: an investigation chat,
+    or a duty's own work session. Its whole working time is then the job's."""
     cursor.execute(
         "SELECT MIN(e.created_at) AS linked FROM watch_events e JOIN watches w ON w.id=e.watch_id "
-        "WHERE w.worker_id=%s AND e.session_id=%s AND e.route='investigate'",
+        "WHERE w.worker_id=%s AND e.session_id=%s AND e.route IN ('investigate','work')",
         (assistant_id(), session["id"]),
     )
     linked = _utc((row_to_dict(cursor.fetchone()) or {}).get("linked"))
@@ -609,6 +619,32 @@ def role_context(session_id):
     except Exception:  # noqa: BLE001
         logger.debug("Assistant limits: role context unavailable", exc_info=True)
         return ""
+
+
+def policy():
+    """The owner's limits as configured, without measuring spend (cheap).
+
+    What an agent is told about money: ``daily_limit_usd`` / ``max_job_minutes``
+    are None when that limit is off. There is no other limit to report.
+    """
+    limits = limits_db.get(assistant_id())
+    return {
+        "daily_limit_on": limits["spend_limit_enabled"],
+        "daily_limit_usd": limits["daily_spend_limit_usd"] if limits["spend_limit_enabled"] else None,
+        "job_limit_on": limits["job_limit_enabled"],
+        "max_job_minutes": limits["max_job_minutes"] if limits["job_limit_enabled"] else None,
+    }
+
+
+def policy_sentence(state=None):
+    """One sentence on the owner's limits for an agent's context."""
+    state = state or policy()
+    daily = (f"a {_money(state['daily_limit_usd'])} daily spending limit" if state["daily_limit_on"]
+             else "no daily spending limit")
+    job = (f"a {_duration(state['max_job_minutes'])} time limit per background job"
+           if state["job_limit_on"] else "no time limit per background job")
+    return (f"The owner's limits in Settings > Usage are the only ones for background work: {daily} and "
+            f"{job}; {WHERE_TO_CHANGE}.")
 
 
 def session_usage(session_id):

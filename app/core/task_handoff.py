@@ -17,7 +17,7 @@ Two ways a project chat becomes a task's hand-off, and both pass through
 :func:`bind` is the one place every hand-off passes through. In the chat's own
 transaction it counts the hand-off against the task (``agent_tasks.
 claim_handoff``: only a project the owner named when confirming the task, at
-most ``max_handoffs``, while the hand-off budget lasts; the task row lock makes
+most ``max_handoffs``; the task row lock makes
 two approvals at once count one after the other), sets the chat to Ask mode
 with Ask as its durable ceiling (``sessions.permission_ceiling``, which caps
 every later turn's mode, so a sender in bypass still starts an Ask chat), and
@@ -30,33 +30,20 @@ which the next run reads inside its framed task block) and brings the next run
 forward; it never starts a turn in the agent conversation or reaches another
 task.
 
-Money: a hand-off chat's spend is not counted in the agent's daily cap (which
-holds only duty runs). Everything spent in the chat counts toward the task's
-hand-off budget, what the owner types there included (he is steering the
-task's work). It is charged to ``agent_tasks.handoff_cost_usd`` from what
-``usage_log`` booked for the chat, on every limit-loop pass and with each
-report (:func:`enforce_budgets`). Every budget check reads one figure,
-:func:`_spend`: what is charged, plus what the task's chats booked and is not
-charged yet, plus what its attempts reported and did not book: each running
-turn's current attempt and every earlier one, such as an attempt an app
-restart interrupted (:func:`unbooked_usd`). The figure only grows: deleting
-one of the task's chats first charges its whole share of it, what it booked
-and was not charged yet plus what it reported and did not book
-(``task_runs.charge_deleted``, in the
-delete's transaction, whatever the task's status). What that last attempt
-spends between the delete and its actual stop is not counted. It is checked
-before a new hand-off (:func:`admit_spend`, just before
-the transaction that binds it), at the start of every turn in the chat
-(:func:`refuse_turn`), and by every limit-loop pass, which stops the running
-turns of all of the task's chats once it reaches the budget; the task's
-progress line then says so. There is no reservation: a turn already running
-can go over the budget by what it spends between two passes. The owner's own
-spending limits apply to these chats as to any other.
+Money: a hand-off chat has no budget of its own. It is a job of the owner's
+agent (``orchestration_limits.role``), so the owner's one spending policy
+(Settings > Usage) counts it, refuses its unattended turns and stops them at
+the daily limit or the job time limit, when those are on; what the owner types
+there is never refused, as in any job. Its spend is still charged to the task
+for the task's card (``agent_tasks.handoff_cost_usd``, from what ``usage_log``
+booked for the chat), on every limit-loop pass and with each report
+(:func:`enforce_budgets`). A task's ``handoff_budget_usd`` from an earlier
+build is not read.
 
 Ending the task (cancelled or done) stops its duty and new hand-offs, nothing
-in the chat: it can finish what it is doing and be used afterwards, under the
-same budget. The chat is never moved to another worker (:func:`refuse_move`),
-so the worker that meters and stops it keeps it.
+in the chat: it can finish what it is doing and be used afterwards. The chat
+is never moved to another worker (:func:`refuse_move`), so the worker that
+meters and stops it keeps it.
 """
 
 from __future__ import annotations
@@ -112,8 +99,6 @@ def bind(conn: Any, *, session_id: str, task_id: str, project_id: str, action_id
     it), forces Ask mode and the Ask ceiling on the chat row, and writes the
     ``task_handoffs`` row. Returns the task as counted. Lock order: the agent,
     the task and its duty (``claim_handoff``), then the chat row it updates.
-    Both callers check the task's spend with :func:`admit_spend` just before
-    this transaction.
     """
     from app.core import agent_tasks
     from app.db import task_runs
@@ -150,7 +135,7 @@ def check_start(sender_id: str, task_id: Any, project_id: str | None, remote: bo
     must not be able to make one: those go through
     ``PrepareAction(kind="session.start")``), only a start in a named project
     on this worker, only the agent's own open task naming that project. The
-    count and budget are checked again in the chat's transaction (:func:`bind`).
+    count is checked again in the chat's transaction (:func:`bind`).
     """
     from app.core.agent_settings import is_agent_conversation
     from app.core.owner_agent import local_active
@@ -176,25 +161,7 @@ def check_start(sender_id: str, task_id: Any, project_id: str | None, remote: bo
     if project_id not in {p.get("id") for p in projects}:
         raise ValueError(f"The task {_quote(task['title'])} may hand work only to {_names(projects)};"
                          " nothing was started.")
-    admit_spend(task)
     return task
-
-
-def admit_spend(task: dict[str, Any]) -> None:
-    """ValueError, starting nothing, when the task's spend (:func:`_spend`) has
-    reached its hand-off budget. Blocking.
-
-    Called just before the transaction that starts a hand-off (not inside it:
-    its reads use their own connections). The task row lock is not needed for
-    it: a new hand-off adds no spend, so two approvals at once read the same
-    figure, and the count they race for is taken under that lock
-    (``claim_handoff``). Spend that running turns add after this read is the
-    overshoot the limit pass bounds."""
-    from app.db import task_runs
-
-    spent, _running = _spend(task, task_runs.for_task(task["id"]))
-    if spent >= float(task.get("handoff_budget_usd") or 0):
-        raise ValueError(_over_budget(task, spent) + "; nothing was started.")
 
 
 # ---------------------------------------------------------------------------
@@ -282,11 +249,6 @@ def _start(action: dict[str, Any]) -> dict[str, Any]:
         raise _Refused(f"the task {_quote(task['title'])} may not hand work to the project"
                        f" {_quote(project.get('name'))}; the owner named only {_names(projects)}"
                        " when confirming it.")
-    try:
-        admit_spend(task)
-    except ValueError as exc:
-        text = str(exc).rstrip(".")
-        raise _Refused(text[:1].lower() + text[1:] + ".") from None
     agent = owner_agents.get(task["agent_id"]) or {}
     sender = sessions.get_session(agent.get("conversation_session_id") or "")
     if not sender:
@@ -424,8 +386,7 @@ def _charge(conn: Any, handoff: dict[str, Any], line: str | None = None, *,
 
     The receipt (``counted_usd``, ``reported_turn_id``) is written in the
     same transaction, so a crash neither drops nor doubles a cost. An ended
-    task records nothing more, so the chat's later spend stays uncounted and
-    :func:`_spend` keeps adding it: the budget still holds the chat."""
+    task records nothing more."""
     from app.core import agent_tasks
     from app.db import agent_tasks as task_store
     from app.db import task_runs
@@ -467,7 +428,8 @@ def _report(session_id: str, settled: dict[str, Any], outcome: str) -> dict[str,
         if not locked or locked.get("reported_turn_id") == settled["id"]:
             return None  # Delivered before: its receipt is here.
         if locked.get("stopped_at") is not None and outcome == "aborted":
-            # Stopped at the budget: the card keeps saying why, not "interrupted".
+            # Stopped at its budget by an earlier build: the card keeps saying
+            # why, not "interrupted".
             line = None
         task = _charge(conn, locked, line, reported_turn_id=settled["id"])
     if line is None:
@@ -617,8 +579,8 @@ def earlier_usd(session_id: str, conn: Any = None) -> float:
 
 
 def unbooked_usd(session_id: str, conn: Any = None) -> tuple[float, list[dict[str, Any]]]:
-    """What the chat's attempts reported and did not book, as :func:`_spend`
-    counts it, and its live turns. Blocking.
+    """What the chat's attempts reported and did not book, and its live
+    turns. Blocking (``task_runs.charge_deleted``).
 
     The live turns' current attempts (:func:`_unbooked`) plus every earlier
     attempt (:func:`_unbooked_earlier`), such as one an app restart cut off."""
@@ -628,160 +590,22 @@ def unbooked_usd(session_id: str, conn: Any = None) -> tuple[float, list[dict[st
             + _unbooked_earlier(session_id, current, conn), live)
 
 
-def _spend(task: dict[str, Any], handoffs: list[dict[str, Any]]) -> tuple[float, list[tuple[str, str]]]:
-    """The task's spend on project work, the one figure every budget check
-    reads, and its chats' running turns ``(session, turn)``. Blocking.
-
-    What is charged to the task, plus what each of its chats has booked
-    beyond what is charged, plus what each chat's attempts reported and did
-    not book (:func:`unbooked_usd`: each live turn's current attempt and
-    every earlier attempt, such as one an app restart interrupted), whoever
-    started it. ``handoffs``: all of the task's, read after any charge (their
-    ``counted_usd`` is what is charged). It only grows: a deleted chat's
-    whole share moves to the charged total first (``task_runs.charge_deleted``)."""
-    from app.db import task_runs
-
-    spent = float(task.get("handoff_cost_usd") or 0)
-    running: list[tuple[str, str]] = []
-    for handoff in handoffs:
-        sid = handoff["session_id"]
-        spent += max(0.0, task_runs.booked_usd(sid) - float(handoff.get("counted_usd") or 0))
-        unbooked, live = unbooked_usd(sid)
-        spent += unbooked
-        running += [(sid, turn["id"]) for turn in live if turn["state"] == "running"]
-    return spent, running
-
-
-def _over_budget(task: dict[str, Any], spent: float) -> str:
-    return (f"The task {_quote(task.get('title'))} has used its"
-            f" ${float(task.get('handoff_budget_usd') or 0):,.2f} budget for project work"
-            f" (${spent:,.2f} so far, counting work still running)")
-
-
-def _budget_pass() -> list[tuple[str, str, float]]:
-    """Charge every open hand-off's newly booked spend to its task, then the
-    running turns to stop: all of a task's chats', once its spend
-    (:func:`_spend`) reaches its budget, whatever the task's status and
-    whoever started the turn. Blocking.
-
-    A hand-off whose stop is recorded is checked again like any other, so a
-    stop that did not take is retried while its turn runs. Turns are only
-    stopped here, between passes they run: one already running can go over
-    the budget by what it spends until the next pass (no reservation)."""
-    from app.db import agent_tasks as task_store
+def _charge_pass() -> None:
+    """Charge every open hand-off's newly booked spend to its task. Blocking."""
     from app.db import task_runs
     from app.db.base import transaction
 
-    by_task: dict[str, list[dict[str, Any]]] = {}
     for handoff in task_runs.open_handoffs():
-        by_task.setdefault(handoff["task_id"], []).append(handoff)
-    stops: list[tuple[str, str, float]] = []
-    for task_id, handoffs in by_task.items():
-        for handoff in handoffs:
-            with transaction() as conn:
-                locked = _locked(conn, handoff["session_id"])
-                if locked:
-                    _charge(conn, locked)
-        task = task_store.get(task_id)
-        if not task:
-            continue
-        spent, running = _spend(task, task_runs.for_task(task_id))
-        budget = float(task["handoff_budget_usd"] or 0)
-        if running and spent >= budget:
-            stops += [(sid, tid, budget) for sid, tid in running]
-    return stops
-
-
-def _turn_refusal(session_id: str) -> tuple[str, float] | None:
-    """Why no turn may start in ``session_id``: it is a task's chat and the
-    task's spend (:func:`_spend`) has reached its budget. Blocking."""
-    from app.core.agent_tasks import HANDOFF_BUDGET_MAX
-    from app.db import agent_tasks as task_store
-    from app.db import task_runs
-
-    handoff = task_runs.handoff(session_id)
-    task = handoff and task_store.get(handoff["task_id"])
-    if not task:
-        return None
-    spent, _running = _spend(task, task_runs.for_task(task["id"]))
-    budget = float(task["handoff_budget_usd"] or 0)
-    if spent < budget:
-        return None
-    raise_it = task["status"] == task_store.OPEN and budget < HANDOFF_BUDGET_MAX
-    return (f"This chat works for the task {_quote(task.get('title'))}, which has used its ${budget:,.2f}"
-            f" budget for project work (${spent:,.2f} so far, counting work still running). To go on, "
-            + ("ask your agent to raise the task's budget for project work, or start a new chat."
-               if raise_it else "start a new chat."), budget)
-
-
-async def refuse_turn(session_id: str) -> str | None:
-    """Turn-start check (``query_engine``, where every model turn starts): the
-    refusal to show when ``session_id`` is a task's chat and the task's
-    budget is used up, else None; the task's card then says the chat was
-    stopped. Every turn there is refused alike: typed, automatic, a wake or
-    an answer.
-
-    A turn already running is stopped by :func:`enforce_budgets` instead.
-    Fails open, as the owner's other turn-start limits do: a failed read
-    starts the turn and the next limit pass stops it."""
-    from app.db import task_runs
-
-    try:
-        if not await run_sync(task_runs.handoff, session_id):
-            return None
-        refusal = await run_sync(_turn_refusal, session_id)
-        if refusal is None:
-            return None
-        text, budget = refusal
-        update = await run_sync(_record_stop, session_id, budget)
-        if update:
-            await run_sync(_show, update)
-        return text
-    except Exception:  # noqa: BLE001 - fail open; the limit pass still stops the turn
-        logger.exception("Hand-off budget check for chat %s failed", session_id)
-        return None
-
-
-def _record_stop(session_id: str, budget: float) -> dict[str, Any] | None:
-    """After a stop took: charge the chat's booked spend and say so on the
-    task's card, once per hand-off. Blocking."""
-    from app.db import task_runs
-    from app.db.base import transaction
-
-    handoff = task_runs.handoff(session_id)
-    if not handoff or handoff.get("stopped_at") is not None:
-        return None
-    line = (f"Stopped the {_project_name(handoff['project_id'])} chat: it reached the task's"
-            f" ${budget:,.2f} budget for project work.")
-    with transaction() as conn:
-        locked = _locked(conn, session_id)
-        if not locked or locked.get("stopped_at") is not None:
-            return None
-        task = _charge(conn, locked, line, stopped=True)
-    if task is None:
-        return None
-    return {"agent_id": task["agent_id"], "task_id": task["id"], "line": task.get("progress") or line}
+        with transaction() as conn:
+            locked = _locked(conn, handoff["session_id"])
+            if locked:
+                _charge(conn, locked)
 
 
 async def enforce_budgets() -> None:
-    """Charge hand-off spend to its tasks and stop work over a task's budget.
-
-    The stop is recorded (and shown) only once the interrupt took; one that
-    failed records nothing, and the next pass tries again."""
-    from app.core import turn_manager
-
-    for sid, turn_id, budget in await run_sync(_budget_pass):
-        try:
-            row = await turn_manager.interrupt_async(sid, "stop", turn_id=turn_id, source="watch")
-        except Exception:  # noqa: BLE001 - the next pass tries again
-            logger.exception("Could not stop hand-off chat %s", sid)
-            continue
-        if not row or row.get("state") == "running":
-            continue  # Not stopped (it ended on its own, or the flip did not take).
-        logger.info("Hand-off chat %s stopped at its task's budget", sid)
-        update = await run_sync(_record_stop, sid, budget)
-        if update:
-            await run_sync(_show, update)
+    """Charge hand-off spend to its tasks (for the task's card). Stops nothing:
+    the owner's spending limits stop a task's chats (``orchestration_limits``)."""
+    await run_sync(_charge_pass)
 
 
 register()

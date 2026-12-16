@@ -4,7 +4,6 @@ from __future__ import annotations
 from typing import Any
 
 import json
-import math
 import uuid
 from datetime import timedelta
 
@@ -162,14 +161,9 @@ def prepare(
         sources.validate_filter(source, filter)
     if worker == assistant_id():
         sources.validate(source, filter, existing=_existing)
-    budget = data.get("daily_budget_usd", 1.0)
-    if (
-        isinstance(budget, bool)
-        or not isinstance(budget, (int, float))
-        or not math.isfinite(budget)
-        or not 0.25 <= budget <= 100
-    ):
-        raise ValueError("daily_budget_usd must be between 0.25 and 100")
+    # A watch has no budget of its own: the owner's one spending policy
+    # (Settings > Usage) covers every watch. A daily_budget_usd an older
+    # caller, a peer's row or an agent's habit still sends is ignored.
     permissions = dict(data.get("permissions") or {})
     if action == ACTION_WORK and permissions.get("tools"):
         raise ValueError("A duty's access is its duty.capabilities; leave permissions out")
@@ -185,7 +179,7 @@ def prepare(
     permissions = dict(tools=sorted(set(permissions.get("tools", []))), read_only=True)
     duty = None
     if action == ACTION_WORK:
-        duty = prepare_duty(data.get("duty"), float(budget), agent_id=agent["id"])
+        duty = prepare_duty(data.get("duty"), agent_id=agent["id"])
         # The grant's one stored copy, server-written from the validated list:
         # the confirmation scope and the work-run ceiling (``metadata``) both
         # read it here. A caller's permissions.capabilities is refused above.
@@ -215,7 +209,7 @@ def prepare(
         filter=filter,
         action=action,
         permissions=permissions,
-        daily_budget_usd=float(budget),
+        daily_budget_usd=store.LEGACY_DAILY_BUDGET_USD,
         ends_at=ends_at,
     )
     if source["kind"] == "connector" and worker == assistant_id():
@@ -245,23 +239,26 @@ def work_agent(session_id: str | None) -> dict[str, Any]:
     return agent
 
 
-def prepare_duty(raw: Any, daily_budget: float, *, agent_id: str) -> dict[str, Any]:
-    """Validate what a duty's run gets: instruction, one model, capabilities, a cap.
+def prepare_duty(raw: Any, *, agent_id: str) -> dict[str, Any]:
+    """Validate what a duty's run gets: instruction, one model, capabilities.
 
     ``agent_id`` is the agent the host resolved (``work_agent``); the duty
     belongs to it. A ``duty.agent_id`` the model sends must name that agent.
+    A duty has no cost cap of its own (the owner's spending limit covers it):
+    a ``per_run_cap_usd`` an older caller sends is ignored, and the stored
+    column holds only the run's reservation estimate (``duty_runs.WORK_RESERVE_USD``).
     """
     from app.core import duty_capabilities
     from app.core.agent_settings import clean_model
 
     if not isinstance(raw, dict):
         raise ValueError(
-            "action work needs duty {instruction, model, capabilities, per_run_cap_usd}"
+            "action work needs duty {instruction, model, capabilities}"
         )
     if set(raw) - {"agent_id", "instruction", "model", "provider_id", "capabilities",
                    "per_run_cap_usd", "kind"}:
         raise ValueError(
-            "duty takes instruction, model, provider_id, capabilities, per_run_cap_usd and kind"
+            "duty takes instruction, model, provider_id, capabilities and kind"
         )
     from app.db.agent_duties import KIND_ORDINARY, KINDS
 
@@ -286,20 +283,14 @@ def prepare_duty(raw: Any, daily_budget: float, *, agent_id: str) -> dict[str, A
     # The agent settings' rule: a model the model picker or an enabled provider
     # offers now. The owner's card therefore never shows an id that cannot run.
     model = clean_model("duty.model", raw["model"], provider_id)
-    cap = raw.get("per_run_cap_usd")
-    if (
-        isinstance(cap, bool)
-        or not isinstance(cap, (int, float))
-        or not math.isfinite(cap)
-        or not 0.01 <= cap <= daily_budget
-    ):
-        raise ValueError("duty.per_run_cap_usd must be at least 0.01 and at most the daily budget")
+    from app.core.duty_runs import WORK_RESERVE_USD
+
     return dict(
         agent_id=agent_id,
         instruction=instruction,
         model=model,
         capabilities=duty_capabilities.validate(raw.get("capabilities", [])),
-        per_run_cap_usd=float(cap),
+        per_run_cap_usd=WORK_RESERVE_USD,
         kind=kind,
     )
 
@@ -359,10 +350,6 @@ def _every(seconds: int) -> str:
             count = seconds // size
             return f"every {unit}" if count == 1 else f"every {count} {unit}s"
     return f"every {seconds} seconds"
-
-
-def _money(amount: float) -> str:
-    return f"${amount:,.2f}"
 
 
 def _model_label(selection: str) -> str:
@@ -459,6 +446,10 @@ def trigger_phrase(
     return phrase
 
 
+#: What the owner's card says about money: a watch has no budget of its own.
+SPEND_NOTE = "What it spends counts toward your spending limit in Settings > Usage."
+
+
 def confirmation_parts(
     row: dict[str, Any], worker_name: str | None = None, *, zone: str | None = None,
     connector: str | None = None,
@@ -473,7 +464,6 @@ def confirmation_parts(
     zone = zone or owner_zone(row.get("creating_session_id"))
     trigger = trigger_phrase(row["source"], row["filter"], zone=zone, connector=connector)
     trigger = trigger[:1].upper() + trigger[1:]
-    budget = _money(row["daily_budget_usd"]) + " a day"
     duty = row.get("duty")
     words = []
     if row["action"] == ACTION_WORK and duty:
@@ -482,8 +472,7 @@ def confirmation_parts(
         may = describe(row["permissions"]["capabilities"])
         what = "write your morning brief" if duty.get("kind") == KIND_BRIEF else "run a duty"
         parts = [
-            f"{trigger}, {what} on {_model_label(duty['model'])}, up to"
-            f" {_money(duty['per_run_cap_usd'])} a run and {budget}.",
+            f"{trigger}, {what} on {_model_label(duty['model'])}.",
             ("It may " + may if may else "It uses no tools") + ".",
         ]
         words.append(f"Its instructions: {_quote(' '.join(duty['instruction'].split()))}.")
@@ -496,9 +485,10 @@ def confirmation_parts(
         parts = [
             f"{trigger}, {what}.",
             ("It may read the event and " + " and ".join(extra) if extra
-             else "It may only read the event") + f", up to {budget}.",
+             else "It may only read the event") + ".",
         ]
     parts.append(f"It runs on {worker_name or row['worker_id']}.")
+    parts.append(SPEND_NOTE)
     if row.get("ends_at"):
         parts.append(f"It stops on {_date(row['ends_at'], zone)}.")
     words.append(f"The agent calls this {_quote(row['description'])}.")
@@ -780,7 +770,10 @@ def assert_allowed(
             raise ValueError("Work runs run only in their own work session")
     if session_id and event["session_id"] != session_id:
         raise ValueError("Watch session does not match")
-    if store.at(event["deadline_at"]) <= store.now():
+    # A work run's deadline only bounds how long its admission waits to start:
+    # once its turn exists, run time is the owner's job time limit's alone
+    # (``spending_limits.plan``), never a fixed one here.
+    if store.at(event["deadline_at"]) <= store.now() and not (work and event.get("turn_id")):
         raise ValueError("Watch deadline expired")
     if not database.get_profile(watch["agent_id"]):
         raise ValueError("Watch is missing its agent")
@@ -825,7 +818,10 @@ def panel_rows(owner: str = "admin") -> list[dict[str, Any]]:
         if task_id and stands[task_id]["id"] != row["id"]:
             continue
         due = sources.next_due(row) if row["status"] == "active" else None
-        extra = {"duty": duties[row["id"]]} if row["id"] in duties else {}
+        # No per-watch budget or per-run cap: their legacy columns are not shown.
+        extra = ({"duty": {k: v for k, v in duties[row["id"]].items() if k != "per_run_cap_usd"}}
+                 if row["id"] in duties else {})
+        row = {k: v for k, v in row.items() if k != "daily_budget_usd"}
         result.append(dict(
             row,
             kind="watch",
@@ -858,7 +854,6 @@ def tools(session_id: str) -> list[Any]:
         "action": {"type": "string", "enum": list(NEW_ACTIONS) if WORK_ACTION_ENABLED
                    else ["alert"]},
         "permissions": {"type": "object"},
-        "daily_budget_usd": {"type": "number"},
         "ends_at": {"type": "string"},
     }
     work = ""
@@ -869,7 +864,7 @@ def tools(session_id: str) -> list[Any]:
         work = (
             " Action work runs a background duty and needs duty {instruction (up to"
             f" {INSTRUCTION_MAX} characters), model (haiku, sonnet, opus, fable or"
-            " 'prov:<providerId>:<modelId>'), provider_id?, capabilities, per_run_cap_usd};"
+            " 'prov:<providerId>:<modelId>'), provider_id?, capabilities};"
             " capabilities are "
             + ", ".join(CAPABILITIES)
             + "; mail.*, calendar.read and drive.read cannot be combined with web.fetch, web.search or"
@@ -900,8 +895,9 @@ def tools(session_id: str) -> list[Any]:
         " zone, default the owner's). Filter: contains, or exact event_type/state/number/branch/"
         "conclusion (CI failing on main: branch 'main', conclusion 'failure')."
         " Permissions tools are WebSearch/WebFetch only; omitted means event context only. Requests"
-        " beyond scope require the owner in the resulting chat. Daily budgets include in-flight"
-        " reservations." + work,
+        " beyond scope require the owner in the resulting chat. A watch has no budget of its own:"
+        " what it spends counts toward the owner's spending limit in Settings > Usage, which"
+        " only the owner sets." + work,
         {
             "type": "object",
             "properties": properties,

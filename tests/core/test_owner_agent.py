@@ -91,7 +91,8 @@ async def test_create_then_ensure_again_returns_the_same_agent(agent_env: AsyncM
     first = await owner_agent.ensure()
     assert first["name"] == "Agent"
     assert (first["quiet_start"], first["quiet_end"]) == ("22:00", "07:00")
-    assert first["daily_cap_usd"] == 5.0
+    # No spending cap of its own: the owner's limits in Settings > Usage cover it.
+    assert "daily_cap_usd" not in first
     assert first["triage_model"] is None and first["draft_model"] is None
     assert first["status"] in ("idle", "quiet") and first["waiting_count"] == 0
     again = await owner_agent.ensure()

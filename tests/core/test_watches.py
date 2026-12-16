@@ -171,7 +171,9 @@ async def test_investigate_creates_short_no_project_session(
     notify.assert_awaited_once()
 
 
-def test_resumed_backlog_counts_cost_on_admission_day(owner: dict[str, Any]) -> None:
+def test_a_watchs_own_old_budget_no_longer_pauses_it(owner: dict[str, Any]) -> None:
+    """A row an earlier build gave a $1 budget, $0.90 spent: the next event is
+    admitted, and the watch stays active (the owner's limits are the gate)."""
     watch = make_watch(owner, daily_budget_usd=1)
     store.append_events(watch, [("old1", {}), ("old2", {})])
     with get_db() as conn:
@@ -181,8 +183,8 @@ def test_resumed_backlog_counts_cost_on_admission_day(owner: dict[str, Any]) -> 
     events = store.events(watch["id"], ("pending",))
     assert store.reserve(watch["id"], events[0]["id"], 1)
     store.settle(events[0]["id"], 0.9)
-    assert not store.reserve(watch["id"], events[1]["id"], 0.25)
-    assert "budget" in store.get(watch["id"])["reason"]
+    assert store.reserve(watch["id"], events[1]["id"], 0.25)
+    assert (store.get(watch["id"])["status"], store.get(watch["id"])["reason"]) == ("active", None)
 
 
 def test_delivery_lease_and_route_are_atomic(owner: dict[str, Any]) -> None:
@@ -204,14 +206,13 @@ def test_delivery_lease_and_route_are_atomic(owner: dict[str, Any]) -> None:
     assert not store.claim_delivery(event["id"], "c")
 
 
-def test_budget_reservations_flood_and_owner_scope(owner: dict[str, Any]) -> None:
+def test_reservations_flood_and_owner_scope(owner: dict[str, Any]) -> None:
     watch = make_watch(owner, daily_budget_usd=1)
     store.append_events(watch, [(str(i), {}) for i in range(5)])
     events = store.events(watch["id"])
     assert store.reserve(watch["id"], events[0]["id"], 1)
-    assert not store.reserve(watch["id"], events[1]["id"], 1)
-    assert store.get(watch["id"])["status"] == "paused"
-    assert "budget" in store.get(watch["id"])["reason"]
+    assert store.reserve(watch["id"], events[1]["id"], 1)  # No budget of its own.
+    assert store.get(watch["id"])["status"] == "active"
     flood = make_watch(owner, daily_budget_usd=100)
     store.append_events(flood, [(str(i), {}) for i in range(22)])
     events = store.events(flood["id"])
@@ -278,7 +279,7 @@ async def test_confirmation_is_host_owned_and_skip_saved_rules(
     assert question == kwargs["description"]
     assert question.startswith("Every minute, tell you about it.")
     assert question.endswith('The agent calls this "my schedule".')
-    assert "up to $1.00 a day" in question
+    assert watches.SPEND_NOTE in question and "a day" not in question
     assert "{" not in question  # Plain words, never the filter as JSON.
     request.return_value = PermissionResultDeny(message="No")
     with pytest.raises(PermissionError):
@@ -662,7 +663,7 @@ async def test_expired_undispatched_admission_recovers_once(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("blocked", ["budget", "status", "permissions"])
+@pytest.mark.parametrize("blocked", ["owner_limit", "status", "permissions"])
 async def test_expired_admission_rechecks_current_authorization(
     owner: dict[str, Any], monkeypatch: MonkeyPatch, blocked: Any
 ) -> None:
@@ -676,8 +677,12 @@ async def test_expired_admission_rechecks_current_authorization(
             "UPDATE watch_events SET deadline_at=%s WHERE id=%s",
             (store.now() - timedelta(minutes=5), event["id"]),
         )
-        if blocked == "budget":
-            c.execute("UPDATE watches SET daily_budget_usd=0.5 WHERE id=%s", (watch["id"],))
+    if blocked == "owner_limit":
+        from app.core import spending_limits
+
+        real = spending_limits.status
+        monkeypatch.setattr(spending_limits, "status",
+                            lambda *a, **k: dict(real(*a, **k), limit_reached=True))
     if blocked == "status":
         store.set_status(watch["id"], "admin", "paused")
     elif blocked == "permissions":
@@ -851,7 +856,7 @@ async def test_every_day_at_7_am_uses_the_owner_zone_and_lists_its_next_check(
     assert watch["filter"] == {}
     assert _sentence(question) == (
         "Every day at 7:00 AM New York time, tell you about it."
-        " It may only read the event, up to $1.00 a day."
+        " It may only read the event."
     )
     assert question.endswith(' The agent calls this "the morning brief".')
     listing = next(t for t in watches.tools(owner["id"]) if t.name == "ListWatches")
@@ -883,7 +888,7 @@ async def test_when_ci_fails_on_main_filters_branch_and_conclusion(
     assert watch["filter"] == {"branch": "main", "conclusion": "failure"}
     assert _sentence(question) == (
         'When a CI run on branch "main" in example/project fails, tell you about it.'
-        " It may only read the event, up to $1.00 a day."
+        " It may only read the event."
     )
     runs = [
         dict(id=1, head_branch="main", status="completed", conclusion="failure"),
@@ -912,7 +917,7 @@ async def test_when_usage_passes_70_percent(
     assert watch["filter"] == {}
     assert _sentence(question) == (
         "When usage passes 70%, tell you about it."
-        " It may only read the event, up to $1.00 a day."
+        " It may only read the event."
     )
 
 
@@ -1121,7 +1126,7 @@ async def test_a_remote_connector_is_named_by_the_worker_that_validated_it(
     kwargs = request.call_args.kwargs
     assert kwargs["title"] == (
         f"When a new message arrives in {named}, tell you about it."
-        " It may only read the event, up to $1.00 a day. It runs on peer-worker."
+        " It may only read the event. It runs on peer-worker. " + watches.SPEND_NOTE
     )
     assert kwargs["description"] == kwargs["title"] + ' The agent calls this "the support inbox".'
 

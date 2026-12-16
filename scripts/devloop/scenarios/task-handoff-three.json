@@ -1,5 +1,5 @@
 {
-  "description": "In the agent's conversation (#2261 T5), starts a task with a $1 hand-off budget for Dev sandbox whose run prepares three session.start cards ([script:task-handoff-three-run]); two approved chats spend $0.60 each and wait on a permission prompt, so approving the third is refused while that spend is live.",
+  "description": "In the agent's conversation (#2261 T5), starts a task for Dev sandbox whose run prepares three session.start cards ([script:task-handoff-three-run]); two approved chats spend $0.60 each and wait on a permission prompt. A task has no budget of its own: with the owner's daily spending limit on and set below $1.20, that live spend reaches it and the chats' unattended turns stop.",
   "steps": [
     {
       "text": "I'll split the table work into three Dev sandbox chats; I'll ask before starting them.",
@@ -18,8 +18,7 @@
             "projects": [
               "Dev sandbox"
             ],
-            "max_handoffs": 3,
-            "handoff_budget_usd": 1
+            "max_handoffs": 3
           }
         }
       ]

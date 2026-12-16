@@ -66,5 +66,7 @@ def test_real_watch_transactions_and_reopen(watchpg: Any, monkeypatch: MonkeyPat
     assert store.claim_delivery(event["id"], "second")
     store.settle(event["id"], 0.9)
     store.append_events(store.get(wid), [("two", {})])
-    assert not store.reserve(wid, store.events(wid, ("pending",))[0]["id"], 0.25)
-    assert store.get(wid)["status"] == "paused"
+    # The row's own legacy budget ($1, $0.90 spent) no longer pauses it: only
+    # the owner's spending limits, asked before this call, hold money.
+    assert store.reserve(wid, store.events(wid, ("pending",))[0]["id"], 0.25)
+    assert store.get(wid)["status"] == "active"

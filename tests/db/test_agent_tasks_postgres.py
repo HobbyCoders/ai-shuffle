@@ -195,7 +195,7 @@ def test_progress_on_the_callers_connection_after_a_reschedule_of_another_task(
 @pytest.mark.parametrize("path", ["read", "clear", "delete"])
 def test_a_task_chat_with_an_auxiliary_booking_reads_clears_and_deletes(monkeypatch: MonkeyPatch, path: str) -> None:
     """A native checkpoint books ``["fluid_auxiliary", <sdk session>, <seq>]``:
-    the budget read takes no run id from it. pg_shim compares an integer with
+    the spend read takes no run id from it. pg_shim compares an integer with
     the TEXT ``run_id`` column; PostgreSQL refuses, so only here would the read
     raise and a clear or a delete of the chat roll back."""
     import json
@@ -222,7 +222,13 @@ def test_a_task_chat_with_an_auxiliary_booking_reads_clears_and_deletes(monkeypa
     assert analytics.settle_turn_usage(sid, json.dumps(["fluid_auxiliary", "sdk-" + sid, 17]), cost_usd=0.05)
 
     def figure() -> float:
-        return task_handoff._spend(store.get(task_id), task_runs.for_task(task_id))[0]
+        """The task's whole spend on project work (charged, booked, unbooked)."""
+        total = float(store.get(task_id)["handoff_cost_usd"] or 0)
+        for handoff in task_runs.for_task(task_id):
+            chat = handoff["session_id"]
+            total += max(0.0, task_runs.booked_usd(chat) - float(handoff.get("counted_usd") or 0))
+            total += task_handoff.unbooked_usd(chat)[0]
+        return total
 
     assert figure() == pytest.approx(0.85)
     if path == "clear":

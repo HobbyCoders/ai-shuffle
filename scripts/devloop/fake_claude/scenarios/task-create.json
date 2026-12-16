@@ -12,9 +12,7 @@
             "goal": "Compare five standing desks under $600 and keep me posted.",
             "steps": ["Find candidates", "Compare them", "Write it up"],
             "every_minutes": 360,
-            "model": "haiku",
-            "per_run_cap_usd": 0.25,
-            "daily_budget_usd": 1
+            "model": "haiku"
           }
         }
       ]

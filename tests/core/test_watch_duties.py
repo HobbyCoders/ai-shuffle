@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 from pytest import MonkeyPatch
 
-from app.core import duty_capabilities, watches, watch_manager as manager
+from app.core import duty_capabilities, duty_runs, watches, watch_manager as manager
 from app.core.agent_types import PermissionResultAllow, PermissionResultDeny
 from app.core.permission_handler import permission_handler
 from app.core.model_registry import get_model
@@ -81,13 +81,14 @@ async def test_check_the_support_inbox_every_15_minutes_creates_a_duty(
     question = request.call_args.kwargs["assistant_confirm"]["question"]
     scope, words = question.split(" It runs on ")
     assert scope == (
-        f"Every 15 minutes, run a duty on {get_model('haiku').label}, up to $0.25 a run"
-        " and $1.00 a day. It may read mail and write drafts."
+        f"Every 15 minutes, run a duty on {get_model('haiku').label}."
+        " It may read mail and write drafts."
     )
     # The agent's own words (instruction, description) come only after the scope.
+    # The scope ends saying a duty has no budget of its own (the owner's limit).
     assert words.split(". ", 1)[1] == (
-        'Its instructions: "Draft replies and flag refunds". The agent calls this'
-        ' "the support inbox".'
+        watches.SPEND_NOTE + ' Its instructions: "Draft replies and flag refunds". The agent'
+        ' calls this "the support inbox".'
     )
     watch = result["watch"]
     assert watch["action"] == "work"
@@ -103,8 +104,12 @@ async def test_check_the_support_inbox_every_15_minutes_creates_a_duty(
     assert watch["permissions"] == {
         "tools": [], "read_only": True, "capabilities": ["mail.draft", "mail.read"],
     }
-    assert row["per_run_cap_usd"] == 0.25 and row["task_id"] is None
+    # The old money fields INBOX still sends are ignored: the column holds only
+    # the run's reservation estimate, and no watch or duty budget is listed.
+    assert row["per_run_cap_usd"] == duty_runs.WORK_RESERVE_USD and row["task_id"] is None
+    assert watch["daily_budget_usd"] == store.LEGACY_DAILY_BUDGET_USD
     listed = next(r for r in watches.panel_rows() if r["id"] == watch["id"])
+    assert "daily_budget_usd" not in listed and "per_run_cap_usd" not in listed["duty"]
     assert listed["duty"]["instruction"] == "Draft replies and flag refunds"
     assert listed["permissions"]["capabilities"] == ["mail.draft", "mail.read"]
 
@@ -167,7 +172,6 @@ def test_creation_and_the_ceiling_share_one_vocabulary(monkeypatch: pytest.Monke
     ({"capabilities": ["send_email"]}, "Unknown duty capability"),
     ({"model": "not-a-real-model"}, "not a model this install offers"),
     ({"model": ""}, "one model"),
-    ({"per_run_cap_usd": 2}, "at most the daily budget"),
     ({"instruction": "x" * (watches.INSTRUCTION_MAX + 1)}, "printable characters"),
     ({"agent_id": ""}, "agent_id"),
     ({"agent_id": "someone-else"}, "your own agent"),

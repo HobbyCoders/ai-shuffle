@@ -349,7 +349,6 @@ export interface WatchListRow {
 	reason: string | null;
 	lastFiredAt: number | null;
 	costUsd: number;
-	dailyBudgetUsd: number | null;
 	/** The chat that made it, which it fires into. */
 	sessionId: string | null;
 	/** The device that reported it (where it executes) and its install id (#565). */
@@ -373,7 +372,6 @@ export interface WatchSource {
 	reason?: string | null;
 	last_fired_at?: string | null;
 	cost_usd?: number | null;
-	daily_budget_usd?: number | null;
 	creating_session_id?: string | null;
 	worker_id?: string | null;
 	placement_device_id?: string | null;
@@ -402,7 +400,6 @@ export function buildWatchRows(
 		const paused = w.status === 'paused';
 		const state: WatchRowState = stopped ? 'stopped' : stopping?.has(key) ? 'stopping' : paused ? 'paused' : 'active';
 		const cost = Number(w.cost_usd);
-		const budget = Number(w.daily_budget_usd);
 		const transferTo = stopped ? null : transferTarget(w.worker_id);
 		const fenced = transferTo !== null;
 		rows.push({
@@ -415,7 +412,6 @@ export function buildWatchRows(
 			reason: paused && !fenced ? plain(w.reason) || null : null,
 			lastFiredAt: time(w.last_fired_at),
 			costUsd: Number.isFinite(cost) && cost > 0 ? cost : 0,
-			dailyBudgetUsd: Number.isFinite(budget) && budget > 0 ? budget : null,
 			sessionId: w.creating_session_id || null,
 			placementDeviceId: w.placement_device_id || null,
 			workerId: fenced ? null : w.worker_id || null,
@@ -530,8 +526,10 @@ export function formatWatchCost(usd: number): string {
 	return `$${usd.toFixed(2)}`;
 }
 
-/** The cost line's tooltip: the total, and the daily cap when there is one. */
-export function watchCostTitle(row: Pick<WatchListRow, 'costUsd' | 'dailyBudgetUsd'>): string {
-	const spent = `${formatWatchCost(row.costUsd)} spent in total`;
-	return row.dailyBudgetUsd ? `${spent} · daily cap ${formatWatchCost(row.dailyBudgetUsd)}` : spent;
+/**
+ * The cost line's tooltip: the total. A watch has no budget of its own; the
+ * owner's spending limit in Settings > Usage covers all background work.
+ */
+export function watchCostTitle(row: Pick<WatchListRow, 'costUsd'>): string {
+	return `${formatWatchCost(row.costUsd)} spent in total`;
 }

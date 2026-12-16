@@ -86,6 +86,15 @@ def stopped(turn_id):
         return cursor.fetchone() is not None
 
 
+def stop_reason(turn_id):
+    """Why the limits stopped ``turn_id`` (``daily_limit`` or ``job_time``), or None."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT reason FROM assistant_limit_stops WHERE turn_id=%s", (turn_id,))
+        row = cursor.fetchone()
+        return row["reason"] if row else None
+
+
 def record_stop(assistant_id, session_id, turn_id, reason, label):
     """Remember a stopped turn; False when it was already recorded."""
     with get_db() as conn:

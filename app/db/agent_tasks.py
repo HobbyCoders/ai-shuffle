@@ -339,8 +339,6 @@ def claim_handoff(task_id: str, project_id: str, *, conn: Any = None) -> dict[st
             raise ValueError("That project was not named when the owner confirmed the task")
         if task["handoffs"] >= task["max_handoffs"]:
             raise ValueError(f"The task has used all {task['max_handoffs']} of its hand-offs")
-        if task["handoff_cost_usd"] >= task["handoff_budget_usd"]:
-            raise ValueError("The task's hand-off budget is spent")
         c.execute(
             "UPDATE agent_tasks SET handoffs=handoffs+1,updated_at=NOW() WHERE id=%s RETURNING *",
             (task_id,),

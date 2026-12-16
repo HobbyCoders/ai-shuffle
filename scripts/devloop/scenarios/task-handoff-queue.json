@@ -13,8 +13,7 @@
             "steps": ["Hand the change to Dev sandbox", "Check the report"],
             "every_minutes": 60,
             "projects": ["Dev sandbox"],
-            "max_handoffs": 3,
-            "handoff_budget_usd": 2
+            "max_handoffs": 3
           }
         }
       ]

@@ -24,12 +24,10 @@
               "query": "in:inbox"
             },
             "action": "work",
-            "daily_budget_usd": 1,
             "duty": {
               "instruction": "Read each new thread and draft a reply in Gmail. [script:google-mail-reply]",
               "model": "sonnet",
-              "capabilities": ["mail.read", "mail.draft"],
-              "per_run_cap_usd": 0.25
+              "capabilities": ["mail.read", "mail.draft"]
             }
           }
         }

@@ -56,7 +56,7 @@ It depends on the model and on how much the agent reads.
 
 Start with a low monthly spend limit in your provider's console, work normally for a few days, check the usage page, and then set a limit you are comfortable with.
 
-AI Shuffle adds its own daily cap on background work that chats start, and a time limit per job, under **Settings → Usage → Spending**. Turns you type yourself are never counted or refused.
+AI Shuffle adds one daily spending limit for all background work (chats and jobs your chats start, your always-on agent, its duties and tasks, watches and the project chats a task hands work to) and one time limit per job, under **Settings → Usage → Spending**. They are the only spending and run-time limits for that work: nothing has a budget of its own, and with them off nothing stops background work for money or time. Only you can change them. Turns you type yourself are never counted or refused.
 
 ## When usage numbers are estimates
 

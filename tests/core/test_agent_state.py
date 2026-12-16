@@ -67,16 +67,15 @@ def _quiet_off(agent_id: str) -> None:
 
 
 def add_duty(agent: dict[str, Any], n: int, *, instruction: str = "Draft replies and flag refunds",
-             description: str | None = None, per_run: float = 0.25,
+             description: str | None = None,
              capabilities: tuple[str, ...] = ("mail.read",)) -> str:
     """A duty; the default ``mail.read`` makes it one that reads Google data."""
     data = {
         "description": description or f"inbox number {n}",
         "source": {"kind": "schedule", "interval_seconds": 900 + n},
         "action": "work",
-        "daily_budget_usd": 1,
         "duty": {"agent_id": agent["id"], "instruction": instruction, "model": "haiku",
-                 "capabilities": list(capabilities), "per_run_cap_usd": per_run},
+                 "capabilities": list(capabilities)},
     }
     row = watches.prepare(agent["conversation_session_id"], data)
     duty = row.pop("duty")
@@ -88,7 +87,6 @@ def add_alert(agent: dict[str, Any], description: str = "the release page") -> s
     row = watches.prepare(agent["conversation_session_id"], {
         "description": description,
         "source": {"kind": "schedule", "interval_seconds": 3600},
-        "daily_budget_usd": 1,
     })
     return store.create(**row)
 
@@ -134,7 +132,7 @@ async def test_note_lists_duties_alerts_waiting_runs_and_spend(made: dict[str, A
     assert "Posts held (1):" in text
     assert '"Two refunds need you"' in text and 'from "the support inbox"' in text
     assert 'Runs in progress (1):\n- "the support inbox" running since' in text
-    assert "Background spend today: $0.65 of the $5.00 daily cap" in text
+    assert "Background spend today: $0.65 for duty runs" in text
     assert len(note.encode("utf-8")) <= agent_state.NOTE_BYTES
 
 
@@ -145,7 +143,7 @@ async def test_an_event_without_admitted_at_counts_from_its_creation(made: dict[
     alert = add_alert(made)
     add_spend(alert, 0.3, admitted=False)
     text = body(agent_state.turn_note(made["conversation_session_id"]))
-    assert "today $0.30; active." in text  # (The cap's total counts duty runs only.)
+    assert "today $0.30; active." in text  # (The total counts duty runs only.)
     assert agent_state.spend_today([alert]) == {alert: 0.3}
 
 
@@ -153,9 +151,10 @@ async def test_an_event_without_admitted_at_counts_from_its_creation(made: dict[
 async def test_a_run_admitted_before_midnight_and_still_running_counts_today(
     made: dict[str, Any],
 ) -> None:
-    """Admitted at 23:55, still running at 00:05: the agent's daily cap counts
-    it (``watches.reserve``), so the note and the settings report do too. A run
-    that finished yesterday does not. At the cap, the note says what it holds."""
+    """Admitted at 23:55, still running at 00:05: today's duty spend counts it,
+    so the note and the settings report do too. A run that finished
+    yesterday does not. An old agent cap in the row holds nothing and is
+    not shown: the note names the owner's limits instead."""
     from datetime import timedelta
 
     from app.core import agent_settings
@@ -181,47 +180,31 @@ async def test_a_run_admitted_before_midnight_and_still_running_counts_today(
     assert agent_state.spend_today([inbox], now) == {inbox: pytest.approx(0.25)}
     assert agent_settings.spend_report(agent, now)["total_usd"] == pytest.approx(0.25)
     text = agent_state.render(agent, now)
-    assert ("Background spend today: $0.25 of the $0.25 daily cap for duty runs "
-            "(resets ") in text
-    assert "The cap is holding 1 run until then." in text
+    assert "Background spend today: $0.25 for duty runs (the day resets " in text
+    assert "cap" not in text.split("Background spend today:", 1)[1]
     assert len(text.encode("utf-8")) <= agent_state.NOTE_BYTES
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cap, costs, per_run, held", [
-    (5.00, [4.70], 0.50, True),     # below the cap, by less than one run
-    (0.75, [0.50], 0.50, True),     # the cap lowered through AgentSettings
-    (0.80, [0.70, 0.10], 0.10, True),  # at the cap in cents; the floats sum to 0.7999999999999999
-    (0.80, [0.60, 0.10], 0.10, False),  # room for exactly one more run
-    (5.00, [1.00], 0.50, False),
+@pytest.mark.parametrize("on, cap, minutes, expected", [
+    (False, 20.0, None, "no daily spending limit and a 2-hour time limit per background job"),
+    (True, 7.5, None, "a $7.50 daily spending limit and a 2-hour time limit per background job"),
+    (True, 20.0, 45, "a $20.00 daily spending limit and a 45-minute time limit per background job"),
 ])
-async def test_the_note_says_the_cap_holds_a_run_exactly_when_reserve_refuses_it(
-    made: dict[str, Any], cap: float, costs: list[float], per_run: float, held: bool,
+async def test_the_note_names_the_owners_limits_as_the_only_ones(
+    made: dict[str, Any], on: bool, cap: float, minutes: int | None, expected: str,
 ) -> None:
-    from app.core import agent_settings, duty_runs
-    from app.core.spending_limits import day_window
+    from app.core import spending_limits
+    from app.db import spending_limits as limits_db
 
-    duties = [add_duty(made, n, per_run=per_run) for n in range(len(costs))]
-    for duty, cost in zip(duties, costs):
-        add_spend(duty, cost)  # One duty each: only the agent's cap is compared below.
-    waiting = str(uuid.uuid4())
-    with get_db() as conn:
-        c = conn.cursor()
-        c.execute("INSERT INTO watch_events (id,watch_id,event_key,payload,status,reserved_usd)"
-                  " VALUES (%s,%s,%s,'{}'::jsonb,'pending',0)", (waiting, duties[0], waiting))
-        c.execute("UPDATE owner_agents SET daily_cap_usd=%s WHERE id=%s", (cap, made["id"]))
-    agent = owner_agents.get(made["id"])
-    text = agent_state.render(agent)
-    assert ("The cap is holding 1 run until then." in text) is held, text
-    assert len(text.encode("utf-8")) <= agent_state.NOTE_BYTES
-    assert agent_settings.spend_report(agent)["total_usd"] == pytest.approx(sum(costs))
-    _day, start, _resets, _zone = day_window()
-    try:
-        store.reserve(duties[0], waiting, per_run, agent=(agent["id"], duty_runs.daily_cap(agent), start))
-        refused = False
-    except store.AgentCapReached:
-        refused = True
-    assert refused is held
+    limits_db.update(spending_limits.assistant_id(), {
+        "spend_limit_enabled": on, "daily_spend_limit_usd": cap,
+        "max_job_minutes": minutes or 120, "job_limit_enabled": True})
+    text = agent_state.render(owner_agents.get(made["id"]))
+    assert ("The owner's limits in Settings > Usage are the only ones for background work: "
+            + expected) in text
+    limits_db.update(spending_limits.assistant_id(), {"job_limit_enabled": False})
+    assert "no time limit per background job" in agent_state.render(owner_agents.get(made["id"]))
 
 
 @pytest.mark.asyncio
@@ -245,7 +228,7 @@ async def test_note_stays_within_its_bytes_under_a_flood_and_counts_what_it_cut(
     for line in text.splitlines():
         if line.startswith("- duty "):
             assert line.endswith((".", "active."))
-    assert text.rstrip().endswith("Messages the owner types here are not counted.")
+    assert text.rstrip().endswith("only the owner can change it in Settings > Usage.")
 
 
 @pytest.mark.asyncio

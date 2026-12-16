@@ -97,7 +97,7 @@ def publish() -> None:
     value = store.encode([
         {key: row[key] for key in (
             "id", "description", "status", "reason", "last_fired_at", "cost_usd", "worker_id",
-            "what", "can_pause", "can_stop", "daily_budget_usd",
+            "what", "can_pause", "can_stop",
         )} | {"placement_device_id": ctx.device_id, "kind": "watch"}
         for row in panel_rows()
     ])
@@ -191,6 +191,9 @@ async def move(wid: str, target: str, *, confirm_only: bool = False) -> dict[str
         # Read-only prerequisite checks must not strand either stopped receiver.
         # Only export commits the source fence, atomically with its snapshot.
         prepared = await call(source, "prepare_export", watch_id=wid, target=target)
+        # A worker on an older release still reads a watch's own budget from
+        # the row (its default is $1 a day): give it the inert legacy value.
+        row = dict(row, daily_budget_usd=store.LEGACY_DAILY_BUDGET_USD)
         await call(target, "validate", row=row, moving=True, source=source, prepared=prepared)
         snapshot = await call(source, "export", watch_id=wid, target=target)
         # A timeout after import is intentionally not rolled back: retrying the

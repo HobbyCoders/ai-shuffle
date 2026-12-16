@@ -69,6 +69,14 @@ class _Reads:
             self._retired = _retired_homes()
         return session_id in self._retired
 
+    def handoff(self, session_id):
+        """Whether ``session_id`` is a project chat a task handed work to."""
+        from app.db.base import get_db
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT 1 FROM task_handoffs WHERE session_id=%s", (session_id,))
+            return cursor.fetchone() is not None
+
 
 class _Batch(_Reads):
     """The same inputs for many sessions, preloaded with bounded queries."""
@@ -76,6 +84,7 @@ class _Batch(_Reads):
     def __init__(self, ids):
         from app.core import spending_limits as accounting
         self.rows, self.starts, self.principals, self.memo = {}, {}, {}, {}
+        self.handoffs = set()
         self.principals_ok = True
         self._retired = _retired_homes()
         wanted, asked = set(ids), set()
@@ -107,6 +116,10 @@ class _Batch(_Reads):
                 earlier = self.starts.get(row["id"])
                 if payload is not None and (earlier is None or (at is not None and at < earlier[0])):
                     self.starts[row["id"]] = (at, _parse_json(payload) or {})
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f"SELECT session_id FROM task_handoffs WHERE session_id IN ({marks})", tuple(chunk))
+            self.handoffs.update(row["session_id"] for row in cursor.fetchall())
         try:
             with get_db() as conn:
                 cursor = conn.cursor()
@@ -127,6 +140,9 @@ class _Batch(_Reads):
 
     def row(self, session_id):
         return self.rows.get(session_id)
+
+    def handoff(self, session_id):
+        return session_id in self.handoffs
 
     def owner(self, row):
         if not self.principals_ok:
@@ -158,6 +174,10 @@ def _role(session_id, memo, depth=0, *, view=None):
         return None
     if row.get("is_worker"):
         kind = "job" if _role(row.get("parent_session_id"), memo, depth + 1, view=view) else None
+    elif view.handoff(session_id):
+        # A project chat a task handed work to (``task_handoff.bind``): the
+        # agent's background work, under the owner's one limit like any job.
+        kind = "job"
     elif view.owner(row):
         payload = view.start_payload(session_id)
         sender = payload.get("orchestration_sender")
