@@ -754,25 +754,172 @@ def pause(watch: dict[str, Any], reason: str | None, *, hours_behind: int = 0) -
 LEGACY_CAP_FAILURES = "Three runs in a row did not finish: it reached its $1.25 limit for one run"
 
 
-@pytest.mark.parametrize("reason", [
-    store.LEGACY_BUDGET_PAUSE,
-    LEGACY_CAP_FAILURES,
-    "Three runs in a row did not finish: it ran out of time (10 minutes)",
-    "Three runs in a row did not finish: today's spending limit was reached",
+async def legacy_failure(watch: dict[str, Any], kind: str) -> None:
+    """One counted failure of ``watch``'s duty, recorded the way the engine of
+    an earlier build recorded it: ``cap`` and ``time`` as the outcome its stop
+    pass wrote, ``limit`` as a stop by the owner's limits that it then counted,
+    ``provider`` as a model run that failed."""
+    ev = await fire(store.get(watch["id"]), pending_event(watch))
+    sid = work_session_id(ev["id"])
+    turn = run_turn(ev)
+    if kind in ("cap", "time"):
+        text = ("it reached its $1.25 limit for one run" if kind == "cap"
+                else "it ran out of time (10 minutes)")
+        store.record_outcome(ev["id"], store.OUTCOME_STOPPED, text)
+        book(sid, turn, 0.01)
+        end(turn, "aborted", stop_reason="interrupted")
+        await settle_pass(watch, ev)
+    elif kind == "limit":
+        limits_db.record_stop(spending_limits.assistant_id(), sid, turn["id"], "daily_limit", None)
+        book(sid, turn, 0.01)
+        end(turn, "aborted", stop_reason="interrupted")
+        store.finish_work(ev["id"], 0.01, "today's spending limit was reached")
+    else:
+        book(sid, turn, 0.01)
+        end(turn, "aborted", stop_reason="error", error="provider failed")
+        await settle_pass(watch, ev)
+
+
+def behind(watch: dict[str, Any], hours: int) -> None:
+    cursor = {"next_at": (watch_values.now() - timedelta(hours=hours, minutes=10)).isoformat()}
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE watches SET cursor=%s WHERE id=%s",
+                              (store.encode(cursor), watch["id"]))
+
+
+@pytest.mark.parametrize("sequence", [
+    ("cap", "cap", "cap"), ("time", "cap", "time"), ("cap", "limit", "time"),
 ])
-async def test_a_duty_an_old_limit_paused_runs_again_once_without_its_backlog(
-    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, reason: str,
+async def test_a_duty_three_old_limit_stops_paused_runs_again_once_without_its_backlog(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, sequence: tuple[str, ...],
 ) -> None:
-    """Paused by its own budget, per-run cap or fixed run time (or a stop by
-    the owner's limit counted as failures) in an earlier build: the next pass
-    resumes it, and five missed hourly slots fire once, not five times."""
+    """Three runs in a row an earlier build stopped at the duty's own limits
+    (or counted a stop by the owner's limit): the next pass resumes it, and
+    five missed hourly slots fire once, not five times."""
     watch = await make_duty(chat)
-    pause(store.get(watch["id"]), reason, hours_behind=5)
+    for kind in sequence:
+        await legacy_failure(watch, kind)
+    paused = store.get(watch["id"])
+    assert paused["status"] == "paused" and paused["reason"].startswith("Three runs in a row")
+    behind(paused, 5)
     await manager.WatchManager().run_once()
     after = store.get(watch["id"])
     assert (after["status"], after["reason"], after["failures"]) == ("active", None, 0)
-    assert len(store.events(watch["id"], ("pending", "admitted", "running", "delivered"))) == 1
+    assert len(store.events(watch["id"], ("pending", "admitted", "running"))) == 1
     assert watch_values.at(after["cursor"]["next_at"]) > watch_values.now()
+
+
+@pytest.mark.parametrize("sequence", [
+    ("provider", "provider", "cap"), ("cap", "provider", "time"), ("provider", "cap", "limit"),
+])
+async def test_a_three_failures_pause_with_a_real_failure_among_them_stays(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, sequence: tuple[str, ...],
+) -> None:
+    """The reason names only the last failure: a pause whose earlier failures
+    were not limit stops is the owner's to lift, even when the last one was."""
+    watch = await make_duty(chat)
+    for kind in sequence:
+        await legacy_failure(watch, kind)
+    paused = store.get(watch["id"])
+    assert paused["status"] == "paused"
+    await manager.WatchManager().run_once()
+    after = store.get(watch["id"])
+    assert (after["status"], after["reason"]) == ("paused", paused["reason"])
+
+
+async def test_a_budget_paused_duty_with_slots_checkpointed_before_its_pause_fires_once(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    """An earlier build checkpointed due slots, then its budget refusal paused
+    the duty without cancelling them; slots kept coming due while it was
+    paused. Resumed, it runs once."""
+    other = await make_duty(chat, description="my open pull requests")
+    spent_elsewhere(other, 0.5)
+    watch = await make_duty(chat)
+    behind(store.get(watch["id"]), 3)
+    owner_limit(0.5)  # Admission held: the pass only checkpoints.
+    await manager.WatchManager().run_once()
+    assert len(store.events(watch["id"], ("pending",))) >= 1
+    with get_db() as conn:  # What the old refusal did: pause, pending left as they were.
+        conn.cursor().execute(
+            "UPDATE watches SET status='paused',reason=%s,revision=revision+1 WHERE id=%s",
+            (store.LEGACY_BUDGET_PAUSE, watch["id"]),
+        )
+        conn.cursor().execute(
+            "INSERT INTO watch_events (id,watch_id,event_key,payload,status) VALUES"
+            " (%s,%s,%s,%s,'pending')",
+            ("old-slot", watch["id"], "2000-01-01T00:00:00+00:00",
+             store.encode({"event_type": "schedule", "scheduled_at": "2000-01-01T00:00:00+00:00"})),
+        )
+    later = watch_values.now() + timedelta(hours=4)
+    monkeypatch.setattr(watch_values, "now", lambda: later)
+    monkeypatch.setattr(store, "now", lambda: later)
+    owner_limit(50)
+    await manager.WatchManager().run_once()
+    assert store.get(watch["id"])["status"] == "active"
+    dispatched = store.events(watch["id"], ("admitted", "running"))
+    assert len(dispatched) == 1 and store.events(watch["id"], ("pending",)) == []
+    assert dispatched[0]["id"] != "old-slot"
+
+
+async def test_a_schedule_held_by_the_owners_limit_over_many_polls_fires_once(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    other = await make_duty(chat, description="my open pull requests")
+    spent_elsewhere(other, 0.5)
+    watch = await make_duty(chat)
+    behind(store.get(watch["id"]), 1)
+    owner_limit(0.5)
+    real = watch_values.now()
+    for hour in range(4):  # Four polls an hour apart, each with a new due slot.
+        moment = real + timedelta(hours=hour)
+        monkeypatch.setattr(watch_values, "now", lambda moment=moment: moment)
+        monkeypatch.setattr(store, "now", lambda moment=moment: moment)
+        await manager.WatchManager().run_once()
+        assert len(store.events(watch["id"], ("pending",))) == 1
+    owner_limit(50)
+    await manager.WatchManager().run_once()
+    assert len(store.events(watch["id"], ("admitted", "running"))) == 1
+    assert store.events(watch["id"], ("pending",)) == []
+
+
+async def test_coalescing_leaves_other_sources_and_dispatched_work_alone(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
+) -> None:
+    watch = await make_duty(chat)
+    running = await fire(watch, pending_event(watch))
+    pending = [pending_event(watch) for _ in range(3)]
+    assert store.coalesce_schedule_backlog(store.get(watch["id"])) == 2
+    assert event(running["id"])["status"] == "running"
+    assert [event(ev["id"])["status"] for ev in pending].count("pending") == 1
+    github = dict(store.get(watch["id"]), source={"kind": "github", "repo": "a/b", "resource": "ci"})
+    pending_event(watch)
+    assert store.coalesce_schedule_backlog(github) == 0
+    assert len(store.events(watch["id"], ("pending",))) == 2
+
+
+async def test_a_limit_stop_with_two_failures_before_it_does_not_say_paused(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
+) -> None:
+    """A stop by the owner's limit is not counted, so the post must not say the
+    duty was paused; a real third failure does pause it and says so."""
+    watch = await make_duty(chat)
+    for _ in range(2):
+        await legacy_failure(watch, "provider")
+    assert store.get(watch["id"])["failures"] == 2
+    ev = await fire(store.get(watch["id"]), pending_event(watch))
+    sid = work_session_id(ev["id"])
+    turn = run_turn(ev)
+    limits_db.record_stop(spending_limits.assistant_id(), sid, turn["id"], "daily_limit", None)
+    book(sid, turn, 0.01)
+    end(turn, "aborted", stop_reason="interrupted")
+    await settle_pass(watch, ev)
+    post = posts(agent_id())[-1]["text"]
+    assert post.endswith(": today's spending limit was reached.") and "paused" not in post
+    assert (store.get(watch["id"])["status"], store.get(watch["id"])["failures"]) == ("active", 2)
+    await legacy_failure(watch, "provider")
+    assert posts(agent_id())[-1]["text"].endswith("so I paused this duty.")
+    assert store.get(watch["id"])["status"] == "paused"
 
 
 async def test_an_old_limit_pause_waits_while_the_owners_limit_is_reached(

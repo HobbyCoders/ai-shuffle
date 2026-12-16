@@ -329,7 +329,7 @@ def test_mobile_retention_separately_commits_and_stops(pg, kind, stopping):
     assert len(queries) == before
 
 
-@pytest.mark.parametrize("step", ["remote_costs_deleted", "limit_stops_deleted"])
+@pytest.mark.parametrize("step", ["remote_costs_deleted", "limit_carry_deleted", "limit_stops_deleted"])
 @pytest.mark.parametrize("stopping", [False, True])
 def test_assistant_retains_per_pass_budget_and_protected_rows(
     pg: Any, step: Any, stopping: bool
@@ -337,8 +337,10 @@ def test_assistant_retains_per_pass_budget_and_protected_rows(
     sql, queries, commits, stop, state, _ = pg
     sql("CREATE TABLE assistant_remote_costs(id TEXT PRIMARY KEY, assistant_id TEXT, booked_at TIMESTAMPTZ)")
     sql("CREATE TABLE assistant_limit_stops(turn_id TEXT PRIMARY KEY, assistant_id TEXT, created_at TIMESTAMPTZ)")
+    sql("CREATE TABLE assistant_limit_carry(key TEXT PRIMARY KEY, assistant_id TEXT, booked_at TIMESTAMPTZ)")
     table = {
         "remote_costs_deleted": "assistant_remote_costs",
+        "limit_carry_deleted": "assistant_limit_carry",
         "limit_stops_deleted": "assistant_limit_stops",
     }[step]
     for i in range(6):
@@ -353,7 +355,7 @@ def test_assistant_retains_per_pass_budget_and_protected_rows(
     before = len(queries)
     assert not any(assistant.retention_sweep("a", stop=stop).values())
     assert len(queries) == before
-    key = "turn_id" if table == "assistant_limit_stops" else "id"
+    key = {"assistant_limit_stops": "turn_id", "assistant_limit_carry": "key"}.get(table, "id")
     assert sql(f"SELECT {key} FROM {table} WHERE {key}='5'")
 
 

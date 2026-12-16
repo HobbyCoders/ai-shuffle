@@ -1209,14 +1209,21 @@ async def test_a_peer_refuses_new_investigate_watches_but_keeps_existing_ones(
         "description": "dig in", "action": "investigate",
         "source": {"kind": "schedule", "interval_seconds": 3600},
     })
-    with pytest.raises(ValueError, match="investigate is no longer offered"):
+    # A worker on an older release is refused first: it sets a budget per watch.
+    with pytest.raises(ValueError) as old:
         await watch_placement.handle(
             {"operation": "create", "row": row, "watch_id": str(uuid.uuid4())}, "dev_old_chat",
+        )
+    assert str(old.value) == watch_placement.OLD_CREATOR
+    policy = {"spending_policy": watch_placement.SPENDING_POLICY}
+    with pytest.raises(ValueError, match="investigate is no longer offered"):
+        await watch_placement.handle(
+            {"operation": "create", "row": row, "watch_id": str(uuid.uuid4()), **policy}, "dev_chat",
         )
     assert store.list_watches() == []
     existing = make_watch(owner, action="investigate")
     again = await watch_placement.handle(
-        {"operation": "create", "row": row, "watch_id": existing["id"]}, "dev_old_chat",
+        {"operation": "create", "row": row, "watch_id": existing["id"], **policy}, "dev_chat",
     )
     assert again["watch"]["id"] == existing["id"]
     assert store.get(existing["id"])["status"] == "active"
@@ -1251,3 +1258,67 @@ def test_the_sentence_names_every_stored_condition(owner: dict[str, Any]) -> Non
         'when a CI run in example/project starts or changes with state "queued" and'
         ' conclusion "failure" mentioning "deploy"'
     )
+
+
+@pytest.mark.asyncio
+async def test_an_executor_on_an_older_release_is_refused_before_any_card(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch,
+) -> None:
+    """An older worker gives each watch its own budget: a watch set up there
+    would run under a limit no card here showed, so it is refused, with what
+    to do, before the owner is asked anything."""
+    from app.core import watch_placement
+    from app.core.permission_handler import permission_handler
+    from app.network import control
+
+    sent: list[dict[str, Any]] = []
+
+    async def older_peer(worker: str, kind: str, body: dict[str, Any], **_: Any) -> dict[str, Any]:
+        sent.append(body)
+        return {"row": body["row"], "connector_label": None}  # No spending_policy: older.
+
+    request = AsyncMock()
+    monkeypatch.setattr(permission_handler, "request_permission", request)
+    monkeypatch.setattr(watch_placement, "resolve", lambda requested=None: "peer-worker")
+    monkeypatch.setattr(watch_placement, "local", lambda worker_id: False)
+    monkeypatch.setattr(control, "call", older_peer)
+    with pytest.raises(ValueError) as refused:
+        await watches.create_from_conversation(owner["id"], {
+            "description": "my schedule", "source": {"kind": "schedule", "interval_seconds": 600},
+        })
+    assert str(refused.value) == watch_placement.OLD_EXECUTOR
+    request.assert_not_awaited()
+    assert [body["operation"] for body in sent] == ["validate"]
+    assert sent[0]["spending_policy"] == watch_placement.SPENDING_POLICY
+    assert store.list_watches() == []
+    for operation in ("create", "replace"):  # Every set-up answer is checked, a move's too.
+        with pytest.raises(ValueError, match="older AI Shuffle release"):
+            await watch_placement.call("peer-worker", operation, row={})
+
+
+@pytest.mark.asyncio
+async def test_a_request_from_an_older_creator_is_refused_and_a_current_one_answered(
+    owner: dict[str, Any],
+) -> None:
+    """An older worker's card promised the watch its own daily budget, which
+    this release does not keep: its validate, create or replace is refused
+    before anything is stored. A current worker's request is answered with
+    the policy it can check."""
+    from app.core import watch_placement
+
+    row = watches.prepare(owner["id"], {
+        "description": "my schedule", "source": {"kind": "schedule", "interval_seconds": 600},
+    })
+    for operation in ("validate", "create", "replace"):
+        with pytest.raises(ValueError) as refused:
+            await watch_placement.handle(
+                {"operation": operation, "row": dict(row, daily_budget_usd=1.0),
+                 "watch_id": str(uuid.uuid4()), "replace_watch_id": "x"}, "dev_older",
+            )
+        assert str(refused.value) == watch_placement.OLD_CREATOR
+    assert store.list_watches() == []
+    answer = await watch_placement.handle(
+        {"operation": "validate", "row": row, "spending_policy": watch_placement.SPENDING_POLICY},
+        "dev_current",
+    )
+    assert answer["spending_policy"] == watch_placement.SPENDING_POLICY

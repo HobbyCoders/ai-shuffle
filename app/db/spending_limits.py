@@ -7,6 +7,11 @@ it (``/api/v1/owner/limits``); no model-facing tool does.
 
 ``assistant_limit_stops`` remembers each turn the limits stopped, so a turn is
 stopped once.
+
+``assistant_limit_carry`` keeps what a background session spent when a clear
+or a delete removes the records the limits count it from (its per-call usage
+events, or its ``usage_log`` link), on the day it was spent, once per key
+(``spending_limits.carry_removed``).
 """
 from __future__ import annotations
 
@@ -31,6 +36,13 @@ def create_schema(cursor):
         max_job_minutes INTEGER NOT NULL DEFAULT 120,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS assistant_limit_carry (
+        key TEXT PRIMARY KEY, assistant_id TEXT NOT NULL, session_id TEXT NOT NULL,
+        cost_usd DOUBLE PRECISION NOT NULL, booked_at TIMESTAMPTZ NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )""")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_assistant_limit_carry_booked"
+                   " ON assistant_limit_carry(assistant_id, booked_at)")
     cursor.execute("""CREATE TABLE IF NOT EXISTS assistant_limit_stops (
         turn_id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL,
         session_id TEXT NOT NULL, reason TEXT NOT NULL, label TEXT,

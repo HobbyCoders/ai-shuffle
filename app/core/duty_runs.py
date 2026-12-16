@@ -914,9 +914,16 @@ async def finish(
             reason = outcome["text"]
         elif not outcome:
             reason = await run_sync(_turn_reason, turn, (duty or {}).get("model"))
+    # A stop by the owner's own spending or job time limit is the owner's
+    # policy at work, not a failing duty: it never counts toward the
+    # three-failures pause, so the limit can never leave a duty paused.
+    limit_stop = turn is not None and await run_sync(limits_db.stopped, turn["id"])
+    counted = not cancelled and not limit_stop
     if reason:
         text = f"I couldn't finish {values.encode(watch['description'])}: {reason}."
-        if current.get("status") == "active" and int(current.get("failures") or 0) + 1 >= 3:
+        # Said only when this settle really pauses it (``finish_work``'s rule).
+        if (counted and current.get("status") == "active"
+                and int(current.get("failures") or 0) + 1 >= 3):
             text += " That is three runs in a row, so I paused this duty."
     posted = False
     if text and duty is not None:
@@ -936,12 +943,7 @@ async def finish(
     # No turn: no model call was made. A turn whose booking never arrived
     # keeps its whole reservation as spend (never guessed at $0).
     settled = cost if cost is not None else float(event["reserved_usd"]) if turn else 0.0
-    # A stop by the owner's own spending or job time limit is the owner's
-    # policy at work, not a failing duty: it never counts toward the
-    # three-failures pause, so the limit can never leave a duty paused.
-    limit_stop = turn is not None and await run_sync(limits_db.stopped, turn["id"])
-    paused = await run_sync(store.finish_work, event["id"], settled, reason,
-                            counted=not cancelled and not limit_stop)
+    paused = await run_sync(store.finish_work, event["id"], settled, reason, counted=counted)
     if paused:
         from app.core.watch_manager import watch_manager
 

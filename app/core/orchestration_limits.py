@@ -27,7 +27,7 @@ def _retired_homes():
 
 
 def tracked_roles(now=None):
-    """Coordinators and jobs among today's booked or currently running rows.
+    """Coordinators and jobs among today's booked, running or leased rows.
 
     Only those rows can affect today's limits. Their rows, start markers,
     principals and ancestry are read in bounded batches (one pass per
@@ -38,9 +38,13 @@ def tracked_roles(now=None):
     start = accounting.day_window(now)[1]
     with get_db() as conn:
         cursor = conn.cursor()
+        # A session whose attempt a restart cut off has neither a booking nor
+        # a live turn, but its run lease was active today: its unbooked calls
+        # still count (``spending_limits._unbooked_items``).
         cursor.execute("SELECT session_id FROM usage_log WHERE created_at >= %s "
-                       "UNION SELECT session_id FROM turns WHERE state IN ('running','interrupting','draining')",
-                       (start,))
+                       "UNION SELECT session_id FROM turns WHERE state IN ('running','interrupting','draining') "
+                       "UNION SELECT session_id FROM runs WHERE updated_at >= %s OR heartbeat_at >= %s",
+                       (start, start, start))
         ids = [row["session_id"] for row in cursor.fetchall() if row["session_id"]]
     if not ids:
         return {}

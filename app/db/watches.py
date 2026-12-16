@@ -681,8 +681,8 @@ ADMISSION_SECONDS = 180
 #: What a new watch row stores in its legacy ``daily_budget_usd`` column. No
 #: build since the one spending policy (Settings > Usage) reads it: the owner's
 #: daily spending limit is the only money control for background work. It is
-#: kept non-zero for workers on older releases that still read the column (a
-#: watch moved to one), where it stays out of the way.
+#: kept non-zero in case a worker on an older release reads the row (watch
+#: set-up between releases is refused: ``watch_placement.SPENDING_POLICY``).
 LEGACY_DAILY_BUDGET_USD = 100.0
 
 #: The reason older builds paused a watch with when its own rolling daily
@@ -717,13 +717,49 @@ def agent_spent(agent_id: str, since: datetime) -> float:
         )
 
 
+#: How an older build's engine recorded a run it stopped at the duty's own
+#: per-run cap or its fixed run time (``work_outcomes.text``).
+_LEGACY_LIMIT_OUTCOME = re.compile(
+    r"^(?:it reached its \$[\d,.]+ limit for one run|it ran out of time \(\d+ minutes\))$"
+)
+
+
 def budget_paused(watch: dict[str, Any]) -> bool:
-    """Whether ``watch`` is paused only by a spending or run-time limit that no
-    longer applies on its own (its old daily budget, per-run cap or fixed run
-    time), not by the owner or for any other reason."""
+    """Whether ``watch``'s pause reason names only a spending or run-time limit
+    that no longer applies on its own (its old daily budget, per-run cap or
+    fixed run time). A cheap first test: a three-failures reason names only
+    the last failure, so :func:`resume_budget_paused` also proves every one."""
     reason = watch.get("reason") or ""
     return watch.get("status") == "paused" and (
         reason == LEGACY_BUDGET_PAUSE or bool(_LEGACY_LIMIT_FAILURES.match(reason))
+    )
+
+
+def _failures_all_limits(c: Any, watch: dict[str, Any]) -> bool:
+    """Whether every failure a three-failures pause counted was a limit stop.
+
+    The pause reason names only the last one. The counted failures are the
+    watch's latest delivered runs, ``failures`` of them (a success resets the
+    count), leaving out runs the owner cancelled. Each must show it: an outcome
+    the old engine recorded at the per-run cap or fixed run time, or a stop the
+    owner's limits recorded for its turn. Anything else, or too few runs to
+    show it, is not proof, and the pause stays."""
+    count = int(watch.get("failures") or 0)
+    if count < 3:
+        return False
+    c.execute(
+        "SELECT e.id, o.kind, o.text, s.turn_id AS limit_stop FROM watch_events e"
+        " LEFT JOIN work_outcomes o ON o.event_id=e.id"
+        " LEFT JOIN assistant_limit_stops s ON s.turn_id=e.turn_id"
+        " WHERE e.watch_id=%s AND e.status='delivered' AND COALESCE(o.kind,'')<>'cancelled'"
+        " ORDER BY COALESCE(e.admitted_at,e.created_at) DESC, e.id DESC LIMIT %s",
+        (watch["id"], count),
+    )
+    rows = c.fetchall()
+    return len(rows) == count and all(
+        row["limit_stop"]
+        or (row["kind"] == OUTCOME_STOPPED and _LEGACY_LIMIT_OUTCOME.match(row["text"] or ""))
+        for row in rows
     )
 
 
@@ -751,6 +787,8 @@ def resume_budget_paused(worker_id: str) -> list[dict[str, Any]]:
             current = parse(c.fetchone())
             if not current or current["revision"] != row["revision"] or not budget_paused(current):
                 continue
+            if current.get("reason") != LEGACY_BUDGET_PAUSE and not _failures_all_limits(c, current):
+                continue  # A real failure among them: only the owner resumes it.
             if current["cursor"].get("expired"):
                 continue  # Its connector history expired: only the owner can restart it.
             stamp = now()
@@ -912,6 +950,36 @@ def release_admission(eid: str, status: str) -> bool:
             (status, eid),
         )
         return bool(c.rowcount)
+
+
+def coalesce_schedule_backlog(watch: dict[str, Any]) -> int:
+    """Cancel all but the newest pending event of schedule watch ``watch``;
+    how many were cancelled. Any other source is left alone.
+
+    A schedule's missed slots are not separate work: a run fired now does
+    what each would have done. Slots pile up as pending events while the
+    owner's daily limit holds admission (polling still checkpoints each due
+    slot) and stayed pending under an older build's budget pause; without
+    this, the first pass with room would fire them all, one after another.
+    Events already admitted or running are untouched, and a cancelled
+    event's key stays taken, so polling never brings it back.
+    """
+    if (watch.get("source") or {}).get("kind") != "schedule":
+        return 0
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "SELECT id FROM watch_events WHERE watch_id=%s AND status='pending'"
+            " ORDER BY created_at DESC, event_key DESC",
+            (watch["id"],),
+        )
+        stale = [row["id"] for row in c.fetchall()][1:]
+        for eid in stale:
+            c.execute(
+                "UPDATE watch_events SET status='cancelled' WHERE id=%s AND status='pending'",
+                (eid,),
+            )
+        return len(stale)
 
 
 def skip_pending(eid: str) -> bool:

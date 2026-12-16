@@ -1481,6 +1481,20 @@ def start_turn(
                         payload.setdefault("agent_message_reply_to", reply_to)
                     payload["continued_turn"] = True
                     payload["continuation_command_id"] = queued.get("command_id")
+                    # The row's source and payload become this attempt's: keep
+                    # who started each earlier attempt, so what one booked is
+                    # still counted as background work (or not) by the owner's
+                    # spending limits (``spending_limits._attempt_person``).
+                    attempts = dict(original_payload.get("attempt_sources") or {})
+                    if previous.get("run_id"):
+                        # As the attempt's settlement key names it: run and start.
+                        attempts[f"{previous['run_id']}|{previous.get('started_at')}"] = {
+                            "source": previous["source"],
+                            "question_answer_human_input":
+                                original_payload.get("question_answer_human_input"),
+                        }
+                    if attempts:
+                        payload["attempt_sources"] = attempts
                     # This id is shared with the parked prompt, so an event under
                     # it does not prove this input was recorded. The recording
                     # carries this receipt (see _already_in_transcript).

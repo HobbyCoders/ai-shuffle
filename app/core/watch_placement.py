@@ -80,10 +80,34 @@ def local(worker_id: str) -> bool:
     return worker_id == assistant_id() or worker_id == runners.self_device_id()
 
 
+#: What a worker that uses the owner's one spending policy says on every watch
+#: request and answer. Older releases give each watch its own daily budget: a
+#: card approved on one would promise a budget this release ignores, and a
+#: watch sent to one would run under a budget no card here showed.
+SPENDING_POLICY = "global"
+#: Operations that set up a watch on its executor (create, replace, move).
+_SETUP = ("validate", "create", "replace")
+OLD_EXECUTOR = (
+    "That worker runs an older AI Shuffle release, where each watch still has its own daily"
+    " budget instead of your spending limit in Settings > Usage. Update that worker first, or"
+    " put the watch on this one. Nothing was set up."
+)
+OLD_CREATOR = (
+    "The worker asking runs an older AI Shuffle release, which sets a daily budget for each watch;"
+    " this worker uses your one spending limit in Settings > Usage instead. Update the worker the"
+    " request came from, then ask again. Nothing was set up."
+)
+
+
 async def call(worker_id: str, operation: str, **body: Any) -> dict[str, Any]:
+    body = dict(body, operation=operation, spending_policy=SPENDING_POLICY)
     if local(worker_id):
-        return await handle(dict(body, operation=operation), "local")
-    return await control.call(worker_id, "watches", dict(body, operation=operation))
+        answer = await handle(body, "local")
+    else:
+        answer = await control.call(worker_id, "watches", body)
+    if operation in _SETUP and (answer or {}).get("spending_policy") != SPENDING_POLICY:
+        raise ValueError(OLD_EXECUTOR)
+    return answer
 
 
 def publish() -> None:
@@ -191,9 +215,6 @@ async def move(wid: str, target: str, *, confirm_only: bool = False) -> dict[str
         # Read-only prerequisite checks must not strand either stopped receiver.
         # Only export commits the source fence, atomically with its snapshot.
         prepared = await call(source, "prepare_export", watch_id=wid, target=target)
-        # A worker on an older release still reads a watch's own budget from
-        # the row (its default is $1 a day): give it the inert legacy value.
-        row = dict(row, daily_budget_usd=store.LEGACY_DAILY_BUDGET_USD)
         await call(target, "validate", row=row, moving=True, source=source, prepared=prepared)
         snapshot = await call(source, "export", watch_id=wid, target=target)
         # A timeout after import is intentionally not rolled back: retrying the
@@ -226,8 +247,7 @@ def execution_row(
 
 async def handle(body: dict[str, Any], from_device: str) -> dict[str, Any]:
     """Called only by the authenticated owner-worker control endpoint."""
-    from app.core import watch_journal_transfer as journal_transfer
-    from app.core import watch_sources, watches
+    from app.core import watches
 
     operation = body.get("operation")
     if operation in ("deliver", "authorize", "report", "report_read", "locate"):
@@ -240,6 +260,19 @@ async def handle(body: dict[str, Any], from_device: str) -> dict[str, Any]:
         return {"watch": await run_sync(
             store.set_status, body["watch_id"], "admin", body["status"]
         )}
+    if operation in _SETUP:
+        if body.get("spending_policy") != SPENDING_POLICY:
+            raise ValueError(OLD_CREATOR)
+        answer = await _setup(operation, body, from_device)
+        return dict(answer, spending_policy=SPENDING_POLICY)
+    return await _other(operation, body, from_device)
+
+
+async def _setup(operation: str, body: dict[str, Any], from_device: str) -> dict[str, Any]:
+    """``validate``, ``create`` or ``replace`` from a worker on the same policy."""
+    from app.core import watch_journal_transfer as journal_transfer
+    from app.core import watch_sources, watches
+
     if operation == "validate":
         # Moving (the panel) or stopped_connector (a chat's move): an existing row.
         moving = bool(body.get("moving") or body.get("stopped_connector"))
@@ -277,6 +310,14 @@ async def handle(body: dict[str, Any], from_device: str) -> dict[str, Any]:
                 creating_device_id=from_device,
             )
         return {"watch": await run_sync(store.get, wid)}
+    raise ValueError("Unknown watch setup operation")
+
+
+async def _other(operation: str, body: dict[str, Any], from_device: str) -> dict[str, Any]:
+    """Every other operation on an existing watch: a move's export, import and
+    receipt, and the journal transfer."""
+    from app.core import watch_journal_transfer as journal_transfer
+
     if operation == "prepare_export":
         watch = await run_sync(store.get, body["watch_id"])
         return await journal_transfer.prepare(watch, body["target"], exporting=True, fence=False)

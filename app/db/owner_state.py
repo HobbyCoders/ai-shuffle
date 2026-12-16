@@ -302,6 +302,13 @@ def retention_sweep(
             (assistant_id, at - timedelta(days=35)),
             **common,
         ),
+        "limit_carry_deleted": mutate_batches(
+            "assistant_limit_carry",
+            "assistant_id=%s AND booked_at < %s",
+            (assistant_id, at - timedelta(days=35)),
+            keys=("key",),
+            **common,
+        ),
         "limit_stops_deleted": mutate_batches(
             "assistant_limit_stops",
             "assistant_id=%s AND created_at < %s",

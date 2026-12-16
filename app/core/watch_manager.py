@@ -361,6 +361,8 @@ class WatchManager:
             )
         matched = [(k, v) for k, v in observed if watch_sources.matches(watch["filter"], v)]
         await run_sync(store.checkpoint, watch, matched, cursor)
+        # Overdue schedule slots fire once, not one by one (``coalesce_schedule_backlog``).
+        await run_sync(store.coalesce_schedule_backlog, watch)
         for event in await run_sync(store.events, watch["id"], ("pending",)):
             amount = (
                 0.25

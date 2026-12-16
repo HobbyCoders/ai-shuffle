@@ -993,3 +993,118 @@ async def test_start_session_offers_task_id_only_in_the_agent_conversation(
     assert "task_id" in orch.start_session_spec(agent_conversation=True).input_schema["properties"]
     assert "task_id" not in orch.start_session_spec(
         chat["id"], agent_conversation=False).input_schema["properties"]
+
+
+# ---------------------------------------------------------------------------
+# The owner's limits count a task's chat however its records change
+# ---------------------------------------------------------------------------
+
+
+def spent_today() -> float:
+    from app.core import spending_limits
+
+    return spending_limits.status()["spent_today_usd"]
+
+
+async def test_spend_booked_before_an_owner_resume_in_place_still_counts(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+) -> None:
+    """The chat's background attempt books $0.80 and parks; the owner's message
+    resumes that row in place (its source becomes the owner's). The earlier
+    attempt still counts as background work; the owner's own attempt does not."""
+    from app.core import session_runtime
+
+    task = await handoff_task(chat)
+    [row] = await started_handoffs(task)
+    sid = row["session_id"]
+    before = spent_today()
+    first, _run = attempt(sid, row["start_turn_id"], "runner-a")
+    book(sid, first, 0.8)
+    assert spent_today() == pytest.approx(before + 0.8)
+    assert turns.park_turn(first["id"], ["monitor"])
+    typed = owner_message(sid)
+    resumed = turns.start_turn(typed["id"], can_resume=session_runtime.SessionRuntime._can_resume_parked)
+    assert resumed["id"] == first["id"] and resumed["source"] == "user"
+    assert spent_today() == pytest.approx(before + 0.8)
+    book(sid, resumed, 0.5)  # The owner's attempt: never counted.
+    assert spent_today() == pytest.approx(before + 0.8)
+
+
+async def test_an_attempt_a_restart_cut_off_counts_and_is_enforced(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+) -> None:
+    """An attempt the restart cut off never books; once it is no longer live
+    its calls still count, once, toward today's spend and the limit."""
+    from app.core import orchestration_limits
+    from tests.core.test_duty_runs import owner_limit
+
+    task = await handoff_task(chat)
+    [row] = await started_handoffs(task)
+    sid = row["session_id"]
+    before = spent_today()
+    turn, run = attempt(sid, row["start_turn_id"], "runner-before-restart", call(0.6))
+    assert spent_today() == pytest.approx(before + 0.6)  # Live.
+    restart(run)
+    assert turns.get_turn(turn["id"])["state"] == "queued"
+    assert spent_today() == pytest.approx(before + 0.6)  # No longer live: still counted.
+    again, _ = attempt(sid, turn["id"], "runner-after-restart", call(0.6))
+    book(sid, again, 0.6)
+    end(again)
+    assert spent_today() == pytest.approx(before + 1.2)  # Both attempts, each once.
+    owner_limit(before + 1.0)
+    assert "spending limit is reached" in orchestration_limits.turn_refusal(sid, "auto_continue")
+
+
+async def test_clearing_or_deleting_a_tasks_chat_keeps_its_spend_in_the_limit(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+) -> None:
+    """A clear removes the events an unbooked attempt is counted from; a delete
+    also unlinks the chat's bookings and stops its live attempt. Neither frees
+    room in the owner's limit, and nothing is counted twice."""
+    from app.core import spending_limits
+
+    task = await handoff_task(chat)
+    first, second = await started_handoffs(task, 2)
+    before = spent_today()
+    sid = first["session_id"]
+    turn, run = attempt(sid, first["start_turn_id"], "runner-before-restart", call(0.6))
+    restart(run)
+    again, _ = attempt(sid, turn["id"], "runner-after-restart", call(0.3))
+    book(sid, again, 0.3)
+    end(again)
+    assert spent_today() == pytest.approx(before + 0.9)
+    database.clear_session_conversation(sid)
+    assert spent_today() == pytest.approx(before + 0.9)
+    other = second["session_id"]
+    finish(other, turns.start_turn(second["start_turn_id"]), "Half done.", 0.5)
+    live = continuation(other)
+    live_cost(other, live, 0.8)
+    assert spent_today() == pytest.approx(before + 2.2)
+    delete_chat(other)
+    assert spent_today() == pytest.approx(before + 2.2)
+    with get_db() as conn:  # Kept once: a second keep of the same records adds nothing.
+        assert spending_limits.carry_removed(conn, sid, deleting=False) == 0
+    assert spent_today() == pytest.approx(before + 2.2)
+    delete_chat(sid)
+    assert spent_today() == pytest.approx(before + 2.2)
+    assert spending_limits.status()["limit_reached"] is False
+    from tests.core.test_duty_runs import owner_limit
+
+    owner_limit(before + 2.0)
+    assert spending_limits.status()["limit_reached"] is True
+
+
+async def test_spend_kept_from_a_deleted_chat_counts_on_its_own_day(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+) -> None:
+    task = await handoff_task(chat)
+    [row] = await started_handoffs(task)
+    sid = row["session_id"]
+    before = spent_today()
+    finish(sid, turns.start_turn(row["start_turn_id"]), "Done.", 0.4)
+    with get_db() as conn:  # Booked two days ago.
+        conn.cursor().execute("UPDATE usage_log SET created_at=%s WHERE session_id=%s",
+                              (datetime.now(UTC) - timedelta(days=2), sid))
+    assert spent_today() == pytest.approx(before)
+    delete_chat(sid)
+    assert spent_today() == pytest.approx(before)
