@@ -276,16 +276,15 @@ def _attempt_of(key: Any) -> tuple[str | None, str | None]:
 def _attempt_person(source: Any, payload: Any, run: str | None, started: str | None = None) -> bool:
     """Whether attempt ``run`` of a turn was a person's input.
 
-    The row's source and payload are its latest attempt's: an owner message
-    resuming a parked turn in place replaces them, so each earlier attempt's
-    own is kept in ``attempt_sources`` (``turns``' resume, keyed ``run|start``).
-    An attempt known only by its run (per-call usage events) matches by run.
+    The row's source and payload are its latest attempt's; every attempt's own
+    is recorded when it starts (``turns._record_attempt``), so a restart that
+    clears the row's run or an owner message resuming it in place loses none.
+    An attempt with no record (no run, or started by an earlier build) is the
+    row's own.
     """
     payload = _payload(payload) or {}
     attempts = payload.get("attempt_sources") if isinstance(payload.get("attempt_sources"), dict) else {}
-    found = attempts.get(f"{run}|{started}") if run and started is not None else None
-    if found is None and run:
-        found = next((v for k, v in attempts.items() if str(k).split("|", 1)[0] == run), None)
+    found = attempts.get(run) if run else None
     if isinstance(found, dict):
         return _person_input(found.get("source"), found)
     return _person_input(source, payload)
@@ -409,9 +408,12 @@ def _unbooked_items(
     """``(key, session, cost, at)`` of each paid call an attempt reported and
     never booked: an attempt an app restart cut off, or one whose booking
     never came, once it is no longer the live attempt :func:`_in_flight`
-    counts. Each call counts once (its run and call index); an attempt a
-    booking names (its settlement key's run) is counted by that booking.
-    Records without a run id are left to :func:`_in_flight`."""
+    counts. Each call counts once (its run and call index). One charge per
+    run: an attempt a booking names (its settlement key's run) is counted by
+    that booking, and a duty run whose
+    event settled (``finish_work``, at its booking or its reservation) is
+    counted by that settlement (``_work_held``). Records without a run id are
+    left to :func:`_in_flight`."""
     roles = roles or {}
     live_runs = {turn["run_id"] for turn in live if turn.get("run_id")}
     items = []
@@ -432,11 +434,16 @@ def _unbooked_items(
             " AND settlement_key IS NOT NULL AND created_at >= %s", (*chunk, start))
         booked = {(row["session_id"], _attempt_of(row["settlement_key"])[0]) for row in cursor.fetchall()}
         cursor.execute(
+            f"SELECT session_id FROM watch_events WHERE session_id IN ({marks}) AND route='work'"
+            " AND status='delivered' AND cost_usd IS NOT NULL", tuple(chunk))
+        settled = {row["session_id"] for row in cursor.fetchall()}
+        cursor.execute(
             "SELECT session_id, run_id, turn_id, payload, created_at FROM session_events WHERE"
             f" session_id IN ({marks}) AND event_type='turn.usage' AND run_id IS NOT NULL"
             " AND created_at >= %s", (*chunk, start))
         events = [row_to_dict(row) for row in cursor.fetchall()
-                  if row["run_id"] not in live_runs and (row["session_id"], row["run_id"]) not in booked]
+                  if row["run_id"] not in live_runs and row["session_id"] not in settled
+                  and (row["session_id"], row["run_id"]) not in booked]
         turn_ids = sorted({event["turn_id"] for event in events if event.get("turn_id")})
         turns = {}
         for ids in _chunks(turn_ids):
@@ -488,41 +495,68 @@ def carry_removed(conn: Any, session_id: str, *, deleting: bool) -> int:
     attempt's calls are kept). Only what the limits count for this session
     is kept, each on the day it was spent and once per key, so it is never
     counted twice and never lost. A session the limits do not track keeps
-    nothing. Never raises: a failure is logged and the clear or delete goes on.
+    nothing. A failure raises, so the clear or delete rolls back with it
+    rather than lose spend the limits count.
     """
-    try:
-        from app.core.orchestration_limits import role
-        cursor = conn.cursor()
-        kind = role(session_id)
-        roles = {session_id: kind} if kind in ("coordinator", "job") else {}
-        tracked = {sid: since for sid, since in _tracked(cursor, roles).items() if sid == session_id}
-        watch_turns = {}
-        if session_id not in tracked:
-            turns_here = _watch_turns(cursor).get(session_id)
-            if not turns_here:
-                return 0
-            watch_turns = {session_id: turns_here}
-            tracked = {session_id: None}
-        live = [turn for turn in _live_turns(cursor, [session_id])
-                if session_id not in watch_turns or turn["id"] in watch_turns[session_id]]
-        items = _unbooked_items(cursor, tracked, live, _EPOCH, roles, watch_turns)
-        if deleting:
-            items += _booked_items(cursor, tracked, _EPOCH, roles, watch_turns)
-            items += _in_flight_items(cursor, tracked, live, roles)
-        aid = assistant_id()
-        kept = 0
-        for key, sid, cost, at in items:
-            if cost <= 0:
-                continue
+    from app.core.orchestration_limits import role
+    cursor = conn.cursor()
+    kind = role(session_id)
+    roles = {session_id: kind} if kind in ("coordinator", "job") else {}
+    tracked = {sid: since for sid, since in _tracked(cursor, roles).items() if sid == session_id}
+    watch_turns = {}
+    if session_id not in tracked:
+        turns_here = _watch_turns(cursor).get(session_id)
+        if not turns_here:
+            return 0
+        watch_turns = {session_id: turns_here}
+        tracked = {session_id: None}
+    live = [turn for turn in _live_turns(cursor, [session_id])
+            if session_id not in watch_turns or turn["id"] in watch_turns[session_id]]
+    items = _unbooked_items(cursor, tracked, live, _EPOCH, roles, watch_turns)
+    if deleting:
+        items += _booked_items(cursor, tracked, _EPOCH, roles, watch_turns)
+        items += _in_flight_items(cursor, tracked, live, roles)
+    aid = assistant_id()
+    kept = 0
+    for key, sid, cost, at in items:
+        if cost <= 0:
+            continue
+        cursor.execute(
+            "INSERT INTO assistant_limit_carry (key, assistant_id, session_id, cost_usd, booked_at)"
+            " VALUES (%s,%s,%s,%s,%s) ON CONFLICT (key) DO NOTHING",
+            (key, aid, sid, cost, at or datetime.now(timezone.utc)))  # noqa: UP017 - the module's style
+        kept += cursor.rowcount or 0
+    return kept
+
+
+def keep_descendant_jobs(conn: Any, session_id: str) -> int:
+    """Before ``session_id`` is deleted, mark the chats it started that are
+    jobs of the owner's limits (Task workers it is the parent of, chats it
+    started with StartSession) as jobs for good; how many were marked.
+
+    Their role comes from this session (``orchestration_limits._role``), and
+    the delete detaches them from it; without the mark their spend from then
+    on would stop counting. Their own descendants resolve through them. Runs
+    in the delete's transaction; a failure raises and the delete rolls back.
+    """
+    from app.core.orchestration_limits import role
+    cursor = conn.cursor()
+    cursor.execute("SELECT id FROM sessions WHERE parent_session_id=%s", (session_id,))
+    children = {row["id"] for row in cursor.fetchall()}
+    cursor.execute(
+        "SELECT session_id, payload FROM turns WHERE command_id LIKE 'orchestration:start:%%'"
+        " AND CAST(payload AS TEXT) LIKE %s", ("%" + session_id + "%",))
+    children |= {row["session_id"] for row in cursor.fetchall()
+                 if (_payload(row["payload"]) or {}).get("orchestration_sender") == session_id}
+    marked = 0
+    for child in sorted(children - {session_id}):
+        if role(child) == "job":
             cursor.execute(
-                "INSERT INTO assistant_limit_carry (key, assistant_id, session_id, cost_usd, booked_at)"
-                " VALUES (%s,%s,%s,%s,%s) ON CONFLICT (key) DO NOTHING",
-                (key, aid, sid, cost, at or datetime.now(timezone.utc)))  # noqa: UP017 - the module's style
-            kept += cursor.rowcount or 0
-        return kept
-    except Exception:  # Never block a clear or a delete.
-        logger.exception("Spending limits: could not keep the spend of %s before its records went", session_id)
-        return 0
+                "INSERT INTO assistant_job_marks (session_id, assistant_id) VALUES (%s,%s)"
+                " ON CONFLICT (session_id) DO NOTHING", (child, assistant_id()))
+            marked += cursor.rowcount or 0
+    cursor.execute("DELETE FROM assistant_job_marks WHERE session_id=%s", (session_id,))
+    return marked
 
 
 def turn_spend(session_id: str, turn_id: str) -> float:
@@ -580,10 +614,8 @@ def _work_held(cursor, tracked, live, start, roles, exclude=None):
         if row["status"] == "delivered":
             if row["cost_usd"] is None:
                 continue
-            if sid:
-                cursor.execute("SELECT 1 FROM usage_log WHERE session_id=%s LIMIT 1", (sid,))
-                if cursor.fetchone():
-                    continue  # Booked: counted by ``_booked``.
+            if sid and _booked_or_kept(cursor, sid):
+                continue  # Booked: counted by ``_booked`` (or kept, ``_carried``).
             settled.append(max(0.0, float(row["cost_usd"])))
             continue
         counted = 0.0
@@ -591,9 +623,26 @@ def _work_held(cursor, tracked, live, start, roles, exclude=None):
             one = {sid: tracked[sid]}
             own = [turn for turn in live if turn["session_id"] == sid]
             counted = (_booked(cursor, one, start, roles) + _in_flight(cursor, one, own, roles)
-                       + _unbooked(cursor, one, own, start, roles))
+                       + _unbooked(cursor, one, own, start, roles) + _kept_for(cursor, sid, start))
         held.append(max(0.0, float(row["reserved_usd"] or 0) - counted))
     return math.fsum(held), math.fsum(settled)
+
+
+def _booked_or_kept(cursor, session_id):
+    """Whether ``session_id`` has a booking, linked or kept at its delete."""
+    cursor.execute("SELECT 1 FROM usage_log WHERE session_id=%s LIMIT 1", (session_id,))
+    if cursor.fetchone():
+        return True
+    cursor.execute("SELECT 1 FROM assistant_limit_carry WHERE session_id=%s AND key NOT LIKE 'call:%%'"
+                   " LIMIT 1", (session_id,))
+    return cursor.fetchone() is not None
+
+
+def _kept_for(cursor, session_id, start):
+    """What was kept for ``session_id`` at a clear or delete, since ``start``."""
+    cursor.execute("SELECT cost_usd FROM assistant_limit_carry WHERE session_id=%s AND booked_at >= %s",
+                   (session_id, start))
+    return math.fsum(max(0.0, float(row["cost_usd"] or 0)) for row in cursor.fetchall())
 
 
 def _remote_booked(cursor, start):

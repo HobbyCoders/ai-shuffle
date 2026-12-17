@@ -87,10 +87,13 @@ def local(worker_id: str) -> bool:
 SPENDING_POLICY = "global"
 #: Operations that set up a watch on its executor (create, replace, move).
 _SETUP = ("validate", "create", "replace")
+#: Every operation both ends must agree on the policy for: the set-up, and a
+#: move's read-only check on its source (before export fences anything).
+_GUARDED = (*_SETUP, "prepare_export")
 OLD_EXECUTOR = (
     "That worker runs an older AI Shuffle release, where each watch still has its own daily"
-    " budget instead of your spending limit in Settings > Usage. Update that worker first, or"
-    " put the watch on this one. Nothing was set up."
+    " budget instead of your spending limit in Settings > Usage. Update that worker first."
+    " Nothing was set up or moved."
 )
 OLD_CREATOR = (
     "The worker asking runs an older AI Shuffle release, which sets a daily budget for each watch;"
@@ -105,8 +108,10 @@ async def call(worker_id: str, operation: str, **body: Any) -> dict[str, Any]:
         answer = await handle(body, "local")
     else:
         answer = await control.call(worker_id, "watches", body)
-    if operation in _SETUP and (answer or {}).get("spending_policy") != SPENDING_POLICY:
-        raise ValueError(OLD_EXECUTOR)
+    if operation in _GUARDED:
+        if (answer or {}).get("spending_policy") != SPENDING_POLICY:
+            raise ValueError(OLD_EXECUTOR)
+        answer = {key: value for key, value in answer.items() if key != "spending_policy"}
     return answer
 
 
@@ -260,10 +265,10 @@ async def handle(body: dict[str, Any], from_device: str) -> dict[str, Any]:
         return {"watch": await run_sync(
             store.set_status, body["watch_id"], "admin", body["status"]
         )}
-    if operation in _SETUP:
+    if operation in _GUARDED:
         if body.get("spending_policy") != SPENDING_POLICY:
             raise ValueError(OLD_CREATOR)
-        answer = await _setup(operation, body, from_device)
+        answer = await (_setup if operation in _SETUP else _other)(operation, body, from_device)
         return dict(answer, spending_policy=SPENDING_POLICY)
     return await _other(operation, body, from_device)
 

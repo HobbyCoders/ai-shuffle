@@ -1322,3 +1322,44 @@ async def test_a_request_from_an_older_creator_is_refused_and_a_current_one_answ
         "dev_current",
     )
     assert answer["spending_policy"] == watch_placement.SPENDING_POLICY
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("older", ["source", "target"])
+async def test_a_move_with_a_worker_on_an_older_release_is_refused_before_anything_changes(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch, older: str,
+) -> None:
+    """This worker moves a watch from an older worker, or to one: the older end
+    answers the read-only checks without the policy, so the move stops there,
+    before any export fences the watch or any import stores it."""
+    from app.core import watch_placement
+    from app.network import control
+
+    here = watch_placement.assistant_id()
+    watch = make_watch(owner)
+    row = dict(watches.panel_rows()[0], placement_device_id=here if older == "target" else "dev-older")
+    sent: list[str] = []
+
+    async def older_peer(worker: str, kind: str, body: dict[str, Any], **_: Any) -> dict[str, Any]:
+        sent.append(body["operation"])
+        return {"row": body.get("row"), "connector_label": None}  # Answers without the policy.
+
+    async def listed(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return [row]
+
+    monkeypatch.setattr(watch_placement, "rows", listed)
+    monkeypatch.setattr(watch_placement, "resolve", lambda requested=None: requested)
+    monkeypatch.setattr(watch_placement, "canonical", lambda worker_id: worker_id)
+    monkeypatch.setattr(watch_placement, "local", lambda worker_id: worker_id == here)
+    monkeypatch.setattr(control, "call", older_peer)
+    target = "dev-older" if older == "target" else here
+    with pytest.raises(ValueError) as refused:
+        await watch_placement.move(watch["id"], target)
+    assert str(refused.value) == watch_placement.OLD_EXECUTOR
+    assert sent == (["validate"] if older == "target" else ["prepare_export"])
+    after = store.get(watch["id"])
+    assert (after["status"], after["worker_id"]) == (watch["status"], watch["worker_id"])
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT COUNT(*) AS n FROM watch_transfers WHERE watch_id=%s", (watch["id"],))
+        assert c.fetchone()["n"] == 0

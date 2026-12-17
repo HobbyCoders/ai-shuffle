@@ -1368,6 +1368,32 @@ def _execution_defaults(cursor: Any, turn: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+#: How many attempts of one turn keep their own source (the latest win).
+ATTEMPT_SOURCES_KEPT = 20
+
+
+def _record_attempt(payload: dict[str, Any], run_id: str | None, source: Any,
+                    origin: dict[str, Any], *, keep: bool = False) -> None:
+    """Record who started attempt ``run_id`` in ``payload["attempt_sources"]``.
+
+    Written when the attempt starts, so it outlives every later loss of the
+    binding: a restart clearing the row's run, or an owner message resuming
+    the parked row in place with its own source and payload. The owner's
+    spending limits read it to count each attempt's spend as background work
+    or not (``spending_limits._attempt_person``). ``keep``: never overwrite an
+    existing record (a parked attempt recorded when it started)."""
+    if not run_id:
+        return
+    attempts = payload.get("attempt_sources")
+    attempts = dict(attempts) if isinstance(attempts, dict) else {}
+    if keep and run_id in attempts:
+        return
+    attempts.pop(run_id, None)
+    attempts[run_id] = {"source": source,
+                        "question_answer_human_input": (origin or {}).get("question_answer_human_input")}
+    payload["attempt_sources"] = dict(list(attempts.items())[-ATTEMPT_SOURCES_KEPT:])
+
+
 def start_turn(
     turn_id: str,
     run_id: Optional[str] = None,
@@ -1481,20 +1507,13 @@ def start_turn(
                         payload.setdefault("agent_message_reply_to", reply_to)
                     payload["continued_turn"] = True
                     payload["continuation_command_id"] = queued.get("command_id")
-                    # The row's source and payload become this attempt's: keep
-                    # who started each earlier attempt, so what one booked is
-                    # still counted as background work (or not) by the owner's
-                    # spending limits (``spending_limits._attempt_person``).
-                    attempts = dict(original_payload.get("attempt_sources") or {})
-                    if previous.get("run_id"):
-                        # As the attempt's settlement key names it: run and start.
-                        attempts[f"{previous['run_id']}|{previous.get('started_at')}"] = {
-                            "source": previous["source"],
-                            "question_answer_human_input":
-                                original_payload.get("question_answer_human_input"),
-                        }
-                    if attempts:
-                        payload["attempt_sources"] = attempts
+                    # The row's source and payload become this attempt's: every
+                    # attempt's own is kept (``_record_attempt``), the parked one
+                    # too when an earlier build started it without a record.
+                    payload["attempt_sources"] = dict(original_payload.get("attempt_sources") or {})
+                    _record_attempt(payload, previous.get("run_id"), previous["source"],
+                                    original_payload, keep=True)
+                    _record_attempt(payload, run_id, queued["source"], queued.get("payload") or {})
                     # This id is shared with the parked prompt, so an event under
                     # it does not prove this input was recorded. The recording
                     # carries this receipt (see _already_in_transcript).
@@ -1520,6 +1539,7 @@ def start_turn(
                         # started_at is the current active interval, not the
                         # logical turn's start (which stays in session_events).
                         turn_id = previous["id"]
+            _record_attempt(queued["payload"], run_id, queued["source"], queued["payload"])
             cursor.execute(
                 "UPDATE turns SET state='running', run_id=%s, instance_id=%s, "
                 "started_at=NOW(), payload=%s "

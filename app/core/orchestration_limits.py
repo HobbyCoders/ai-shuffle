@@ -74,11 +74,14 @@ class _Reads:
         return session_id in self._retired
 
     def handoff(self, session_id):
-        """Whether ``session_id`` is a project chat a task handed work to."""
+        """Whether ``session_id`` is a project chat a task handed work to, or
+        a chat a deleted coordinator or job started (``assistant_job_marks``)."""
         from app.db.base import get_db
         with get_db() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT 1 FROM task_handoffs WHERE session_id=%s", (session_id,))
+            cursor.execute("SELECT 1 FROM task_handoffs WHERE session_id=%s"
+                           " UNION SELECT 1 FROM assistant_job_marks WHERE session_id=%s",
+                           (session_id, session_id))
             return cursor.fetchone() is not None
 
 
@@ -122,7 +125,9 @@ class _Batch(_Reads):
                     self.starts[row["id"]] = (at, _parse_json(payload) or {})
         with get_db() as conn:
             cursor = conn.cursor()
-            cursor.execute(f"SELECT session_id FROM task_handoffs WHERE session_id IN ({marks})", tuple(chunk))
+            cursor.execute(f"SELECT session_id FROM task_handoffs WHERE session_id IN ({marks})"
+                           f" UNION SELECT session_id FROM assistant_job_marks WHERE session_id IN ({marks})",
+                           (*chunk, *chunk))
             self.handoffs.update(row["session_id"] for row in cursor.fetchall())
         try:
             with get_db() as conn:
@@ -176,12 +181,14 @@ def _role(session_id, memo, depth=0, *, view=None):
     if (row.get("owner_device_id") != self_device_id() if row.get("owner_device_id")
             else row.get("instance_id") != settings.effective_instance_id):
         return None
-    if row.get("is_worker"):
-        kind = "job" if _role(row.get("parent_session_id"), memo, depth + 1, view=view) else None
-    elif view.handoff(session_id):
-        # A project chat a task handed work to (``task_handoff.bind``): the
-        # agent's background work, under the owner's one limit like any job.
+    if view.handoff(session_id):
+        # A project chat a task handed work to (``task_handoff.bind``), or a
+        # chat a deleted coordinator or job started (its worker or StartSession
+        # chat, detached by that delete): background work, under the owner's
+        # one limit like any job.
         kind = "job"
+    elif row.get("is_worker"):
+        kind = "job" if _role(row.get("parent_session_id"), memo, depth + 1, view=view) else None
     elif view.owner(row):
         payload = view.start_payload(session_id)
         sender = payload.get("orchestration_sender")

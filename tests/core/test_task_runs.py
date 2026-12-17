@@ -1108,3 +1108,95 @@ async def test_spend_kept_from_a_deleted_chat_counts_on_its_own_day(
     assert spent_today() == pytest.approx(before)
     delete_chat(sid)
     assert spent_today() == pytest.approx(before)
+
+
+async def test_an_attempt_a_restart_cut_off_keeps_its_source_through_a_retry_and_an_owner_resume(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+) -> None:
+    """A ($0.60) is cut off by a restart, which clears the row's run; B retries,
+    books $0.30 and parks; the owner's message resumes the row in place. Both
+    background attempts still count; the owner's own attempt never does."""
+    from app.core import session_runtime
+
+    task = await handoff_task(chat)
+    [row] = await started_handoffs(task)
+    sid = row["session_id"]
+    before = spent_today()
+    turn, run_a = attempt(sid, row["start_turn_id"], "runner-a", call(0.6))
+    restart(run_a)
+    assert turns.get_turn(turn["id"])["run_id"] is None  # The binding is gone.
+    retry, _run_b = attempt(sid, turn["id"], "runner-b")
+    book(sid, retry, 0.3)
+    assert turns.park_turn(retry["id"], ["monitor"])
+    assert spent_today() == pytest.approx(before + 0.9)
+    resumed = turns.start_turn(owner_message(sid)["id"],
+                               can_resume=session_runtime.SessionRuntime._can_resume_parked)
+    assert resumed["id"] == turn["id"] and resumed["source"] == "user"
+    assert spent_today() == pytest.approx(before + 0.9)
+    book(sid, resumed, 0.5)
+    assert spent_today() == pytest.approx(before + 0.9)
+
+
+async def test_a_task_worker_of_a_deleted_chat_stays_a_job_of_the_limit(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+) -> None:
+    """A hand-off chat's Task worker spends $0.80 under it. Deleting the chat
+    detaches the worker: its role must not go with it, now or for its later
+    turns, and nothing is counted twice."""
+    from app.core import orchestration_limits, owner_services
+
+    task = await handoff_task(chat)
+    [row] = await started_handoffs(task)
+    parent = row["session_id"]
+    finish(parent, turns.start_turn(row["start_turn_id"]), "Delegated.", 0.3)
+    worker = "worker-of-" + parent
+    database.create_session(worker, database.get_session(parent)["profile_id"], title="Worker",
+                            parent_session_id=parent, is_worker=True, hidden=True,
+                            target_instance_id=owner_services.assistant_id())
+    assert orchestration_limits.role(worker) == "job"
+    before = spent_today()
+    work = turns.start_turn(turns.enqueue_turn(worker, "agent_message", prompt="Do it",
+                                               profile_id=database.get_session(worker)["profile_id"])["id"])
+    book(worker, work, 0.8)
+    end(work)
+    assert spent_today() == pytest.approx(before + 0.8)
+    delete_chat(parent)
+    assert database.get_session(worker)["parent_session_id"] is None
+    assert orchestration_limits.role(worker) == "job"
+    assert spent_today() == pytest.approx(before + 0.8)  # The parent's $0.30 kept, once.
+    later = turns.start_turn(turns.enqueue_turn(worker, "agent_message", prompt="More",
+                                                profile_id=database.get_session(worker)["profile_id"])["id"])
+    book(worker, later, 0.2)
+    assert spent_today() == pytest.approx(before + 1.0)
+
+
+async def test_a_delete_that_cannot_keep_the_spend_rolls_back(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Attribution fails (say, the role read times out): the delete fails and
+    changes nothing, rather than commit losing spend."""
+    from app.core import orchestration_limits, spending_limits
+
+    task = await handoff_task(chat)
+    [row] = await started_handoffs(task)
+    sid = row["session_id"]
+    finish(sid, turns.start_turn(row["start_turn_id"]), "Done.", 0.4)
+    before = spent_today()
+
+    def timed_out(session_id: str) -> Any:
+        raise TimeoutError("role read timed out")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(orchestration_limits, "role", timed_out)
+        with pytest.raises(TimeoutError):
+            database.delete_session(sid)
+    assert database.get_session(sid) is not None
+    assert task_runs.booked_usd(sid) == pytest.approx(0.4)
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT COUNT(*) AS n FROM assistant_limit_carry WHERE session_id=%s", (sid,))
+        assert c.fetchone()["n"] == 0
+    assert spending_limits.status()["spent_today_usd"] == pytest.approx(before)
+    delete_chat(sid)
+    assert spent_today() == pytest.approx(before)

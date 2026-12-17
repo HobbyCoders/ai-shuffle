@@ -1205,3 +1205,91 @@ async def test_seam_create_by_talking_fire_through_the_ceiling_to_one_post(
     assert (post["text"], post["run_session_id"]) == ("On track.", sid)
     assert post["cost_usd"] == pytest.approx(0.004)
     assert [e["id"] for e in store.events(watch_id, ("delivered",))] == [ev["id"]]
+
+
+async def test_an_active_schedule_held_then_offline_for_240_slots_fires_once(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    """Not a pause: the owner's limit holds it, then the worker is off, 240
+    one-minute slots in all. Polling makes one event for the latest slot, on
+    the schedule's own grid, and passes at the same moment add nothing: one run."""
+    other = await make_duty(chat, description="my open pull requests")
+    spent_elsewhere(other, 0.5)
+    watch = await make_duty(chat, source={"kind": "schedule", "interval_seconds": 60,
+                                          "starts_at": LATER})
+    grid = watch_values.now().replace(microsecond=0) - timedelta(minutes=240)
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE watches SET cursor=%s WHERE id=%s",
+                              (store.encode({"next_at": grid.isoformat()}), watch["id"]))
+    frozen = grid + timedelta(minutes=240, seconds=30)
+    monkeypatch.setattr(watch_values, "now", lambda: frozen)
+    monkeypatch.setattr(store, "now", lambda: frozen)
+    owner_limit(0.5)
+    for _ in range(3):
+        await manager.WatchManager().run_once()
+    [held] = store.events(watch["id"], ("pending",))
+    assert held["payload"]["scheduled_at"] == (grid + timedelta(minutes=240)).isoformat()
+    assert watch_values.at(store.get(watch["id"])["cursor"]["next_at"]) == grid + timedelta(minutes=241)
+    owner_limit(50)
+    for _ in range(4):
+        await manager.WatchManager().run_once()
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT COUNT(*) AS n FROM watch_events WHERE watch_id=%s", (watch["id"],))
+        assert c.fetchone()["n"] == 1
+    assert [e["id"] for e in store.events(watch["id"], ("admitted", "running"))] == [held["id"]]
+
+
+def run_with_run_id(ev: dict[str, Any]) -> dict[str, Any]:
+    """Start ``ev``'s turn under a claimed run, as a runner does."""
+    from app.db import runs
+
+    sid = work_session_id(ev["id"])
+    run = runs.claim_run(sid, "runner", 60)
+    turn = turns.get_turn_by_command(sid, ev["id"])
+    return turns.start_turn(turn["id"], run_id=run["id"]), run
+
+
+def calls(sid: str, turn: dict[str, Any], run: dict[str, Any], *costs: float) -> None:
+    append_events(sid, [{"type": "turn.usage", "turn_id": turn["id"],
+                         "payload": {"usage": {"model_call_index": n, "cost_usd": cost}}}
+                        for n, cost in enumerate(costs)], run_id=run["id"], fence_token=run["fence_token"])
+
+
+async def test_a_deleted_duty_run_is_counted_once_booked_or_settled(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    """One charge per run, before and after its session is deleted: the
+    booking when there is one ($0.60, not with its calls again or its settled
+    event), else the reservation it settled at ($1, not with its unbooked
+    $0.30 of calls). The limit admits and holds on that same figure."""
+    watch = await make_duty(chat)
+    before = spending_limits.status()["spent_today_usd"]
+    booked = await fire(watch, pending_event(watch))
+    sid = work_session_id(booked["id"])
+    turn, run = run_with_run_id(booked)
+    calls(sid, turn, run, 0.6)
+    book(sid, turn, 0.6)
+    end(turn)
+    await settle_pass(watch, booked)
+    assert event(booked["id"])["cost_usd"] == pytest.approx(0.6)
+    assert spending_limits.status()["spent_today_usd"] == pytest.approx(before + 0.6)
+    database.delete_session(sid)
+    assert spending_limits.status()["spent_today_usd"] == pytest.approx(before + 0.6)
+    lost = await fire(store.get(watch["id"]), pending_event(watch))
+    lost_sid = work_session_id(lost["id"])
+    turn, run = run_with_run_id(lost)
+    calls(lost_sid, turn, run, 0.3)
+    end(turn, "aborted", stop_reason="lease_expired")
+    later = watch_values.now() + timedelta(seconds=duty_runs.SETTLE_GRACE_SECONDS + 1)
+    monkeypatch.setattr(watch_values, "now", lambda: later)
+    await settle_pass(watch, lost)
+    assert event(lost["id"])["cost_usd"] == pytest.approx(duty_runs.WORK_RESERVE_USD)
+    expected = before + 0.6 + duty_runs.WORK_RESERVE_USD
+    assert spending_limits.status()["spent_today_usd"] == pytest.approx(expected)
+    database.delete_session(lost_sid)
+    assert spending_limits.status()["spent_today_usd"] == pytest.approx(expected)
+    owner_limit(expected + 0.05)
+    assert not spending_limits.status()["limit_reached"]
+    owner_limit(expected - 0.05)
+    assert spending_limits.status()["limit_reached"]

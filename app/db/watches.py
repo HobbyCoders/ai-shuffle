@@ -770,10 +770,10 @@ def resume_budget_paused(worker_id: str) -> list[dict[str, Any]]:
     Each row is resumed under its row lock with a revision check, so an owner
     pause, stop or replace that lands first wins. Events cancelled by the
     pause stay cancelled (their keys are taken, so polling never admits them
-    again), and missed schedule slots are not replayed one by one: an interval
-    schedule's backlog collapses to its latest missed slot, which fires once,
-    as a daily schedule already does after downtime. The failure count starts
-    again from zero.
+    again), and missed schedule slots are not replayed one by one: a schedule
+    fires once for its latest missed slot (``watch_sources.poll``), and slots
+    left pending are coalesced (``coalesce_schedule_backlog``). The failure
+    count starts again from zero.
     """
     resumed = []
     for row in list_watches(worker_id=worker_id):
@@ -794,31 +794,15 @@ def resume_budget_paused(worker_id: str) -> list[dict[str, Any]]:
             stamp = now()
             if current.get("ends_at") and at(current["ends_at"]) <= stamp:
                 continue
-            cursor = _latest_missed_slot(current, stamp)
             c.execute(
-                "UPDATE watches SET status='active',reason=NULL,failures=0,cursor=%s,"
+                "UPDATE watches SET status='active',reason=NULL,failures=0,"
                 "revision=revision+1,updated_at=NOW() WHERE id=%s AND revision=%s"
                 " AND status='paused'",
-                (encode(cursor), row["id"], row["revision"]),
+                (row["id"], row["revision"]),
             )
             if c.rowcount:
                 resumed.append(current)
     return resumed
-
-
-def _latest_missed_slot(watch: dict[str, Any], stamp: datetime) -> dict[str, Any]:
-    """``watch``'s cursor with an interval schedule's overdue ``next_at`` moved
-    to its latest slot at or before ``stamp``; any other cursor unchanged."""
-    cursor = dict(watch.get("cursor") or {})
-    source = watch.get("source") or {}
-    interval = source.get("interval_seconds")
-    if source.get("kind") != "schedule" or source.get("daily_at") or not interval:
-        return cursor
-    due = at(cursor.get("next_at") or source.get("starts_at") or watch["created_at"])
-    if due < stamp:
-        missed = int((stamp - due).total_seconds() // int(interval))
-        cursor["next_at"] = (due + timedelta(seconds=missed * int(interval))).isoformat()
-    return cursor
 
 
 def reserve(

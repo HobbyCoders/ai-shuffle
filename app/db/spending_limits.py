@@ -43,6 +43,14 @@ def create_schema(cursor):
     )""")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_assistant_limit_carry_booked"
                    " ON assistant_limit_carry(assistant_id, booked_at)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_assistant_limit_carry_session"
+                   " ON assistant_limit_carry(session_id)")
+    # Chats a deleted coordinator or job started: jobs of the limits for good
+    # (``spending_limits.keep_descendant_jobs``).
+    cursor.execute("""CREATE TABLE IF NOT EXISTS assistant_job_marks (
+        session_id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )""")
     cursor.execute("""CREATE TABLE IF NOT EXISTS assistant_limit_stops (
         turn_id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL,
         session_id TEXT NOT NULL, reason TEXT NOT NULL, label TEXT,

@@ -2105,6 +2105,11 @@ def _delete_session_rows(session_id: str, matches: Optional[Callable[[dict], boo
             # Re-checked under the session lock: a chat moved to another
             # project after the caller listed it keeps its data (review S10).
             return None, False
+        # Before this delete changes anything they are resolved from: chats
+        # this one started stay jobs of the owner's spending limits (their role
+        # came from it, and they are detached below).
+        from app.core.spending_limits import keep_descendant_jobs
+        keep_descendant_jobs(conn, session_id)
         # Under this chat's counter: a mirror op that arrives after this
         # delete commits must store nothing (#1222).
         mark_sessions_deleted([session_id])
