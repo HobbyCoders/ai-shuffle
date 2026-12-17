@@ -23,6 +23,8 @@ export interface ComputerUseStatus {
 	enabled: boolean;
 	/** True until the owning chat releases control, finishes, or is stopped. */
 	active: boolean;
+	/** Activity belongs to the host's PC control call, not an ordinary agent. */
+	voice_control?: boolean;
 	/** Which monitor it's acting on (when active). */
 	display: number | null;
 	/** Human label for the active display, e.g. "Display 1 · 3440×1440 (primary)". */

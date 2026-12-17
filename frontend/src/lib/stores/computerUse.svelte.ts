@@ -26,6 +26,8 @@ import {
 	type ComputerUseStatus
 } from '$lib/api/computerUse';
 import { notify } from '$lib/stores/notifications';
+import { get } from 'svelte/store';
+import { isCallSurfaceActive, voiceCallState } from '$lib/services/voiceCall';
 
 export const POLL_AVAILABLE_MS = 2_000;
 export const POLL_UNAVAILABLE_MS = 60_000;
@@ -57,7 +59,7 @@ export interface StopNotice {
  * interrupt says what the app did. Null when there is nothing to report.
  */
 export function stopNotice(reason: string | null | undefined): StopNotice | null {
-	if (!reason) return null;
+	if (!reason || reason === 'call_ended') return null;
 	const stopped = 'Computer use stopped';
 	const ended = 'Computer use ended';
 	if (reason === 'escape') return { title: stopped, detail: 'Esc was pressed on this computer. You have control.' };
@@ -87,6 +89,10 @@ class ComputerUseStore {
 	enabled = $state(false);
 	inputMode = $state<ComputerUseInputMode>('shared_desktop');
 	active = $state(false);
+	#handledByCall = $state(false);
+	get showControls(): boolean {
+		return this.active && (!this.#handledByCall || this.connectionLost);
+	}
 	display = $state<number | null>(null);
 	displayLabel = $state<string | null>(null);
 	action = $state<string | null>(null);
@@ -135,6 +141,11 @@ class ComputerUseStore {
 			this.enabled = s.enabled;
 			this.inputMode = s.input_mode === 'dedicated_desktop' ? 'dedicated_desktop' : 'shared_desktop';
 			this.active = s.active;
+			// Only this page's call dock / away bar can stand in for Stop. Other
+			// clients, old servers and normal desktop activity keep the safety UI.
+			const call = get(voiceCallState);
+			this.#handledByCall = s.voice_control === true && !!call.computerControl
+				&& isCallSurfaceActive(call, call.sessionId);
 			this.display = s.display;
 			this.displayLabel = s.display_label;
 			this.action = s.action ?? null;
@@ -148,13 +159,13 @@ class ComputerUseStore {
 			this.overlayAvailable = s.overlay_available ?? false;
 			// Toast on the rising edge of control activity, so the user is told
 			// the moment the agent starts driving a screen (and which one).
-			if (s.active && !this.#wasActive) {
+			if (this.showControls && !this.#wasActive) {
 				notify(`AI Shuffle is controlling ${s.display_label ?? 'your screen'}`, {
 					severity: 'info',
 					duration_ms: 4000
 				});
 			}
-			this.#wasActive = s.active;
+			this.#wasActive = this.showControls;
 		} catch {
 			if (revision === this.#revision) this.connectionLost = true;
 		} finally {
