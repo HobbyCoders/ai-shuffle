@@ -309,6 +309,13 @@ def retention_sweep(
             keys=("key",),
             **common,
         ),
+        "attempt_sources_deleted": mutate_batches(
+            "turn_attempt_sources",
+            "created_at < %s",
+            (at - timedelta(days=35),),
+            keys=("turn_id", "run_id"),
+            **common,
+        ),
         "limit_stops_deleted": mutate_batches(
             "assistant_limit_stops",
             "assistant_id=%s AND created_at < %s",

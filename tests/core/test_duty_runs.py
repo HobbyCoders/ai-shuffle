@@ -1293,3 +1293,58 @@ async def test_a_deleted_duty_run_is_counted_once_booked_or_settled(
     assert not spending_limits.status()["limit_reached"]
     owner_limit(expected - 0.05)
     assert spending_limits.status()["limit_reached"]
+
+
+@pytest.mark.parametrize("observed", [1.6, 0.3])
+async def test_a_crashed_duty_run_counts_its_calls_or_its_reservation_once(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, monkeypatch: MonkeyPatch,
+    observed: float,
+) -> None:
+    """A run's calls (above or below its $1 reservation), a crash, no booking,
+    settlement at the reservation after the grace, then its session deleted:
+    at every step the figure is the run's calls, or its reservation when that
+    is more, once; the limit admits and holds on that same figure."""
+    watch = await make_duty(chat)
+    before = spending_limits.status()["spent_today_usd"]
+    expected = before + max(observed, duty_runs.WORK_RESERVE_USD)
+    ev = await fire(watch, pending_event(watch))
+    sid = work_session_id(ev["id"])
+    turn, run = run_with_run_id(ev)
+    calls(sid, turn, run, observed / 2, observed / 2)
+    assert spending_limits.status()["spent_today_usd"] == pytest.approx(expected)  # Live.
+    end(turn, "aborted", stop_reason="lease_expired")
+    assert spending_limits.status()["spent_today_usd"] == pytest.approx(expected)  # Ended, unsettled.
+    later = watch_values.now() + timedelta(seconds=duty_runs.SETTLE_GRACE_SECONDS + 1)
+    monkeypatch.setattr(watch_values, "now", lambda: later)
+    await settle_pass(watch, ev)
+    assert event(ev["id"])["cost_usd"] == pytest.approx(duty_runs.WORK_RESERVE_USD)
+    assert spending_limits.status()["spent_today_usd"] == pytest.approx(expected)  # Settled.
+    database.delete_session(sid)
+    assert spending_limits.status()["spent_today_usd"] == pytest.approx(expected)  # Deleted.
+    owner_limit(expected + 0.05)
+    assert not spending_limits.status()["limit_reached"]
+    owner_limit(expected - 0.05)
+    assert spending_limits.status()["limit_reached"]
+
+
+async def test_a_run_admitted_yesterday_counts_todays_calls_today(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    """Admitted before midnight, its $1.60 of calls made today, then a crash
+    and a settlement at its reservation: today's figure has the $1.60."""
+    watch = await make_duty(chat)
+    before = spending_limits.status()["spent_today_usd"]
+    ev = await fire(watch, pending_event(watch))
+    _, start, _, _ = spending_limits.day_window()
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE watch_events SET admitted_at=%s WHERE id=%s",
+                              (start - timedelta(hours=1), ev["id"]))
+    sid = work_session_id(ev["id"])
+    turn, run = run_with_run_id(ev)
+    calls(sid, turn, run, 0.8, 0.8)
+    end(turn, "aborted", stop_reason="lease_expired")
+    later = watch_values.now() + timedelta(seconds=duty_runs.SETTLE_GRACE_SECONDS + 1)
+    monkeypatch.setattr(watch_values, "now", lambda: later)
+    await settle_pass(watch, ev)
+    assert event(ev["id"])["status"] == "delivered"
+    assert spending_limits.status()["spent_today_usd"] == pytest.approx(before + 1.6)

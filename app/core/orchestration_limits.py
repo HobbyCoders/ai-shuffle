@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 log = logging.getLogger(__name__)
 
 
-def _retired_homes():
+def _retired_homes(strict=False):
     """Ids of the retired assistant homes the #371 migration deleted.
 
     Chats a home started with StartSession survive it, but their starter row
@@ -22,6 +22,8 @@ def _retired_homes():
         raw = get_system_setting(RETIRED_ASSISTANT_HOMES_MARKER)
         return frozenset(json.loads(raw)) if raw else frozenset()
     except Exception:  # noqa: BLE001 — an unreadable marker leaves the ordinary rule
+        if strict:
+            raise
         log.warning("Coordination roles: could not read the retired assistant homes", exc_info=True)
         return frozenset()
 
@@ -54,7 +56,13 @@ def tracked_roles(now=None):
 
 
 class _Reads:
-    """One session's role inputs, read on demand (``role``)."""
+    """One session's role inputs, read on demand (``role``).
+
+    ``strict``: a read that fails raises rather than read as absent, so a
+    destructive path can roll back instead of losing what the role decides."""
+
+    def __init__(self, strict=False):
+        self.strict = strict
 
     def row(self, session_id):
         from app.db import sessions
@@ -62,7 +70,7 @@ class _Reads:
 
     def owner(self, row):
         from app.core.session_orchestration import is_owner_session
-        return is_owner_session(row)
+        return is_owner_session(row, strict=self.strict)
 
     def start_payload(self, session_id):
         from app.core.session_orchestration import _start_turn
@@ -70,7 +78,7 @@ class _Reads:
 
     def retired_home(self, session_id):
         if not hasattr(self, "_retired"):
-            self._retired = _retired_homes()
+            self._retired = _retired_homes(self.strict)
         return session_id in self._retired
 
     def handoff(self, session_id):
@@ -90,6 +98,7 @@ class _Batch(_Reads):
 
     def __init__(self, ids):
         from app.core import spending_limits as accounting
+        self.strict = False
         self.rows, self.starts, self.principals, self.memo = {}, {}, {}, {}
         self.handoffs = set()
         self.principals_ok = True
@@ -208,9 +217,11 @@ def _role(session_id, memo, depth=0, *, view=None):
     return kind
 
 
-def role(session_id):
-    """Resolve just this row and its durable starter/worker ancestry, never a scan."""
-    return _role(session_id, {})
+def role(session_id, *, strict=False):
+    """Resolve just this row and its durable starter/worker ancestry, never a scan.
+
+    ``strict``: a failed read raises (``_Reads``) instead of reading as "no role"."""
+    return _role(session_id, {}, view=_Reads(strict))
 
 
 def start_refusal(session_id):

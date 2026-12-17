@@ -88,7 +88,7 @@ def _local_top_level(row, *, allow_settled=False):
             row.get("instance_id") == settings.effective_instance_id)
 
 
-def _as_owner_chat(owner, memo=None):
+def _as_owner_chat(owner, memo=None, *, strict=False):
     """``owner`` with the install owner's own account counted as the owner.
 
     A chat the owner starts from a signed-in phone or browser is labelled
@@ -107,7 +107,9 @@ def _as_owner_chat(owner, memo=None):
             from app.core.preference_identity import local_owner_account
             try:
                 account = local_owner_account()
-            except Exception:  # noqa: BLE001 - an unreadable owner account fails closed
+            except Exception:  # An unreadable owner account fails closed (unless strict).
+                if strict:
+                    raise
                 account = None
             if memo is not None:
                 memo["account"] = account
@@ -181,24 +183,28 @@ def _principal(session_id):
 _READ_PRINCIPAL = object()
 
 
-def _owner(row, principal=_READ_PRINCIPAL, memo=None):
+def _owner(row, principal=_READ_PRINCIPAL, memo=None, *, strict=False):
     from app.db.mobile_tool_identity import mirrored
     if principal is _READ_PRINCIPAL:
         principal = _principal(row["id"])
     principal = principal or mirrored(row)
     # A handed-off chat can retain only its owner label. Do not turn a foreign
     # labelled chat into an install-owner chat just because no credential is here.
-    return _as_owner_chat((row.get("api_user_id"), (principal or {}).get("owner", "install-admin")), memo)
+    return _as_owner_chat((row.get("api_user_id"), (principal or {}).get("owner", "install-admin")), memo,
+                          strict=strict)
 
 
-def is_owner_session(row_or_id, *, principal=_READ_PRINCIPAL, memo=None):
+def is_owner_session(row_or_id, *, principal=_READ_PRINCIPAL, memo=None, strict=False):
     """Owner top-level authority.
 
     Settled sessions retain ownership for report validation, never wake authority.
     API users, delegated workers and foreign paired principals fail closed.
     ``principal``: the row's ``mobile_tool_identity`` record when a batch
     already read it (None: there is none); omitted, it is read here.
-    ``memo``: see :func:`_as_owner_chat`.
+    ``memo``: see :func:`_as_owner_chat`. ``strict``: a read that fails
+    raises instead of answering False, for accounting that must tell a failed
+    read from a chat that is not the owner's (``spending_limits.carry_removed``);
+    authority checks keep the default, failing closed.
     """
     from app.db import sessions
     try:
@@ -207,8 +213,10 @@ def is_owner_session(row_or_id, *, principal=_READ_PRINCIPAL, memo=None):
                     and not row.get("automation_id")
                     and row.get("mode") != "voice" and not row.get("api_user_id")
                     and not row.get("hidden")
-                    and _owner(row, principal, memo) == _OWNER_CHAT)
-    except Exception:  # noqa: BLE001 — an unreadable identity grants nothing
+                    and _owner(row, principal, memo, strict=strict) == _OWNER_CHAT)
+    except Exception:  # An unreadable identity grants nothing (unless strict).
+        if strict:
+            raise
         return False
 
 

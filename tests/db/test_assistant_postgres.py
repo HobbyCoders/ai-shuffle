@@ -136,3 +136,50 @@ def test_a_renewal_after_midnight_counts_on_the_day_it_runs_on_real_postgres(
     assert other is True and renewed["status"] == "admitted"
     assert store.at(renewed["admitted_at"]) >= day
     assert spending_limits.status()["spent_today_usd"] == 2.0
+
+
+def test_each_attempts_source_survives_many_wakes_and_an_owner_resume_on_real_postgres(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """21 automated attempts of one parked turn, then the owner's message
+    resumes it in place: every attempt's own source is read back from real
+    PostgreSQL, none dropped and none taken from the row's latest source."""
+    from app.core import session_runtime, spending_limits
+    from app.core.config import settings
+    from app.db import base, database, runs, turns
+
+    identity = "attempts-pg-" + uuid4().hex
+    monkeypatch.setattr(settings, "instance_id", identity)
+    sid, profile = "chat-" + uuid4().hex, "profile-" + uuid4().hex
+    database.create_profile(profile, "Attempts", None, {})
+    database.create_session(sid, profile, mode="chat", is_active=True, target_instance_id=identity)
+
+    def lease(n: int) -> str:
+        with base.get_db() as conn:
+            conn.cursor().execute("UPDATE runs SET lease_expires_at=NOW() - INTERVAL '5 minutes'"
+                                  " WHERE session_id=%s AND state='active'", (sid,))
+        return runs.claim_run(sid, f"runner-{n}", 60)["id"]
+
+    first = turns.enqueue_turn(sid, "agent_message", prompt="work", profile_id=profile)
+    current = turns.start_turn(first["id"], run_id=lease(0))
+    started = [current["run_id"]]
+    for n in range(1, 21):
+        assert turns.park_turn(current["id"], ["monitor"])
+        wake = turns.enqueue_turn(sid, "unpark", prompt="next", profile_id=profile)
+        current = turns.start_turn(wake["id"], run_id=lease(n),
+                                   can_resume=session_runtime.SessionRuntime._can_resume_parked)
+        assert current["id"] == first["id"]
+        started.append(current["run_id"])
+    assert turns.park_turn(current["id"], ["monitor"])
+    owner = turns.enqueue_turn(sid, "user", prompt="me", profile_id=profile, person_entered=True)
+    resumed = turns.start_turn(owner["id"], run_id=lease(21),
+                               can_resume=session_runtime.SessionRuntime._can_resume_parked)
+    assert resumed["id"] == first["id"] and resumed["source"] == "user"
+    with base.get_db() as conn:
+        records = spending_limits._attempt_records(conn.cursor(), [first["id"]])
+    assert len(records) == 22
+    for run in started:
+        assert not spending_limits._attempt_person(resumed["source"], resumed["payload"],
+                                                   records[(first["id"], run)])
+    assert spending_limits._attempt_person(resumed["source"], resumed["payload"],
+                                           records[(first["id"], resumed["run_id"])])

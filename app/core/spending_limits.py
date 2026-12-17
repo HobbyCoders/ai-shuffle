@@ -273,20 +273,26 @@ def _attempt_of(key: Any) -> tuple[str | None, str | None]:
     return None, None
 
 
-def _attempt_person(source: Any, payload: Any, run: str | None, started: str | None = None) -> bool:
-    """Whether attempt ``run`` of a turn was a person's input.
+def _attempt_records(cursor: Any, turn_ids: Any) -> dict[tuple[str, str], dict[str, Any]]:
+    """``{(turn, run): record}`` of who started each attempt of ``turn_ids``
+    (``turn_attempt_sources``, written as each attempt starts)."""
+    records: dict[tuple[str, str], dict[str, Any]] = {}
+    for ids in _chunks(sorted({turn for turn in turn_ids if turn})):
+        cursor.execute("SELECT turn_id, run_id, source, human_input FROM turn_attempt_sources"
+                       f" WHERE turn_id IN ({', '.join(['%s'] * len(ids))})", tuple(ids))
+        for row in cursor.fetchall():
+            records[(row["turn_id"], row["run_id"])] = row_to_dict(row)
+    return records
 
-    The row's source and payload are its latest attempt's; every attempt's own
-    is recorded when it starts (``turns._record_attempt``), so a restart that
-    clears the row's run or an owner message resuming it in place loses none.
-    An attempt with no record (no run, or started by an earlier build) is the
-    row's own.
-    """
-    payload = _payload(payload) or {}
-    attempts = payload.get("attempt_sources") if isinstance(payload.get("attempt_sources"), dict) else {}
-    found = attempts.get(run) if run else None
-    if isinstance(found, dict):
-        return _person_input(found.get("source"), found)
+
+def _attempt_person(source: Any, payload: Any, record: dict[str, Any] | None) -> bool:
+    """Whether an attempt was a person's input: its own record (``record``,
+    from :func:`_attempt_records`), which no later change to the turn's row
+    alters, else the row's (an attempt with no run, or started by an earlier
+    build)."""
+    if record is not None:
+        return _person_input(record.get("source"),
+                             {"question_answer_human_input": record.get("human_input")})
     return _person_input(source, payload)
 
 
@@ -312,12 +318,15 @@ def _booked_items(
             f" ul.session_id IN ({marks}) AND ul.created_at >= %s",
             (*chunk, start),
         )
-        for row in cursor.fetchall():
+        rows = cursor.fetchall()
+        records = _attempt_records(cursor, [row["turn_id"] for row in rows if roles.get(row["session_id"])])
+        for row in rows:
             allowed = (watch_turns or {}).get(row["session_id"])
             if allowed is not None and row["turn_id"] not in allowed:
                 continue
             kind = roles.get(row["session_id"])
-            if kind and _attempt_person(row["source"], row["payload"], *_attempt_of(row["settlement_key"])):
+            record = records.get((row["turn_id"], _attempt_of(row["settlement_key"])[0]))
+            if kind and _attempt_person(row["source"], row["payload"], record):
                 continue
             since = tracked.get(row["session_id"])
             booked_at = _utc(row["created_at"])
@@ -408,12 +417,11 @@ def _unbooked_items(
     """``(key, session, cost, at)`` of each paid call an attempt reported and
     never booked: an attempt an app restart cut off, or one whose booking
     never came, once it is no longer the live attempt :func:`_in_flight`
-    counts. Each call counts once (its run and call index). One charge per
-    run: an attempt a booking names (its settlement key's run) is counted by
-    that booking, and a duty run whose
-    event settled (``finish_work``, at its booking or its reservation) is
-    counted by that settlement (``_work_held``). Records without a run id are
-    left to :func:`_in_flight`."""
+    counts. Each call counts once (its run and call index), on the day it was
+    made; an attempt a booking names (its settlement key's run) is counted by
+    that booking instead. A duty run settled without a booking adds only what
+    its settlement exceeds these calls by (``_work_held``). Records without a
+    run id are left to :func:`_in_flight`."""
     roles = roles or {}
     live_runs = {turn["run_id"] for turn in live if turn.get("run_id")}
     items = []
@@ -434,17 +442,13 @@ def _unbooked_items(
             " AND settlement_key IS NOT NULL AND created_at >= %s", (*chunk, start))
         booked = {(row["session_id"], _attempt_of(row["settlement_key"])[0]) for row in cursor.fetchall()}
         cursor.execute(
-            f"SELECT session_id FROM watch_events WHERE session_id IN ({marks}) AND route='work'"
-            " AND status='delivered' AND cost_usd IS NOT NULL", tuple(chunk))
-        settled = {row["session_id"] for row in cursor.fetchall()}
-        cursor.execute(
             "SELECT session_id, run_id, turn_id, payload, created_at FROM session_events WHERE"
             f" session_id IN ({marks}) AND event_type='turn.usage' AND run_id IS NOT NULL"
             " AND created_at >= %s", (*chunk, start))
         events = [row_to_dict(row) for row in cursor.fetchall()
-                  if row["run_id"] not in live_runs and row["session_id"] not in settled
-                  and (row["session_id"], row["run_id"]) not in booked]
+                  if row["run_id"] not in live_runs and (row["session_id"], row["run_id"]) not in booked]
         turn_ids = sorted({event["turn_id"] for event in events if event.get("turn_id")})
+        records = _attempt_records(cursor, turn_ids)
         turns = {}
         for ids in _chunks(turn_ids):
             cursor.execute(f"SELECT id, source, payload FROM turns WHERE id IN ({', '.join(['%s'] * len(ids))})",
@@ -466,7 +470,8 @@ def _unbooked_items(
                 continue
             seen.add((sid, run, usage["model_call_index"]))
             turn = turns.get(event.get("turn_id")) or {}
-            if roles.get(sid) and _attempt_person(turn.get("source"), turn.get("payload"), run):
+            if roles.get(sid) and _attempt_person(turn.get("source"), turn.get("payload"),
+                                                  records.get((event.get("turn_id"), run))):
                 continue
             items.append((f"call:{sid}:{run}:{usage['model_call_index']}", sid, cost, event["created_at"]))
     return items
@@ -500,7 +505,7 @@ def carry_removed(conn: Any, session_id: str, *, deleting: bool) -> int:
     """
     from app.core.orchestration_limits import role
     cursor = conn.cursor()
-    kind = role(session_id)
+    kind = role(session_id, strict=True)
     roles = {session_id: kind} if kind in ("coordinator", "job") else {}
     tracked = {sid: since for sid, since in _tracked(cursor, roles).items() if sid == session_id}
     watch_turns = {}
@@ -550,7 +555,7 @@ def keep_descendant_jobs(conn: Any, session_id: str) -> int:
                  if (_payload(row["payload"]) or {}).get("orchestration_sender") == session_id}
     marked = 0
     for child in sorted(children - {session_id}):
-        if role(child) == "job":
+        if role(child, strict=True) == "job":
             cursor.execute(
                 "INSERT INTO assistant_job_marks (session_id, assistant_id) VALUES (%s,%s)"
                 " ON CONFLICT (session_id) DO NOTHING", (child, assistant_id()))
@@ -585,13 +590,14 @@ def turn_spend(session_id: str, turn_id: str) -> float:
 def _work_held(cursor, tracked, live, start, roles, exclude=None):
     """What duty runs add on top of their sessions' booked and in-flight cost.
 
-    A run admitted or running holds its reservation (the run's cap) from the
-    moment it is admitted, whatever day that was, so runs firing together
-    see each other before any usage lands: it counts at its reservation, or
-    at what its session already counts if that is higher. A delivered run
-    whose usage was never booked counts at the cost it settled at. Never the
-    same dollars twice: only the part above what ``_booked`` and
-    ``_in_flight`` already counted for the run's own session is added.
+    One charge per run, each part on its own day. A run admitted or running
+    holds what is left of its reservation after everything its session has
+    already been counted for (on any day: bookings, its live and unbooked
+    calls, spend kept at a clear or delete), so runs firing together see each
+    other before any usage lands. A delivered run that was never booked
+    settled at its reservation (``duty_runs.finish``): its calls count on the
+    days they were made, and only what the settlement exceeds them by is
+    added, on the day it was admitted. Never the same dollars twice.
 
     ``(held, settled)``: the reservations still held by runs in flight, and
     the settled cost of delivered runs that has no booking, each summed
@@ -616,16 +622,26 @@ def _work_held(cursor, tracked, live, start, roles, exclude=None):
                 continue
             if sid and _booked_or_kept(cursor, sid):
                 continue  # Booked: counted by ``_booked`` (or kept, ``_carried``).
-            settled.append(max(0.0, float(row["cost_usd"])))
+            observed = _observed(cursor, sid, tracked, roles) if sid else 0.0
+            settled.append(max(0.0, float(row["cost_usd"]) - observed))
             continue
         counted = 0.0
         if sid in tracked:
             one = {sid: tracked[sid]}
             own = [turn for turn in live if turn["session_id"] == sid]
-            counted = (_booked(cursor, one, start, roles) + _in_flight(cursor, one, own, roles)
-                       + _unbooked(cursor, one, own, start, roles) + _kept_for(cursor, sid, start))
+            counted = (_booked(cursor, one, _EPOCH, roles) + _in_flight(cursor, one, own, roles)
+                       + _unbooked(cursor, one, own, _EPOCH, roles) + _kept_for(cursor, sid, _EPOCH))
         held.append(max(0.0, float(row["reserved_usd"] or 0) - counted))
     return math.fsum(held), math.fsum(settled)
+
+
+def _observed(cursor, session_id, tracked, roles):
+    """Every unbooked call of ``session_id`` the limits count, on any day: its
+    own records, and those kept when a clear or delete removed them."""
+    total = _unbooked(cursor, {session_id: tracked.get(session_id)}, [], _EPOCH, roles)
+    cursor.execute("SELECT cost_usd FROM assistant_limit_carry WHERE session_id=%s AND key LIKE 'call:%%'",
+                   (session_id,))
+    return total + math.fsum(max(0.0, float(row["cost_usd"] or 0)) for row in cursor.fetchall())
 
 
 def _booked_or_kept(cursor, session_id):

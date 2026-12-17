@@ -22,7 +22,7 @@ import pytest
 from fluid.tools.registry import ToolCtx
 from pytest import MonkeyPatch
 
-from app.core import agent_actions, agent_poster, duty_runs, task_handoff, turn_scheduler
+from app.core import agent_actions, agent_poster, duty_runs, owner_services, task_handoff, turn_scheduler
 from app.core import session_orchestration as orch
 from app.core.session_modes import work_scratch_dir, work_session_id
 from app.db import agent_posts, database, task_runs, turns
@@ -1143,7 +1143,7 @@ async def test_a_task_worker_of_a_deleted_chat_stays_a_job_of_the_limit(
     """A hand-off chat's Task worker spends $0.80 under it. Deleting the chat
     detaches the worker: its role must not go with it, now or for its later
     turns, and nothing is counted twice."""
-    from app.core import orchestration_limits, owner_services
+    from app.core import orchestration_limits
 
     task = await handoff_task(chat)
     [row] = await started_handoffs(task)
@@ -1170,33 +1170,104 @@ async def test_a_task_worker_of_a_deleted_chat_stays_a_job_of_the_limit(
     assert spent_today() == pytest.approx(before + 1.0)
 
 
-async def test_a_delete_that_cannot_keep_the_spend_rolls_back(
-    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
-    monkeypatch: MonkeyPatch,
+@pytest.mark.parametrize("action", ["delete", "clear"])
+async def test_a_failed_identity_read_rolls_back_a_delete_or_clear(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch, action: str,
 ) -> None:
-    """Attribution fails (say, the role read times out): the delete fails and
-    changes nothing, rather than commit losing spend."""
-    from app.core import orchestration_limits, spending_limits
+    """A coordinator chat's principal cannot be read (a timeout below
+    ``role``). That is not "not the owner's": the delete or clear raises and
+    changes nothing, so neither its kept attempt nor its worker's role and
+    spend are lost. Authority checks still fail closed on the same read."""
+    from app.core import orchestration_limits, session_orchestration
+    from app.db import mobile_tool_identity
 
-    task = await handoff_task(chat)
-    [row] = await started_handoffs(task)
-    sid = row["session_id"]
-    finish(sid, turns.start_turn(row["start_turn_id"]), "Done.", 0.4)
+    sid = owner["id"]
+    assert orchestration_limits.role(sid) == "coordinator"
     before = spent_today()
+    cut = turns.enqueue_turn(sid, "agent_message", prompt="Work", profile_id=owner["profile_id"])
+    _turn, run = attempt(sid, cut["id"], "runner-before-restart", call(0.6))
+    restart(run)
+    worker = "worker-of-" + sid
+    database.create_session(worker, owner["profile_id"], title="Worker", parent_session_id=sid,
+                            is_worker=True, hidden=True, target_instance_id=owner_services.assistant_id())
+    work = turns.start_turn(turns.enqueue_turn(worker, "agent_message", prompt="Do it",
+                                               profile_id=owner["profile_id"])["id"])
+    book(worker, work, 0.8)
+    end(work)
+    assert spent_today() == pytest.approx(before + 1.4)
 
     def timed_out(session_id: str) -> Any:
-        raise TimeoutError("role read timed out")
+        raise TimeoutError("identity read timed out")
 
     with monkeypatch.context() as patched:
-        patched.setattr(orchestration_limits, "role", timed_out)
+        patched.setattr(mobile_tool_identity, "read", timed_out)
+        assert session_orchestration.is_owner_session(sid) is False  # Authority: closed, as before.
         with pytest.raises(TimeoutError):
-            database.delete_session(sid)
+            if action == "delete":
+                database.delete_session(sid)
+            else:
+                database.clear_session_conversation(sid)
     assert database.get_session(sid) is not None
-    assert task_runs.booked_usd(sid) == pytest.approx(0.4)
+    assert database.get_session(worker)["parent_session_id"] == sid
     with get_db() as conn:
         c = conn.cursor()
         c.execute("SELECT COUNT(*) AS n FROM assistant_limit_carry WHERE session_id=%s", (sid,))
         assert c.fetchone()["n"] == 0
-    assert spending_limits.status()["spent_today_usd"] == pytest.approx(before)
-    delete_chat(sid)
-    assert spent_today() == pytest.approx(before)
+        c.execute("SELECT COUNT(*) AS n FROM session_events WHERE session_id=%s AND event_type='turn.usage'",
+                  (sid,))
+        assert c.fetchone()["n"] == 1
+    assert spent_today() == pytest.approx(before + 1.4)
+    if action == "delete":
+        assert database.delete_session(sid)
+        assert orchestration_limits.role(worker) == "job"
+    else:
+        database.clear_session_conversation(sid)
+    assert spent_today() == pytest.approx(before + 1.4)
+
+
+def next_run(sid: str, runner: str) -> dict[str, Any]:
+    """A fresh run lease for the chat (the previous one lapsed, as a wake on
+    another pass claims it)."""
+    from app.db import runs
+
+    lapsed = (datetime.now(UTC) - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE runs SET lease_expires_at=%s WHERE session_id=%s AND state='active'",
+                              (lapsed, sid))
+    return runs.claim_run(sid, runner, 60)
+
+
+async def test_every_attempt_keeps_its_source_past_twenty_wakes_and_an_owner_resume(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+) -> None:
+    """21 automated attempts of one parked turn ($0.10 each, woken and parked
+    again) then the owner's message resumes it in place: all $2.10 still
+    counts, the owner's own attempt does not. No attempt's record is dropped."""
+    from app.core import session_runtime
+
+    task = await handoff_task(chat)
+    [row] = await started_handoffs(task)
+    sid = row["session_id"]
+    profile = database.get_session(sid)["profile_id"]
+    before = spent_today()
+    current = turns.start_turn(row["start_turn_id"], run_id=next_run(sid, "runner-0")["id"])
+    for n in range(21):
+        book(sid, current, 0.1)
+        assert turns.park_turn(current["id"], ["monitor"])
+        if n == 20:
+            break
+        wake = turns.enqueue_turn(sid, "unpark", prompt="next", profile_id=profile)
+        current = turns.start_turn(wake["id"], run_id=next_run(sid, f"runner-{n + 1}")["id"],
+                                   can_resume=session_runtime.SessionRuntime._can_resume_parked)
+        assert current["id"] == row["start_turn_id"]
+    assert spent_today() == pytest.approx(before + 2.1)
+    resumed = turns.start_turn(owner_message(sid)["id"], run_id=next_run(sid, "runner-owner")["id"],
+                               can_resume=session_runtime.SessionRuntime._can_resume_parked)
+    assert resumed["id"] == row["start_turn_id"] and resumed["source"] == "user"
+    assert spent_today() == pytest.approx(before + 2.1)
+    book(sid, resumed, 0.5)
+    assert spent_today() == pytest.approx(before + 2.1)
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT COUNT(*) AS n FROM turn_attempt_sources WHERE turn_id=%s", (row["start_turn_id"],))
+        assert c.fetchone()["n"] == 22

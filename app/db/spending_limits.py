@@ -45,6 +45,15 @@ def create_schema(cursor):
                    " ON assistant_limit_carry(assistant_id, booked_at)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_assistant_limit_carry_session"
                    " ON assistant_limit_carry(session_id)")
+    # Who started each attempt of a turn (``turns.start_turn``): one row per
+    # attempt, so the limits count each attempt's spend as background work or
+    # not, whatever later happens to the turn's row (``spending_limits._attempt_person``).
+    cursor.execute("""CREATE TABLE IF NOT EXISTS turn_attempt_sources (
+        turn_id TEXT NOT NULL, run_id TEXT NOT NULL, session_id TEXT NOT NULL,
+        source TEXT, human_input BOOLEAN,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (turn_id, run_id)
+    )""")
     # Chats a deleted coordinator or job started: jobs of the limits for good
     # (``spending_limits.keep_descendant_jobs``).
     cursor.execute("""CREATE TABLE IF NOT EXISTS assistant_job_marks (
