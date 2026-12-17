@@ -1380,6 +1380,9 @@ class HarnessAdapter:
 
             native_ctx.extra["read_media"] = read_clip
             if kind == "openai_responses" and app_session_id:
+                from app.core.pc_surface import DesktopSurface
+
+                native_ctx.extra["primary_turn_surface"] = DesktopSurface(app_session_id, self._engine)
                 self._engine.media_context = media_source(
                     self._engine, app_session_id, options.extra.get("profile_id"),
                     options.extra.get("provider_id"),
@@ -2627,7 +2630,7 @@ class HarnessAdapter:
 
         sid = (getattr(self._options, "extra", None) or {}).get("app_session_id")
         lease = talk_control.current(sid) if sid else None
-        if lease is not None and not lease.paused:
+        if lease is not None and not lease.paused and not getattr(getattr(lease, "call", None), "direct", False):
             blocks.insert(0, (
                 "<system•reminder>Talk & control this PC is active for this turn only. "
                 "Call request_access alone with the exact app names needed and a reason, "
@@ -5563,6 +5566,14 @@ class HarnessAdapter:
             ]
 
         if cls in ("TextDelta", "ThinkingDelta"):
+            if cls == "TextDelta" and self._options:
+                from app.core import talk_control
+
+                sid = (getattr(self._options, "extra", None) or {}).get("app_session_id")
+                if sid and talk_control.voice_activity(sid):
+                    permit = talk_control.current(sid)
+                    if permit:
+                        permit.caption(event.index, event.text)
             self._block_buffers.setdefault(event.index, []).append(event.text)
             self._block_types.setdefault(
                 event.index, "text" if cls == "TextDelta" else "thinking"

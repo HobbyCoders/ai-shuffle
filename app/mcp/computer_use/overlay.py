@@ -5,7 +5,8 @@ AI Shuffle is usually minimized while the agent drives the desktop, so the
 web app. This draws a thin, always-on-top, **click-through** frame around the
 active display (or the granted app window the agent works in, see
 ``frame_for``) plus a small badge, shown only while the agent is acting and
-hidden when control stops or is paused.
+hidden when control stops or is paused. Computer calls instead keep a compact
+status and a short-lived reply on the primary monitor, even between turns.
 
 Implementation notes:
 - Pure stdlib (tkinter); no new dependencies.
@@ -105,6 +106,8 @@ class _OverlayManager:
         self.error = None
         self._geometry = None
         self._hwnd = None
+        self._call = None
+        self._call_failed = False
 
     def start(self) -> None:
         self._thread.start()
@@ -139,7 +142,7 @@ class _OverlayManager:
         self._canvas = tk.Canvas(root, highlightthickness=0, bd=0, bg=_TRANSPARENT_KEY)
         self._canvas.pack(fill="both", expand=True)
         root.update_idletasks()
-        self._apply_clickthrough()
+        self._hwnd = _protect(root)
         self.ready = True
         self._tick()
         root.mainloop()
@@ -158,13 +161,39 @@ class _OverlayManager:
             if self._root is not None:
                 self._root.after(self.POLL_MS, self._tick)
 
+    def _update_call(self, active_session: str | None) -> bool:
+        """Return whether the protected pill replaces this activity's frame."""
+        from app.core import talk_control
+
+        try:
+            call = talk_control.overlay_state()
+            if call and not self._call_failed:
+                if not self._call:
+                    self._call = _CallOverlay(self._root)
+                same = active_session == call["session_id"]
+                self._call.update(call, reserve_badge=bool(active_session and not same))
+                return same
+            if not call:
+                self._call_failed = False
+        except Exception:
+            # Never log a Tcl error containing a reply. Keep the ordinary
+            # safety indicator if Windows can't protect the call window.
+            if not self._call_failed:
+                logger.warning("Computer call overlay unavailable")
+            self._call_failed = True
+        if self._call:
+            self._call.window.destroy()
+            self._call = None
+        return False
+
     def _update(self) -> None:
         from app.mcp.computer_use import activity
 
         snap = activity.snapshot()
         show = bool(snap["active"]) and snap["geometry"] is not None
-
-        if not show:
+        # Poll even between turns; never suppress a different chat's safety frame.
+        in_call = self._update_call(snap["session_id"] if show else None)
+        if not show or in_call:
             if self._visible:
                 self._root.withdraw()
                 self._visible = False
@@ -173,25 +202,13 @@ class _OverlayManager:
         geometry, name = frame_for(snap)
         if not self._visible:
             self._root.deiconify()
-            self._apply_clickthrough()
+            self._hwnd = _protect(self._root)
             self._visible = True
             self._geometry = None
         if geometry != self._geometry:
-            self._position(*geometry)
+            _position(self._hwnd, *geometry)
             self._geometry = geometry
         self._draw(geometry, name, snap)
-
-    def _position(self, left, top, width, height):
-        # Tk negative offsets mean "from the right/bottom edge", not virtual
-        # desktop coordinates. Win32 accepts actual signed physical positions.
-        import ctypes
-        from ctypes import wintypes
-        position = ctypes.windll.user32.SetWindowPos
-        position.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
-                             ctypes.c_int, ctypes.c_int, wintypes.UINT]
-        position.restype = wintypes.BOOL
-        if not position(self._hwnd, -1, left, top, width, height, 0x0010 | 0x0040):
-            raise RuntimeError("Could not position the computer-use overlay")
 
     def _draw(self, geometry: tuple, name: str, snap: dict) -> None:
         left, top, w, h = geometry
@@ -245,39 +262,229 @@ class _OverlayManager:
                 c.create_rectangle(tx-4, ty-11, tx+62, ty+11, fill=_BADGE_BG, outline=_ACCENT)
                 c.create_text(tx+29, ty, text="Agent", fill=_TEXT, font=("Segoe UI", 10, "bold"))
 
-    def _apply_clickthrough(self) -> None:
-        """Make the window ignore mouse input so it never blocks user/agent."""
-        try:
-            import ctypes
-            from ctypes import wintypes
 
-            user32 = ctypes.windll.user32
-            user32.GetParent.argtypes = [wintypes.HWND]
-            user32.GetParent.restype = wintypes.HWND
-            hwnd = user32.GetParent(self._root.winfo_id()) or self._root.winfo_id()
-            self._hwnd = hwnd
-            GWL_EXSTYLE = -20
-            WS_EX_LAYERED = 0x00080000
-            WS_EX_TRANSPARENT = 0x00000020
-            WS_EX_TOOLWINDOW = 0x00000080  # keep off the taskbar / alt-tab
-            WS_EX_NOACTIVATE = 0x08000000
-            user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
-            user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
-            style = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-            ctypes.windll.user32.SetWindowLongW(
-                hwnd, GWL_EXSTYLE,
-                style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+def _position(hwnd: int, left: int, top: int, width: int, height: int) -> None:
+    # Tk negative offsets mean "from the right/bottom edge", not virtual
+    # desktop coordinates. Win32 accepts actual signed physical positions.
+    import ctypes
+    from ctypes import wintypes
+
+    position = ctypes.windll.user32.SetWindowPos
+    position.argtypes = [
+        wintypes.HWND,
+        wintypes.HWND,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.UINT,
+    ]
+    position.restype = wintypes.BOOL
+    if not position(hwnd, -1, left, top, width, height, 0x0010 | 0x0040):
+        raise RuntimeError("Could not position the computer-use overlay")
+
+
+def _protect(window, *, require_exclusion: bool = False) -> int:
+    """Protect the top-level wrapper (not the Tk child) before drawing."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32")
+    user32.GetParent.argtypes = [wintypes.HWND]
+    user32.GetParent.restype = wintypes.HWND
+    hwnd = user32.GetParent(window.winfo_id()) or window.winfo_id()
+    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+    flags = (
+        0x80000 | 0x20 | 0x80 | 0x08000000
+    )  # LAYERED, TRANSPARENT, TOOLWINDOW, NOACTIVATE
+    style = user32.GetWindowLongW(hwnd, -20)
+    user32.SetWindowLongW(hwnd, -20, style | flags)
+    if user32.GetWindowLongW(hwnd, -20) & flags != flags:
+        raise RuntimeError("Could not make the computer-use overlay click-through")
+
+    # Earlier builds interpret WDA_EXCLUDEFROMCAPTURE as a black capture.
+    if sys.getwindowsversion().build >= 19041:
+        user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+        if user32.SetWindowDisplayAffinity(hwnd, 0x11):
+            return hwnd
+        logger.warning("Computer-use overlay could not be excluded from screenshots")
+    if require_exclusion:
+        raise RuntimeError("Could not exclude the call from capture")
+    return hwnd
+
+
+def _primary_work_area() -> tuple[int, int, int, int, float]:
+    """SPI_GETWORKAREA excludes taskbars and always targets the primary display."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32")
+    area = wintypes.RECT()
+    if not user32.SystemParametersInfoW(0x30, 0, ctypes.byref(area), 0):
+        raise RuntimeError("Primary work area unavailable")
+    user32.MonitorFromWindow.restype = wintypes.HANDLE
+    primary = user32.MonitorFromWindow(None, 1)  # MONITOR_DEFAULTTOPRIMARY
+    x, y = wintypes.UINT(), wintypes.UINT()
+    get_dpi = ctypes.WinDLL("shcore").GetDpiForMonitor
+    if get_dpi(wintypes.HANDLE(primary), 0, ctypes.byref(x), ctypes.byref(y)):
+        raise RuntimeError("Primary display DPI unavailable")
+    return (
+        area.left,
+        area.top,
+        area.right - area.left,
+        area.bottom - area.top,
+        x.value / 96,
+    )
+
+
+class _CallOverlay:
+    """One click-through window per call, owned by the existing Tk thread."""
+
+    def __init__(self, root) -> None:
+        import tkinter as tk
+
+        window = self.window = tk.Toplevel(root, bg=_TRANSPARENT_KEY)
+        try:
+            window.withdraw()
+            window.overrideredirect(True)
+            window.attributes("-topmost", True)
+            window.attributes("-transparentcolor", _TRANSPARENT_KEY)
+            self.canvas = tk.Canvas(
+                window, highlightthickness=0, bd=0, bg=_TRANSPARENT_KEY
             )
-            # Keep the border/badge/agent marker out of the model's screenshots.
-            # Earlier builds interpret 0x11 as a black capture, so never use it there.
-            if sys.getwindowsversion().build >= 19041:
-                user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
-                if not user32.SetWindowDisplayAffinity(hwnd, 0x11):
-                    logger.warning("Computer-use overlay could not be excluded from screenshots")
+            self.canvas.pack(fill="both", expand=True)
+            window.update_idletasks()
+            _protect(window, require_exclusion=True)
+            window.deiconify()
+            self.hwnd = _protect(window, require_exclusion=True)
         except Exception:
-            # Input transparency is required, not a cosmetic best effort.
-            self._root.withdraw()
+            window.destroy()
             raise
+        self._check_display = 0.0
+        self._last_reply = None
+        self._expires = 0.0
+        self._painted = None
+        self._geometry = None
+
+    def update(self, call: dict, *, reserve_badge: bool) -> None:
+        from app.mcp.computer_use.safety import escape_available
+
+        now = time.monotonic()
+        if now >= self._check_display:
+            self._area = _primary_work_area()
+            self._check_display = now + 1
+        left, top, width, height, dpi = self._area
+        offset = _BADGE_H if reserve_badge else 0
+        scale = min(dpi, width / 340, (height - offset) / 168)
+        w, h = min(round(460 * scale), width - round(16 * scale)), round(150 * scale)
+        geometry = left + (width - w) // 2, top + offset + round(10 * scale), w, h
+        if geometry != self._geometry:
+            self.canvas.configure(width=w, height=h)
+            _position(self.hwnd, *geometry)
+            self._geometry = geometry
+
+        # Keep only the streaming tail. Idle ticks and status changes must not
+        # bring an expired caption back or keep repainting the same screen.
+        response = call["response"]
+        tail = response[-320:]
+        key = call["session_id"], len(response), tail
+        if key != self._last_reply:
+            self._last_reply = key
+            self._expires = now + 8
+        status = call["status"] + (" · PC audio" if call["pc_audio"] else "")
+        stop = "Esc to stop" if escape_available() else "Stop in AI Shuffle"
+        frame = w, h, scale, status, stop, tail if now < self._expires else ""
+        if frame != self._painted:
+            _paint_call(self.canvas, *frame)
+            self._painted = frame
+
+
+def _rounded(canvas, x, y, w, h, radius, fill) -> None:
+    r = min(radius, h / 2, w / 2)
+    right, bottom = x + w, y + h
+    canvas.create_polygon(
+        (x + r, y), (right - r, y), (right, y), (right, y + r),
+        (right, bottom - r), (right, bottom), (right - r, bottom), (x + r, bottom),
+        (x, bottom), (x, bottom - r), (x, y + r), (x, y),
+        smooth=True,
+        fill=fill,
+        outline="#b6cbea",
+    )
+
+
+def _paint_call(
+    canvas, w: int, h: int, scale: float, status: str, stop: str, reply: str
+) -> None:
+    """Use Tk's actual pixel bounds, including fallback fonts for non-Latin text."""
+
+    def px(n: int) -> int:
+        return round(n * scale)
+
+    canvas.delete("all")
+    mid = w // 2
+    cy = px(19)
+    font = ("Segoe UI", -px(14), "bold")
+    hint = canvas.create_text(0, cy, text=stop, font=font, fill="#902534")
+    label = canvas.create_text(0, cy, font=font, fill="#102c57")
+
+    def width(item) -> int:
+        x0, _, x1, _ = canvas.bbox(item)
+        return x1 - x0
+
+    hint_width = width(hint)
+    text = " ".join(status.split())[:48] or "Control active"
+    canvas.itemconfigure(label, text=text)
+    while width(label) + hint_width + px(88) > w and len(text) > 1:
+        text = text[:-1]
+        canvas.itemconfigure(label, text=text + "…")
+    pill = px(84) + width(label) + hint_width
+    x = mid - pill // 2
+    _rounded(canvas, x, 2, pill, 2 * cy - 4, cy, "#edf5ff")
+    canvas.tag_raise(label)
+    canvas.tag_raise(hint)
+    cx = x + cy
+    for r, color in ((14, "#c7deff"), (11, "#006aff"), (7, "#248bff")):
+        canvas.create_oval(
+            cx - px(r), cy - px(r), cx + px(r), cy + px(r), fill=color, outline=""
+        )
+    canvas.coords(label, x + px(41) + width(label) // 2, cy)
+    canvas.coords(hint, x + pill - px(14) - hint_width // 2, cy)
+    divider = x + pill - hint_width - px(28)
+    canvas.create_line(divider, px(10), divider, px(28), fill="#afc4e4")
+    _rounded(canvas, divider + px(10), cy - px(4), px(8), px(8), px(2), "#dc3545")
+
+    text = " ".join(reply.split())
+    if not text:
+        return
+    caption = canvas.create_text(
+        mid,
+        px(57),
+        anchor="n",
+        width=w - px(36),
+        font=("Segoe UI", -px(16)),
+        fill="#112344",
+    )
+    # Follow the latest words rather than clipping the end of a long reply.
+    start = 0
+    while True:
+        canvas.itemconfigure(caption, text=("…" if start else "") + text[start:])
+        x0, y0, x1, y1 = canvas.bbox(caption)
+        if y1 + px(11) < h or start >= len(text):
+            break
+        # Prefer a word boundary; still advance through unbroken strings.
+        space = text.find(" ", start + 8, start + 24)
+        start = space + 1 if space >= 0 else start + 12
+    _rounded(
+        canvas,
+        x0 - px(14),
+        y0 - px(10),
+        x1 - x0 + px(28),
+        y1 - y0 + px(20),
+        px(15),
+        "#ffffff",
+    )
+    canvas.tag_raise(caption)
 
 
 def _blend(hex_a: str, hex_b: str, t: float) -> str:

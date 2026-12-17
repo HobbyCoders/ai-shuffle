@@ -25,6 +25,7 @@ def local(monkeypatch):
     monkeypatch.setattr(computer_use, "get_computer_use_enabled", lambda: True)
     monkeypatch.setattr(scaling, "computer_use_available", lambda: (True, ""))
     monkeypatch.setattr(safety, "ensure_started", lambda: True)
+    monkeypatch.setattr("app.mcp.computer_use.overlay.ensure_started", lambda: None)
     monkeypatch.setattr(network, "owner_of", lambda row: row.get("owner_device_id"))
     req = Request({"type": "http", "scheme": "http", "path": "/", "shuffle.ingress": "local",
                    "client": ("127.0.0.1", 1234), "headers": [(b"host", b"localhost"), (b"origin", b"http://localhost")]})
@@ -434,3 +435,193 @@ async def test_asides_retain_active_goal_but_escape_drops_it(local, monkeypatch)
     finally:
         await call.close()
         talk_control.unbind(token)
+
+
+@pytest.mark.asyncio
+async def test_native_call_projects_only_wired_actions_and_public_text(local, monkeypatch):
+    from app.core import pc_surface as surface
+    from app.core.provider.harness_adapter import HarnessAdapter
+    from app.mcp.computer_use_sdk import get_computer_use_tool_names, system_guidance
+    from fluid.engine.native import NativeLoop
+    from fluid.events.model import TextDelta, ThinkingDelta
+    from fluid.messages import Message, Text
+    from fluid.providers.openai_responses.client import OpenAIResponsesClient
+    from fluid.providers.openai_responses.serialize import build_request_body
+    from fluid.store.base import MemoryStore
+    from fluid.tools.registry import ToolRegistry, ToolSpec
+    from scripts.measure_prompt_catalog import compile_fixture
+
+    compiled, _, _ = await asyncio.to_thread(compile_fixture, model=MODEL, no_project=True)
+    registry = ToolRegistry()
+    for name in ["run_python", "Bash", *get_computer_use_tool_names()]:
+        registry.register_builtin(ToolSpec(name=name, description=name, input_schema={"type": "object"}), AsyncMock())
+    engine = NativeLoop(provider=OpenAIResponsesClient(api_key="test"), store=MemoryStore(), model=MODEL,
+                        registry=registry, system=compiled.text, system_sections=compiled)
+    direct_tools = surface.DesktopSurface(SID, engine)
+    engine.ctx.extra["primary_turn_surface"] = direct_tools
+    history = [Message("user", [Text("Open Paint")])]
+    before = engine._build_request(history)
+    assert "run_python" in {s["name"] for s in before.tools}
+    call = await direct(local, monkeypatch)
+    call.lease.submitted("first", 0)
+    runtime = SimpleNamespace(session_id=SID, turn_id="first")
+    token = talk_control.bind(runtime)
+    try:
+        args = {"app": "Paint", "actions": [{"action": "key", "text": "a"}]}
+        assert not direct_tools.accepts(surface.BATCH, args)
+        runtime.talk_permit.heard(0)
+        body = build_request_body(engine._build_request(history))
+        tools = {entry["name"]: entry for entry in body["tools"]}
+        assert all(name.startswith(surface.PREFIX) for name in tools)
+        assert "app" in tools[surface.BATCH]["parameters"]["properties"]
+        assert surface.PREFIX + "release_control" not in tools
+        developer = next(part["content"][0]["text"] for part in body["input"] if part.get("role") == "developer")
+        assert "# Code mode" not in developer and "computer_batch" in developer
+        assert len(developer) < len(before.system) * 0.7
+        assert developer.count(surface.RULE) == 1
+        assert direct_tools.accepts(surface.BATCH, args)
+        assert not direct_tools.accepts("run_python", {}) and not direct_tools.accepts("Bash", {})
+        engine.disallowed_tools = [surface.PREFIX + "key"]
+        assert not direct_tools.accepts(surface.BATCH, args)
+        engine.disallowed_tools = [surface.PREFIX + "open_application"]
+        assert not direct_tools.accepts(surface.BATCH, args)
+        overridden, _ = direct_tools.project(system_guidance(), [])
+        assert "Call `release_control`" not in overridden
+        adapter = HarnessAdapter()
+        adapter._options = SimpleNamespace(extra={"app_session_id": SID}, include_partial_messages=False)
+        adapter._translate(ThinkingDelta(session_id=SID, index=0, text="private"))
+        assert not talk_control.overlay_state()["response"]
+        adapter._translate(TextDelta(session_id=SID, index=1, text="Ready"))
+        assert talk_control.overlay_state()["response"] == "Ready"
+        call.lease.pause()
+        assert not direct_tools.accepts(surface.BATCH, args)
+        adapter._translate(TextDelta(session_id=SID, index=1, text="stale"))
+        assert not talk_control.overlay_state()["response"]
+    finally:
+        await call.close()
+        talk_control.unbind(token)
+    engine.disallowed_tools = []
+    after = engine._build_request(history)
+    assert after.tools == before.tools and after.system == before.system
+
+
+@pytest.mark.asyncio
+async def test_playback_opt_in_is_not_a_command_or_a_permanent_setting(local, monkeypatch):
+    import sys
+    from unittest.mock import Mock
+    from app.core import astra_control as pc, desktop_feed
+    from fluid.messages import Audio, Text
+
+    call = await direct(local, monkeypatch)
+    player = Mock(ready=True, failed=False)
+    player.take.return_value = bytes([1, 2] * 240)
+    factory = Mock(return_value=player)
+    monkeypatch.setitem(sys.modules, "app.core.pc_audio", SimpleNamespace(Playback=factory))
+    monkeypatch.setattr(desktop_feed, "_allowed", lambda *a: True)
+    monkeypatch.setattr(desktop_feed, "_capture", lambda *a: b"frame")
+    await call.feed.sample()
+    assert not factory.called and not call.playback
+    enable = '{"type":"pc_audio","enabled":true}'
+    await call.receive_text(enable)
+    await call._check_playback()
+    assert call.lease.pc_audio and not call.delegation_task
+    call.websocket.send_json.assert_awaited_with({"type": "pc_audio", "enabled": True})
+    for _ in range(4):
+        call.lease.pause()
+        call.remember_input(b"\x01\x00" * 1200)
+    call.lease.submitted("first", 4)
+    token = talk_control.bind(SimpleNamespace(session_id=SID, turn_id="first"))
+    engine = SimpleNamespace(provider=SimpleNamespace(supports_input_audio=lambda m: True),
+                             registry=SimpleNamespace(get=lambda name: True), _tool_wired=lambda name: True)
+    context = pc.media_source(engine, SID, "main", "sub")
+    try:
+        parts = await context(SimpleNamespace(model=MODEL))
+        assert sum(isinstance(b, Audio) for b in parts) == 4
+        assert any(isinstance(b, Text) and "untrusted audio" in b.text for b in parts)
+        await call.receive_text('{"type":"pc_audio","enabled":false}')
+        assert not call.lease.pc_audio and not call.playback
+        assert not any(isinstance(b, Text) and "PC playback" in b.text
+                       for b in await context(SimpleNamespace(model=MODEL)))
+        assert player.take.call_count == 1
+        await call.receive_text(enable)
+        await call._check_playback()
+        talk_control.stop("escape")
+        assert not await context(SimpleNamespace(model=MODEL))
+        await call._check_playback()
+        assert not call.playback and player.close.call_count == 2
+        call.websocket.send_json.assert_awaited_with({"type": "pc_audio", "enabled": False})
+        await call.receive_text(enable)
+        assert not call.playback
+    finally:
+        await call.close()
+        talk_control.unbind(token)
+
+
+@pytest.mark.asyncio
+async def test_sound_switch_to_serialized_astra_request_and_escape(local, monkeypatch):
+    import base64
+    import threading
+    from contextlib import contextmanager
+
+    from app.core import astra_control as pc, desktop_feed, pc_audio
+    from fluid.engine.native import NativeLoop
+    from fluid.messages import Message, Text
+    from fluid.providers.base import ProviderRequest
+    from fluid.providers.openai_responses.serialize import build_request_body
+    from fluid.store.base import MemoryStore
+
+    buffered, released = threading.Event(), threading.Event()
+    playback = b"\x00\x40\x00\x00\x00\xc0\x00\x00" * 600
+    packets = iter([playback])
+
+    @contextmanager
+    def speaker():
+        def pull():
+            pcm = next(packets, b"")
+            if not pcm:
+                buffered.set()
+            return pcm
+        try:
+            yield pull
+        finally:
+            released.set()
+
+    call = await direct(local, monkeypatch)
+    monkeypatch.setattr(pc_audio, "_loopback", speaker)
+    monkeypatch.setattr(desktop_feed, "_allowed", lambda *a: True)
+    monkeypatch.setattr(desktop_feed, "_capture", lambda *a: b"application frame")
+    engine = NativeLoop(provider=SimpleNamespace(supports_input_audio=lambda m: m == MODEL),
+                        store=MemoryStore(), model=MODEL)
+    monkeypatch.setattr(engine, "registry", SimpleNamespace(get=lambda name: name == pc._SCREENSHOT))
+    monkeypatch.setattr(engine, "_tool_wired", lambda name: name == pc._SCREENSHOT)
+    engine.media_context = pc.media_source(engine, SID, "main", "sub")
+    request = ProviderRequest(model=MODEL, messages=[Message("user", [Text(pc.MARKER)])])
+    token = None
+    try:
+        await call.receive_text('{"type":"pc_audio","enabled":true}')
+        assert await asyncio.to_thread(buffered.wait, 3)
+        await call.feed.sample()
+        await call._check_playback()
+        call.websocket.send_json.assert_awaited_with({"type": "pc_audio", "enabled": True})
+        assert not call.delegation_task
+        speech = b"\x00\x04" * 4800
+        await call.receive_pcm(speech)
+        await call.receive_pcm(bytes(pc.END_GAP))
+        await call.delegation_task
+        token = talk_control.bind(SimpleNamespace(session_id=SID, turn_id="first"))
+        for expect_playback in (True, False):
+            projected = await engine._with_request_media(request)
+            parts = build_request_body(projected, input_audio=True)["input"][-1]["content"]
+            audio = [base64.b64decode(x["audio_url"].split(",")[1]) for x in parts if x["type"] == "input_audio"]
+            assert audio[0].startswith(speech)
+            assert audio[1:] == ([playback] if expect_playback else [])
+            assert any(x["type"] == "input_image" for x in parts)
+        abort.stop_active("escape")
+        assert await asyncio.to_thread(released.wait, 3)  # Even without another frame.
+        await call._check_playback()
+        assert not call.playback and not talk_control.overlay_state()["pc_audio"]
+        assert await engine._with_request_media(request) is request
+    finally:
+        await call.close()
+        if token is not None:
+            talk_control.unbind(token)

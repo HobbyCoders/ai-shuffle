@@ -82,6 +82,8 @@ export interface VoiceCallStoreState {
 	sessionId: string | null;
 	/** Explicit for this call only; never inherited from session metadata. */
 	computerControl?: boolean;
+	/** Only the current control socket can confirm sharing. Absent means off. */
+	pcAudio?: 'starting' | 'on' | 'stopping' | 'stopped' | 'unavailable';
 	status: VoiceCallStatus;
 	micMuted: boolean;
 	agentMuted: boolean;
@@ -832,6 +834,18 @@ function setMicMuted(muted: boolean): void {
 	patch({ micMuted: muted });
 }
 
+export function togglePcAudio(): void {
+	const call = get(voiceCallState);
+	if (call.status !== 'live' || !call.computerControl || call.model !== ASTRA_CONTROL_MODEL
+		|| call.pcAudio === 'starting' || call.pcAudio === 'stopping') return;
+	const enable = call.pcAudio !== 'on';
+	if (audioStream?.setPcAudio(enable)) {
+		patch({ pcAudio: enable ? 'starting' : 'stopping' });
+	} else {
+		showCallNotice('Could not change PC sound sharing. End the call to stop sharing.');
+	}
+}
+
 export function toggleMic(): void {
 	setMicMuted(!get(voiceCallState).micMuted);
 }
@@ -940,6 +954,15 @@ export async function startCall(
 					}
 					if (!audioStream) return;
 					patch(active ? { status: 'reconnecting', agentSpeaking: false } : { status: 'live' });
+				},
+				pcAudio: enabled => {
+					if (myGeneration !== generation || !computerControl || cred.model !== ASTRA_CONTROL_MODEL) return;
+					const previous = get(voiceCallState).pcAudio;
+					// A failed start or spontaneous stop must not look like a user toggle.
+					if (enabled) patch({ pcAudio: 'on' });
+					else if (previous === 'starting') patch({ pcAudio: 'unavailable' });
+					else if (previous === 'on') patch({ pcAudio: 'stopped' });
+					else patch({ pcAudio: undefined });
 				},
 				micHealth: ok => { if (myGeneration === generation) patch({ micProblem: !ok }); },
 				// Streamed engines have no client-side VAD events: the meter and

@@ -1450,7 +1450,7 @@ class SessionRuntime:
                 # Invalidate workers that outlived cancellation before re-arming.
                 if self._owns_admission():
                     from app.mcp.computer_use import abort as cu_abort
-                    cu_abort.request_stop(sid, reason="completed")
+                    cu_abort.complete_turn(sid, getattr(self, "talk_permit", None))
             # Cancelling execute() must not cancel this, and neither may it hurry
             # it: a write still being re-sent needs the lease it was fenced on.
             async def release() -> None:

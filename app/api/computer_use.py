@@ -56,6 +56,7 @@ class StatusResponse(BaseModel):
     missing: list[str] = []  # packages to install, when that is the cause
     enabled: bool
     active: bool = False               # desktop control is owned by a chat
+    voice_control: bool = False
     display: Optional[int] = None      # which monitor it's acting on (when active)
     display_label: Optional[str] = None  # human label, e.g. "Display 1 · 3440×1440 (primary)"
     action: Optional[str] = None
@@ -121,6 +122,8 @@ async def get_status(token: str = Depends(require_auth)) -> StatusResponse:
     """
     available, reason = computer_use_available()
     found = None if available else last_availability(reason)
+    from app.core import talk_control
+
     snap = activity.snapshot()
     label = None
     apps = list(access.info(snap["session_id"])["apps"]) if snap["active"] else []
@@ -135,6 +138,7 @@ async def get_status(token: str = Depends(require_auth)) -> StatusResponse:
         missing=list(found.missing) if found else [],
         enabled=await run_sync(get_computer_use_enabled),
         active=bool(snap["active"]),
+        voice_control=talk_control.voice_activity(snap["session_id"]),
         display=snap["display"],
         display_label=label,
         action=snap["action"], busy=snap["busy"], cursor=snap["cursor"], geometry=snap["geometry"],
