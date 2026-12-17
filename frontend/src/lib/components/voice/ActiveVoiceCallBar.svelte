@@ -16,6 +16,7 @@
 	 * (voiceCallNative.ts): it keeps the call alive behind the lock screen.
 	 */
 	import { onMount, tick } from 'svelte';
+	import PcSoundButton from './PcSoundButton.svelte';
 	import { Mic, MicOff, PhoneOff, Volume2, VolumeX, ArrowUpRight, GripVertical, PictureInPicture2, Undo2 } from 'lucide-svelte';
 	import { activeSession } from '$lib/stores/active-session';
 	import { layout } from '$lib/stores/layout.svelte';
@@ -208,6 +209,8 @@
 			<button aria-label={call.agentMuted ? 'Unmute speaker' : 'Mute speaker'} aria-pressed={call.agentMuted} onclick={toggleAgent}>
 				{#if call.agentMuted}<VolumeX size={18} />{:else}<Volume2 size={18} />{/if}
 			</button>
+		{:else if call.status === 'live'}
+			<PcSoundButton />
 		{/if}
 		{#if popout}
 			<button aria-label="Pop out call controls" title="Keep the call controls on top of other apps" onclick={popOut}><PictureInPicture2 size={18} /></button>
