@@ -90,11 +90,17 @@ class DesktopFeed:
         while self.frames and start - self.frames[0][0] > WINDOW:
             self.frames.popleft()
 
-    async def run(self):
+    async def run(self, after_sample=None):
         while not self.closed:
             start = time.monotonic()
             await self.sample()
-            await asyncio.sleep(max(0.02, PERIOD - (time.monotonic() - start)))
+            if after_sample is not None:
+                await after_sample()
+            # While speech or work is in flight, halve the wait for the next
+            # visual update. Keep the same bounded ring and request budget.
+            lease = self.call.lease
+            period = PERIOD / 2 if lease.running or lease.pending or self.call.buffer else PERIOD
+            await asyncio.sleep(max(0.02, period - (time.monotonic() - start)))
 
     async def take(self):
         from fluid.messages import Image, Text

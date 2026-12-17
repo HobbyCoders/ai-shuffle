@@ -368,7 +368,11 @@ async def delegate_to_selected_model(session_id: str, transcript: str, on_submit
     if binding.get("model") in (*LIVE_MODELS, GROK_MODEL, SUPERGROK_MODEL, CODEX_MODEL):
         options = validate_options(binding["model"], binding.get("options") or {})
         instructions = options["delegation_instructions"] or DELEGATION_INSTRUCTIONS
-    if lease is not None:
+    if direct_provider:
+        # The desktop rules live on this turn's native surface. Don't replay
+        # them with each queued utterance, especially after the call ends.
+        instructions = "Follow the latest input on this call. If it is missing, wait for the caller."
+    elif lease is not None:
         instructions += "\n\n" + lease.instructions
     # Submit to the SAME session: reuse its history/client and normal queue,
     # approval, stop, placement and model-switch semantics. No worker creation.
@@ -1382,6 +1386,11 @@ class VoiceStream:
         if len(raw.encode("utf-8")) > MAX_TEXT_BYTES * 6 + MAX_TEXT_UPLOAD_BYTES + 512:
             raise ValueError("Voice text frame is too large.")
         event = json.loads(raw)
+        if (isinstance(event, dict) and set(event) == {"type", "enabled"}
+                and event["type"] == "pc_audio" and isinstance(event["enabled"], bool)
+                and getattr(self.lease, "direct", False)):
+            await self.set_pc_audio(event["enabled"])
+            return
         if isinstance(event, dict) and set(event) == {"type", "stats"} and event["type"] == "client_stats":
             # The browser's playback and microphone figures, for the health log only.
             self.client_stats = sanitize_client_stats(event["stats"])

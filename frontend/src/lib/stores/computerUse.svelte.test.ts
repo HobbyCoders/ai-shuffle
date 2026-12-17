@@ -17,7 +17,10 @@ vi.mock('$lib/api/computerUse', () => ({
 }));
 vi.mock('$lib/stores/notifications', () => ({ notify: vi.fn() }));
 
-import { computerUse } from './computerUse.svelte';
+import { get } from 'svelte/store';
+import { notify } from '$lib/stores/notifications';
+import { voiceCallState } from '$lib/services/voiceCall';
+import { computerUse, stopNotice } from './computerUse.svelte';
 
 function status(available: boolean, enabled = false) {
 	return {
@@ -51,6 +54,38 @@ beforeEach(() => {
 });
 
 describe('computerUse emergency stop', () => {
+	it('keeps safety controls unless this client has its own PC call End button', async () => {
+		const idle = get(voiceCallState);
+		const activity = { ...status(true, true), active: true };
+		getStatus.mockResolvedValue({ ...activity, voice_control: true });
+		try {
+			voiceCallState.set({ ...idle, status: 'live', computerControl: true, sessionId: 'call' });
+			vi.mocked(notify).mockClear();
+			await computerUse.refresh();
+			expect(computerUse.active).toBe(true);
+			expect(computerUse.showControls).toBe(false);
+			expect(notify).not.toHaveBeenCalled();
+			getStatus.mockResolvedValueOnce(activity);
+			await computerUse.refresh();
+			expect(computerUse.showControls).toBe(true);
+			expect(notify).toHaveBeenCalledOnce();
+			await computerUse.refresh();
+			voiceCallState.set(idle);
+			await computerUse.refresh();
+			expect(computerUse.showControls).toBe(true);
+			expect(notify).toHaveBeenCalledTimes(2);
+		} finally {
+			voiceCallState.set(idle);
+		}
+	});
+
+	it('distinguishes a normal call end from an emergency stop', () => {
+		expect(stopNotice('call_ended')).toBeNull();
+		for (const reason of ['escape', 'disabled', 'interrupt:user_stop', 'permission_loss']) {
+			expect(stopNotice(reason)).not.toBeNull();
+		}
+	});
+
 	it('updates display and cursor from the same status snapshot', async () => {
 		getStatus.mockResolvedValue({ ...status(true, true), active: true, display: 2,
 			display_label: 'Display 2 · 2560×1600', cursor: [-100, 200], action: 'left_click',

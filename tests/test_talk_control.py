@@ -24,6 +24,7 @@ def local(monkeypatch):
     monkeypatch.setattr(computer_use, "get_computer_use_enabled", lambda: True)
     monkeypatch.setattr(scaling, "computer_use_available", lambda: (True, ""))
     monkeypatch.setattr(safety, "ensure_started", lambda: True)
+    monkeypatch.setattr("app.mcp.computer_use.overlay.ensure_started", lambda: None)
     monkeypatch.setattr(network, "owner_of", lambda row: row.get("owner_device_id"))
     request = Request({"type": "http", "scheme": "http", "path": "/", "shuffle.ingress": "local",
                        "client": ("127.0.0.1", 1234), "headers": [(b"host", b"localhost"),
@@ -245,3 +246,75 @@ async def test_only_plain_application_names(local, bad):
         assert not lease.apps
     finally:
         control.unbind(token)
+
+
+@pytest.mark.asyncio
+async def test_call_keeps_overlay_and_input_ownership_between_requests(local, monkeypatch):
+    from app.mcp.computer_use import activity, overlay
+    from unittest.mock import Mock
+
+    started = Mock()
+    monkeypatch.setattr(overlay, "ensure_started", started)
+    monkeypatch.setattr(activity, "_sessions", {})
+    monkeypatch.setattr(activity, "_last_stop", None)
+    abort.resume(SID)
+    lease = await control.start(local, ROW)
+    lease.direct = True
+    try:
+        assert control.overlay_state()["status"] == "Listening"
+        for turn in ("first", "second"):
+            lease.pause()
+            lease.submitted(turn, lease.revision)
+            live = runtime(turn)
+            token = control.bind(live)
+            try:
+                permit = live.talk_permit
+                permit.heard(lease.revision)
+                if turn == "first":
+                    permit.grant(["Paint"])
+                assert permit.info()["apps"] == ["Paint"]
+                activity.record(1, session_id=SID, action="type")
+                generation = abort.generation(SID)
+                permit.caption(0, "Done")
+                permit.caption(0, ".")
+            finally:
+                control.unbind(token)
+            abort.complete_turn(SID, permit)
+            assert permit.paused and abort.generation(SID) != generation
+            assert not abort.is_stopped(SID)
+            assert activity.active_sessions() == [SID] and not activity.snapshot()["busy"]
+            assert control.overlay_state()["response"] == "Done."
+            assert control.overlay_state()["status"] == "Listening"
+            permit.caption(0, "late text")
+            assert control.overlay_state()["response"] == "Done."
+        started.assert_called_once()
+        abort.stop_active("escape")
+        assert not activity.active_sessions() and abort.is_stopped(SID)
+        assert not lease.apps and not control.overlay_state()["response"]
+    finally:
+        lease.close()
+    assert control.overlay_state() is None
+
+
+@pytest.mark.asyncio
+async def test_idle_hangup_releases_desktop_and_ordinary_turn_still_stops(local, monkeypatch):
+    from app.mcp.computer_use import activity, overlay
+
+    monkeypatch.setattr(overlay, "ensure_started", lambda: None)
+    monkeypatch.setattr(activity, "_sessions", {})
+    monkeypatch.setattr(activity, "_last_stop", None)
+    lease = await control.start(local, ROW)
+    lease.submitted("first", 0)
+    task = runtime()
+    token = control.bind(task)
+    abort.resume(SID)
+    activity.record(1, session_id=SID)
+    control.unbind(token)
+    abort.complete_turn(SID, task.talk_permit)
+    assert activity.snapshot()["active"]
+    lease.close()
+    assert not activity.snapshot()["active"] and abort.is_stopped(SID)
+    abort.resume(SID)
+    activity.record(1, session_id=SID)
+    abort.complete_turn(SID, None)
+    assert not activity.snapshot()["active"] and abort.stop_reason(SID) == "completed"

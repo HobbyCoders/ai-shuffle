@@ -2,15 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
 const api = vi.hoisted(() => ({ prepareConversationCall: vi.fn(), mintVoiceSecret: vi.fn(), attachVoiceCall: vi.fn(), hangupVoiceCall: vi.fn(), getVoiceCallState: vi.fn() }));
 vi.mock('$lib/api/voice', () => api);
-const streamed = vi.hoisted(() => ({ close: vi.fn(), muteInput: vi.fn(), muteOutput: vi.fn(), sendText: vi.fn() }));
-const streamHandlers = vi.hoisted(() => ({ current: null as null | { closed(message: string | null, reason: string): void; reconnecting?(active: boolean): void; micHealth?(ok: boolean): void; reacquireMic?(refreshSignal?: AbortSignal): Promise<MediaStream> } }));
+const streamed = vi.hoisted(() => ({ close: vi.fn(), muteInput: vi.fn(), muteOutput: vi.fn(), setPcAudio: vi.fn(), sendText: vi.fn() }));
+const streamHandlers = vi.hoisted(() => ({ current: null as null | { closed(message: string | null, reason: string): void; reconnecting?(active: boolean): void; micHealth?(ok: boolean): void; pcAudio(enabled: boolean): void; reacquireMic?(refreshSignal?: AbortSignal): Promise<MediaStream> } }));
 vi.mock('./voiceAudioStream', () => ({
 	openVoiceAudioStream: vi.fn(async (_session: string, _mic: unknown, handlers: typeof streamHandlers.current) => {
 		streamHandlers.current = handlers;
 		return streamed;
 	}),
 }));
-import { startCall, startCallForSession, hangup, showCallNotice, voiceCallState, sendVoiceText, reconcileVoiceCall, confirmCallReplacement, toggleMic, STREAM_RECONNECT_BACKOFF_MS, STREAM_RECONNECT_WINDOW_MS, STREAM_MAX_RESTORES } from './voiceCall';
+import { startCall, startCallForSession, hangup, showCallNotice, voiceCallState, sendVoiceText, reconcileVoiceCall, confirmCallReplacement, toggleMic, togglePcAudio, STREAM_RECONNECT_BACKOFF_MS, STREAM_RECONNECT_WINDOW_MS, STREAM_MAX_RESTORES } from './voiceCall';
 
 let channel: EventTarget & { send: ReturnType<typeof vi.fn>; readyState: string; close: ReturnType<typeof vi.fn> };
 let track: { enabled: boolean; stop: ReturnType<typeof vi.fn> };
@@ -191,6 +191,30 @@ describe('voice owner lifecycle', () => {
 		expect(get(voiceCallState)).toMatchObject({ sessionId: 'owner', status: 'ended', error: null, endReason: 'provider-closed' });
 		expect(api.hangupVoiceCall).toHaveBeenCalledWith('owner', 'provider-closed');
 		expect(console.info).toHaveBeenCalledWith('[voice] call ended:', 'provider-closed');
+	});
+	it('keeps sound opt-in local to one direct Astra control socket, even on the same chat', async () => {
+		const start = async (model: string) => {
+			api.prepareConversationCall.mockResolvedValueOnce({ client_secret: '', model });
+			await startCallForSession('owner', { attach: true, computerControl: true });
+		};
+		await start('gpt-live-1');
+		togglePcAudio();
+		expect(streamed.setPcAudio).not.toHaveBeenCalled();
+		await hangup();
+		await start('gpt-6.3-astra');
+		const socket = streamHandlers.current!;
+		streamed.setPcAudio.mockReturnValue(true);
+		togglePcAudio();
+		togglePcAudio();
+		expect(streamed.setPcAudio.mock.calls).toEqual([[true]]);
+		expect(get(voiceCallState).pcAudio).toBe('starting');
+		socket.pcAudio(true);
+		expect(get(voiceCallState).pcAudio).toBe('on');
+		await hangup();
+		await start('gpt-6.3-astra');
+		socket.pcAudio(true);
+		expect(get(voiceCallState).pcAudio).toBeUndefined();
+		expect(streamed.setPcAudio).toHaveBeenCalledOnce();
 	});
 	it('streams typed corrections to direct Astra without WebRTC, attachments or a reconnect', async () => {
 		const { openVoiceAudioStream } = await import('./voiceAudioStream');

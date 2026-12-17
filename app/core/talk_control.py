@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import sys
+import time
 from contextvars import ContextVar
 from threading import RLock
 
@@ -58,7 +59,7 @@ async def capability(request) -> dict:
 async def start(request, row: dict) -> Lease:
     from app.core import owner_auth
     from app.db.async_database import run_sync
-    from app.mcp.computer_use import safety
+    from app.mcp.computer_use import overlay, safety
 
     global _call
     owner_auth.same_origin(request)
@@ -69,6 +70,7 @@ async def start(request, row: dict) -> Lease:
         raise HTTPException(403, reason)
     if not await run_sync(safety.ensure_started):
         raise HTTPException(409, "The desktop stop shortcut is unavailable.")
+    await run_sync(overlay.ensure_started)
     with _lock:
         if _call is not None:
             raise HTTPException(409, "End the other computer call first.")
@@ -96,6 +98,10 @@ class Lease:
         # Direct audio is delivered transiently, after the queue's text marker.
         self.direct = False
         self.last_stop = -1
+        self.pc_audio = False
+        self.response = ""
+        self.response_at = 0.0
+        self.owns_desktop = False
 
     def recording(self, epoch: int) -> bool:
         with _lock:
@@ -122,6 +128,7 @@ class Lease:
             if self is not _call:
                 return
             self.revision += 1
+            self.response = ""
             running = self.running is not None
         # Never hold the registry lock while acquiring the native input guard.
         if running:
@@ -141,8 +148,10 @@ class Lease:
             _call = None
             self.apps.clear()
             self.pending.clear()
-            running = self.running is not None
-        if running:
+            self.response = ""
+            self.pc_audio = False
+            release = self.running is not None or self.owns_desktop
+        if release:
             abort.request_stop(self.session_id, reason="call_ended")
 
 
@@ -153,6 +162,18 @@ class Permit:
         self.call = call
         self.revision = revision
         self.heard_revision = None
+        self._caption_block = None
+
+    def caption(self, index: int, delta: str) -> None:
+        """Only public text of the current response, never reasoning or tool output."""
+        with _lock:
+            if self.paused:
+                return
+            if index != self._caption_block:
+                self._caption_block = index
+                self.call.response = ""
+            self.call.response = (self.call.response + delta)[-512:]
+            self.call.response_at = time.monotonic()
 
     @property
     def paused(self) -> bool:
@@ -202,6 +223,9 @@ def bind(runtime):
             revision = _call.pending.pop(runtime.turn_id, None)
             if revision is not None:
                 permit = _call.running = Permit(_call, revision)
+                _call.owns_desktop = True
+            else:
+                _call.owns_desktop = False
         runtime.talk_permit = permit
         return _context.set((sid, permit))
 
@@ -246,6 +270,33 @@ def delivered(runtime, row_id: str) -> None:
             permit.revision = revision
 
 
+def continues(permit: Permit | None) -> bool:
+    with _lock:
+        return bool(permit and _call is permit.call and _call.owns_desktop
+                    and permit.revision > _call.last_stop)
+
+
+def voice_activity(session_id: str | None) -> bool:
+    with _lock:
+        return bool(_call and _call.session_id == session_id and _call.owns_desktop)
+
+
+def overlay_state() -> dict | None:
+    """The native indicator belongs to the call, not a short-lived tool or turn."""
+    with _lock:
+        call = _call
+        if not call:
+            return None
+        status = "Listening"
+        if call.last_stop == call.revision:
+            status = "Stopped"
+        elif call.pending or (call.running and not call.running.awaiting_speech):
+            status = "Working"
+        response = call.response if time.monotonic() - call.response_at < 10 else ""
+        return {"session_id": call.session_id, "status": status,
+                "response": response, "pc_audio": call.pc_audio}
+
+
 def stop(reason: str) -> None:
     """Stop this job, not the conversation. A new ask needs a new runtime."""
     with _lock:
@@ -254,6 +305,9 @@ def stop(reason: str) -> None:
             return
         call.revision += 1
         call.last_stop = call.revision
+        call.response = ""
+        call.pc_audio = False
+        call.owns_desktop = False
         call.apps.clear()
         call.pending.clear()
         running = call.running
