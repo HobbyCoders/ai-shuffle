@@ -7041,7 +7041,8 @@ class NativeLoop(BackgroundLifecycleMixin):
             return await self._finish_tool(
                 sid, turn_id, name, tool_use_id,
                 ToolOutcome(
-                    text=(self.ctx.extra.get("tool_surface_denial")
+                    text=((surface.denial() if surface is not None else None)
+                          or self.ctx.extra.get("tool_surface_denial")
                           or f"tool not available in this session: {name}"), is_error=True
                 ),
                 input=input,

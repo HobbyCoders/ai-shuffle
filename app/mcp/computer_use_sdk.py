@@ -332,6 +332,9 @@ _TRUNCATED = {
 # Factory
 # ---------------------------------------------------------------------------
 
+CALL_PAUSED = "Computer control paused or ended. Stop and wait for the user's next instruction."
+
+
 def _direct_call(lease: Any) -> bool:
     return getattr(getattr(lease, "call", None), "direct", False) is True
 
@@ -354,9 +357,8 @@ async def talk_denial(
     from app.db.async_database import run_sync
 
     token = abort.generation(session_id)
-    stopped = "Computer control paused or ended. Stop and wait for the user's next instruction."
     if lease.paused or is_stopped(session_id):
-        return stopped
+        return CALL_PAUSED
     targeting = action == "computer_batch" and "app" in args
     if targeting and not _direct_call(lease):
         return "Only direct computer calls can select an app in computer_batch."
@@ -405,7 +407,7 @@ async def talk_denial(
         return "Could not check saved permissions."
     if (talk_control.current(session_id) is not lease or lease.paused or is_stopped(session_id)
             or token != abort.generation(session_id)):
-        return stopped
+        return CALL_PAUSED
     return reason
 
 
@@ -1442,7 +1444,8 @@ def create_computer_use_server(
         if action_lease is not None and not windows.start_search_focused():
             raise ActionError("TARGET_CHANGED", "Start Search lost focus.")
         _chord([], Key.enter)
-        inputs.sleep(0.8)
+        if not _direct_call(action_lease):  # Direct batches wait for the target below.
+            inputs.sleep(0.8)
         return {"method": "start_menu",
                 "note": "Launched through Start. Take a screenshot to confirm it opened."}
 
@@ -2066,9 +2069,23 @@ def create_computer_use_server(
             target = existing.id
         else:
             _execute("open_application", {"app": app})
-            # Never pull a window back to the front after launch. Start may
-            # still be busy, or the user may already be working elsewhere.
-            target = windows.foreground_window()
+            # Start returns before a cold application is ready. Observe only:
+            # never launch twice or pull focus away from another window.
+            target = None
+            deadline = monotonic() + 8.0
+            for _ in range(81):
+                inputs.check()
+                launched = _running_window(app)
+                if launched and launched.foreground and launched.bounds:
+                    target = launched.id
+                    break
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    break
+                inputs.sleep(min(0.1, remaining))
+            if target is None:
+                raise ActionError("TARGET_CHANGED", f"{app} may still be opening. "
+                                  "Check list_windows; do not launch it again.")
         inputs.check()
         win = _capturable_window(target)
         if not windows.name_matches(app, win.names) or windows.foreground_window() != target:

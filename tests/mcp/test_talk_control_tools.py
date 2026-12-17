@@ -106,6 +106,35 @@ async def test_direct_launch_waits_for_matching_foreground(pc, direct):
     assert not pc.native.focused
 
 
+@pytest.mark.parametrize("interrupt", [False, True])
+async def test_direct_slow_launch_waits_once_and_respects_correction(pc, direct, call, monkeypatch, interrupt):
+    elapsed = 0.0
+
+    def sleep(inputs, duration):
+        nonlocal elapsed
+        if ("enter",) in [c.args for c in pc.keyboard.press.call_args_list]:
+            elapsed += duration
+            if elapsed >= 1.5:
+                pc.windows[:] = [replace(pc.windows[0], id=404, app="Blender", names=("Blender",),
+                                         foreground=True)]
+                if interrupt:
+                    call.lease.call.pause()
+        inputs.check()
+
+    monkeypatch.setattr(sdk.safety.SafeInput, "sleep", sleep)
+    result = await direct({"app": "Blender", "actions": [{"action": "type", "text": "ok"}]})
+    assert elapsed >= 1.5
+    assert [c.args for c in pc.keyboard.press.call_args_list].count(("enter",)) == 1
+    typed = "".join(c.args[0] for c in pc.keyboard.type.call_args_list)
+    if interrupt:
+        assert result["isError"] and payload(result)["code"] == "EXECUTION_OUTCOME_UNKNOWN"
+        assert typed == "Blender" and not pc.captures
+    else:
+        assert not result.get("isError") and last_result(result)["window_id"] == 404
+        assert typed == "Blenderok"
+    assert not pc.native.focused
+
+
 async def test_direct_never_types_into_another_granted_app_after_launch(pc, direct, call):
     call.lease.grant(["Edge"])
     result = await direct({"app": "Paint", "actions": [{"action": "type", "text": "no"}]})

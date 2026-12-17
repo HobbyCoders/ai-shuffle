@@ -47,6 +47,12 @@ class DesktopSurface:
         name = PREFIX + action
         return bool(self.engine.registry.get(name) and self.engine._tool_wired(name))
 
+    def denial(self):
+        from app.mcp.computer_use_sdk import CALL_PAUSED
+
+        permit = self.active()
+        return CALL_PAUSED if permit is not None and permit.paused else None
+
     def accepts(self, name, args):
         permit = self.active()
         if permit is None:

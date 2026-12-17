@@ -125,15 +125,16 @@ async def test_native_call_keeps_target_across_two_requests(desktop, monkeypatch
     """Two turns, one desktop: real registered tools and dispatch, no physical input."""
     import json
 
-    from app.core import pc_surface
-    from app.core.provider.fluid_tool_bridge import register_recorded_sdk_servers
-    from app.mcp.computer_use import abort, activity
     from fluid.engine.native import NativeLoop
     from fluid.messages import Message, Text
     from fluid.providers.openai_responses.client import OpenAIResponsesClient
     from fluid.providers.openai_responses.serialize import build_request_body
     from fluid.store.base import MemoryStore
     from fluid.tools.registry import ToolRegistry
+
+    from app.core import pc_surface
+    from app.core.provider.fluid_tool_bridge import register_recorded_sdk_servers
+    from app.mcp.computer_use import abort, activity
 
     sid = "test"
     monkeypatch.setattr(sdk, "sys", SimpleNamespace(platform="win32"))
@@ -172,6 +173,9 @@ async def test_native_call_keeps_target_across_two_requests(desktop, monkeypatch
                 assert not outcome.is_error and outcome.images, outcome.text
                 assert desktop.native.focused == [101]
                 assert not access.is_granted(sid)
+                lease.pause()
+                blocked = await engine._gated_call(sid, tid, pc_surface.BATCH, f"late-{i}", args)
+                assert blocked.is_error and "paused or ended" in blocked.text, blocked.text
                 abort.complete_turn(sid, runtime.talk_permit)
                 assert not abort.is_stopped(sid)
                 status = activity.snapshot()
