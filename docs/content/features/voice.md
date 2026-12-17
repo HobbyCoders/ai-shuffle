@@ -10,11 +10,13 @@ Voice mode adds a spoken conversation to a chat. You talk, the assistant answers
 
 ## Control your Windows PC
 
-Turn on **Computer use** in **Settings → Security** and **Voice calls** in **Settings → Voice**. Open **New chat** on the PC you want to control, or use an existing local chat. Select **GPT 6.3 Astra** on your ChatGPT subscription for direct input. Click **Control computer** and speak. You don't need to send a message first or pick a window.
+Turn on **Computer use** in **Settings → Security** and **Voice calls** in **Settings → Voice**. In a new or existing chat on this Windows PC, select **GPT 6.3 Astra** on your ChatGPT subscription. Click the monitor icon (**Control computer**) and speak. You don't need to send a message first or pick a window.
 
-Try “Open Paint and draw a blue circle.” Speak again to change the request while the agent works. Press **Esc** to stop the current task. **End** stops computer control. A disconnected control call doesn't reconnect automatically.
+Try “Open Paint and draw a blue circle.” Speak again or type a correction while the agent works. The agent can see the screen and use the mouse and keyboard across apps without asking at each step. The bubble at the top of your main screen stays between tasks and shows the latest reply. **Esc** stops the current task. **End** stops control and closes the call. A disconnected call doesn't reconnect automatically.
 
-During the call, the agent can see the screen and use the mouse and keyboard across apps without asking at every step. With Astra on a ChatGPT subscription, AI Shuffle samples the primary display about four times a second and keeps up to five seconds in memory. After a short pause in your speech, Astra receives the audio directly. Each model request includes up to four recent frames in time order. Brief changes can be missed. You can also type corrections. Astra replies in chat. Other models and accounts use the configured voice engine. **Talk** alone doesn't start computer control.
+Astra receives your speech directly after a short pause. To share sound from apps as well, turn on **PC sound** during the call. It starts off each time. Muting the microphone doesn't mute PC sound. Other models and accounts use the configured voice engine. **Talk** alone doesn't start computer control.
+
+AI Shuffle samples the primary display about four times a second while listening and up to eight times a second while you speak or the agent works. It keeps recent changes in memory for up to five seconds. Each Astra request includes up to four frames in time order and, if enabled, recent PC sound. Astra doesn't receive a continuous video stream. It can miss brief changes or audio between requests.
 
 ## Set up
 

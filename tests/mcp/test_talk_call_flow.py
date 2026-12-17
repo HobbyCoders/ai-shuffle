@@ -18,6 +18,7 @@ from app.core import (
 )
 from app.core.voice_models import LIVE_MODEL
 from app.mcp import computer_use_sdk as sdk
+from app.mcp.sdk_compat import patch_sdk_server as record_server
 from app.mcp.computer_use import access, safety
 from tests.mcp import test_computer_use_tools as devices
 
@@ -117,3 +118,68 @@ async def test_spoken_edit_interrupts_then_corrects_in_place(desktop, monkeypatc
     finally:
         lease.close()
         talk_control.unbind(token)
+
+
+@pytest.mark.asyncio
+async def test_native_call_keeps_target_across_two_requests(desktop, monkeypatch):
+    """Two turns, one desktop: real registered tools and dispatch, no physical input."""
+    import json
+
+    from app.core import pc_surface
+    from app.core.provider.fluid_tool_bridge import register_recorded_sdk_servers
+    from app.mcp.computer_use import abort, activity
+    from fluid.engine.native import NativeLoop
+    from fluid.messages import Message, Text
+    from fluid.providers.openai_responses.client import OpenAIResponsesClient
+    from fluid.providers.openai_responses.serialize import build_request_body
+    from fluid.store.base import MemoryStore
+    from fluid.tools.registry import ToolRegistry
+
+    sid = "test"
+    monkeypatch.setattr(sdk, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(safety.SafeInput, "sleep", lambda self, seconds: self.check())
+    access.revoke(sid)
+    monkeypatch.setattr("app.mcp.sdk_compat.patch_sdk_server", record_server)
+    cfg = sdk.create_computer_use_server(enabled=True, session_id=sid, permission_mode="default")
+    registry = ToolRegistry()
+    assert register_recorded_sdk_servers(registry, {"computer-use": cfg}) == ["computer-use"]
+    engine = NativeLoop(provider=OpenAIResponsesClient(api_key="test"), store=MemoryStore(),
+                        model="gpt-6.3-astra", registry=registry)
+    engine.ctx.extra["primary_turn_surface"] = pc_surface.DesktopSurface(sid, engine)
+    lease = talk_control.Lease(sid)
+    lease.direct = True
+    monkeypatch.setattr(talk_control, "_call", lease)
+    try:
+        for i, letter in enumerate("xy"):
+            tid = f"task-{i}"
+            lease.pause()
+            lease.submitted(tid, lease.revision)
+            abort.resume(sid)
+            runtime = SimpleNamespace(session_id=sid, turn_id=tid)
+            token = talk_control.bind(runtime)
+            try:
+                runtime.talk_permit.heard(lease.revision)
+                request = engine._build_request([Message("user", [Text("Edit the note")])])
+                body = build_request_body(request)
+                wire = {entry["name"]: entry for entry in body["tools"]}
+                assert "app" in wire[pc_surface.BATCH]["parameters"]["properties"]
+                assert set(wire) <= {pc_surface.PREFIX + action for action in pc_surface.TOOLS}
+                assert len(json.dumps(body["tools"])) < 14000
+                args = {"actions": [{"action": "type", "text": letter}]}
+                if not i:
+                    args["app"] = "Notepad"
+                outcome = await engine._gated_call(sid, tid, pc_surface.BATCH, f"step-{i}", args)
+                assert not outcome.is_error and outcome.images, outcome.text
+                assert desktop.native.focused == [101]
+                assert not access.is_granted(sid)
+                abort.complete_turn(sid, runtime.talk_permit)
+                assert not abort.is_stopped(sid)
+                status = activity.snapshot()
+                assert status["active"] and not status["busy"] and not status["stop_reason"]
+            finally:
+                talk_control.unbind(token)
+            assert talk_control.overlay_state()["status"] == "Listening"
+        assert [c.args[0] for c in desktop.keyboard.type.call_args_list] == ["x", "y"]
+    finally:
+        lease.close()
+    assert abort.is_stopped(sid) and not activity.snapshot()["active"]

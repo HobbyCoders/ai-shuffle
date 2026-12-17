@@ -2849,20 +2849,23 @@ async def _stream_to_websocket_turn(
                 # permission mode); individual actions are auto-allowed here — they
                 # enforce the granted state themselves, so we never prompt per click.
                 if tool_name.startswith("mcp__computer-use__"):
+                    from app.core import talk_control
+
+                    lease = talk_control.current(_sid)
+                    if lease is not None and (tool_name == COMPUTER_USE_REQUEST_ACCESS or (
+                        tool_name == "mcp__computer-use__computer_batch" and lease.call.direct
+                    )):
+                        from app.mcp.computer_use_sdk import talk_denial
+
+                        if _owner_asks or _ctx_safety_check:
+                            return PermissionResultDeny(message="This request requires separate approval.")
+                        action = tool_name.removeprefix("mcp__computer-use__")
+                        denial = await talk_denial(lease, _sid, _profile_id, action, tool_input)
+                        if denial:
+                            return PermissionResultDeny(message=denial)
+                        # Only the actual tool extends the call's grant.
+                        return PermissionResultAllow()
                     if tool_name == COMPUTER_USE_REQUEST_ACCESS:
-                        from app.core import talk_control
-
-                        lease = talk_control.current(_sid)
-                        if lease is not None:
-                            from app.mcp.computer_use_sdk import talk_denial
-
-                            if _owner_asks or _ctx_safety_check:
-                                return PermissionResultDeny(message="This request requires separate approval.")
-                            denial = await talk_denial(lease, _sid, _profile_id, "request_access", tool_input)
-                            if denial:
-                                return PermissionResultDeny(message=denial)
-                            # Only the actual tool extends the call's grant.
-                            return PermissionResultAllow()
 
                         # An allow here is recorded for the tool when fluid's
                         # gate lets the call through (HarnessAdapter.

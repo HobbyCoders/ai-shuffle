@@ -60,6 +60,20 @@ async def test_call_allow_never_authorizes_ordinary_request(call, tmp_path, mode
     assert access.consume_first_use_confirmation(SID)
 
 
+async def test_direct_batch_uses_permission_callback_before_dispatch(call, tmp_path, monkeypatch):
+    call.lease.call = SimpleNamespace(direct=True)
+    callback = await _callback(tmp_path, "default")
+    denial = AsyncMock(return_value="Stopped")
+    monkeypatch.setattr("app.mcp.computer_use_sdk.talk_denial", denial)
+    args = {"app": "Paint", "actions": []}
+    name = "mcp__computer-use__computer_batch"
+    assert isinstance(await callback(name, args, None), PermissionResultDeny)
+    assert denial.await_args.args[-2:] == ("computer_batch", args)
+    denial.return_value = None
+    assert isinstance(await callback(name, args, None), PermissionResultAllow)
+    call.prompt.assert_not_awaited()
+
+
 async def test_permissions_fail_closed(call, tmp_path):
     callback = await _callback(tmp_path, "default")
     for args in ({"apps": []}, {"systemKeyCombos": True}, {"clipboardRead": True},

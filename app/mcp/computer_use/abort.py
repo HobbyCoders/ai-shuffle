@@ -166,6 +166,21 @@ def request_stop(session_id: str | None = None, *, reason: str = "stopped",
                        describe(reason), f"; evidence: {detail}" if detail else "")
 
 
+def complete_turn(session_id: str, permit) -> None:
+    """Drop held input and fence late workers without ending a live call."""
+    from app.core import talk_control
+    from app.mcp.computer_use import activity
+
+    with _LOCK:
+        if not talk_control.continues(permit):
+            request_stop(session_id, reason="completed")
+            return
+        key = _key(session_id)
+        _GENERATIONS[key] = _GENERATIONS.get(key, 0) + 1
+        _release_controllers(key, cancel_drag=True)
+        activity.idle(session_id)
+
+
 def cancel_inflight(session_id: str | None = None, *, reason: str = "cancelled",
                     detail: str | None = None) -> None:
     """Invalidate the session's running input without halting the session.
