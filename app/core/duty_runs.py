@@ -20,7 +20,9 @@ their stored columns are inert):
   route ``work``): the daily limit and the job time limit, when the owner has
   them on, stop it there; with them off nothing stops it for money or time;
 * the flood limit and the end date are the watch row's (``reserve``);
-* the cost on the post is what ``usage_log`` booked for the run's turn.
+* the cost on the post, the settlement and the watch's total are the run's
+  effective cost (``spending_limits.run_cost``), the figure the owner's limit
+  and the Agent's own report count for it.
 
 A duty that schedules a task (``agent_duties.task_id``, #2261 T2) runs the
 same way, under the same money rules and the same three-failures pause. Its
@@ -888,6 +890,17 @@ async def finish(
             seconds=SETTLE_GRACE_SECONDS
         ):
             return  # Its usage_log booking may still be landing; next pass.
+    # The one figure for what this run cost (``spending_limits.run_cost``):
+    # its post, its settlement, its watch's total and the owner's limits all
+    # use it. Its booking when there is one (with any calls no booking
+    # covers); else what its calls cost, and for a run that ran never less
+    # than its reservation (a booking that never came is not guessed at $0).
+    # No turn (its session was deleted, or the submit record was lost): what
+    # was recorded or kept for its session, $0 when it made no call.
+    from app.core.spending_limits import run_cost
+
+    cost = await run_sync(
+        run_cost, sid, float(event["reserved_usd"] or 0), ran=turn is not None)
     outcome = await run_sync(store.outcome, event["id"])
     current = await run_sync(store.get, watch["id"]) or watch
     task_out = None
@@ -940,10 +953,7 @@ async def finish(
     if (task_out is not None and not cancelled and not reason and outcome
             and outcome["kind"] in (store.OUTCOME_POST, store.OUTCOME_NOTHING)):
         await run_sync(_apply_task, duty, watch, event, turn, cost, task_out)
-    # No turn: no model call was made. A turn whose booking never arrived
-    # keeps its whole reservation as spend (never guessed at $0).
-    settled = cost if cost is not None else float(event["reserved_usd"]) if turn else 0.0
-    paused = await run_sync(store.finish_work, event["id"], settled, reason, counted=counted)
+    paused = await run_sync(store.finish_work, event["id"], cost, reason, counted=counted)
     if paused:
         from app.core.watch_manager import watch_manager
 

@@ -1295,45 +1295,104 @@ async def test_a_deleted_duty_run_is_counted_once_booked_or_settled(
     assert spending_limits.status()["limit_reached"]
 
 
+def duty_reports(watch: dict[str, Any]) -> tuple[float, float, str]:
+    """What the Agent tells the owner the duty cost today: its settings
+    report, its brief's (the same report) and its own state note's row."""
+    from app.core import agent_settings, agent_state
+
+    agent = owner_agents.get(agent_id())
+    report = agent_settings.spend_report(agent)
+    [row] = [d for d in report["by_duty"] if d["watch_id"] == watch["id"]]
+    note = agent_state.render(agent)
+    return row["spent_usd"], report["total_usd"], note
+
+
+def assert_one_figure(watch: dict[str, Any], global_before: float, cost: float) -> None:
+    """The owner's limit, its admission and the Agent's reports agree on ``cost``."""
+    spent = spending_limits.status()["spent_today_usd"]
+    assert spent == pytest.approx(global_before + cost)
+    duty, total, note = duty_reports(watch)
+    assert duty == pytest.approx(cost) and total == pytest.approx(cost)
+    assert f"today ${cost:,.2f}" in note
+    limit = global_before + cost
+    owner_limit(limit + 0.05)
+    assert not spending_limits.status()["limit_reached"]
+    owner_limit(limit - 0.05)
+    assert spending_limits.status()["limit_reached"]
+    limits_db.update(spending_limits.assistant_id(), {"spend_limit_enabled": False})
+
+
 @pytest.mark.parametrize("observed", [1.6, 0.3])
-async def test_a_crashed_duty_run_counts_its_calls_or_its_reservation_once(
+async def test_a_crashed_duty_run_costs_one_figure_everywhere(
     owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, monkeypatch: MonkeyPatch,
     observed: float,
 ) -> None:
-    """A run's calls (above or below its $1 reservation), a crash, no booking,
-    settlement at the reservation after the grace, then its session deleted:
-    at every step the figure is the run's calls, or its reservation when that
-    is more, once; the limit admits and holds on that same figure."""
+    """$1 reserved; calls of $1.60 (or $0.30); a crash, no booking; settled
+    after the grace; then its session deleted. At every step the owner's
+    limit, its admission and the Agent's report and note give the same
+    figure, once: the calls, or the reservation when that is more. The post,
+    the event and the watch's total settle at that figure."""
     watch = await make_duty(chat)
-    before = spending_limits.status()["spent_today_usd"]
-    expected = before + max(observed, duty_runs.WORK_RESERVE_USD)
+    global_before = spending_limits.status()["spent_today_usd"]
+    cost = max(observed, duty_runs.WORK_RESERVE_USD)
     ev = await fire(watch, pending_event(watch))
     sid = work_session_id(ev["id"])
     turn, run = run_with_run_id(ev)
     calls(sid, turn, run, observed / 2, observed / 2)
-    assert spending_limits.status()["spent_today_usd"] == pytest.approx(expected)  # Live.
+    assert_one_figure(watch, global_before, cost)  # Live.
     end(turn, "aborted", stop_reason="lease_expired")
-    assert spending_limits.status()["spent_today_usd"] == pytest.approx(expected)  # Ended, unsettled.
+    assert_one_figure(watch, global_before, cost)  # Ended, booking not landed.
     later = watch_values.now() + timedelta(seconds=duty_runs.SETTLE_GRACE_SECONDS + 1)
     monkeypatch.setattr(watch_values, "now", lambda: later)
     await settle_pass(watch, ev)
-    assert event(ev["id"])["cost_usd"] == pytest.approx(duty_runs.WORK_RESERVE_USD)
-    assert spending_limits.status()["spent_today_usd"] == pytest.approx(expected)  # Settled.
+    assert event(ev["id"])["cost_usd"] == pytest.approx(cost)
+    assert store.get(watch["id"])["cost_usd"] == pytest.approx(cost)
+    [post] = posts(agent_id())
+    assert post["cost_usd"] == pytest.approx(cost)
+    assert_one_figure(watch, global_before, cost)  # Settled.
+    await settle_pass(watch, ev)  # Settling again changes nothing.
+    assert store.get(watch["id"])["cost_usd"] == pytest.approx(cost)
     database.delete_session(sid)
-    assert spending_limits.status()["spent_today_usd"] == pytest.approx(expected)  # Deleted.
-    owner_limit(expected + 0.05)
-    assert not spending_limits.status()["limit_reached"]
-    owner_limit(expected - 0.05)
-    assert spending_limits.status()["limit_reached"]
+    assert_one_figure(watch, global_before, cost)  # Its session deleted.
+
+
+@pytest.mark.parametrize("observed", [1.6, 0.3])
+async def test_a_duty_run_deleted_mid_run_settles_at_what_it_kept(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, observed: float,
+) -> None:
+    """Calls of $1.60 (or $0.30), then the run's session is deleted while it
+    runs, so its turn is gone and the settle has no turn. It settles at what
+    the delete kept for it, never $0: the event, the watch's total, the post,
+    the owner's limit and the Agent's report all give that figure, once."""
+    watch = await make_duty(chat)
+    global_before = spending_limits.status()["spent_today_usd"]
+    ev = await fire(watch, pending_event(watch))
+    sid = work_session_id(ev["id"])
+    turn, run = run_with_run_id(ev)
+    calls(sid, turn, run, observed / 2, observed / 2)
+    held = max(observed, duty_runs.WORK_RESERVE_USD)
+    assert_one_figure(watch, global_before, held)  # Live: calls or reservation.
+    database.delete_session(sid)
+    assert_one_figure(watch, global_before, held)  # Deleted, not yet settled.
+    await settle_pass(watch, ev)
+    assert event(ev["id"])["status"] == "delivered"
+    assert event(ev["id"])["cost_usd"] == pytest.approx(observed)
+    assert store.get(watch["id"])["cost_usd"] == pytest.approx(observed)
+    [post] = posts(agent_id())
+    assert post["cost_usd"] == pytest.approx(observed)
+    assert_one_figure(watch, global_before, observed)  # Settled.
+    await settle_pass(watch, ev)  # Settling again changes nothing.
+    assert store.get(watch["id"])["cost_usd"] == pytest.approx(observed)
+    assert_one_figure(watch, global_before, observed)
 
 
 async def test_a_run_admitted_yesterday_counts_todays_calls_today(
     owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, monkeypatch: MonkeyPatch,
 ) -> None:
     """Admitted before midnight, its $1.60 of calls made today, then a crash
-    and a settlement at its reservation: today's figure has the $1.60."""
+    and settlement: today's limit and the Agent's report both have $1.60."""
     watch = await make_duty(chat)
-    before = spending_limits.status()["spent_today_usd"]
+    global_before = spending_limits.status()["spent_today_usd"]
     ev = await fire(watch, pending_event(watch))
     _, start, _, _ = spending_limits.day_window()
     with get_db() as conn:
@@ -1347,4 +1406,30 @@ async def test_a_run_admitted_yesterday_counts_todays_calls_today(
     monkeypatch.setattr(watch_values, "now", lambda: later)
     await settle_pass(watch, ev)
     assert event(ev["id"])["status"] == "delivered"
-    assert spending_limits.status()["spent_today_usd"] == pytest.approx(before + 1.6)
+    assert event(ev["id"])["cost_usd"] == pytest.approx(1.6)
+    assert_one_figure(watch, global_before, 1.6)
+    database.delete_session(sid)
+    assert_one_figure(watch, global_before, 1.6)
+
+
+async def test_a_booked_run_costs_its_booking_everywhere(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
+) -> None:
+    """Booking first: $0.30 + $0.30 of calls, then the run's booking of $0.60
+    under the same run: $0.60 everywhere, not the calls again and not raised
+    to the $1 reservation."""
+    watch = await make_duty(chat)
+    global_before = spending_limits.status()["spent_today_usd"]
+    ev = await fire(watch, pending_event(watch))
+    sid = work_session_id(ev["id"])
+    turn, run = run_with_run_id(ev)
+    calls(sid, turn, run, 0.3, 0.3)
+    book(sid, turn, 0.6)
+    end(turn)
+    await settle_pass(watch, ev)
+    assert event(ev["id"])["cost_usd"] == pytest.approx(0.6)
+    assert store.get(watch["id"])["cost_usd"] == pytest.approx(0.6)
+    assert posts(agent_id())[-1]["cost_usd"] == pytest.approx(0.6)
+    assert_one_figure(watch, global_before, 0.6)
+    database.delete_session(sid)
+    assert_one_figure(watch, global_before, 0.6)

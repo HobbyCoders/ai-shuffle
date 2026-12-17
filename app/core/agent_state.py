@@ -178,14 +178,34 @@ def _spent(watch_ids: list[str], events: list[dict[str, Any]], start: datetime) 
 def spend_today(watch_ids: list[str], now: datetime | None = None) -> dict[str, float]:
     """Today's spend per watch in the owner's day (``spending_limits.day_window``).
 
-    A run counts from when it was admitted: its settled cost, or while it is
-    still in flight the reservation it holds. Read-only: the owner's
-    spending limits (``spending_limits``) are what limit this spend.
+    A duty's runs count by the rule the owner's daily limit counts them
+    (``spending_limits.duty_spend_today``): the same figure for the same run,
+    each part on its own day. An alert counts from when it was admitted: its
+    settled cost, or while in flight the reservation it holds (as the limit
+    counts alerts). Read-only.
     """
     from app.core.spending_limits import day_window
 
     _day, start, _resets, _zone = day_window(now)
-    return _spent(watch_ids, _events(watch_ids, start), start)
+    return _today(watch_ids, _events(watch_ids, start), start, now)
+
+
+def _today(watch_ids: list[str], events: list[dict[str, Any]], start: datetime,
+           now: datetime | None) -> dict[str, float]:
+    """:func:`spend_today` from already-read ``events`` (the alerts' part)."""
+    from app.core.spending_limits import duty_spend_today
+    from app.db.base import get_db
+
+    duties: set[str] = set()
+    if watch_ids:
+        marks = ",".join(["%s"] * len(watch_ids))
+        with get_db() as conn:
+            c = conn.cursor()
+            c.execute(f"SELECT id FROM watches WHERE id IN ({marks}) AND action='work'", tuple(watch_ids))
+            duties = {row["id"] for row in c.fetchall()}
+    spent = _spent([w for w in watch_ids if w not in duties], events, start)
+    spent.update(duty_spend_today(sorted(duties), now))
+    return {watch_id: spent.get(watch_id, 0.0) for watch_id in watch_ids}
 
 
 # ---------------------------------------------------------------------------
@@ -423,7 +443,7 @@ def render(agent: dict[str, Any], now: datetime | None = None) -> str:
     watches = agent_watches(agent, include_stopped_since=start, rows=all_rows)
     ids = [row["id"] for row, _duty in watches]
     events = _events(ids, start)
-    spent = _spent(ids, events, start)
+    spent = _today(ids, events, start, moment)
     duty_total = math.fsum(spent[row["id"]] for row, duty in watches if duty)
     quiet_on = in_quiet_hours(agent, moment)
     quiet = (f"Quiet hours {agent.get('quiet_start')}-{agent.get('quiet_end')}, "

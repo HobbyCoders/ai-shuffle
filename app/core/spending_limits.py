@@ -587,61 +587,107 @@ def turn_spend(session_id: str, turn_id: str) -> float:
         return _in_flight(cursor, {session_id: None}, [turn]) if turn else 0.0
 
 
-def _work_held(cursor, tracked, live, start, roles, exclude=None):
-    """What duty runs add on top of their sessions' booked and in-flight cost.
+def _run_counted(cursor, session_id, start, live=(), since=None, roles=None):
+    """What the limits count for duty run session ``session_id`` from its own
+    records since ``start``: its bookings, its live and unbooked calls and
+    what was kept for it at a clear or delete, each on the day it happened."""
+    one = {session_id: since}
+    own = [turn for turn in live if turn["session_id"] == session_id]
+    return (_booked(cursor, one, start, roles) + _in_flight(cursor, one, own, roles)
+            + _unbooked(cursor, one, own, start, roles) + _kept_for(cursor, session_id, start))
 
-    One charge per run, each part on its own day. A run admitted or running
-    holds what is left of its reservation after everything its session has
-    already been counted for (on any day: bookings, its live and unbooked
-    calls, spend kept at a clear or delete), so runs firing together see each
-    other before any usage lands. A delivered run that was never booked
-    settled at its reservation (``duty_runs.finish``): its calls count on the
-    days they were made, and only what the settlement exceeds them by is
-    added, on the day it was admitted. Never the same dollars twice.
+
+def _run_extra(cursor, row, start, live=(), since=None, roles=None):
+    """What one duty run (a ``watch_events`` row) adds today on top of
+    :func:`_run_counted`, by the one rule for a run's cost (:func:`run_cost`).
+
+    In flight: what is left of its reservation after everything counted for
+    it on any day, so runs firing together see each other before usage lands.
+    Settled without a booking: what its effective cost exceeds its calls by,
+    on the day it was admitted. Booked: nothing, the booking is the cost."""
+    sid = row["session_id"]
+    if row["status"] == "delivered":
+        if row["cost_usd"] is None or (sid and _booked_or_kept(cursor, sid)):
+            return 0.0
+        admitted = _utc(row.get("admitted_at") or row.get("created_at"))
+        if admitted is not None and admitted < start:
+            return 0.0
+        counted = _run_counted(cursor, sid, _EPOCH, live, since, roles) if sid else 0.0
+        return max(0.0, float(row["cost_usd"]) - counted)
+    counted = _run_counted(cursor, sid, _EPOCH, live, since, roles) if sid else 0.0
+    return max(0.0, float(row["reserved_usd"] or 0) - counted)
+
+
+def run_cost(session_id: str | None, reserved: float, *, ran: bool) -> float:
+    """A duty run's effective cost: the one figure its event settles at, its
+    post shows, its watch's total adds and the owner's limits count for it.
+
+    Everything counted for its session on any day (bookings first; calls no
+    booking covers; spend kept at a clear or delete). A run that ran and was
+    never booked costs at least its reservation (never guessed at $0)."""
+    if not session_id:
+        return float(reserved) if ran else 0.0
+    with get_db() as conn:
+        cursor = conn.cursor()
+        counted = _run_counted(cursor, session_id, _EPOCH)
+        if ran and not _booked_or_kept(cursor, session_id):
+            return max(counted, float(reserved or 0))
+        return counted
+
+
+def duty_spend_today(watch_ids, now=None):
+    """``{watch_id: today's spend}`` of duties, by the rule the owner's daily
+    limit counts each of their runs (:func:`_run_counted` + :func:`_run_extra`):
+    the Agent's own report is a subset of the limit's figure, never a
+    different figure for the same run."""
+    _, start, _, _ = day_window(now)
+    spent = {watch_id: 0.0 for watch_id in watch_ids}
+    with get_db() as conn:
+        cursor = conn.cursor()
+        rows = []
+        for chunk in _chunks(list(spent)):
+            marks = ", ".join(["%s"] * len(chunk))
+            cursor.execute(
+                f"SELECT e.* FROM watch_events e WHERE e.watch_id IN ({marks}) AND (e.status IN"
+                " ('admitted','running') OR (e.status='delivered' AND (COALESCE(e.admitted_at,e.created_at)>=%s"
+                " OR EXISTS (SELECT 1 FROM runs r WHERE r.session_id=e.session_id"
+                " AND (r.updated_at>=%s OR r.heartbeat_at>=%s))"
+                " OR EXISTS (SELECT 1 FROM assistant_limit_carry k WHERE k.session_id=e.session_id"
+                " AND k.booked_at>=%s))))",
+                (*chunk, start, start, start, start))
+            rows += [row_to_dict(row) for row in cursor.fetchall()]
+        live = _live_turns(cursor, sorted({row["session_id"] for row in rows if row.get("session_id")}))
+        for row in rows:
+            sid = row.get("session_id")
+            today = _run_counted(cursor, sid, start, live) if sid else 0.0
+            spent[row["watch_id"]] += today + _run_extra(cursor, row, start, live)
+    return spent
+
+
+def _work_held(cursor, tracked, live, start, roles, exclude=None):
+    """What duty runs add on top of their sessions' own records today
+    (:func:`_run_extra`, the one rule for a run's cost, :func:`run_cost`).
 
     ``(held, settled)``: the reservations still held by runs in flight, and
-    the settled cost of delivered runs that has no booking, each summed
-    exactly (``math.fsum``) so the answer does not depend on row order.
+    what settled runs without a booking add, each summed exactly
+    (``math.fsum``) so the answer does not depend on row order.
     ``exclude``: one event left out, as if it were not admitted.
     """
     cursor.execute(
-        "SELECT e.id,e.status,e.session_id,e.reserved_usd,e.cost_usd FROM watch_events e"
-        " JOIN watches w ON w.id=e.watch_id WHERE w.worker_id=%s AND w.action='work'"
-        " AND (e.status IN ('admitted','running') OR (e.status='delivered'"
+        "SELECT e.id,e.status,e.session_id,e.reserved_usd,e.cost_usd,e.admitted_at,e.created_at"
+        " FROM watch_events e JOIN watches w ON w.id=e.watch_id WHERE w.worker_id=%s"
+        " AND w.action='work' AND (e.status IN ('admitted','running') OR (e.status='delivered'"
         " AND COALESCE(e.admitted_at,e.created_at)>=%s))",
         (assistant_id(), start),
     )
     held: list[float] = []
     settled: list[float] = []
     for row in list(cursor.fetchall()):
-        sid = row["session_id"]
         if exclude is not None and row["id"] == exclude:
             continue
-        if row["status"] == "delivered":
-            if row["cost_usd"] is None:
-                continue
-            if sid and _booked_or_kept(cursor, sid):
-                continue  # Booked: counted by ``_booked`` (or kept, ``_carried``).
-            observed = _observed(cursor, sid, tracked, roles) if sid else 0.0
-            settled.append(max(0.0, float(row["cost_usd"]) - observed))
-            continue
-        counted = 0.0
-        if sid in tracked:
-            one = {sid: tracked[sid]}
-            own = [turn for turn in live if turn["session_id"] == sid]
-            counted = (_booked(cursor, one, _EPOCH, roles) + _in_flight(cursor, one, own, roles)
-                       + _unbooked(cursor, one, own, _EPOCH, roles) + _kept_for(cursor, sid, _EPOCH))
-        held.append(max(0.0, float(row["reserved_usd"] or 0) - counted))
+        extra = _run_extra(cursor, row_to_dict(row), start, live, tracked.get(row["session_id"]), roles)
+        (settled if row["status"] == "delivered" else held).append(extra)
     return math.fsum(held), math.fsum(settled)
-
-
-def _observed(cursor, session_id, tracked, roles):
-    """Every unbooked call of ``session_id`` the limits count, on any day: its
-    own records, and those kept when a clear or delete removed them."""
-    total = _unbooked(cursor, {session_id: tracked.get(session_id)}, [], _EPOCH, roles)
-    cursor.execute("SELECT cost_usd FROM assistant_limit_carry WHERE session_id=%s AND key LIKE 'call:%%'",
-                   (session_id,))
-    return total + math.fsum(max(0.0, float(row["cost_usd"] or 0)) for row in cursor.fetchall())
 
 
 def _booked_or_kept(cursor, session_id):
