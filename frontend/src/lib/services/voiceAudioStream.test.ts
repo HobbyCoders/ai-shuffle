@@ -142,6 +142,29 @@ describe('voice PCM stream', () => {
   expect(sockets[0].url).toBe('ws://localhost/api/v1/voice/sessions/owner/audio?computer_control=1');
   await call.close();
  });
+ it('requires explicit control and confirmed PC sound, including a spontaneous stop', async () => {
+  vi.useFakeTimers();
+  const h = { ...handlers(), pcAudio: vi.fn() };
+  const talk = await openVoiceAudioStream('owner', {} as MediaStream, h, new AbortController().signal);
+  expect(talk.setPcAudio(true)).toBe(false);
+  expect(sockets[0].send).not.toHaveBeenCalled();
+  await talk.close();
+  const call = await openVoiceAudioStream('owner', {} as MediaStream, h, new AbortController().signal, undefined, false, true);
+  expect(call.setPcAudio(true)).toBe(true);
+  expect(JSON.parse(sockets[1].send.mock.calls[0][0])).toEqual({ type: 'pc_audio', enabled: true });
+  const ack = (enabled: unknown) => sockets[1].onmessage({ data: JSON.stringify({ type: 'pc_audio', enabled }) });
+  ack('false');
+  expect(h.pcAudio).not.toHaveBeenCalled();
+  ack(true);
+  ack(false);
+  expect(h.pcAudio.mock.calls).toEqual([[true], [false]]);
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(h.closed).not.toHaveBeenCalled();
+  expect(call.setPcAudio(true)).toBe(true);
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(h.closed).toHaveBeenCalledWith(expect.stringContaining('PC sound'), 'invalid-response');
+  await call.close();
+ });
  it('asks the server to replace a leftover connection only when reopening a dropped call', async () => {
   const first = await openVoiceAudioStream('owner', {} as MediaStream, handlers(), new AbortController().signal);
   const reopened = await openVoiceAudioStream('owner', {} as MediaStream, handlers(), new AbortController().signal, undefined, true);

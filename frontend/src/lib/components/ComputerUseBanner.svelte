@@ -39,7 +39,7 @@
 	const hint = $derived(`${computerUse.apps.length ? `Apps: ${computerUse.apps.join(', ')} · ` : ''}Shared mouse & keyboard · ${computerUse.escapeAvailable ? 'Esc on host to stop' : 'Use Stop computer use to take control'}${!computerUse.overlayAvailable ? ' · Screen overlay unavailable' : ''}`);
 </script>
 
-{#if computerUse.active}
+{#if computerUse.showControls}
 	<NotificationSlot order={DOCK_ORDER.computerUse}>
 	<aside class="cu-bar" class:collapsed aria-label="Computer use controls" data-testid="computer-use-banner">
 		<span class="cu-dot" class:lost={computerUse.connectionLost} aria-hidden="true"></span>
@@ -64,7 +64,7 @@
 		</button>
 	</aside>
 	</NotificationSlot>
-{:else if notice && !dismissed}
+{:else if !computerUse.active && notice && !dismissed}
 	<NotificationSlot order={DOCK_ORDER.computerUse}>
 	<aside class="cu-bar stopped" aria-label={notice.title}>
 		<span class="cu-dot idle" aria-hidden="true"></span>
