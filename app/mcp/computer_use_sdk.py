@@ -380,9 +380,15 @@ async def talk_denial(
         if not get_computer_use_enabled():
             return "Computer use is disabled in Settings > Security > Computer use."
         calls = [(action, args)]
+        actions = None
         if action == "computer_batch" and isinstance(args.get("actions"), list):
             actions = [a for a in args["actions"][:100] if isinstance(a, dict)]
             calls.extend((a.get("action"), a) for a in actions)
+        # Only the batch target waits for a matching foreground window before
+        # allowing more input. Reject explicit switches before any step runs.
+        if _direct_call(lease) and any(name in ("open_application", "focus_window") for name, _ in calls):
+            return "To switch apps, set app on computer_batch instead of sending a launch or focus step."
+        if actions is not None:
             if targeting:
                 # Check both possible routes before granting or inspecting the desktop.
                 app = args["app"]

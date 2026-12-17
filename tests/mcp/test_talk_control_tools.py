@@ -135,6 +135,25 @@ async def test_direct_slow_launch_waits_once_and_respects_correction(pc, direct,
     assert not pc.native.focused
 
 
+@pytest.mark.parametrize("step", [
+    {"action": "open_application", "app": "Paint"},
+    {"action": "focus_window", "window_id": 101},
+])
+async def test_direct_app_changes_must_use_batch_target(pc, direct, call, step):
+    # Edge is foreground and Paint is closed. A stale step must not send text to Edge.
+    call.lease.grant(["Edge", "Paint", "Notepad"])
+    args = {"actions": [step, {"action": "type", "text": "hi"}]}
+    result = await direct(args)
+    pc.keyboard.type.assert_not_called()
+    pc.keyboard.press.assert_not_called()
+    assert not pc.native.focused and not pc.captures
+    assert result["isError"] and "set app" in payload(result)["error"]
+    assert "set app" in await sdk.talk_denial(call.lease, "test", None, "computer_batch", args)
+    assert (await pc.tools[step["action"]](step))["isError"]
+    assert not pc.native.focused and not pc.captures
+    pc.keyboard.press.assert_not_called()
+
+
 async def test_direct_never_types_into_another_granted_app_after_launch(pc, direct, call):
     call.lease.grant(["Edge"])
     result = await direct({"app": "Paint", "actions": [{"action": "type", "text": "no"}]})
