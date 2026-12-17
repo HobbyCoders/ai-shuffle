@@ -1,10 +1,13 @@
 """Call-local desktop authority, using only synthetic displays and fake input."""
 
+import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
 import app.core
+from app.core import talk_control
 from app.core.provider import delegated_saved_rules
 from app.mcp import computer_use_sdk as sdk
 from app.mcp.computer_use import abort, access, windows
@@ -49,6 +52,170 @@ def pc(desktop_fixture):
     access.grant("test", ["Microsoft Edge"], clipboard_read=True, clipboard_write=True,
                  system_keys=True)
     return desktop_fixture
+
+
+@pytest.fixture
+def direct(pc, call, monkeypatch):
+    # Use the real grant validation and revision checks with synthetic WinAPI.
+    lease = talk_control.Lease("test")
+    lease.direct = True
+    monkeypatch.setattr(talk_control, "_call", lease)
+    call.lease = lease.running = talk_control.Permit(lease, lease.revision)
+    lease.running.heard(lease.revision)
+    monkeypatch.setattr(sdk, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(sdk.safety.SafeInput, "sleep", lambda self, duration: self.check())
+    return pc.tools["computer_batch"]
+
+
+def last_result(result):
+    return json.loads([item["text"] for item in result["content"] if item["type"] == "text"][-1])
+
+
+async def test_direct_batch_switches_apps_and_refreshes_observation(pc, direct, call):
+    access.revoke("test")
+    args = {"app": "Notepad", "actions": []}
+    assert await sdk.talk_denial(call.lease, "test", None, "computer_batch", args) is None
+    assert not call.lease.info()  # The permission callback never extends the grant.
+    result = await direct(args)
+    assert not result.get("isError")
+    shot = last_result(result)
+    assert shot["window_id"] == 101 and result["content"][-1]["type"] == "image"
+    result = await direct({"app": "Edge", "actions": [
+        {"action": "key", "text": "ctrl+l"}, {"action": "type", "text": "abc"},
+    ]})
+    assert not result.get("isError")
+    assert pc.native.focused == [101, 202]
+    assert "".join(c.args[0] for c in pc.keyboard.type.call_args_list) == "abc"
+    after = last_result(result)
+    assert after["window_id"] == 202 and after["screenshot_id"] != shot["screenshot_id"]
+    assert call.lease.info()["apps"] == ["Edge", "Notepad"]
+    assert not access.is_granted("test")
+
+
+async def test_direct_launch_waits_for_matching_foreground(pc, direct):
+    def launch(key):
+        if key == "enter":
+            pc.windows[:] = [replace(pc.windows[0], id=404, app="Paint", names=("Paint",),
+                                     foreground=True)]
+
+    pc.keyboard.press.side_effect = launch
+    result = await direct({"app": "Paint", "actions": [{"action": "type", "text": "ok"}]})
+    assert not result.get("isError") and last_result(result)["window_id"] == 404
+    assert "".join(c.args[0] for c in pc.keyboard.type.call_args_list) == "Paintok"
+    assert not pc.native.focused
+
+
+async def test_direct_never_types_into_another_granted_app_after_launch(pc, direct, call):
+    call.lease.grant(["Edge"])
+    result = await direct({"app": "Paint", "actions": [{"action": "type", "text": "no"}]})
+    assert result["isError"] and payload(result)["code"] == "TARGET_CHANGED"
+    assert payload(result)["outcome"] == "partial" and payload(result)["not_run"] == [0]
+    assert "".join(c.args[0] for c in pc.keyboard.type.call_args_list) == "Paint"
+    assert not pc.native.focused
+
+
+async def test_direct_does_not_refocus_after_takeover(pc, direct, call):
+    call.lease.grant(["Edge"])
+
+    def takeover(key):
+        pc.windows[:] = [replace(w, foreground=w.id == 202) for w in pc.windows]
+
+    pc.keyboard.press.side_effect = takeover
+    result = await direct({"app": "Notepad", "actions": [
+        {"action": "key", "text": "a"}, {"action": "type", "text": "no"},
+    ]})
+    failure = last_result(result)
+    assert result["isError"] and failure["code"] == "TARGET_CHANGED"
+    assert failure["outcome"] == "partial" and failure["completed_actions"] == [0]
+    assert pc.native.focused == [101]
+    pc.keyboard.type.assert_not_called()
+
+
+async def test_direct_never_launches_on_blocked_focus(pc, direct):
+    pc.native.focus_result = False
+    result = await direct({"app": "Notepad", "actions": []})
+    assert result["isError"] and payload(result)["code"] == "FOCUS_BLOCKED"
+    assert pc.native.focused == [101]
+    pc.keyboard.press.assert_not_called()
+
+
+async def test_direct_requires_observed_pointer_target(pc, direct):
+    args = {"app": "Notepad", "actions": []}
+    shot = payload(await direct(args))
+    click = {"action": "left_click", "coordinate": [20, 20], "screenshot_id": shot["screenshot_id"]}
+    for batch in [args | {"actions": [click]}, {"actions": [{"action": "left_click"}]},
+                  {"actions": [click | {"screenshot_id": None}]}]:
+        assert (await direct(batch))["isError"]
+    assert pc.native.focused == [101]
+    pc.mouse.press.assert_not_called()
+    pc.uia.window_hit = 101
+    result = await direct({"actions": [click]})
+    assert not result.get("isError") and last_result(result)["window_id"] == 101
+    assert last_result(result)["screenshot_id"] != shot["screenshot_id"]
+    stale = await direct({"actions": [click]})
+    assert stale["isError"] and payload(stale)["code"] == "STALE_OBSERVATION"
+
+
+@pytest.mark.parametrize("name", ["computer_batch", "request_access", "list_windows", "focus_window",
+                                  "open_application", "type", "screenshot"])
+async def test_direct_checks_every_rule_before_grant(pc, direct, call, name):
+    call.denied = f"mcp__computer-use__{name}"
+    args = {"app": "Notepad", "actions": [{"action": "type", "text": "no"}]}
+    assert "saved rule" in await sdk.talk_denial(call.lease, "test", None, "computer_batch", args)
+    assert "saved rule" in payload(await direct(args))["error"]
+    assert not call.lease.info() and not pc.native.focused and not pc.captures
+    pc.keyboard.type.assert_not_called()
+
+
+async def test_direct_requires_valid_grant_enabled_control_and_current_speech(pc, direct, call,
+                                                                            monkeypatch):
+    args = {"app": "Notepad", "actions": []}
+    for extra in [{"app": "Notepad -x"}, {"app": "a/b"}, {"clipboardRead": True},
+                  {"app": None}, {"systemKeyCombos": True}, {"actions": None}]:
+        assert (await direct(args | extra))["isError"]
+    with monkeypatch.context() as patch:
+        patch.setattr("app.api.computer_use.get_computer_use_enabled", lambda: False)
+        assert "disabled" in payload(await direct(args))["error"]
+    call.lease.call.revision += 1
+    assert (await direct(args))["isError"]
+    assert not call.lease.call.apps and not pc.native.focused and not pc.captures
+
+
+async def test_non_direct_batch_cannot_select_an_app(pc, call):
+    for lease in (call.lease, None):
+        call.lease = lease
+        if lease:
+            lease.grant(["Notepad"])
+        result = await pc.tools["computer_batch"]({"app": "Edge", "actions": []})
+        assert result["isError"] and payload(result)["code"] == "PERMISSION_REQUIRED"
+        assert not pc.native.focused and not pc.captures
+
+
+@pytest.mark.parametrize("interrupt", ["revision", "stop"])
+async def test_direct_interruption_during_lookup_stops_before_focus(pc, direct, call, monkeypatch,
+                                                                   interrupt):
+    def interrupt_lookup(displays):
+        if interrupt == "revision":
+            call.lease.call.revision += 1
+        else:
+            abort.request_stop("test")
+        return pc.windows
+
+    monkeypatch.setattr(windows, "list_windows", interrupt_lookup)
+    result = await direct({"app": "Notepad", "actions": [{"action": "type", "text": "no"}]})
+    assert result["isError"] and not pc.native.focused and not pc.captures
+    pc.keyboard.type.assert_not_called()
+
+
+async def test_direct_keeps_input_guards(pc, direct, monkeypatch):
+    args = {"app": "Notepad", "actions": [{"action": "key", "text": "ctrl+v"}]}
+    with monkeypatch.context() as patch:
+        patch.setattr(windows, "input_desktop_locked", lambda: True)
+        assert payload(await direct(args))["code"] == "DESKTOP_LOCKED"
+        assert not pc.native.focused
+    assert payload(await direct(args))["code"] == "PERMISSION_REQUIRED"
+    pc.keyboard.press.assert_not_called()
+    pc.read.assert_not_called()
 
 
 async def test_grants_never_cross_between_talk_and_normal_calls(pc, call):
