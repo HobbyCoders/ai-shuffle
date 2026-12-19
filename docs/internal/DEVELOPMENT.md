@@ -282,7 +282,22 @@ samples superseded by another navigation, are dropped.
 (the first adapter event, which may be an init frame, not a token). `elapsed_ms`
 counts from entry to the query generator and `stage_ms` from the previous stage. A
 stage that is missing means the turn ended before it. Queue time before the
-generator and cross-worker delivery are not included.
+generator and cross-worker delivery are not included in `elapsed_ms`.
+
+Each line can carry `parts=name:ms,...`, the stage's own consecutive steps:
+`profile`, `project`, `session`, `lane` and `access` before `options_built`;
+`credential_gate`, `turn_guards`, `pool`, `memory`, `connect` and `bind` before
+`adapter_ready` (a pooled turn has no `pool`, `memory` or `connect`); `turn_context`,
+`binding_reread` and `send` before `submitted`. A new adapter's `connect` is split
+further in `connect_parts=` (`store`, `leg`, `registry`, `attribution`,
+`permissions`, `identity`, `provider_client`, `ctx`, `agents`, `memory_codemode`,
+`workspace_card`, `prompt`, `engine`, `session`, `reconcile`). The `options_built`
+line of a scheduled turn also carries `queue_parts=admit:ms,dispatch:ms`, wall clock
+against the turn row (`admit` from the row's insert to the scheduler's claim,
+`dispatch` from the claim to the generator), and `dispatch_parts=`, the runtime's
+steps in that gap (`stop_check`, `register`, `pin`, `restore`, `idle_reader`,
+`settle`, `recorder`, `reader_lock`, `swarm`, `pump`). Only `queue_parts` uses the
+wall clock, so read it only for turns written on the same machine.
 
 A fifth INFO line, `perf.agent_startup.options`, splits `options_built` into its
 parts: `prelude_ms` (profile, project, session and lane reads), `checkout_ms` (the

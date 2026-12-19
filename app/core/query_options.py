@@ -2470,6 +2470,7 @@ def build_options_from_profile(
     from app.core import claude_auth_mode
 
     options.aih_claude_auth_fingerprint = claude_auth_mode.spawn_fingerprint() if not provider_id else None
+    _build_part("auth_fingerprint")
     # ``ai-tools`` owns a persistent Node worker whose FAL_KEY is fixed at
     # spawn. Force a fresh pooled session when the configured credential moves
     # absent → set, rotates, or is removed; the fingerprint contains no secret.
@@ -2499,6 +2500,7 @@ def build_options_from_profile(
     # fluid id at connect time at all.
     options.aih_session_id = session_id
     options.aih_worker_run = _is_worker_run(session_id)
+    _build_part("worker_run")
     options.aih_profile_id = profile.get("id")
     options.aih_assistant_proactive = assistant_proactive
     options.aih_assistant_scope = assistant_scope
@@ -2527,6 +2529,7 @@ def build_options_from_profile(
     except Exception:  # noqa: BLE001 — a prompt section is never a blocker
         logger.warning("could not resolve gh connectivity", exc_info=True)
         options.aih_github_connected = False
+    _build_part("github")
     # The app turn source (user, unpark, wakeup, ...). The fluid adapter
     # records it on the turn's TurnStarted event; inert elsewhere.
     options.aih_turn_source = overrides.get("turn_source")

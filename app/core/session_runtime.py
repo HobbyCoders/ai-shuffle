@@ -1158,6 +1158,11 @@ class SessionRuntime:
                     sid, tid,
                 )
                 return None
+            from app.core.startup_timing import StepTimer
+
+            # Measurement only: the steps from the live slot to the query
+            # generator, logged on its options_built line (``dispatch_parts=``).
+            self.dispatch_steps = dispatch = StepTimer()
 
             # start_turn can atomically absorb this queued input into a parked
             # turn. Every subsequent lease, event and settlement uses that id.
@@ -1175,6 +1180,7 @@ class SessionRuntime:
                     turns_db.settle_turn, tid, "aborted", "interrupted", keep_unsent_words=True,
                 )
                 return "aborted"
+            dispatch.step("stop_check")
 
             # Register as the session's live runtime the instant we own it, so
             # the command→runtime interrupt seam (turn_manager.interrupt →
@@ -1210,6 +1216,7 @@ class SessionRuntime:
             broadcast_task.add_done_callback(lambda t: t.cancelled() or t.exception())
             work_task = asyncio.create_task(_broadcast_work_time(sid))
             work_task.add_done_callback(lambda t: t.cancelled() or t.exception())
+            dispatch.step("register")
 
             # 3. Sticky pin: the FIRST winner of an
             #    "anywhere"/capability placement pins the session to itself
@@ -1232,10 +1239,13 @@ class SessionRuntime:
             #     a PRIOR turn on ANOTHER runner. Bring it onto this runner's
             #     clean checkout before the pump starts. Best-effort — a git
             #     failure must never delay/kill the turn.
+            dispatch.step("pin")
             await self._restore_working_set(sid)
+            dispatch.step("restore")
 
             # 4. Stop any idle reader so this pump is the session's single reader.
             await stop_idle_reader(sid)
+            dispatch.step("idle_reader")
 
             # 4b. Self-heal: settle any STALE parked turn rows for this
             #     session (excluding the turn we are about to run). 'parked' is
@@ -1314,6 +1324,7 @@ class SessionRuntime:
                     exc_info=True,
                 )
 
+            dispatch.step("settle")
             # 5. Recorder bound to the INJECTED lease/turn ids (no self-claim).
             recorder = await TurnRecorder.create_for_run(
                 sid,
@@ -1329,6 +1340,7 @@ class SessionRuntime:
             # driving (same cancel path as interrupt escalation).
             recorder.on_superseded = self._on_recorder_superseded
             recorder.on_recording_failed = self._on_recorder_recording_failed
+            dispatch.step("recorder")
 
             # 6/7. Pump under the reader token, then ALWAYS finalize. A pump
             #    crash is absorbed (``_terminal`` stays ``None`` → finalize
@@ -1338,6 +1350,7 @@ class SessionRuntime:
             #    execute() itself.
             try:
                 async with get_reader_lock(sid):
+                    dispatch.step("reader_lock")
                     # Pooled engines do not reconnect. Their Swarm recovery
                     # callback correctly refuses this newly claimed active run;
                     # repair only here, with its live local ownership proof.
@@ -1350,6 +1363,7 @@ class SessionRuntime:
                             "SessionRuntime: owned Swarm recovery failed for %s",
                             sid, exc_info=True,
                         )
+                    dispatch.step("swarm")
                     from app.core.session_plan import CURRENT_PLAN_RUN
 
                     plan_token = CURRENT_PLAN_RUN.set((sid, run_id, fence_token))
