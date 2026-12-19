@@ -3,7 +3,7 @@ import asyncio
 import os
 import subprocess
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -190,13 +190,13 @@ def test_unrecorded_session_binds_the_branch_its_folder_is_on(repository, monkey
     git(repo, "worktree", "add", "-q", "-b", "fluid/topic", str(folder))
     context = {"sessions": [{"id": "chat", "is_active": True}]}
     monkeypatch.setattr(rc, "_base_folder", lambda row: str(folder))
-    assert [s["id"] for s in rc._branch_sessions(context, "fluid/topic")] == ["chat"]
-    assert rc._branch_sessions(context, "fluid/other") == []
+    assert [s["id"] for s in rc._bound_sessions(context, None, "fluid/topic")] == ["chat"]
+    assert rc._bound_sessions(context, None, "fluid/other") == []
     # Resolved once per pass, however many checkouts and branches are planned.
     monkeypatch.setattr(rc, "_base_folder", lambda row: pytest.fail("cached"))
-    assert rc._branch_sessions(context, "fluid/third") == []
+    assert rc._bound_sessions(context, None, "fluid/third") == []
     monkeypatch.setattr(rc, "_base_folder", lambda row: None)
-    assert [s["id"] for s in rc._branch_sessions({"sessions": context["sessions"]}, "fluid/other")] == ["chat"]
+    assert [s["id"] for s in rc._bound_sessions({"sessions": context["sessions"]}, None, "fluid/other")] == ["chat"]
 
 
 def test_folder_lookup_reads_the_bound_base_folder_and_heals_no_legacy_binding(mock_db, tmp_path):
@@ -343,6 +343,87 @@ def test_apply_rechecks_changed_head_and_activity(repository, monkeypatch):
     monkeypatch.setattr(rc, "_apply", moved)
     assert reclaim(dry_run=False)["reclaimed"] == 0
     assert (path / "late").exists()
+
+
+def test_idle_pass_only_lists_unattached_branches(repository, tmp_path, monkeypatch):
+    _, source = repository
+    sessions = []
+    for i in range(12):
+        name = f"chore/chat-{i}"
+        checkout(repository, name)
+        sessions.append({"id": str(i), "branch": name, "is_active": True})
+    monkeypatch.setattr(rc, "_project_sessions", lambda source: sessions)
+    monkeypatch.setattr(rc.settings, "data_dir", tmp_path / "state")
+    monkeypatch.setattr(rc.settings, "worktree_auto_reclaim_enabled", True)
+    asyncio.run(rc.automatic_pass())
+
+    spawn = Mock(wraps=subprocess.Popen)
+    monkeypatch.setattr(subprocess, "Popen", spawn)
+    asyncio.run(rc.automatic_pass())
+    assert spawn.call_count <= 1
+    assert rc._load_state()["observations"] == {}
+
+    # A settled user changes eligibility even with unchanged refs and files.
+    sessions.pop()
+    asyncio.run(rc.automatic_pass())
+    key = rc.wr._path_key(source["registered"][-1]["path"])
+    assert set(rc._load_state()["observations"]) == {key}
+
+
+def test_automatic_pass_discovers_unattached_branch(repository, tmp_path, monkeypatch):
+    repo, source = repository
+    monkeypatch.setattr(rc.settings, "data_dir", tmp_path / "state")
+    monkeypatch.setattr(rc.settings, "worktree_auto_reclaim_enabled", True)
+    git(repo, "branch", "pr123")
+    asyncio.run(rc.automatic_pass())
+    assert set(rc._load_state()["observations"]) == {rc._branch_key(source, "pr123")}
+
+
+def test_automatic_pass_rechecks_discovered_registration_before_release(repository, monkeypatch):
+    from app.api import git_operations
+
+    repo, source = repository
+    path = checkout(repository)
+    observations = {rc.wr._path_key(str(path)): {"head": git(repo, "rev-parse", "HEAD"),
+                                               "since": time.time() - 2 * rc.GRACE_SECONDS}}
+    monkeypatch.setattr(rc, "_local_sources", lambda: [{**source, "registered": []}])
+    item = reclaim(dry_run=False, observations=observations, source=source)["items"][0]
+    assert item["decision"] == "keep" and path.exists()
+    git_operations._release_checkout_sessions.assert_not_awaited()
+
+
+def test_automatic_verdicts_match_full_preview(repository, tmp_path, monkeypatch):
+    repo, source = repository
+    expected = {"merged": "remove", "gone": "forget", "chore/task-worker": "archive",
+                "active": "keep", "snoozed": "keep", "busy": "keep", "recent": "keep",
+                "dirty": "keep", "unique": "keep", "locked": "keep", "ignored": "keep"}
+    paths = {name: checkout(repository, name) for name in expected}
+    paths["gone"].rename(tmp_path / "moved")
+    for name in ("dirty", "chore/task-worker"):
+        (paths[name] / "draft").write_text("local work")
+    commit(paths["unique"])
+    git(repo, "worktree", "lock", str(paths["locked"]))
+    (repo / ".git" / "info" / "exclude").write_text("private-data\n")
+    (paths["ignored"] / "private-data").write_text("keep")
+    now = datetime.now(UTC)
+    sessions = [
+        {"id": "a", "branch": "active", "is_active": True},
+        {"id": "s", "branch": "snoozed", "snoozed_until": now},
+        {"id": "b", "worktree_path": str(paths["busy"] / "subdir"), "running": True},
+        {"id": "r", "worktree_branch": "recent", "finished_at": now},
+        {"id": "worker", "branch": "chore/task-worker", "is_active": False,
+         "updated_at": datetime.fromtimestamp(now.timestamp() - 2 * rc.GRACE_SECONDS, UTC)},
+    ]
+    monkeypatch.setattr(rc, "_project_sessions", lambda source: sessions)
+    monkeypatch.setattr(rc.settings, "data_dir", tmp_path / "state")
+    preview = rc.plan_preview(source)
+    assert {row["branch"]: row["decision"] for row in preview.values()} == expected
+    observations = {}
+    assert reclaim(observations=observations)["reclaimable"] == 0
+    for observation in observations.values():
+        observation["since"] -= rc.GRACE_SECONDS
+    rows = reclaim(observations=observations)["items"]
+    assert {row["branch"]: row["decision"] for row in rows} == expected
 
 
 def test_automatic_grace_and_activity(repository, monkeypatch):
