@@ -292,12 +292,16 @@ Each line can carry `parts=name:ms,...`, the stage's own consecutive steps:
 further in `connect_parts=` (`store`, `leg`, `registry`, `attribution`,
 `permissions`, `identity`, `provider_client`, `ctx`, `agents`, `memory_codemode`,
 `workspace_card`, `prompt`, `engine`, `session`, `reconcile`). The `options_built`
-line of a scheduled turn also carries `queue_parts=admit:ms,dispatch:ms`, wall clock
-against the turn row (`admit` from the row's insert to the scheduler's claim,
-`dispatch` from the claim to the generator), and `dispatch_parts=`, the runtime's
-steps in that gap (`stop_check`, `register`, `pin`, `restore`, `idle_reader`,
-`settle`, `recorder`, `reader_lock`, `swarm`, `pump`). Only `queue_parts` uses the
-wall clock, so read it only for turns written on the same machine.
+line of a scheduled turn also carries `queue_parts=admit:ms,dispatch:ms,kick:ms`, wall
+clock against the turn row (`admit` from the row's insert to `started_at`, which is
+the start of `start_turn`'s transaction; `dispatch` from there to the generator;
+`kick` from the insert until the runtime begins executing the turn), and
+`dispatch_parts=`, the runtime's steps from that point to the generator
+(`start_gate`, `stop_read`, `placement`, `principal`, `live_read`, `claim_run`,
+`handoff_read`, `admission`, `start_turn`, then `stop_check`, `register`, `pin`,
+`restore`, `idle_reader`, `settle`, `recorder`, `reader_lock`, `swarm`, `pump`).
+Only `queue_parts` uses the wall clock, so read it only for turns written on the
+same machine.
 
 A fifth INFO line, `perf.agent_startup.options`, splits `options_built` into its
 parts: `prelude_ms` (profile, project, session and lane reads), `checkout_ms` (the

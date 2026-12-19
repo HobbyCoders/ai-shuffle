@@ -1981,7 +1981,7 @@ async def _stream_to_websocket_turn(
     startup_timing = TurnStartupTiming(session_id, (loop_guard_turn or {}).get("id"))
     # How long the turn row waited before this generator ran (wall clock
     # against the row's database timestamps; local turns only).
-    startup_timing.detail("queue", queue_parts(loop_guard_turn))
+    _queue_parts = queue_parts(loop_guard_turn)
     if loop_guard_turn and session_id:
         from app.core.session_runtime import get_live_runtime as _timing_runtime
 
@@ -1990,6 +1990,15 @@ async def _stream_to_websocket_turn(
         if isinstance(_dispatch_steps, StepTimer) and getattr(_dispatching, "turn_id", None) == loop_guard_turn.get("id"):
             _dispatch_steps.step("pump")
             startup_timing.detail("dispatch", _dispatch_steps.steps)
+            # ``kick``: the row's insert to the runtime's entry (``admit``
+            # then also holds that entry's own steps up to the claim).
+            _kick = queue_parts({
+                "created_at": loop_guard_turn.get("created_at"),
+                "started_at": getattr(_dispatching, "dispatch_entered_at", None),
+            }).get("admit")
+            if _kick is not None:
+                _queue_parts["kick"] = _kick
+    startup_timing.detail("queue", _queue_parts)
     _turn_t0 = time.perf_counter()
     # Get profile. Log at ERROR: consumers may have no surface for this yield
     # (headless path has no 'error' dispatch handler and force-cleans the live
