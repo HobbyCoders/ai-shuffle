@@ -93,6 +93,17 @@ def test_refresh_rejects_untrusted_or_failed_runs(monkeypatch, tmp_path, field, 
         bs.refresh("123", tmp_path / "new", tmp_path / "manifest.json")
 
 
+@pytest.mark.parametrize("workflow,event", [("CI", "schedule"), ("CI", "push"), ("CI Backend", "workflow_dispatch")])
+def test_refresh_accepts_main_runs_of_the_calling_ci_workflow(monkeypatch, tmp_path, workflow, event):
+    # ci.yml calls CI Backend, so main's full runs report the workflow as "CI".
+    run = {"conclusion": "success", "headBranch": "main", "event": event, "workflowName": workflow}
+    monkeypatch.setattr(bs.subprocess, "check_output", lambda *a, **k: json.dumps(run).encode())
+    (tmp_path / "cached.json").write_text("untrusted")
+    # Past the run check, the next refusal is the scratch directory's.
+    with pytest.raises(ValueError, match="directory must be empty"):
+        bs.refresh("123", tmp_path, tmp_path / "manifest.json")
+
+
 def test_main_refresh_refuses_existing_cache_authority(monkeypatch, tmp_path):
     run = {"conclusion": "success", "headBranch": "main", "event": "workflow_dispatch", "workflowName": "CI Backend"}
     monkeypatch.setattr(bs.subprocess, "check_output", lambda *a, **k: json.dumps(run).encode())

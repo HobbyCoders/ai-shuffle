@@ -216,8 +216,11 @@ def refresh(run_id, directory, output):
     run = json.loads(subprocess.check_output([
         "gh", "run", "view", run_id, "--repo", "HobbyCoders/ai-shuffle", "--json",
         "conclusion,headBranch,headSha,workflowName,url,event"]))
+    # ci.yml calls CI Backend, so a run on main now reports itself as "CI";
+    # its daily schedule tests everything too. A pull request never qualifies.
     if (run["conclusion"] != "success" or run["headBranch"] != "main"
-            or run["workflowName"] != "CI Backend" or run["event"] not in {"push", "workflow_dispatch"}):
+            or run["workflowName"] not in {"CI", "CI Backend"}
+            or run["event"] not in {"push", "schedule", "workflow_dispatch"}):
         raise ValueError("duration refresh requires a successful main CI Backend run")
     # Download afresh: do not accept caller-supplied timing/cache authority.
     if directory.exists() and any(directory.iterdir()):

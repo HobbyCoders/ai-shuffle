@@ -712,8 +712,11 @@ manifest. Refresh validates the exact union of raw executed IDs before hashing;
 collection always starts from the actual tests, not the manifest. Unknown/new
 tests receive at least ten seconds or the maximum observed duration, and are
 never dropped. The initial seed is taken once from a complete
-successful PR CI run; subsequent refreshes accept only successful main CI Backend
-runs, downloading fresh artifacts rather than trusting a PR-controlled cache.
+successful PR CI run; subsequent refreshes accept only successful full runs on
+main (a push, the daily schedule or a manual run of `CI`, which calls CI
+Backend), downloading fresh artifacts rather than trusting a PR-controlled cache.
+Refresh when the shards' wall times drift apart: the seed was months old by
+December 2026 and its slowest shard ran half again as long as its fastest.
 Artifacts are named `backend-shard-N-aATTEMPT`; refresh and the aggregate select
 the numerically latest attempt per shard before validating receipts and timings.
 A partial rerun retains earlier evidence only for shards that were not rerun.
