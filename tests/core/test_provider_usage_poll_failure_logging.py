@@ -33,14 +33,3 @@ def test_first_failure_is_an_error(caplog):
 
     assert _levels(caplog) == [logging.ERROR]
     assert "poll for p1 failed: HTTP 403" in caplog.text
-
-
-# ─── the call sites ──────────────────────────────────────────────────────────
-
-
-class _Resp:
-    def __init__(self, status_code: int) -> None:
-        self.status_code = status_code
-
-    def json(self):
-        return {}

@@ -20,7 +20,6 @@ from app.core.voice_models import LIVE_11_MODEL, LIVE_MODEL
 
 logger = logging.getLogger(__name__)
 
-MODEL_URL = f"https://api.openai.com/v1/models/{LIVE_11_MODEL}"
 FOUND_TTL_S = 6 * 3600
 MISSING_TTL_S = 3600
 ERROR_TTL_S = 600
