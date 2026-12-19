@@ -103,6 +103,22 @@ beforeEach(() => {
 });
 
 describe('git store — repository capability changes', () => {
+	it('skips both diffs on a clean open and picks up external edits on a status poll', async () => {
+		mocks.getGitStatus.mockResolvedValueOnce(status({ modified: [], untracked: [] }));
+		await git.loadRepository('p', false, 's');
+		expect(mocks.getDiffStats).not.toHaveBeenCalled();
+		expect(mocks.getChangedFiles).not.toHaveBeenCalled();
+		expect(git.current.diffStats?.files_changed).toBe(0);
+
+		mocks.getChangedFiles.mockResolvedValue({ files: [{ file: 'a.ts' }, { file: 'b.ts' }, { file: 'c.ts' }] });
+		await git.refreshStatus();
+		await git.refreshStatus(); // Same files; no extra reads.
+		expect(mocks.getDiffStats).toHaveBeenCalledTimes(1);
+		expect(mocks.getChangedFiles).toHaveBeenCalledTimes(1);
+		expect(git.current.diffStats?.files_changed).toBe(2);
+		expect(git.current.changedFiles).toHaveLength(3);
+	});
+
 	it('hydrates a plain folder without calling repository-only endpoints, then reloads after git init', async () => {
 		mocks.getGitStatus.mockResolvedValue(transformGitStatus({ is_git_repo: false }));
 		git.setWorkerTarget({ workerId: 'local', branch: null });
