@@ -179,7 +179,6 @@ def from_events(events: list[dict[str, Any]]) -> dict[str, Any]:
     derived: list[dict[str, Any]] = []
     boundary: float | None = None
     first_output: float | None = None
-    texts: dict[str, list[str]] = {}
     last_turn_text: list[str] = []
     turn_starts: list[float] = []
     turn_ends: list[float] = []

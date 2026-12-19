@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import json
 import uuid
-from unittest.mock import patch
 
 import pytest
 from fluid.tools.registry import ToolCtx
@@ -33,6 +32,7 @@ from app.core.task_registry import task_registry
 from app.db import database
 from app.db import turns as turns_db
 from app.db.background_tasks import get_background_task, get_running_task_presence, upsert_background_task
+from tests.mcp.tool_helpers import builtin_tools_by_name
 
 
 def _session(test_db, *, parked_task_kind=None) -> str:
@@ -188,19 +188,8 @@ async def test_a_queued_wake_from_before_the_restart_absorbs_the_notice(incident
 
 
 def _builtin_tools(session_id):
-    import app.mcp.builtin_tools as bt
-    import app.mcp.inproc as sdk
-
-    captured = {}
-    real_create = sdk.create_tool_server
-
-    def _spy(name, version, tools):
-        captured["tools"] = tools
-        return real_create(name=name, version=version, tools=tools)
-
-    with patch.object(sdk, "create_tool_server", side_effect=_spy):
-        bt.create_builtin_tools_server(session_id=session_id, profile_id="default", project_id=None)
-    return {t.name: t.handler for t in captured["tools"]}
+    tools = builtin_tools_by_name(session_id, profile_id="default")
+    return {name: tool.handler for name, tool in tools.items()}
 
 
 def _payload(result):

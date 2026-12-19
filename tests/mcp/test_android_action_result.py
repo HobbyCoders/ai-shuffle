@@ -1,24 +1,14 @@
 """Keep native action status truthful at the agent-facing tool boundary."""
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 
-from app.mcp import builtin_tools, inproc
-from tests.mcp.tool_helpers import tool_result_json
+from tests.mcp.tool_helpers import builtin_tools_by_name, tool_result_json
 
 
 def _handler(name="AndroidAction"):
-    captured = {}
-    real_create = inproc.create_tool_server
-
-    def capture(name, version, tools):
-        captured.update({tool.name: tool for tool in tools})
-        return real_create(name=name, version=version, tools=tools)
-
-    with patch.object(inproc, 'create_tool_server', side_effect=capture):
-        builtin_tools.create_builtin_tools_server(session_id='android-action-test')
-    return captured[name].handler
+    return builtin_tools_by_name("android-action-test")[name].handler
 
 
 @pytest.mark.asyncio

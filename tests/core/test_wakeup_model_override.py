@@ -8,12 +8,12 @@ wakeup row and replayed as the wake TURN's ``overrides={"model": ...}``.
 
 import json
 import time
-from unittest.mock import patch
 
 from app.core.config import settings
 from tests.core.helpers import _existing_wake_profile as _existing_wake_profile
 from tests.core.helpers import _reset_wakeup_timers as _reset_wakeup_timers
 from tests.core.test_durable_wakeups import _capture_submit
+from tests.mcp.tool_helpers import builtin_tools_by_name
 
 # ---------------------------------------------------------------------------
 # persistence
@@ -90,29 +90,7 @@ async def test_fire_without_model_passes_no_overrides(mock_db, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def _build_schedule_wakeup_handler(session_id, profile_id, model):
-    """Return the real ScheduleWakeup handler from a built builtins server.
-
-    Mirrors ``tests/core/test_task_registry.py::_build_task_list_handler``:
-    spy on the lazily-imported ``create_tool_server`` to capture the tool
-    objects so the handler can be invoked without an MCP transport.
-    """
-    import app.mcp.inproc as sdk
-    import app.mcp.builtin_tools as bt
-
-    captured = {}
-    real_create = sdk.create_tool_server
-
-    def _spy(name, version, tools):
-        captured["tools"] = tools
-        return real_create(name=name, version=version, tools=tools)
-
-    with patch.object(sdk, "create_tool_server", side_effect=_spy):
-        bt.create_builtin_tools_server(
-            session_id=session_id, profile_id=profile_id, project_id=None,
-            model=model,
-        )
-
-    tools = {t.name: t for t in captured["tools"]}
+    tools = builtin_tools_by_name(session_id, profile_id=profile_id, model=model)
     assert "ScheduleWakeup" in tools, "ScheduleWakeup tool was not registered"
     return tools["ScheduleWakeup"].handler
 

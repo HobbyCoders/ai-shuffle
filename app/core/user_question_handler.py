@@ -7,7 +7,6 @@ Handles AskUserQuestion tool calls by:
 3. Returning answers back to the adapter
 """
 
-import asyncio
 import logging
 import uuid
 from typing import Dict, Any, List, Optional

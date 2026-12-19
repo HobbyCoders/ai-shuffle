@@ -71,13 +71,6 @@ def _notes_path(ctx: ToolCtx, session_id: str | None = None) -> Path:
     return state_path(ctx, "notes", session_id)
 
 
-def _read_notes(path: Path) -> str:
-    try:
-        return path.read_text(encoding="utf-8")
-    except OSError:
-        return ""
-
-
 def _parse_lines(raw: str) -> list[str]:
     lines: list[str] = []
     for item in raw.splitlines():

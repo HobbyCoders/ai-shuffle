@@ -21,6 +21,7 @@ from unittest.mock import patch, AsyncMock
 import pytest
 
 from app.core.task_registry import TaskRegistry, to_wire, task_registry, _COMPLETED_VISIBLE_WINDOW_SECONDS, _RECENT_TERMINAL_WINDOW_SECONDS
+from tests.mcp.tool_helpers import builtin_tools_by_name
 
 
 # =============================================================================
@@ -596,26 +597,7 @@ class TestRecentTerminalRetention:
 # =============================================================================
 
 def _build_task_list_handler(session_id):
-    """Build the builtins MCP server and return the TaskList tool's async handler.
-
-    Captures the tools list passed to create_tool_server so we can invoke the
-    real handler directly without standing up an MCP transport. create_builtin_tools_server
-    imports create_tool_server lazily from app.mcp.inproc, so we patch it there.
-    """
-    import app.mcp.inproc as sdk
-    import app.mcp.builtin_tools as bt
-
-    captured = {}
-    real_create = sdk.create_tool_server
-
-    def _spy(name, version, tools):
-        captured["tools"] = tools
-        return real_create(name=name, version=version, tools=tools)
-
-    with patch.object(sdk, "create_tool_server", side_effect=_spy):
-        bt.create_builtin_tools_server(session_id=session_id, profile_id="p", project_id=None)
-
-    tools = {t.name: t for t in captured["tools"]}
+    tools = builtin_tools_by_name(session_id, profile_id="p")
     assert "TaskList" in tools, "TaskList tool was not registered"
     return tools["TaskList"].handler
 
@@ -766,21 +748,8 @@ class TestLiveActiveTasks:
 
 def _build_builtin_handlers(session_id):
     """Build the builtins server and return {tool_name: async handler}."""
-    import app.mcp.inproc as sdk
-    import app.mcp.builtin_tools as bt
-
-    captured = {}
-    real_create = sdk.create_tool_server
-
-    def _spy(name, version, tools):
-        captured["tools"] = tools
-        return real_create(name=name, version=version, tools=tools)
-
-    with patch.object(sdk, "create_tool_server", side_effect=_spy):
-        bt.create_builtin_tools_server(
-            session_id=session_id, profile_id="p", project_id=None
-        )
-    return {t.name: t.handler for t in captured["tools"]}
+    tools = builtin_tools_by_name(session_id, profile_id="p")
+    return {name: tool.handler for name, tool in tools.items()}
 
 
 class TestTaskGetTool:

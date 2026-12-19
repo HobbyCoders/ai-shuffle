@@ -190,30 +190,6 @@ def test_mcp_toggles_accessor(tmp_path, monkeypatch) -> None:
 # ─── session seams (NativeLoop / Bash / MCP) ─────────────────────────────────
 
 
-def _loop(cwd, *, rules=None):
-    from fluid.engine.native import NativeLoop
-    from fluid.permissions.engine import PermissionEngine
-    from fluid.providers.base import ProviderCaps
-    from fluid.store.base import MemoryStore
-    from fluid.tools.registry import ToolCtx
-
-    class _Provider:
-        name = "anthropic"
-        caps = ProviderCaps()
-
-        async def stream(self, request):  # pragma: no cover - never streamed
-            if False:
-                yield None
-
-    return NativeLoop(
-        provider=_Provider(),
-        store=MemoryStore(),
-        model="m",
-        ctx=ToolCtx(cwd=str(cwd)),
-        permissions=PermissionEngine("never_ask", rules=list(rules or [])),
-    )
-
-
 def _engine(cwd, *, toml: str = "", env: dict | None = None):
     """A native engine built the way the CLI builds one: load_config + build_engine."""
     from fluid.config.loader import build_engine, load_config

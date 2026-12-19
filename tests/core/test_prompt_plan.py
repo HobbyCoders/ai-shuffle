@@ -184,19 +184,3 @@ def test_claude_path_never_keeps_the_native_skills_section(rendered):
             patch.object(compiler, "compile_prompt", with_native_skills):
         compiled, _full, _specs = compile_fixture(leg="claude")
     assert "deploy: Read it" in compiled.text and "native-only" not in compiled.text
-
-
-# ─── each deduplicated rule still reaches every path, once ──────────────────
-# prompt-dedupe (Dec 2026): a rule repeated across the system prompt and tool
-# descriptions is kept in one place. These pin where each copy now lives and
-# that every path still receives it.
-PIPE_RULE_BASH = "NEVER pipe a build or test through tail/head/cat"
-PIPE_RULE_MONITOR = "masks the real exit code: keep the command whose result matters last"
-PIPE_RULE_CLAUDE = "Never pipe a build, test, push or merge into tail or head"
-
-
-def _received(leg):
-    """``(compiled text, {leaf name: description})`` the path is given."""
-    with patch("app.core.environment._is_git_repo", return_value=True):
-        compiled, _full, specs = compile_fixture(leg=leg)
-    return compiled.text, {s.name.rsplit("__", 1)[-1]: s.description or "" for s in specs}

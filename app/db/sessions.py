@@ -264,55 +264,25 @@ def get_sessions(
     Hidden sessions (wake-word "command" voice sessions) are excluded
     unless ``include_hidden`` is True; they stay fetchable via get_session.
     """
-    _ph = ph()
-    if tag_id:
-        # Join with session_tags when filtering by tag
-        inst_sql, inst_params = _instance_filter(_ph, "s.")
-        query = f"""SELECT DISTINCT s.* FROM sessions s
-                   INNER JOIN session_tags st ON s.id = st.session_id
-                   WHERE st.tag_id = {_ph}{inst_sql}"""
-        params = [tag_id, *inst_params]
-    else:
-        inst_sql, inst_params = _instance_filter(_ph, "")
-        query = f"SELECT * FROM sessions WHERE 1=1{inst_sql}"
-        params = [*inst_params]
-
-    if project_id:
-        query += f" AND s.project_id = {_ph}" if tag_id else f" AND project_id = {_ph}"
-        params.append(project_id)
-    if profile_id:
-        query += f" AND s.profile_id = {_ph}" if tag_id else f" AND profile_id = {_ph}"
-        params.append(profile_id)
-    if status:
-        query += f" AND s.status = {_ph}" if tag_id else f" AND status = {_ph}"
-        params.append(status)
-    if active_only:
-        query += " AND s.is_active = TRUE" if tag_id else " AND is_active = TRUE"
-    if api_users_only:
-        # Filter for sessions that have an API user (exclude admin sessions)
-        query += " AND s.api_user_id IS NOT NULL" if tag_id else " AND api_user_id IS NOT NULL"
-    elif api_user_id is not None:
-        if api_user_id:
-            query += f" AND s.api_user_id = {_ph}" if tag_id else f" AND api_user_id = {_ph}"
-            params.append(api_user_id)
-        else:
-            query += " AND s.api_user_id IS NULL" if tag_id else " AND api_user_id IS NULL"
-    if not include_hidden:
-        # NULL = visible (older rows), so coalesce rather than = FALSE.
-        # ``is_worker`` is the MATERIALIZED delegated-worker flag, so the list
-        # filter needs no correlated ``NOT EXISTS (SELECT 1 FROM turns ...)``
-        # probe per row (older workers were backfilled once by
-        # _backfill_sessions_is_worker).
-        query += " AND COALESCE(s.hidden, FALSE) = FALSE" if tag_id else " AND COALESCE(hidden, FALSE) = FALSE"
-        query += " AND COALESCE(s.is_worker, FALSE) = FALSE" if tag_id else " AND COALESCE(is_worker, FALSE) = FALSE"
-
-    query += f" ORDER BY s.updated_at DESC LIMIT {_ph} OFFSET {_ph}" if tag_id else f" ORDER BY updated_at DESC LIMIT {_ph} OFFSET {_ph}"
-    params.extend([limit, offset])
-
+    base_query, params, col_prefix = _session_list_scope(
+        project_id=project_id, profile_id=profile_id, status=status,
+        api_user_id=api_user_id, api_users_only=api_users_only, active_only=active_only,
+        tag_id=tag_id, include_hidden=include_hidden,
+    )
     with get_db() as conn:
-        cursor = get_cursor(conn)
-        cursor.execute(query, params)
-        return rows_to_list(cursor.fetchall())
+        return _offset_page(get_cursor(conn), base_query, params, col_prefix, limit, offset)
+
+
+def _offset_page(cursor, base_query: str, params: list[Any], col_prefix: str,
+                 limit: int, offset: int) -> List[SessionRow]:
+    columns = "DISTINCT s.*" if col_prefix else "*"
+    placeholder = ph()
+    cursor.execute(
+        f"SELECT {columns} {base_query} ORDER BY {col_prefix}updated_at DESC "
+        f"LIMIT {placeholder} OFFSET {placeholder}",
+        params + [limit, offset],
+    )
+    return rows_to_list(cursor.fetchall())
 
 
 def get_sessions_paginated(
@@ -336,69 +306,17 @@ def get_sessions_paginated(
     Returns:
         Tuple of (sessions list, total count)
     """
-    # Build the WHERE clause (shared between count and data queries)
-    _ph = ph()
-    if tag_id:
-        inst_sql, inst_params = _instance_filter(_ph, "s.")
-        base_query = f"""FROM sessions s
-                       INNER JOIN session_tags st ON s.id = st.session_id
-                       WHERE st.tag_id = {_ph}{inst_sql}"""
-        params: List[Any] = [tag_id, *inst_params]
-        col_prefix = "s."
-    else:
-        inst_sql, inst_params = _instance_filter(_ph, "")
-        base_query = f"FROM sessions WHERE 1=1{inst_sql}"
-        params = [*inst_params]
-        col_prefix = ""
-
-    if project_id:
-        base_query += f" AND {col_prefix}project_id = {_ph}"
-        params.append(project_id)
-    if profile_id:
-        base_query += f" AND {col_prefix}profile_id = {_ph}"
-        params.append(profile_id)
-    if status:
-        base_query += f" AND {col_prefix}status = {_ph}"
-        params.append(status)
-    if active_only:
-        base_query += f" AND {col_prefix}is_active = TRUE"
-    if api_users_only:
-        base_query += f" AND {col_prefix}api_user_id IS NOT NULL"
-    elif api_user_id is not None:
-        if api_user_id:
-            base_query += f" AND {col_prefix}api_user_id = {_ph}"
-            params.append(api_user_id)
-        else:
-            base_query += f" AND {col_prefix}api_user_id IS NULL"
-    if not include_hidden:
-        # NULL = visible (older rows). Shared by the COUNT query below,
-        # so hidden rows never inflate the total. ``is_worker`` is the
-        # materialized delegated-worker flag, so neither query needs a per-row
-        # ``NOT EXISTS (... turns ...)`` probe.
-        base_query += f" AND COALESCE({col_prefix}hidden, FALSE) = FALSE"
-        base_query += f" AND COALESCE({col_prefix}is_worker, FALSE) = FALSE"
-
+    base_query, params, col_prefix = _session_list_scope(
+        project_id=project_id, profile_id=profile_id, status=status,
+        api_user_id=api_user_id, api_users_only=api_users_only, active_only=active_only,
+        tag_id=tag_id, include_hidden=include_hidden,
+    )
     with get_db() as conn:
         cursor = get_cursor(conn)
-
-        # Get total count
-        if tag_id:
-            count_query = f"SELECT COUNT(DISTINCT s.id) as cnt {base_query}"
-        else:
-            count_query = f"SELECT COUNT(*) as cnt {base_query}"
-        cursor.execute(count_query, params)
-        row = cursor.fetchone()
-        total = row["cnt"]
-
-        # Get paginated data
-        if tag_id:
-            data_query = f"SELECT DISTINCT s.* {base_query} ORDER BY s.updated_at DESC LIMIT {_ph} OFFSET {_ph}"
-        else:
-            data_query = f"SELECT * {base_query} ORDER BY updated_at DESC LIMIT {_ph} OFFSET {_ph}"
-        cursor.execute(data_query, params + [limit, offset])
-        sessions = rows_to_list(cursor.fetchall())
-
-        return sessions, total
+        count = "COUNT(DISTINCT s.id)" if tag_id else "COUNT(*)"
+        cursor.execute(f"SELECT {count} as cnt {base_query}", params)
+        total = cursor.fetchone()["cnt"]
+        return _offset_page(cursor, base_query, params, col_prefix, limit, offset), total
 
 
 def _session_list_scope(
@@ -406,7 +324,7 @@ def _session_list_scope(
     api_users_only=False, active_only=False, tag_id=None, include_hidden=False,
     exclude_archived=False, membership=None, device_id=None,
 ):
-    """One visibility/membership predicate for keyset pages and cheap counts."""
+    """One visibility/membership predicate for offset pages, keyset pages and counts."""
     _ph = ph()
     if tag_id:
         inst_sql, inst_params = _instance_filter(_ph, "s.")
