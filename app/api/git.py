@@ -148,7 +148,7 @@ async def get_git_status(
 
     # Check permissions and nesting on each poll, even before serving a cached status.
     try:
-        plain_folder, enclosing = await run_sync(_status_scope, working_dir)
+        plain_folder, enclosing = await shared_git_read(_status_scope, working_dir)
     except (OSError, subprocess.SubprocessError) as exc:
         raise checkout_probe_error(exc) from exc
     if plain_folder:

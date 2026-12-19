@@ -11,11 +11,6 @@ import subprocess
 from typing import Any, Dict, List, Tuple
 
 from app.core.git_base_diff import GitBaseDiffMixin
-from app.core.git_cache import (
-    _git_cache,
-    checkout_key,
-    DIFF_STATS_CACHE_TTL,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -185,13 +180,7 @@ class GitDiffMixin(GitBaseDiffMixin):
         self, working_dir: str, include_unstaged: bool = True,
     ) -> list[dict[str, Any]]:
         """Separate numstat rows for staged and (optionally) unstaged changes."""
-        # A read finishing after invalidation cannot repopulate the new generation.
-        generation = self.status_generation(working_dir)
-        cache_key = f"per_file_diff:{checkout_key(working_dir)}:{generation}:{include_unstaged}"
-        cached = _git_cache.get(cache_key, DIFF_STATS_CACHE_TTL)
-        if cached is not None:
-            return cached
-
+        # The API shares concurrent reads; a TTL would hide edits made outside the app.
         files: list[dict[str, Any]] = []
 
         try:
@@ -213,7 +202,6 @@ class GitDiffMixin(GitBaseDiffMixin):
                         "staged": staged,
                     })
 
-            _git_cache.put(cache_key, files)
         except Exception as e:
             logger.error(f"Error getting per-file diff stats: {e}")
 

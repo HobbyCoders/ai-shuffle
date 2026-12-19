@@ -119,6 +119,57 @@ describe('git store — repository capability changes', () => {
 		expect(git.current.changedFiles).toHaveLength(3);
 	});
 
+	it('publishes status and releases the next poll while a slow file list is in flight', async () => {
+		await git.loadRepository('p', false, 's');
+		const files = deferred<any>();
+		mocks.getChangedFiles.mockReturnValueOnce(files.promise);
+		mocks.getGitStatus.mockResolvedValue(status({ modified: ['d.ts'], ahead: 2 }));
+		const poll = git.refreshStatus();
+		await vi.waitFor(() => expect(mocks.getChangedFiles).toHaveBeenCalledTimes(2));
+		expect(git.current.status?.ahead).toBe(2);
+		await poll;
+		mocks.getGitStatus.mockResolvedValue(status({ modified: ['d.ts'], ahead: 3 }));
+		await git.refreshStatus();
+		expect(git.current.status?.ahead).toBe(3);
+		expect(mocks.getChangedFiles).toHaveBeenCalledTimes(2);
+		files.resolve({ files: [{ file: 'd.ts' }] });
+		await vi.waitFor(() => expect(git.current.changedFiles?.[0]?.file).toBe('d.ts'));
+	});
+
+	it.each(['getDiffStats', 'getChangedFiles'] as const)('keeps both details and retries a failed %s', async (method) => {
+		await git.loadRepository('p', false, 's');
+		mocks.getGitStatus.mockResolvedValue(status({ modified: ['d.ts'], ahead: 2 }));
+		mocks.getChangedFiles.mockResolvedValue({ files: [{ file: 'd.ts' }] });
+		mocks.getDiffStats.mockResolvedValue({ additions: 1, deletions: 0, files_changed: 1 });
+		mocks[method].mockRejectedValueOnce(new Error('owner offline'));
+		await git.refreshStatus();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(mocks[method]).toHaveBeenCalledTimes(2);
+		expect(git.current.status?.ahead).toBe(2);
+		expect(git.current.changedFiles).toEqual([]);
+		expect(git.current.diffStats?.files_changed).toBe(2);
+		await git.refreshStatus();
+		await vi.waitFor(() => expect(git.current.changedFiles?.[0]?.file).toBe('d.ts'));
+		expect(git.current.diffStats?.files_changed).toBe(1);
+		expect(mocks[method]).toHaveBeenCalledTimes(3);
+	});
+
+	it.each(['switch', 'clear', 'clean'])('drops late file details after %s', async (action) => {
+		await git.loadRepository('p', false, 's');
+		const files = deferred<any>();
+		mocks.getChangedFiles.mockReturnValueOnce(files.promise);
+		mocks.getGitStatus.mockResolvedValueOnce(status({ modified: ['old.ts'] }));
+		await git.refreshStatus();
+		mocks.getGitStatus.mockResolvedValue(status({ modified: [], untracked: [] }));
+		if (action === 'switch') await git.loadRepository('q', false, 'other');
+		else if (action === 'clear') git.clear();
+		else await git.refreshStatus();
+		files.resolve({ files: [{ file: 'old.ts' }] });
+		await new Promise((resolve) => setTimeout(resolve, 0)); // Drain the detached response before checking.
+		expect(git.current.changedFiles).toEqual(action === 'clear' ? null : []);
+		expect(git.current.diffStats?.files_changed ?? 0).toBe(0);
+	});
+
 	it('hydrates a plain folder without calling repository-only endpoints, then reloads after git init', async () => {
 		mocks.getGitStatus.mockResolvedValue(transformGitStatus({ is_git_repo: false }));
 		git.setWorkerTarget({ workerId: 'local', branch: null });
