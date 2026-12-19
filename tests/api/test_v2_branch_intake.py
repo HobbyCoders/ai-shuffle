@@ -94,9 +94,8 @@ def _wire_v2(monkeypatch, *, pv2=None, checkout_path="/ws/checkouts/proj-A/featu
 
 
 async def test_create_with_branch_persists_branch_and_no_worktree_row(monkeypatch):
-    """Create (no prompt) persists ``sessions.branch`` + project_v2_id via
-    ``set_session_branch`` and never touches the legacy worktree machinery. The
-    response carries a NULL ``worktree_id`` and the materialized checkout path."""
+    """A promptless session stores branch and project_v2_id in the same insert.
+    The response has a checkout path but no legacy worktree_id."""
     m = _wire_v2(monkeypatch)
 
     resp = await worktree_api._create_v2_branch_session(
@@ -111,13 +110,12 @@ async def test_create_with_branch_persists_branch_and_no_worktree_row(monkeypatc
     assert m["ensure_checkout"].call_args.args[0] == m["pv2"]
     assert m["ensure_checkout"].call_args.args[1] == "feature/x"
 
-    # Session created WITHOUT a worktree_id, then branch+pv2 stamped.
     m["create_session"].assert_called_once()
-    assert "worktree_id" not in m["create_session"].call_args.kwargs
-    m["set_session_branch"].assert_called_once()
-    sb_args = m["set_session_branch"].call_args.args
-    assert sb_args[1] == "feature/x"
-    assert sb_args[2] == "pv2-abc123"
+    fields = m["create_session"].call_args.kwargs
+    assert fields["branch"] == "feature/x"
+    assert fields["project_v2_id"] == "pv2-abc123"
+    assert "worktree_id" not in fields
+    m["set_session_branch"].assert_not_called()
 
     # Response reports branch mode with a NULL worktree_id.
     assert resp.worktree_id is None
