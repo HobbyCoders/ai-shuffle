@@ -100,6 +100,32 @@ inbound_https: contextvars.ContextVar[bool] = contextvars.ContextVar("control_in
 # Client side (the device whose UI is driving)
 # ---------------------------------------------------------------------------
 
+# A peer slower than the UI budget must still be usable on the next read.
+# Only retain late answers, never action results or authorization decisions.
+_panel_reads: dict[tuple, asyncio.Task] = {}
+
+
+async def panel_read(key: tuple, read, on_late=None):
+    loop = asyncio.get_running_loop()
+    key = (loop, *key)
+    if task := _panel_reads.get(key):
+        return await asyncio.shield(task)
+
+    task = _panel_reads[key] = asyncio.create_task(read())
+    waiter = asyncio.shield(task)
+
+    def finished(reply):
+        if reply.cancelled() or reply.exception() is not None or not waiter.cancelled():
+            _panel_reads.pop(key, None)
+        else:
+            loop.call_later(10, _panel_reads.pop, key, None)
+            if on_late:
+                on_late()
+
+    task.add_done_callback(finished)
+    return await waiter
+
+
 def owner_of(session_row: Dict[str, Any]) -> Optional[str]:
     """The device id that executes this session, or None when it is ours."""
     ctx = engine.context()

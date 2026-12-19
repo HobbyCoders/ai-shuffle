@@ -53,11 +53,18 @@ def first_copy_reason() -> str:
     return f"Waiting for {peer} to prepare a copy of your data."
 
 
-async def synchronize() -> dict:
+async def synchronize(*, launch: bool = False) -> dict:
     """Concurrent launch requests share work; a later desktop launch checks again."""
     global _task
     if _task is None or _task.done():
         _task = asyncio.create_task(_bounded_sync(), name="desktop-startup-sync")
+    # Once a local copy exists, a slow link must not hold the desktop splash
+    # screen. Leave enrollment and first-copy handling on the original path.
+    ctx = engine.cached_context()
+    if launch and ctx is not None and ctx.bootstrap_state == engine.BOOTSTRAP_READY:
+        _, pending = await asyncio.wait({_task}, timeout=0.1)
+        if pending:
+            return {"status": "partial", "reason": "Showing saved data while sync finishes in the background."}
     return await asyncio.shield(_task)
 
 

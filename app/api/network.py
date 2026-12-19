@@ -808,7 +808,7 @@ async def peer_snapshot(collection: Optional[str] = None, offset: int = 0,
 @router.post("/startup-sync")
 async def desktop_startup_sync(_: str = Depends(require_admin)) -> dict:
     from app.network import startup_sync
-    return await startup_sync.synchronize()
+    return await startup_sync.synchronize(launch=True)
 
 
 @router.post("/peer/state")

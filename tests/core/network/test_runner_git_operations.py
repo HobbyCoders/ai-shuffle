@@ -90,6 +90,37 @@ def _install(response_body, device_id):
     return rows[0]
 
 
+async def test_late_catalog_reaches_the_next_read_but_not_after_a_change(workers, monkeypatch):
+    from app.core import project_setup
+    from app.core.global_events import global_events
+    from app.network import control, git
+
+    a, b = _join_with_distinct_legacy_ids(workers, monkeypatch)
+    started, release, refresh = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    requests = []
+
+    async def answer(device_id, action, body):
+        requests.append((device_id, action))
+        started.set()
+        await release.wait()
+        return {"project_ids": ["shared"] if len(requests) == 1 else []}
+
+    monkeypatch.setattr(control, "call", answer)
+    monkeypatch.setattr(global_events, "resources_changed", lambda *a, **kw: refresh.set())
+    with a.active():
+        first = asyncio.create_task(git.catalog(b.device_id))
+        await asyncio.wait_for(started.wait(), timeout=5)
+        first.cancel()  # the panel's shared deadline
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        release.set()
+        await asyncio.wait_for(refresh.wait(), timeout=5)
+        assert await git.catalog(b.device_id) == ["shared"]
+        assert requests == [(b.device_id, "git-catalog")]
+        project_setup.invalidate_peer_status(b.device_id)
+        assert await git.catalog(b.device_id) == []
+
+
 def test_catalog_discovers_clone_less_viewer_project_from_owner(
     workers, monkeypatch, tmp_path
 ):

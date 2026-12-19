@@ -15,7 +15,7 @@ from app.core import watches, watch_placement as placement, watch_manager as man
 from app.core.config import settings
 from app.db import base, database, watches as store
 from app.network import control, runners, policy
-from tests.core.test_watches import owner, make_watch  # noqa: F401
+from tests.core.test_watches import owner as owner, make_watch
 from tests.pg_shim import ShimConnection
 
 
@@ -519,6 +519,21 @@ async def test_panel_bound_skips_a_silent_peer_and_concurrency_is_capped(
     assert [(row["id"], row["placement_device_id"]) for row in listed] == [
         ("cached", "dev_silent"), ("dev_a", "dev_a"), ("dev_b", "dev_b"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_panel_reads_the_directory_only_once(monkeypatch: MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(placement, "cached_rows", lambda: [])
+    monkeypatch.setattr(watches, "panel_rows", lambda: [{"id": "local"}])
+    directory = Mock(return_value={"self_device_id": "dev_self", "runners": [
+        {"id": "dev_self", "online": True, "is_self": True},
+    ]})
+    monkeypatch.setattr(runners, "directory", directory)
+    listed = await placement.rows(placement.PEER_LIST_TIMEOUT_SECONDS)
+    assert listed == [{"id": "local", "placement_device_id": "dev_self"}]
+    assert directory.call_count <= 1
 
 
 @pytest.mark.asyncio

@@ -33,6 +33,31 @@ def connect(monkeypatch, source, destination):
     return served
 
 
+async def test_desktop_uses_local_copy_while_shared_sync_continues(workers, monkeypatch):
+    from app.api.network import desktop_startup_sync
+
+    finish = asyncio.Event()
+    calls = 0
+
+    async def blocked():
+        nonlocal calls
+        calls += 1
+        await finish.wait()
+        return {"status": "synced"}
+
+    monkeypatch.setattr(startup_sync, "_sync", blocked)
+    with workers("a").active():
+        engine.create_network("Home")
+        try:
+            reply = await asyncio.wait_for(desktop_startup_sync(), timeout=5)
+            assert reply["status"] == "partial"
+            assert startup_sync.status() == {"status": "syncing"}
+        finally:
+            finish.set()
+        assert await startup_sync.synchronize() == {"status": "synced"}
+        assert calls == 1
+
+
 async def test_launch_applies_newer_peer_data_across_all_pages_before_returning(workers, monkeypatch):
     a, b = workers("a"), workers("b")
     with a.active():

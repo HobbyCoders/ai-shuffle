@@ -544,9 +544,15 @@ async def _peer_status_for(device_id, *, fresh):
             return value
     if entry["task"] is None:
         entry["task"] = asyncio.ensure_future(_read_peer(device_id, entry))
-    if fresh or value is None:
-        return await asyncio.shield(entry["task"])
-    return value
+    task = entry["task"]
+    if fresh:
+        return await asyncio.shield(task)
+    if value is not None:
+        return value
+    # A cold sidebar poll need not wait for the tunnel. The shared read
+    # continues; only a real answer can include or exclude this worker.
+    done, _ = await asyncio.wait({task}, timeout=0.1)
+    return task.result() if done else {"supported": False, "phase": "unknown", "reason": "Checking worker status"}
 
 
 def _verifying(operation):

@@ -107,6 +107,28 @@ async def test_discovery_probes_recipient_despite_stale_capabilities(peers, monk
 
 
 @pytest.mark.asyncio
+async def test_late_target_probe_is_shared_for_display_not_for_opening(peers, monkeypatch):
+    finish = asyncio.Event()
+
+    async def probe(*args, **kwargs):
+        await finish.wait()
+        return {"available": True}
+
+    peer = AsyncMock(side_effect=probe)
+    monkeypatch.setattr(control, "call", peer)
+    try:
+        pending = await asyncio.wait_for(targets.targets(None), timeout=5)
+        assert pending[0]["reason_code"] == "peer_unavailable"
+    finally:
+        finish.set()
+    assert (await targets.targets(None))[0]["available"]
+    assert peer.await_count == 1
+    peer.side_effect = ConnectionError()
+    assert not (await targets.peer_availability(peers[1]["runners"][0]))["available"]
+    assert peer.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_discovery_reports_unreachable_and_insecure_peers(peers, monkeypatch):
     monkeypatch.setattr(control, "call", AsyncMock(side_effect=ConnectionError("offline")))
     rows = await targets.targets(None)

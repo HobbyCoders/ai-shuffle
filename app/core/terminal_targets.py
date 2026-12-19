@@ -41,12 +41,17 @@ def peer_reason(row):
     return {"available": False, "reason_code": code, "reason": reason}
 
 
-async def peer_availability(row):
+async def peer_availability(row, *, panel=False):
     state = peer_reason(row)
     if not state["available"]:
         return state
     try:
-        probe = await _peer_probe(row["id"])
+        if panel:
+            key = ("terminal", row["id"], tuple(row["endpoints"]))
+            async with asyncio.timeout(0.1):
+                probe = await control.panel_read(key, lambda: _peer_probe(row["id"]))
+        else:
+            probe = await _peer_probe(row["id"])  # opening always probes now
     except control.InsecureRoute:
         code, reason = "https_required", "That worker needs an authenticated HTTPS route."
     except Exception:
@@ -64,7 +69,7 @@ async def peer_availability(row):
 
 
 async def _worker_target(row):
-    return {"kind": "worker", "worker_id": row["id"], "name": row["device_name"], **await peer_availability(row)}
+    return {"kind": "worker", "worker_id": row["id"], "name": row["device_name"], **await peer_availability(row, panel=True)}
 
 
 async def targets(session_id, *, include_peers=True):

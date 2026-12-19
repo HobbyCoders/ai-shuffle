@@ -16,11 +16,9 @@ from app.db.async_database import run_sync
 from app.network import control, runners
 
 PREFERENCE = "watch_preferred_worker"
-# The watch list asks this many online peers at a time. The panel waits for
-# each at most PEER_LIST_TIMEOUT_SECONDS and shows a slower one from its
-# cached rows.
+# One budget across all peers; the panel can also use their synced directories.
 PEER_LIST_CONCURRENCY = 4
-PEER_LIST_TIMEOUT_SECONDS = 5.0
+PEER_LIST_TIMEOUT_SECONDS = 0.1
 
 
 def resolve(requested: str | None = None) -> str:
@@ -116,32 +114,32 @@ def cached_rows() -> list[dict[str, Any]]:
 
 
 async def rows(timeout: float | None = None) -> list[dict[str, Any]]:
-    """Watch rows of every member. ``timeout`` bounds each peer's ``list``
-    (the panel passes PEER_LIST_TIMEOUT_SECONDS); control lookups leave it
-    unset and wait for the live row as long as the call itself allows."""
+    """Use a shared deadline for the panel, no extra bound on control lookups."""
     from app.core.watches import panel_rows
 
     directory = await run_sync(runners.directory)
     members = {peer["id"] for peer in directory["runners"] if not peer["is_self"]}
     result = [row for row in await run_sync(cached_rows)
               if row["placement_device_id"] in members]
-    device = await run_sync(canonical, assistant_id())
+    device = directory.get("self_device_id") or await run_sync(canonical, assistant_id())
     result.extend(dict(row, placement_device_id=device) for row in await run_sync(panel_rows))
     peers = [peer["id"] for peer in directory["runners"] if not peer["is_self"] and peer["online"]]
     semaphore = asyncio.Semaphore(PEER_LIST_CONCURRENCY)
 
+    expires = asyncio.get_running_loop().time() + timeout if timeout is not None else None
+
     async def listing(peer_id: str) -> dict[str, Any] | None:
-        async with semaphore:
-            deadline = asyncio.timeout(timeout)
-            try:
-                async with deadline:
-                    return await call(peer_id, "list")
-            except control.RunnerUnreachable:  # maybe-applied: a read
-                return None  # keeps that peer's cached rows
-            except TimeoutError:
-                if deadline.expired():
-                    return None  # the caller's short bound: cached rows too
+        # A single panel deadline includes time waiting for a slot.
+        deadline = asyncio.timeout_at(expires)
+        try:
+            async with deadline, semaphore:
+                return await call(peer_id, "list")
+        except control.RunnerUnreachable:
+            return None  # keep this peer's synced rows
+        except TimeoutError:
+            if not deadline.expired():
                 raise
+            return None
 
     # Ask the peers at once; apply their answers in directory order. Any other
     # error still fails the listing, the first peer's in that order.

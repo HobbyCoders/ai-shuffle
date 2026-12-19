@@ -318,8 +318,7 @@ async def terminal_targets(session_id: Optional[str] = Query(None, max_length=20
 
     worker = await run_sync(service.worker_identity)
     other_targets = await targets(session_id)
-    is_supported = service.supported()
-    shells = service.available_shells() if service.pty_supported() else []
+    shells = await run_sync(service.available_shells) if service.pty_supported() else []
     default_folder = None
     chat_worker_id = await run_sync(service.chat_worker_id, session_id) if session_id else None
     if chat_worker_id:
@@ -330,22 +329,22 @@ async def terminal_targets(session_id: Optional[str] = Query(None, max_length=20
                 "chat_on_other_worker",
                 "That chat runs on another worker. Turn on Terminals on other workers in Settings to open a shell there.",
                 409))
-        is_supported = False
         shells = []
-    elif is_supported:
+    elif shells:
         try:
             path, source = await run_sync(service.resolve_folder, session_id, None)
             default_folder = {"path": path, "source": source}
         except TerminalError as exc:
             return _error(exc)
+    supported = bool(shells) or any(t["available"] for t in other_targets)
     return {
         "worker": worker,
-        "supported": is_supported or any(t["available"] for t in other_targets),
-        "unsupported_reason": None if is_supported or any(t["available"] for t in other_targets)
+        "supported": supported,
+        "unsupported_reason": None if supported
                               else ("No authorized terminal target is currently available." if other_targets
                                     else "Terminals are not supported on this worker yet."),
         "targets": [{"kind": service.TARGET_WORKER, "worker_id": worker["id"], "name": worker["name"],
-                     "available": is_supported}, *other_targets],
+                     "available": bool(shells)}, *other_targets],
         "shells": [{"name": s["name"], "default": s["default"]} for s in shells],
         "default_shell": shells[0]["name"] if shells else None,
         "default_folder": default_folder,
