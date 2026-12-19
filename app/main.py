@@ -899,7 +899,9 @@ if not install_preview(app) and static_dir.exists():
     # Mount static assets (js, css, etc.) at /_app
     app_assets = static_dir / "_app"
     if app_assets.exists():
-        app.mount("/_app", StaticFiles(directory=str(app_assets)), name="app_assets")
+        # Content-hashed files cache for a year (app/static_assets.py).
+        from app.static_assets import HashedAssetFiles
+        app.mount("/_app", HashedAssetFiles(directory=str(app_assets)), name="app_assets")
 
     # Serve icons
     icons_dir = static_dir / "icons"

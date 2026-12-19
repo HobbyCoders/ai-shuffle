@@ -21,7 +21,8 @@ from pathlib import Path, PurePosixPath
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
-from fastapi.staticfiles import StaticFiles
+
+from app.static_assets import HashedAssetFiles
 
 PATH = "/mobile"
 
@@ -50,7 +51,9 @@ def install_mobile_ui(app, directory: Path, *, headers: dict | None = None, depe
     assets = directory / "_app"
     if assets.is_dir():
         # Before the page routes, so a missing hashed asset is a 404, not index.html.
-        app.mount(PATH + "/_app", files(assets) if files else StaticFiles(directory=str(assets)), name="mobile_assets")
+        # Content-hashed files cache for a year (app/static_assets.py).
+        app.mount(PATH + "/_app", files(assets) if files else HashedAssetFiles(directory=str(assets)),
+                  name="mobile_assets")
     router = APIRouter(dependencies=list(dependencies))
 
     @router.get(PATH, include_in_schema=False)

@@ -131,6 +131,40 @@ Imports use fresh interpreters and an isolated environment, report `-X importtim
 self/cumulative costs, elapsed p75/min/max and `sys.modules` count/list for
 module-count ratchets. Neither rig touches the live app or calls a model.
 
+Each start logs one content-free line, `perf.app_startup`, with
+`spawn_to_lifespan_ms` (interpreter start and importing `app.main`, Linux
+only), `lifespan_ms`, the module count, and one millisecond figure per startup
+phase (`init_core`, `boot_reconcile`, `workspace`, `prerequisites`, `services`
+and the others named in `app/main.py`'s lifespan). Read it from the instance
+log instead of adding timers. `tests/core/test_startup_import_budget.py`
+ratchets the number of first-party modules `import app.main` loads.
+
+The launch journey (`node scripts/perf/journeys.mjs --journeys launch
+--platform desktop|mobile`) measures one running instance: `desktop` opens the
+desktop UI at 1280x800, `mobile` opens the phone shell at `/mobile/` at 390x844
+with touch and 4x CPU slowdown. Cold uses a fresh context, warm a repeat visit
+in the same context. Its boot counts add JS/CSS/font requests with transferred
+and decoded bytes before the composer is typeable, plus layout shifts after
+first paint and after usable.
+
+### App launch, 2026-12-19 (shared host, load average 12 to 25)
+
+Startup rig, `--seed none`, p75: health-ready 4.4 s desktop and 4.5 s phone;
+typeable composer 6.4 s and 7.8 s. With `--seed long`: 13.5 s and 23.3 s.
+`import app.main` p75 is 2.0 s (1231 modules). Of that, building the 796 API
+routes takes about 560 ms, almost all of it FastAPI creating a pydantic
+TypeAdapter per parameter and response model. Completing 588 pydantic models
+takes about 380 ms more. The lifespan takes about 1.1 s, of which
+`prerequisites` (the `claude` CLI status probe) is about 370 ms.
+
+Hashed UI assets (`_app/immutable/`, desktop and phone) now carry
+`Cache-Control: public, max-age=31536000, immutable` (app/static_assets.py),
+and the preview sends the same with `private`. A warm launch then transfers 0
+JS/CSS bytes, down from 3.4 MB. Warm p75 on a running instance went from
+775 ms to 194 ms on desktop and from 695 ms to 531 ms on the phone; cold is
+unchanged at about 0.9 s and 1.2 s. Kill switch:
+`AI_SHUFFLE_PERF_ASSET_CACHE=0` sends the previous headers.
+
 ## Detail message windows (native PostgreSQL)
 
 `tests/db/test_session_message_window_postgres.py` exercises the actual detail

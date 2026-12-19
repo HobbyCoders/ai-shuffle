@@ -19,8 +19,9 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
 from fluid.tools.child_env import scrub_child_env
+
+from app.static_assets import HashedAssetFiles
 
 MANIFEST = ".shuffle-preview.json"
 
@@ -92,7 +93,11 @@ def _require_preview_owner(request: Request) -> None:
         raise HTTPException(403, "Branch preview requires direct local-owner access")
 
 
-class _PreviewFiles(StaticFiles):
+class _PreviewFiles(HashedAssetFiles):
+    # Content-hashed files cache as in production, so launch measurements on a
+    # preview match a worker; "private": the preview's files are owner-gated.
+    cache_control = "private, max-age=31536000, immutable"
+
     def __init__(self, directory: Path, headers: dict):
         super().__init__(directory=directory)
         self.preview_headers = headers
@@ -107,7 +112,10 @@ class _PreviewFiles(StaticFiles):
 
     async def get_response(self, path, scope):
         response = await super().get_response(path, scope)
+        cached = response.headers.get("Cache-Control") == self.cache_control
         response.headers.update(self.preview_headers)
+        if cached:
+            response.headers["Cache-Control"] = self.cache_control
         return response
 
 
