@@ -12,6 +12,7 @@ import platform
 import re
 import subprocess
 import sys
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Tuple
@@ -1566,33 +1567,86 @@ def pytest_interpreter() -> Optional[str]:
     return found
 
 
-def _python_facts(cwd: Path, is_shuffle: bool) -> list:
-    exe = pytest_interpreter()
-    if exe is None:
-        import shutil
-        import subprocess
+#: Kill switch: ``0`` (or false/off/no) runs ``pytest --version`` for every
+#: card again instead of once per process per console script, and drops the
+#: turn-start prewarm.
+PYTEST_PROBE_ONCE_ENV = "AI_SHUFFLE_PERF_PYTEST_PROBE_ONCE"
+# Held while probing, so a card waits for a prewarm in flight instead of
+# spawning the same probe a second time.
+_PYTEST_PROBE_LOCK = threading.Lock()
 
+
+def _pytest_probe_once() -> bool:
+    return os.environ.get(PYTEST_PROBE_ONCE_ENV, "").strip().lower() not in ("0", "false", "off", "no")
+
+
+def pytest_probe_pending() -> bool:
+    """Whether this process has yet to run the card's pytest probes (cheap)."""
+    return _pytest_probe_once() and "value" not in _PYTEST_PROBE
+
+
+def prewarm_pytest_probe() -> None:
+    """Run the card's pytest probes now, off the connect path. Blocking (run
+    it in a thread); never raises."""
+    try:
+        _pytest_probe()
+    except Exception:  # noqa: BLE001 — a warm-up never fails a turn
+        logger.debug("pytest probe prewarm failed", exc_info=True)
+
+
+def _pytest_probe() -> Tuple[Optional[str], Optional[str]]:
+    """``(interpreter with pytest, working pytest console script)``; at most
+    one of them is set."""
+    import shutil
+
+    with _PYTEST_PROBE_LOCK:
+        exe = pytest_interpreter()
+        if exe is not None:
+            return exe, None
+        pytest_exe = shutil.which("pytest")
+        if pytest_exe and _console_pytest_works(pytest_exe):
+            return None, pytest_exe
+        return None, None
+
+
+def _console_pytest_works(pytest_exe: str) -> bool:
+    """Whether the ``pytest`` console script at ``pytest_exe`` runs.
+
+    Remembered per process and path, like :func:`pytest_interpreter`: every new
+    chat's first connect builds the card, and the spawn cost 300-400 ms there.
+    """
+    import subprocess
+
+    key = ("console", os.path.normcase(pytest_exe))
+    if _pytest_probe_once() and key in _PYTEST_PROBE:
+        return _PYTEST_PROBE[key]
+    try:
+        result = subprocess.run(
+            [pytest_exe, "--version"], capture_output=True, timeout=10,
+            check=False,
+            env=scrub_child_env(),
+        )
+        works = result.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        works = False
+    _PYTEST_PROBE[key] = works
+    return works
+
+
+def _python_facts(cwd: Path, is_shuffle: bool) -> list:
+    exe, pytest_exe = _pytest_probe()
+    if exe is None:
         # A console script can use a different interpreter than `python` on
         # PATH. Its availability is a receipt, not permission for a global
         # install or a claim that the worker interpreter gained pytest.
-        pytest_exe = shutil.which("pytest")
         if pytest_exe:
-            try:
-                result = subprocess.run(
-                    [pytest_exe, "--version"], capture_output=True, timeout=10,
-                    check=False,
-                    env=scrub_child_env(),
-                )
-                if result.returncode == 0:
-                    return [_Fact(
-                        f"Python: pytest is unverified in worker interpreter "
-                        f"{sys.executable}, but the verified pytest executable "
-                        f"`{pytest_exe}` works: use it with the checkout's documented "
-                        "test environment (no install is needed for pytest).",
-                        _RANK_PYTHON,
-                    )]
-            except (OSError, subprocess.SubprocessError):
-                pass
+            return [_Fact(
+                f"Python: pytest is unverified in worker interpreter "
+                f"{sys.executable}, but the verified pytest executable "
+                f"`{pytest_exe}` works: use it with the checkout's documented "
+                "test environment (no install is needed for pytest).",
+                _RANK_PYTHON,
+            )]
         return [_Fact(
             f"Python: no interpreter or executable with pytest was verified "
             f"(worker {sys.executable}); install pytest in a project venv "

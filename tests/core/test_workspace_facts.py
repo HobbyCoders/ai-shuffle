@@ -77,6 +77,67 @@ def test_card_is_byte_stable_and_bounded(tmp_path, monkeypatch):
     assert len(first) <= env.WORKSPACE_FACTS_MAX_CHARS
 
 
+def _count_console_probes(monkeypatch, *, returncode=0):
+    """Route ``pytest`` to a fake console script and count its spawns."""
+    import shutil
+    import subprocess
+
+    spawns = []
+    monkeypatch.setattr(env, "_PYTEST_PROBE", {"value": None})
+    monkeypatch.setattr(shutil, "which", lambda name: "/opt/tools/bin/pytest" if name == "pytest" else None)
+
+    def run(cmd, **kwargs):
+        spawns.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, returncode)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return spawns
+
+
+@pytest.mark.parametrize("returncode", [0, 1])
+def test_console_pytest_probe_spawns_once_per_process(tmp_path, monkeypatch, returncode):
+    """Every new chat's first connect builds the card; ``pytest --version`` cost
+    300-400 ms each time on a worker whose own interpreter lacks pytest.
+    Ratchet: one spawn per process for a given console script, whatever it said."""
+    monkeypatch.delenv(env.PYTEST_PROBE_ONCE_ENV, raising=False)
+    spawns = _count_console_probes(monkeypatch, returncode=returncode)
+    root = _shuffle_checkout(tmp_path)
+    cards = [env.workspace_facts_card(str(root), app_port=8000) for _ in range(3)]
+    assert spawns == [["/opt/tools/bin/pytest", "--version"]]
+    assert cards[0] == cards[1] == cards[2]
+    assert ("`/opt/tools/bin/pytest` works" in cards[0]) is (returncode == 0)
+
+
+def test_prewarm_runs_the_probe_off_the_card_path(tmp_path, monkeypatch):
+    """The first turn after a restart starts the probe early; the card it
+    builds later then spawns nothing, and a warm process skips the prewarm."""
+    monkeypatch.delenv(env.PYTEST_PROBE_ONCE_ENV, raising=False)
+    import importlib.util
+
+    spawns = _count_console_probes(monkeypatch)
+    monkeypatch.setattr(env, "_PYTEST_PROBE", {})
+    find_spec = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name == "pytest" else find_spec(name, *a))
+    assert env.pytest_probe_pending() is True
+    env.prewarm_pytest_probe()
+    assert spawns == [["/opt/tools/bin/pytest", "--version"]]
+    assert env.pytest_probe_pending() is False
+    env.workspace_facts_card(str(_shuffle_checkout(tmp_path)), app_port=8000)
+    assert len(spawns) == 1
+
+    monkeypatch.setenv(env.PYTEST_PROBE_ONCE_ENV, "0")
+    assert env.pytest_probe_pending() is False  # nothing to warm without the cache
+
+
+def test_console_pytest_probe_kill_switch_probes_every_card(tmp_path, monkeypatch):
+    monkeypatch.setenv(env.PYTEST_PROBE_ONCE_ENV, "0")
+    spawns = _count_console_probes(monkeypatch)
+    root = _shuffle_checkout(tmp_path)
+    for _ in range(3):
+        env.workspace_facts_card(str(root), app_port=8000)
+    assert len(spawns) == 3
+
+
 def test_card_never_raises(monkeypatch):
     monkeypatch.setattr(env, "_node_dependency_facts", lambda cwd: (_ for _ in ()).throw(OSError("boom")))
     card = env.workspace_facts_card("/nowhere", browser_host="10.0.0.1", app_port=8000)
