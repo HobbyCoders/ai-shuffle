@@ -403,16 +403,6 @@ describe('SessionCard swipe gestures', () => {
 		};
 	}
 
-	/** A slow drag (400ms between samples), so no flick reading decides it. */
-	function slowClock() {
-		let clock = 1000;
-		let stamp = 1000;
-		// These legacy slow-drag fixtures must be slow by event time too, not
-		// only by handler time. Explicitly stamped events below override this.
-		vi.spyOn(Event.prototype, 'timeStamp', 'get').mockImplementation(() => (stamp += 400));
-		return vi.spyOn(performance, 'now').mockImplementation(() => (clock += 400));
-	}
-
 	beforeEach(() => {
 		platform.set('mobile');
 		vi.useFakeTimers();
@@ -422,15 +412,6 @@ describe('SessionCard swipe gestures', () => {
 		vi.useRealTimers();
 		vi.restoreAllMocks();
 	});
-
-	/** Event time and handler time are deliberately independent (#1637). */
-	async function timedPointer(el: Element, kind: 'pointerDown' | 'pointerMove' | 'pointerUp', x: number, y: number, t: number) {
-		const event = createEvent[kind](el, {
-			pointerId: 1, isPrimary: true, button: 0, pointerType: 'touch', clientX: x, clientY: y
-		});
-		Object.defineProperty(event, 'timeStamp', { value: 1000 + t });
-		await fireEvent(el, event);
-	}
 
 	it('never swipes with a mouse; the hover actions cover it', async () => {
 		platform.set('desktop');

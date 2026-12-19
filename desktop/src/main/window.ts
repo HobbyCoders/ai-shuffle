@@ -40,7 +40,7 @@ export class MainWindow {
 	private page: PageMode | null = null;
 	private readonly stateStore: WindowStateStore;
 
-	constructor(private readonly userData: string, private readonly title = 'AI Shuffle', private readonly activateOnShow = true) {
+	constructor(userData: string, private readonly title = 'AI Shuffle', private readonly activateOnShow = true) {
 		this.stateStore = new WindowStateStore(path.join(userData, 'window-state.json'));
 	}
 

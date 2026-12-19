@@ -386,12 +386,6 @@ export interface AutomationTriggerResult {
 	status: 'triggered';
 }
 
-export interface AutomationTestResult {
-	prompt_rendered: string;
-	budget_ok: boolean;
-	message: string;
-}
-
 // ============================================================================
 // API Functions
 // ============================================================================

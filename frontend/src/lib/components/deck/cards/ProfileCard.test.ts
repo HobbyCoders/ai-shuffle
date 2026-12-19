@@ -211,7 +211,6 @@ describe('a name over the 100 limit (code points, as the server counts)', () => 
 	const settle = () => new Promise((r) => setTimeout(r, 900));
 	const nameField = () => screen.getByLabelText('Name') as HTMLInputElement;
 	const tooLong = () => screen.queryByText(/^Too long: \d+ of 100 characters\. Shorten it to save\.$/);
-	const headerSays = (text: string) => screen.getAllByRole('status').some((s) => s.textContent?.includes(text));
 	const savedNames = () => mocks.put.mock.calls.map(([, payload]) => payload.name as string);
 
 	async function open() {
