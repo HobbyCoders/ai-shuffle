@@ -195,10 +195,12 @@ async def lifespan(app: FastAPI):
     """Application lifecycle manager"""
     require_agent_isolation()
     from app.core.startup import (
-        init_core, init_encryption_and_sessions, init_workspace,
+        StartupClock, init_core, init_encryption_and_sessions, init_workspace,
         check_prerequisites, start_services, start_background_tasks,
         shutdown_services, harden_process_introspection,
     )
+    # One content-free "perf.app_startup" line per start: where boot time goes.
+    startup_clock = StartupClock()
     from app.core.resource_monitor import start_resource_monitor, stop_resource_monitor
     from app.core.loop_watchdog import start_loop_watchdog, stop_loop_watchdog
     from app.core.plugin_auto_update import start_plugin_auto_update, stop_plugin_auto_update
@@ -245,8 +247,10 @@ async def lifespan(app: FastAPI):
         from app.core import process_ledger
         process_ledger.mark_run()
 
+    startup_clock.mark("logging")
     # Startup phases
     init_core()
+    startup_clock.mark("init_core")
     # OWNER_PASSWORD seeds the owner password on first boot only; it is taken
     # out of the environment either way so agents never inherit it.
     from app.core import owner_auth
@@ -268,6 +272,7 @@ async def lifespan(app: FastAPI):
     # adopts explicit old values once; stored UI/peer settings always win.
     from app.core.legacy_settings_import import import_legacy_settings
     from app.db.async_database import run_sync
+    startup_clock.mark("network_init")
     await run_sync(import_legacy_settings)
     # Now that the DB pool is up, funnel backend ERROR+ logs into error_log so
     # the GetAppErrors MCP tool and admin UI can surface them.
@@ -290,12 +295,14 @@ async def lifespan(app: FastAPI):
         logger.exception("Cluster self-registration failed; keeping runner quarantined")
         runner_approved = False
     cluster_heartbeat_task = asyncio.create_task(_cluster_heartbeat_loop())
+    startup_clock.mark("settings_and_register")
 
     # Archive retirement must finish before wiring starts the claim loop. No
     # runtime from the previous process survives here; durable interrupts remain
     # visible to its runner without admitting a stale queued input on this one.
     from app.db.session_archive_migration import reconcile as reconcile_archive_retirement
     await reconcile_archive_retirement()
+    startup_clock.mark("archive_reconcile")
 
     # Prior-process request queries have no scheduler lease to reap. Recover
     # their durable terminal receipts before admitting any new work. Receipts
@@ -310,7 +317,9 @@ async def lifespan(app: FastAPI):
     # Install scheduler seams before the ordinary boot recovery sweep, whose
     # recovered turns need turn_scheduler.kick(). This also starts turn claims.
     from app.core.startup import install_v2_turns_wiring
+    startup_clock.mark("query_recovery")
     install_v2_turns_wiring()
+    startup_clock.mark("turn_wiring")
 
     # Reconcile from durable truth BEFORE any session machinery starts: a
     # previous run's crash can leave sessions durably marked parked (stuck
@@ -324,14 +333,19 @@ async def lifespan(app: FastAPI):
         await startup_reconcile.reconcile_at_boot(runner_approved)
     except Exception:
         logger.exception("Startup reconcile failed (non-fatal)")
+    startup_clock.mark("boot_reconcile")
 
     init_encryption_and_sessions()
+    startup_clock.mark("encryption")
     from app.preview_run import initialize_preview_access, seed_dev_instance
     await run_sync(initialize_preview_access)
     init_workspace()
+    startup_clock.mark("workspace")
     check_prerequisites()
+    startup_clock.mark("prerequisites")
     # Dev loop only (SHUFFLE_DEV_SEED on a launcher-marked disposable preview).
     await seed_dev_instance()
+    startup_clock.mark("dev_seed")
     # Sync, scan and presence loops need unlocked credential storage (secrets
     # travel decrypted under the network key), so they start after
     # ``init_encryption_and_sessions``.
@@ -341,6 +355,7 @@ async def lifespan(app: FastAPI):
         network_tasks = await network_startup.start()
     except Exception:
         logger.exception("Worker network loops failed to start (non-fatal)")
+    startup_clock.mark("network_start")
     bg_tasks = []
     monitor_task = None
     plugin_task = None
@@ -349,6 +364,7 @@ async def lifespan(app: FastAPI):
     start_loop_watchdog()
     if runner_approved:
         await start_services()
+        startup_clock.mark("services")
         bg_tasks = start_background_tasks()
         from app.services.attention_dispatcher import dispatcher
         bg_tasks.append(asyncio.create_task(dispatcher.run(), name="attention-push"))
@@ -416,6 +432,9 @@ async def lifespan(app: FastAPI):
         from app.core.transcript_views.manager import ProjectionProducer
         transcript_producer = ProjectionProducer()
         transcript_producer.start()
+
+    startup_clock.mark("background_tasks")
+    startup_clock.log()
 
     queries_settled = sessions_settled = True
     try:
