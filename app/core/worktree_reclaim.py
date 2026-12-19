@@ -465,20 +465,39 @@ def _pulls(context, branch):
     return []
 
 
-def _open_pr_claimed(sessions, prs):
-    """Whether a bound session's cached ``pr_state`` of open still stands.
+def _open_heads(context):
+    """Complete current open heads, or None (including a failed/truncated lookup).
 
-    The session row caches PR state and can lag a merge. GitHub's answer for
-    that PR number (from this plan's lookup) overrides it; a claim GitHub's
-    lookup cannot confirm or refute keeps the checkout.
+    Shared only for planning. Before release, _prepare still checks this exact
+    branch and commit afresh; _apply verifies the same repository under lock.
     """
+    from app.core.github_service import github_service
+
+    repo = context["github_repo"]
+    if not repo:
+        return None
+    answers = context.setdefault("open_heads", {})
+    if repo not in answers:
+        extra = {"timeout": REPORT_GH_TIMEOUT} if context.get("report_cache") else {}
+        answers[repo] = None
+        try:
+            prs = github_service.list_pulls(repo, state="open", limit=100, **extra)
+            if isinstance(prs, list) and len(prs) < 100 and all(
+                    pr.state.lower() == "open" and pr.head_branch.strip() for pr in prs):
+                answers[repo] = {pr.head_branch for pr in prs}
+        except Exception:
+            logger.warning("Checkout reclaim: open PRs unavailable; retaining claimed heads", exc_info=True)
+    return answers[repo]
+
+
+def _open_claims(sessions):
+    return {s.get("pr_number") for s in sessions if str(s.get("pr_state") or "").lower() == "open"}
+
+
+def _open_pr_claimed(sessions, prs):
+    """Branch-only deletion and worker exceptions still require per-PR history."""
     states = {getattr(pr, "number", None): str(pr.state).lower() for pr in prs}
-    for session in sessions:
-        if str(session.get("pr_state") or "").lower() != "open":
-            continue
-        if states.get(session.get("pr_number")) in (None, "open"):
-            return True
-    return False
+    return any(states.get(number) in (None, "open") for number in _open_claims(sessions))
 
 
 def _commit_pulls(context, sha):
@@ -666,7 +685,11 @@ def _plan(source, registered, context, *, pulls=None):
         if blocker := _session_blocker(_bound_sessions(context, registered, row["branch"])):
             return keep(blocker)
         if "items" not in context:
-            context.update(_git_context(repo))
+            try:
+                context.update(_git_context(repo))
+            except Exception:
+                context["project_unavailable"] = True
+                raise
     item = context["items"].get(wr._path_key(path))
     if item and item.get("locked"):
         return keep("worktree locked")
@@ -716,18 +739,31 @@ def _plan(source, registered, context, *, pulls=None):
     sessions = _bound_sessions(context, registered, branch)
     if blocker := _session_blocker(sessions):
         return keep(blocker)
-    # Look up PRs outside repo_worktree_lock; apply supplies this snapshot while
-    # rechecking the matching HEAD, local Git state and liveness under the lock.
-    prs = _pulls(context, branch) if pulls is None else pulls
+    # A PR number cached before a repository move can be missing or reused.
+    # Only a complete answer for the current repo can disprove an open claim.
+    claimed = _open_claims(sessions)
+    if claimed and not (branch and context["github_repo"]):
+        return keep("open PR head branch")
+    if claimed and pulls is None:
+        heads = _open_heads(context)
+        if heads is None or branch in heads:
+            row["pr_states"] = {}  # Don't retry a failed or conclusive lookup per report row.
+            return keep("open PR head branch")
+        prs = _pulls(context, branch) if reviewer else []
+    else:
+        prs = _pulls(context, branch) if pulls is None else pulls
     if len(prs) >= 100:
         return keep("PR history truncated; status unknown")
-    # Head-branch PRs here; PRs GitHub ties to the exact commit come below.
     branch_prs = [pr for pr in prs if not getattr(pr, "contains_commit", None)]
-    if any(pr.state.lower() == "open" for pr in branch_prs) or _open_pr_claimed(sessions, branch_prs):
+    if any(pr.state.lower() == "open" for pr in branch_prs):
         return keep("open PR head branch")
-    row["pr_states"] = {pr.number: str(pr.state).lower() for pr in prs if getattr(pr, "number", None)}
+    # A disproved claim does not tell us whether the old PR closed or merged.
+    row["pr_states"] = dict.fromkeys(claimed)
+    row["pr_states"].update({pr.number: str(pr.state).lower() for pr in prs if getattr(pr, "number", None)})
     branch_head = _branch_head(repo, branch)
     if reviewer:
+        if _open_pr_claimed(sessions, branch_prs):
+            return keep("open PR head branch")
         # Re-proven under every plan (and again under the apply lock).
         if branch_head != reviewer["branch_sha"]:
             return keep("worker branch moved during the check")
@@ -749,11 +785,20 @@ def _plan(source, registered, context, *, pulls=None):
         return keep("an open PR contains this commit")
     # Missing directories with no remaining branch/head have only stale metadata.
     proof = None if dirty else (head and _proof(repo, context, head, prs))
+    if claimed and pulls is None and not proof and head:
+        # Only unresolved work may need historic evidence of an exact merged
+        # PR head (or a closed PR before archiving abandoned worker scratch).
+        branch_prs = _pulls(context, branch)
+        if len(branch_prs) >= 100 or any(pr.state.lower() == "open" for pr in branch_prs):
+            return keep("PR history truncated or open PR head branch")
+        if not dirty:
+            proof = wr.integration_proof(repo, context["default_sha"], head, branch_prs, local=False,
+                                         base_branch=context["default_branch"])
     row["proof"] = proof or None
     if not (proof or (missing and not branch_head and not head)):
         reason = (f"uncommitted changes ({dirty} file{'s' if dirty != 1 else ''})" if dirty
                   else "unmerged or unpushed work; integration not proven")
-        if missing or not _worker_session_id(branch):
+        if missing or not _worker_session_id(branch) or _open_pr_claimed(sessions, branch_prs):
             return keep(reason)
         # Abandoned worker scratch is archived (snapshot, then removed), never
         # dropped. Chat checkouts and named branches never take this path.
@@ -771,7 +816,7 @@ def _plan(source, registered, context, *, pulls=None):
                           f"snapshot kept at {ARCHIVE_REF_PREFIX}{branch}"}
     if branch_head and head != branch_head:
         return keep("branch moved away from checkout HEAD")
-    reflog = wr._git(repo, "reflog", "show", "--format=%H", f"refs/heads/{branch}") if branch else None
+    reflog = wr._git(repo, "reflog", "show", "--format=%H", f"refs/heads/{branch}") if branch and head else None
     no_own_commits = bool(head == context["default_sha"] and reflog and reflog.splitlines()[-1].strip() == head)
     if no_own_commits and not missing:
         checkout_grace = _checkout_grace_reason(target, registered)
@@ -837,7 +882,7 @@ def _prepare(source, registered, preview, automatic):
         row = {**row, "decision": "keep", "reason": "PR repository changed during lookup"}
     if _changed(row, preview):
         row = {**row, "decision": "keep", "reason": "safety changed: " + row["reason"]}
-    elif automatic and not _old_activity(source, registered, row, time.time()):
+    elif automatic and not _old_activity(_context(source), registered, row, time.time()):
         row = {**row, "decision": "keep", "reason": "session activity changed during automatic grace check"}
     return row, snapshot
 
@@ -991,7 +1036,7 @@ def _apply(source, registered, preview, *, automatic=False, pulls):
         row = _plan(source, registered, context, pulls=pulls["pulls"])
         if _changed(row, preview):
             return {**row, "decision": "keep", "reason": "safety changed: " + row["reason"]}
-        if automatic and not _old_activity(source, registered, row, time.time()):
+        if automatic and not _old_activity(_context(source), registered, row, time.time()):
             return {**row, "decision": "keep", "reason": "session activity changed during automatic grace check"}
         try:
             users = _bound_sessions({"sessions": _project_sessions(source)}, registered, row["branch"])
@@ -1027,8 +1072,8 @@ def _apply(source, registered, preview, *, automatic=False, pulls):
             _invalidate(source, row["path"])
 
 
-def _old_activity(source, registered, row, now):
-    sessions = _bound_sessions(_context(source), registered, row["branch"])
+def _old_activity(context, registered, row, now):
+    sessions = _bound_sessions(context, registered, row["branch"])
     try:
         return all(now - _activity_time(s.get("updated_at")) >= GRACE_SECONDS for s in sessions)
     except (ValueError, TypeError):
@@ -1086,7 +1131,8 @@ def _source_for(project_id, previous=None, candidate=None):
     raise LookupError("local project base checkout not found")
 
 
-async def reclaim(project_id, *, dry_run=True, limit=MAX_ITEMS, offset=0, observations=None, source=None):
+async def reclaim(project_id, *, dry_run=True, limit=MAX_ITEMS, offset=0, observations=None, source=None,
+                  open_heads=None):
     """Shared manual/automatic entry point; bounded, fresh decisions per item.
 
     ``observations`` is supplied ONLY by the automatic pass. First-observed
@@ -1103,6 +1149,8 @@ async def reclaim(project_id, *, dry_run=True, limit=MAX_ITEMS, offset=0, observ
         started = time.monotonic()
         context = ({"automatic": True, "sessions": await asyncio.to_thread(_project_sessions, source)}
                    if observations is not None else await asyncio.to_thread(_context, source))
+        if open_heads is not None:
+            context["open_heads"] = open_heads
         # Time per checkout: its plan, and any recheck and removal.
         item_seconds, slowest = 0.0, 0.0
         for candidate in candidates[offset:offset + min(max(limit, 1), 200)]:
@@ -1116,7 +1164,7 @@ async def reclaim(project_id, *, dry_run=True, limit=MAX_ITEMS, offset=0, observ
                 if observations is not None:
                     now = time.time()
                     old_activity = (row["decision"] == "keep"
-                                    or await asyncio.to_thread(_old_activity, source, candidate, row, now))
+                                    or await asyncio.to_thread(_old_activity, context, candidate, row, now))
                     row = _observe(observations, wr._path_key(candidate["path"]), row, old_activity, now)
                 if not dry_run and row["decision"] != "keep":
                     from app.api.git_operations import _release_checkout_sessions
@@ -1134,6 +1182,8 @@ async def reclaim(project_id, *, dry_run=True, limit=MAX_ITEMS, offset=0, observ
                 logger.warning("Checkout reclaim: %s: %s", candidate["path"], exc)
                 row = {**row, "decision": "keep", "reason": str(exc), "error": True}
             except Exception:
+                if context.get("project_unavailable"):
+                    raise  # Skip this project once, preserving the page offset.
                 logger.warning("Checkout reclaim item failed", exc_info=True)
                 row = {**row, "decision": "keep", "reason": "safety check or reclaim failed; refresh preview before retry", "error": True}
             items.append(row)
@@ -1176,6 +1226,7 @@ def _app_branch(name):
 
 
 def _local_branches(repo):
+    # %(worktreepath) requires Git 2.23+; older Git skips branch cleanup.
     # Git already knows which heads have a worktree. Avoid loading sessions
     # and proving the default/remote just to discover an empty branch page.
     fmt = "%(if)%(worktreepath)%(then)%(else)%(objectname) %(refname:strip=2)%(end)"
@@ -1399,6 +1450,7 @@ async def automatic_pass():
     if not sources:
         logger.info("Checkout reclaim: no local projects")
         return
+    open_heads = {}
     observations = state.setdefault("observations", {})
     offsets = state.setdefault("offsets", {})
     branch_offsets = state.setdefault("branch_offsets", {})
@@ -1408,7 +1460,7 @@ async def automatic_pass():
         project_id = source["aliases"][0]
         try:
             result = await reclaim(project_id, source=source, dry_run=False, offset=offsets.get(project_id, 0),
-                                   observations=observations)
+                                   observations=observations, open_heads=open_heads)
             offsets[project_id] = result["next_offset"] or 0
             totals["inspected"] += len(result["items"])
             totals["eligible"] += result["reclaimable"]
@@ -1490,8 +1542,7 @@ def _report_facts(source, candidate, context, row):
         return row
     row = {**row, "head_sha": head}
     sessions = _bound_sessions(context, candidate, branch)
-    if branch and row.get("pr_states") is None and any(
-            str(s.get("pr_state") or "").lower() == "open" for s in sessions):
+    if branch and row.get("pr_states") is None and _open_claims(sessions):
         row["pr_states"] = {pr.number: str(pr.state).lower() for pr in _pulls(context, branch)}
     proof = _proof(repo, context, head)
     if not proof:
@@ -1517,6 +1568,8 @@ def plan_preview(source, deadline=None):
     from concurrent.futures import ThreadPoolExecutor
 
     context = {**_context(source), "report_cache": True}
+    if _open_claims(context["sessions"]):
+        _open_heads(context)  # Share one complete answer across the report threads.
     observations = _load_state().get("observations", {})
     now = time.time()
 
