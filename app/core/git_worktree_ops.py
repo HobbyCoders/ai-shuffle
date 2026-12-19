@@ -10,6 +10,7 @@ import hashlib
 import logging
 import os
 import re
+import sys
 import tempfile
 import threading
 import time
@@ -223,27 +224,19 @@ LFS_PASSTHROUGH_CONFIG = (
 APP_WORKTREES_EXCLUDE = ".fluid/worktrees/"
 WORKTREE_ADD_FAILED_MARKER = "ai-shuffle-worktree-add-failed"
 
-# `git worktree add` writes every tracked file, one after another. On Windows
-# that is most of the wait when a chat opens on a new branch: a 6,000-file
-# repository took 2.6s, and 1.0s with Git's parallel checkout. More than eight
-# workers gained nothing in that measurement.
-PARALLEL_CHECKOUT_WORKERS = 8
-_IS_WINDOWS = os.name == "nt"
+# More than eight workers gained nothing on a 6,000-file Windows checkout;
+# on Linux four cut a 5,000-file checkout from 657 to 378 ms at p75 and
+# eight regressed under load. Leave unmeasured platforms on Git's defaults.
+PARALLEL_CHECKOUT_WORKERS = {"win32": 8, "linux": 4}
 
 
 def parallel_checkout_env(run_git, main_dir: str) -> Optional[Dict[str, str]]:
-    """Environment that turns on parallel checkout for one git call, or None.
+    """Parallel checkout for one Git call, respecting any configured choice.
 
-    Windows only, where file creation is the slow part; Git's own guidance is
-    that spinning disks and small machines do better with the sequential
-    default, and Linux and macOS were not measured. A ``checkout.workers`` set
-    in any Git config (repository, user or system) is the user's choice and is
-    left alone. Git older than 2.32 ignores the key; a repository under
-    ``checkout.thresholdForParallelism`` (100 files) is checked out as before.
+    Git older than 2.32 ignores the key; repositories under
+    ``checkout.thresholdForParallelism`` (100 files) stay sequential.
     """
-    if not _IS_WINDOWS:
-        return None
-    workers = min(PARALLEL_CHECKOUT_WORKERS, os.cpu_count() or 1)
+    workers = min(PARALLEL_CHECKOUT_WORKERS.get(sys.platform, 1), os.cpu_count() or 1)
     if workers < 2:
         return None
     from fluid.tools.child_env import scrub_child_env

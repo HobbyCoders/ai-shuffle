@@ -367,6 +367,31 @@ def _remote_branch_claimed(project_v2_id: str, branch: str, target: str) -> bool
     )
 
 
+def _insert_branch_session(
+    body: CreateWorktreeSessionRequest, session_id: str, profile_id: str, project_v2_id: str,
+    api_user_id: Optional[str], creator: Optional[dict], overrides: Optional[dict],
+    target_instance_id: Optional[str] = None,
+) -> None:
+    """Commit the branch with the session, before either worker publishes it."""
+    prompt = (body.prompt or "").strip()
+    # Local uploads can change the prompt; derive their title after migration.
+    # A remote owner must get the title with the row, not from a later copy.
+    title = ""
+    if target_instance_id or (prompt and not body.pending_upload_paths):
+        title = derive_session_title(prompt, list(body.pending_upload_paths or []))
+    fields = _merge_session_create_overrides({
+        "session_id": session_id, "profile_id": profile_id, "project_id": body.project_id or None,
+        "project_v2_id": project_v2_id, "branch": body.branch_name, "title": title,
+        "api_user_id": api_user_id, "is_active": True, "target_instance_id": target_instance_id,
+    }, overrides)
+    database.create_session(**fields)
+    if creator:
+        # A paired device keeps the chat it created (#1877).
+        mobile_tool_identity.bind(session_id, creator, new=True)
+    if not prompt:
+        persist_promptless_run_binding(session_id, body.overrides)
+
+
 async def _create_remote_branch_session(
     body: CreateWorktreeSessionRequest,
     project: Optional[dict],
@@ -453,34 +478,10 @@ async def _create_remote_branch_session(
                     ),
                 ) from e
 
-        # 3. Create the session OWNED BY + PINNED TO the target and bind it to
-        #    the branch, exactly as the local path does.
-        def _create() -> None:
-            create_kwargs = {
-                "session_id": session_id,
-                "profile_id": profile_id,
-                "project_id": body.project_id or None,
-                "project_v2_id": pv2["id"],
-                # The owner receives this row before first-message persistence below.
-                # Give it the title now so its catalog cannot overwrite ours with "".
-                "title": derive_session_title(prompt or "", list(body.pending_upload_paths or [])),
-                "api_user_id": api_user_id,
-                "is_active": True,
-                "target_instance_id": target_instance_id,
-            }
-            create_kwargs = _merge_session_create_overrides(
-                create_kwargs, session_create_overrides
-            )
-            database.create_session(**create_kwargs)
-            if creator:
-                # A paired device keeps the chat it created (#1877); the
-                # worker that runs it gets the label with the row below.
-                mobile_tool_identity.bind(session_id, creator, new=True)
-            database.set_session_branch(session_id, branch_name, pv2["id"])
-            if not prompt:
-                persist_promptless_run_binding(session_id, body.overrides)
-
-        await run_sync(_create)
+        await run_sync(
+            _insert_branch_session, body, session_id, profile_id, pv2["id"],
+            api_user_id, creator, session_create_overrides, target_instance_id,
+        )
     # Keep the submitted text even if the owner takes longer than the request
     # timeout. A timeout does not mean the remote session was never created.
     _broadcast_session_created(session_id)
@@ -761,28 +762,10 @@ async def _create_v2_branch_session(
     session_id = str(uuid.uuid4())
     profile_id = _resolve_default_profile_id(project, body.profile_id)
 
-    def _create() -> None:
-        create_kwargs = {
-            "session_id": session_id,
-            "profile_id": profile_id,
-            "project_id": body.project_id or None,
-            "project_v2_id": pv2["id"],
-            "title": "",
-            "api_user_id": api_user_id,
-            "is_active": True,
-        }
-        create_kwargs = _merge_session_create_overrides(
-            create_kwargs, session_create_overrides
-        )
-        database.create_session(**create_kwargs)
-        if creator:
-            # A paired device keeps the chat it created (#1877).
-            mobile_tool_identity.bind(session_id, creator, new=True)
-        database.set_session_branch(session_id, branch_name, pv2["id"])
-        if not (body.prompt or "").strip():
-            persist_promptless_run_binding(session_id, body.overrides)
-
-    await run_sync(_create)
+    await run_sync(
+        _insert_branch_session, body, session_id, profile_id, pv2["id"],
+        api_user_id, creator, session_create_overrides,
+    )
 
     # Broadcast so sidebars update immediately (mirrors the legacy path).
     _broadcast_session_created(session_id)
