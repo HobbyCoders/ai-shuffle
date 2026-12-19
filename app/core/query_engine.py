@@ -1979,13 +1979,6 @@ async def _stream_to_websocket_turn(
     from app.core.startup_timing import StepTimer, TurnStartupTiming, queue_parts
 
     startup_timing = TurnStartupTiming(session_id, (loop_guard_turn or {}).get("id"))
-    from app.core import environment as _environment
-
-    if _environment.pytest_probe_pending():
-        # The connect's workspace card needs the once-per-process pytest probe
-        # (a ~0.3 s spawn on some workers); start it now so it overlaps the
-        # options build instead of following it.
-        asyncio.get_running_loop().run_in_executor(None, _environment.prewarm_pytest_probe)
     # How long the turn row waited before this generator ran (wall clock
     # against the row's database timestamps; local turns only).
     startup_timing.detail("queue", queue_parts(loop_guard_turn))

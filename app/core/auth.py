@@ -7,6 +7,7 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
@@ -585,9 +586,72 @@ _GITHUB_AUTH_TTL_SECONDS = 300.0
 # the app should not stay invisible for five minutes.
 _GITHUB_AUTH_NEGATIVE_TTL_SECONDS = 30.0
 _github_auth_cache: Optional[tuple] = None  # (value, monotonic timestamp)
+# Kill switch: ``0`` (or false/off/no) makes the prompt builder wait for
+# ``gh auth status`` on a stale cache again and drops the turn-start prefetch.
+GITHUB_AUTH_BACKGROUND_ENV = "AI_SHUFFLE_PERF_GH_AUTH_BACKGROUND"
+# Guards the cache, the in-flight refresh and the generation. A first-hand
+# answer (login, logout, status) bumps the generation, so a refresh that
+# started before it can never overwrite it.
+_github_auth_lock = threading.Lock()
+_github_auth_generation = 0
+_github_auth_refresh: Optional[threading.Event] = None
 
 
-def is_github_authenticated_cached(probe: Optional[Callable[[], bool]] = None) -> bool:
+def _github_auth_background() -> bool:
+    return os.environ.get(GITHUB_AUTH_BACKGROUND_ENV, "").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _github_auth_fresh(cached: Optional[tuple], now: float) -> bool:
+    if cached is None:
+        return False
+    ttl = _GITHUB_AUTH_TTL_SECONDS if cached[0] else _GITHUB_AUTH_NEGATIVE_TTL_SECONDS
+    return (now - cached[1]) < ttl
+
+
+def _start_github_auth_refresh(probe: Optional[Callable[[], bool]]) -> threading.Event:
+    """Run one ``gh auth status`` in a daemon thread; joins a refresh in flight."""
+    global _github_auth_refresh
+
+    with _github_auth_lock:
+        if _github_auth_refresh is not None:
+            return _github_auth_refresh
+        done = _github_auth_refresh = threading.Event()
+        generation = _github_auth_generation
+
+    def run() -> None:
+        global _github_auth_cache, _github_auth_refresh
+
+        try:
+            value = bool((probe or auth_service.is_github_authenticated)())
+        except Exception:  # noqa: BLE001 — the probe already maps failure to False
+            logger.debug("gh auth refresh failed", exc_info=True)
+            value = False
+        with _github_auth_lock:
+            if _github_auth_generation == generation:
+                _github_auth_cache = (value, time.monotonic())
+            _github_auth_refresh = None
+        done.set()
+
+    threading.Thread(target=run, name="gh-auth-refresh", daemon=True).start()
+    return done
+
+
+def prefetch_github_auth(probe: Optional[Callable[[], bool]] = None) -> None:
+    """Start refreshing a stale or empty gh answer now (turn entry), so the
+    options build reads it without a subprocess. Never blocks."""
+    if _github_auth_background() and not _github_auth_fresh(_github_auth_cache, time.monotonic()):
+        _start_github_auth_refresh(probe)
+
+
+def wait_for_github_auth_refresh(timeout: float) -> bool:
+    """Wait for a refresh in flight (tests). True when none is left running."""
+    pending = _github_auth_refresh
+    return pending is None or pending.wait(timeout)
+
+
+def is_github_authenticated_cached(
+    probe: Optional[Callable[[], bool]] = None, *, stale_ok: bool = False,
+) -> bool:
     """``AuthService.is_github_authenticated()`` behind a TTL cache.
 
     Callers on a hot path (the per-turn prompt builder, ``GET /auth/status``)
@@ -603,15 +667,28 @@ def is_github_authenticated_cached(probe: Optional[Callable[[], bool]] = None) -
 
     This is a **blocking** call on a miss (``gh auth status``, 10s timeout) —
     async callers must run it in a thread.
+
+    ``stale_ok`` (the per-turn prompt builder) answers an expired entry with
+    its last value and refreshes it in the background, so a turn never waits
+    for gh once anything is cached; the turn after the refresh sees the new
+    answer. With nothing cached it waits for one refresh, joining any
+    prefetch already running. A first-hand answer from the login, logout or
+    status endpoints still lands at once. Not for decisions that need the
+    current state: only the prompt's "# GitHub" section reads it.
     """
     global _github_auth_cache
 
     now = time.monotonic()
     cached = _github_auth_cache
-    if cached is not None:
-        ttl = _GITHUB_AUTH_TTL_SECONDS if cached[0] else _GITHUB_AUTH_NEGATIVE_TTL_SECONDS
-        if (now - cached[1]) < ttl:
+    if _github_auth_fresh(cached, now):
+        return cached[0]
+    if stale_ok and _github_auth_background():
+        pending = _start_github_auth_refresh(probe)
+        if cached is not None:
             return cached[0]
+        pending.wait(12.0)  # gh's own timeout is 10 s
+        cached = _github_auth_cache
+        return bool(cached and cached[0])
     value = (probe or auth_service.is_github_authenticated)()
     _github_auth_cache = (value, now)
     return value
@@ -619,8 +696,10 @@ def is_github_authenticated_cached(probe: Optional[Callable[[], bool]] = None) -
 
 def reset_github_auth_cache() -> None:
     """Drop the cached gh signal (tests; a login/logout that wants it now)."""
-    global _github_auth_cache
-    _github_auth_cache = None
+    global _github_auth_cache, _github_auth_generation
+    with _github_auth_lock:
+        _github_auth_generation += 1
+        _github_auth_cache = None
 
 
 def set_github_auth_cached(value: bool) -> None:
@@ -630,5 +709,7 @@ def set_github_auth_cached(value: bool) -> None:
     truth first-hand: seeding both propagates the change immediately AND avoids
     the redundant ``gh auth status`` spawn the next reader would otherwise pay.
     """
-    global _github_auth_cache
-    _github_auth_cache = (bool(value), time.monotonic())
+    global _github_auth_cache, _github_auth_generation
+    with _github_auth_lock:
+        _github_auth_generation += 1
+        _github_auth_cache = (bool(value), time.monotonic())

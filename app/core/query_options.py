@@ -15,6 +15,7 @@ import contextlib
 import contextvars
 import hashlib
 import logging
+import threading
 import time
 from pathlib import Path
 from functools import partial
@@ -141,6 +142,28 @@ def time_options_build():
             yield timing
         finally:
             _options_timing.reset(token)
+
+
+def _start_turn_prewarms() -> None:
+    """Start the per-process probes this turn will read later, so they overlap
+    the build instead of following it. Never blocks; never raises.
+
+    - The connect's "# Workspace facts" card needs the pytest probe (a 0.3 s
+      spawn on a worker whose interpreter lacks pytest), once per process.
+    - The ``stamps`` phase reads the gh signal; an expired or empty answer
+      starts refreshing now (no-op while it is fresh).
+    """
+    try:
+        from app.core import environment
+        from app.core.auth import prefetch_github_auth
+
+        if environment.pytest_probe_pending():
+            threading.Thread(
+                target=environment.prewarm_pytest_probe, name="pytest-probe-prewarm", daemon=True,
+            ).start()
+        prefetch_github_auth()
+    except Exception:  # noqa: BLE001 — a warm-up never fails a turn
+        logger.debug("turn prewarm failed", exc_info=True)
 
 
 def _build_phase(phase: str) -> None:
@@ -1164,6 +1187,7 @@ def build_options_from_profile(
     """
     config = profile["config"]
     overrides = overrides or {}
+    _start_turn_prewarms()
 
     # Determine the working directory. Priority order:
     # 1. Override cwd (explicit worktree path from agent engine)
@@ -2520,12 +2544,15 @@ def build_options_from_profile(
     # "# GitHub" section — without it the model reconstructs PR/CI state from
     # raw git plumbing or asks the user for something gh would just answer.
     # Cached behind a TTL: the underlying check runs `gh auth status`, and a
-    # subprocess per turn is not a price the prompt builder should pay. Inert
-    # on the delegated leg, whose CLI already knows its own environment.
+    # subprocess per turn is not a price the prompt builder should pay. An
+    # expired answer is used while it refreshes in the background (turn entry
+    # starts that refresh): watch turns arrive past the TTL and each waited
+    # 0.7-1.4 s here for gh. Inert on the delegated leg, whose CLI already
+    # knows its own environment.
     try:
         from app.core.auth import is_github_authenticated_cached
 
-        options.aih_github_connected = is_github_authenticated_cached()
+        options.aih_github_connected = is_github_authenticated_cached(stale_ok=True)
     except Exception:  # noqa: BLE001 — a prompt section is never a blocker
         logger.warning("could not resolve gh connectivity", exc_info=True)
         options.aih_github_connected = False
