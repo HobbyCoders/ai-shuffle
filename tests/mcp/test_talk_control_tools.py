@@ -71,6 +71,92 @@ def last_result(result):
     return json.loads([item["text"] for item in result["content"] if item["type"] == "text"][-1])
 
 
+async def test_direct_rejects_millisecond_sized_seconds_before_any_input(pc, direct, call, monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(sdk.safety.SafeInput, "sleep", lambda self, duration: sleeps.append(duration))
+    steps = [{"action": "key", "text": "c"} for _ in range(19)]
+    for index, duration in ((5, 250), (16, 200), (21, 300)):
+        steps.insert(index, {"action": "wait", "duration": duration})
+    result = await direct({"app": "Notepad", "actions": steps})
+    assert not sleeps, sleeps
+    assert result["isError"] and payload(result)["outcome"] == "rejected"
+    assert "duration_ms" in payload(result)["error"]
+    assert not call.lease.info() and not pc.native.focused and not pc.captures
+    pc.keyboard.press.assert_not_called()
+
+
+@pytest.mark.parametrize("step", [
+    {"action": "wait", "duration": 2.1},
+    {"action": "wait", "duration_ms": 2100},
+    {"action": "wait", "duration_ms": 200, "duration": 0.2},
+    {"action": "wait", "duration_ms": -1},
+    {"action": "wait", "duration": float("nan")},
+    {"action": "wait", "duration_ms": True},
+    {"action": "hold_key", "text": "a", "duration": 20},
+    {"action": "left_click_drag", "duration": 1, "hold": 1, "drop_delay": 1},
+])
+async def test_direct_preflights_all_delays(pc, direct, call, step):
+    call.lease.grant(["Edge"])
+    result = await direct({"actions": [{"action": "wait", "duration": 3}, step]})
+    assert result["isError"] and payload(result)["code"] == "INVALID_ARGUMENT"
+    assert payload(result)["outcome"] == "rejected" and "duration" in payload(result)["error"]
+    assert not pc.captures
+    pc.keyboard.press.assert_not_called()
+
+
+async def test_direct_explicit_milliseconds_and_legacy_seconds(pc, direct, call, monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(sdk.safety.SafeInput, "sleep", lambda self, duration: sleeps.append(duration))
+    call.lease.grant(["Edge"])
+    actions = [{"action": "wait", "duration_ms": n} for n in (250, 200, 300)]
+    actions.append({"action": "wait", "duration": 0.1})
+    result = await direct({"actions": actions})
+    assert not result.get("isError") and sleeps == [0.25, 0.2, 0.3, 0.1]
+    assert "duration" not in actions[0]
+    assert last_result(result)["after_actions"] == 4 and last_result(result)["batch_elapsed_ms"] >= 0
+
+
+async def test_regular_call_still_allows_long_wait(pc, call, monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(sdk.safety.SafeInput, "sleep", lambda self, duration: sleeps.append(duration))
+    call.lease.grant(["Edge"])
+    result = await pc.tools["computer_batch"]({"actions": [{"action": "wait", "duration": 30}]})
+    assert not result.get("isError") and sleeps == [30]
+
+
+async def test_direct_step_limit_rejects_before_grant_or_progress(pc, direct, call):
+    result = await direct({"app": "Notepad", "progress": "Editing", "actions": [
+        {"action": "key", "text": "a"} for _ in range(13)
+    ]})
+    assert result["isError"] and "12 actions" in payload(result)["error"]
+    assert not call.lease.info() and not call.lease.call.response
+    assert not pc.native.focused and not pc.captures
+    pc.keyboard.press.assert_not_called()
+
+
+async def test_correction_during_live_wait_releases_key_and_drops_input(pc, direct, call, monkeypatch):
+    call.lease.grant(["Edge"])
+    seen = []
+
+    def interrupt(inputs, seconds):
+        if seconds:
+            seen.append((seconds, call.lease.call.response))
+            call.lease.call.pause()
+        inputs.check()
+
+    monkeypatch.setattr(sdk.safety.SafeInput, "sleep", interrupt)
+    result = await direct({"progress": "Checking focus", "actions": [
+        {"action": "key_down", "text": "shift"},
+        {"action": "wait", "duration_ms": 250},
+        {"action": "type", "text": "discard"},
+    ]})
+    assert seen == [(0.25, "Checking focus")]
+    assert result["isError"] and call.lease.paused and not call.lease.call.response
+    pc.keyboard.release.assert_called_once_with("shift")
+    pc.keyboard.type.assert_not_called()
+    assert not pc.captures
+
+
 async def test_direct_batch_switches_apps_and_refreshes_observation(pc, direct, call):
     access.revoke("test")
     assert "computer_batch" in payload(await direct({"actions": []}))["error"]
