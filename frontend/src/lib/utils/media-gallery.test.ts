@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { ChatMessage } from '$lib/stores/types';
-import { galleryHiddenEmbeds, galleryMediaForTurn, proseMediaSources } from './media-gallery';
+import { galleryHiddenEmbeds, galleryMediaForTurn, proseEmbedLexCount, proseMediaSources } from './media-gallery';
 import { renderChatMarkdown } from './chat-markdown';
 import { sanitizeHtml } from './sanitize';
 import { buildDisplayItems } from './work-log';
@@ -158,6 +158,45 @@ describe('generated media in the turn gallery (#784)', () => {
 			made('bad', unified({ image_url: 'javascript:alert(1)' })),
 			made('ok1', unified({ image_url: art('1') }))
 		])).toEqual([]);
+	});
+});
+
+// The pre-lex check skips only text that cannot embed: every spelling the
+// renderer gives a player to still reaches the lexer.
+describe('lexing only prose that can embed media', () => {
+	const reply = (content: string) => [message('r', { type: 'text', content })];
+	it.each([
+		['a percent-encoded extension', '[Clip](/demo%2Emp4)', 'video'],
+		['an escaped dot', '[Clip](/demo\\.mp4)', 'video'],
+		['an upper-case extension', '[Clip](/DEMO.MP4)', 'video'],
+		['a reference-style link', '[Clip][c]\n\n[c]: /demo.webm', 'video'],
+		['an autolink', '<https://media.example/demo.mov>', 'video'],
+		['a bare URL', 'See https://media.example/demo.mp4 here', 'video'],
+		['a reference-style image', '![Shot][s]\n\n[s]: /api/v1/artifacts/abc123', 'image'],
+		['a data URL', '[Clip](data:video/mp4;base64,AAAA)', 'video'],
+		['a generated audio route', '[Voice](/api/generated-audio/abc)', 'audio']
+	] as const)('still finds %s', (_case, text, kind) => {
+		const sources = proseMediaSources(reply(text));
+		expect(sources.size).toBe(1);
+		if (kind !== 'audio') {
+			// One embed alone forms no gallery; pair it to read its kind.
+			const kinds = galleryMediaForTurn([...reply(text), message('x', { content: `![x](${image2})` })]).map(item => item.kind);
+			expect(kinds).toContain(kind);
+		}
+	});
+
+	it('never lexes a long reply of links, code and tables that embeds nothing', () => {
+		const section = (n: number) => `### Check ${n}\n\nA [local reference](#check-${n}) and **bold** \`code\`.\n\n` +
+			'| Stage | Input |\n| --- | --- |\n| snapshot | `limit=120` |\n\n```python\nprint("window")\n```\n';
+		const history = Array.from({ length: 200 }, (_, n) => message(`a${n}`, { type: 'text', content: section(n) }));
+		const before = proseEmbedLexCount;
+		expect(proseMediaSources(history).size).toBe(0);
+		expect(galleryMediaForTurn(history)).toEqual([]);
+		expect(proseEmbedLexCount - before).toBe(0);
+		// Control: one embed among them is lexed once and found.
+		const withImage = [...history, message('img', { type: 'text', content: `Done.\n\n![A](${image})` })];
+		expect(proseMediaSources(withImage).size).toBe(1);
+		expect(proseEmbedLexCount - before).toBe(1);
 	});
 });
 

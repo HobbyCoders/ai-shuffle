@@ -105,6 +105,23 @@ export function embedKind(type: 'image' | 'link', href: string): MediaKind | nul
 	return kind === 'video' || kind === 'audio' ? kind : null;
 }
 
+// Every href `embedKind` gives a player to a link is spelled in the text: marked
+// only strips backslash escapes from an href, and an autolink keeps its path.
+// `%` covers a percent-encoded extension, which `extOf` decodes.
+const LINK_MEDIA_HINT = new RegExp(
+	String.raw`data:(?:video|audio)/|/api/generated-(?:videos|audio)/|%|\.(?:${[...VIDEO_EXTS, ...AUDIO_EXTS].join('|')})`,
+	'i'
+);
+
+/**
+ * Whether markdown `text` can hold a token `embedKind` classifies: any image
+ * (`![`), or a link whose href could name video or audio. A cheap superset that
+ * lets callers skip lexing prose that embeds nothing; true only means "lex it".
+ */
+export function mayHoldMediaEmbed(text: string): boolean {
+	return text.includes('![') || LINK_MEDIA_HINT.test(text);
+}
+
 /**
  * The file name a media URL points at, or null when it names none:
  * `/api/.../by-path?path=.../name.ext` or `/api/.../name.ext`.

@@ -2,6 +2,7 @@ import type { ChatMessage } from '$lib/stores/types';
 import { marked, type Token } from 'marked';
 import {
 	embedKind,
+	mayHoldMediaEmbed,
 	resolveMediaUrl,
 	toolResultMedia,
 	type MediaKind,
@@ -70,10 +71,18 @@ function collectEmbeds(tokens: readonly Token[], embeds: ProseEmbed[]): void {
 	}
 }
 
+/** Number of `marked.lexer` calls `embedsOf` has made (for the perf ratchet). */
+export let proseEmbedLexCount = 0;
+
 function embedsOf(content: string): readonly ProseEmbed[] {
+	// A long chat's cold open reads every settled answer here; lexing all of them
+	// cost a phone ~2.4 s. Text that cannot embed anything skips the lexer and,
+	// like a plain tool result, stays out of the cache.
+	if (!mayHoldMediaEmbed(content)) return NO_EMBEDS;
 	const cached = proseEmbeds.get(content);
 	if (cached) return cached;
 	const embeds: ProseEmbed[] = [];
+	proseEmbedLexCount++;
 	collectEmbeds(marked.lexer(content), embeds);
 	return remember(proseEmbeds, content, embeds.length ? embeds : NO_EMBEDS);
 }
