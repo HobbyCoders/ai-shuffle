@@ -1386,9 +1386,17 @@ class VoiceStream:
         if len(raw.encode("utf-8")) > MAX_TEXT_BYTES * 6 + MAX_TEXT_UPLOAD_BYTES + 512:
             raise ValueError("Voice text frame is too large.")
         event = json.loads(raw)
+        if (isinstance(event, dict) and set(event) == {"type", "enabled", "task"}
+                and event["type"] == "pc_audio" and isinstance(event["enabled"], bool)):
+            task = getattr(self.lease, "task", None)
+            if task and task.voice is self and task.audio_id and task.audio_id == event["task"]:
+                await task.set_pc_audio(event["enabled"])
+            else:
+                await self.emit({"type": "pc_audio_task", "task": None})
+            return
         if (isinstance(event, dict) and set(event) == {"type", "enabled"}
                 and event["type"] == "pc_audio" and isinstance(event["enabled"], bool)
-                and getattr(self.lease, "direct", False)):
+                and getattr(self.lease, "direct", False) and not getattr(self.lease, "task", None)):
             await self.set_pc_audio(event["enabled"])
             return
         if isinstance(event, dict) and set(event) == {"type", "stats"} and event["type"] == "client_stats":
@@ -1414,7 +1422,7 @@ class VoiceStream:
         if not text or len(event["text"].encode("utf-8")) > MAX_TEXT_BYTES:
             await reject("Voice messages must contain text and be at most 16,000 bytes. Your draft has been kept.")
             return
-        if getattr(self.lease, "direct", False):
+        if getattr(self.lease, "direct", False) and not getattr(self.lease, "task", None):
             if event.get("upload_paths") or event.get("upload_references"):
                 await reject("Send attachments after ending computer control. Your draft has been kept.")
                 return

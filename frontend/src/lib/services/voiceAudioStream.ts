@@ -18,6 +18,7 @@ export interface VoiceAudioStream {
 }
 interface Handlers {
  pcAudio?(enabled: boolean): void;
+ pcAudioTask?(task: string | null): void;
  caption(id: string, role: 'user' | 'assistant', delta: string): void;
  speaking(active: boolean): void;
  closed(message: string | null, reason: VoiceStreamEndReason): void;
@@ -226,6 +227,7 @@ export async function openVoiceAudioStream(sessionId: string, mic: MediaStream, 
   if (context.state === 'suspended') void context.resume().catch(() => {});
  };
  const pendingText = new Map<string, { resolve: (sent: boolean) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+ let pcAudioTask: string | null = null;
  let pcAudioTimer: ReturnType<typeof setTimeout> | undefined;
  const settlePending = () => {
   clearTimeout(pcAudioTimer);
@@ -276,6 +278,7 @@ export async function openVoiceAudioStream(sessionId: string, mic: MediaStream, 
     stats.max_lead_ms = Math.max(stats.max_lead_ms, message.maxLeadMs ?? 0);
    }
   };
+  pcAudioTask = null;
   socket = new WebSocket(wsUrl(`/api/v1/voice/sessions/${encodeURIComponent(sessionId)}/audio`, computerControl ? { computer_control: '1' } : { resume: resume ? '1' : null }));
   socket.binaryType = 'arraybuffer';
   const ws = socket;
@@ -306,7 +309,12 @@ export async function openVoiceAudioStream(sessionId: string, mic: MediaStream, 
       serverMicAgeMs = typeof message.mic_age_ms === 'number' ? message.mic_age_ms : null;
       serverHealthAt = performance.now();
      }
-     else if (message.type === 'pc_audio' && computerControl && typeof message.enabled === 'boolean') {
+     else if (message.type === 'pc_audio_task' && !computerControl) {
+      clearTimeout(pcAudioTimer);
+      pcAudioTask = typeof message.task === 'string' ? message.task : null;
+      handlers.pcAudioTask?.(pcAudioTask);
+     }
+     else if (message.type === 'pc_audio' && (computerControl || (pcAudioTask && message.task === pcAudioTask)) && typeof message.enabled === 'boolean') {
       clearTimeout(pcAudioTimer);
       handlers.pcAudio?.(message.enabled);
      }
@@ -509,8 +517,8 @@ export async function openVoiceAudioStream(sessionId: string, mic: MediaStream, 
     }
    },
    setPcAudio: enabled => {
-    if (!computerControl || stopped || ws.readyState !== WebSocket.OPEN) return false;
-    try { ws.send(JSON.stringify({ type: 'pc_audio', enabled })); }
+    if ((!computerControl && !pcAudioTask) || stopped || ws.readyState !== WebSocket.OPEN) return false;
+    try { ws.send(JSON.stringify({ type: 'pc_audio', enabled, ...(pcAudioTask ? { task: pcAudioTask } : {}) })); }
     catch { return false; }
     // Never guess whether sharing started or stopped if the acknowledgement
     // goes missing. Closing the control call also releases capture on the host.

@@ -224,7 +224,7 @@ export function createWrapWatcher(options: WrapWatcherOptions) {
 }
 
 /** The action row left to right: dictate, then the circles after it. */
-export type RowButton = 'mic' | 'control' | ComposerCircle;
+export type RowButton = 'mic' | ComposerCircle;
 
 /**
  * How long a mic, Talk or Stop circle ignores pointer presses after it moved
@@ -239,7 +239,7 @@ export const ARRIVAL_GUARD_MS = 400;
 export const DOUBLE_PRESS_MS = 500;
 
 /** Arrivals whose press would start or stop something: dictation, a call, the turn. */
-const GUARDED: ReadonlySet<RowButton> = new Set(['mic', 'control', 'talk', 'stop']);
+const GUARDED: ReadonlySet<RowButton> = new Set(['mic', 'talk', 'stop']);
 
 /**
  * When each seat of the action row last got another button in place of the one

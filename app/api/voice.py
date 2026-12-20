@@ -1491,12 +1491,13 @@ async def attach_voice_call(
     api_key = await _provider_api_key(provider_row, api_user=api_user)
     caller = await run_sync(_request_caller, http_request)
 
+    from app.core import talk_control
+
     lease = None
     if request.computer_control:
-        from app.core import talk_control
         lease = await talk_control.start(http_request, session_row)
     try:
-        await voice_bridge.registry.attach(
+        bridge = await voice_bridge.registry.attach(
             session_id,
             call_id,
             api_key=api_key,
@@ -1516,6 +1517,8 @@ async def attach_voice_call(
             lease=lease,
         )
         lease = None  # The attached bridge owns cleanup now.
+        if bridge is not None and talk_control.local_owner(http_request):
+            bridge.local_desktop_owner = True
     except HTTPException:
         raise
     except Exception as exc:
@@ -1717,6 +1720,8 @@ async def voice_audio_socket(websocket: WebSocket, session_id: str, token: Optio
                           caller=caller_of(getattr(websocket.state, "mobile_tool_principal", None)))
         # A reopened socket is the same call carrying on: it never greets again.
         call.resumed = resume == "1"
+        from app.core import talk_control
+        call.local_desktop_owner = talk_control.local_owner(websocket)
         # A conversation another worker runs: the call forwards, never writes (#700).
         from app.core import voice_remote
         call.remote_owner = voice_remote.owner_of(row)
@@ -1729,7 +1734,6 @@ async def voice_audio_socket(websocket: WebSocket, session_id: str, token: Optio
     lease = None
     try:
         if computer_control == "1":
-            from app.core import talk_control
             try:
                 lease = await talk_control.start(websocket, row)
             except HTTPException as exc:

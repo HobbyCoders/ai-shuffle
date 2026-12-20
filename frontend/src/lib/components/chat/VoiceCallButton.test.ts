@@ -21,83 +21,15 @@ const ready: State = { sessionId: 'home', mode: 'code', isStreaming: false, acti
 const callButton = () => screen.findByRole('button', { name: 'Start a call in this conversation' });
 beforeEach(() => { vi.clearAllMocks(); mocks.isVoiceEnabled.mockResolvedValue(true); mocks.confirmCallReplacement.mockResolvedValue(true); active.set(ready); rows.set([]); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
-describe('Control computer', () => {
- const action = () => screen.getByRole('button', { name: 'Control computer' });
- const waitForAction = () => screen.findByRole('button', { name: 'Control computer' });
- beforeEach(() => { mocks.getVoiceComputerControl.mockResolvedValue({ local_windows: true, available: true }); });
- it('keeps Control hidden during the visibility probe and outside local Windows without blocking Talk', async () => {
-  let finish!: (value: { local_windows: boolean }) => void;
-  mocks.getVoiceComputerControl.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+describe('computer access is requested from the conversation', () => {
+ it('offers only Talk, even on a local Windows PC, and does not request desktop access', async () => {
+  mocks.getVoiceComputerControl.mockResolvedValue({ local_windows: true, available: true });
   render(VoiceCallButton, { variant: 'circle' });
-  await callButton();
+  const talk = await callButton();
   expect(screen.queryByRole('button', { name: 'Control computer' })).toBeNull();
-  finish({ local_windows: false });
-  await fireEvent.click(await callButton());
-  expect(screen.queryByRole('button', { name: 'Control computer' })).toBeNull();
+  await fireEvent.click(talk);
+  expect(mocks.getVoiceComputerControl).not.toHaveBeenCalled();
   expect(mocks.startCallForSession).toHaveBeenCalledWith('home', { attach: true });
- });
- it.each([
-  { sessionId: 'home', mode: 'chat', runner: null },
-  { sessionId: 'project', mode: 'code', runner: null },
-  { sessionId: null, mode: 'chat', runner: null },
-  { sessionId: null, mode: 'chat', runner: 'self' },
-  { sessionId: null, mode: 'code', runner: 'legacy' }
- ])('one press checks eligibility and starts control ($mode, $sessionId, $runner)', async ({ sessionId, mode, runner }) => {
-  active.set({ ...ready, sessionId, mode, deviceIntent: runner ? { id: runner, name: 'Local' } : null });
-  mocks.getVoiceComputerControl.mockResolvedValue({ available: true, reason: '' });
-  mocks.startSessionWithoutPrompt.mockResolvedValue('new');
-  render(VoiceCallButton, { variant: 'circle' });
-  await vi.waitFor(() => expect(action().title).toMatch(/microphone.*across apps.*End the call/));
-  expect(action().querySelector('svg')).not.toBeNull();
-  expect(action().textContent?.trim()).toBe('');
-  expect(action().title).toMatch(/^Control computer/);
-  expect(mocks.getVoiceComputerControl).toHaveBeenCalledOnce();
-  await fireEvent.click(action());
-  await vi.waitFor(() => expect(mocks.startCallForSession).toHaveBeenCalledWith(sessionId ?? 'new', { attach: true, computerControl: true }));
-  expect(mocks.getVoiceComputerControl).toHaveBeenCalledTimes(2);
-  expect(mocks.startSessionWithoutPrompt).toHaveBeenCalledTimes(sessionId ? 0 : 1);
- });
- it('explains unsupported workers without creating a chat, and checks again on retry', async () => {
-  active.set({ ...ready, sessionId: null });
-  mocks.getVoiceComputerControl.mockRejectedValueOnce({ status: 404 }).mockRejectedValueOnce({ status: 404 }).mockResolvedValueOnce({ available: false, reason: 'Windows only' });
-  render(VoiceCallButton, { variant: 'circle' });
-  for (const reason of ['PC control is unavailable on this worker.', 'Windows only']) {
-   await fireEvent.click(await waitForAction());
-   await vi.waitFor(() => expect(mocks.banner).toHaveBeenCalledWith(reason, expect.anything()));
-  }
-  expect(mocks.startSessionWithoutPrompt).not.toHaveBeenCalled();
-  expect(mocks.startCallForSession).not.toHaveBeenCalled();
- });
- it.each([
-  { enabled: false, sessionId: null, reason: /Settings > Voice/ },
-  { enabled: false, sessionId: 'home', reason: /Settings > Voice/ },
-  { enabled: true, sessionId: null, reason: /running on this PC/ },
-  { enabled: true, sessionId: 'home', reason: /running on this PC/ }
- ])('stays visible and explains disabled voice or a peer runner ($enabled, $sessionId)', async ({ enabled, sessionId, reason }) => {
-  mocks.isVoiceEnabled.mockResolvedValue(enabled);
-  active.set({ ...ready, sessionId, deviceIntent: enabled ? { id: 'peer', name: 'Other' } : null });
-  rows.set([{ id: 'home', is_remote: enabled }]);
-  render(VoiceCallButton, { variant: 'circle' });
-  await fireEvent.click(await waitForAction());
-  await vi.waitFor(() => expect(mocks.banner).toHaveBeenCalledWith(expect.stringMatching(reason), expect.anything()));
-  expect(action().getAttribute('aria-disabled')).toBe('true');
-  expect(mocks.getVoiceComputerControl).toHaveBeenCalledOnce();
-  expect(mocks.startSessionWithoutPrompt).not.toHaveBeenCalled();
-  expect(mocks.startCallForSession).not.toHaveBeenCalled();
- });
- it('does not transfer a pending check to another chat or the plain Talk button', async () => {
-  let finish!: (value: { available: boolean }) => void;
-  render(VoiceCallButton, { variant: 'circle' });
-  await waitForAction();
-  mocks.getVoiceComputerControl.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
-  await fireEvent.click(action());
-  await vi.waitFor(() => expect(mocks.getVoiceComputerControl).toHaveBeenCalledTimes(2));
-  active.set({ ...ready, sessionId: 'other' });
-  finish({ available: true });
-  await vi.waitFor(() => expect(action().hasAttribute('disabled')).toBe(false));
-  expect(mocks.startCallForSession).not.toHaveBeenCalled();
-  await fireEvent.click(await callButton());
-  expect(mocks.startCallForSession).toHaveBeenCalledWith('other', { attach: true });
  });
 });
 describe('call action on a conversation', () => {

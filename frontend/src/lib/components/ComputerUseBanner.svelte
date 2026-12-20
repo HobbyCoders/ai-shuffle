@@ -8,6 +8,8 @@
 	 */
 	import { ChevronDown, ChevronUp, Square, X } from 'lucide-svelte';
 	import { computerUse, stopNotice } from '$lib/stores/computerUse.svelte';
+	import { voiceCallState } from '$lib/services/voiceCall';
+	import PcSoundButton from './voice/PcSoundButton.svelte';
 	import NotificationSlot from './NotificationSlot.svelte';
 	import { DOCK_ORDER } from '$lib/stores/notification-dock.svelte';
 
@@ -55,6 +57,9 @@
 				</div>
 				<small class="cu-hint">{hint}</small>
 			</div>
+		{/if}
+		{#if $voiceCallState.status === 'live' && $voiceCallState.pcAudioTask}
+			<PcSoundButton />
 		{/if}
 		<button class="cu-stop" onclick={() => computerUse.halt()} disabled={computerUse.stopping}>
 			<Square size={10} fill="currentColor" aria-hidden="true" />{computerUse.stopping ? 'Stopping…' : 'Stop computer use'}

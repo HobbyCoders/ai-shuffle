@@ -275,7 +275,7 @@ async def test_computer_use_request_access_prompt_describes_the_apps(tmp_path):
                           {"apps": ["Notepad", "Paint"], "reason": "draw"}, _ctx())
     kwargs = route.await_args.args[0]
     assert kwargs["title"] == "Computer control access"
-    assert kwargs["description"] == "Claude wants to control: Notepad, Paint\nReason: draw"
+    assert kwargs["description"] == "Requested apps: Notepad, Paint\nReason: draw"
     # Deferring access never grants it.
     assert not _allowed(result)
     assert result.message == "Computer-use access deferred by user"

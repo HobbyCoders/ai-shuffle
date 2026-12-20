@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { approvalSummary, revealHidden } from './permission-summary';
+import { approvalSummary, revealHidden, shownScope } from './permission-summary';
 
 const REASON =
 	"Python cells run with the app's own file and network access; in-process guards are not an OS security boundary. Review the code before approving; a tool the cell calls may ask again.";
@@ -229,6 +229,20 @@ describe('approvalSummary — files, web, subagents, MCP tools', () => {
 		});
 		expect(s.headline).not.toBe('When nothing happens, do nothing.');
 		expect(s.toolLabel).toBe('ConfirmWatch · evil');
+	});
+
+	it('discloses live capture and returns only the scope on the individual local desktop card', () => {
+		const request = {
+			tool_name: 'mcp__computer-use__request_access', tool_input: { apps: ['Paint'] },
+			title: 'Allow live screen capture and mouse and keyboard control across apps for this task?'
+		};
+		const summary = approvalSummary(request);
+		expect(summary.headline).toBe(request.title);
+		expect(summary.body).toContain('Paint');
+		expect(summary.bodyOpen).toBe(true);
+		expect(shownScope(request)).toBe(summary.headline);
+		expect(shownScope({ ...request, title: 'Control the desktop' })).toBeUndefined();
+		expect(shownScope({ ...request, provider_agent: { worker_name: 'other' } })).toBeUndefined();
 	});
 
 	it('names an MCP tool and its server and shows its arguments open, whatever the title says', () => {

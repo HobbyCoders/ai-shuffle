@@ -10,13 +10,13 @@ Voice mode adds a spoken conversation to a chat. You talk, the assistant answers
 
 ## Control your Windows PC
 
-Turn on **Computer use** in **Settings → Security** and **Voice calls** in **Settings → Voice**. In a new or existing chat on this Windows PC, select **GPT 6.3 Astra** on your ChatGPT subscription. Click the monitor icon (**Control computer**) and speak. You don't need to send a message first or pick a window.
+Turn on **Computer use** in **Settings → Security** on your Windows PC. Ask the agent in a new or existing chat, for example “Open Paint and draw a blue circle.” To ask out loud, start a normal **Talk** call first. Text doesn't require Voice calls or a microphone. Starting a call by itself doesn't share your desktop.
 
-Try “Open Paint and draw a blue circle.” Speak again or type a correction while the agent works. The agent can see the screen and use the mouse and keyboard across apps without asking at each step. The bubble at the top of your main screen stays between tasks and shows the latest reply. **Esc** stops the current task. **End** stops control and closes the call. A disconnected call doesn't reconnect automatically.
+When the agent requests live control, approve it on the PC or answer the question in your local call. This lets the agent see recent screen images and use the mouse and keyboard across apps for the task. The indicator at the top of your main screen shows progress. Press **Esc** or choose **Stop computer use** to take back control without hanging up. Finishing the task or ending the attached call releases control.
 
-Astra receives your speech directly after a short pause. To share sound from apps as well, turn on **PC sound** during the call. It starts off each time. Muting the microphone doesn't mute PC sound. Other models and accounts use the configured voice engine. **Talk** alone doesn't start computer control.
+Live control requires a local owner chat with the native desktop tools. Other supported configurations keep their usual computer-use permissions. Your voice call keeps its configured voice engine. On supported streamed calls with GPT 6.3 Astra selected through a ChatGPT subscription, **PC sound** in the computer-use banner lets you share app audio separately from the microphone. It starts off for each task. Muting the microphone doesn't mute PC sound.
 
-AI Shuffle samples the primary display about four times a second while listening and up to eight times a second while you speak or the agent works. It keeps recent changes in memory for up to five seconds. Each Astra request includes up to four frames in time order and, if enabled, recent PC sound. Astra doesn't receive a continuous video stream. It can miss brief changes or audio between requests.
+AI Shuffle keeps up to five seconds of recent screen changes in memory. The chat model sees selected frames, not a continuous video stream, and may miss brief changes.
 
 ## Set up
 

@@ -854,7 +854,8 @@ def conversation_instructions(row, computer_control: bool = False):
     if computer_control:
         text += "\n" + CONTROL_WORK_RULES
     else:
-        text += " Hanging up leaves submitted work running; the user can stop it in chat."
+        text += (" Hand desktop requests to this chat. Starting a call never grants screen access. "
+                 "Hanging up stops live desktop control; other submitted work continues in chat.")
     text += "\n" + CONVERSATION_WORK_RULES
     prompt = _profile_prompt(row)
     if prompt:

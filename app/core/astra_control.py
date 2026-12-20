@@ -15,7 +15,7 @@ from fastapi import WebSocketDisconnect
 
 from app.core import talk_control, voice_stream
 from app.core.desktop_feed import SCREENSHOT as _SCREENSHOT
-from app.core.desktop_feed import DesktopFeed
+from app.core.desktop_feed import DesktopFeed, DesktopPlayback
 from app.core.voice_models import DIRECT_MODEL
 from app.db import database
 from app.db.async_database import run_sync
@@ -48,7 +48,7 @@ async def binding(row):
     return {"model": DIRECT_MODEL, "provider_id": provider["id"], "conversation_surface": True}
 
 
-class ComputerStream(voice_stream.VoiceStream):
+class ComputerStream(DesktopPlayback, voice_stream.VoiceStream):
     """Consume the existing browser stream without opening a second model session."""
 
     def __init__(self, websocket, row, *args, **kwargs):
@@ -63,48 +63,6 @@ class ComputerStream(voice_stream.VoiceStream):
         self.started = time.monotonic()
         self.moments = {}
         self.failed = asyncio.Event()
-        self.playback = None
-        self.playback_epoch = None
-        self.playback_deadline = 0.0
-
-    def _stop_playback(self):
-        if self.lease is not None:
-            self.lease.pc_audio = False
-        if self.playback is not None:
-            old, self.playback = self.playback, None
-            old.close()
-
-    async def set_pc_audio(self, enabled):
-        """Opt-in is per call and independent of microphone mute. Never feed VAD."""
-        from app.core import desktop_feed
-
-        self._stop_playback()
-        epoch = self.lease.last_stop
-        if enabled and self.feed.active(epoch):
-            try:
-                from app.core.pc_audio import Playback
-
-                allowed = await asyncio.to_thread(desktop_feed._allowed, self.session_id, self.feed.profile_id)
-                if allowed and self.feed.active(epoch):
-                    self.playback_epoch = epoch
-                    self.playback_deadline = time.monotonic() + 1.5
-                    self.playback = Playback()
-                    self.playback.start(lambda: self.feed.active(epoch))
-                    return  # The sampler acknowledges only after the device opened.
-            except Exception:
-                self._stop_playback()
-        await self.emit({"type": "pc_audio", "enabled": False})
-
-    async def _check_playback(self):
-        if self.playback is None:
-            return
-        if (not self.feed.active(self.playback_epoch) or not self.feed.frames or self.playback.failed
-                or (not self.playback.ready and time.monotonic() >= self.playback_deadline)):
-            self._stop_playback()
-            await self.emit({"type": "pc_audio", "enabled": False})
-        elif self.playback.ready and not self.lease.pc_audio:
-            self.lease.pc_audio = True
-            await self.emit({"type": "pc_audio", "enabled": True})
 
     def revoke_control(self):
         super().revoke_control()
@@ -259,10 +217,13 @@ def media_source(engine, session_id, profile_id, provider_id):
     background helpers, or subagents. A model or account change ends access.
     """
     async def context(request):
+        permit = talk_control.current(session_id)
+        task = getattr(permit.call, "task", None) if permit else None
+        if task is not None:
+            return await task.frames(engine, request, provider_id)
         call = voice_stream.calls.get(session_id)
         if not isinstance(call, ComputerStream) or not call.connected:
             return []
-        permit = talk_control.current(session_id)
         if not permit or permit.call is not call.lease or not call.clips:
             return []
         revision = call.clips[-1][0]

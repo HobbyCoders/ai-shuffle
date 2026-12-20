@@ -212,12 +212,18 @@ export function isWatchConfirmation(request: { tool_name?: string | null }): boo
 	return request.tool_name === CONFIRM_WATCH;
 }
 
+const LIVE_CONTROL = 'Allow live screen capture and mouse and keyboard control across apps for this task?';
+function liveControl(request: ApprovalSummaryInput): boolean {
+	return request.tool_name === 'mcp__computer-use__request_access' && request.title === LIVE_CONTROL
+		&& !request.provider_agent;
+}
+
 /** What a watch confirmation's own prompt showed as its headline: the whole
  *  server-written scope. Sent with an Approve, since the server approves a
  *  watch only from a surface that showed all of it
  *  (permission_handler.scope_was_shown); undefined for any other request. */
 export function shownScope(request: ApprovalSummaryInput): string | undefined {
-	return isWatchConfirmation(request) ? approvalSummary(request).headline : undefined;
+	return isWatchConfirmation(request) || liveControl(request) ? approvalSummary(request).headline : undefined;
 }
 
 type Summary = Omit<ApprovalSummary, 'context' | 'relayed'>;
@@ -233,6 +239,10 @@ function summarise(request: ApprovalSummaryInput): Summary {
 	const input = (request.tool_input ?? {}) as Record<string, unknown>;
 	const base = { toolLabel, toolId, caution: null, note: null, usesDescription: false, shell: false };
 	const allArgs = JSON.stringify(input, null, 2);
+	if (liveControl(request)) {
+		return { ...base, headline: LIVE_CONTROL, body: allArgs, bodyLabel: 'Requested access', bodyOpen: true,
+			note: 'Press Esc on this PC or use Stop computer use to take back control.' };
+	}
 
 	if (!server) {
 		// A shell command, in the foreground or as a background watch.

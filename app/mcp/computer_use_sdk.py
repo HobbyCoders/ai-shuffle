@@ -1698,6 +1698,15 @@ def create_computer_use_server(
             logger.debug("computer-use: desktop mode lookup failed", exc_info=True)
             return False
 
+    async def _grant_live(lease, args):
+        err = await _guard(lease, "request_access", args)
+        if err:
+            return err
+        try:
+            return _granted(lease.grant(args["apps"]))
+        except ValueError as exc:
+            return _err(str(exc), code="PERMISSION_REQUIRED", outcome="rejected")
+
     # ----- access tools ------------------------------------------------------
     @tool(
         "request_access",
@@ -1721,13 +1730,7 @@ def create_computer_use_server(
     async def request_access(args: dict) -> dict:
         lease = talk_control.current(session_id)
         if lease is not None:
-            err = await _guard(lease, "request_access", args)
-            if err:
-                return err
-            try:
-                return _granted(lease.grant(args["apps"]))
-            except ValueError as e:
-                return _err(str(e), code="PERMISSION_REQUIRED", outcome="rejected")
+            return await _grant_live(lease, args)
 
         # The runtime's allow decision is a server-side record, not an
         # assumption: fluid's gate reports each allowed call (prompt, hook,
@@ -1749,6 +1752,14 @@ def create_computer_use_server(
                 return _fail(_halt_payload(session_id))
         if talk_control.current(session_id) is not None:
             return _err("The desktop session changed. Request access again.")
+        from app.core import chat_control
+
+        try:
+            task_grant = await chat_control.activate(session_id, profile_id, args)
+        except ValueError as exc:
+            return _err(str(exc), code="PERMISSION_REQUIRED", outcome="rejected")
+        if task_grant is not None:
+            return _granted(task_grant)
         granted = access.grant(
             session_id, args.get("apps") or [],
             clipboard_read=bool(args.get("clipboardRead")),

@@ -82,6 +82,7 @@ export interface VoiceCallStoreState {
 	sessionId: string | null;
 	/** Explicit for this call only; never inherited from session metadata. */
 	computerControl?: boolean;
+	pcAudioTask?: string | null;
 	/** Only the current control socket can confirm sharing. Absent means off. */
 	pcAudio?: 'starting' | 'on' | 'stopping' | 'stopped' | 'unavailable';
 	status: VoiceCallStatus;
@@ -836,7 +837,7 @@ function setMicMuted(muted: boolean): void {
 
 export function togglePcAudio(): void {
 	const call = get(voiceCallState);
-	if (call.status !== 'live' || !call.computerControl || call.model !== ASTRA_CONTROL_MODEL
+	if (call.status !== 'live' || (!call.pcAudioTask && (!call.computerControl || call.model !== ASTRA_CONTROL_MODEL))
 		|| call.pcAudio === 'starting' || call.pcAudio === 'stopping') return;
 	const enable = call.pcAudio !== 'on';
 	if (audioStream?.setPcAudio(enable)) {
@@ -953,10 +954,13 @@ export async function startCall(
 						return;
 					}
 					if (!audioStream) return;
-					patch(active ? { status: 'reconnecting', agentSpeaking: false } : { status: 'live' });
+					patch(active ? { status: 'reconnecting', agentSpeaking: false, pcAudioTask: null, pcAudio: undefined } : { status: 'live' });
+				},
+				pcAudioTask: task => {
+					if (myGeneration === generation) patch({ pcAudioTask: task, pcAudio: undefined });
 				},
 				pcAudio: enabled => {
-					if (myGeneration !== generation || !computerControl || cred.model !== ASTRA_CONTROL_MODEL) return;
+					if (myGeneration !== generation || (!get(voiceCallState).pcAudioTask && (!computerControl || cred.model !== ASTRA_CONTROL_MODEL))) return;
 					const previous = get(voiceCallState).pcAudio;
 					// A failed start or spontaneous stop must not look like a user toggle.
 					if (enabled) patch({ pcAudio: 'on' });
