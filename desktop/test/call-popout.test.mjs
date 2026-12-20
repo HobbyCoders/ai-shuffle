@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,7 +15,7 @@ const PRIMARY = { x: 0, y: 0, width: 1920, height: 1040 };
 const SECOND = { x: 1920, y: 0, width: 1280, height: 1000 };
 
 /** dist/main/call-popout.js against a fake Electron, with a fake main window to host it. */
-function load({ userData = mkdtempSync(path.join(os.tmpdir(), 'call-popout-')) } = {}) {
+function load({ userData = mkdtempSync(path.join(os.tmpdir(), 'call-popout-')), failLoad = false, hidden = false } = {}) {
 	const created = [];
 	const ipc = new Map();
 	const permissions = {};
@@ -42,12 +42,13 @@ function load({ userData = mkdtempSync(path.join(os.tmpdir(), 'call-popout-')) }
 		isDestroyed() { return this.destroyed; }
 		setAlwaysOnTop(...args) { this.onTop = args; }
 		setVisibleOnAllWorkspaces() {}
-		showInactive() { this.shown = true; }
+		showInactive() { this.shown = !hidden; }
+		isVisible() { return !!this.shown; }
 		getPosition() { return this.position; }
 		async loadFile(file) {
 			this.loaded = file;
 			this.webContents.mainFrame.url = pathToFileURL(file).href;
-			this.emit('ready-to-show');
+			if (failLoad) throw new Error('Page unavailable');
 			this.webContents.emit('did-finish-load');
 		}
 		close() {
@@ -61,7 +62,11 @@ function load({ userData = mkdtempSync(path.join(os.tmpdir(), 'call-popout-')) }
 		BrowserWindow,
 		ipcMain: { on: (channel, fn) => ipc.set(channel, fn) },
 		nativeTheme: { shouldUseDarkColors: true },
-		screen: { getAllDisplays: () => [{ workArea: PRIMARY }, { workArea: SECOND }], getPrimaryDisplay: () => ({ workArea: PRIMARY }) },
+		screen: {
+			getAllDisplays: () => [{ workArea: PRIMARY }, { workArea: SECOND }],
+			getPrimaryDisplay: () => ({ workArea: PRIMARY }),
+			getDisplayMatching: (bounds) => ({ workArea: bounds.x >= SECOND.x ? SECOND : PRIMARY })
+		},
 		session: {
 			fromPartition: (name) => ({
 				setPermissionRequestHandler: (fn) => { permissions[name] = { ...permissions[name], request: fn }; },
@@ -78,7 +83,7 @@ function load({ userData = mkdtempSync(path.join(os.tmpdir(), 'call-popout-')) }
 	}, { filename: file });
 
 	// The main window: its page owns the call.
-	const hostWindow = Object.assign(new EventEmitter(), { webContents: new EventEmitter(), isDestroyed: () => false });
+	const hostWindow = Object.assign(new EventEmitter(), { webContents: new EventEmitter(), getBounds: () => SECOND, isDestroyed: () => false });
 	const host = { browserWindow: hostWindow, sent: [], focused: 0, send(channel, payload) { this.sent.push([channel, payload]); }, focus() { this.focused++; } };
 	const popout = new module.exports.CallPopout(userData, host);
 	popout.register();
@@ -139,6 +144,29 @@ test('opening makes one isolated, frameless, always-on-top window and shows the 
 	assert.equal(win.webContents.sent.at(-1)[1].title, 'Renamed');
 	popout.update('garbage');
 	assert.equal(win.webContents.sent.at(-1)[1].title, 'Renamed', 'invalid state never reaches the page');
+});
+
+test('the call follows the app display unless the user saved a reachable spot', async () => {
+	for (const [saved, expected] of [
+		[null, [2756, 916]],
+		[{ x: 100, y: 200 }, [100, 200]],
+		[{ x: -2000, y: 200 }, [2756, 916]]
+	]) {
+		const { popout, created, userData } = load();
+		if (saved) writeFileSync(path.join(userData, 'call-popout.json'), JSON.stringify(saved));
+		assert.equal(await popout.open(STATE), true);
+		assert.deepEqual(created[0].position, expected);
+	}
+});
+
+test('a failed load or a window that never shows leaves the controls in the app', async () => {
+	for (const options of [{ failLoad: true }, { hidden: true }]) {
+		const { popout, created } = load(options);
+		// A second press while opening must not mistake a loading window for success.
+		assert.deepEqual(await Promise.all([popout.open(STATE), popout.open(STATE)]), [false, false]);
+		assert.equal(created.length, 1);
+		assert.equal(created[0].destroyed, true);
+	}
 });
 
 test('the pop-out cannot navigate, open windows or attach webviews', async () => {

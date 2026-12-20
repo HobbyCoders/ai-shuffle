@@ -124,6 +124,22 @@ describe('desktop pop-out', () => {
 		expect(screen.getByTestId('active-voice-call-bar')).toBeTruthy();
 	});
 
+	it('can bring the controls back from inside the app without a native close event or a hangup', async () => {
+		const { bridge } = fakeBridge();
+		render(ActiveVoiceCallBar, { onReturn: vi.fn() });
+		await fireEvent.click(screen.getByRole('button', { name: 'Pop out call controls' }));
+		stores.active.set({ sessionId: 'owner' });
+		await tick();
+		expect(screen.getByRole('button', { name: 'Bring call controls back' })).toBeTruthy();
+		stores.active.set({ sessionId: 'other' });
+		await tick();
+		expect(bridge.close).not.toHaveBeenCalled();
+		await fireEvent.click(screen.getByRole('button', { name: 'Bring call controls back' }));
+		expect(bridge.close).toHaveBeenCalledTimes(1);
+		expect(screen.getByRole('button', { name: 'Mute microphone' })).toBeTruthy();
+		expect(controls.hangup).not.toHaveBeenCalled();
+	});
+
 	it('closes the window when the call ends, and stays docked when the shell refuses', async () => {
 		const { bridge } = fakeBridge();
 		render(ActiveVoiceCallBar, { onReturn: vi.fn() });
