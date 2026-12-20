@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { iconFiles, lucideIcons, rewriteIconImports } from '../scripts/vitest-lucide-icons.js';
 
@@ -7,9 +8,8 @@ const files = iconFiles();
 // Vitest runs from frontend/ (iconFiles resolves the package from there too).
 const REPO = join(process.cwd(), '..');
 const SELF = 'frontend/src/vitest-lucide-icons.test.ts';
-// `vi.mock('lucide-svelte', ...)` (or doMock, or an automock), and a mock of one icon's own entry.
-const BARREL_MOCK = /vi\.(?:mock|doMock)\(\s*(['"])lucide-svelte\1\s*([,)])/g;
-const ICON_MOCK = /vi\.(?:mock|doMock)\(\s*(['"])lucide-svelte\/icons\/([a-z0-9-]+)\1/g;
+const BARREL = 'lucide-svelte';
+const ENTRY = 'lucide-svelte/icons/';
 
 /** Repo-relative paths of the scripts under dir, outside installed and generated folders. */
 function scripts(dir: string): string[] {
@@ -25,25 +25,54 @@ function scripts(dir: string): string[] {
  * imports each icon from its own entry, so a stubbed name needs that entry mocked
  * too. A barrel mock that names no icon (an automock, a spread) is reported whole.
  */
-function bypassedIconMocks(source: string): string[] {
-	const entries = new Set([...source.matchAll(ICON_MOCK)].map((match) => match[2]));
+function bypassedIconMocks(source: string, fileName = 'source.ts'): string[] {
+	const calls = viMocks(ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true));
+	const entries = new Set(calls.filter(({ module }) => module.startsWith(ENTRY)).map(({ module }) => module.slice(ENTRY.length)));
 	const bypassed: string[] = [];
-	for (const match of source.matchAll(BARREL_MOCK)) {
-		let factory = '';
-		if (match[2] === ',') {
-			// The factory runs to the parenthesis that closes the vi.mock call.
-			let depth = 1;
-			for (let at = match.index + match[0].length; at < source.length && depth > 0; at++) {
-				if (source[at] === '(') depth++;
-				else if (source[at] === ')') depth--;
-				if (depth > 0) factory += source[at];
-			}
-		}
-		const names = [...factory.matchAll(/\b(\w+)\s*:/g)].map((name) => name[1]).filter((name) => files.has(name));
+	for (const { module, factory } of calls) {
+		if (module !== BARREL) continue;
+		const names = factory ? propertyNames(factory).filter((name) => files.has(name)) : [];
 		if (!names.length) bypassed.push('the whole barrel mock');
 		bypassed.push(...names.filter((name) => !entries.has(files.get(name)!)));
 	}
 	return bypassed;
+}
+
+/** Each `vi.mock(module, factory?)` and `vi.doMock(...)` call whose module is written in place. */
+function viMocks(file: ts.SourceFile): { module: string; factory?: ts.Node }[] {
+	const calls: { module: string; factory?: ts.Node }[] = [];
+	const visit = (node: ts.Node) => {
+		if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+			&& ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'vi'
+			&& ['mock', 'doMock'].includes(node.expression.name.text)) {
+			const module = moduleName(node.arguments[0]);
+			if (module !== undefined) calls.push({ module, factory: node.arguments[1] });
+		}
+		ts.forEachChild(node, visit);
+	};
+	visit(file);
+	return calls;
+}
+
+/** 'x', `x` (no substitutions) or import('x'). */
+function moduleName(node: ts.Node | undefined): string | undefined {
+	if (!node) return undefined;
+	if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
+	if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) return moduleName(node.arguments[0]);
+	// A module name held in a variable cannot be resolved statically, so such a mock is left out.
+	return undefined;
+}
+
+/** The property names of every object literal in a mock factory (`{ Check: icon, Wallet }`). */
+function propertyNames(node: ts.Node): string[] {
+	const names: string[] = [];
+	const visit = (child: ts.Node) => {
+		if ((ts.isPropertyAssignment(child) || ts.isShorthandPropertyAssignment(child))
+			&& (ts.isIdentifier(child.name) || ts.isStringLiteral(child.name))) names.push(child.name.text);
+		ts.forEachChild(child, visit);
+	};
+	visit(node);
+	return names;
 }
 
 describe('lucide icon imports in unit tests', () => {
@@ -109,12 +138,30 @@ describe('lucide icon imports in unit tests', () => {
 		expect(bypassedIconMocks("vi.mock('lucide-svelte/icons/x', () => ({}));\nimport { X } from 'lucide-svelte';")).toEqual([]);
 	});
 
+	it('reads mocks from the syntax, not from comments', () => {
+		const stub = "() => import('./Stub.svelte')";
+		const barrel = "vi.mock('lucide-svelte', async () => ({ Loader2: (await import('./Stub.svelte')).default, Check }));";
+		const entries = `vi.mock('lucide-svelte/icons/check', ${stub});`;
+		// A commented-out entry mock does not count.
+		expect(bypassedIconMocks(`${barrel}\n${entries}\n// vi.mock('lucide-svelte/icons/loader-2', ${stub});`)).toEqual(['Loader2']);
+		expect(bypassedIconMocks(`${barrel}\n${entries}\n/* vi.mock('lucide-svelte/icons/loader-2', ${stub}); */`)).toEqual(['Loader2']);
+		// A comment or string that only mentions a barrel mock is not one.
+		expect(bypassedIconMocks("// Never vi.mock('lucide-svelte', () => ({ X })) here.\nconst note = \"vi.mock('lucide-svelte')\";")).toEqual([]);
+		// The import() and backtick forms name the module too, for the barrel and for an entry.
+		expect(bypassedIconMocks("vi.mock(import('lucide-svelte'), async () => ({ Check: icon }));")).toEqual(['Check']);
+		expect(bypassedIconMocks("vi.mock(import('lucide-svelte'), () => ({ Check }));\nvi.mock(import(`lucide-svelte/icons/check`), stub);")).toEqual([]);
+		expect(bypassedIconMocks('vi.doMock(`lucide-svelte`, () => ({ Wallet: icon }));')).toEqual(['Wallet']);
+		expect(bypassedIconMocks("vi.doMock(`lucide-svelte`, () => ({ Wallet: icon }));\nvi.mock(`lucide-svelte/icons/wallet`, stub);")).toEqual([]);
+		// A name with a substitution cannot be read, so neither call is counted.
+		expect(bypassedIconMocks('vi.mock(`${pkg}`, () => ({ Wallet: icon }));')).toEqual([]);
+	});
+
 	it('finds no frontend or mobile test mocking a lucide icon only through the barrel', () => {
 		const problems: string[] = [];
 		const scanned = ['frontend/src', 'frontend/tests', 'mobile/src', 'mobile/tests'].flatMap(scripts).filter((file) => file !== SELF);
 		for (const file of scanned) {
 			const source = readFileSync(join(REPO, file), 'utf8');
-			const bypassed = source.includes('lucide-svelte') ? bypassedIconMocks(source) : [];
+			const bypassed = source.includes('lucide-svelte') ? bypassedIconMocks(source, file) : [];
 			if (bypassed.length) problems.push(`${file}: also mock lucide-svelte/icons/<name> for ${bypassed.join(', ')}`);
 		}
 		expect(scanned).toContain('frontend/src/routes/auth-routing.test.ts');
