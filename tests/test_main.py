@@ -337,6 +337,56 @@ class TestRouterRegistration:
     """Test that all routers are registered."""
 
 
+    def test_path_router_preserves_routes_and_registration_order(self):
+        from fastapi import APIRouter, FastAPI
+        from fastapi.testclient import TestClient
+        from app.main import _PathRouter
+
+        router = APIRouter()
+
+        @router.get("/devices/{device}")
+        def get_device(device: str):
+            return {"device": device}
+
+        direct, wrapped = FastAPI(), FastAPI()
+        direct.include_router(router)
+        wrapped.include_router(_PathRouter(router))
+
+        @router.post("/late")
+        def late():
+            return "registered"
+
+        assert direct.openapi() == wrapped.openapi()
+        with TestClient(direct) as expected, TestClient(wrapped) as actual:
+            for method, path in (("GET", "/devices/test"), ("POST", "/devices/test"),
+                                 ("POST", "/late"), ("GET", "/missing")):
+                baseline = expected.request(method, path)
+                response = actual.request(method, path)
+                assert (response.status_code, response.json()) == (baseline.status_code, baseline.json())
+            assert actual.post("/late").json() == "registered"
+
+    def test_startup_requests_skip_unrelated_routes(self, monkeypatch):
+        """Even a cold match must not walk the session or project route trees."""
+        from fastapi.routing import APIRoute
+        from starlette.routing import Match
+
+        from app.main import app
+
+        visited = []
+        match = APIRoute.matches
+
+        def record(route, scope):
+            if route.path.startswith(("/api/v1/sessions", "/api/v1/projects")):
+                visited.append(route.path)
+            return match(route, scope)
+
+        monkeypatch.setattr(APIRoute, "matches", record)
+        for path in ("network/status", "settings/voice", "terminals/targets", "watches"):
+            scope = {"type": "http", "method": "GET", "root_path": "/root",
+                     "path": f"/root/api/v1/{path}"}
+            assert any(route.matches(scope)[0] == Match.FULL for route in app.routes)
+        assert len(visited) == 0
+
     def test_auth_router_registered(self):
         """Auth router should be registered without any owner login endpoint."""
         from starlette.routing import NoMatchFound

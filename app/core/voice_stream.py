@@ -124,6 +124,11 @@ PROVIDER_DEAF_COOLDOWN_S = 300.0
 # Speech-level microphone audio only counts toward deafness while the voice
 # itself has been quiet this long (its own speech may leak into the mic).
 PROVIDER_DEAF_OUTPUT_QUIET_S = 1.0
+# Provider PCM16 whose peak stays below this is near-silence, not speech: the
+# quiet a WebRTC track keeps sending between replies, after Opus decoding
+# (codec noise and the decay of the last word). About -50 dBFS. The browser's
+# playback worklet uses the same level (voicePlayback.worklet.js, AUDIBLE).
+AUDIBLE_PEAK = 100
 _CLIENT_STAT_KEY = re.compile(r"[a-z0-9_]{1,32}")
 _CLIENT_STAT_TEXT = re.compile(r"[a-z0-9-]{0,24}")
 MAX_CLIENT_STATS = 32
@@ -149,6 +154,12 @@ def sanitize_client_stats(stats) -> dict:
 
 def _age(now: float, at: float | None) -> str:
     return "never" if at is None else f"{now - at:.1f} s ago"
+
+
+def audible(pcm: bytes) -> bool:
+    """Whether native-order PCM16 reaches :data:`AUDIBLE_PEAK` anywhere."""
+    samples = memoryview(pcm)[:len(pcm) // 2 * 2].cast("h")
+    return bool(samples) and (max(samples) >= AUDIBLE_PEAK or min(samples) <= -AUDIBLE_PEAK)
 
 
 def is_backchannel(text: str) -> bool:
@@ -364,11 +375,15 @@ async def delegate_to_selected_model(session_id: str, transcript: str, on_submit
         binding = json.loads(binding)
     # Direct speech is the user input, not a voice assistant's delegation.
     instructions = "" if direct_provider else DELEGATION_INSTRUCTIONS
-    from app.core.voice_models import CODEX_MODEL, GROK_MODEL, SUPERGROK_MODEL
-    if binding.get("model") in (*LIVE_MODELS, GROK_MODEL, SUPERGROK_MODEL, CODEX_MODEL):
+    from app.core.voice_models import CODEX_MODELS, GROK_MODEL, SUPERGROK_MODEL
+    if binding.get("model") in (*LIVE_MODELS, GROK_MODEL, SUPERGROK_MODEL, *CODEX_MODELS):
         options = validate_options(binding["model"], binding.get("options") or {})
         instructions = options["delegation_instructions"] or DELEGATION_INSTRUCTIONS
-    if lease is not None:
+    if direct_provider:
+        # The desktop rules live on this turn's native surface. Don't replay
+        # them with each queued utterance, especially after the call ends.
+        instructions = "Follow the latest input on this call. If it is missing, wait for the caller."
+    elif lease is not None:
         instructions += "\n\n" + lease.instructions
     # Submit to the SAME session: reuse its history/client and normal queue,
     # approval, stop, placement and model-switch semantics. No worker creation.
@@ -458,8 +473,8 @@ async def _delegate_to_owner(owner: str, row: dict, transcript: str, on_submitte
     if isinstance(binding, str):
         binding = json.loads(binding)
     instructions = DELEGATION_INSTRUCTIONS
-    from app.core.voice_models import CODEX_MODEL, GROK_MODEL, SUPERGROK_MODEL
-    if binding.get("model") in (*LIVE_MODELS, GROK_MODEL, SUPERGROK_MODEL, CODEX_MODEL):
+    from app.core.voice_models import CODEX_MODELS, GROK_MODEL, SUPERGROK_MODEL
+    if binding.get("model") in (*LIVE_MODELS, GROK_MODEL, SUPERGROK_MODEL, *CODEX_MODELS):
         options = validate_options(binding["model"], binding.get("options") or {})
         instructions = options["delegation_instructions"] or DELEGATION_INSTRUCTIONS
     try:
@@ -569,6 +584,10 @@ class VoiceStream:
     # tokens. None sends a note whole, for a transport that turns every
     # append into its own spoken response (Grok, #732).
     append_bytes: int | None = MAX_NOTE_BYTES
+    # A media track that streams silence between replies (WebRTC). Only its
+    # audible audio then counts as the voice talking; on every other
+    # transport each provider audio chunk does, as before.
+    output_carries_silence = False
 
     def __init__(self, websocket: WebSocket, row: dict, config: dict, api_key: str, max_minutes: int,
                  api_user_id: str | None = None, resumed: bool = False, caller: str | None = None):
@@ -666,6 +685,9 @@ class VoiceStream:
         self.out_frames = 0
         self.out_bytes = 0
         self.last_out_at: float | None = None
+        # The last provider audio that was speech, not streamed quiet: the
+        # deaf-session watchdog's "the voice is talking" (#1824).
+        self.last_audible_out_at: float | None = None
         self.provider_events = 0
         self.last_provider_at: float | None = None
         self.heard = 0
@@ -690,6 +712,16 @@ class VoiceStream:
         self.remote_owner: str | None = None
         # One id per call for the forwarded requests' command ids.
         self.call_key = uuid.uuid4().hex[:12]
+        # Live video input (app.core.voice_video): GPT-Live-1.2 engines only,
+        # None (no video events at all) for every older engine. This plain
+        # socket cannot carry video; LiveRtcVoiceStream replaces it.
+        from app.core import voice_video
+        from app.core.voice_models import CODEX_12_MODEL, LIVE_12_MODEL
+        self.video: voice_video.VideoChannel | None = None
+        if config.get("model") == LIVE_12_MODEL:
+            self.video = voice_video.VideoChannel(self, unavailable=voice_video.UNAVAILABLE_RUNTIME)
+        elif config.get("model") == CODEX_12_MODEL:
+            self.video = voice_video.VideoChannel(self, unavailable=voice_video.UNAVAILABLE_SUBSCRIPTION)
 
     @property
     def is_live(self):
@@ -1336,7 +1368,10 @@ class VoiceStream:
             await self.websocket.send_bytes(audio)
         self.out_frames += 1
         self.out_bytes += len(audio)
-        self.last_out_at = time.monotonic()
+        now = time.monotonic()
+        self.last_out_at = now
+        if not self.output_carries_silence or audible(audio):
+            self.last_audible_out_at = now
 
     async def _admit_text_uploads(self, event: dict, text: str) -> tuple[list[str], str, dict | None]:
         """Check typed attachments as a chat send's are; raises to refuse the send.
@@ -1378,10 +1413,27 @@ class VoiceStream:
     async def receive_text(self, raw: str):
         """Admit user input only, never browser-supplied provider/tool events."""
         import re
+
+        from app.core.voice_video import MAX_FRAME_MESSAGE_BYTES
         # JSON escaping may expand each text byte to a six-byte \uXXXX escape.
-        if len(raw.encode("utf-8")) > MAX_TEXT_BYTES * 6 + MAX_TEXT_UPLOAD_BYTES + 512:
+        size = len(raw.encode("utf-8"))
+        oversized = size > MAX_TEXT_BYTES * 6 + MAX_TEXT_UPLOAD_BYTES + 512
+        # Only a video frame may be larger, and only on a call that has video.
+        if oversized and (self.video is None or size > MAX_FRAME_MESSAGE_BYTES):
             raise ValueError("Voice text frame is too large.")
         event = json.loads(raw)
+        if isinstance(event, dict) and isinstance(event.get("type"), str) and event["type"].startswith("video."):
+            # Engines without video ignore these, as an older server would.
+            if self.video is not None:
+                await self.video.handle(event)
+            return
+        if oversized:
+            raise ValueError("Voice text frame is too large.")
+        if (isinstance(event, dict) and set(event) == {"type", "enabled"}
+                and event["type"] == "pc_audio" and isinstance(event["enabled"], bool)
+                and getattr(self.lease, "direct", False)):
+            await self.set_pc_audio(event["enabled"])
+            return
         if isinstance(event, dict) and set(event) == {"type", "stats"} and event["type"] == "client_stats":
             # The browser's playback and microphone figures, for the health log only.
             self.client_stats = sanitize_client_stats(event["stats"])
@@ -1540,7 +1592,7 @@ class VoiceStream:
         self.mic_voiced_s += seconds
         if self.config["model"] not in LIVE_MODELS or self.restoring:
             return
-        if self.last_out_at is not None and now - self.last_out_at < PROVIDER_DEAF_OUTPUT_QUIET_S:
+        if self.last_audible_out_at is not None and now - self.last_audible_out_at < PROVIDER_DEAF_OUTPUT_QUIET_S:
             return  # The voice is talking; its own speech may be what the mic hears.
         self.unheard_voiced_s += seconds
         if (self.heard_this_session and not self.deaf.is_set()
@@ -1753,6 +1805,9 @@ class VoiceStream:
         Raises VoiceConnectionLost when every attempt fails. Returns early,
         without a new session, when the call is hung up meanwhile.
         """
+        if self.video is not None:
+            # Video never carries over to a new provider session on its own.
+            await self.video.suspend()
         old, self.upstream = self.upstream, None
         self.connected = False
         self.restoring = True
@@ -1817,6 +1872,8 @@ class VoiceStream:
                 if announced:
                     await self.tell_browser("live")
                 await self.send_held()
+                if self.video is not None:
+                    await self.video.announce()  # Shared again only if the caller chooses.
                 return
             raise VoiceConnectionLost("Every reconnect attempt failed.") from self.last_drop
         finally:
@@ -1903,6 +1960,8 @@ class VoiceStream:
                 if not self.remote_owner:
                     await run_sync(database.set_session_active, self.session_id, True)
                 await self.emit({"type": "ready", "model": self.config["model"], "sample_rate": 24000})
+                if self.video is not None:
+                    await self.video.announce()
                 tasks = [asyncio.create_task(self.receive_browser()), asyncio.create_task(self.checkpoint()),
                          asyncio.create_task(self.health())]
                 if self.progress is not None:
@@ -1974,6 +2033,8 @@ class VoiceStream:
                 pass  # The browser leg is gone as well; nobody is left to tell.
         finally:
             self.revoke_control()
+            if self.video is not None:
+                self.video.close()
             try:
                 if self.approval_task is not None:
                     provider.append(self.approval_task)

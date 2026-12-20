@@ -173,6 +173,18 @@ def test_a_zone_saved_under_an_earlier_identity_still_counts_until_the_owner_sav
     assert limits.owner_timezone()[1] == "Europe/Paris"  # Once saved there, the owner's own wins.
 
 
+async def test_enforcement_when_idle_only_checks_for_work(mock_db):
+    statements = []
+    mock_db.set_trace_callback(statements.append)
+    try:
+        await limits.enforce()
+    finally:
+        mock_db.set_trace_callback(None)
+    assert any("assistant_remote_jobs" in sql for sql in statements)
+    assert any("FROM turns" in sql for sql in statements)
+    assert len(statements) <= 2
+
+
 async def test_eighty_percent_is_a_warning_and_stops_nothing(assistant_fixture, stops):
     home = assistant_fixture["id"]
     set_limits(daily_spend_limit_usd=10)

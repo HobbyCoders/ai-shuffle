@@ -195,10 +195,12 @@ async def lifespan(app: FastAPI):
     """Application lifecycle manager"""
     require_agent_isolation()
     from app.core.startup import (
-        init_core, init_encryption_and_sessions, init_workspace,
+        StartupClock, init_core, init_encryption_and_sessions, init_workspace,
         check_prerequisites, start_services, start_background_tasks,
         shutdown_services, harden_process_introspection,
     )
+    # One content-free "perf.app_startup" line per start: where boot time goes.
+    startup_clock = StartupClock()
     from app.core.resource_monitor import start_resource_monitor, stop_resource_monitor
     from app.core.loop_watchdog import start_loop_watchdog, stop_loop_watchdog
     from app.core.plugin_auto_update import start_plugin_auto_update, stop_plugin_auto_update
@@ -245,8 +247,10 @@ async def lifespan(app: FastAPI):
         from app.core import process_ledger
         process_ledger.mark_run()
 
+    startup_clock.mark("logging")
     # Startup phases
     init_core()
+    startup_clock.mark("init_core")
     # OWNER_PASSWORD seeds the owner password on first boot only; it is taken
     # out of the environment either way so agents never inherit it.
     from app.core import owner_auth
@@ -268,6 +272,7 @@ async def lifespan(app: FastAPI):
     # adopts explicit old values once; stored UI/peer settings always win.
     from app.core.legacy_settings_import import import_legacy_settings
     from app.db.async_database import run_sync
+    startup_clock.mark("network_init")
     await run_sync(import_legacy_settings)
     # Now that the DB pool is up, funnel backend ERROR+ logs into error_log so
     # the GetAppErrors MCP tool and admin UI can surface them.
@@ -290,12 +295,14 @@ async def lifespan(app: FastAPI):
         logger.exception("Cluster self-registration failed; keeping runner quarantined")
         runner_approved = False
     cluster_heartbeat_task = asyncio.create_task(_cluster_heartbeat_loop())
+    startup_clock.mark("settings_and_register")
 
     # Archive retirement must finish before wiring starts the claim loop. No
     # runtime from the previous process survives here; durable interrupts remain
     # visible to its runner without admitting a stale queued input on this one.
     from app.db.session_archive_migration import reconcile as reconcile_archive_retirement
     await reconcile_archive_retirement()
+    startup_clock.mark("archive_reconcile")
 
     # Prior-process request queries have no scheduler lease to reap. Recover
     # their durable terminal receipts before admitting any new work. Receipts
@@ -310,7 +317,9 @@ async def lifespan(app: FastAPI):
     # Install scheduler seams before the ordinary boot recovery sweep, whose
     # recovered turns need turn_scheduler.kick(). This also starts turn claims.
     from app.core.startup import install_v2_turns_wiring
+    startup_clock.mark("query_recovery")
     install_v2_turns_wiring()
+    startup_clock.mark("turn_wiring")
 
     # Reconcile from durable truth BEFORE any session machinery starts: a
     # previous run's crash can leave sessions durably marked parked (stuck
@@ -324,14 +333,19 @@ async def lifespan(app: FastAPI):
         await startup_reconcile.reconcile_at_boot(runner_approved)
     except Exception:
         logger.exception("Startup reconcile failed (non-fatal)")
+    startup_clock.mark("boot_reconcile")
 
     init_encryption_and_sessions()
+    startup_clock.mark("encryption")
     from app.preview_run import initialize_preview_access, seed_dev_instance
     await run_sync(initialize_preview_access)
     init_workspace()
+    startup_clock.mark("workspace")
     check_prerequisites()
+    startup_clock.mark("prerequisites")
     # Dev loop only (SHUFFLE_DEV_SEED on a launcher-marked disposable preview).
     await seed_dev_instance()
+    startup_clock.mark("dev_seed")
     # Sync, scan and presence loops need unlocked credential storage (secrets
     # travel decrypted under the network key), so they start after
     # ``init_encryption_and_sessions``.
@@ -341,6 +355,7 @@ async def lifespan(app: FastAPI):
         network_tasks = await network_startup.start()
     except Exception:
         logger.exception("Worker network loops failed to start (non-fatal)")
+    startup_clock.mark("network_start")
     bg_tasks = []
     monitor_task = None
     plugin_task = None
@@ -349,6 +364,7 @@ async def lifespan(app: FastAPI):
     start_loop_watchdog()
     if runner_approved:
         await start_services()
+        startup_clock.mark("services")
         bg_tasks = start_background_tasks()
         from app.services.attention_dispatcher import dispatcher
         bg_tasks.append(asyncio.create_task(dispatcher.run(), name="attention-push"))
@@ -416,6 +432,9 @@ async def lifespan(app: FastAPI):
         from app.core.transcript_views.manager import ProjectionProducer
         transcript_producer = ProjectionProducer()
         transcript_producer.start()
+
+    startup_clock.mark("background_tasks")
+    startup_clock.log()
 
     queries_settled = sessions_settled = True
     try:
@@ -772,104 +791,80 @@ else:
 from app.middleware.desktop_listener import DesktopListenerGate
 app.add_middleware(DesktopListenerGate)
 
-# Include API routers
-app.include_router(system.router)
-app.include_router(auth.router)
+# FastAPI builds all of an included router's dependencies on the first match
+# attempt, even for a miss. Skip unrelated routers before that work hits the loop.
+from fastapi import APIRouter
+from starlette.routing import Match, get_route_path
+
+
+class _PathRouter(APIRouter):
+    def __init__(self, router: APIRouter):
+        # The routes already carry their dependencies, tags and route classes.
+        super().__init__(
+            routes=router.routes, prefix=router.prefix, lifespan=router.lifespan_context,
+            on_startup=router.on_startup, on_shutdown=router.on_shutdown,
+            default_response_class=router.default_response_class,
+            generate_unique_id_function=router.generate_unique_id_function,
+        )
+        self.routes = router.routes
+        self._path_count = len(self.routes)
+        # Only literal prefixes are safe to reject. Nested includes without
+        # their own path still have at least the parent router's prefix.
+        self._prefixes = tuple({getattr(route, "path", router.prefix).partition("{")[0]
+                                for route in self.routes})
+
+    def matches(self, scope):
+        if len(self.routes) == self._path_count and not get_route_path(scope).startswith(self._prefixes):
+            return Match.NONE, {}
+        return super().matches(scope)
+
+
+def _include(*routers: APIRouter) -> None:
+    for router in routers:
+        app.include_router(_PathRouter(router))
+
+
 from app.api import owner_login
-app.include_router(owner_login.router)
-app.include_router(model_providers.router)
 from app.api import antigravity as antigravity_api
-app.include_router(antigravity_api.router)
-app.include_router(agents.router)
-app.include_router(owner_services.router)
-app.include_router(watches.router)
-app.include_router(pr_watches_api.router)
-# Before the projects router: /projects/overview and /projects/workers are not project ids.
 from app.api import project_workers
-app.include_router(project_workers.router)
-app.include_router(projects.router)
-app.include_router(sessions.router)
 from app.api import data_export
-app.include_router(data_export.router)
 from app.api import vault
-app.include_router(vault.router)
-app.include_router(vault.entries_router)
 from app.api.swarms import router as swarm_router
-app.include_router(swarm_router, prefix="/api/sessions", tags=["Sessions"])
-app.include_router(query.router)
-app.include_router(websocket.router)
-app.include_router(commands.router)
-app.include_router(preferences.router)
-app.include_router(settings_api.router)
 from app.api.settings_updates import channel_router
-app.include_router(channel_router)
-app.include_router(settings_import.router)
-app.include_router(generated_images.router)
-app.include_router(generated_videos.router)
-app.include_router(generated_audio.router)
-app.include_router(shared_files.router)
-app.include_router(tags.router)
-app.include_router(analytics.router)
-app.include_router(templates.router)
-app.include_router(connectors.router)
-app.include_router(api_users.router)
-app.include_router(automations.router)
-app.include_router(security.router)
-app.include_router(github.router)
-app.include_router(github_inbox.router)
-app.include_router(github_repos.router)
-app.include_router(github_repos.gitlab_router)
-app.include_router(git.router)
-app.include_router(git_operations.router)
-# Before plugins.router: its catch-all /{plugin_id:path} would take /oauth/*.
-app.include_router(plugin_oauth_api.router)
-app.include_router(google_signin_api.router)
-app.include_router(plugins.router)
-app.include_router(notes.router)
-app.include_router(hooks.router)
-app.include_router(generation.router)
 from app.api import generation_choices as generation_choices_api
-app.include_router(generation_choices_api.router)
-app.include_router(project_agents.router)
-app.include_router(project_plugins.router)
-app.include_router(project_memory.router)
 from app.api import memories
-app.include_router(memories.router)
 from app.api import learner
-app.include_router(learner.router)
-app.include_router(mcp.router)
-app.include_router(tools_api.router)
-app.include_router(browser_panel.router)
-app.include_router(terminals_api.router)
-app.include_router(terminals_api.ws_router)
-app.include_router(mobile.router)
 from app.api import push
-app.include_router(push.router)
 from app.api import mobile_tools
-app.include_router(mobile_tools.router)
-app.include_router(pairing.router)
-app.include_router(internal.router)
-app.include_router(workspace_files.router)
-app.include_router(workspace_files.peer_router)
 from app.api import remote_workspace_files
-app.include_router(remote_workspace_files.router)
-app.include_router(documentation.router)
-app.include_router(catalog.router)
-app.include_router(logs.router)
 from app.api import support_reports
-app.include_router(support_reports.router)
-app.include_router(model_registry.router)
-app.include_router(computer_use.router)
-app.include_router(cluster.router)
-app.include_router(network_api.router)
-app.include_router(notifications.router)
-app.include_router(usage.router)
-app.include_router(voice.router)
-app.include_router(voice_context.router)
-app.include_router(events_api.router)
-app.include_router(artifacts_api.router)
 from app.api import license as license_api
-app.include_router(license_api.router)
+
+# Project overview/workers and plugin OAuth must precede their catch-all routes.
+_include(
+    system.router, auth.router, owner_login.router, model_providers.router, antigravity_api.router,
+    agents.router, owner_services.router, watches.router, pr_watches_api.router,
+    project_workers.router, projects.router, sessions.router, data_export.router,
+    vault.router, vault.entries_router,
+)
+app.include_router(swarm_router, prefix="/api/sessions", tags=["Sessions"])
+_include(
+    query.router, websocket.router, commands.router, preferences.router, settings_api.router,
+    channel_router, settings_import.router, generated_images.router, generated_videos.router,
+    generated_audio.router, shared_files.router, tags.router, analytics.router, templates.router,
+    connectors.router, api_users.router, automations.router, security.router, github.router,
+    github_inbox.router, github_repos.router, github_repos.gitlab_router, git.router,
+    git_operations.router, plugin_oauth_api.router, google_signin_api.router, plugins.router,
+    notes.router, hooks.router, generation.router, generation_choices_api.router,
+    project_agents.router, project_plugins.router, project_memory.router, memories.router,
+    learner.router, mcp.router, tools_api.router, browser_panel.router, terminals_api.router,
+    terminals_api.ws_router, mobile.router, push.router, mobile_tools.router, pairing.router,
+    internal.router, workspace_files.router, workspace_files.peer_router,
+    remote_workspace_files.router, documentation.router, catalog.router, logs.router,
+    support_reports.router, model_registry.router, computer_use.router, cluster.router,
+    network_api.router, notifications.router, usage.router, voice.router, voice_context.router,
+    events_api.router, artifacts_api.router, license_api.router,
+)
 
 # Preview is opt-in and authenticates branch-specific assets on this listener.
 from app.preview import install_preview
@@ -880,7 +875,9 @@ if not install_preview(app) and static_dir.exists():
     # Mount static assets (js, css, etc.) at /_app
     app_assets = static_dir / "_app"
     if app_assets.exists():
-        app.mount("/_app", StaticFiles(directory=str(app_assets)), name="app_assets")
+        # Content-hashed files cache for a year (app/static_assets.py).
+        from app.static_assets import HashedAssetFiles
+        app.mount("/_app", HashedAssetFiles(directory=str(app_assets)), name="app_assets")
 
     # Serve icons
     icons_dir = static_dir / "icons"

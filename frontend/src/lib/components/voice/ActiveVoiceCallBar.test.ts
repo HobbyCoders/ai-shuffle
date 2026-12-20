@@ -11,6 +11,9 @@ vi.mock('$lib/stores/app-data.svelte', () => ({ sessions: stores.sessions }));
 vi.mock('$lib/services/desktop', () => ({ desktop: desk.bridge }));
 vi.mock('$lib/services/voiceCall', () => ({ ...controls, voiceCallState: stores.call, MIC_PROBLEM_LABEL: 'Microphone not reaching the call',
 	isCallSurfaceActive: (s: any, id: string) => !!id && s.sessionId === id && ['live', 'connecting', 'reconnecting'].includes(s.status) }));
+const video = vi.hoisted(() => ({ state: null as any, stopVideo: vi.fn() }));
+vi.mock('$lib/services/voiceVideo', () => ({ voiceVideoState: video.state, stopVideo: video.stopVideo }));
+video.state = writable({ phase: 'off', source: null });
 stores.active = writable({ sessionId: 'other' });
 stores.layout = writable({ activeView: { type: 'session' } });
 stores.sessions = writable([{ id: 'owner', title: 'Fix voice tools' }]);
@@ -24,6 +27,35 @@ afterEach(() => {
 	desk.bridge.voiceCall = undefined;
 	stores.call.set({ sessionId: 'owner', status: 'live', micMuted: false, agentMuted: false });
 	stores.active.set({ sessionId: 'other' });
+	video.state.set({ phase: 'off', source: null });
+});
+
+describe('call video on other pages', () => {
+	it('keeps the video Stop on every page, and on screen even with the controls popped out', async () => {
+		render(ActiveVoiceCallBar, { onReturn: vi.fn() });
+		expect(screen.queryByRole('button', { name: /Stop camera|Stop sharing screen/ })).toBeNull();
+		video.state.set({ phase: 'sharing', source: 'screen' });
+		await tick();
+		await fireEvent.click(screen.getByRole('button', { name: 'Stop sharing screen' }));
+		expect(video.stopVideo).toHaveBeenCalledOnce();
+		cleanup();
+		const bridge = { open: vi.fn(async () => true), update: vi.fn(), close: vi.fn(), onCommand: vi.fn(() => () => {}), onClosed: vi.fn(() => () => {}) };
+		desk.bridge.voiceCall = bridge;
+		video.state.set({ phase: 'off', source: null });
+		render(ActiveVoiceCallBar, { onReturn: vi.fn() });
+		await fireEvent.click(screen.getByRole('button', { name: 'Pop out call controls' }));
+		await tick();
+		expect(screen.queryByTestId('active-voice-call-bar')).toBeNull();
+		video.state.set({ phase: 'starting', source: 'camera' });
+		await tick();
+		expect(screen.getByRole('button', { name: 'Bring call controls back' })).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Stop camera' }));
+		expect(video.stopVideo).toHaveBeenCalledTimes(2);
+		// No Stop for a call that is over.
+		stores.call.set({ sessionId: 'owner', status: 'ended', micMuted: false, agentMuted: false });
+		await tick();
+		expect(screen.queryByRole('button', { name: 'Stop camera' })).toBeNull();
+	});
 });
 
 describe('global voice call bar', () => {
@@ -122,6 +154,22 @@ describe('desktop pop-out', () => {
 		listeners.closed!();
 		await tick();
 		expect(screen.getByTestId('active-voice-call-bar')).toBeTruthy();
+	});
+
+	it('can bring the controls back from inside the app without a native close event or a hangup', async () => {
+		const { bridge } = fakeBridge();
+		render(ActiveVoiceCallBar, { onReturn: vi.fn() });
+		await fireEvent.click(screen.getByRole('button', { name: 'Pop out call controls' }));
+		stores.active.set({ sessionId: 'owner' });
+		await tick();
+		expect(screen.getByRole('button', { name: 'Bring call controls back' })).toBeTruthy();
+		stores.active.set({ sessionId: 'other' });
+		await tick();
+		expect(bridge.close).not.toHaveBeenCalled();
+		await fireEvent.click(screen.getByRole('button', { name: 'Bring call controls back' }));
+		expect(bridge.close).toHaveBeenCalledTimes(1);
+		expect(screen.getByRole('button', { name: 'Mute microphone' })).toBeTruthy();
+		expect(controls.hangup).not.toHaveBeenCalled();
 	});
 
 	it('closes the window when the call ends, and stays docked when the shell refuses', async () => {

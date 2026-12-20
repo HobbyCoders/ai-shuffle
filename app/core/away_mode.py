@@ -407,6 +407,12 @@ def make_question_auto_answer(
         try:
             # The resolver may fall back to a DB lookup: keep it off the loop.
             session_id = await asyncio.to_thread(resolve_session_id)
+            # Native AskUser and the bundled CLI both pass here before
+            # writing the durable outbox. A redirect is not a user answer.
+            from app.core import voice_questions
+
+            if voice_questions.on_call(session_id):
+                return voice_questions.redirect(questions)
             return await answer_if_away(session_id, questions)
         except Exception:  # noqa: BLE001 — fall back to posting the question
             logger.warning("Away auto-answer failed", exc_info=True)

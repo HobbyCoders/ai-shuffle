@@ -5620,6 +5620,11 @@ class NativeLoop(BackgroundLifecycleMixin):
         turn_id: str | None = None,
     ) -> ProviderRequest:
         tools_api = self._tools_api()
+        system = self.system
+        surface = self.ctx.extra.get("primary_turn_surface")
+        if surface is not None:
+            system, tools_api = surface.project(system, tools_api)
+            history = surface.project_history(history)
         # A single-call run cannot dispatch even one tool. A prose warning
         # alone still elicited a call (and no answer) from GPT Luna. Don't
         # advertise impossible actions. Keep the catalog for tool history
@@ -5646,7 +5651,7 @@ class NativeLoop(BackgroundLifecycleMixin):
             session_id=sid,
             model=self.model,
             messages=history,
-            system=self.system,
+            system=system,
             tools=tools_api,
             max_tokens=self.max_tokens,
             effort=self.effort,
@@ -7032,11 +7037,13 @@ class NativeLoop(BackgroundLifecycleMixin):
         # hallucinated and stale-transcript names — it answers in-context
         # instead of crashing the turn. Placed ahead of the hook and permission
         # gates. Code mode enforces the same predicate in its own bridge.
-        if not self._tool_permitted(name):
+        surface = self.ctx.extra.get("primary_turn_surface")
+        if not self._tool_permitted(name) or (surface is not None and not surface.accepts(name, input)):
             return await self._finish_tool(
                 sid, turn_id, name, tool_use_id,
                 ToolOutcome(
-                    text=(self.ctx.extra.get("tool_surface_denial")
+                    text=((surface.denial() if surface is not None else None)
+                          or self.ctx.extra.get("tool_surface_denial")
                           or f"tool not available in this session: {name}"), is_error=True
                 ),
                 input=input,

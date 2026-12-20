@@ -125,8 +125,10 @@ async def handle_op(body: dict, from_device: str) -> dict:
         raise ValueError("Invalid Git operation request ID")
     row = await run_sync(git_ops.insert_op, settings.effective_instance_id, operation,
                          project_v2_id=project_id, params=params, op_id=request_id)
-    # The regular owner claim loop consumes this durable row; do not launch an
-    # untracked task on the request handler's event loop.
+    if operation == "ensure_worktree":
+        # Give the existing claim loop a head start on the first turn.
+        from app.core import git_ops_runner
+        git_ops_runner.kick()
     return {"id": row["id"], "runner_id": ctx.device_id}
 
 

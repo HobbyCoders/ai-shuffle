@@ -192,6 +192,7 @@ class _FakeUpstream:
         stop_error=None,
         configured=True,
         config_events=(),
+        on_exit=None,
     ):
         import asyncio
 
@@ -205,6 +206,7 @@ class _FakeUpstream:
         self.stop_error = stop_error
         self.configured = configured
         self.config_events = config_events
+        self.on_exit = on_exit
         self._queue = asyncio.Queue()
         self._tasks = []
         self.entered = False
@@ -219,6 +221,8 @@ class _FakeUpstream:
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
+        if self.on_exit is not None:
+            self.on_exit()
         return False
 
     async def send(self, data):
@@ -337,6 +341,41 @@ def test_stream_forwards_tail_transcript_and_closes(stream_client):
     assert "input_audio_buffer.append" in kinds
     # stop must flush, or the last utterance is never transcribed at all.
     assert "input_audio_buffer.commit" in kinds
+
+
+def test_client_hears_closed_before_the_upstream_socket_is_closed(stream_client, monkeypatch):
+    """Closing OpenAI's socket waits for its side of the close handshake, about
+    two seconds on the real service. The browser keeps Send disabled until it
+    hears ``closed``, so that wait must come after the message, not before it."""
+    import threading
+
+    client, created = stream_client
+    order = []
+    upstream_closed = threading.Event()
+
+    def on_exit():
+        order.append("upstream closed")
+        upstream_closed.set()
+
+    created["kwargs"] = {"on_exit": on_exit}
+    send_client = stt_realtime._send_client
+
+    async def recording_send(websocket, payload):
+        if payload.get("type") == "closed":
+            order.append("client told")
+        await send_client(websocket, payload)
+
+    monkeypatch.setattr(stt_realtime, "_send_client", recording_send)
+
+    with client.websocket_connect("/api/v1/settings/transcribe/stream") as ws:
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_bytes(b"\x00\x01" * 512)
+        ws.send_text(json.dumps({"type": "stop"}))
+        assert ws.receive_json()["text"] == "hello world"
+        assert ws.receive_json()["type"] == "closed"
+
+    assert upstream_closed.wait(5)
+    assert order[:2] == ["client told", "upstream closed"]
 
 
 @pytest.mark.parametrize("control", ["commit", "stop"])

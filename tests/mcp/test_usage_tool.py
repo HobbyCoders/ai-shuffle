@@ -4,22 +4,11 @@ import asyncio
 import json
 from unittest.mock import AsyncMock, patch
 
-import app.mcp.inproc as sdk
+from tests.mcp.tool_helpers import builtin_tools_by_name
 
 
 def _handlers(is_admin=True):
-    from app.mcp import builtin_tools
-
-    captured = {}
-    real_create = sdk.create_tool_server
-
-    def _spy(name, version, tools):
-        captured["tools"] = tools
-        return real_create(name=name, version=version, tools=tools)
-
-    with patch.object(sdk, "create_tool_server", side_effect=_spy):
-        builtin_tools.create_builtin_tools_server(session_id="usage-test", is_admin=is_admin)
-    return {tool.name: tool for tool in captured["tools"]}
+    return builtin_tools_by_name("usage-test", is_admin=is_admin)
 
 
 def test_get_usage_returns_formatted_cached_payload():

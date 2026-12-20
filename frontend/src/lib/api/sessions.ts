@@ -219,27 +219,6 @@ export interface ForkSessionResponse {
 // ============================================================================
 
 /**
- * Search sessions by title and message content
- */
-export async function searchSessions(
-	query: string,
-	options: {
-		projectId?: string;
-		profileId?: string;
-		adminOnly?: boolean;
-		limit?: number;
-	} = {}
-): Promise<SessionSearchResult[]> {
-	const params = new URLSearchParams({ q: query });
-	if (options.projectId) params.set('project_id', options.projectId);
-	if (options.profileId) params.set('profile_id', options.profileId);
-	if (options.adminOnly) params.set('admin_only', 'true');
-	if (options.limit) params.set('limit', options.limit.toString());
-
-	return api.get<SessionSearchResult[]>(`/sessions/search/query?${params.toString()}`);
-}
-
-/**
  * Search sessions with pagination support
  */
 export async function searchSessionsPaginated(
@@ -273,15 +252,6 @@ export async function setSessionActive(sessionId: string, isActive: boolean, sno
 	const body: Record<string, unknown> = { is_active: isActive };
 	if (snoozedUntil && !isActive) body.snoozed_until = snoozedUntil;
 	return api.patch<Session>(`/sessions/${sessionId}/active`, body);
-}
-
-/**
- * Archive a session (it also leaves Active) or restore an archived one to the
- * history. Rides the same owner-authoritative PATCH as Settle, so a session
- * that runs on another worker is archived on its owner.
- */
-export async function setSessionArchived(sessionId: string, archived: boolean, isActive = false): Promise<Session> {
-	return api.patch<Session>(`/sessions/${sessionId}/active`, { is_active: isActive, archived });
 }
 
 /**

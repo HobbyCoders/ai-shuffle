@@ -131,6 +131,10 @@ let recordingStartTime: number = 0;
 
 // Live session handle (null while on the batch path)
 let streamSession: SttStreamSession | null = null;
+/** The live session a stop is draining. `streamSession` is already null then
+ *  (so a closing socket cannot re-enter the stop), but a discard must still be
+ *  able to abort it. */
+let drainingSession: SttStreamSession | null = null;
 
 // Audio level monitoring (batch path only — the live path meters in sttStream)
 let audioContext: AudioContext | null = null;
@@ -532,6 +536,9 @@ async function stopLiveRecording(reason: 'user' | 'dropped' = 'user'): Promise<v
 	globalSttAudio.set({ level: 0, bands: emptyBands() });
 
 	const myRun = runId;
+	// A stop made before the model was ready still holds everything said, and
+	// sends it once the model answers. Discard must be able to reach it.
+	drainingSession = session;
 
 	try {
 		const text = (await session.stop()).trim();
@@ -560,6 +567,7 @@ async function stopLiveRecording(reason: 'user' | 'dropped' = 'user'): Promise<v
 		}));
 		playEarcon('error');
 	} finally {
+		if (drainingSession === session) drainingSession = null;
 		if (isCurrentRun(myRun)) {
 			settleSink();
 			globalSttState.update((s) => ({
@@ -607,6 +615,9 @@ async function startRecording(source: GlobalSttState['source']): Promise<void> {
 
 	inputMode = 'auto';
 	silenceStopMs = 5000;
+	// The probe does not depend on the settings read. Ask now, so a press with
+	// neither cached pays for one round trip, not two in a row.
+	void fetchSttCapability().catch(() => {});
 	if (source === 'composer') {
 		try {
 			const settings = await loadVoiceSettings();
@@ -1084,8 +1095,7 @@ export function initGlobalStt(): () => void {
 
 	// Warm the capability probe so the first press does not pay for it. Failure
 	// is expected and ignorable here — this can run before auth has settled.
-	void fetchSttCapability().catch(() => {});
-	void loadVoiceSettings().catch(() => {});
+	warmVoiceInput();
 
 	// Subscribe to preference changes
 	const unsubscribe = hotkeyPreferences.subscribe((prefs) => {
@@ -1107,6 +1117,18 @@ export function initGlobalStt(): () => void {
 }
 
 /**
+ * Fetch what the next press reads (the capability probe and the voice
+ * settings) ahead of it. Both are cached, so this is free when they are fresh;
+ * after a settings change dropped them, calling it as the pointer reaches a
+ * microphone button takes the round trips off the press itself.
+ */
+export function warmVoiceInput(): void {
+	if (!browser) return;
+	void fetchSttCapability().catch(() => {});
+	void loadVoiceSettings().catch(() => {});
+}
+
+/**
  * Cleanup resources (stop recording if active)
  */
 function cleanup(): void {
@@ -1114,6 +1136,8 @@ function cleanup(): void {
 
 	streamSession?.abort();
 	streamSession = null;
+	drainingSession?.abort();
+	drainingSession = null;
 
 	if (mediaRecorder && mediaRecorder.state !== 'inactive') {
 		mediaRecorder.stop();
@@ -1168,6 +1192,10 @@ export function cancelVoiceInput({ discard = true }: { discard?: boolean } = {})
 
 	streamSession?.abort();
 	streamSession = null;
+	// Also a recording stopped before the model was ready: aborting it drops
+	// the held audio instead of sending it once the model answers.
+	drainingSession?.abort();
+	drainingSession = null;
 
 	stopAudioMonitoring();
 

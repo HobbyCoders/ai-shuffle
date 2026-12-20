@@ -347,6 +347,15 @@ def _booked(
     return math.fsum(cost for _k, _s, cost, _at in _booked_items(cursor, tracked, start, roles, watch_turns))
 
 
+def has_live_turns() -> bool:
+    """Whether any local turn could be selected by the enforcement pass."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        # Match the partial index idx_turns_one_live_per_session, even for a generic plan.
+        cursor.execute("SELECT 1 FROM turns WHERE state IN ('running','interrupting','draining') LIMIT 1")
+        return cursor.fetchone() is not None
+
+
 def _live_turns(cursor, session_ids):
     turns = []
     states = ", ".join(["%s"] * len(LIVE_STATES))

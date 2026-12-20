@@ -10,19 +10,21 @@ Voice mode adds a spoken conversation to a chat. You talk, the assistant answers
 
 ## Control your Windows PC
 
-Turn on **Computer use** in **Settings → Security** and **Voice calls** in **Settings → Voice**. Open **New chat** on the PC you want to control, or use an existing local chat. Select **GPT 6.3 Astra** on your ChatGPT subscription for direct input. Click **Control computer** and speak. You don't need to send a message first or pick a window.
+Turn on **Computer use** in **Settings → Security** and **Voice calls** in **Settings → Voice**. In a new or existing chat on this Windows PC, select **GPT 6.3 Astra** on your ChatGPT subscription. Click the monitor icon (**Control computer**) and speak. You don't need to send a message first or pick a window.
 
-Try “Open Paint and draw a blue circle.” Speak again to change the request while the agent works. Press **Esc** to stop the current task. **End** stops computer control. A disconnected control call doesn't reconnect automatically.
+Try “Open Paint and draw a blue circle.” Speak again or type a correction while the agent works. The agent can see the screen and use the mouse and keyboard across apps without asking at each step. The bubble at the top of your main screen stays between tasks and shows the latest reply. **Esc** stops the current task. **End** stops control and closes the call. A disconnected call doesn't reconnect automatically.
 
-During the call, the agent can see the screen and use the mouse and keyboard across apps without asking at every step. With Astra on a ChatGPT subscription, AI Shuffle samples the primary display about four times a second and keeps up to five seconds in memory. After a short pause in your speech, Astra receives the audio directly. Each model request includes up to four recent frames in time order. Brief changes can be missed. You can also type corrections. Astra replies in chat. Other models and accounts use the configured voice engine. **Talk** alone doesn't start computer control.
+Astra receives your speech directly after a short pause. To share sound from apps as well, turn on **PC sound** during the call. It starts off each time. Muting the microphone doesn't mute PC sound. Other models and accounts use the configured voice engine. **Talk** alone doesn't start computer control.
+
+AI Shuffle samples the primary display about four times a second while listening and up to eight times a second while you speak or the agent works. It keeps recent changes in memory for up to five seconds. Each Astra request includes up to four frames in time order and, if enabled, recent PC sound. Astra doesn't receive a continuous video stream. It can miss brief changes or audio between requests.
 
 ## Set up
 
-1. **Add an API key** under **Settings → Providers**: OpenAI for GPT Live, or xAI for Grok Voice. To use a ChatGPT subscription instead, connect your ChatGPT login under **Settings → Providers** and choose **GPT-Live-1.1 · ChatGPT subscription** as the voice engine in **Settings → Voice** (`voice_model: "gpt-live-1-codex"` in the API). It uses your ChatGPT subscription login; it doesn't fall back to an API key. It stays off until you select it, offers the 25 ChatGPT voices (Cove by default), and has no voice samples. Long-running provider sessions can be renewed, but a failed call start is not retried automatically. When your OpenAI API key can use GPT-Live-1.1, it also appears in the engine list as **GPT-Live-1.1**. See the [Voice API](/docs/api-reference/voice). To use a SuperGrok subscription instead of an xAI API key, connect your SuperGrok login under **Settings → Providers** and choose **Grok voice (SuperGrok subscription)**; it never falls back to an xAI API key.
-2. **Turn on Voice calls** under **Settings → Voice**. Choose **GPT Live 1**, **Grok Voice** or **Grok voice (SuperGrok subscription)**, then a voice (the play button plays a sample; the SuperGrok engine has no samples), set **Max call length** (0 means no limit: the call lasts as long as you stay connected), and change the **Call prompts** if you like. Both Grok engines default to **Eve**, use server voice activity detection, and delegate work to the same chat agent. Calls keep the engine, provider, voice and prompts they started with.
+1. **Add an API key** under **Settings → Providers**: OpenAI for GPT Live, or xAI for Grok Voice. To use a ChatGPT subscription instead, connect your ChatGPT login under **Settings → Providers** and choose **GPT-Live-1.1 · ChatGPT subscription** as the voice engine in **Settings → Voice** (`voice_model: "gpt-live-1-codex"` in the API). It uses your ChatGPT subscription login; it doesn't fall back to an API key. It stays off until you select it and offers 25 voices (Cove by default). Long-running provider sessions can be renewed, but a failed call start is not retried automatically. **GPT-Live-1.2 · ChatGPT subscription** (`gpt-live-1.2-codex`) runs GPT-Live-1.2 on the same login with the same voices; a 1.2 choice is never switched to 1.1. When your OpenAI API key can use GPT-Live-1.1 or GPT-Live-1.2, each also appears in the engine list (**GPT-Live-1.1**, **GPT-Live-1.2**), checked separately for that key. See the [Voice API](/docs/api-reference/voice). To use a SuperGrok subscription instead of an xAI API key, connect your SuperGrok login under **Settings → Providers** and choose **Grok voice (SuperGrok subscription)**; it never falls back to an xAI API key.
+2. **Turn on Voice calls** under **Settings → Voice**. Choose an engine and a voice. Press **Play** next to the voice to hear a short greeting without opening your microphone or starting a chat. Press **Stop** to cancel. Set **Max call length** (0 means no limit: the call lasts as long as you stay connected), and change the **Call prompts** if you like. Both Grok engines default to **Eve**, use server voice activity detection, and delegate work to the same chat agent. Calls keep the engine, provider, voice and prompts they started with.
 3. In the voice chat's composer, **choose the model** that does the work, with its effort and permission mode.
 
-GPT Live includes the nine additional API voices Nuri, Juni, Flitz, Brise, Sillage, Nira, Harema, Shida and Noeul (documentation checked 2026-10-18). GPT Live 1.1 is coming soon to the API; no undocumented model ID is offered. Prompt-to-voice/custom voice creation is not implemented here.
+GPT Live includes the nine additional API voices Nuri, Juni, Flitz, Brise, Sillage, Nira, Harema, Shida and Noeul (documentation checked 2026-10-18). GPT-Live-1.2 on an API key adds ten more voices: Tanyang, Bailin, Senda, Lino, Yaz, Orkun, Sandeul, Aabha, Yomna and Nader (OpenAI API changelog, 2026-12-18). No undocumented model ID is offered. Prompt-to-voice/custom voice creation is not implemented here.
 
 The **Dictation** settings on the same page, including the **Voice input hotkey**, are for speaking into the message box. They do not affect calls.
 
@@ -48,12 +50,22 @@ In the Android app, a call keeps running when you lock the phone or switch to an
 
 Hanging up ends the audio. Work already handed to the chat keeps running. Stop it separately if you want to cancel it.
 
+## Share a camera or screen while you talk
+
+Choose **GPT-Live-1.2** with an **OpenAI API key** in **Settings → Voice**, then start a new call. In a supported browser, choose **Camera** or **Share screen** in the call dock. Allow camera access or choose the screen, window or tab to share. The preview shows what you’re sharing. You can talk and interrupt as usual, or switch sources without starting a new call.
+
+Sharing starts off. It sends video to GPT-Live, not system sound, and doesn’t give the assistant control of your computer. Muting your microphone **doesn’t stop video**. Press **Stop** in the call dock or the call bar on another page to stop sharing and keep talking. Hanging up or reconnecting stops sharing too. You have to start it again yourself. Stopping prevents new frames from being sent; it doesn’t erase what was already shared.
+
+The desktop app supports **Camera** and asks for permission each time. To share a screen, use a supported web browser. The native phone apps don’t offer video.
+
+Video needs a secure connection, a supported device and the worker’s WebRTC voice components. If video isn’t available, you can still talk. **GPT-Live-1.2 · ChatGPT subscription** is voice-only here and never switches to a paid API key.
+
 ## Handing work to the chat
 
 Ask for something in plain words, for example "fix the failing test" or "summarize today's emails". The request goes to the voice chat itself, with its model, agent, tools and approval rules.
 
 - The voice talks as the one doing the work ("I'm running the tests"), not about a separate agent, and only claims what the chat has confirmed. It does not make up status, plans or confirmations such as "it's fixed": until the chat answers, it says it's still checking.
-- Results, failures and approval requests are spoken. On a call the chat answers for the ear: the answer first, in a few short sentences (about 25 seconds), unless you ask for detail. When there is more, you hear the short version and a question whether you want the rest, and the full detail is in the chat. Every reply is told once, in the voice's own words and with nothing left out, even after it has already said "on it". Then it stops so you can react; ask about the answer and the voice replies from it without starting new work. Code, tables, logs and links stay in the chat.
+- Results, failures and approval requests are spoken. On a call the chat leads with the answer in one or two short sentences, unless you ask for detail. You hear important caveats and any decision you need to make. Supporting details stay in the chat. You hear the result once, in the voice's own words, even after it has already said "on it". Then it stops so you can react; ask about the answer and the voice replies from it without starting new work. Code, tables, logs and links stay in the chat.
 - When the chat stops to wait on something, such as a review, CI or a background job, you hear what it has done so far and what it is waiting on. When it finishes, you hear only what is new. A background job that finishes while the chat waits on it is told through the chat's reply about it, not read out raw.
 - Routine steps are not announced. When work runs longer, the voice says one short line about what it is doing, no sooner than about 8 seconds in and no more than every 25 seconds or so, only at a pause and never after the answer. Say "just tell me when it's done" or "fewer updates" to keep it quiet for the rest of the call, or "keep me posted" to hear them again. Ask "how is it going?" whenever you want an update.
 - Edited **Call prompts** replace the defaults for those engines. Calls on a chat also include the start of the chat agent's own instructions, for its persona and tone.
@@ -92,7 +104,7 @@ Providers end their own voice sessions after a while (OpenAI and xAI after an ho
 
 ## Costs
 
-- Call audio and voice samples are billed to your selected engine’s OpenAI or xAI API account. API keys stay on the server; the browser streams PCM audio through the app, not directly to xAI.
+- Calls and samples use the subscription or API key shown under **Calls run on**. Replaying the same sample on this page doesn’t use the provider again. API keys stay on the server; the browser streams PCM audio through the app, not directly to xAI.
 - Work handed to the chat is billed to that chat model's own provider.
 - **Max call length** limits the length of a call, not its cost. Set it to 0 (**No limit**) to keep a call going for as long as you stay connected; it keeps billing until you hang up. Check your provider's usage page for real charges.
 

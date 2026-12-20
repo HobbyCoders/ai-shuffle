@@ -138,6 +138,16 @@ const computerControl = {
 	async setup(ctx) {
 		const { page } = ctx;
 		ctx.sockets = [];
+		ctx.sound = [];
+		// notify() writes history (not a permanently mounted toast).
+		ctx.notices = new Set();
+		page.context().on('request', req => {
+			if (req.method() !== 'POST' || !req.url().endsWith('/notifications')) return;
+			const { id, message } = req.postDataJSON();
+			if (message === 'AI Shuffle is controlling your screen') ctx.notices.add(id);
+		});
+		ctx.control = { available: true, enabled: true, active: false };
+		await page.context().route('**/api/v1/computer-use/status', route => route.fulfill({ json: ctx.control }));
 		ctx.capability = { local_windows: true, available: false, reason: 'Turn on Computer use in Settings first.' };
 		ctx.attachments = [];
 		ctx.corrections = [];
@@ -160,6 +170,7 @@ const computerControl = {
 				if (typeof data !== 'string' && data.length) ctx.heard();
 				if (typeof data === 'string') {
 					const frame = JSON.parse(data);
+					if (frame.type === 'pc_audio') ctx.sound.push(frame.enabled);
 					if (frame.type !== 'input_text') return;
 					ctx.corrections.push(frame);
 					ctx.corrected();
@@ -205,6 +216,8 @@ const computerControl = {
 		expect(!!body.target_instance_id === (ctx.variant.viewport === 'desktop'), 'restored self pick and implicit local are both exercised');
 		await live.waitFor();
 		expect(await end.isVisible(), 'End is visible while PC control is live');
+		const sound = page.getByRole('button', { name: 'Share PC sound with Astra' });
+		expect(!await sound.count(), 'no PC sound on delegated calls');
 		await Promise.race([
 			ctx.firstMicFrame,
 			page.waitForTimeout(5000).then(() => { throw new Error('No microphone audio reached the control socket'); })
@@ -219,6 +232,46 @@ const computerControl = {
 		expect(ctx.attachments.length === 2 && ctx.attachments.every(body => body.computer_control === true), 'both calls opt in at attach');
 		expect(sockets.length === 2 && sockets.every(socket => new URL(socket.url()).searchParams.get('computer_control') === '1'), 'both calls explicitly request control');
 		expect(sockets[0].url() === sockets[1].url(), 'both calls use the same conversation');
+		await mark('the call already has End, so no second banner or action toast');
+		Object.assign(ctx.control, { active: true, voice_control: true });
+		const banner = page.getByTestId('computer-use-banner');
+		const toast = page.getByText(/AI Shuffle is controlling your screen/);
+		const poll = () => page.waitForResponse(r => r.url().endsWith('/computer-use/status'));
+		await poll();
+		await poll();
+		expect(!await banner.count() && !await toast.count() && !ctx.notices.size, 'the PC call has its own controls');
+		await mark('PC sound is opt-in and follows the server, independently of the mic');
+		const pressed = () => sound.getAttribute('aria-pressed');
+		const ack = enabled => sockets[1].send(JSON.stringify({ type: 'pc_audio', enabled }));
+		const ready = sound.and(page.locator('[aria-busy="false"]'));
+		expect(!ctx.sound.length && await pressed() === 'false', 'PC sound starts off');
+		await sound.click();
+		await sound.and(page.locator('[aria-busy="true"]')).waitFor();
+		expect(await sound.isDisabled() && await pressed() === 'false', 'not on before acknowledgement');
+		ack(false);
+		await ready.waitFor();
+		expect(await pressed() === 'false', 'capture failure leaves sound off');
+		await dock.getByText('Couldn’t share PC sound. Try again.').waitFor();
+		await sound.click();
+		ack(true);
+		await ready.waitFor();
+		await dock.getByRole('button', { name: 'Mute mic' }).click();
+		expect(await pressed() === 'true', 'muting the mic does not mute PC sound');
+		await dock.getByText('Astra hears PC sound even if you mute your mic.').waitFor();
+		await sound.click();
+		ack(false);
+		await ready.waitFor();
+		expect(await pressed() === 'false' && ctx.sound.join() === 'true,true,false', 'one request per click');
+		await sound.click();
+		ack(true);
+		await ready.waitFor();
+		await mark('other control activity retains Stop and its notification');
+		ctx.control.voice_control = false;
+		await banner.waitFor();
+		await poll();
+		expect(ctx.notices.size === 1, 'normal control notifies once');
+		ctx.control.voice_control = true;
+		await banner.waitFor({ state: 'detached' });
 		await mark('type a correction into the direct call');
 		const correction = 'Use the second tab instead';
 		await typeAndSend(page, correction);
@@ -247,12 +300,17 @@ const computerControl = {
 			await bar.getByText('PC control · live', { exact: true }).waitFor();
 			expect(await bar.getByRole('button', { name: 'End call and stop PC control' }).isVisible(), 'End remains visible away from the call');
 		}
+		expect(await pressed() === 'true', 'the visible controls retain the PC sound state');
+		ack(false);
+		await sound.and(page.locator('[aria-pressed="false"]')).waitFor();
+		if (ctx.variant.viewport === 'phone') await dock.getByText('PC sound sharing stopped.').waitFor();
 		await mark('losing audio ends the call, without reconnecting');
 		await Promise.all([hangup(), sockets[1].close({ code: 4100 })]);
 		await dock.waitFor({ state: 'detached' });
 		await bar.waitFor({ state: 'detached' });
 		await action.waitFor();
 		expect(sockets.length === 2, 'no new socket opened');
+		await banner.getByRole('button', { name: 'Stop computer use' }).waitFor();
 	}
 };
 

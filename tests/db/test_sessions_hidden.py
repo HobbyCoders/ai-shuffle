@@ -96,6 +96,24 @@ def test_paginated_excludes_hidden_from_items_and_total(mock_db):
     assert total == 2
 
 
+def test_tagged_session_pages_share_visibility_and_count(mock_db):
+    database.create_tag("work", "Work")
+    visible = _mk(is_active=True)
+    hidden = _mk(is_active=True, hidden=True)
+    for sid in (visible, hidden, _mk(is_active=False)):
+        database.add_session_tag(sid, "work")
+    _mk(is_active=True)  # Not tagged.
+
+    scope = {"tag_id": "work", "active_only": True, "profile_id": "default", "api_user_id": ""}
+    assert [s["id"] for s in database.get_sessions(**scope)] == [visible]
+    rows, total = database.get_sessions_paginated(**scope, limit=1, offset=1)
+    assert rows == []
+    assert total == 1
+    rows, total = database.get_sessions_paginated(**scope, include_hidden=True)
+    assert {s["id"] for s in rows} == {visible, hidden}
+    assert total == 2
+
+
 def test_is_worker_alone_hides_a_session_from_every_list(mock_db):
     """v84: the materialized worker flag hides a row on its own — the list
     queries filter on the column instead of running a correlated

@@ -162,7 +162,6 @@
 			.map((v) => options.find((o) => o.value === v))
 			.filter((o): o is PickerOption => o != null)
 	);
-	const hasFavorites = $derived(favoriteOptions.length > 0);
 	const groupsByKey = $derived(new Map(groups.map((group) => [group.key, group])));
 	/** The host opted into the context section and the value is one of its models. */
 	const contextHosted = $derived(

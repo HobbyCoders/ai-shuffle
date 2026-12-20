@@ -117,7 +117,7 @@
 		error = null;
 	}
 
-	function openGitHubSettings(provider: 'github' | 'gitlab' = 'github') {
+	function openGitSettings(provider: 'git' | 'github' | 'gitlab' = 'github') {
 		onClose();
 		layout.openFeaturePage('settings', `category=integrations&item=${provider}`);
 	}
@@ -164,19 +164,19 @@
 							id="clone-url-input"
 							type="text"
 							class="ui-input"
-							placeholder="https://github.com/user/repo.git"
+							placeholder="https://git.example.com/team/repo.git"
 							bind:value={cloneUrl}
 							bind:this={cloneUrlRef}
 							disabled={loading}
 						/>
-						<span class="field-hint">HTTPS or SSH URL of the repository to clone</span>
+						<span class="field-hint">HTTPS or SSH. <button type="button" class="ui-button ghost sm" disabled={loading} onclick={() => openGitSettings('git')}>Set up Git access</button></span>
 					</div>
 					<div class="divider" aria-hidden="true"><span>or pick one</span></div>
 					<GitHubRepoPicker
 						selectedUrl={cloneUrl}
 						disabled={loading}
 						onSelect={pickRepo}
-						onConnect={openGitHubSettings}
+						onConnect={openGitSettings}
 					/>
 				</div>
 			{:else}

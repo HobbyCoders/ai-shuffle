@@ -98,14 +98,43 @@ def test_explicit_base_wins_even_when_caller_is_only_behind(world):
     assert git(world["caller"], "rev-parse", "origin/main") == world["old"]
 
 
+def test_parallel_checkout_respects_explicit_config(world, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.core import git_worktree_ops as ops
+
+    monkeypatch.setattr(ops, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(ops.os, "cpu_count", lambda: 16)
+    base = str(world["base"])
+    run = checkout_manager.git_service._run_git
+    # Ignore user-level Git config when measuring the unconfigured case.
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(world["base"] / "missing"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    env = ops.parallel_checkout_env(run, base)
+    assert env and run(base, ["config", "--get", "checkout.workers"], env=env).stdout.strip() == "4"
+    git(world["base"], "config", "checkout.workers", "1")
+    assert ops.parallel_checkout_env(run, base) is None
+
+
 @pytest.mark.parametrize("explicit_branch", [False, True])
-def test_new_chat_fetches_before_forking(world, explicit_branch):
+def test_new_chat_fetches_before_forking(world, explicit_branch, monkeypatch):
     w = world
+    run = checkout_manager.git_service._run_git
+    scans = []
+
+    def count(cwd, args, **opts):
+        if args[:2] == ["ls-files", "--deleted"]:
+            scans.append(cwd)
+        return run(cwd, args, **opts)
+
+    monkeypatch.setattr(checkout_manager.git_service, "_run_git", count)
     kwargs = {"base_branch": "main"} if explicit_branch else {}
     path = checkout_manager.ensure_checkout(w["project"], "chore/chat-fresh", create_new_branch=True,
                                             provision_runtime=False, **kwargs)
     assert path and git(path, "rev-parse", "HEAD") == w["fresh"]
     assert git(w["base"], "rev-parse", "HEAD") == w["old"]
+    # Once inside Git add, once at publication after runtime provisioning.
+    assert len(scans) <= 2
 
 
 def test_new_chat_fetch_failure_keeps_cached_base(world, tmp_path):

@@ -2,10 +2,12 @@
 	/** Session-scoped call status and controls. Compact mode sits beside the
 	 * persistent text composer; unmounting this view never ends the call. */
 	import { onDestroy, untrack } from 'svelte';
+	import PcSoundButton from './PcSoundButton.svelte';
+	import VoiceVideoControls from './VoiceVideoControls.svelte';
 	import { Mic, MicOff, PhoneOff, Volume2, VolumeX } from 'lucide-svelte';
 	import { voiceCallState, hangup, toggleAgent, toggleMic, MIC_PROBLEM_LABEL } from '$lib/services/voiceCall';
 	import { getVoiceCallState, voiceModelLabel, usesDelegation, usesAudioStream } from '$lib/api/voice';
-	import { ASTRA_CONTROL_MODEL, isLiveApiModel } from '$lib/constants/voice-engines';
+	import { ASTRA_CONTROL_MODEL, isCodexVoiceModel, isLiveApiModel } from '$lib/constants/voice-engines';
 
 	interface Props {
 		sessionId: string;
@@ -44,7 +46,7 @@
 					? 'Speaking…'
 					: call.userSpeaking
 						? 'Hearing you…'
-						: direct || realtime || isLiveApiModel(call.model) || call.model === 'grok-voice-latest' || call.model === 'grok-voice-supergrok' || call.model === 'gpt-live-1-codex' ? 'Listening' : 'Audio connected'
+						: direct || realtime || isLiveApiModel(call.model) || call.model === 'grok-voice-latest' || call.model === 'grok-voice-supergrok' || isCodexVoiceModel(call.model) ? 'Listening' : 'Audio connected'
 			: status === 'connecting'
 				? 'Connecting…'
 				: status === 'reconnecting'
@@ -166,14 +168,23 @@
 					onclick={() => toggleAgent()} aria-label={call.agentMuted ? 'Agent muted' : 'Mute agent audio'} title={call.agentMuted ? 'Unmute the agent' : 'Mute the agent audio'}>
 					{#if call.agentMuted}<VolumeX size={18} />{:else}<Volume2 size={18} />{/if}
 				</button>
+			{:else if status === 'live'}
+				<PcSoundButton dock />
 			{/if}
 		</div>
 	</div>
 	<p class="vp-status" class:speaking={live && call.agentSpeaking && !micProblem} class:mic-problem={micProblem} role="status">
 		{#if call.computerControl}<strong>PC control</strong>{' · '}{/if}{statusLabel}{#if direct && live}
 			<span class="direct-input">Astra sees screen snapshots{!micProblem && !call.micMuted ? ' and hears your speech' : ''}. Replies appear as text in chat.</span>
+			<span class="direct-input">
+				{#if call.pcAudio === 'unavailable'}Couldn’t share PC sound. Try again.
+				{:else if call.pcAudio === 'stopped'}PC sound sharing stopped.
+				{:else if call.pcAudio === 'on'}Astra hears PC sound even if you mute your mic.
+				{:else}PC sound goes to Astra separately from your mic.{/if}
+			</span>
 		{/if}
 	</p>
+	{#if mine && !call.computerControl}<VoiceVideoControls live={status === 'live'} />{/if}
 	{#if realtime && live && workingLabel}<p class="vp-working">{workingLabel}</p>{/if}
 	{#if realtime && costLabel}<span class="vp-cost" title="Estimated OpenAI spend for this call">{costLabel}</span>{/if}
 </div>

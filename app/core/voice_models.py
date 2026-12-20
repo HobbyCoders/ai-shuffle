@@ -4,10 +4,17 @@ LIVE_MODEL = "gpt-live-1"
 # API successor of gpt-live-1: same Live socket, voices and options. Offered
 # only when the selected OpenAI API key can see it (app.core.voice_availability).
 LIVE_11_MODEL = "gpt-live-1.1"
-LIVE_MODELS = (LIVE_MODEL, LIVE_11_MODEL)
+# Same Live socket and options plus ten more voices; gated separately, per key.
+LIVE_12_MODEL = "gpt-live-1.2"
+LIVE_MODELS = (LIVE_MODEL, LIVE_11_MODEL, LIVE_12_MODEL)
+# API engines offered only once the funding key's model lookup answers 200.
+GATED_LIVE_MODELS = (LIVE_11_MODEL, LIVE_12_MODEL)
 # ChatGPT subscription path; explicit opt-in only. ChatGPT and Codex run
 # GPT-Live-1.1 here since 2026-10-15, but the wire model id is unchanged.
 CODEX_MODEL = "gpt-live-1-codex"
+# GPT-Live-1.2 on the same subscription path, sent upstream by this exact id.
+CODEX_12_MODEL = "gpt-live-1.2-codex"
+CODEX_MODELS = (CODEX_MODEL, CODEX_12_MODEL)
 # Chat model, never an ordinary voice engine. Only explicit PC calls bind it.
 DIRECT_MODEL = "gpt-6.3-astra"
 GROK_MODEL = "grok-voice-latest"
@@ -22,6 +29,9 @@ PERSONAPLEX_MODEL = "fal-ai/personaplex/realtime"
 FAL_PROVIDER_ID = "__fal_voice__"
 REALTIME_VOICES = ("marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse")
 LIVE_VOICES = REALTIME_VOICES + ("quartz", "ripple", "vesper", "willow", "stone", "gleam", "meridian", "bossa", "tempo", "beacon", "delta", "cinder", "nuri", "juni", "flitz", "brise", "sillage", "nira", "harema", "shida", "noeul")
+# Ten API voices added with gpt-live-1.2 (OpenAI API changelog, 2026-12-18).
+# API engine only; the subscription engine keeps CODEX_VOICES.
+LIVE_12_VOICES = LIVE_VOICES + ("tanyang", "bailin", "senda", "lino", "yaz", "orkun", "sandeul", "aabha", "yomna", "nader")
 FAL_VOICES = tuple(f"{prefix}{i}" for prefix, count in (("NATF", 4), ("NATM", 4), ("VARF", 5), ("VARM", 5)) for i in range(count))
 # ChatGPT subscription voices: openai/codex codex-rs/protocol/src/protocol.rs,
 # RealtimeVoicesList::builtin().v3 (the gpt-live-1-codex list), checked
@@ -35,9 +45,11 @@ CODEX_VOICES = ("juniper", "maple", "spruce", "ember", "vale", "breeze", "arbor"
 ENGINES = (
     {"id": LIVE_MODEL, "label": "GPT Live 1", "funding": "openai", "default_voice": "marin"},
     {"id": LIVE_11_MODEL, "label": "GPT-Live-1.1", "funding": "openai", "default_voice": "marin", "gated": True},
+    {"id": LIVE_12_MODEL, "label": "GPT-Live-1.2", "funding": "openai", "default_voice": "marin", "gated": True},
     {"id": GROK_MODEL, "label": "Grok Voice", "funding": "xai", "default_voice": "eve"},
     {"id": SUPERGROK_MODEL, "label": SUPERGROK_LABEL, "funding": "grok", "default_voice": "eve"},
     {"id": CODEX_MODEL, "label": "GPT-Live-1.1 · ChatGPT subscription", "funding": "chatgpt", "default_voice": "cove"},
+    {"id": CODEX_12_MODEL, "label": "GPT-Live-1.2 · ChatGPT subscription", "funding": "chatgpt", "default_voice": "cove"},
 )
 ENGINE_IDS = tuple(engine["id"] for engine in ENGINES)
 _ENGINE_BY_ID = {engine["id"]: engine for engine in ENGINES}
@@ -57,17 +69,24 @@ def default_voice_for(model: str) -> str:
 
 
 def voices_for(model: str) -> tuple[str, ...]:
-    if model == CODEX_MODEL:
+    if model in CODEX_MODELS:
         return CODEX_VOICES
     if model in (GROK_MODEL, SUPERGROK_MODEL):
         return GROK_VOICES
     if model == PERSONAPLEX_MODEL:
         return FAL_VOICES
+    if model == LIVE_12_MODEL:
+        return LIVE_12_VOICES
     return LIVE_VOICES if model in LIVE_MODELS else REALTIME_VOICES
 
 
+def call_voice(model: str, voice: str) -> str:
+    """``voice`` when ``model`` has it, else that engine's default voice."""
+    return voice if voice in voices_for(model) else default_voice_for(model)
+
+
 def transport_for(model: str) -> str:
-    return "stream" if model in (*LIVE_MODELS, GROK_MODEL, SUPERGROK_MODEL, CODEX_MODEL, PERSONAPLEX_MODEL, DIRECT_MODEL) else "webrtc"
+    return "stream" if model in (*LIVE_MODELS, GROK_MODEL, SUPERGROK_MODEL, *CODEX_MODELS, PERSONAPLEX_MODEL, DIRECT_MODEL) else "webrtc"
 
 
 def model_details(model: str, options: dict | None = None) -> dict:
@@ -83,7 +102,7 @@ def model_details(model: str, options: dict | None = None) -> dict:
     options = validate_options(model, options or {})
     prompts = []
     runtime = []
-    if model in (*LIVE_MODELS, GROK_MODEL, SUPERGROK_MODEL, CODEX_MODEL):
+    if model in (*LIVE_MODELS, GROK_MODEL, SUPERGROK_MODEL, *CODEX_MODELS):
         prompts = [
             {"label": "Voice conversation prompt", "key": "instructions", "text": options["instructions"] or LIVE_INSTRUCTIONS, "default_text": LIVE_INSTRUCTIONS},
             {"label": "Chat agent prompt", "key": "delegation_instructions", "text": options["delegation_instructions"] or DELEGATION_INSTRUCTIONS, "default_text": DELEGATION_INSTRUCTIONS},
@@ -135,7 +154,7 @@ def model_details(model: str, options: dict | None = None) -> dict:
                 "instructions, for persona and tone only. Phone appendices apply only in the named mode; app-tool instructions apply "
                 "only when those tools are admitted. Conversation replay is context, not a system prompt.")
     available, unavailable_reason = True, None
-    if model == CODEX_MODEL:
+    if model in CODEX_MODELS:
         from app.core.voice_dependencies import availability
         available, unavailable_reason = availability()
     return {
@@ -150,10 +169,10 @@ def model_details(model: str, options: dict | None = None) -> dict:
         "prompts": prompts,
         "prompt_note": note,
         # Preview generation uses the same Live transport and voice as new calls.
-        "preview_note": ("Uses your ChatGPT subscription login. Previews aren't available for subscription voice."
+        "preview_note": ("Uses your ChatGPT subscription login. Samples count toward your usage."
                          + (" " + unavailable_reason if unavailable_reason else "")
-                         if model == CODEX_MODEL
-                         else "Calls use your connected SuperGrok login. Previews are not available for this engine."
+                         if model in CODEX_MODELS
+                         else "Calls and samples use your SuperGrok login."
                          if model == SUPERGROK_MODEL
                          else "Previews use the selected engine and voice with your API key."),
     }

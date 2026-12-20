@@ -206,20 +206,6 @@ async def test_kernel_large_result_becomes_sliceable_result_ref() -> None:
 
 # ── full-loop integration (code-mode wired into NativeLoop) ───────────────
 
-async def _watch_first(loop: NativeLoop, sid: str, kind: type):
-    holder: dict = {}
-    done = asyncio.Event()
-
-    async def watch() -> None:
-        async for e in loop.bus.subscribe(sid):
-            if isinstance(e, kind):
-                holder["e"] = e
-                done.set()
-                return
-
-    return holder, done, asyncio.create_task(watch())
-
-
 async def test_four_tool_schema_and_task_uses_three_tools() -> None:
     registry = _weather_registry()
     session = CodeModeSession(registry)

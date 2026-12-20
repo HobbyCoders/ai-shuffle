@@ -16,7 +16,9 @@
 	 * (voiceCallNative.ts): it keeps the call alive behind the lock screen.
 	 */
 	import { onMount, tick } from 'svelte';
-	import { Mic, MicOff, PhoneOff, Volume2, VolumeX, ArrowUpRight, GripVertical, PictureInPicture2, Undo2 } from 'lucide-svelte';
+	import PcSoundButton from './PcSoundButton.svelte';
+	import { Mic, MicOff, PhoneOff, Volume2, VolumeX, ArrowUpRight, GripVertical, PictureInPicture2, Undo2, ScreenShareOff, VideoOff } from 'lucide-svelte';
+	import { voiceVideoState, stopVideo } from '$lib/services/voiceVideo';
 	import { activeSession } from '$lib/stores/active-session';
 	import { layout } from '$lib/stores/layout.svelte';
 	import { sessions } from '$lib/stores/app-data.svelte';
@@ -38,6 +40,10 @@
 		? `PC control · ${micProblem ? MIC_PROBLEM_LABEL : call.status}`
 		: micProblem ? MIC_PROBLEM_LABEL : `Voice call · ${call.status}`);
 	const title = $derived(owner?.title || 'Voice session');
+	// Camera or screen video going to the call: its Stop stays on every page.
+	const video = $derived($voiceVideoState);
+	const videoOn = $derived(active && video.phase !== 'off');
+	const videoLabel = $derived(video.phase === 'requesting' ? 'Cancel video request' : video.source === 'screen' ? 'Stop sharing screen' : 'Stop camera');
 
 	const popout = desktop?.voiceCall ?? null;
 	const nativeCall = nativeCallControls();
@@ -134,12 +140,17 @@
 		poppedOut = (await popout.open(snapshot()).catch(() => false)) === true;
 	}
 
+	function bringBack() {
+		// Don't depend on a closed event from a window that may already be gone.
+		poppedOut = false;
+		popout?.close();
+	}
+
 	// Keep the popped-out window in step with the call; close it when the call ends.
 	$effect(() => {
 		if (!popout || !poppedOut) return;
 		if (!active) {
-			popout.close();
-			poppedOut = false;
+			bringBack();
 			return;
 		}
 		popout.update(snapshot());
@@ -185,6 +196,12 @@
 	});
 </script>
 
+{#snippet videoStop()}
+	<button class="video-stop" class:confirmed={video.phase === 'sharing'} aria-label={videoLabel} title={videoLabel} onclick={stopVideo}>
+		{#if video.source === 'screen'}<ScreenShareOff size={18} />{:else}<VideoOff size={18} />{/if}<span class="video-stop-text">Stop</span>
+	</button>
+{/snippet}
+
 {#snippet bar()}
 	<aside class="active-call" class:dragging aria-label="Active voice call" data-testid="active-voice-call-bar" bind:this={card}>
 		<button
@@ -201,6 +218,7 @@
 			<span><strong class:mic-problem={micProblem}>{label}</strong><span class="owner">{title}</span></span>
 			<ArrowUpRight size={16} />
 		</button>
+		{#if videoOn}{@render videoStop()}{/if}
 		<button aria-label={call.micMuted ? 'Unmute microphone' : 'Mute microphone'} aria-pressed={call.micMuted} onclick={toggleMic}>
 			{#if call.micMuted}<MicOff size={18} />{:else}<Mic size={18} />{/if}
 		</button>
@@ -208,6 +226,8 @@
 			<button aria-label={call.agentMuted ? 'Unmute speaker' : 'Mute speaker'} aria-pressed={call.agentMuted} onclick={toggleAgent}>
 				{#if call.agentMuted}<VolumeX size={18} />{:else}<Volume2 size={18} />{/if}
 			</button>
+		{:else if call.status === 'live'}
+			<PcSoundButton />
 		{/if}
 		{#if popout}
 			<button aria-label="Pop out call controls" title="Keep the call controls on top of other apps" onclick={popOut}><PictureInPicture2 size={18} /></button>
@@ -221,7 +241,15 @@
 	</aside>
 {/snippet}
 
-{#if visible && call.sessionId}
+{#if active && poppedOut}
+	<NotificationSlot order={DOCK_ORDER.voiceCall}>
+		<div class="pinned-actions">
+			<!-- The pop-out has no video controls. Keep Stop within reach outside the call dock. -->
+			{#if videoOn && away}{@render videoStop()}{/if}
+			<button class="recover" onclick={bringBack}><Undo2 size={16} /> Bring call controls back</button>
+		</div>
+	</NotificationSlot>
+{:else if visible && call.sessionId}
 	<!-- The area a moved bar may cover: below the desktop title strip and inside the phone's safe areas. -->
 	<div class="call-bounds" bind:this={bounds} aria-hidden="true"></div>
 	{#if position}
@@ -235,6 +263,9 @@
 	/* Placed by the notification dock (#1823) until moved: it used to sit 12px from the window top, inside the desktop title bar's drag strip. */
 	.active-call { display: flex; align-items: center; gap: 4px; max-width: 100%; padding: 6px; border: 1px solid var(--primary); border-radius: var(--radius); background: var(--background); color: var(--foreground); box-shadow: var(--shadow-l); }
 	button { display: flex; align-items: center; justify-content: center; flex-shrink: 0; min-width: 40px; min-height: 40px; padding: 8px; border: 0; border-radius: var(--radius); background: transparent; color: inherit; cursor: pointer; }
+	.pinned-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; max-width: 100%; }
+	.pinned-actions .video-stop { background: var(--background); box-shadow: var(--shadow-l); }
+	.recover { gap: 6px; padding: 8px 12px; background: var(--background); color: var(--foreground); border: 1px solid var(--primary); box-shadow: var(--shadow-l); }
 	button:hover, button[aria-pressed='true'] { background: var(--muted); }
 	button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 	.grip { min-width: 28px; padding: 8px 2px; color: var(--muted-foreground); cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
@@ -248,6 +279,8 @@
 	.put-back { min-width: 32px; color: var(--muted-foreground); }
 	.put-back:hover { color: var(--foreground); }
 	.end { color: var(--destructive); }
+	.video-stop { gap: 4px; color: var(--destructive); border: 1px solid color-mix(in oklab, var(--destructive) 40%, var(--border)); font-size: 12px; }
+	.video-stop.confirmed { border-color: var(--destructive); }
 	.mic-problem { color: var(--warning); }
 
 	/* Moved by the user. The fraction is of the free space: CSS keeps the card

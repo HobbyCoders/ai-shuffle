@@ -35,8 +35,8 @@
 	import RangeField from '../rows/RangeField.svelte';
 	import ExpandToggle from '../rows/ExpandToggle.svelte';
 	import CallPromptsEditor from './editors/CallPromptsEditor.svelte';
-	import { CODEX_VOICE_MODEL, SUPERGROK_VOICE_MODEL } from '$lib/constants/voice-engines';
-	import { maxCallMinutesFromInput, NO_CALL_LIMIT, voiceModelLabel, type VoiceEngine } from '$lib/api/voice';
+	import { CODEX_12_VOICE_MODEL, CODEX_VOICE_MODEL, isCodexVoiceModel, SUPERGROK_VOICE_MODEL } from '$lib/constants/voice-engines';
+	import { maxCallMinutesFromInput, NO_CALL_LIMIT, voiceModelLabel, type VoiceEngine, type VoiceSettingsUpdate } from '$lib/api/voice';
 	import { VoicePreview, VoiceState } from './voice-state.svelte';
 	import { voiceVolume, setVoiceVolume, MAX_VOICE_VOLUME } from '$lib/services/voiceVolume';
 	import './editors/editors.css';
@@ -82,30 +82,63 @@
 	 * reported for the selected engine only, as a sanitized reason. Its states
 	 * are plain helper text, not warnings.
 	 */
-	const chatgpt = $derived(s?.voice_model === CODEX_VOICE_MODEL);
+	const chatgpt = $derived(isCodexVoiceModel(s?.voice_model));
 	const chatgptLabel = voiceModelLabel(CODEX_VOICE_MODEL);
 	const chatgptUnavailable = $derived(chatgpt && details?.available === false);
 	const chatgptReason = $derived(details?.unavailable_reason || "ChatGPT voice isn't ready yet.");
 	/**
 	 * Grok voice on a connected SuperGrok login (provider_type "grok"). Selecting
-	 * it is the opt-in; it never runs on an xAI API key and has no samples.
+	 * it is the opt-in; it never runs on an xAI API key.
 	 */
 	const supergrok = $derived(s?.voice_model === SUPERGROK_VOICE_MODEL);
 	const supergrokLabel = voiceModelLabel(SUPERGROK_VOICE_MODEL);
-	/** Engines funded by a subscription login: no voice samples. */
 	const loginEngine = $derived(chatgpt || supergrok);
 	/**
-	 * The server lists the engines it offers now (GPT-Live-1.1 only once the
-	 * selected OpenAI key can use it). Older servers send no list.
+	 * The server lists the engines it offers now (GPT-Live-1.1 and 1.2 each only
+	 * once the selected OpenAI key can use it). Older servers send no list.
 	 */
 	const voiceEngineProviders: Record<string, string> = {
 		openai: 'OpenAI API key', xai: 'xAI API key', chatgpt: 'ChatGPT subscription', grok: 'SuperGrok'
 	};
 	// The existing engine contract on workers too old to return funding metadata.
 	const legacyVoiceFunding: Record<string, string> = {
-		'gpt-live-1': 'openai', 'gpt-live-1.1': 'openai', 'grok-voice-latest': 'xai',
-		[SUPERGROK_VOICE_MODEL]: 'grok', [CODEX_VOICE_MODEL]: 'chatgpt'
+		'gpt-live-1': 'openai', 'gpt-live-1.1': 'openai', 'gpt-live-1.2': 'openai', 'grok-voice-latest': 'xai',
+		[SUPERGROK_VOICE_MODEL]: 'grok', [CODEX_VOICE_MODEL]: 'chatgpt', [CODEX_12_VOICE_MODEL]: 'chatgpt'
 	};
+	const fundingOf = (id: string | undefined): string | undefined =>
+		id ? (s?.voice_engines?.find((e) => e.id === id)?.funding ?? legacyVoiceFunding[id]) : undefined;
+	/**
+	 * A version change in the same funding family (GPT Live 1 / 1.1 / 1.2 on an
+	 * API key, or the two ChatGPT subscription versions) leaves out the provider,
+	 * so the server keeps a pin that can fund the new engine. Changing family
+	 * clears it, as before.
+	 */
+	function selectEngine(model: string) {
+		const family = fundingOf(model);
+		const sameFamily = !!family && family === fundingOf(s?.voice_model);
+		void saveSelection(sameFamily ? { voice_model: model } : { voice_model: model, voice_provider_id: null });
+	}
+	/**
+	 * Voice, engine and login changes in flight. Until one settles, the page
+	 * still holds the old selection, so its sample stops and Play waits: a
+	 * sample never plays a voice the picker no longer shows. Other saves leave
+	 * Play alone. Resolves false on a failed save, which restores the picker.
+	 */
+	let selectionSaves = $state(0);
+	async function saveSelection(patch: VoiceSettingsUpdate): Promise<boolean> {
+		preview.stop();
+		selectionSaves += 1;
+		try {
+			return await voice.save(patch);
+		} finally {
+			selectionSaves -= 1;
+		}
+	}
+	/** Also refuses a click dispatched at the disabled button. */
+	function toggleSample() {
+		if (!s || !sampleAvailable || selectionSaves > 0) return;
+		void preview.toggle(s.voice_voice, s.voice_model, effectiveProvider?.id);
+	}
 	const engineCatalog = $derived.by(() => {
 		const listed: VoiceEngine[] = s?.voice_engines?.length ? [...s.voice_engines] : [
 			{ id: 'gpt-live-1', label: 'GPT Live 1' },
@@ -145,6 +178,17 @@
 		const pinned = providers.find((p) => p.id === s?.voice_provider_id);
 		if (pinned) return pinned;
 		return [...providers].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))[0];
+	});
+
+	const sampleAvailable = $derived(!!details && (!loginEngine || (
+		!!effectiveProvider && !chatgptUnavailable && details.voices.some((v) => v.id === s?.voice_voice)
+	)));
+	// A reset or settings refresh can change the selection without a picker event.
+	const sampleSelection = $derived(JSON.stringify([effectiveProvider?.id, s?.voice_model, s?.voice_voice, sampleAvailable]));
+	$effect(() => {
+		sampleSelection;
+		preview.stop();
+		preview.error = '';
 	});
 
 	const promptsEdited = $derived.by(() => {
@@ -256,11 +300,11 @@
 			id="voice.engine"
 			hint={engineHint}
 			value={s?.voice_model}
-			onReset={() => voice.save({ voice_model: 'gpt-live-1', voice_provider_id: null })}
+			onReset={() => saveSelection({ voice_model: 'gpt-live-1', voice_provider_id: null })}
 			expanded={chatgptHelp ? chatgptNote : supergrokNeedsLogin ? supergrokConnect : undefined}
 		>
 			<ModelPicker value={s?.voice_model ?? 'gpt-live-1'} catalogOverride={engineCatalog} formSelect allowCustom={false} disabled={locked}
-				onSelect={(model) => { preview.stop(); void voice.save({ voice_model: model, voice_provider_id: null }); }} />
+				onSelect={selectEngine} />
 		</SettingRow>
 		<SettingRow
 			label="Voice access"
@@ -271,29 +315,19 @@
 		<SettingRow
 			id="voice.voice"
 			dim={!callsOn}
-			hint={loginEngine ? 'No samples for this engine' : undefined}
+			hint={loginEngine ? 'Samples use your subscription' : undefined}
 			value={s?.voice_voice}
-			onReset={() => voice.save({ voice_voice: chatgpt ? 'cove' : grok || supergrok ? 'eve' : defaultOf<string>('voice.voice') })}
+			onReset={() => saveSelection({ voice_voice: chatgpt ? 'cove' : grok || supergrok ? 'eve' : defaultOf<string>('voice.voice') })}
 		>
-			{#if s?.voice_voice && loginEngine}
-				<!-- The server has no samples for subscription engines; say so instead of failing on click. -->
-				<button
-					type="button"
-					class="st-btn ghost icon"
-					aria-label="Samples are not available for {chatgpt ? chatgptLabel : supergrokLabel}"
-					title={details?.preview_note || 'Samples are not available for this engine.'}
-					disabled
-				>
-					<Play />
-				</button>
-			{:else if s?.voice_voice}
+			{#if s?.voice_voice}
 				<button
 					type="button"
 					class="st-btn ghost icon"
 					aria-label={preview.playing === s.voice_voice ? `Stop ${voiceLabel} sample` : `Play ${voiceLabel} sample`}
 					aria-pressed={preview.playing === s.voice_voice}
-					disabled={!details}
-					onclick={() => s && preview.toggle(s.voice_voice, s.voice_model)}
+					title={details?.preview_note || undefined}
+					disabled={!sampleAvailable || selectionSaves > 0}
+					onclick={toggleSample}
 				>
 					{#if preview.playing === s.voice_voice && preview.loading}<LoaderCircle class="st-spin-icon" />{:else if preview.playing === s.voice_voice}<Square />{:else}<Play />{/if}
 				</button>
@@ -304,10 +338,7 @@
 				options={voiceOptions}
 				width={180}
 				disabled={locked || !details}
-				onchange={(id) => {
-					preview.stop();
-					void voice.save({ voice_voice: id });
-				}}
+				onchange={(id) => saveSelection({ voice_voice: id })}
 			/>
 			{:else}
 				<ValueText value={unavailable} />
@@ -344,7 +375,7 @@
 					options={providers.map((p) => ({ value: p.id, label: p.name }))}
 					width={220}
 					disabled={locked}
-					onchange={(id) => voice.save({ voice_provider_id: id })}
+					onchange={(id) => saveSelection({ voice_provider_id: id })}
 				/>
 			{:else if effectiveProvider}
 				<LinkValue

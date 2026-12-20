@@ -58,13 +58,12 @@ ROW_CHECK_INTERVAL = 5.0
 # The caller has not heard the reply, even when the voice already acknowledged
 # the request: an acknowledgement ("Added.") must never stand in for it, and the
 # voice must not add claims of its own ("It'll ship with the next batch", #768).
-RESULT_NOTE = ("Done, and the caller has not heard this reply. Tell every point now in the first person: "
-               "the outcome, what changed, what they must do, any question or next step. Never shorten it to "
-               "an acknowledgement; add nothing it does not say. Your reply: ")
-MILESTONE_NOTE = ("A milestone; you now wait on background work (a review, CI or a job), and the caller has not "
-                  "heard this reply. Tell every point now in the first person, with any question or next step "
-                  "and what you wait on. Never shorten it to an acknowledgement; add nothing it does not say. "
-                  "Your reply so far: ")
+# Keep the framing short so a conversational reply and its closing question
+# fit together in a single Live append, including the quoted-data label.
+RESULT_NOTE = ("The caller hasn't heard this. Briefly give the result in first person, not just an OK. "
+               "Keep caveats, required actions and questions. Add nothing. Your reply: ")
+MILESTONE_NOTE = ("The caller hasn't heard this. Briefly say what you did and what you're waiting for. "
+                  "Keep caveats, required actions and questions. Add nothing. Your reply so far: ")
 # Interim text from a turn that is still running. Framed as unfinished, so the
 # voice never tells the caller a passing remark as the conclusion (#732).
 PROGRESS_NOTE = ("What you are doing now, still unfinished and not a result. If the caller asks, say in your "
@@ -107,14 +106,14 @@ def note_kind(content: str) -> str:
     for prefix in (SPOKEN_NOTE_PREFIX, NOTE_PREFIX):
         text = text.removeprefix(prefix)
     for kind, lead in (("result", RESULT_NOTE), ("milestone", MILESTONE_NOTE), ("progress", SPOKEN_PROGRESS_NOTE),
-                       ("status", STATUS_NOTE), ("question", "You stopped to ask the caller a question"),
+                       ("status", STATUS_NOTE), ("question", SCREEN_QUESTION),
                        ("task", "A background task you started"), ("failed", "Your work on the request stopped")):
         if text.startswith(lead):
             return kind
     return "other"
 
 
-# A chat turn's final reply is read to the caller in full, up to this many
+# The voice gets the full reply to draw on, up to this many
 # UTF-8 bytes of speakable text: several short paragraphs. Longer replies keep
 # their opening and their closing question, and point to the chat for the rest.
 SPEECH_MAX_BYTES = 1600
@@ -335,6 +334,11 @@ def streamed_text(session_id: str, turn_id: str, upto_seq: int) -> str:
     return text
 
 
+# Unlike conversational decisions, real forms (including blocking MCP
+# elicitation) still need the original interaction answered in chat.
+SCREEN_QUESTION = "A question needs a response in chat. "
+
+
 def question_note(request: dict, limit: int = 900) -> str:
     """The text of an on-screen question card, for the voice to read out.
 
@@ -342,6 +346,10 @@ def question_note(request: dict, limit: int = 900) -> str:
     owner sees on the card.
     """
     request = request if isinstance(request, dict) else {}
+    from app.core.voice_approval import needs_screen
+
+    if needs_screen(request) or needs_screen({"tool_input": request}):
+        return ""
     questions = request.get("questions")
     if not isinstance(questions, list) or not questions:
         single = request.get("question") or request.get("message") or request.get("prompt")
@@ -510,7 +518,7 @@ class VoiceProgress:
             return status_text
         if self.last_was_milestone or chat == "waiting_on_background":
             return status_text + " Your last update to the caller, sent before you began waiting on background work: " + self.last_result
-        return status_text + " Your last reply to the caller, which may be waiting on their answer: " + self.last_result
+        return status_text + " Last reply for context only. Don't repeat the question: " + self.last_result
 
     @property
     def active_count(self):
@@ -663,6 +671,10 @@ class VoiceProgress:
                 self.text[tid] = (p.get("content") or "")[:TEXT_MAX_CHARS]
         elif kind == "tool.use":
             text = excerpt(self.text.pop(tid, ""))
+            # Only the final reply asks the caller. A preamble before the
+            # redirected tool must not become a second spoken question.
+            if p.get("name") in {"AskUser", "AskUserQuestion"}:
+                return
             if text:
                 self.note("chat", PROGRESS_NOTE + text)
                 self.latest_progress = text
@@ -732,15 +744,11 @@ class VoiceProgress:
             # With a desk, the voice asks it and the caller's own voice answers.
             if self.approvals is not None and p.get("kind") == "permission" and p.get("request_id"):
                 self.offer({**(p.get("request") or {}), "request_id": p.get("request_id")})
-            elif p.get("kind") != "permission" and question_note(p.get("request") or {}):
-                # Read the question itself: "check the chat" alone left the
-                # caller not knowing what was asked or that work had stopped.
-                self.note("interaction:" + str(p.get("interaction_id")),
-                          "You stopped to ask the caller a question on screen, and the work waits for the answer. "
-                          "Ask the question and give its options, then say they can answer it on screen. "
-                          "The question: " + question_note(p.get("request") or {}), urgent=True)
-            elif self.approvals is not None:
-                self.note("interaction:" + str(p.get("interaction_id")), "A question for the caller waits on screen. Tell them in one sentence to check the chat.", urgent=True)
+            elif p.get("kind") != "permission":
+                question = question_note(p.get("request") or {})
+                detail = ("Explain the question and options once. Don't take a spoken answer: " + question
+                          if question else "Tell the caller once to check it there. Don't read it aloud.")
+                self.note("interaction:" + str(p.get("interaction_id")), SCREEN_QUESTION + detail, urgent=True)
             else:
                 self.note("interaction:" + str(p.get("interaction_id")), "The work needs the caller's " + ("approval" if p.get("kind") == "permission" else "answer") + " on screen. Tell them in one sentence to check the request in chat.", urgent=True)
         elif kind in {"interaction.answered", "interaction.expired"}:

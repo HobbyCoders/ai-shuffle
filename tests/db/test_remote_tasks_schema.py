@@ -1,12 +1,43 @@
-"""remote_tasks.init_schema runs on every use, from concurrent threads.
-
-An upgraded worker's first burst of remote Task starts all find the newer
-columns missing at once; each must still succeed, and the columns are added
-exactly once.
-"""
+"""Remote Task schema creation, upgrades and idle sweep costs."""
+import sqlite3
 import threading
 
 from app.db import remote_tasks
+from tests.pg_shim import ShimConnection
+
+
+def test_fresh_schema_matches_startup(bare_db):
+    def schema(db):
+        # Includes constraints and indexes, not just the column names.
+        return [tuple(row) for row in db.execute(
+            "SELECT type, name, sql FROM sqlite_master WHERE tbl_name IN "
+            "('remote_tasks','remote_task_children','remote_task_never_started') ORDER BY name"
+        )]
+
+    standalone = sqlite3.connect(":memory:")
+    standalone.row_factory = sqlite3.Row
+    try:
+        remote_tasks.init_schema(ShimConnection(standalone))
+        assert schema(standalone) == schema(bare_db)
+    finally:
+        standalone.close()
+
+
+def test_idle_sweeps_only_read_their_rows(mock_db):
+    remote_tasks.init_schema()
+    statements = []
+    mock_db.set_trace_callback(statements.append)
+    try:
+        assert remote_tasks.running_children() == []
+        assert remote_tasks.due_reports() == []
+        assert remote_tasks.tracked_dispatches() == []
+        assert remote_tasks.unfinished_never_started() == []
+        assert remote_tasks.pending_stops() == []
+    finally:
+        mock_db.set_trace_callback(None)
+    assert len(statements) <= 5
+    assert all(sql.startswith("SELECT") for sql in statements)
+
 
 # remote_task_children as it shipped, before the S8 and scope columns.
 _OLD_CHILDREN = """CREATE TABLE remote_task_children (

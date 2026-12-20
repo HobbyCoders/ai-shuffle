@@ -212,8 +212,9 @@ def test_collect_workers_reads_self_and_peers(monkeypatch):
                         lambda: {"channel": "edge", "phase": "available", "version": "b" * 12})
     states = {"pc": {"revision": "c" * 40, "app_version": "1.1", "channel": "stable", "phase": "idle"},
               "old": {"phase": "idle"}}
-    with patch("app.core.update_workers._peer_status_for", new=AsyncMock(side_effect=lambda d, fresh: states[d])):
+    with patch("app.core.update_workers._peer_status_for", new=AsyncMock(side_effect=lambda d, fresh: states[d])) as status:
         rows = asyncio.run(ds.collect_workers())
+        status.assert_any_await("pc", fresh=True)
     me, pc, off, old = rows
     assert me["label"] == "ServerWorker" and me["revision"] == "a" * 40 and me["offered"] == "b" * 12
     assert pc["revision"] == "c" * 40 and pc["channel"] == "stable" and pc["app_version"] == "1.1"

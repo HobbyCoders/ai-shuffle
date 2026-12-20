@@ -65,6 +65,33 @@ def test_offer_is_encrypted_hash_only_and_retries_reuse_it(monkeypatch):
     assert pending['secret'] not in json.dumps(first)
 
 
+@pytest.mark.asyncio
+async def test_unlinked_worker_waits_for_an_offer(monkeypatch):
+    clock = 0
+    checks = Mock(wraps=managed._credentials)
+    monkeypatch.setattr(managed, '_credentials', checks)
+    monkeypatch.setattr(managed, 'time', SimpleNamespace(monotonic=lambda: clock, time=managed.time.time))
+    monkeypatch.setattr(managed, '_wake', 0)
+    offer_at = None
+
+    async def tick(seconds):
+        nonlocal clock, offer_at
+        clock += seconds
+        if offer_at is not None:
+            assert clock - offer_at <= 3
+            assert checks.call_count == 2
+            raise asyncio.CancelledError()
+        if clock >= 30:
+            assert checks.call_count == 1
+            offer_at = clock
+            _, calls = offer(monkeypatch)
+            calls.return_value = {'status': 'pending'}
+
+    monkeypatch.setattr(managed.asyncio, 'sleep', tick)
+    with pytest.raises(asyncio.CancelledError):
+        await managed.supervise()
+
+
 def test_no_connection_before_phone_approval(monkeypatch):
     pending, calls = offer(monkeypatch)
     calls.return_value = {'status': 'pending'}

@@ -19,11 +19,10 @@ another session" instead of "not found".
 
 import asyncio
 import json
-from unittest.mock import patch
 
 import pytest
 
-from tests.mcp.tool_helpers import tool_result_json
+from tests.mcp.tool_helpers import builtin_tools_by_name, tool_result_json
 
 
 PARENT = "s-parent"
@@ -32,21 +31,7 @@ STRANGER = "s-stranger"
 
 
 def _handlers(session_id=PARENT):
-    import app.mcp.inproc as sdk
-
-    from app.mcp import builtin_tools
-
-    captured = {}
-    real_create = sdk.create_tool_server
-
-    def _spy(name, version, tools):
-        captured["tools"] = tools
-        return real_create(name=name, version=version, tools=tools)
-
-    with patch.object(sdk, "create_tool_server", side_effect=_spy):
-        builtin_tools.create_builtin_tools_server(session_id=session_id)
-
-    return {tool.name: tool for tool in captured["tools"]}
+    return builtin_tools_by_name(session_id)
 
 
 def _call(name, args, session_id=PARENT):

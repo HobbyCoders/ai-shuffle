@@ -134,6 +134,11 @@
     "reason": "Mark agent children with the managing worker identity",
     "base_settings": false
   },
+  "AI_SHUFFLE_PERF_ASSET_CACHE": {
+    "kind": "internal",
+    "reason": "Default-on rollback switch for the year-long Cache-Control header on content-hashed UI files (_app/immutable/); 0/false/off/no sends the previous headers. It cannot revoke files a browser already cached.",
+    "base_settings": false
+  },
   "AI_SHUFFLE_PERF_BRIDGE_DEFER": {
     "kind": "internal",
     "reason": "Temporary legacy behaviour reader; DEFAULT migration deferred: Defer non-core bridge tools behind tool discovery",
@@ -178,6 +183,11 @@
     "kind": "internal",
     "reason": "Supervisor-only dependency-cache rollback switch; source signatures, runtime checks and per-revision app code remain mandatory."
   },
+  "AI_SHUFFLE_PERF_GH_AUTH_BACKGROUND": {
+    "kind": "internal",
+    "reason": "Default-on rollback switch for refreshing the prompt's cached gh sign-in answer off the turn path (an expired signed-in answer is served while one background refresh runs, started at turn entry); 0/false/off makes the options build wait for gh auth status on every expired answer again and drops the turn-entry prefetch.",
+    "base_settings": false
+  },
   "AI_SHUFFLE_PERF_LAZY_CONNECTORS": {
     "kind": "internal",
     "reason": "Temporary process-start rollback switch for SDK-free connector discovery; restores eager connector and optional SDK imports while the startup optimization is validated",
@@ -192,6 +202,11 @@
     "reason": "Temporary legacy behaviour reader; DEFAULT migration deferred: Reuse native HTTP clients instead of rebuilding them per operation",
     "target_pr": 2,
     "base_settings": true
+  },
+  "AI_SHUFFLE_PERF_PYTEST_PROBE_ONCE": {
+    "kind": "internal",
+    "reason": "Default-on rollback switch for remembering a working pytest console script per process (keyed by path and file identity; failures are never remembered) and prewarming that probe at turn entry; 0/false/off runs pytest --version for every workspace-facts card again and drops the prewarm.",
+    "base_settings": false
   },
   "AI_SHUFFLE_PERF_RESOURCE_WAKE": {
     "kind": "internal",
@@ -2186,6 +2201,21 @@
     "reason": "Serialized trusted runner roots for agent isolation",
     "base_settings": false
   },
+  "SHUFFLE_CAPTURE_DIST": {
+    "kind": "internal",
+    "reason": "The desktop camera test points its Electron child at the compiled desktop code under test.",
+    "base_settings": false
+  },
+  "SHUFFLE_CAPTURE_PROFILE": {
+    "kind": "internal",
+    "reason": "The desktop camera test gives its Electron child a disposable user data directory so it never uses a real profile.",
+    "base_settings": false
+  },
+  "SHUFFLE_CAPTURE_REPORT": {
+    "kind": "internal",
+    "reason": "The desktop camera test passes its Electron child the temporary JSON path for permission check results.",
+    "base_settings": false
+  },
   "SHUFFLE_CHANNEL_DIR": {
     "kind": "internal",
     "reason": "Existing internal build/test protocol or source identifier (not a deployment option); conservative literal scan baseline.",
@@ -2312,6 +2342,11 @@
   "SHUFFLE_DEV_FAKE_VOICE_URL": {
     "kind": "internal",
     "reason": "Dev-loop launcher's loopback fake realtime voice provider; voice calls use it only for a bare loopback ws:// URL on a launcher-marked disposable preview data directory, never inherited from the worker",
+    "base_settings": false
+  },
+  "SHUFFLE_DEV_FAKE_VOICE_RTC_URL": {
+    "kind": "internal",
+    "reason": "Dev-loop launcher's loopback fake GPT Live WebRTC answerer; GPT-Live-1.2 calls post to it only for a bare loopback http:// URL on a launcher-marked disposable preview data directory, and a dev instance without it never uses WebRTC, never inherited from the worker",
     "base_settings": false
   },
   "SHUFFLE_DEV_REMOTES_DIR": {

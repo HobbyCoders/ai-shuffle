@@ -135,7 +135,7 @@ export class VoiceState {
 }
 
 /**
- * Plays a short sample of a GPT Live voice. One sample at a time; each
+ * Plays a short sample from the selected provider. One sample at a time; each
  * downloaded sample is reused until the page unmounts. Playing never changes
  * the selected voice.
  */
@@ -165,7 +165,7 @@ export class VoicePreview {
 	}
 
 	/** Play `voice`, or stop it when it is the one playing. */
-	async toggle(voice: string, model = 'gpt-live-1'): Promise<void> {
+	async toggle(voice: string, model = 'gpt-live-1', providerId?: string): Promise<void> {
 		const stopping = this.playing === voice;
 		this.stop();
 		this.error = '';
@@ -177,11 +177,11 @@ export class VoicePreview {
 		const player = new Audio();
 		this.#audio = player;
 		try {
-			const key = `${model}:${voice}`;
+			const key = JSON.stringify([providerId, model, voice]);
 			let url = this.#samples.get(key);
 			if (!url) {
 				this.loading = true;
-				const blob = await previewVoice(voice, controller.signal, model);
+				const blob = await previewVoice(voice, controller.signal, model, providerId);
 				if (!this.#current() || controller.signal.aborted) return;
 				url = URL.createObjectURL(blob);
 				this.#samples.set(key, url);

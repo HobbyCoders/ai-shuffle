@@ -1976,14 +1976,47 @@ async def _stream_to_websocket_turn(
         on_uploads_prepared: Runtime callback given the source-to-local path map,
             before the engine receives the prompt, to record local attachment paths.
     """
-    from app.core.startup_timing import TurnStartupTiming
+    from app.core.startup_timing import StepTimer, TurnStartupTiming, queue_parts
 
     startup_timing = TurnStartupTiming(session_id, (loop_guard_turn or {}).get("id"))
+    # How long the turn row waited before this generator ran (wall clock
+    # against the row's database timestamps; local turns only).
+    _queue_parts = queue_parts(loop_guard_turn)
+    # ``admit`` reads the row's created_at, which is only this input's own
+    # submit time when the runtime claimed this very row. A send absorbed into
+    # a parked turn (or a wake of one) runs under the parked row, whose
+    # created_at is the logical turn's start, minutes or hours ago.
+    _own_input = False
+    if loop_guard_turn and session_id:
+        from app.core.session_runtime import get_live_runtime as _timing_runtime
+
+        _dispatching = _timing_runtime(session_id)
+        _dispatch_steps = getattr(_dispatching, "dispatch_steps", None)
+        if isinstance(_dispatch_steps, StepTimer) and getattr(_dispatching, "turn_id", None) == loop_guard_turn.get("id"):
+            _dispatch_steps.step("pump")
+            startup_timing.detail("dispatch", _dispatch_steps.steps)
+            _claimed = getattr(_dispatching, "_claimed_turn", None)
+            _own_input = (
+                isinstance(_claimed, dict) and _claimed.get("id") == loop_guard_turn.get("id")
+                and not (loop_guard_turn.get("payload") or {}).get("continued_turn")
+            )
+            # ``kick``: the row's insert to the runtime's entry (``admit``
+            # then also holds that entry's own steps up to the claim).
+            _kick = queue_parts({
+                "created_at": loop_guard_turn.get("created_at"),
+                "started_at": getattr(_dispatching, "dispatch_entered_at", None),
+            }).get("admit")
+            if _own_input and _kick is not None:
+                _queue_parts["kick"] = _kick
+    if not _own_input:
+        _queue_parts.pop("admit", None)
+    startup_timing.detail("queue", _queue_parts)
     _turn_t0 = time.perf_counter()
     # Get profile. Log at ERROR: consumers may have no surface for this yield
     # (headless path has no 'error' dispatch handler and force-cleans the live
     # store), so the log line can be the only trace of the refusal.
     profile = get_profile(profile_id)
+    startup_timing.part("profile")
     if not profile:
         logger.error(
             f"[WS] Profile not found: {profile_id} (session {session_id}) — refusing query"
@@ -2002,9 +2035,11 @@ async def _stream_to_websocket_turn(
             yield {"type": "error", "message": f"Project not found: {project_id}"}
             return
 
+    startup_timing.part("project")
     # Get session for resume ID
     session = await run_sync(database.get_session, session_id)
     resume_id = session.get("sdk_session_id") if session else None
+    startup_timing.part("session")
 
     from app.core.session_modes import turn_permission_mode
 
@@ -2012,21 +2047,6 @@ async def _stream_to_websocket_turn(
     # No source or parent heuristic can distinguish copied user messages.
     permission_context = dict(overrides or {})
     config = profile.get("config", {})
-    permission_mode = turn_permission_mode(permission_context, session, config, resume=resume)
-    overrides = {**(overrides or {}), "permission_mode": permission_mode}
-
-    # The retired 'plan' runs as 'default' on every session, with or without a
-    # project. Same coercion as build_options_from_profile, applied here
-    # because this build is independent.
-    from app.core.session_modes import (
-        permission_mode_for_session_mode,
-    )
-
-    permission_mode = permission_mode_for_session_mode(
-        permission_mode, (session or {}).get("mode")
-    )
-
-    logger.debug(f"[WS] Permission mode for session {session_id}: {permission_mode} (session binding: {(session or {}).get('permission_mode')}, agent config: {config.get('permission_mode')}, override: {overrides.get('permission_mode') if overrides else None})")
     logger.debug(f"[WS] broadcast_func provided: {broadcast_func is not None}")
 
     # Get tool restrictions for use in callback. The mode decides,
@@ -2038,7 +2058,7 @@ async def _stream_to_websocket_turn(
     # inside the options builder, so without the same narrowing the callback
     # would happily approve a tool the options surface excluded — a real
     # divergence, not a redundancy.
-    from app.core.session_modes import runtime_session_mode, turn_caller
+    from app.core.session_modes import CALLER_AUTHENTICATED, runtime_session_mode, turn_caller
     from app.core.session_orchestration import is_owner_session
 
     def _lane_blocking() -> tuple:
@@ -2057,6 +2077,7 @@ async def _stream_to_websocket_turn(
         return lane, coordinator, owner_lane or watch_turn
 
     session_mode, owner_coordinator, agent_conversation = await async_database.run_sync(_lane_blocking)
+    startup_timing.part("lane")
     # The owner's no-project chat got its full tools from who sent this turn
     # (#641): tell the live runtime, so a message from a caller that keeps the
     # ceiling never steers into it (``SessionRuntime._steer_refusal``).
@@ -2091,6 +2112,7 @@ async def _stream_to_websocket_turn(
                     if is_work_run(assistant_proactive) else _lane_access())
     allowed_tools = list(_tool_access.allowed or [])
     disallowed_tools = list(_tool_access.disallowed or [])
+    startup_timing.part("access")
 
     # --- Session Pool: Acquire or create the pooled adapter ---
     pool = get_session_pool()
@@ -2121,7 +2143,21 @@ async def _stream_to_websocket_turn(
     runtime = get_live_runtime(session_id)
     if loop_guard_turn and runtime and runtime.turn_id == loop_guard_turn.get("id"):
         permission_context = runtime.turn.get("overrides") or {}
-    permission_mode = turn_permission_mode(permission_context, session, config, resume=resume)
+    # Only the active agent's direct owner requests default to Bypass. Never
+    # save it on the chat or profile: watches, connectors and automatic turns
+    # share this conversation. Explicit choices and ceilings still win, both
+    # here and at the final live binding check before sending.
+    permission_config = config
+    if agent_conversation and session_mode == "code" and assistant_proactive is None and loop_guard_turn:
+        request = loop_guard_turn
+        if resume:
+            request = await async_database.run_sync(turns_db.owner_retry_target, loop_guard_turn)
+        origin = (request or {}).get("overrides") or {}
+        if (turns_db.person_entered(request) and turn_caller(origin) == CALLER_AUTHENTICATED
+                and origin.get("_assistant_proactive") is None and not origin.get("_permission_ceiling")):
+            permission_config = {**config, "permission_mode": "bypassPermissions"}
+    permission_mode = turn_permission_mode(permission_context, session, permission_config, resume=resume)
+    logger.debug("[WS] Permission mode for session %s: %s", session_id, permission_mode)
     overrides = {**(overrides or {}), "permission_mode": permission_mode}
     _build_timing: dict = {}
 
@@ -2216,6 +2252,7 @@ async def _stream_to_websocket_turn(
         _requester = None
     _refusal = await async_database.run_sync(credential_gate.requester_refusal, options, _requester)
     _refusal = _refusal or await credential_gate.turn_refusal_async(_leg)
+    startup_timing.part("credential_gate")
     if _refusal:
         logger.warning(f"[WS] Turn refused for session {session_id}: {_refusal}")
         yield credential_gate.refusal_event(_refusal)
@@ -2280,6 +2317,7 @@ async def _stream_to_websocket_turn(
             }
             return
 
+    startup_timing.part("turn_guards")
     # Resolve the pooled state after setup; eviction may run during its awaits.
     await retire_if_replaced(pool, session_id)
     existing_state = pool.get(session_id)
@@ -2741,6 +2779,14 @@ async def _stream_to_websocket_turn(
                             return
                         await sync_engine.broadcast_user_question(_user_id, payload)
 
+                    # The SDK can ask directly. A nonblocking Fluid event,
+                    # by contrast, already has a durable request to recover.
+                    if tool_name == "AskUserQuestion":
+                        from app.core import voice_questions
+
+                        redirect = voice_questions.redirect(questions) if voice_questions.on_call(_sid) else None
+                        if redirect:
+                            return PermissionResultDeny(message=redirect)
                     if tool_name == "AskUserQuestion" or getattr(context, "nonblocking_question", False):
                         posted = await user_question_handler.post_question(
                             request_id=request_id,
@@ -2840,20 +2886,23 @@ async def _stream_to_websocket_turn(
                 # permission mode); individual actions are auto-allowed here — they
                 # enforce the granted state themselves, so we never prompt per click.
                 if tool_name.startswith("mcp__computer-use__"):
+                    from app.core import talk_control
+
+                    lease = talk_control.current(_sid)
+                    if lease is not None and (tool_name == COMPUTER_USE_REQUEST_ACCESS or (
+                        tool_name == "mcp__computer-use__computer_batch" and lease.call.direct
+                    )):
+                        from app.mcp.computer_use_sdk import talk_denial
+
+                        if _owner_asks or _ctx_safety_check:
+                            return PermissionResultDeny(message="This request requires separate approval.")
+                        action = tool_name.removeprefix("mcp__computer-use__")
+                        denial = await talk_denial(lease, _sid, _profile_id, action, tool_input)
+                        if denial:
+                            return PermissionResultDeny(message=denial)
+                        # Only the actual tool extends the call's grant.
+                        return PermissionResultAllow()
                     if tool_name == COMPUTER_USE_REQUEST_ACCESS:
-                        from app.core import talk_control
-
-                        lease = talk_control.current(_sid)
-                        if lease is not None:
-                            from app.mcp.computer_use_sdk import talk_denial
-
-                            if _owner_asks or _ctx_safety_check:
-                                return PermissionResultDeny(message="This request requires separate approval.")
-                            denial = await talk_denial(lease, _sid, _profile_id, "request_access", tool_input)
-                            if denial:
-                                return PermissionResultDeny(message=denial)
-                            # Only the actual tool extends the call's grant.
-                            return PermissionResultAllow()
 
                         # An allow here is recorded for the tool when fluid's
                         # gate lets the call through (HarnessAdapter.
@@ -3046,7 +3095,9 @@ async def _stream_to_websocket_turn(
 
         # Pull shared agent-memory from the DB into the local memory dir before
         # the CLI reads it, so this install sees memories written elsewhere.
+        startup_timing.part("pool")
         await reconcile_memory(project_id, options.cwd, memory_leg_for_options(options))
+        startup_timing.part("memory")
 
         # Backend selection via the provider seam: make_adapter() always
         # returns the fluid HarnessAdapter (see app/core/provider/factory.py).
@@ -3060,6 +3111,10 @@ async def _stream_to_websocket_turn(
             if not lease.stopped:
                 await asyncio.wait_for(adapter.connect_with_sdk_options(options), timeout=60.0)
             _connect_elapsed = time.monotonic() - _connect_start
+            startup_timing.part("connect")
+            _connect_steps = getattr(adapter, "connect_steps", None)
+            if isinstance(_connect_steps, StepTimer):
+                startup_timing.detail("connect", _connect_steps.steps)
             logger.info(f"[WS] SDK connect for session {session_id}: {_connect_elapsed:.1f}s (reuse=False)")
         except (ClaudeCliMissingError, ProviderTurnRefused) as e:
             # Setup problem or an owner rule, not a crash: no traceback, the
@@ -3274,6 +3329,7 @@ async def _stream_to_websocket_turn(
         state.streaming_started_at = None
         raise
 
+    startup_timing.part("bind")
     startup_timing.mark("adapter_ready")
     try:
         # Resolve virtual @Notes/note-id references to actual content. A resumed
@@ -3284,6 +3340,7 @@ async def _stream_to_websocket_turn(
 
         _query_send_start = time.monotonic()
         await apply_turn_context(state.adapter, options)
+        startup_timing.part("turn_context")
         # Serialize with the owner's live setter, and reconcile after every
         # setup await (checkout, option build, model switch and connect). The
         # read and comparison have no intervening await; a failed setter goes
@@ -3293,10 +3350,11 @@ async def _stream_to_websocket_turn(
 
         async with permission_locks.setdefault(session_id, asyncio.Lock()):
             latest_session = await run_sync(database.get_session, session_id)
+            startup_timing.part("binding_reread")
             runtime = get_live_runtime(session_id)
             if loop_guard_turn and runtime and runtime.turn_id == loop_guard_turn.get("id"):
                 permission_context = runtime.turn.get("overrides") or {}
-            permission_mode = turn_permission_mode(permission_context, latest_session, config, resume=resume)
+            permission_mode = turn_permission_mode(permission_context, latest_session, permission_config, resume=resume)
             # The owner's assistant (its home, the chats it starts and their
             # workers) runs its engine in Bypass whatever the binding says, and
             # its own approver asks the owner for the high-risk calls
@@ -3318,6 +3376,7 @@ async def _stream_to_websocket_turn(
                 await state.adapter.send_resume()
             else:
                 await state.adapter.send_query(prompt)
+        startup_timing.part("send")
         _query_send_elapsed = time.monotonic() - _query_send_start
         # Accepted by the adapter, NOT proof of provider or model receipt.
         startup_timing.mark("submitted")

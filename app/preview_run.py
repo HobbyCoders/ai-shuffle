@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 #: (the dev loop's; see docs/internal/dev-loop.md).
 DEV_ENV_KEYS = frozenset({
     "SHUFFLE_DEV_ACCESS_FILE", "SHUFFLE_DEV_FAKE_AI_URL", "SHUFFLE_DEV_FAKE_VOICE_URL",
-    "SHUFFLE_DEV_SEED", "SHUFFLE_DEV_SEED_FILE", "SHUFFLE_DEV_UI", "SHUFFLE_DEV_VOICE_ENGINE",
+    "SHUFFLE_DEV_FAKE_VOICE_RTC_URL", "SHUFFLE_DEV_SEED", "SHUFFLE_DEV_SEED_FILE", "SHUFFLE_DEV_UI", "SHUFFLE_DEV_VOICE_ENGINE",
 })
 
 
@@ -93,6 +93,12 @@ def preview_environment(
                SHUFFLE_PREVIEW_HOST=host, SHUFFLE_PREVIEW_ACCESS_HOST=browser_host or host,
                SHUFFLE_PREVIEW_ACCESS_TTL=str(ttl_seconds),
                PYTHONPATH=str(root) + os.pathsep + str(root / "fluid"))
+    # One inherited switch, and only as its canonical "off": a launcher run with
+    # AI_SHUFFLE_PERF_ASSET_CACHE off serves the preview's hashed assets
+    # uncached, as a worker would (app/static_assets.py).
+    from app.static_assets import ASSET_CACHE_ENV, asset_cache_enabled
+    if not asset_cache_enabled():
+        env[ASSET_CACHE_ENV] = "0"
     env.update({key: str(value) for key, value in (extra or {}).items()})
     return env
 

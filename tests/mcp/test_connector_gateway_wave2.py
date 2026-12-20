@@ -17,7 +17,7 @@ from app.core.connectors.homeassistant import HomeAssistantConnector
 from app.core.connectors.slack import SlackConnector
 from app.mcp.connector_gateway_sdk import build_gateway_tools
 from tests.fakes.http import fake_response
-from tests.mcp.tool_helpers import tool_result_json
+from tests.mcp.tool_helpers import patched_connector_db, tool_result_json
 
 BOUND_CHAT = "C0000000001"
 FORBIDDEN_CHAT = "C9999999999"
@@ -252,18 +252,6 @@ class TestGmailHandlers:
 # Gateway registration — session-linked (Slack) and global (HA / Gmail)
 # ---------------------------------------------------------------------------
 
-def _patched_db(connector_type=None):
-    sessions = (
-        [{"connector_id": "c1", "platform_chat_id": BOUND_CHAT}]
-        if connector_type else []
-    )
-    return patch.multiple(
-        "app.db.database",
-        get_connector_sessions_for_ai_session=MagicMock(return_value=sessions),
-        get_connector=MagicMock(return_value={"type": connector_type} if connector_type else None),
-    )
-
-
 class TestRegistration:
 
     def test_non_messaging_running_connectors_register_globally(self):
@@ -276,7 +264,7 @@ class TestRegistration:
                 return pairs
             return [(cid, c) for cid, c in pairs if c.connector_type == ctype]
 
-        with _patched_db(None), patch(
+        with patched_connector_db(), patch(
             "app.core.connectors.manager.connector_manager.get_running_connectors",
             side_effect=fake_running,
         ):
@@ -294,7 +282,7 @@ class TestRegistration:
         def fake_running(ctype=None):
             return [("ha1", ha)] if ctype in (None, "homeassistant") else []
 
-        with _patched_db(None), patch(
+        with patched_connector_db(), patch(
             "app.core.connectors.manager.connector_manager.get_running_connectors",
             side_effect=fake_running,
         ):
@@ -312,7 +300,7 @@ class TestRegistration:
         def fake_running(ctype=None):
             return [("s1", slack)] if ctype in (None, "slack") else []
 
-        with _patched_db(None), patch(
+        with patched_connector_db(), patch(
             "app.core.connectors.manager.connector_manager.get_running_connectors",
             side_effect=fake_running,
         ):

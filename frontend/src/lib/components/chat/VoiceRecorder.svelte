@@ -19,7 +19,8 @@
 		globalSttAudio,
 		globalSttUpload,
 		toggleVoiceInput,
-		cancelVoiceInput
+		cancelVoiceInput,
+		warmVoiceInput
 	} from '$lib/services/globalStt';
 
 	interface Props {
@@ -144,6 +145,9 @@
 	<button
 		type="button"
 		onclick={toggleRecording}
+		onpointerenter={warmVoiceInput}
+		onpointerdown={warmVoiceInput}
+		onfocus={warmVoiceInput}
 		disabled={disabled || busyElsewhere || isTranscribing || isPreparing}
 		class="voice-btn"
 		class:preparing={isPreparing}

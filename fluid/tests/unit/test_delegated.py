@@ -2301,34 +2301,6 @@ async def test_a_system_origin_steer_reaches_the_cli_in_the_notice_marker() -> N
         await loop.aclose()
 
 
-# ─── Harness notices never start a CLI cycle after the result (#1987) ───────
-
-
-async def _until(predicate, timeout: float = 10.0) -> None:
-    deadline = asyncio.get_running_loop().time() + timeout
-    while not predicate():
-        assert asyncio.get_running_loop().time() < deadline, "condition never held"
-        await asyncio.sleep(0.01)
-
-
-def _notice_writes(loop: DelegatedLoop) -> list[dict]:
-    """Spy on the stdin writes of notice frames, with the loop's state then."""
-    writes: list[dict] = []
-    original = loop._write_frame
-
-    async def spy(frame: dict) -> None:
-        if frame.get("type") == "user" and "worker finished" in json.dumps(frame):
-            writes.append({
-                "compacting": loop._main_compacting,
-                "tools_open": set(getattr(loop, "_main_tools_open", ())),
-                "events": len(loop.bus.log(loop._session.session_id)),
-            })
-        await original(frame)
-
-    loop._write_frame = spy  # type: ignore[method-assign]
-    return writes
-
-
 # ─── Missing CLI ─────────────────────────────────────────────────────────────
 
 

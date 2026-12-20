@@ -60,6 +60,16 @@ await runJourney({
 				expect((await page.getByText('Conversation cleared').count()) === 0, 'the greeting replaces the cleared-chat notice');
 				await waitChat(page, { messagesAtMost: 0 });
 
+				// The agent has no saved mode. Show the default for the owner's next request.
+				const access = page.getByRole('button', { name: /^Permission mode: Bypass/ }).first();
+				await access.waitFor({ timeout: 10_000 });
+				await access.click();
+				const checked = page.getByRole('menuitemradio', { name: /^Bypass/, checked: true })
+					.or(page.getByRole('radio', { name: /^Bypass/, checked: true }));
+				await checked.click({ timeout: 10_000 });
+				await checked.waitFor({ state: 'hidden', timeout: 5000 });
+				expect(!await page.evaluate(() => window.__agentPermissionWrite), 'reselecting the default never saves Bypass on the chat');
+
 				await mark('the open conversation offers no move, rename or delete');
 				// Pinned to its worker: the runner chip is read-only, not the Move menu.
 				expect((await page.getByRole('button', { name: /^Runner: / }).count()) === 0,
@@ -94,6 +104,7 @@ await runJourney({
 				await row.waitFor({ state: 'detached', timeout: 15_000 });
 
 				await mark('the conversation is now an ordinary chat');
+				await page.getByRole('button', { name: /^Permission mode: Ask first/ }).first().waitFor({ timeout: 10_000 });
 				await page.locator('button.title-trigger[aria-haspopup="menu"]').first().click();
 				await actions.getByRole('menuitem', { name: 'Delete' }).waitFor({ timeout: 10_000 });
 				expect((await actions.getByRole('menuitem', { name: 'Retire agent…' }).count()) === 0,

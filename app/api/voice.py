@@ -46,12 +46,13 @@ from app.api.sessions_helpers import check_session_access_for_api_user
 from app.db import database
 from app.db.async_database import run_sync
 from app.core.voice_models import (
-    CODEX_MODEL, DIRECT_MODEL, FAL_PROVIDER_ID, GROK_MODEL, LIVE_11_MODEL, LIVE_MODEL, LIVE_MODELS, PERSONAPLEX_MODEL, SUPERGROK_MODEL,
-    session_config, transport_for,
+    CODEX_MODELS, DIRECT_MODEL, FAL_PROVIDER_ID, GATED_LIVE_MODELS, GROK_MODEL, LIVE_12_MODEL, LIVE_MODEL, LIVE_MODELS,
+    PERSONAPLEX_MODEL,
+    SUPERGROK_MODEL, call_voice, engine_label, session_config, transport_for,
 )
 
 # Engines that converse on the server audio stream and hand work to the chat.
-_DELEGATING_STREAM_MODELS = (*LIVE_MODELS, GROK_MODEL, SUPERGROK_MODEL, CODEX_MODEL)
+_DELEGATING_STREAM_MODELS = (*LIVE_MODELS, GROK_MODEL, SUPERGROK_MODEL, *CODEX_MODELS)
 SUPERGROK_LOGIN_REQUIRED = (
     "Connect your SuperGrok login in Settings > Providers to use this voice engine. "
     "It does not use an xAI API key."
@@ -109,7 +110,7 @@ def provider_matches_model(row: dict, model: str) -> bool:
     from app.core.provider.fluid_credentials import _is_codex_subscription, _is_grok_subscription
     if model == PERSONAPLEX_MODEL:
         return row.get("id") == FAL_PROVIDER_ID
-    if model == CODEX_MODEL:
+    if model in CODEX_MODELS:
         return _is_codex_subscription(row)
     if model == SUPERGROK_MODEL:
         return _is_grok_subscription(row) and not _is_codex_subscription(row)
@@ -406,24 +407,33 @@ async def preview_voice(
     http_request: Request,
     token: str = Depends(require_auth),
 ):
-    """Generate a short sample on the same GPT Live model used by calls."""
+    """Generate a short sample on the same model used by calls."""
     from app.api.settings import get_voice_settings
     from app.core.voice_models import voices_for
-    from app.core.voice_preview import generate_live_preview
+    from app.core.voice_preview import generate_live_preview, generate_subscription_preview
 
     voice = (request.voice or "").strip()
-    if request.model not in (*LIVE_MODELS, GROK_MODEL) or voice not in voices_for(request.model):
+    if request.model not in (*LIVE_MODELS, GROK_MODEL, *CODEX_MODELS, SUPERGROK_MODEL) or voice not in voices_for(request.model):
         raise HTTPException(400, "Choose a supported voice and engine.")
-    voice_settings = await run_sync(get_voice_settings)
+    voice_settings = await run_sync(get_voice_settings, gate_saved_pin=False)
     api_user = get_api_user_from_request(http_request)
     provider_row = await run_sync(
         _resolve_provider_row, request.provider_id, voice_settings["voice_provider_id"], api_user, request.model
     )
-    api_key = await _provider_api_key(provider_row, api_user=api_user)
-    if request.model == LIVE_11_MODEL:
-        from app.core import voice_availability
-        if not await voice_availability.probe(provider_row["id"], api_key):
-            raise HTTPException(400, "GPT-Live-1.1 isn't available for this OpenAI API key yet.")
+
+    async def generate():
+        if request.model in CODEX_MODELS or request.model == SUPERGROK_MODEL:
+            # A disabled pin can resolve to another active account for calls.
+            # Never cache that account's sample under the selected login.
+            if request.provider_id and request.provider_id.strip() != provider_row["id"]:
+                raise HTTPException(400, "Select an active subscription login for the sample.")
+            return await generate_subscription_preview(provider_row["id"], voice, request.model)
+        api_key = await _provider_api_key(provider_row, api_user=api_user)
+        if request.model in GATED_LIVE_MODELS:
+            from app.core import voice_availability
+            if not await voice_availability.probe(provider_row["id"], api_key, request.model):
+                raise HTTPException(400, f"{engine_label(request.model)} isn't available for this OpenAI API key yet.")
+        return await generate_live_preview(api_key, voice, request.model)
 
     finished = asyncio.Event()
 
@@ -436,7 +446,7 @@ async def preview_voice(
                 return
             await asyncio.sleep(.2)
 
-    generation = asyncio.create_task(generate_live_preview(api_key, voice, request.model))
+    generation = asyncio.create_task(generate())
     disconnect = asyncio.create_task(disconnected())
     try:
         done, _ = await asyncio.wait({generation, disconnect}, return_when=asyncio.FIRST_COMPLETED)
@@ -450,7 +460,7 @@ async def preview_voice(
         raise HTTPException(502, str(exc) or "Voice preview timed out. Try again.") from exc
     except Exception as exc:
         logger.warning("GPT Live preview connection failed: %s", type(exc).__name__)
-        raise HTTPException(502, "Could not connect for a voice preview. Check the selected engine’s API-key provider.") from exc
+        raise HTTPException(502, "Could not connect for a voice preview. Check the selected provider.") from exc
     finally:
         finished.set()
         generation.cancel()
@@ -479,7 +489,7 @@ def _resolve_provider_row(
     if requested:
         row = _eligible_provider_row(requested, api_user)
         if row is None or not provider_matches_model(row, model):
-            if model == CODEX_MODEL:
+            if model in CODEX_MODELS:
                 raise HTTPException(400, chatgpt_login_required)
             if model == SUPERGROK_MODEL:
                 raise HTTPException(400, SUPERGROK_LOGIN_REQUIRED)
@@ -496,7 +506,7 @@ def _resolve_provider_row(
 
     eligible = [p for p in list_eligible_voice_providers(api_user) if provider_matches_model(p, model)]
     if not eligible:
-        if model == CODEX_MODEL:
+        if model in CODEX_MODELS:
             raise HTTPException(400, chatgpt_login_required)
         if model == SUPERGROK_MODEL:
             raise HTTPException(400, SUPERGROK_LOGIN_REQUIRED)
@@ -718,14 +728,20 @@ async def _provider_api_key(
     return api_key
 
 
-async def _require_voice_enabled() -> Dict[str, Any]:
-    """The voice settings, or a 403 when the mode is switched off."""
+async def _require_voice_enabled(*, gate_saved_pin: bool = True) -> Dict[str, Any]:
+    """The voice settings, or a 403 when the mode is switched off.
+
+    A new call passes ``gate_saved_pin=False``: it keeps the saved gated GPT
+    Live engine and voice until ``_available_call_model`` checks the key that
+    funds the call, which may be an explicitly requested one, not the pin.
+    """
     from app.api.settings import get_voice_settings
     from app.core import voice_availability
 
-    # A saved GPT-Live-1.1 choice needs its (cached) access check first.
-    await voice_availability.refresh_from_settings(only_if_stored=True)
-    voice_settings = await run_sync(get_voice_settings)
+    if gate_saved_pin:
+        # A saved gated GPT Live choice needs its (cached) access check first.
+        await voice_availability.refresh_from_settings(only_if_stored=True)
+    voice_settings = await run_sync(get_voice_settings, gate_saved_pin=gate_saved_pin)
     if not voice_settings["voice_mode_enabled"]:
         raise HTTPException(
             status_code=403,
@@ -896,7 +912,7 @@ async def create_voice_session(
             "another worker runs, start the call from that conversation.",
         )
 
-    voice_settings = await _require_voice_enabled()
+    voice_settings = await _require_voice_enabled(gate_saved_pin=False)
 
     provider_row = await run_sync(
         _resolve_provider_row, request.provider_id, voice_settings["voice_provider_id"],
@@ -904,7 +920,7 @@ async def create_voice_session(
     )
 
     model = voice_settings["voice_model"]
-    if model == CODEX_MODEL:
+    if model in CODEX_MODELS:
         from app.core.voice_dependencies import ensure_available
         available, reason = await ensure_available()
         if not available:
@@ -950,7 +966,7 @@ async def create_voice_session(
         "fast": request.fast,
         "mode": "voice",
         "voice_config": {
-            "model": model, "voice": voice_settings["voice_voice"],
+            "model": model, "voice": call_voice(model, voice_settings["voice_voice"]),
             "provider_id": provider_row["id"], "options": options,
             "greet": session_mode is None,
         },
@@ -1143,11 +1159,14 @@ def _stored_binding(row: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def _available_call_model(model: str, provider_row: Dict[str, Any], api_key: str) -> str:
-    """Apply the GPT-Live-1.1 gate to the key actually funding a new call."""
-    if model == LIVE_11_MODEL:
+    """Apply a gated GPT Live engine's check to the key actually funding a new call.
+
+    API-key engines only: a subscription engine is never swapped for another.
+    """
+    if model in GATED_LIVE_MODELS:
         from app.core import voice_availability
-        if not await voice_availability.probe(provider_row["id"], api_key):
-            return LIVE_MODEL  # Same voices and shared options.
+        if not await voice_availability.probe(provider_row["id"], api_key, model):
+            return LIVE_MODEL  # Shared options; the caller re-checks the voice.
     return model
 
 
@@ -1157,9 +1176,10 @@ async def _bind_new_call(
 ) -> tuple[Dict[str, Any], Dict[str, Any], str]:
     """Bind a call that is starting now to the current Settings → Voice choices.
 
-    ``voice_settings`` already carries the validated engine, the engine's
-    default voice when the saved one does not fit, and the GPT-Live-1.1
-    fallback. Returns ``(binding, provider_row, api_key)``; the caller stores
+    ``voice_settings`` already carries the validated engine and the engine's
+    default voice when the saved one does not fit. A gated GPT Live engine is
+    checked here, on the key that funds this call (whatever the saved pin's
+    answer was). Returns ``(binding, provider_row, api_key)``; the caller stores
     the binding so the rest of this call (reconnects included) reads it.
     """
     previous = _stored_binding(row)
@@ -1167,7 +1187,7 @@ async def _bind_new_call(
     provider_row = await run_sync(
         _resolve_provider_row, requested_provider_id, voice_settings.get("voice_provider_id"), api_user, model,
     )
-    if model == CODEX_MODEL:
+    if model in CODEX_MODELS:
         from app.core.voice_dependencies import ensure_available
         available, reason = await ensure_available()
         if not available:
@@ -1179,7 +1199,7 @@ async def _bind_new_call(
     binding = {
         **previous,
         "model": model,
-        "voice": voice_settings["voice_voice"],
+        "voice": call_voice(model, voice_settings["voice_voice"]),
         "provider_id": provider_row["id"],
         "options": voice_settings.get("voice_options", {}),
         # A call on a chat is started from the app's call button and picks up
@@ -1208,7 +1228,8 @@ async def prepare_voice_attachment(
     Settings → Voice engine, voice, provider and options (independently of the
     chat's text bindings); a call already running keeps the binding it has.
     """
-    voice_settings = await _require_voice_enabled()
+    # Only a new call reads these, and it checks a gated engine on its own key.
+    voice_settings = await _require_voice_enabled(gate_saved_pin=False)
     row = await run_sync(database.get_session, session_id)
     if not row:
         raise HTTPException(404, "Session not found.")
@@ -1674,12 +1695,20 @@ async def voice_audio_socket(websocket: WebSocket, session_id: str, token: Optio
                 raise HTTPException(409, "The chat model changed. Start a new computer call.")
         else:
             provider = await run_sync(_resolve_provider_row, config["provider_id"], None, api_user, config["model"])
-        if config["model"] == CODEX_MODEL:
+        if config["model"] in CODEX_MODELS:
             from app.core.voice_dependencies import ensure_available
             available, reason = await ensure_available()
             if not available:
                 raise HTTPException(400, reason)
         key = "" if direct else await _provider_api_key(provider, api_user=api_user)
+        live_12 = None
+        if config["model"] == LIVE_12_MODEL and computer_control != "1":
+            # WebRTC with live video where its optional runtime is present,
+            # else the same plain Live socket as before (voice only). Decided
+            # here: no await may sit between the capacity check and reservation.
+            # A PC-control call keeps the plain socket, without video.
+            from app.core.voice_live_rtc import stream_class
+            live_12 = await stream_class(config)
         if resume == "1":
             # The caller already has access to this session, which is all the
             # hangup endpoint asks to end the same call.
@@ -1689,13 +1718,16 @@ async def voice_audio_socket(websocket: WebSocket, session_id: str, token: Optio
         if len(voice_stream.calls) >= voice_stream.MAX_CONNECTIONS:
             raise HTTPException(429, "Too many voice calls are connected.")
         from app.core.voice_grok import GrokVoiceStream, SuperGrokVoiceStream
+        stream_options = {}
         if direct:
             stream_cls = astra_control.ComputerStream
-        elif config["model"] == CODEX_MODEL:
+        elif config["model"] in CODEX_MODELS:
             from app.core.voice_codex import CodexVoiceStream  # Only when this engine is used.
             stream_cls = CodexVoiceStream
         elif config["model"] == SUPERGROK_MODEL:
             stream_cls = SuperGrokVoiceStream
+        elif live_12 is not None:
+            stream_cls, stream_options = live_12
         else:
             stream_cls = GrokVoiceStream if config["model"] == GROK_MODEL else voice_stream.VoiceStream
         from app.core.session_modes import caller_of
@@ -1703,7 +1735,12 @@ async def voice_audio_socket(websocket: WebSocket, session_id: str, token: Optio
                           api_user_id=(api_user or {}).get("id"),
                           # Who this socket authenticated (ws_auth), stamped on
                           # every request the call submits (#654).
-                          caller=caller_of(getattr(websocket.state, "mobile_tool_principal", None)))
+                          caller=caller_of(getattr(websocket.state, "mobile_tool_principal", None)),
+                          **stream_options)
+        if computer_control == "1":
+            # PC control has no video: no status, no share, and video
+            # messages are ignored as on an engine without video.
+            call.video = None
         # A reopened socket is the same call carrying on: it never greets again.
         call.resumed = resume == "1"
         # A conversation another worker runs: the call forwards, never writes (#700).

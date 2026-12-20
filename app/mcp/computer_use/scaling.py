@@ -437,7 +437,7 @@ class DisplayManager:
     # ----- capture -----------------------------------------------------------
 
     def capture(self, crop: "Optional[tuple[int, int, int, int]]" = None, *,
-                window=None) -> tuple[bytes, dict]:
+                window=None, feed=None) -> tuple[bytes, dict]:
         """Capture the selected display, downscaled to the virtual size.
 
         Returns ``(png_bytes, info)`` where info has the virtual + physical size
@@ -461,16 +461,30 @@ class DisplayManager:
             region = {"left": int(cl), "top": int(ct), "width": int(cw), "height": int(ch)}
         else:
             region = {"left": geo.left, "top": geo.top, "width": geo.width, "height": geo.height}
-        with _mss.mss() as sct:
-            raw = sct.grab(region)
-        pw, ph = raw.width, raw.height
+        # A slow or saturated recorder may return no frame. In that case the
+        # checked SDK grab below is still newer than the last input.
+        frame = feed.next_frame() if feed is not None and geo.left == geo.top == 0 else None
+        if frame is not None:
+            from app.mcp.computer_use.errors import stale
+
+            raw, captured_at = frame
+            if (raw.width, raw.height) != (geo.width, geo.height):
+                raise stale("Display changed during capture. Observe again before input.")
+            img = Image.frombytes("RGB", (raw.width, raw.height), raw.raw, "raw", "BGRX")
+            if crop is not None:
+                img = img.crop((cl, ct, cl + cw, ct + ch))
+        else:
+            with _mss.mss() as sct:
+                raw = sct.grab(region)
+                captured_at = time.time()
+            img = Image.frombytes("RGB", (raw.width, raw.height), raw.rgb)
+        pw, ph = img.size
 
         # Only ever downscale; never upscale a small display. Never exceed what
         # the model receives unchanged, whatever virtual size was configured.
         scale = min(self.virtual_w / pw, self.virtual_h / ph, 1.0, _model_fit(pw, ph))
         vw, vh = max(1, round(pw * scale)), max(1, round(ph * scale))
 
-        img = Image.frombytes("RGB", (pw, ph), raw.rgb)
         if (vw, vh) != (pw, ph):
             img = img.resize((vw, vh), Image.Resampling.LANCZOS)
 
@@ -487,17 +501,20 @@ class DisplayManager:
             "scale": scale, "pw": pw, "ph": ph,
             "left": region["left"], "top": region["top"], "vw": vw, "vh": vh,
             "display_rect": (geo.left, geo.top, geo.width, geo.height),
-            "id": shot_id, "at": time.time(),
+            "id": shot_id, "at": captured_at,
             "window_id": window.id if window is not None else None,
             "window_bounds": tuple(window.bounds) if window is not None else None,
         }
         info = {
             "screenshot_id": shot_id,
+            "captured_at_ms": round(captured_at * 1000),
             "display": self.selected_index,
             "virtual_width": vw, "virtual_height": vh,
             "physical_width": pw, "physical_height": ph,
             "geometry": geo.to_dict(),
         }
+        if frame is not None:
+            info["source"] = "desktop_feed"
         if crop is not None:
             info["region"] = [region["left"], region["top"], pw, ph]
         return png, info

@@ -3,7 +3,7 @@ import asyncio
 import os
 import subprocess
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -190,13 +190,13 @@ def test_unrecorded_session_binds_the_branch_its_folder_is_on(repository, monkey
     git(repo, "worktree", "add", "-q", "-b", "fluid/topic", str(folder))
     context = {"sessions": [{"id": "chat", "is_active": True}]}
     monkeypatch.setattr(rc, "_base_folder", lambda row: str(folder))
-    assert [s["id"] for s in rc._branch_sessions(context, "fluid/topic")] == ["chat"]
-    assert rc._branch_sessions(context, "fluid/other") == []
+    assert [s["id"] for s in rc._bound_sessions(context, None, "fluid/topic")] == ["chat"]
+    assert rc._bound_sessions(context, None, "fluid/other") == []
     # Resolved once per pass, however many checkouts and branches are planned.
     monkeypatch.setattr(rc, "_base_folder", lambda row: pytest.fail("cached"))
-    assert rc._branch_sessions(context, "fluid/third") == []
+    assert rc._bound_sessions(context, None, "fluid/third") == []
     monkeypatch.setattr(rc, "_base_folder", lambda row: None)
-    assert [s["id"] for s in rc._branch_sessions({"sessions": context["sessions"]}, "fluid/other")] == ["chat"]
+    assert [s["id"] for s in rc._bound_sessions({"sessions": context["sessions"]}, None, "fluid/other")] == ["chat"]
 
 
 def test_folder_lookup_reads_the_bound_base_folder_and_heals_no_legacy_binding(mock_db, tmp_path):
@@ -248,6 +248,90 @@ def test_pr_head_must_match_and_open_always_wins(repository, monkeypatch, state,
     monkeypatch.setattr(github_service, "list_pulls", lambda *a, **k: [pr])
     assert reclaim(dry_run=False)["reclaimed"] == expected
     assert path.exists() is (not expected)
+
+
+def test_stale_open_claims_share_one_lookup_and_still_require_integration_and_grace(repository, tmp_path, monkeypatch):
+    from app.core.github_service import github_service
+
+    repo, _ = repository
+    git(repo, "remote", "add", "origin", "https://github.com/example/current.git")
+    sessions = []
+    for name in ("merged", "open", "unique", "chore/task-unique"):
+        path = checkout(repository, name)
+        sessions.append({"id": name, "branch": name, "is_active": False, "updated_at": "2020-01-01",
+                         "pr_state": "open", "pr_number": 42})
+        if name == "merged":
+            commit(path)
+            git(repo, "merge", "--ff-only", name)
+            path.rename(tmp_path / "missing")
+        elif name.endswith("unique"):
+            commit(path, text="local changes")
+    monkeypatch.setattr(rc, "_project_sessions", lambda source: sessions)
+    # Same PR number, unrelated head in the current repository.
+    pr = SimpleNamespace(number=42, head_branch="open", state="OPEN")
+    pulls = Mock(side_effect=lambda repo, **kw: [pr] if kw.get("head") in (None, "open") else [])
+    monkeypatch.setattr(github_service, "list_pulls", pulls)
+    observations = {}
+    first = reclaim(dry_run=False, observations=observations)
+    assert first["reclaimed"] == 0
+    assert len(observations) == 1
+    assert sum(call.kwargs.get("state") == "open" for call in pulls.call_args_list) == 1
+    assert all(call.kwargs.get("head") not in ("merged", "open") for call in pulls.call_args_list)
+    next(iter(observations.values()))["since"] -= rc.GRACE_SECONDS + 1
+    result = reclaim(dry_run=False, observations=observations)
+    assert result["reclaimed"] == 1
+    assert {row["branch"]: row["decision"] for row in result["items"]} == {
+        "merged": "forget", "open": "keep", "unique": "keep", "chore/task-unique": "keep"}
+    rc._archive.assert_called_once()
+
+
+@pytest.mark.parametrize("failure", ["offline", "truncated", "missing head"])
+def test_open_claims_keep_on_incomplete_answer(repository, monkeypatch, failure):
+    from app.core.github_service import github_service
+
+    repo, source = repository
+    git(repo, "remote", "add", "origin", "https://github.com/example/current.git")
+    for name in ("one", "two"):
+        checkout(repository, name)
+    sessions = [{"id": item["branch"], "branch": item["branch"], "pr_state": "open",
+                 "is_active": False, "updated_at": "2020-01-01"} for item in source["registered"]]
+    monkeypatch.setattr(rc, "_project_sessions", lambda source: sessions)
+    pr = SimpleNamespace(number=1, state="OPEN", head_branch="" if failure == "missing head" else "other")
+    pulls = Mock(side_effect=RuntimeError("offline") if failure == "offline" else None,
+                 return_value=[pr] * (100 if failure == "truncated" else 1))
+    monkeypatch.setattr(github_service, "list_pulls", pulls)
+    observations = {}
+    assert reclaim(dry_run=False, observations=observations)["reclaimed"] == 0
+    assert not observations
+    pulls.assert_called_once()
+
+
+def test_missing_stale_claims_recheck_branch_before_release(repository, monkeypatch):
+    from app.api import git_operations
+    from app.core.github_service import github_service
+
+    repo, source = repository
+    git(repo, "remote", "add", "origin", "https://github.com/example/current.git")
+    sessions = []
+    for i in range(12):
+        name = f"gone-{i}"
+        source["registered"].append({"path": str(repo / ".fluid" / "worktrees" / name),
+                                     "branch": name, "registry_ids": [name]})
+        sessions.append({"id": name, "branch": name, "is_active": False, "updated_at": "2020-01-01",
+                         "pr_state": "open", "pr_number": i + 1})
+    monkeypatch.setattr(rc, "_project_sessions", lambda source: sessions)
+    pulls = Mock(return_value=[])
+    monkeypatch.setattr(github_service, "list_pulls", pulls)
+    observations = {}
+    reclaim(dry_run=False, observations=observations)
+    assert len(observations) == len(sessions)
+    pulls.assert_called_once_with("example/current", state="open", limit=100)
+    # One branch reopens between the next planning lookup and release.
+    next(iter(observations.values()))["since"] -= rc.GRACE_SECONDS + 1
+    pulls.side_effect = [[], [SimpleNamespace(state="OPEN", number=99)]]
+    assert reclaim(dry_run=False, observations=observations)["reclaimed"] == 0
+    assert pulls.call_args.kwargs["head"] == "gone-0"
+    git_operations._release_checkout_sessions.assert_not_awaited()
 
 
 def test_pr_lookup_failure_retains_work(repository, monkeypatch):
@@ -343,6 +427,118 @@ def test_apply_rechecks_changed_head_and_activity(repository, monkeypatch):
     monkeypatch.setattr(rc, "_apply", moved)
     assert reclaim(dry_run=False)["reclaimed"] == 0
     assert (path / "late").exists()
+
+
+def test_idle_pass_only_lists_unattached_branches(repository, tmp_path, monkeypatch):
+    _, source = repository
+    sessions = []
+    for i in range(12):
+        name = f"chore/chat-{i}"
+        checkout(repository, name)
+        sessions.append({"id": str(i), "branch": name, "is_active": True})
+    monkeypatch.setattr(rc, "_project_sessions", lambda source: sessions)
+    monkeypatch.setattr(rc.settings, "data_dir", tmp_path / "state")
+    monkeypatch.setattr(rc.settings, "worktree_auto_reclaim_enabled", True)
+    asyncio.run(rc.automatic_pass())
+
+    # Foreign app registrations must not cost Git or GitHub probes either.
+    for i in range(30):
+        source["registered"].insert(0, {"path": str(tmp_path / f"other-{i}"), "branch": "foreign",
+                                        "registry_ids": [f"foreign-{i}"]})
+    spawn = Mock(wraps=subprocess.Popen)
+    monkeypatch.setattr(subprocess, "Popen", spawn)
+    asyncio.run(rc.automatic_pass())
+    assert spawn.call_count <= 1
+    assert rc._load_state()["observations"] == {}
+
+    # A settled user changes eligibility even with unchanged refs and files.
+    sessions.pop()
+    asyncio.run(rc.automatic_pass())
+    key = rc.wr._path_key(source["registered"][-1]["path"])
+    assert set(rc._load_state()["observations"]) == {key}
+
+
+def test_failed_git_context_skips_project_once_without_advancing(repository, tmp_path, monkeypatch):
+    for name in ("one", "two", "three"):
+        checkout(repository, name)
+    monkeypatch.setattr(rc.settings, "data_dir", tmp_path / "state")
+    monkeypatch.setattr(rc.settings, "worktree_auto_reclaim_enabled", True)
+    rc._save_state({"offsets": {"p": 1}})
+    probe = Mock(side_effect=ValueError("base checkout unavailable"))
+    monkeypatch.setattr(rc, "_git_context", probe)
+    asyncio.run(rc.automatic_pass())
+    probe.assert_called_once()
+    assert rc._load_state()["offsets"] == {"p": 1}
+
+
+def test_automatic_query_protects_worktree_id_outside_project_aliases(mock_db, tmp_path, monkeypatch):
+    from app.db import database, projects_v2
+
+    project = projects_v2.upsert_project("local:other", name="Other")
+    database.create_session("elsewhere", None, project_v2_id=project["id"], worktree_id="ck",
+                            is_active=True, derive_provider_from_profile=False)
+    path = tmp_path / ".fluid" / "worktrees" / "task"
+    source = {"aliases": ["p"], "path": str(tmp_path), "registered": [
+        {"path": str(path), "branch": "task", "registry_ids": ["ck"]}]}
+    monkeypatch.setattr(rc, "_local_sources", lambda: [source])
+    item = reclaim(observations={})["items"][0]
+    assert item["decision"] == "keep" and item["reason"] == "bound to an active or running session"
+
+
+def test_automatic_pass_discovers_unattached_branch(repository, tmp_path, monkeypatch):
+    repo, source = repository
+    monkeypatch.setattr(rc.settings, "data_dir", tmp_path / "state")
+    monkeypatch.setattr(rc.settings, "worktree_auto_reclaim_enabled", True)
+    git(repo, "branch", "pr123")
+    asyncio.run(rc.automatic_pass())
+    assert set(rc._load_state()["observations"]) == {rc._branch_key(source, "pr123")}
+
+
+def test_automatic_pass_rechecks_discovered_registration_before_release(repository, monkeypatch):
+    from app.api import git_operations
+
+    repo, source = repository
+    path = checkout(repository)
+    observations = {rc.wr._path_key(str(path)): {"head": git(repo, "rev-parse", "HEAD"),
+                                               "since": time.time() - 2 * rc.GRACE_SECONDS}}
+    monkeypatch.setattr(rc, "_local_sources", lambda: [{**source, "registered": []}])
+    item = reclaim(dry_run=False, observations=observations, source=source)["items"][0]
+    assert item["decision"] == "keep" and path.exists()
+    git_operations._release_checkout_sessions.assert_not_awaited()
+
+
+def test_automatic_verdicts_match_full_preview(repository, tmp_path, monkeypatch):
+    repo, source = repository
+    expected = {"merged": "remove", "gone": "forget", "chore/task-worker": "archive",
+                "active": "keep", "snoozed": "keep", "busy": "keep", "recent": "keep",
+                "dirty": "keep", "unique": "keep", "locked": "keep", "ignored": "keep"}
+    paths = {name: checkout(repository, name) for name in expected}
+    paths["gone"].rename(tmp_path / "moved")
+    for name in ("dirty", "chore/task-worker"):
+        (paths[name] / "draft").write_text("local work")
+    commit(paths["unique"])
+    git(repo, "worktree", "lock", str(paths["locked"]))
+    (repo / ".git" / "info" / "exclude").write_text("private-data\n")
+    (paths["ignored"] / "private-data").write_text("keep")
+    now = datetime.now(UTC)
+    sessions = [
+        {"id": "a", "branch": "active", "is_active": True},
+        {"id": "s", "branch": "snoozed", "snoozed_until": now},
+        {"id": "b", "worktree_path": str(paths["busy"] / "subdir"), "running": True},
+        {"id": "r", "worktree_branch": "recent", "finished_at": now},
+        {"id": "worker", "branch": "chore/task-worker", "is_active": False,
+         "updated_at": datetime.fromtimestamp(now.timestamp() - 2 * rc.GRACE_SECONDS, UTC)},
+    ]
+    monkeypatch.setattr(rc, "_project_sessions", lambda source: sessions)
+    monkeypatch.setattr(rc.settings, "data_dir", tmp_path / "state")
+    preview = rc.plan_preview(source)
+    assert {row["branch"]: row["decision"] for row in preview.values()} == expected
+    observations = {}
+    assert reclaim(observations=observations)["reclaimable"] == 0
+    for observation in observations.values():
+        observation["since"] -= rc.GRACE_SECONDS
+    rows = reclaim(observations=observations)["items"]
+    assert {row["branch"]: row["decision"] for row in rows} == expected
 
 
 def test_automatic_grace_and_activity(repository, monkeypatch):

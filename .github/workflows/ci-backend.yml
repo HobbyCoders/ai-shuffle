@@ -240,6 +240,8 @@ jobs:
         run: |
           # Each shard's records must be from the attempt its receipt is from.
           python scripts/ci/shard_evidence.py --prefix backend-shard --count 8 --source shard-attempts --destination shards --attempts-out shard-attempts.json
+          # This job does not wait for the gate: prove here that the shards ran every test file of this commit.
+          python scripts/ci/backend_gate.py --files-only --receipts shards --head "$HEAD_SHA"
           python scripts/ci/shard_evidence.py --prefix backend-map-hits --count 8 --source hit-attempts --destination hits --require-attempts shard-attempts.json
           python scripts/ci/backend_test_map.py merge --hits hits --durations shards --out backend-test-map.json.gz --commit "$HEAD_SHA"
           ls -l backend-test-map.json.gz

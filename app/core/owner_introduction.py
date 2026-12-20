@@ -31,12 +31,9 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# Fields detection fills, in display order.
-DETECTED = ("preferred_name", "email", "github_username", "repository_refs", "projects")
 # Fields the owner may correct. notes and project_ids only come from older
 # introductions; they remain available to account compatibility consumers.
 CORRECTABLE = ("preferred_name", "email", "github_username", "repository_refs", "notes", "project_ids")
-LIST_FIELDS = ("repository_refs", "projects", "project_ids")
 MAX_ITEMS = 20
 
 GITHUB_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")

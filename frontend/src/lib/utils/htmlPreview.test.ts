@@ -368,31 +368,6 @@ describe('HTML preview fit to content', () => {
 		}
 	});
 
-	// Drive the sizer the way the frame does: every resize gets a fresh report
-	// from a page whose height is `page(viewport)`. With `expire`, every probe
-	// times out first (a throttled offscreen frame) and its answer comes late.
-	// Returns the tallest frame.
-	function drive(s: HtmlPreviewSizer, page: (viewport: number) => number, expire = false) {
-		let peak = s.height;
-		for (let i = 0; i < 40 && s.mode !== 'fixed'; i++) {
-			const viewport = s.height;
-			let action = s.report(page(viewport), viewport);
-			peak = Math.max(peak, s.height);
-			if (action === 'probe' && expire) {
-				action = s.probeExpired();
-				peak = Math.max(peak, s.height);
-			}
-			if (action === 'none') break;
-		}
-		return peak;
-	}
-
-	const followers: [string, (v: number) => number][] = [
-		['37 sections', (v) => 37 * v], ['20 sections', (v) => 20 * v], ['10 sections', (v) => 10 * v],
-		['5 sections', (v) => 5 * v], ['2 sections', (v) => 2 * v], ['1.5 × vh', (v) => 1.5 * v],
-		['1.2 × vh', (v) => 1.2 * v], ['vh + 40k', (v) => v + 40_000], ['vh + 2k', (v) => v + 2_000]
-	];
-
 	it('fits a long report that grows after it is shown, without probing or pinning', () => {
 		const s = sizer({ height: 41_012 });
 		// A section opening, then late images arriving in one report.

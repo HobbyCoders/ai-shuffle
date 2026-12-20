@@ -133,12 +133,6 @@ def recall_scorer(terms: frozenset[str]) -> Callable[[str], int]:
     return score
 
 
-def recall_relevance(text: str, terms: frozenset[str]) -> int:
-    """Convenience scorer; retrieval prepares once per query with recall_scorer."""
-    return recall_scorer(terms)(text)
-
-
-
 def relevance(text: str, terms: frozenset[str]) -> int:
     """Number of distinct query words in a fact or stable fact key."""
     if not terms:

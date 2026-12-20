@@ -77,6 +77,8 @@ MAX_ALTERNATE_URLS = 4
 
 # Stable error codes (the UI keys its actions off these).
 GITHUB_AUTH = "github_auth"
+GITLAB_AUTH = "gitlab_auth"
+GIT_AUTH = "git_auth"
 NETWORK = "network"
 FOLDER_EXISTS = "folder_exists"
 NOT_FOUND = "not_found"
@@ -925,15 +927,21 @@ def classify_clone_failure(stderr: str, clone_url: str, *,
     from app.core.scrub import redact_url_credentials
 
     text = (stderr or "").lower()
-    on_github = "github.com" in (clone_url or "").lower()
+    host = (display_remote(clone_url) or "").partition("/")[0].partition(":")[0].lower()
+    on_github = host == "github.com"
     if re.search(r"transport '[^']*' not allowed", text):
         # NEW_PROJECT_PROTOCOLS refused what the source became (a folder here).
         return SetupError(INTERNAL, "This URL leads to a folder on this worker, not a network repository. "
                                     "To add a folder on this worker, use Folder.")
     if any(hint in text for hint in _AUTH_HINTS):
-        return SetupError(GITHUB_AUTH, (
-            "This worker isn't signed in to GitHub, or its account can't access this repository."
-            if on_github else "This worker has no access to the repository (sign-in or SSH key)."))
+        if on_github:
+            return SetupError(GITHUB_AUTH, "This worker isn't signed in to GitHub, or its account can't access this repository.")
+        # Classify where the clone ran: a peer's GitLab host can differ from ours.
+        from app.core.gitlab_service import gitlab_service, repo_path_for_remote
+        gitlab = gitlab_service.host()
+        if host == "gitlab.com" or (gitlab and repo_path_for_remote(clone_url, gitlab)):
+            return SetupError(GITLAB_AUTH, "This worker's GitLab account can't access this repository.")
+        return SetupError(GIT_AUTH, "This worker has no access to the repository (sign-in or SSH key).")
     if any(hint in text for hint in _NOT_FOUND_HINTS):
         # GitHub answers "not found" for a private repository it will not show.
         signed_in = True

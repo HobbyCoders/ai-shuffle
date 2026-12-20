@@ -471,20 +471,76 @@ def test_split_bytes_is_lossless_and_bounded(size):
 
 
 @pytest.mark.asyncio
-async def test_an_on_screen_question_is_read_out_not_just_check_the_chat():
+async def test_blocking_elicitation_keeps_question_and_options_without_soliciting_speech():
+    from app.core.user_question_handler import questions_from_tool_input
+
+    questions = questions_from_tool_input({"question": "Which branch?", "schema": {
+        "question": "Which branch?", "options": [{"label": "main"}, {"label": "dev"}],
+    }})
+    send = AsyncMock()
+    p = voice_progress.VoiceProgress("s", send)
+    p.consume(event("interaction.requested", {"kind": "question", "interaction_id": "q",
+                                               "request": {"questions": questions}}))
+    await p.flush(force=True)
+    (sent,) = _spoken(send)
+    assert "Which branch? Options: main; dev." in sent["content"]
+    assert "in chat" in sent["content"]
+    assert voice_progress.note_kind(sent["content"]) == "question"
+
+
+@pytest.mark.asyncio
+async def test_screen_only_elicitation_is_not_read_as_a_voice_question():
     send = AsyncMock()
     p = voice_progress.VoiceProgress("s", send)
     p.consume(event("interaction.requested", {"kind": "question", "interaction_id": "q", "request": {
-        "questions": [{"question": "Keep the old icons?", "options": [{"label": "Yes"}, {"label": "No"}]}]}}))
+        "questions": [{"question": "Private prompt", "properties": {"password": {"type": "string"}}}]}}))
     await p.flush(force=True)
-    sent = send.call_args.args[0]
-    assert sent["type"] == "session.commentary.append"
-    assert "Keep the old icons? Options: Yes; No." in sent["content"]
-    assert "answer it on screen" in sent["content"]
+    (sent,) = _spoken(send)
+    assert "Private" not in sent["content"]
+    assert voice_progress.note_kind(sent["content"]) == "question"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["AskUser", "AskUserQuestion"])
+async def test_question_preamble_cannot_compete_with_the_spoken_reply(tool):
+    send = AsyncMock()
+    p = voice_progress.VoiceProgress("s", send)
+    p.consume(event("turn.started"))
+    for frame in [
+        {"type": "chunk", "content": "Should I keep going?"},
+        {"type": "tool_use", "id": "q", "name": tool},
+        {"type": "tool_result", "tool_use_id": "q", "output": "Question not posted."},
+    ]:
+        for row in recorded(frame):
+            p.consume(row)
+    assert not p.progress_line and not p.latest_progress
+    for row in recorded({"type": "chunk", "content": "Should I keep going?"}):
+        p.consume(row)
+    p.consume(event("turn.completed"))
+    await p.flush(force=True)
+    await p.flush(force=True)
+    (sent,) = _spoken(send)
+    assert sent["content"].count("Should I keep going?") == 1
 
 
 def _long_reply():
     return " ".join(f"Paragraph {i} explains one part of the change in a full sentence." for i in range(20))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", ["turn.completed", "turn.parked"])
+async def test_short_live_reply_and_closing_question_share_one_append(end):
+    send = AsyncMock()
+    progress = voice_progress.VoiceProgress("s", send)
+    reply = "The repair passed the checks, but the update isn’t installed yet. Should I install it on the second device too?"
+    for row in recorded({"type": "chunk", "content": reply}):
+        progress.consume(row)
+    progress.consume(event(end))
+    await progress.flush(force=True)
+    (note,) = _spoken(send)
+    assert note["content"].startswith(voice_progress.SPOKEN_NOTE_PREFIX)
+    assert note["content"].endswith(reply)
+    assert len(note["content"].encode()) <= voice_progress.MAX_NOTE_BYTES
 
 
 @pytest.mark.asyncio

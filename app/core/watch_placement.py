@@ -16,11 +16,10 @@ from app.db.async_database import run_sync
 from app.network import control, runners
 
 PREFERENCE = "watch_preferred_worker"
-# The watch list asks this many online peers at a time. The panel waits for
-# each at most PEER_LIST_TIMEOUT_SECONDS and shows a slower one from its
-# cached rows.
 PEER_LIST_CONCURRENCY = 4
 PEER_LIST_TIMEOUT_SECONDS = 5.0
+# Allow one 30-second running-tasks poll, not a panel reopened much later.
+PEER_LIST_MAX_AGE_SECONDS = 35.0
 
 
 def resolve(requested: str | None = None) -> str:
@@ -108,6 +107,8 @@ async def call(worker_id: str, operation: str, **body: Any) -> dict[str, Any]:
         answer = await handle(body, "local")
     else:
         answer = await control.call(worker_id, "watches", body)
+        if operation in ("create", "replace", "status", "export", "import", "complete"):
+            control.forget_panel_read("watches", worker_id)
     if operation in _GUARDED:
         if (answer or {}).get("spending_policy") != SPENDING_POLICY:
             raise ValueError(OLD_EXECUTOR)
@@ -144,33 +145,41 @@ def cached_rows() -> list[dict[str, Any]]:
         return [item for row in c.fetchall() for item in json.loads(row["value"])]
 
 
-async def rows(timeout: float | None = None) -> list[dict[str, Any]]:
-    """Watch rows of every member. ``timeout`` bounds each peer's ``list``
-    (the panel passes PEER_LIST_TIMEOUT_SECONDS); control lookups leave it
-    unset and wait for the live row as long as the call itself allows."""
+async def rows(timeout: float | None = None, *, fresh: bool = False) -> list[dict[str, Any]]:
+    """Bound each panel read; control lookups always wait for live data."""
     from app.core.watches import panel_rows
 
     directory = await run_sync(runners.directory)
     members = {peer["id"] for peer in directory["runners"] if not peer["is_self"]}
     result = [row for row in await run_sync(cached_rows)
               if row["placement_device_id"] in members]
-    device = await run_sync(canonical, assistant_id())
+    device = directory.get("self_device_id") or await run_sync(canonical, assistant_id())
     result.extend(dict(row, placement_device_id=device) for row in await run_sync(panel_rows))
-    peers = [peer["id"] for peer in directory["runners"] if not peer["is_self"] and peer["online"]]
+    peers = [peer["id"] for peer in directory["runners"] if peer["id"] in members and peer["online"]]
+    control.retain_panel_peers("watches", set(peers))
     semaphore = asyncio.Semaphore(PEER_LIST_CONCURRENCY)
 
     async def listing(peer_id: str) -> dict[str, Any] | None:
-        async with semaphore:
-            deadline = asyncio.timeout(timeout)
-            try:
-                async with deadline:
-                    return await call(peer_id, "list")
-            except control.RunnerUnreachable:  # maybe-applied: a read
-                return None  # keeps that peer's cached rows
-            except TimeoutError:
-                if deadline.expired():
-                    return None  # the caller's short bound: cached rows too
-                raise
+        async def fetch():
+            async with semaphore:
+                deadline = asyncio.timeout(timeout)
+                try:
+                    async with deadline:
+                        return await call(peer_id, "list")
+                except TimeoutError:
+                    if not deadline.expired():
+                        raise
+                    raise control.RunnerUnreachable("Watch list timed out") from None
+
+        try:
+            if timeout is None or fresh:
+                return await fetch()
+            # A newly synced directory makes an earlier live answer obsolete.
+            synced = [row for row in result if row["placement_device_id"] == peer_id]
+            return await control.panel_read("watches", peer_id, fetch, revision=synced,
+                                            max_age=PEER_LIST_MAX_AGE_SECONDS)
+        except control.RunnerUnreachable:  # maybe-applied: a read
+            return None  # keep this peer's synced rows
 
     # Ask the peers at once; apply their answers in directory order. Any other
     # error still fails the listing, the first peer's in that order.

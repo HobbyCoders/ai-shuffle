@@ -11,8 +11,8 @@ The rule under test: a turn's own permission mode counts only when the owner
 chose it at enqueue (``_permission_explicit``); every other turn uses the
 session's CURRENT binding, capped by the session's durable dispatch ceiling
 and any ceiling the turn carries. A NULL binding means the session's agent
-profile decides (the configuration the app used before turn provenance),
-and only a missing session or profile fails closed to Ask.
+profile decides, except for the owner's direct requests to the persistent
+agent. A missing session or profile fails closed to Ask.
 """
 
 from contextlib import ExitStack
@@ -67,6 +67,7 @@ async def _engine_mode(session_id, turn, tmp_path, *, connect_mode="auto"):
     state.adapter.has_permission_callback = True
     state.adapter.receive_events = stream_response([ResultMessage(subtype="success")])
     state.adapter.set_model = AsyncMock()
+    state.adapter.send_resume = AsyncMock()
     state.connect_options = MagicMock(model=None, permission_mode=connect_mode, aih_provider_id=None)
     with ExitStack() as stack:
         b = engine_patches(stack, pool=RecordingPool(state), cwd=str(tmp_path), session_row=row,
@@ -87,9 +88,13 @@ async def _engine_mode(session_id, turn, tmp_path, *, connect_mode="auto"):
         stack.enter_context(patch("app.core.sdk_options.build_options_from_profile", side_effect=build))
         events = await collect(qe._stream_to_websocket_impl(
             turn.get("prompt") or "go", session_id, row["profile_id"] if row else "gone",
-            overrides=turn.get("overrides"), turn_source=turn.get("source"), loop_guard_turn=turn))
+            overrides=turn.get("overrides"), turn_source=turn.get("source"), loop_guard_turn=turn,
+            resume=turn.get("source") == "resume"))
     assert frames_of(events, "done"), events
-    state.adapter.send_query.assert_awaited_once()
+    if turn.get("source") == "resume":
+        state.adapter.send_resume.assert_awaited_once()
+    else:
+        state.adapter.send_query.assert_awaited_once()
     return state.callback_refs["permission_mode"]
 
 
@@ -109,8 +114,56 @@ async def test_session_without_a_binding_runs_in_its_agents_mode(mock_db, tmp_pa
     sessions.create_session("plain", "agent", title="plain")
     assert database.get_session("plain")["permission_mode"] is None
     tid = turn_manager.submit("plain", "user", prompt="go", profile_id="agent",
-                              explicit_permission=True, no_kick=True)
+                              caller="authenticated", person_entered=True, explicit_permission=True, no_kick=True)
     assert await _engine_mode("plain", turns.get_turn(tid), tmp_path) == expected
+
+
+@pytest.mark.parametrize("source, caller, entered, overrides, expected", [
+    ("user", "authenticated", True, {}, BYPASS),
+    ("queue", "authenticated", True, {}, BYPASS),
+    ("user", "preview", True, {}, "default"),
+    ("user", None, True, {"_caller": "authenticated"}, "default"),
+    ("user", "authenticated", False, {}, "default"),
+    ("user", "authenticated", True, {"_permission_ceiling": "default"}, "default"),
+    ("user", "authenticated", True, {"permission_mode": "default"}, "default"),
+])
+async def test_owner_agent_direct_request_mode(mock_db, tmp_path, source, caller, entered, overrides, expected):
+    """Only an owner's own request gets the no-prompt default, never a saved grant."""
+    from app.core import owner_agent, turn_manager
+    from app.db import database, owner_agents, turns
+
+    _profile("personal", "default")
+    claim = owner_agents.claim(profile_id="personal", home_device_id="home")
+    assert owner_agent._finish_claim(claim)
+    sid = owner_agent.local_active()["conversation_session_id"]
+    tid = turn_manager.submit(sid, source, prompt="go", profile_id="personal", no_kick=True,
+                              caller=caller, person_entered=entered, overrides=overrides, explicit_permission=True)
+    assert await _engine_mode(sid, turns.get_turn(tid), tmp_path) == expected
+    assert database.get_session(sid)["permission_mode"] == overrides.get("permission_mode")
+
+
+@pytest.mark.parametrize("original, entered, retried, expected", [
+    ("authenticated", True, True, BYPASS),
+    ("authenticated", True, False, "default"),
+    ("preview", False, True, "default"),
+    ("authenticated", False, True, "default"),
+])
+async def test_owner_agent_retry_requires_both_owner_entries(
+    mock_db, tmp_path, original, entered, retried, expected,
+):
+    from app.core import owner_agent, turn_manager
+    from app.db import owner_agents, turns
+
+    _profile("personal", "default")
+    assert owner_agent._finish_claim(owner_agents.claim(profile_id="personal", home_device_id="home"))
+    sid = owner_agent.local_active()["conversation_session_id"]
+    tid = turn_manager.submit(sid, "user", prompt="go", profile_id="personal", no_kick=True,
+                              caller=original, person_entered=entered)
+    turns.start_turn(tid)
+    turns.settle_turn(tid, "aborted", error="provider error")
+    retry = turn_manager.submit(sid, "resume", prompt="", profile_id="personal", no_kick=True,
+                                person_entered=retried)
+    assert await _engine_mode(sid, turns.start_turn(retry), tmp_path) == expected
 
 
 def test_null_binding_rule_table():

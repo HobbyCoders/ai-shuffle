@@ -201,6 +201,13 @@ def _no_real_gitlab_account(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_peer_panel_reads_across_tests():
+    control = sys.modules.get("app.network.control")
+    if control is not None:
+        control._panel_reads.clear()
+
+
+@pytest.fixture(autouse=True)
 def _no_session_admission_across_tests():
     """Which engine holds a session is per process; a test's engines end with it."""
     admission = sys.modules.get("app.core.provider.session_admission")
@@ -337,13 +344,13 @@ def _reset_turn_scheduler_seams():
 
 @pytest.fixture(autouse=True)
 def _no_real_voice_model_lookup(monkeypatch):
-    """GPT-Live-1.1 stays hidden: no test asks api.openai.com about it.
+    """Gated GPT Live engines stay hidden: no test asks api.openai.com about them.
 
     Tests of the availability gate replace ``_fetch_status`` themselves.
     """
     from app.core import voice_availability
 
-    async def _not_found(api_key):
+    async def _not_found(api_key, model=None):
         return 404
 
     voice_availability.clear_cache()

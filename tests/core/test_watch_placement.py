@@ -15,7 +15,7 @@ from app.core import watches, watch_placement as placement, watch_manager as man
 from app.core.config import settings
 from app.db import base, database, watches as store
 from app.network import control, runners, policy
-from tests.core.test_watches import owner, make_watch  # noqa: F401
+from tests.core.test_watches import owner as owner, make_watch
 from tests.pg_shim import ShimConnection
 
 
@@ -522,6 +522,101 @@ async def test_panel_bound_skips_a_silent_peer_and_concurrency_is_capped(
 
 
 @pytest.mark.asyncio
+async def test_slow_peer_preserves_full_watch_rows_until_removed(monkeypatch: MonkeyPatch) -> None:
+    import asyncio
+
+    peer_directory(monkeypatch, ["peer"], cached=[{"id": "w", "placement_device_id": "peer"}])
+    live = {"id": "w", "creating_session_id": "only-this-chat", "next_check_at": "later", "duty": {}}
+    refreshed = asyncio.Event()
+    calls = 0
+
+    async def listing(device, operation):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            await asyncio.sleep(0.3)
+        if calls == 1:
+            return {"watches": [live]}
+        refreshed.set()
+        return {"watches": []}
+
+    monkeypatch.setattr(placement, "call", listing)
+    for _ in range(2):
+        assert await placement.rows(timeout=5) == [{**live, "placement_device_id": "peer"}]
+    await asyncio.wait_for(refreshed.wait(), timeout=5)
+    assert await placement.rows(timeout=5) == []
+    peer_directory(monkeypatch, [], cached=[])
+    assert await placement.rows(timeout=5) == []
+    assert ("watches", "peer") not in control._panel_reads
+
+
+@pytest.mark.asyncio
+async def test_watch_write_drops_old_answer_and_hung_refresh_expires(monkeypatch: MonkeyPatch) -> None:
+    import asyncio
+
+    peer_directory(monkeypatch, ["peer"], cached=[])
+    monkeypatch.setattr(placement, "local", lambda device: False)
+    cancelled = asyncio.Event()
+    state = "active"
+    calls = 0
+
+    async def remote(device, action, body):
+        nonlocal state, calls
+        if body["operation"] == "status":
+            state = body["status"]
+            return {}
+        calls += 1
+        if calls == 2:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+        if calls == 3:
+            await asyncio.sleep(0.3)
+        return {"watches": [{"id": "w", "status": state}]}
+
+    monkeypatch.setattr(control, "call", remote)
+    for _ in range(2):
+        assert (await placement.rows(timeout=0.3))[0]["status"] == "active"
+    await asyncio.wait_for(cancelled.wait(), timeout=5)
+    await placement.call("peer", "status", status="paused")
+    assert (await placement.rows(timeout=5))[0]["status"] == "paused"
+    assert calls == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["age", "directory", "tool"])
+async def test_reopened_panel_and_list_tool_wait_for_live_watch_state(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch, change: str,
+) -> None:
+    import asyncio
+
+    directory = [{"id": "w", "placement_device_id": "peer", "status": "active"}]
+    peer_directory(monkeypatch, ["peer"], cached=directory)
+    status = "active"
+
+    async def listing(device, operation):
+        if status == "paused":
+            await asyncio.sleep(0.3)
+        return {"watches": [{"id": "w", "creating_session_id": owner["id"], "status": status}]}
+
+    monkeypatch.setattr(placement, "call", listing)
+    assert (await placement.rows(timeout=5))[0]["status"] == "active"
+    status = "paused"
+    if change == "tool":
+        answer = await watch_tool(owner, "ListWatches").handler({})
+        listed = json.loads(answer["content"][0]["text"])
+    else:
+        if change == "age":
+            control._panel_reads["watches", "peer"]["answered_at"] -= 40
+        else:
+            directory[0] = dict(directory[0], status="paused")
+        listed = await placement.rows(timeout=5)
+    assert listed == [{"id": "w", "status": "paused", "placement_device_id": "peer",
+                       "creating_session_id": owner["id"]}]
+
+
+@pytest.mark.asyncio
 async def test_panel_route_passes_the_bound(monkeypatch: MonkeyPatch) -> None:
     from app.api import watches as watches_api
 
@@ -575,9 +670,10 @@ async def test_list_watches_tool_takes_the_panel_bound_and_cached_rows(
     monkeypatch.setattr(placement, "PEER_LIST_TIMEOUT_SECONDS", 0.2)
     rows, bounds = placement.rows, []
 
-    async def recording_rows(timeout: float | None = None) -> list[dict[str, Any]]:
+    async def recording_rows(timeout: float | None = None, *, fresh=False) -> list[dict[str, Any]]:
         bounds.append(timeout)
-        return await rows(timeout)
+        assert fresh
+        return await rows(timeout, fresh=fresh)
 
     async def call(device: str, operation: str, **body: Any) -> dict[str, Any]:
         assert operation == "list"

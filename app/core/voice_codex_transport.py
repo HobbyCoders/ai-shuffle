@@ -14,6 +14,8 @@ from fractions import Fraction
 import json
 import math
 
+from app.core.voice_models import CODEX_MODEL, CODEX_MODELS
+
 
 class CodexCallRefused(ValueError):
     def __init__(self, status: int):
@@ -26,12 +28,16 @@ class CodexPeerClosed(Exception):
 
 
 CALL_URL = "https://chatgpt.com/backend-api/codex/realtime/calls?intent=quicksilver&architecture=avas"
-CODEX_MODEL = "gpt-live-1-codex"
 
 
 def codex_session(config: dict, options: dict, history: list[dict]) -> dict:
     from app.core.voice_prompts import LIVE_INSTRUCTIONS
-    session = {"model": CODEX_MODEL, "instructions": options.get("instructions") or LIVE_INSTRUCTIONS,
+    # The bound engine's own id goes upstream: never another version's, never
+    # an arbitrary id. A binding without a model predates 1.2 and is 1.1.
+    model = config.get("model") or CODEX_MODEL
+    if model not in CODEX_MODELS:
+        raise ValueError("Not a ChatGPT subscription voice engine.")
+    session = {"model": model, "instructions": options.get("instructions") or LIVE_INSTRUCTIONS,
                "audio": {"output": {"voice": config["voice"]}}, "delegation": {"type": "client"}}
     if history:
         session["initial_items"] = [
@@ -86,6 +92,8 @@ def outgoing_event(event: dict) -> dict | None:
 
 class CodexPeer:
     """Bounded PCM/media + JSON event adapter for the existing VoiceStream."""
+    label = "ChatGPT voice"  # Names the provider in the generic transport errors.
+
     def __init__(self):
         self.pc = None
         self.channel = None
@@ -134,7 +142,7 @@ class CodexPeer:
             self.failed = True
             while not self.events.empty():
                 self.events.get_nowait()
-            event = {"type": "error", "error": {"message": "ChatGPT voice event backlog exceeded."}}
+            event = {"type": "error", "error": {"message": f"{self.label} event backlog exceeded."}}
         self.events.put_nowait(json.dumps(event))
         if event.get("type") == "session.closed":
             self.ended = True
@@ -156,7 +164,7 @@ class CodexPeer:
         except MediaStreamError:
             return
         except Exception:
-            self.enqueue({"type": "error", "error": {"message": "ChatGPT voice audio transport failed."}})
+            self.enqueue({"type": "error", "error": {"message": f"{self.label} audio transport failed."}})
 
     async def open(self, client, token: str, account_id: str | None, session: dict):
         if self.closed:

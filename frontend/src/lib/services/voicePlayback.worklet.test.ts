@@ -63,6 +63,58 @@ describe('voice playback worklet', () => {
   expect(p.messages('speaking')).toEqual([{ type: 'speaking', active: true }, { type: 'speaking', active: false }]);
  });
 
+ it.each([400, 1500])('sheds only excess silence after a %i ms stall, never the end of a reply', stall => {
+  const p = player(96000);
+  // A continuous WebRTC track keeps sending 20 ms frames between replies.
+  const frames = Array.from({ length: 240 }, (_, k) => frame(
+   k < 20 ? 8000 : k === 22 || k === 62 ? 1 : k >= 200 ? 4000 : 0, 20));
+  // The end of the first reply lands in the catch-up burst.
+  const arrivals = frames.map((_, k) => k < 16 ? k * 20 : Math.max(320 + stall, k * 20));
+  const { out } = deliver(p, frames, arrivals, 6500);
+  const played = out.filter((_, i) => i % 4 === 0).map(v => v * 32768);
+  expect(played.filter(v => v === 8000)).toHaveLength(400 * 24);
+  // Even a one-bit sound queued beyond 600 ms of zeros blocks the trim.
+  const quietSounds = played.flatMap((v, i) => v === 1 ? [i] : []);
+  expect(quietSounds).toHaveLength(40 * 24);
+  expect(quietSounds[20 * 24] - quietSounds[0]).toBe(800 * 24);
+  expect(played.filter(v => v === 4000)).toHaveLength(800 * 24);
+  const lag = played.indexOf(4000) - 200 * 480;
+  // A long stall returns to idle rather than raising the underrun target.
+  expect(p.node.underruns).toBe(stall === 400 ? 1 : 0);
+  expect(lag).toBeGreaterThanOrEqual(p.node.target - 480);
+  expect(lag).toBeLessThanOrEqual(p.node.target);
+ });
+
+ // A WebRTC track streams 20 ms frames between replies too: digital silence,
+ // or the low noise Opus decoding leaves. The queue never runs dry.
+ it.each([['digital silence', 0], ['codec noise', 60]])(
+  'stops speaking during continuous %s between replies and speaks again for the next', (_name, noise) => {
+   const p = player();
+   const pcm = (k: number) => {
+    // 1 s of speech (with a 140 ms pause inside), 4 s of quiet, 1 s of speech.
+    const speech = (k < 50 && !(k >= 20 && k < 27)) || (k >= 250 && k < 300);
+    return Int16Array.from({ length: 480 }, (_, n) => speech ? (n % 2 ? 6000 : -6000) : (n % 2 ? noise : -noise));
+   };
+   const frames = Array.from({ length: 350 }, (_, k) => pcm(k));
+   const { steps } = deliver(p, frames, frames.map((_, k) => k * 20), 7100);
+   const at = (ms: number) => steps[ms / 10].speaking;
+   expect(p.node.underruns).toBe(0);
+   expect(p.node.droppedMs).toBe(0);
+   // Played continuously from the first frame on: never starved in between.
+   expect(['playing', 'buffering']).toContain(p.node.state);
+   expect(at(500)).toBe(true); // the short pause inside a reply keeps the grace
+   expect(at(1600)).toBe(false); // quiet is playing, so "Hearing you…" can show
+   expect(at(4000)).toBe(false);
+   expect(at(5600)).toBe(true);
+   expect(p.messages('speaking')).toEqual([
+    { type: 'speaking', active: true }, { type: 'speaking', active: false },
+    { type: 'speaking', active: true }, { type: 'speaking', active: false }]);
+   // Off within the grace after the last audible sample, not when the queue empties.
+   const offAt = steps.findIndex((s, i) => i > 100 && !s.speaking) * 10;
+   expect(offAt).toBeGreaterThan(1000 + 150);
+   expect(offAt).toBeLessThan(1000 + 150 + 250 + 60);
+  });
+
  it.each([48000, 44100, 16000])('plays 24 kHz speech at the right speed on a %i Hz device', rate => {
   const p = player(rate);
   p.push(frame(8000, 500));

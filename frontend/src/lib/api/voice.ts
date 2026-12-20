@@ -36,9 +36,11 @@ const voiceModelLabels: Record<string, string> = {
  [ASTRA_CONTROL_MODEL]: 'GPT 6.3 Astra',
  'gpt-live-1': 'GPT Live 1',
  'gpt-live-1.1': 'GPT-Live-1.1',
+ 'gpt-live-1.2': 'GPT-Live-1.2',
  'grok-voice-latest': 'Grok Voice',
  'grok-voice-supergrok': 'Grok voice (SuperGrok subscription)',
  'gpt-live-1-codex': 'GPT-Live-1.1 · ChatGPT subscription',
+ 'gpt-live-1.2-codex': 'GPT-Live-1.2 · ChatGPT subscription',
  'gpt-realtime-2.1': 'GPT Realtime 2.1',
  'gpt-realtime-2.1-mini': 'GPT Realtime 2.1 Mini',
  'gpt-realtime-2': 'GPT Realtime 2',
@@ -306,11 +308,11 @@ export async function isVoiceEnabled(): Promise<boolean> {
  * Returns the raw audio as a Blob — the ApiClient only speaks JSON, so this
  * goes through fetch directly (same cookie auth, same error shape).
  */
-export async function previewVoice(voice: string, signal?: AbortSignal, model = 'gpt-live-1'): Promise<Blob> {
+export async function previewVoice(voice: string, signal?: AbortSignal, model = 'gpt-live-1', providerId?: string): Promise<Blob> {
 	const response = await fetch(`${apiBase()}/voice/preview`, withAuth({
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ voice, model }),
+		body: JSON.stringify({ voice, model, provider_id: providerId }),
 		signal,
 	}));
 	if (!response.ok) {

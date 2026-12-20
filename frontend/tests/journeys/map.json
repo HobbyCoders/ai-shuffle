@@ -72,6 +72,11 @@
 	],
 	"rules": [
 		{
+			"why": "the Integrations collection opens Git and API user details in the same list",
+			"journeys": ["settings-narrow-collection", "settings-draft-save-back"],
+			"globs": ["frontend/src/lib/components/settings/integrations/IntegrationsCollection.svelte", "frontend/src/lib/components/settings/integrations/GitDetail.svelte", "frontend/src/lib/components/settings/integrations/git-settings.svelte.ts", "frontend/src/lib/settings/entries/integrations.ts"]
+		},
+		{
 			"why": "first-run setup and the owner gate keep navigation reachable on short viewports",
 			"journeys": ["setup-scroll"],
 			"globs": [
@@ -413,6 +418,7 @@
 			"journeys": ["agent-row", "agent-post", "agent-progress", "agent-actions"],
 			"globs": [
 				"frontend/tests/journeys/lib/owner-agent.mjs",
+				"frontend/src/lib/components/chat/ControlsDock.svelte",
 				"frontend/src/lib/components/chat/AgentPostProgress.svelte",
 				"frontend/src/lib/components/chat/AgentPostFiles.svelte",
 				"frontend/src/lib/components/chat/AgentActionCard.svelte",
@@ -816,6 +822,9 @@
 			"globs": [
 				"frontend/src/lib/services/voice*",
 				"frontend/src/lib/components/voice/**",
+				"frontend/src/lib/api/computerUse.ts",
+				"frontend/src/lib/stores/computerUse.svelte.ts",
+				"frontend/src/lib/components/ComputerUseBanner.svelte",
 				"frontend/src/lib/components/chat/VoiceCallButton.svelte",
 				"frontend/src/lib/components/chat/ChatInput.svelte",
 				"frontend/src/lib/components/chat/composer-wrap.ts",

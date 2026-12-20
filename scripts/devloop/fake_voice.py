@@ -11,6 +11,9 @@ bridge code with only the remote end replaced:
 
 * GPT Live (``/v1/live/sessions``): ``app.core.voice_stream.VoiceStream``.
 * xAI realtime, Grok (``/v1/realtime``): ``app.core.voice_grok.GrokVoiceStream``.
+* GPT-Live-1.2 over WebRTC with live video, on a second loopback port
+  (``rtc_url``; ``scripts.devloop.fake_voice_rtc``):
+  ``app.core.voice_live_rtc.LiveRtcVoiceStream``. Only where aiortc is installed.
 
 It behaves like a voice model that does exactly what the app asks: it greets
 when told to, says every note the app sends for speech (and nothing for quiet
@@ -35,9 +38,13 @@ was asked to tell), the caller's words, handoffs, microphone audio received.
 HTTP on the same port (GET only):
 
 * ``/fake/log?since=N``: log entries with ``seq`` > N, as JSON.
+* ``/fake/video``: per WebRTC session, the video frames received, the last
+  size and an 8x8 average-hash fingerprint (never a picture).
 * ``/fake/scenarios``: scenario names and descriptions.
 * ``/fake/arm?scenario=NAME``: the next new session without a tag plays NAME.
-* ``/v1/models/<id>``: 404 (the GPT-Live-1.1 access check).
+* ``/v1/models/<id>``: the gated engines' access check: 200 for
+  ``gpt-live-1.2`` (so its engine and voices can be tried), 404 otherwise
+  (GPT-Live-1.1 stays unavailable).
 """
 from __future__ import annotations
 
@@ -66,6 +73,8 @@ SCENARIOS_DIR = Path(__file__).resolve().parent / "voice_scenarios"
 LIVE_PATH = "/v1/live/sessions"
 GROK_PATH = "/v1/realtime"
 HANDOFF_TOOL = "delegate_to_chat_agent"
+#: The one gated GPT Live engine the fake offers (app.core.voice_models).
+LIVE_12_MODEL = "gpt-live-1.2"
 CHECK_WORK_TOOL = "check_work"
 #: How the app frames notes (app.core.voice_progress), and the renewal note
 #: (app.core.voice_stream.RESUME_NOTE). Keep these in step with the app.
@@ -169,7 +178,8 @@ def tone(seconds: float) -> bytes:
                     for i in range(count))
 
 
-_AUDIO_CHUNK = base64.b64encode(tone(0.04)).decode()  # One word's worth of sound.
+_AUDIO_PCM = tone(0.04)  # One word's worth of sound.
+_AUDIO_CHUNK = base64.b64encode(_AUDIO_PCM).decode()
 
 
 # ─── one provider session ───────────────────────────────────────────────────
@@ -201,6 +211,9 @@ class Session:
         self.scenario: dict = {}
         self.runner: asyncio.Task | None = None
         self.closed = False
+        # The WebRTC side (scripts.devloop.fake_voice_rtc) when this session
+        # came over the Live API's WebRTC transport; None on a socket.
+        self.rtc: Any = None
 
     # ── wire helpers ──
     def ms(self) -> int:
@@ -247,22 +260,32 @@ class Session:
                 self.heard_logged = True
                 self.log("audio", heard=True, bytes=self.mic_bytes, voiced_bytes=self.voiced_bytes)
 
+    def count_pcm(self, data: bytes) -> None:
+        """Microphone audio that came as PCM16 24 kHz mono (the WebRTC track)."""
+        self.count_audio(base64.b64encode(data).decode())
+
+    async def start_live(self, session: dict, **extra: Any) -> None:
+        """A GPT Live session starts: from ``session.start``, or the WebRTC POST."""
+        history = "\n".join(part.get("text", "") for item in session.get("input") or []
+                            for part in item.get("content") or [] if isinstance(part, dict))
+        self.seen += [session.get("instructions") or "", history]
+        self.log("session.start", model=session.get("model"), voice=(session.get("audio") or {})
+                 .get("output", {}).get("voice"), instructions_chars=len(session.get("instructions") or ""),
+                 history_chars=len(history), resumed=RESUME_MARKER in history, **extra)
+        self.choose_scenario()
+        await asyncio.sleep(self.option("start_delay_ms", 0) / 1000)
+        await self.emit({"type": "session.started", "session": {
+            "id": f"fake_live_{self.number}", "expires_at": time.time() + 3600}})
+        self.start_runner()
+
     async def handle_live(self, kind: str | None, event: dict) -> None:
-        if kind == "session.input_audio.append":
+        if self.rtc is not None and kind in ("session.start", "session.input_audio.append"):
+            # Over WebRTC the POST starts the session and audio rides the track.
+            self.log("rtc.unexpected_event", event_type=kind)
+        elif kind == "session.input_audio.append":
             self.count_audio(event.get("audio"))
         elif kind == "session.start":
-            session = event.get("session") or {}
-            history = "\n".join(part.get("text", "") for item in session.get("input") or []
-                                for part in item.get("content") or [] if isinstance(part, dict))
-            self.seen += [session.get("instructions") or "", history]
-            self.log("session.start", model=session.get("model"), voice=(session.get("audio") or {})
-                     .get("output", {}).get("voice"), instructions_chars=len(session.get("instructions") or ""),
-                     history_chars=len(history), resumed=RESUME_MARKER in history)
-            self.choose_scenario()
-            await asyncio.sleep(self.option("start_delay_ms", 0) / 1000)
-            await self.emit({"type": "session.started", "session": {
-                "id": f"fake_live_{self.number}", "expires_at": time.time() + 3600}})
-            self.start_runner()
+            await self.start_live(event.get("session") or {})
         elif kind == "session.instructions.append":
             self.log("note", channel="instruction", text=event.get("content") or "",
                      delegation_id=event.get("delegation_id"))
@@ -546,7 +569,10 @@ class Session:
         for word in _WORD.findall(text):
             start = self.ms()
             if self.dialect == "live":
-                await self.emit({"type": "session.output_audio.delta", "delta": _AUDIO_CHUNK})
+                if self.rtc is not None:
+                    self.rtc.speak(_AUDIO_PCM)  # Generated speech rides the audio track.
+                else:
+                    await self.emit({"type": "session.output_audio.delta", "delta": _AUDIO_CHUNK})
                 await self.emit({"type": "session.output_transcript.delta", "delta": word,
                                  "response_id": response, "item_id": item,
                                  "start_ms": start, "end_ms": start + 40})
@@ -591,6 +617,8 @@ class FakeVoice:
         self._ready = threading.Event()
         self._stop: asyncio.Event | None = None
         self.port = 0
+        self.rtc_port = 0
+        self._rtc: Any = None
         self._error: BaseException | None = None
         self._thread = threading.Thread(target=self._run, args=(port,), name="fake-voice", daemon=True)
         self._thread.start()
@@ -605,6 +633,16 @@ class FakeVoice:
     def url(self) -> str:
         """What the app connects to: always loopback."""
         return f"ws://127.0.0.1:{self.port}"
+
+    @property
+    def rtc_url(self) -> str | None:
+        """The WebRTC answerer the app posts GPT-Live-1.2 offers to; None without aiortc."""
+        return f"http://127.0.0.1:{self.rtc_port}" if self.rtc_port else None
+
+    def video_stats(self) -> list[dict]:
+        """What each WebRTC session's video track delivered: counts and fingerprints only."""
+        rtc = self._rtc
+        return rtc.video_stats() if rtc is not None else []
 
     @property
     def control_url(self) -> str:
@@ -664,12 +702,22 @@ class FakeVoice:
             self._loop.close()
 
     async def _serve(self, port: int) -> None:
+        from scripts.devloop import fake_voice_rtc
+
         self._stop = asyncio.Event()
-        async with serve(self._connection, self.host, port, process_request=self._http,
-                         max_size=4_000_000, ping_interval=None) as server:
-            self.port = next(iter(server.sockets)).getsockname()[1]
-            self._ready.set()
-            await self._stop.wait()
+        # GPT-Live-1.2's WebRTC transport, where aiortc is installed. Loopback
+        # only: the app is its one client.
+        self._rtc = await fake_voice_rtc.serve(self)
+        try:
+            async with serve(self._connection, self.host, port, process_request=self._http,
+                             max_size=4_000_000, ping_interval=None) as server:
+                self.port = next(iter(server.sockets)).getsockname()[1]
+                self.rtc_port = self._rtc.port if self._rtc else 0
+                self._ready.set()
+                await self._stop.wait()
+        finally:
+            if self._rtc is not None:
+                await self._rtc.close()
 
     def _respond(self, connection: ServerConnection, status: int, body: Any) -> Response:
         payload = json.dumps(body).encode()
@@ -688,6 +736,8 @@ class FakeVoice:
             except ValueError:
                 since = 0
             return self._respond(connection, 200, self.since(since))
+        if url.path == "/fake/video":
+            return self._respond(connection, 200, self.video_stats())
         if url.path == "/fake/scenarios":
             return self._respond(connection, 200, {name: data.get("description", "")
                                                    for name, data in self.scenarios.load().items()})
@@ -697,6 +747,8 @@ class FakeVoice:
                 return self._respond(connection, 404, {"error": f"unknown scenario {name!r}"})
             self.arm(name)
             return self._respond(connection, 200, {"armed": name})
+        if url.path == f"/v1/models/{LIVE_12_MODEL}":
+            return self._respond(connection, 200, {"id": LIVE_12_MODEL, "object": "model"})
         if url.path.startswith("/v1/models/"):
             return self._respond(connection, 404, {"error": {"message": "The fake has no such model."}})
         return self._respond(connection, 404, {"error": "not found"})

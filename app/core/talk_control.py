@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import sys
+import time
 from contextvars import ContextVar
 from threading import RLock
 
@@ -58,7 +59,7 @@ async def capability(request) -> dict:
 async def start(request, row: dict) -> Lease:
     from app.core import owner_auth
     from app.db.async_database import run_sync
-    from app.mcp.computer_use import safety
+    from app.mcp.computer_use import overlay, safety
 
     global _call
     owner_auth.same_origin(request)
@@ -69,6 +70,7 @@ async def start(request, row: dict) -> Lease:
         raise HTTPException(403, reason)
     if not await run_sync(safety.ensure_started):
         raise HTTPException(409, "The desktop stop shortcut is unavailable.")
+    await run_sync(overlay.ensure_started)
     with _lock:
         if _call is not None:
             raise HTTPException(409, "End the other computer call first.")
@@ -96,6 +98,32 @@ class Lease:
         # Direct audio is delivered transiently, after the queue's text marker.
         self.direct = False
         self.last_stop = -1
+        self.pc_audio = False
+        self.response = ""
+        self.response_at = 0.0
+        self.owns_desktop = False
+        self.hold_revision = -1
+        self.checkpoint = {}
+        self.mark = None
+        self.pointer = None
+        self.need_view = False
+        self.feed = None
+
+    def takeover(self, revision: int) -> None:
+        """On the call loop, never on a Windows hook thread. Keep speech live."""
+        with _lock:
+            if (self is not _call or not self.direct or self.revision != revision
+                    or self.last_stop == revision or self.hold_revision == revision):
+                return
+            if revision not in self.pending.values() and not (self.running and self.running.revision == revision):
+                return  # Idle guidance is for the caller to follow with their pointer.
+            self.mark = self.pointer = None
+            self.hold_revision = revision
+            self.need_view = True
+            self.checkpoint.update(state="paused", reason="User took over; await spoken directions.")
+            self.response = "Paused while you take over. Say what to do next."
+            self.response_at = time.monotonic()
+        abort.cancel_inflight(self.session_id, reason="physical input")
 
     def recording(self, epoch: int) -> bool:
         with _lock:
@@ -122,6 +150,9 @@ class Lease:
             if self is not _call:
                 return
             self.revision += 1
+            self.mark = self.pointer = None
+            self.need_view = self.direct and bool(self.apps)
+            self.response = ""
             running = self.running is not None
         # Never hold the registry lock while acquiring the native input guard.
         if running:
@@ -139,10 +170,14 @@ class Lease:
             if self is not _call:
                 return
             _call = None
+            self.mark = self.pointer = None
+            self.checkpoint.clear()
             self.apps.clear()
             self.pending.clear()
-            running = self.running is not None
-        if running:
+            self.response = ""
+            self.pc_audio = False
+            release = self.running is not None or self.owns_desktop
+        if release:
             abort.request_stop(self.session_id, reason="call_ended")
 
 
@@ -153,11 +188,81 @@ class Permit:
         self.call = call
         self.revision = revision
         self.heard_revision = None
+        self.observed_revision = None
+        self._caption_block = None
+
+    def show_pointer(self, pointer) -> None:
+        with _lock:
+            if not self.paused:
+                self.call.pointer = pointer
+
+    def guide(self, args: dict, mark=None) -> None:
+        """Only validated, public notes. Never resume queued actions from these."""
+        with _lock:
+            if self.paused:
+                raise abort.Aborted()
+            call = self.call
+            call.mark = mark
+            if "mark" in args or "question" in args or args.get("state") == "paused":
+                call.pointer = None
+            state = args.get("state", "active")
+            question = args.get("question", "").strip()
+            progress = args.get("progress", "").strip()[:120]
+            note = call.checkpoint
+            if note.get("state") == "done" and state != "done":
+                note.clear()
+            note["state"] = "waiting" if question else state
+            note.pop("reason", None)
+            if args.get("queued"):
+                note["queued"] = list(args["queued"])
+            elif state == "done":
+                note.pop("queued", None)  # An empty array on other calls is provider padding.
+            if progress:
+                note["progress"] = progress
+            if question:
+                note["reason"] = question
+            if question or state == "paused":
+                call.hold_revision = self.revision
+                call.need_view = True
+            message = question or progress or ("Say what to do next." if state == "paused" else "")
+            if message:
+                self._caption_block = None
+                call.response = message
+                call.response_at = time.monotonic()
+
+    def context_note(self) -> dict:
+        with _lock:
+            if self.awaiting_speech:
+                return {}
+            return dict(self.call.checkpoint)
+
+    def observed(self) -> None:
+        with _lock:
+            if not self.paused:
+                self.observed_revision = self.revision
+                self.call.need_view = False
+
+    def caption(self, index: int | None, delta: str) -> None:
+        """Append public reply text, or replace it with an explicit progress note (no index)."""
+        with _lock:
+            if self.paused:
+                return
+            if delta.strip() and self.call.checkpoint.get("state") == "waiting":
+                # A new reply supersedes the question. Keep unfinished work
+                # paused, but don't show the old question on the next sound.
+                self.call.checkpoint["state"] = "paused"
+                self.call.checkpoint.pop("reason", None)
+            if index is None or index != self._caption_block:
+                self._caption_block = index
+                self.call.response = ""
+            self.call.response = (self.call.response + delta)[-512:]
+            self.call.response_at = time.monotonic()
 
     @property
     def paused(self) -> bool:
         with _lock:
-            return self.awaiting_speech or (self.call.direct and self.heard_revision != self.revision)
+            return self.awaiting_speech or (self.call.direct and (
+                self.heard_revision != self.revision or self.call.hold_revision == self.revision))
 
     def heard(self, revision: int) -> None:
         with _lock:
@@ -202,6 +307,9 @@ def bind(runtime):
             revision = _call.pending.pop(runtime.turn_id, None)
             if revision is not None:
                 permit = _call.running = Permit(_call, revision)
+                _call.owns_desktop = True
+            else:
+                _call.owns_desktop = False
         runtime.talk_permit = permit
         return _context.set((sid, permit))
 
@@ -246,6 +354,42 @@ def delivered(runtime, row_id: str) -> None:
             permit.revision = revision
 
 
+def continues(permit: Permit | None) -> bool:
+    with _lock:
+        return bool(permit and _call is permit.call and _call.owns_desktop
+                    and permit.revision > _call.last_stop)
+
+
+def voice_activity(session_id: str | None) -> bool:
+    with _lock:
+        return bool(_call and _call.session_id == session_id and _call.owns_desktop)
+
+
+def overlay_state() -> dict | None:
+    """The native indicator belongs to the call, not a short-lived tool or turn."""
+    with _lock:
+        call = _call
+        if not call:
+            return None
+        status = "Listening"
+        if call.last_stop == call.revision:
+            status = "Stopped"
+        elif call.pending or (call.running and not call.running.awaiting_speech):
+            status = "Working"
+        sticky = call.hold_revision == call.revision
+        if sticky:
+            status = "Listening" if call.checkpoint.get("state") == "waiting" else "Paused"
+        response = call.response if sticky or time.monotonic() - call.response_at < 10 else ""
+        # Mic activity alone (e.g. a cough) doesn't answer a question. Keep it
+        # visible until the next batch or public reply, without blocking speech.
+        if not call.response and call.checkpoint.get("state") == "waiting":
+            response = call.checkpoint["reason"]
+            sticky = True
+        return {"session_id": call.session_id, "status": status, "mark": call.mark, "sticky": sticky,
+                "pointer": call.pointer,
+                "response": response, "response_at": call.response_at, "pc_audio": call.pc_audio}
+
+
 def stop(reason: str) -> None:
     """Stop this job, not the conversation. A new ask needs a new runtime."""
     with _lock:
@@ -254,6 +398,12 @@ def stop(reason: str) -> None:
             return
         call.revision += 1
         call.last_stop = call.revision
+        call.mark = call.pointer = None
+        call.checkpoint.clear()
+        call.need_view = False
+        call.response = ""
+        call.pc_audio = False
+        call.owns_desktop = False
         call.apps.clear()
         call.pending.clear()
         running = call.running

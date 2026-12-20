@@ -29,8 +29,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/cluster", tags=["Cluster"])
 
-# ``GET /cluster/projects`` waits at most this long for one worker's catalog;
-# a worker that does not answer in time lists nothing, like a failed one.
+# Bound each live owner read, not the wait for a concurrency slot.
 CATALOG_TIMEOUT_SECONDS = 5.0
 
 
@@ -273,37 +272,39 @@ async def list_cluster_projects(
     from app.network import control, engine, git as network_git
     unanswered: list[str] = []  # online owners whose catalog read got no answer
     if engine.context() is not None:
-        # One bounded request per owner, not per project. Checkouts themselves
-        # stay private to that owner; a failed/old peer is never called eligible.
         semaphore = asyncio.Semaphore(4)
+        eligible = {i["id"] for i in installs if i.get("online") and i.get("approved", True)}
+        control.retain_panel_peers("projects", eligible)
+
+        def changed():
+            from app.core.global_events import global_events
+            for kind in ("admin", "api_user", "account", "paired"):
+                global_events.resources_changed("projects", user_type=kind, relay=False)
 
         async def owned_bases(install):
-            if not install.get("online") or not install.get("approved", True):
+            owner = install["id"]
+            if owner not in eligible:
                 return []
-            async with semaphore:
-                # A peer that has stopped answering but still reads as online
-                # is skipped after this bound, not the request timeout.
-                deadline = asyncio.timeout(CATALOG_TIMEOUT_SECONDS)
-                try:
-                    async with deadline:
-                        ids = await network_git.catalog(install["id"])
-                    return [{"project_id": pid, "runner_id": install["id"]} for pid in ids]
-                except Exception as exc:
-                    # Only an owner too old to have this action answers for its
-                    # projects: none to list, now or on the next read. Its control
-                    # endpoint says so as an unknown action. Any other failure (the
-                    # bound, an unreachable or dropped peer, a proxy's 404, 429 or
-                    # 403) says nothing about what it owns, so the list may omit
-                    # its projects.
-                    unsupported = isinstance(exc, control.ControlRefused) and exc.unknown_action
-                    if not unsupported:
-                        unanswered.append(install["id"])
-                    control.log_peer_read_failure(
-                        logger, exc, "Cannot read project catalog from worker %s", install["id"])
-                    return []
+
+            async def fetch():
+                async with semaphore, asyncio.timeout(CATALOG_TIMEOUT_SECONDS):
+                    return await network_git.catalog(owner)
+
+            try:
+                ids = await fetch() if install.get("is_self") else await control.panel_read(
+                    "projects", owner, fetch, changed)
+                return [{"project_id": pid, "runner_id": owner} for pid in ids]
+            except Exception as exc:
+                # An old owner's unknown action means no projects to list;
+                # all other failures leave a gap, not evidence of deletion.
+                if not (isinstance(exc, control.ControlRefused) and exc.unknown_action):
+                    unanswered.append(owner)
+                control.log_peer_read_failure(logger, exc, "Cannot read project catalog from worker %s", owner)
+                return []
 
         bases = [row for rows in await asyncio.gather(*(owned_bases(i) for i in installs)) for row in rows]
     else:
+        control.retain_panel_peers("projects", set())
         bases = await run_sync(checkouts_db.list_active_base_checkouts)
     local_projects = await run_sync(database.get_all_projects)
     me = _self_install_id()
