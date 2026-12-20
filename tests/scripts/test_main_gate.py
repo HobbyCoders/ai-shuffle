@@ -364,7 +364,7 @@ def test_a_green_run_names_a_record_for_every_area_it_ran():
     ("backend / backend-security (policy)", {"backend"}),
     ("backend / backend-postgres (indexing)", {"backend"}),
     ("fluid / fluid unit tests", {"fluid"}),
-    ("windows / Windows desktop shard (2/3)", {"windows"}),
+    ("windows / Windows desktop shard (2/4)", {"windows"}),
     ("javascript / Frontend and mobile production build", {"javascript-checks"}),
     ("javascript / Frontend tests (3/4)", {"javascript-checks"}),
     ("android / Build and test Android app", {"android"}),

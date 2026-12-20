@@ -58,7 +58,7 @@ draft skips. Which of them a run starts depends on the files the change touches
   [UI journeys and visual regression](#ui-journeys-and-visual-regression)).
 - `desktop.yml`: desktop typecheck and unit tests; packaging stays manual.
 - `desktop-source-checks.yml`: source-update protocol regressions.
-- `windows-suite.yml`: three native desktop shards on PRs, with a fail-closed
+- `windows-suite.yml`: four native desktop shards on PRs, with a fail-closed
   `Windows desktop` aggregate. Source-update recovery cases share an isolated
   fixture across nine duration-balanced files. Actual executed-file inventories
   must form an exact disjoint union; the aggregate reports runtime test counts
@@ -79,9 +79,11 @@ draft skips. Which of them a run starts depends on the files the change touches
   PostgreSQL failure, identity and inherited environment), `Container checks
   (updater)` (the synthetic signed source update and its controlled restart)
   and `Container checks (install)` (Compose configuration, agent isolation and
-  the buyer compose file). The gate requires all three. Pull requests read
-  main's cache and do not write it; main and the daily run write it. The
-  release workflows still run both phases of `verify_container_postgres.py`
+  the buyer compose file). The gate requires all three. Each group builds with
+  the engine's own builder on the containerd image store, so the image needs no
+  export and reload. Pull requests read main's cache and do not write it; main
+  and the daily run write it, and a failed cache write does not fail the check.
+  The release workflows still run both phases of `verify_container_postgres.py`
   (lifecycle and updater) in one job.
 - `ci-android-minified.yml`: build the R8/resource-shrunk Play release bundle and
   test the non-debuggable `releaseSmoke` variant on API 34/36. Its fixture launcher
@@ -211,7 +213,10 @@ PostgreSQL safety always run in full.
   or writes one, even when it runs every test. Losing a map only makes pull
   requests run every test, so nothing about saving it can fail a run:
   `backend-map` and the shards' upload of their records may fail
-  (`continue-on-error`); the test receipts may not.
+  (`continue-on-error`); the test receipts may not. `backend-map` does not wait
+  for the gate, so before it merges it runs the gate's own file check
+  (`backend_gate.py --files-only`): the shards must have run every test file of
+  the commit, each once, or no map is published.
 - A pull request diffs from the commit the map was recorded on to its own merge
   commit, so what main changed since the map is chosen too, and picks the test
   files that ran a changed function (the rules are in the script's docstring).
@@ -247,7 +252,9 @@ PostgreSQL safety always run in full.
 - When no shard test can reach the change, no shard runs (`none`).
 - `scripts/ci/backend_gate.py` checks one receipt from each chosen shard, each
   naming the same selection and shard count; only a pull request may choose
-  fewer than every test. Main runs every test after the merge and gates the
+  fewer than every test. For a selection it recomputes the chooser's `files-`
+  digest over the files the receipts ran, so shards started with fewer files
+  than were chosen fail the gate even when they agree with each other. Main runs every test after the merge and gates the
   nightly, so a test the map missed fails there, before anything ships.
 
 The file lists are what makes a skip safe, and they have limits:
@@ -481,7 +488,7 @@ secrets; workflow-default permissions are `contents: read`, using only
 standard free hosted runners. Only the `CI` job can cancel the run
 (`actions: write`) and write issues, for the non-blocking journey
 reporting step of a push to main (see below). Windows calls select the existing
-three desktop shards, not the separate stable-release portability matrix.
+four desktop shards, not the separate stable-release portability matrix.
 
 | Local `full` stage | Hosted job / reusable workflow |
 | --- | --- |
@@ -501,7 +508,7 @@ three desktop shards, not the separate stable-release portability matrix.
 | full preflight security | `supply-chain` → offline secret scan and identical report-only dependency audit, including source-publisher |
 | android-app (SDK optional) | Explicitly not covered by the reference Linux attestation; remains separate `android.yml` Gradle/native checks |
 
-Additional existing gates are required too: Windows desktop (three shards),
+Additional existing gates are required too: Windows desktop (four shards),
 real browser workspace (three cases + smoke), container lifecycle/buyer install,
 Windows identity, desktop-source protocol checks and, when their files changed,
 the two Android emulator suites. `CI` runs unless
@@ -620,11 +627,28 @@ classifier, skip approval, or reduced-coverage lane.
 Full coverage runs eight `ubuntu-24.04` shards with four xdist workers apiece (one
 per vCPU) and
 `fail-fast: false`, plus serial real boot/schema, checkpoint/crash recovery, Mobile
-PostgreSQL and network migration contracts on a separate runner. Each worker
-partitions the actual unsharded collection using `scripts/ci/backend_shards.py` and
-proves exact union, no duplicates and no empty shard. Workers must agree on the
-collection and assignment. Controllers also verify executed node IDs, then upload
-per-shard receipts, timings and JUnit. The unchanged hermetic exclusions
+PostgreSQL and network migration contracts on a separate runner. A shard collects
+only its own test files (`scripts/ci/backend_shards.py`). Before collection, the
+controller and each worker expand the step's targets into the complete list of
+test files the unsharded run would collect, with its `--ignore` and whole-file
+`--deselect` options applied the way pytest applies them, split that list by
+recorded seconds per file and narrow pytest's arguments to their own part. Each
+worker proves it collected exactly those files, every one without error (a file
+with no test counts), and workers must agree on the list and the split.
+Controllers also verify executed node IDs, then upload per-shard receipts (with
+the shard's file list), timings and JUnit. The gate never takes the shards'
+word for what the complete list is: for a full run it lists the test files
+itself, from its own checkout, which must be the tested commit with `tests/`
+unmodified, using the shard step's own targets, `--ignore` and `--deselect`
+(`FULL_TARGETS`, `IGNORED` and `DESELECTED` in `backend_gate.py`;
+`tests/scripts/test_backend_gate.py` fails if the step says otherwise), and the
+receipts' files must be exactly that list, each file in exactly one shard. A
+directory it cannot read, a directory symlink (pytest would follow one) or a
+test file that is not a regular file fails the list instead of shortening it. Before this, every
+process of every shard collected the whole suite (80-117 s before a hosted
+shard's first test) and then deselected seven eighths of it; collecting only
+its own files about halved a shard's time to its first test in a local
+four-core measurement. The unchanged hermetic exclusions
 still run with their stronger real-environment prerequisites. The legacy dispatch
 input remains accepted; shard parallelism is fixed at four workers, and the
 backend gate refuses a receipt from any other count.
@@ -701,19 +725,24 @@ The stable `Backend tests` gate uses `if: always()` and depends on all shards,
 contracts, security and PostgreSQL. `scripts/ci/backend_gate.py` requires every
 dependency to succeed and all eight successful shard receipts. Failed, cancelled, missing or
 skipped jobs, missing/duplicate receipts, inconsistent collection/partition
-digests, incomplete counts and failed tests without a recorded passing rerun all
+digests, receipts whose files are not the tested commit's test files (or, for a
+pull request's selection, not the chosen files), incomplete counts and failed tests without a recorded passing rerun all
 fail closed. No classifier output can approve
 a skipped job.
 
 `tests/backend-durations.json` is versioned scheduling data, never execution
-authority. Its keys are SHA-256 hashes of node IDs: parametrized IDs can contain
-synthetic credential-scanner fixtures, which must not be republished in the
-manifest. Refresh validates the exact union of raw executed IDs before hashing;
-collection always starts from the actual tests, not the manifest. Unknown/new
-tests receive at least ten seconds or the maximum observed duration, and are
-never dropped. The initial seed is taken once from a complete
-successful PR CI run; subsequent refreshes accept only successful main CI Backend
-runs, downloading fresh artifacts rather than trusting a PR-controlled cache.
+authority: the recorded seconds of each test file, summed from a full run's
+executed node IDs (file names only; parametrized IDs can contain synthetic
+credential-scanner fixtures and are not republished). Refresh validates each
+shard's executed IDs against its receipt and the receipts against the gate
+before summing; the file list always comes from the checkout, not the
+manifest. A new or renamed file the manifest does not know is scheduled as ten
+seconds and is never dropped. The file-level seed (December 2026) came from the
+daily main run 50494792446; subsequent refreshes accept only successful full runs on
+main (a push, the daily schedule or a manual run of `CI`, which calls CI
+Backend), downloading fresh artifacts rather than trusting a PR-controlled cache.
+Refresh when the shards' wall times drift apart: the seed was months old by
+December 2026 and its slowest shard ran half again as long as its fastest.
 Artifacts are named `backend-shard-N-aATTEMPT`; refresh and the aggregate select
 the numerically latest attempt per shard before validating receipts and timings.
 A partial rerun retains earlier evidence only for shards that were not rerun.

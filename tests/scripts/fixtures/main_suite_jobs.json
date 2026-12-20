@@ -571,19 +571,25 @@
   },
   {
    "id": 74,
-   "name": "windows / Windows desktop shard (1/3)",
+   "name": "windows / Windows desktop shard (1/4)",
    "status": "completed",
    "conclusion": "success"
   },
   {
    "id": 75,
-   "name": "windows / Windows desktop shard (2/3)",
+   "name": "windows / Windows desktop shard (2/4)",
    "status": "completed",
    "conclusion": "success"
   },
   {
    "id": 76,
-   "name": "windows / Windows desktop shard (3/3)",
+   "name": "windows / Windows desktop shard (3/4)",
+   "status": "completed",
+   "conclusion": "success"
+  },
+  {
+   "id": 77,
+   "name": "windows / Windows desktop shard (4/4)",
    "status": "completed",
    "conclusion": "success"
   }

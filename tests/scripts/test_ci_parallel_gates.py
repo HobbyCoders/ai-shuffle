@@ -65,7 +65,7 @@ def test_javascript_gate_accepts_skipped_journeys_only_for_a_successful_empty_se
 
 
 def desktop_evidence(directory):
-    paths = [directory / f"windows-desktop-{i}" for i in range(1, 4)]
+    paths = [directory / f"windows-desktop-{i}" for i in range(1, 5)]
     expected = Counter(path.relative_to(ROOT / "desktop").as_posix()
                        for path in (ROOT / "desktop/test").rglob("*.test.mjs"))
     assert expected, "empty collection"

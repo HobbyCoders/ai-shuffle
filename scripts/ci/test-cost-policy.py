@@ -502,7 +502,7 @@ class CostPolicyTests(unittest.TestCase):
                     # Pull requests read main's cache; one group writes it elsewhere.
                     self.assertEqual(options["cache-to"],
                                      "${{ github.event_name != 'pull_request' && matrix.lane == 'install' "
-                                     "&& 'type=gha,mode=max,scope=Dockerfile' || '' }}")
+                                     "&& 'type=gha,mode=max,scope=Dockerfile,ignore-error=true' || '' }}")
                     self.assertIn("install", job["strategy"]["matrix"]["lane"])
                 else:
                     self.assertEqual(options["cache-to"], "type=gha,mode=max,scope=Dockerfile")

@@ -144,7 +144,9 @@ class Check:
                 body = json.loads(result.stdout)
                 assert body["status"] == "ready" and body["checks"]["database"] == "ok"
                 return
-            time.sleep(2)
+            # Each probe is one docker exec; a short interval stops waiting
+            # soon after the app is ready, never sooner.
+            time.sleep(0.5)
         raise TimeoutError("Application did not become ready")
 
     def exited(self, container, *, success, timeout=120):

@@ -32,7 +32,7 @@ CRASH_ONCE = ("    if value == 3 and not MARKER.exists():\n"
 
 @pytest.fixture
 def shard(tmp_path, monkeypatch):
-    """One shard of a 12-test suite, the one holding test_value[3]."""
+    """The shard holding test_fixture.py (12 tests) of a suite of ten test files."""
     monkeypatch.setenv(local_ci.RETRY_FAILED_ENV, "1")
     monkeypatch.setattr(local_ci, "FLAKY", [])
     monkeypatch.setattr(local_ci, "RERUN_PASSED", [])
@@ -41,11 +41,14 @@ def shard(tmp_path, monkeypatch):
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     # Node ids are reported relative to the suite's rootdir, as CI's are to the checkout.
     monkeypatch.setattr(windows_parts, "ROOT", tmp_path.resolve())
-    nodes = [f"test_fixture.py::test_value[{i}]" for i in range(12)]
-    manifest = {"format": bs.MANIFEST_FORMAT, "durations": {}}
+    # Shards hold whole files: nine more, so each of the eight shards has one.
+    names = ["test_fixture.py", *(f"test_pad{i}.py" for i in range(9))]
+    for name in names[1:]:
+        (tmp_path / name).write_text("def test_pad():\n    pass\n")
+    manifest = {"format": bs.MANIFEST_FORMAT, "files": {}}
     (tmp_path / "durations.json").write_text(json.dumps(manifest))
-    shards = bs.partition(nodes, bs.manifest_weights(nodes, manifest), bs.SHARD_COUNT)
-    index = next(i for i, nodes in enumerate(shards, 1) if FLAKY_NODE in nodes)
+    shards = bs.partition(names, bs.manifest_weights(names, manifest), bs.SHARD_COUNT)
+    index = next(i for i, files in enumerate(shards, 1) if "test_fixture.py" in files)
     results = tmp_path / "results"
 
     def run(body: str, *extra: str) -> int:
@@ -67,10 +70,11 @@ def shard(tmp_path, monkeypatch):
 
 def gate(receipt, shards):
     """backend_gate.check_gate on this shard's real receipt plus clean copies for the other shards."""
-    others = [{**receipt, "shard": i, "count": len(nodes), "failed": [], "rerun_passed": [],
-               "crashed": [], "worker_crashes": 0}
-              for i, nodes in enumerate(shards, 1) if i != receipt["shard"]]
-    return check_gate({job: {"result": "success"} for job in REQUIRED_JOBS}, [receipt, *others], "integration-head")
+    others = [{**receipt, "shard": i, "files": files, "modules": bs.digest(files), "count": len(files),
+               "failed": [], "rerun_passed": [], "crashed": [], "worker_crashes": 0}
+              for i, files in enumerate(shards, 1) if i != receipt["shard"]]
+    return check_gate({job: {"result": "success"} for job in REQUIRED_JOBS}, [receipt, *others], "integration-head",
+                      expected=sorted(file for files in shards for file in files))
 
 
 @pytest.mark.timeout(NESTED_XDIST_TIMEOUT)

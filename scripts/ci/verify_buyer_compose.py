@@ -82,7 +82,7 @@ def wait_healthy(folder: Path, timeout: int) -> dict:
         if not container["State"]["Running"] or time.monotonic() > deadline:
             logs = run("docker", "compose", "logs", "--no-color", "--tail", "200", cwd=folder, check=False)
             raise RuntimeError(f"container did not become healthy (state {health}):\n{logs}")
-        time.sleep(5)
+        time.sleep(1)
 
 
 class Api:
