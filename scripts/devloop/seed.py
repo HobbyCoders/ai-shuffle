@@ -402,6 +402,9 @@ async def seed_default() -> dict:
 #: ``up --voice-engine`` → (provider name, provider type, engine id).
 VOICE_SETUPS = {
     "gpt-live": ("Fake voice (dev, GPT Live)", "openai", "gpt-live-1"),
+    # Same dummy OpenAI row; GPT-Live-1.2 runs over WebRTC with live video
+    # where the fake's answerer is up (scripts.devloop.fake_voice_rtc).
+    "gpt-live-1.2": ("Fake voice (dev, GPT Live)", "openai", "gpt-live-1.2"),
     "grok": ("Fake voice (dev, Grok)", "xai", "grok-voice-latest"),
 }
 
@@ -429,10 +432,12 @@ async def seed_voice(fake_ai_url: str) -> dict:
     existing = {row.get("name"): row["id"] for row in get_all_model_providers()}
     providers = {}
     for key, (name, provider_type, _model) in VOICE_SETUPS.items():
-        providers[key] = existing.get(name) or (await api.create_provider(api.ModelProviderCreate(
-            name=name, provider_type=provider_type, base_url=fake_ai_url,
-            auth_token="dev-fake-voice-key-not-secret",
-        ), token="dev-seed")).id
+        if name not in existing:  # Engines on one provider row share it.
+            existing[name] = (await api.create_provider(api.ModelProviderCreate(
+                name=name, provider_type=provider_type, base_url=fake_ai_url,
+                auth_token="dev-fake-voice-key-not-secret",
+            ), token="dev-seed")).id
+        providers[key] = existing[name]
     model = VOICE_SETUPS[engine][2]
     await update_voice_settings(VoiceSettingsUpdateRequest(
         voice_mode_enabled=True, voice_model=model, voice_provider_id=providers[engine],

@@ -85,6 +85,36 @@ describe('voice playback worklet', () => {
   expect(lag).toBeLessThanOrEqual(p.node.target);
  });
 
+ // A WebRTC track streams 20 ms frames between replies too: digital silence,
+ // or the low noise Opus decoding leaves. The queue never runs dry.
+ it.each([['digital silence', 0], ['codec noise', 60]])(
+  'stops speaking during continuous %s between replies and speaks again for the next', (_name, noise) => {
+   const p = player();
+   const pcm = (k: number) => {
+    // 1 s of speech (with a 140 ms pause inside), 4 s of quiet, 1 s of speech.
+    const speech = (k < 50 && !(k >= 20 && k < 27)) || (k >= 250 && k < 300);
+    return Int16Array.from({ length: 480 }, (_, n) => speech ? (n % 2 ? 6000 : -6000) : (n % 2 ? noise : -noise));
+   };
+   const frames = Array.from({ length: 350 }, (_, k) => pcm(k));
+   const { steps } = deliver(p, frames, frames.map((_, k) => k * 20), 7100);
+   const at = (ms: number) => steps[ms / 10].speaking;
+   expect(p.node.underruns).toBe(0);
+   expect(p.node.droppedMs).toBe(0);
+   // Played continuously from the first frame on: never starved in between.
+   expect(['playing', 'buffering']).toContain(p.node.state);
+   expect(at(500)).toBe(true); // the short pause inside a reply keeps the grace
+   expect(at(1600)).toBe(false); // quiet is playing, so "Hearing you…" can show
+   expect(at(4000)).toBe(false);
+   expect(at(5600)).toBe(true);
+   expect(p.messages('speaking')).toEqual([
+    { type: 'speaking', active: true }, { type: 'speaking', active: false },
+    { type: 'speaking', active: true }, { type: 'speaking', active: false }]);
+   // Off within the grace after the last audible sample, not when the queue empties.
+   const offAt = steps.findIndex((s, i) => i > 100 && !s.speaking) * 10;
+   expect(offAt).toBeGreaterThan(1000 + 150);
+   expect(offAt).toBeLessThan(1000 + 150 + 250 + 60);
+  });
+
  it.each([48000, 44100, 16000])('plays 24 kHz speech at the right speed on a %i Hz device', rate => {
   const p = player(rate);
   p.push(frame(8000, 500));

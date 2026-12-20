@@ -102,6 +102,48 @@ test('NC-3: the request and check handlers both apply the worker-origin rule', (
 	assert.equal(handlers.check(null, 'clipboard-sanitized-write', WORKER, { isMainFrame: true }), false);
 });
 
+test('camera and screen: the camera goes only to its prompt, and a request naming no device is refused before any grant', () => {
+	const { nav, handlers } = loadNavigation();
+	assert.equal(nav.mediaRequest('media', ['video']), 'camera');
+	assert.equal(nav.mediaRequest('media', []), 'refuse', 'getDisplayMedia and the legacy desktop/tab constraints look the same');
+	assert.equal(nav.mediaRequest('media', ['audio']), null, 'the microphone keeps its rule');
+	assert.equal(nav.mediaRequest('media', ['audio', 'video']), null);
+	assert.equal(nav.mediaRequest('display-capture', []), null);
+
+	// Without the prompt installed, neither is granted (a media request naming no device used to pass the audio-only rule).
+	nav.installPermissionPolicy(() => WORKER);
+	const answer = (details, contents = { getURL: () => `${WORKER}/` }) => {
+		let granted;
+		handlers.request(contents, 'media', (value) => { granted = value; }, details);
+		return granted;
+	};
+	assert.equal(answer({ requestingUrl: `${WORKER}/`, isMainFrame: true, mediaTypes: [] }), false);
+	assert.equal(answer({ requestingUrl: `${WORKER}/`, isMainFrame: true, mediaTypes: ['video'] }), false);
+	assert.equal(answer({ requestingUrl: `${WORKER}/`, isMainFrame: true, mediaTypes: ['audio'] }), true);
+
+	// With it: camera requests are handed over as they came and the answer is the prompt's; nothing else reaches it.
+	const asked = [];
+	const cameras = { camera(contents, details, callback) { asked.push({ contents, details }); callback(true); } };
+	const second = loadNavigation();
+	second.nav.installPermissionPolicy(() => WORKER, cameras);
+	const contents = { getURL: () => `${WORKER}/` };
+	const route = (mediaTypes) => {
+		let granted;
+		second.handlers.request(contents, 'media', (value) => { granted = value; }, { requestingUrl: `${WORKER}/`, isMainFrame: true, mediaTypes });
+		return granted;
+	};
+	assert.equal(route(['video']), true);
+	assert.equal(route([]), false, 'refused synchronously, with no prompt');
+	assert.equal(route(['audio']), true);
+	assert.equal(route(['audio', 'video']), false);
+	assert.equal(asked.length, 1, 'only the camera request reached the prompt');
+	assert.equal(asked[0].contents, contents);
+	assert.equal(asked[0].details.isMainFrame, true);
+	// The check handler still says no to the camera: nothing is remembered between requests.
+	assert.equal(second.handlers.check(null, 'media', WORKER, { isMainFrame: true, mediaType: 'video' }), false);
+	assert.equal(second.handlers.check(null, 'media', WORKER, { isMainFrame: true, mediaType: 'audio' }), true);
+});
+
 /** A window whose webContents records the handlers the policy installs. */
 function fakeWindow() {
 	const contents = new EventEmitter();

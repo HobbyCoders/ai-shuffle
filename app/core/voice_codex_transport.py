@@ -92,6 +92,8 @@ def outgoing_event(event: dict) -> dict | None:
 
 class CodexPeer:
     """Bounded PCM/media + JSON event adapter for the existing VoiceStream."""
+    label = "ChatGPT voice"  # Names the provider in the generic transport errors.
+
     def __init__(self):
         self.pc = None
         self.channel = None
@@ -140,7 +142,7 @@ class CodexPeer:
             self.failed = True
             while not self.events.empty():
                 self.events.get_nowait()
-            event = {"type": "error", "error": {"message": "ChatGPT voice event backlog exceeded."}}
+            event = {"type": "error", "error": {"message": f"{self.label} event backlog exceeded."}}
         self.events.put_nowait(json.dumps(event))
         if event.get("type") == "session.closed":
             self.ended = True
@@ -162,7 +164,7 @@ class CodexPeer:
         except MediaStreamError:
             return
         except Exception:
-            self.enqueue({"type": "error", "error": {"message": "ChatGPT voice audio transport failed."}})
+            self.enqueue({"type": "error", "error": {"message": f"{self.label} audio transport failed."}})
 
     async def open(self, client, token: str, account_id: str | None, session: dict):
         if self.closed:

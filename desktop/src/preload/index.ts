@@ -38,6 +38,15 @@ const bridge = {
 	/** "Agents run as you": the disclosure shown on first launch, for Settings to repeat. */
 	agentAccess: info?.agentAccess ?? null,
 
+	/**
+	 * The live video sources a voice call can use here, so the web UI shows
+	 * only controls that work (older shells have no such member). The camera
+	 * asks for approval in a native prompt on every request; screen sharing is
+	 * not offered in this shell. Keep in step with CALL_VIDEO_SOURCES in
+	 * main/capture.ts (a sandboxed preload cannot import it).
+	 */
+	callVideo: ['camera'] as string[],
+
 	window: {
 		getState: () => ipcRenderer.invoke('desktop:window-state') as Promise<{ maximized: boolean; fullscreen: boolean; focused: boolean }>,
 		onStateChange: (listener: Listener<{ maximized: boolean; fullscreen: boolean; focused: boolean }>) => subscribe('desktop:window-state', listener),

@@ -2,7 +2,7 @@
 
     python -m scripts.devloop up [--workers 1|2] [--host 0.0.0.0 --browser-host IP] [--ttl-seconds N]
                                  [--no-vite] [--seed default|none] [--status PATH] [--ci]
-                                 [--claude-cli fake|none] [--voice-engine gpt-live|grok]
+                                 [--claude-cli fake|none] [--voice-engine gpt-live|gpt-live-1.2|grok]
                                  [--fake-voice-host 127.0.0.1|0.0.0.0]
     python -m scripts.devloop status [--status PATH] [--wait SECONDS]
     python -m scripts.devloop down [--status PATH]
@@ -60,7 +60,7 @@ STOP_SIGNALS = tuple(
     sig for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGHUP", None)) if sig is not None
 )
 #: ``up --voice-engine``: the engine the seed sets for calls (both reach the fake voice provider).
-VOICE_ENGINES = ("gpt-live", "grok")
+VOICE_ENGINES = ("gpt-live", "gpt-live-1.2", "grok")
 
 
 class StatusError(Exception):
@@ -656,6 +656,8 @@ def up(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
                 args.vite_port or free_port(exclude=(port, protected)))
             extra = {"SHUFFLE_DEV_FAKE_AI_URL": fake.url,
                      "SHUFFLE_DEV_FAKE_VOICE_URL": fake_voice.url,
+                     # GPT-Live-1.2 WebRTC (video); absent without aiortc.
+                     **({"SHUFFLE_DEV_FAKE_VOICE_RTC_URL": fake_voice.rtc_url} if fake_voice.rtc_url else {}),
                      "SHUFFLE_DEV_VOICE_ENGINE": args.voice_engine,
                      "SHUFFLE_DEV_ACCESS_FILE": str(directory / "access.json"),
                      "SHUFFLE_DEV_SEED_FILE": str(directory / "seed.json")}
@@ -695,7 +697,7 @@ def up(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             control_host = (instance.browser if not ipaddress.ip_address(str(args.fake_voice_host)).is_loopback
                             else "127.0.0.1")
             instance.data["fake_voice"] = {
-                "url": fake_voice.url, "engine": args.voice_engine,
+                "url": fake_voice.url, "engine": args.voice_engine, "rtc_url": fake_voice.rtc_url,
                 "control": f"http://{control_host}:{fake_voice.port}/fake/",
                 "log": str(fake_voice.log_path),
                 "scenarios_dir": str(fake_voice.scenarios.directory),
