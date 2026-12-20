@@ -179,9 +179,13 @@ class WatchManager:
                         owner_store.retention_sweep, owner_services.assistant_id()
                     )
                     await run_maintenance(watch_journal.sweep)
-                    await run_maintenance(agent_chat.sweep)
             except Exception:
                 logger.warning("Watch accounting retention failed", exc_info=True)
+            try:
+                async with asyncio.timeout(300):
+                    await run_maintenance(agent_chat.sweep)
+            except Exception:
+                logger.warning("Agent chat retention failed", exc_info=True)
             await asyncio.sleep(RETENTION_INTERVAL_SECONDS)
 
     async def run_agent(self) -> None:
