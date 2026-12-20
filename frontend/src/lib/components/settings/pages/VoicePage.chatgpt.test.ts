@@ -162,6 +162,80 @@ describe('GPT-Live-1.1 · ChatGPT subscription', () => {
 		expect(revoke).toHaveBeenCalledTimes(3);
 	});
 
+	it('never samples the old voice while a voice change is saving, and restores it when the save fails', async () => {
+		serve({ voice_model: CODEX_12, voice_voice: 'cove' });
+		const play = vi.fn().mockResolvedValue(undefined);
+		const pause = vi.fn();
+		vi.stubGlobal('Audio', class { play = play; pause = pause; });
+		vi.stubGlobal('URL', class extends URL {
+			static createObjectURL = vi.fn(() => 'blob:sample');
+			static revokeObjectURL = vi.fn();
+		});
+		const fetchSample = vi.fn().mockResolvedValue({ ok: true, blob: async () => new Blob() });
+		vi.stubGlobal('fetch', fetchSample);
+		await mountPage();
+		const picker = () => screen.getByRole('combobox', { name: 'Voice' }) as HTMLSelectElement;
+		const sample = () => screen.getByRole('button', { name: /sample$/ }) as HTMLButtonElement;
+		let release!: () => void;
+		const holdSave = () =>
+			transport.put.mockImplementationOnce(
+				(_path: string, patch: Record<string, unknown>) =>
+					new Promise((resolve) => (release = () => resolve(serve(patch))))
+			);
+
+		// Cove is downloaded and playing when the voice changes.
+		await fireEvent.click(sample());
+		await waitFor(() => expect(play).toHaveBeenCalledTimes(1));
+		holdSave();
+		await fireEvent.change(picker(), { target: { value: 'juniper' } });
+		expect(pause).toHaveBeenCalledTimes(1);
+		expect(sample().disabled).toBe(true);
+		await fireEvent.click(sample());
+		expect(play).toHaveBeenCalledTimes(1);
+		expect(fetchSample).toHaveBeenCalledTimes(1);
+		release();
+		await waitFor(() => expect(sample().disabled).toBe(false));
+		expect(sample().getAttribute('aria-label')).toBe('Play Juniper sample');
+		await fireEvent.click(sample());
+		await waitFor(() => expect(play).toHaveBeenCalledTimes(2));
+		expect(JSON.parse(fetchSample.mock.calls[1][1].body).voice).toBe('juniper');
+
+		// A failed change puts the picker back, so Play and the picker agree again.
+		transport.put.mockRejectedValueOnce(new Error('offline'));
+		await fireEvent.change(picker(), { target: { value: 'maple' } });
+		await waitFor(() => expect(picker().value).toBe('juniper'));
+		await waitFor(() => expect(sample().disabled).toBe(false));
+		expect(sample().getAttribute('aria-label')).toBe('Play Juniper sample');
+		expect(fetchSample).toHaveBeenCalledTimes(2);
+
+		// A save that leaves the voice, engine and login alone does not hold Play.
+		holdSave();
+		await fireEvent.click(screen.getByRole('switch', { name: 'Voice calls' }));
+		expect(sample().disabled).toBe(false);
+		release();
+		await waitFor(() => expect(server.voice_mode_enabled).toBe(false));
+	});
+
+	it('holds Play while an engine change is saving', async () => {
+		serve({ voice_model: CODEX_12, voice_voice: 'cove' });
+		const fetchSample = vi.fn();
+		vi.stubGlobal('fetch', fetchSample);
+		await mountPage();
+		const sample = () => screen.getByRole('button', { name: /sample$/ }) as HTMLButtonElement;
+		let release!: () => void;
+		transport.put.mockImplementationOnce(
+			(_path: string, patch: Record<string, unknown>) =>
+				new Promise((resolve) => (release = () => resolve(serve(patch))))
+		);
+		await selectEngine(CODEX);
+		expect(sample().disabled).toBe(true);
+		await fireEvent.click(sample());
+		expect(fetchSample).not.toHaveBeenCalled();
+		release();
+		await waitFor(() => expect(engine().textContent?.trim()).toBe(LABEL));
+		expect(sample().disabled).toBe(false);
+	});
+
 	it('is offered in the picker but never the default', async () => {
 		await mountPage();
 		expect(engine().textContent?.trim()).toBe('GPT Live 1');
