@@ -18,6 +18,8 @@ from app.network import control, runners
 PREFERENCE = "watch_preferred_worker"
 PEER_LIST_CONCURRENCY = 4
 PEER_LIST_TIMEOUT_SECONDS = 5.0
+# Allow one 30-second running-tasks poll, not a panel reopened much later.
+PEER_LIST_MAX_AGE_SECONDS = 35.0
 
 
 def resolve(requested: str | None = None) -> str:
@@ -115,12 +117,12 @@ def cached_rows() -> list[dict[str, Any]]:
         return [item for row in c.fetchall() for item in json.loads(row["value"])]
 
 
-async def rows(timeout: float | None = None) -> list[dict[str, Any]]:
+async def rows(timeout: float | None = None, *, fresh: bool = False) -> list[dict[str, Any]]:
     """Bound each panel read; control lookups always wait for live data."""
     from app.core.watches import panel_rows
 
     directory = await run_sync(runners.directory)
-    members = {peer["id"] for peer in directory["runners"] if not peer["is_self"] and peer.get("approved", True)}
+    members = {peer["id"] for peer in directory["runners"] if not peer["is_self"]}
     result = [row for row in await run_sync(cached_rows)
               if row["placement_device_id"] in members]
     device = directory.get("self_device_id") or await run_sync(canonical, assistant_id())
@@ -142,9 +144,12 @@ async def rows(timeout: float | None = None) -> list[dict[str, Any]]:
                     raise control.RunnerUnreachable("Watch list timed out") from None
 
         try:
-            if timeout is None:
+            if timeout is None or fresh:
                 return await fetch()
-            return await control.panel_read("watches", peer_id, fetch)
+            # A newly synced directory makes an earlier live answer obsolete.
+            synced = [row for row in result if row["placement_device_id"] == peer_id]
+            return await control.panel_read("watches", peer_id, fetch, revision=synced,
+                                            max_age=PEER_LIST_MAX_AGE_SECONDS)
         except control.RunnerUnreachable:
             return None  # keep this peer's synced rows
 
