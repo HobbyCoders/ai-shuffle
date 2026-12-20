@@ -70,8 +70,10 @@ async def test_grok_sample_uses_its_own_voice_protocol_and_key(monkeypatch, subs
     from app.core.voice_models import SUPERGROK_MODEL
     frame = base64.b64encode(b"\xff\x0f" * 2400).decode()
     class GrokSocket(Socket):
-        async def recv(self): return json.dumps({"type": "session.updated"})
-    socket = GrokSocket([{"type": "response.output_audio.delta", "delta": frame}, {"type": "response.done"}])
+        # No voice echoed, and no status on the finished response: still a sample.
+        async def recv(self): return json.dumps({"type": "session.updated", "session": {"voice": None}})
+    socket = GrokSocket([{"type": "response.output_audio.delta", "delta": frame},
+                         {"type": "response.done", "response": {"status": None}}])
     connections = []
     def connect(url, **kwargs):
         connections.append((url, kwargs))

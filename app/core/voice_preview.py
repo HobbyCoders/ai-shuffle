@@ -56,7 +56,9 @@ async def generate_subscription_preview(provider_id: str, voice: str, model: str
 
     if model in CODEX_MODELS:
         label, refresh = "ChatGPT", codex_token_refresh.refresh_on_401_once
-        available, reason = voice_dependencies.availability()
+        from app.db.async_database import run_sync
+        # The first check loads native libraries; keep that off the event loop.
+        available, reason = await run_sync(voice_dependencies.availability)
         if not available:
             raise HTTPException(400, reason)
     elif model == SUPERGROK_MODEL:
@@ -64,6 +66,7 @@ async def generate_subscription_preview(provider_id: str, voice: str, model: str
     else:
         raise HTTPException(400, "Choose a subscription voice engine.")
 
+    token = ""
     async with _preview_slot():
         try:
             if model in CODEX_MODELS:
@@ -186,11 +189,11 @@ async def _live_sample(ws, opening_id: str | None = None) -> bytes:
     return _wav(audio[:last_sound + 9600])
 
 
-def _audible(pcm: bytes) -> bool:
+def _audible(pcm: bytes | bytearray) -> bool:
     return any(abs(sample[0]) > 180 for sample in struct.iter_unpack("<h", pcm))
 
 
-def _wav(audio: bytes) -> bytes:
+def _wav(audio: bytes | bytearray) -> bytes:
     output = io.BytesIO()
     with wave.open(output, "wb") as wav:
         wav.setnchannels(1)
@@ -216,7 +219,9 @@ async def _generate_grok(bearer: str, voice: str) -> bytes:
             if event.get("type") == "error":
                 raise ValueError("xAI rejected the voice preview settings.")
             if event.get("type") == "session.updated":
-                if str((event.get("session") or {}).get("voice", voice)).casefold() != voice.casefold():
+                # Only a named, different voice is a mismatch; xAI may not echo one.
+                echoed = (event.get("session") or {}).get("voice")
+                if isinstance(echoed, str) and echoed and echoed.casefold() != voice.casefold():
                     raise ValueError("xAI did not select the requested voice.")
                 break
         await ws.send(json.dumps({"type": "conversation.item.create", "item": {
@@ -233,7 +238,8 @@ async def _generate_grok(bearer: str, voice: str) -> bytes:
                     raise ValueError("xAI returned invalid or oversized preview audio.")
                 audio.extend(frame)
             elif event.get("type") == "response.done":
-                if (event.get("response") or {}).get("status", "completed") != "completed" or not _audible(audio):
+                status = (event.get("response") or {}).get("status")
+                if status in ("failed", "cancelled", "incomplete") or not _audible(audio):
                     raise ValueError("xAI returned no completed voice preview.")
                 return _wav(audio)
             elif event.get("type") == "error":

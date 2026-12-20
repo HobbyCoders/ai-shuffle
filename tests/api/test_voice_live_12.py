@@ -405,6 +405,21 @@ class TestPreview:
         load.assert_awaited_once_with(login)
         generate.assert_awaited_once_with("login-token", "account", "juniper", model)
 
+    def test_preview_never_swaps_a_disabled_login_for_the_active_one(self, authenticated_client, mock_db, monkeypatch):
+        """A disabled login's id resolves to its active sibling for calls; a sample must not."""
+        from app.core import voice_dependencies
+        from app.core.provider import fluid_credentials
+        _make_provider("prov-old", provider_type="chatgpt", auth_token=None, auth_mode="chatgpt", enabled=False)
+        _subscription_provider()
+        load = AsyncMock(side_effect=AssertionError("must not load another login"))
+        monkeypatch.setattr(fluid_credentials, "_load_codex_access_token", load)
+        monkeypatch.setattr(voice_dependencies, "availability", lambda: (True, None))
+        response = authenticated_client.post(
+            f"{VOICE_ROOT}/preview", json={"model": CODEX_12_MODEL, "voice": "cove", "provider_id": "prov-old"})
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Select an active subscription login for the sample."
+        load.assert_not_called()
+
     @pytest.mark.parametrize("model,voice", [(LIVE_MODEL, "lino"), (LIVE_11_MODEL, "lino"), (CODEX_12_MODEL, "cove")])
     def test_preview_refuses_other_engines_for_new_voices_and_subscriptions(self, authenticated_client, mock_db, monkeypatch, model, voice):
         _api_key_provider(mock_db)

@@ -306,7 +306,7 @@
 					aria-label={preview.playing === s.voice_voice ? `Stop ${voiceLabel} sample` : `Play ${voiceLabel} sample`}
 					aria-pressed={preview.playing === s.voice_voice}
 					title={details?.preview_note || undefined}
-					disabled={!sampleAvailable || (locked && !preview.playing)}
+					disabled={!sampleAvailable}
 					onclick={() => s && preview.toggle(s.voice_voice, s.voice_model, effectiveProvider?.id)}
 				>
 					{#if preview.playing === s.voice_voice && preview.loading}<LoaderCircle class="st-spin-icon" />{:else if preview.playing === s.voice_voice}<Square />{:else}<Play />{/if}
