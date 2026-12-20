@@ -27,6 +27,26 @@ def _api_key_provider(mock_db, provider_id="prov-openai", name="OpenAI", key=RAW
     return _make_provider(provider_id, name=name, auth_token=encryption.encrypt_value(key), enabled=enabled)
 
 
+def _two_api_keys(mock_db, monkeypatch):
+    """Two OpenAI keys that can each fund a call: A sorts first, B does not.
+
+    Built-in keys normally keep one active account per slot (a pin on the other
+    row follows the active one). With that rule lifted here, both rows stay
+    eligible, so the tests pin the explicit-key and saved-pin rules themselves.
+    """
+    from app.db import model_provider_slots, model_providers
+    real_slot = model_provider_slots.model_provider_slot
+
+    def slot(row):
+        return None if row.get("provider_type") == "openai" and not row.get("auth_mode") else real_slot(row)
+
+    monkeypatch.setattr(model_provider_slots, "model_provider_slot", slot)
+    monkeypatch.setattr(model_providers, "model_provider_slot", slot)
+    a = _api_key_provider(mock_db, "key-a", name="A key")
+    b = _make_provider("key-b", name="B key", auth_token=encryption.encrypt_value(OTHER_KEY))
+    return a, b
+
+
 def _subscription_provider(provider_id="prov-sub"):
     from app.db import database
     _make_provider(provider_id, provider_type="chatgpt", auth_token=None, auth_mode="chatgpt")
@@ -141,6 +161,28 @@ class TestSettingsAccess:
         body = c.get(VOICE_SETTINGS).json()
         assert (body["voice_model"], body["voice_voice"]) == (LIVE_12_MODEL, "nader")
 
+    @pytest.mark.parametrize("b_status", [200, 404])
+    def test_model_and_provider_save_keeps_the_saved_12_voice(self, authenticated_client, mock_db, monkeypatch, b_status):
+        """Saved 1.2/senda on A, A loses access: re-saving 1.2 on B keeps senda."""
+        from app.db import database
+        a, b = _two_api_keys(mock_db, monkeypatch)
+        _access(monkeypatch, {(RAW_KEY, LIVE_12_MODEL): 200, (OTHER_KEY, LIVE_12_MODEL): 200})
+        c = authenticated_client
+        assert c.put(VOICE_SETTINGS, json={"voice_model": LIVE_12_MODEL, "voice_provider_id": a,
+                                           "voice_voice": "senda"}).status_code == 200
+        _access(monkeypatch, {(OTHER_KEY, LIVE_12_MODEL): b_status})
+        assert c.get(VOICE_SETTINGS).json()["voice_voice"] == "marin"  # Falling back on A for now.
+        saved = c.put(VOICE_SETTINGS, json={"voice_model": LIVE_12_MODEL, "voice_provider_id": b})
+        if b_status == 404:
+            assert saved.status_code == 400  # B cannot use 1.2 either: nothing is written.
+            assert database.get_system_setting("voice_provider_id") == a
+        else:
+            assert saved.status_code == 200, saved.text
+            body = saved.json()
+            assert (body["voice_model"], body["voice_voice"], body["voice_provider_id"]) == (LIVE_12_MODEL, "senda", b)
+        assert database.get_system_setting("voice_model") == LIVE_12_MODEL
+        assert database.get_system_setting("voice_voice") == "senda"
+
     @pytest.mark.parametrize("stored,voice", [(CODEX_MODEL, "juniper"), (LIVE_MODEL, "quartz")])
     def test_existing_saved_settings_are_unchanged(self, authenticated_client, mock_db, stored, voice):
         from app.db import database
@@ -193,6 +235,46 @@ class TestCallBinding:
         assert (binding["model"], binding["voice"], binding["provider_id"]) == (model, voice, other)
         assert (OTHER_KEY, LIVE_12_MODEL) in calls and (OTHER_KEY, LIVE_11_MODEL) not in calls
         assert database.get_system_setting("voice_model") == LIVE_12_MODEL
+
+    @pytest.mark.parametrize("route", ["create", "attach"])
+    @pytest.mark.parametrize("a_status,b_status,requested,expected", [
+        # The explicit key decides, whichever way the saved pin's access went.
+        (404, 200, "key-b", (LIVE_12_MODEL, "senda", "key-b")),
+        (200, 404, "key-b", (LIVE_MODEL, "marin", "key-b")),
+        # Without one, the saved pin funds the call and its answer applies.
+        (404, 200, None, (LIVE_MODEL, "marin", "key-a")),
+        (200, 404, None, (LIVE_12_MODEL, "senda", "key-a")),
+    ])
+    def test_new_call_checks_12_on_the_key_that_funds_it(
+        self, authenticated_client, mock_db, monkeypatch, route, a_status, b_status, requested, expected,
+    ):
+        from app.api import voice as voice_api
+        from app.db import database
+        a, _ = _two_api_keys(mock_db, monkeypatch)
+        _access(monkeypatch, {(RAW_KEY, LIVE_12_MODEL): 200})
+        c = authenticated_client
+        assert c.put(VOICE_SETTINGS, json={"voice_model": LIVE_12_MODEL, "voice_provider_id": a,
+                                           "voice_voice": "senda"}).status_code == 200
+        _enable_voice()
+        calls = _access(monkeypatch, {(RAW_KEY, LIVE_12_MODEL): a_status, (OTHER_KEY, LIVE_12_MODEL): b_status})
+        monkeypatch.setattr(voice_api, "_mint_client_secret", AsyncMock(side_effect=AssertionError("no WebRTC mint")))
+        body = {"provider_id": requested} if requested else {}
+        if route == "create":
+            response = c.post(f"{VOICE_ROOT}/sessions", json={**body, "model": "sonnet"})
+            session_id = response.json().get("session_id")
+        else:
+            session_id = "chat"
+            database.create_session(session_id, "default", mode="chat")
+            response = c.post(f"{VOICE_ROOT}/sessions/{session_id}/attach", json=body)
+        assert response.status_code == 200, response.text
+        assert response.json()["model"] == expected[0]
+        binding = json.loads(database.get_session(session_id)["voice_config"])
+        assert (binding["model"], binding["voice"], binding["provider_id"]) == expected
+        funding_key = OTHER_KEY if requested else RAW_KEY
+        assert (funding_key, LIVE_12_MODEL) in calls and (funding_key, LIVE_11_MODEL) not in calls
+        # Settings are untouched: the saved choice and pin stay for the next call.
+        assert [database.get_system_setting(k) for k in ("voice_model", "voice_voice", "voice_provider_id")] == [
+            LIVE_12_MODEL, "senda", a]
 
     @pytest.mark.asyncio
     async def test_attach_binding_rechecks_the_voice_on_fallback(self, mock_db, monkeypatch):

@@ -202,7 +202,8 @@ describe('GPT-Live-1.1 · ChatGPT subscription', () => {
 		await fireEvent.click(engine());
 		expect(engineOptions().map((o) => o.dataset.value)).toEqual(['gpt-live-1', 'gpt-live-1.1', 'grok-voice-latest', CODEX]);
 		await selectEngine('gpt-live-1.1');
-		await waitFor(() => expect(transport.put).toHaveBeenCalledExactlyOnceWith('/settings/voice', { voice_model: 'gpt-live-1.1', voice_provider_id: null }));
+		// Same funding family: the provider is left out so the server keeps a fitting pin.
+		await waitFor(() => expect(transport.put).toHaveBeenCalledExactlyOnceWith('/settings/voice', { voice_model: 'gpt-live-1.1' }));
 		await waitFor(() => expect(engine().textContent?.trim()).toBe('GPT-Live-1.1'));
 		expect(screen.getByRole('button', { name: /Calls run on OpenAI API key/ })).toBeTruthy();
 		expect((screen.getByRole('button', { name: 'Play marin sample' }) as HTMLButtonElement).disabled).toBe(false);
@@ -255,12 +256,67 @@ describe('GPT-Live-1.2 on the API and on the ChatGPT subscription', () => {
 		);
 		await mountPage();
 		await selectEngine('gpt-live-1.2');
-		await waitFor(() => expect(transport.put).toHaveBeenCalledExactlyOnceWith('/settings/voice', { voice_model: 'gpt-live-1.2', voice_provider_id: null }));
+		await waitFor(() => expect(transport.put).toHaveBeenCalledExactlyOnceWith('/settings/voice', { voice_model: 'gpt-live-1.2' }));
 		await waitFor(() => expect(engine().textContent?.trim()).toBe('GPT-Live-1.2'));
 		expect(screen.getByRole('button', { name: /Calls run on OpenAI API key/ })).toBeTruthy();
 		for (const voice of NEW_VOICES) expect(screen.getByRole('option', { name: cap(voice) })).toBeTruthy();
 		await fireEvent.change(screen.getByRole('combobox', { name: 'Voice' }), { target: { value: 'tanyang' } });
 		await waitFor(() => expect(transport.put).toHaveBeenLastCalledWith('/settings/voice', { voice_voice: 'tanyang' }));
 		expect((screen.getByRole('button', { name: 'Play Tanyang sample' }) as HTMLButtonElement).disabled).toBe(false);
+	});
+
+	describe('a version change keeps the pinned account', () => {
+		const callsRunOn = () => screen.getByRole('combobox', { name: 'Calls run on' }) as HTMLSelectElement;
+		/** Server rule: no pin means the first eligible row by name; `only` alone can fund `model`. */
+		function serveWithAccess(model: string, only: string, firstByName: string) {
+			transport.put.mockImplementation(async (_path: string, patch: Record<string, unknown>) => {
+				const pin = 'voice_provider_id' in patch ? (patch.voice_provider_id as string | null) : (server.voice_provider_id as string | null);
+				if (patch.voice_model === model && (pin ?? firstByName) !== only) throw new Error('400: not available for this key');
+				return serve(patch);
+			});
+		}
+
+		it('API key: 1.2 on a pinned key that does not sort first', async () => {
+			providers = [
+				{ id: 'key-a', name: 'A key', provider_type: 'openai' },
+				{ id: 'key-b', name: 'B key', provider_type: 'openai' },
+				{ id: 'chatgpt-login', name: 'ChatGPT Plus', provider_type: 'chatgpt' }
+			];
+			server.voice_provider_id = 'key-b';
+			serveWithAccess('gpt-live-1.2', 'key-b', 'key-a');
+			await mountPage();
+			expect(callsRunOn().value).toBe('key-b');
+			await selectEngine('gpt-live-1.2');
+			await waitFor(() => expect(transport.put).toHaveBeenCalledExactlyOnceWith('/settings/voice', { voice_model: 'gpt-live-1.2' }));
+			await waitFor(() => expect(engine().textContent?.trim()).toBe('GPT-Live-1.2'));
+			expect(server.voice_provider_id).toBe('key-b');
+			expect(callsRunOn().value).toBe('key-b');
+			// Back to GPT Live 1: still the same family, still key B.
+			await selectEngine('gpt-live-1');
+			await waitFor(() => expect(transport.put).toHaveBeenLastCalledWith('/settings/voice', { voice_model: 'gpt-live-1' }));
+			await waitFor(() => expect(engine().textContent?.trim()).toBe('GPT Live 1'));
+			expect(callsRunOn().value).toBe('key-b');
+		});
+
+		it('ChatGPT subscription: 1.1 to 1.2 on the second login', async () => {
+			providers.push({ id: 'chatgpt-2', name: 'ChatGPT Pro', provider_type: 'chatgpt' });
+			serve({ voice_model: CODEX, voice_voice: 'sol', voice_provider_id: 'chatgpt-2' });
+			serveWithAccess(CODEX_12, 'chatgpt-2', 'chatgpt-login');
+			await mountPage();
+			expect(callsRunOn().value).toBe('chatgpt-2');
+			await selectEngine(CODEX_12);
+			await waitFor(() => expect(transport.put).toHaveBeenCalledExactlyOnceWith('/settings/voice', { voice_model: CODEX_12 }));
+			await waitFor(() => expect(engine().textContent?.trim()).toBe(LABEL_12));
+			expect(callsRunOn().value).toBe('chatgpt-2');
+			expect((screen.getByRole('combobox', { name: 'Voice' }) as HTMLSelectElement).value).toBe('sol');
+		});
+
+		it('a different funding family still clears the pin', async () => {
+			providers.push({ id: 'chatgpt-2', name: 'ChatGPT Pro', provider_type: 'chatgpt' });
+			serve({ voice_model: CODEX_12, voice_provider_id: 'chatgpt-2' });
+			await mountPage();
+			await selectEngine('gpt-live-1');
+			await waitFor(() => expect(transport.put).toHaveBeenCalledExactlyOnceWith('/settings/voice', { voice_model: 'gpt-live-1', voice_provider_id: null }));
+		});
 	});
 });

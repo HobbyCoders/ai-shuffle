@@ -1083,11 +1083,15 @@ def get_voice_options(model: str) -> dict:
     return options
 
 
-def get_voice_settings() -> dict:
+def get_voice_settings(*, gate_saved_pin: bool = True) -> dict:
     """Read the voice knobs, applying defaults for unset/invalid values.
 
     Plain function (no auth, no request) so the voice router can call it
     directly; the endpoint below is a thin wrapper over it.
+
+    ``gate_saved_pin=False`` keeps a saved gated GPT Live engine and its voice
+    instead of checking them against the saved pin: a new call checks the key
+    that actually funds it (``app.api.voice._available_call_model``).
     """
     raw_minutes = database.get_system_setting(VOICE_MAX_CALL_MINUTES_KEY)
     try:
@@ -1117,7 +1121,7 @@ def get_voice_settings() -> dict:
     provider_id = (database.get_system_setting(VOICE_PROVIDER_ID_KEY) or "").strip() or None
     if provider_id == FAL_PROVIDER_ID:
         provider_id = None
-    if model in GATED_LIVE_MODELS and not _gated_available(model, provider_id):
+    if gate_saved_pin and model in GATED_LIVE_MODELS and not _gated_available(model, provider_id):
         # Not (or no longer) visible to this key: calls quietly use GPT Live 1,
         # which shares its saved options (a 1.2-only voice uses the default).
         model = LIVE_MODEL
@@ -1240,13 +1244,14 @@ async def update_voice_settings(
         if supplied & {"voice_model", "voice_provider_id", "voice_voice"}:
             stored_model = database.get_system_setting(VOICE_MODEL_KEY)
             if "voice_model" not in supplied and stored_model in GATED_LIVE_MODELS and model == LIVE_MODEL:
-                # Keep a gated choice that is only falling back for now. Its
-                # voices include GPT Live 1's; keep a saved voice only it has.
+                # Keep a gated choice that is only falling back for now.
                 model = stored_model
-                if "voice_voice" not in supplied:
-                    stored_voice = (database.get_system_setting(VOICE_VOICE_KEY) or "").strip()
-                    if stored_voice in voices_for(model):
-                        voice = stored_voice
+            if "voice_voice" not in supplied and model == stored_model:
+                # The saved engine stays: keep its saved voice, not the voice
+                # of a temporary fallback (a 1.2-only voice, for example).
+                stored_voice = (database.get_system_setting(VOICE_VOICE_KEY) or "").strip()
+                if stored_voice in voices_for(model):
+                    voice = stored_voice
             database.set_system_setting(VOICE_MODEL_KEY, model)
             database.set_system_setting(VOICE_VOICE_KEY, voice)
             if provider:

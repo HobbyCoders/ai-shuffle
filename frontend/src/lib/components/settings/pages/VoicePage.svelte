@@ -35,7 +35,7 @@
 	import RangeField from '../rows/RangeField.svelte';
 	import ExpandToggle from '../rows/ExpandToggle.svelte';
 	import CallPromptsEditor from './editors/CallPromptsEditor.svelte';
-	import { CODEX_VOICE_MODEL, isCodexVoiceModel, SUPERGROK_VOICE_MODEL } from '$lib/constants/voice-engines';
+	import { CODEX_12_VOICE_MODEL, CODEX_VOICE_MODEL, isCodexVoiceModel, SUPERGROK_VOICE_MODEL } from '$lib/constants/voice-engines';
 	import { maxCallMinutesFromInput, NO_CALL_LIMIT, voiceModelLabel, type VoiceEngine } from '$lib/api/voice';
 	import { VoicePreview, VoiceState } from './voice-state.svelte';
 	import { voiceVolume, setVoiceVolume, MAX_VOICE_VOLUME } from '$lib/services/voiceVolume';
@@ -106,8 +106,22 @@
 	// The existing engine contract on workers too old to return funding metadata.
 	const legacyVoiceFunding: Record<string, string> = {
 		'gpt-live-1': 'openai', 'gpt-live-1.1': 'openai', 'gpt-live-1.2': 'openai', 'grok-voice-latest': 'xai',
-		[SUPERGROK_VOICE_MODEL]: 'grok', [CODEX_VOICE_MODEL]: 'chatgpt'
+		[SUPERGROK_VOICE_MODEL]: 'grok', [CODEX_VOICE_MODEL]: 'chatgpt', [CODEX_12_VOICE_MODEL]: 'chatgpt'
 	};
+	const fundingOf = (id: string | undefined): string | undefined =>
+		id ? (s?.voice_engines?.find((e) => e.id === id)?.funding ?? legacyVoiceFunding[id]) : undefined;
+	/**
+	 * A version change in the same funding family (GPT Live 1 / 1.1 / 1.2 on an
+	 * API key, or the two ChatGPT subscription versions) leaves out the provider,
+	 * so the server keeps a pin that can fund the new engine. Changing family
+	 * clears it, as before.
+	 */
+	function selectEngine(model: string) {
+		preview.stop();
+		const family = fundingOf(model);
+		const sameFamily = !!family && family === fundingOf(s?.voice_model);
+		void voice.save(sameFamily ? { voice_model: model } : { voice_model: model, voice_provider_id: null });
+	}
 	const engineCatalog = $derived.by(() => {
 		const listed: VoiceEngine[] = s?.voice_engines?.length ? [...s.voice_engines] : [
 			{ id: 'gpt-live-1', label: 'GPT Live 1' },
@@ -262,7 +276,7 @@
 			expanded={chatgptHelp ? chatgptNote : supergrokNeedsLogin ? supergrokConnect : undefined}
 		>
 			<ModelPicker value={s?.voice_model ?? 'gpt-live-1'} catalogOverride={engineCatalog} formSelect allowCustom={false} disabled={locked}
-				onSelect={(model) => { preview.stop(); void voice.save({ voice_model: model, voice_provider_id: null }); }} />
+				onSelect={selectEngine} />
 		</SettingRow>
 		<SettingRow
 			label="Voice access"

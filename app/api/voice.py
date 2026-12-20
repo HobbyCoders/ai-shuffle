@@ -718,14 +718,20 @@ async def _provider_api_key(
     return api_key
 
 
-async def _require_voice_enabled() -> Dict[str, Any]:
-    """The voice settings, or a 403 when the mode is switched off."""
+async def _require_voice_enabled(*, gate_saved_pin: bool = True) -> Dict[str, Any]:
+    """The voice settings, or a 403 when the mode is switched off.
+
+    A new call passes ``gate_saved_pin=False``: it keeps the saved gated GPT
+    Live engine and voice until ``_available_call_model`` checks the key that
+    funds the call, which may be an explicitly requested one, not the pin.
+    """
     from app.api.settings import get_voice_settings
     from app.core import voice_availability
 
-    # A saved gated GPT Live choice needs its (cached) access check first.
-    await voice_availability.refresh_from_settings(only_if_stored=True)
-    voice_settings = await run_sync(get_voice_settings)
+    if gate_saved_pin:
+        # A saved gated GPT Live choice needs its (cached) access check first.
+        await voice_availability.refresh_from_settings(only_if_stored=True)
+    voice_settings = await run_sync(get_voice_settings, gate_saved_pin=gate_saved_pin)
     if not voice_settings["voice_mode_enabled"]:
         raise HTTPException(
             status_code=403,
@@ -896,7 +902,7 @@ async def create_voice_session(
             "another worker runs, start the call from that conversation.",
         )
 
-    voice_settings = await _require_voice_enabled()
+    voice_settings = await _require_voice_enabled(gate_saved_pin=False)
 
     provider_row = await run_sync(
         _resolve_provider_row, request.provider_id, voice_settings["voice_provider_id"],
@@ -1160,9 +1166,10 @@ async def _bind_new_call(
 ) -> tuple[Dict[str, Any], Dict[str, Any], str]:
     """Bind a call that is starting now to the current Settings → Voice choices.
 
-    ``voice_settings`` already carries the validated engine, the engine's
-    default voice when the saved one does not fit, and the gated GPT Live
-    fallback. Returns ``(binding, provider_row, api_key)``; the caller stores
+    ``voice_settings`` already carries the validated engine and the engine's
+    default voice when the saved one does not fit. A gated GPT Live engine is
+    checked here, on the key that funds this call (whatever the saved pin's
+    answer was). Returns ``(binding, provider_row, api_key)``; the caller stores
     the binding so the rest of this call (reconnects included) reads it.
     """
     previous = _stored_binding(row)
@@ -1211,7 +1218,8 @@ async def prepare_voice_attachment(
     Settings → Voice engine, voice, provider and options (independently of the
     chat's text bindings); a call already running keeps the binding it has.
     """
-    voice_settings = await _require_voice_enabled()
+    # Only a new call reads these, and it checks a gated engine on its own key.
+    voice_settings = await _require_voice_enabled(gate_saved_pin=False)
     row = await run_sync(database.get_session, session_id)
     if not row:
         raise HTTPException(404, "Session not found.")
