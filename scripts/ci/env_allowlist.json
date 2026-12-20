@@ -2201,6 +2201,21 @@
     "reason": "Serialized trusted runner roots for agent isolation",
     "base_settings": false
   },
+  "SHUFFLE_CAPTURE_DIST": {
+    "kind": "internal",
+    "reason": "The desktop camera test points its Electron child at the compiled desktop code under test.",
+    "base_settings": false
+  },
+  "SHUFFLE_CAPTURE_PROFILE": {
+    "kind": "internal",
+    "reason": "The desktop camera test gives its Electron child a disposable user data directory so it never uses a real profile.",
+    "base_settings": false
+  },
+  "SHUFFLE_CAPTURE_REPORT": {
+    "kind": "internal",
+    "reason": "The desktop camera test passes its Electron child the temporary JSON path for permission check results.",
+    "base_settings": false
+  },
   "SHUFFLE_CHANNEL_DIR": {
     "kind": "internal",
     "reason": "Existing internal build/test protocol or source identifier (not a deployment option); conservative literal scan baseline.",
