@@ -1148,10 +1148,16 @@ class VoiceStream:
             from app.core.voice_remote import command_id
             command = command_id(self.call_key, request_key or delegation_id)
             extra = {"uploads": uploads} if uploads else {}
-            # Typed sends (including text without files) never have a speech
-            # stamp. Grok's check_work conversion *does* have one, even though
-            # its request has no delegation_id.
-            if (self.lease is not None and uploads is None and not file_note
+            # A typed correction has its own task stamp, not a microphone
+            # transcript. Never apply it to a replacement call or desktop.
+            correction = entries[0].get("desktop_correction") if entries else None
+            if correction:
+                lease, revision = correction
+                if lease is not self.lease:
+                    raise ValueError("Desktop control ended before delivery.")
+                lease.require_current(revision)
+                extra["lease"] = lease
+            elif (self.lease is not None and uploads is None and not file_note
                     and not any(e.get("typed") for e in entries)):
                 revision = next((e["speech_revision"] for e in reversed(entries)
                                  if "speech_revision" in e), None)
@@ -1512,8 +1518,12 @@ class VoiceStream:
                 del self.typed_ids[next(iter(self.typed_ids))]
             # Its own command id: the owner of a chat on another worker dedupes
             # by it, so a resend of this message never runs twice (#1543).
+            entry = {"role": "user", "text": words}
+            if getattr(self.lease, "task", None) and uploads is None and not file_note:
+                self.lease.pause()
+                entry["desktop_correction"] = (self.lease, self.lease.revision)
             self.delegation_task = asyncio.create_task(self.run_delegation(
-                None, [{"role": "user", "text": words}], file_note=file_note, uploads=uploads, request_key=key))
+                None, [entry], file_note=file_note, uploads=uploads, request_key=key))
             _workers.add(self.delegation_task)
             self.delegation_task.add_done_callback(_workers.discard)
         await self.emit({"type": "text.accepted", "id": identity})

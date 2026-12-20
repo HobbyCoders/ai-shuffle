@@ -136,6 +136,30 @@ async def test_chat_task(chat, tmp_path, monkeypatch, voice):
     assert not access.is_granted(SID)
 
 
+async def test_typed_correction_during_talk_keeps_the_task(chat, tmp_path, monkeypatch):
+    await approve(chat, tmp_path, monkeypatch, voice=True)
+    await chat.tools["request_access"](ARGS)
+    permit = chat.surface.active()
+    permit.call.takeover(permit.revision)
+    call = voice_stream.VoiceStream(
+        SimpleNamespace(send_json=AsyncMock()), {"id": SID, "profile_id": "main"},
+        {"model": voice_models.LIVE_MODEL, "voice": "marin", "conversation_surface": True}, "unused", 1,
+    )
+    call.lease = permit.call
+    call.connected = True
+    call.flush = call.send = call.caption = AsyncMock()
+    call.progress = None
+    delegate = AsyncMock(return_value="Acknowledged")
+    monkeypatch.setattr(voice_stream, "delegate_to_selected_model", delegate)
+    await call.receive_text(json.dumps({"type": "input_text", "text": "Use red instead", "id": "red"}))
+    await call.delegation_task
+    assert delegate.await_args.kwargs.get("lease") is permit.call
+    permit.call.submitted("red", permit.call.revision)
+    assert permit.paused and not talk_control.separate(chat.runtime, "red")
+    talk_control.delivered(chat.runtime, "red")
+    assert not permit.paused and permit.call.need_view
+
+
 async def test_takeover_needs_person_entered_correction(chat, tmp_path, monkeypatch):
     await approve(chat, tmp_path, monkeypatch)
     await chat.tools["request_access"](ARGS)

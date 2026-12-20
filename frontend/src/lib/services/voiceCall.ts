@@ -1031,7 +1031,7 @@ export async function startCall(
 				}
 			};
 			const reopenStream = async (dropped: VoiceAudioStream | null, reason: VoiceStreamEndReason) => {
-				patch({ status: 'reconnecting', agentSpeaking: false, micProblem: false });
+				patch({ status: 'reconnecting', agentSpeaking: false, micProblem: false, pcAudioTask: null, pcAudio: undefined });
 				endVideo('Video stopped because the connection dropped. Share again once the call is back.');
 				console.info(`[voice] audio connection ended (${reason}); reconnecting`);
 				// The dropped stream's microphone audio is discarded with it; the
