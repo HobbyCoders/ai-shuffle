@@ -889,6 +889,23 @@ def _event_preview_sync(cur, app_id: str) -> tuple:
     return "", len(messages)
 
 
+def _private_recall_ids(viewer: Optional[str]) -> set[str]:
+    """Other chats cannot search or open the owner's Agent by either id."""
+    if not viewer:
+        return set()  # not a chat's recall tool
+    from app.core import owner_agent
+    from app.db import sessions
+
+    private = owner_agent.private_conversation_ids()
+    for sid, row in sessions.get_sessions_by_ids(list(private)).items():
+        sdk = row.get("sdk_session_id")
+        if viewer in (sid, sdk):
+            private.discard(sid)
+        elif sdk:
+            private.add(sdk)
+    return private
+
+
 def _exclusion_ids(cur, session_id: Optional[str]) -> List[str]:
     """The calling session under every id recall may know it by."""
     if not session_id:
@@ -1260,6 +1277,7 @@ def _run_search(
     # over REST (#1897).
     api_user_id = api_user_scope.viewer_api_user_id(exclude_session_id)
     reader = artifact_access.chat_reader(exclude_session_id)
+    private = _private_recall_ids(exclude_session_id)
     fetch_sessions = (_SEARCH_PREFILTER_SESSIONS if api_user_id or reader is not None
                       else _SEARCH_FETCH_SESSIONS)
 
@@ -1294,7 +1312,7 @@ def _run_search(
                 "SELECT set_config('cpu_tuple_cost', "
                 "GREATEST(current_setting('cpu_tuple_cost')::numeric, 0.05)::text, true)"
             )
-        excluded = _exclusion_ids(cur, exclude_session_id)
+        excluded = _exclusion_ids(cur, exclude_session_id) + sorted(private)
         not_excluded = f"session_id NOT IN ({_in(excluded)})" if excluded else "TRUE"
         # Each local arm anti-joins moved chats with an existing event mirror
         # before ranking/caps. Until any events arrive, keep the local fallback.
@@ -1620,6 +1638,7 @@ def _recent_sync(
         params.append(api_user_id)
     with get_db() as conn:
         excluded = _exclusion_ids(conn.cursor(), exclude_session_id)
+    excluded.extend(_private_recall_ids(exclude_session_id))
     if excluded:
         sql += (
             f" AND id NOT IN ({_in(excluded)})"
@@ -1698,6 +1717,8 @@ def _resolve_recall_sync(cur, session_id: str):
 def _slice_sync(
     session_id: str, start: int, count: int, viewer_session_id: Optional[str] = None,
 ) -> Optional[SessionSlice]:
+    if session_id in _private_recall_ids(viewer_session_id):
+        return None
     api_user_id = api_user_scope.viewer_api_user_id(viewer_session_id)
     if api_user_id and session_id not in api_user_scope.visible_store_ids(
         [session_id], api_user_id
