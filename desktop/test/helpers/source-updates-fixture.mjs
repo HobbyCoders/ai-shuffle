@@ -16,6 +16,10 @@ const { buildEnvironment, removeSourceDirectory } = require('../dist/main/source
 const extractor = fileURLToPath(new URL('./source-archive.py', import.meta.url));
 const repoScripts = fileURLToPath(new URL('../../../scripts', import.meta.url));
 // The publisher's own digest (scripts/source_archive.py), so the desktop check is tested against it, not against itself.
+// Pack with the helper above, then digest with the publisher, in one Python
+// process: on a Windows runner each start costs more than the work, and the
+// fixture builds an archive for nearly every test.
+const packPublished = (source, archive) => execFileSync(process.env.PYTHON||'python',['-c','import runpy, sys; sys.path.insert(0, sys.argv[1]); import source_archive as s; runpy.run_path(sys.argv[2])["pack"](sys.argv[3], sys.argv[4]); print(s.tree_digest(s.archive_files(sys.argv[4])))',repoScripts,extractor,source,archive],{encoding:'utf8'}).trim();
 const publishedTree = archive => execFileSync(process.env.PYTHON||'python',['-c','import sys; sys.path.insert(0, sys.argv[1]); import source_archive as s; print(s.tree_digest(s.archive_files(sys.argv[2])))',repoScripts,archive],{encoding:'utf8'}).trim();
 // Unmodified origin/main producer at 802f93bf20bb96f5f091c0fde895bf879d197a70.
 // Keep a fixture so shallow CI checkouts exercise the real legacy writes too.
@@ -47,8 +51,8 @@ async function fixture(t) {
  async function release(revision,hostile,fields={},files={}) {
   const source=path.join(root,'input',revision,`ai-shuffle-${revision}`);await fs.mkdir(path.join(source,'app'),{recursive:true});await fs.writeFile(path.join(source,'source.txt'),'real archive content');await fs.writeFile(path.join(source,'app','main.py'),'print("ok")');
   for(const [name,body] of Object.entries(files)){await fs.mkdir(path.dirname(path.join(source,name)),{recursive:true});await fs.writeFile(path.join(source,name),body);}
-  const archive=path.join(root,revision+'.zip');await fs.rm(archive,{force:true});execFileSync(process.env.PYTHON||'python',[extractor,'pack',path.dirname(source),archive]);
-  const tree=publishedTree(archive);
+  const archive=path.join(root,revision+'.zip');await fs.rm(archive,{force:true});
+  const tree=packPublished(path.dirname(source),archive);
   if(hostile)execFileSync(process.env.PYTHON||'python',['-c','import sys,zipfile; z=zipfile.ZipFile(sys.argv[1],"a"); i=zipfile.ZipInfo("placeholder"); i.filename=sys.argv[2]; z.writestr(i,"unsafe"); z.close()',archive,hostile]);
   const bytes=await fs.readFile(archive);const manifest={format:2,revision,sequence:sequence++,sha256:createHash('sha256').update(bytes).digest('hex'),size:bytes.length,channel:'stable',version:'0.9.'+(sequence-100),notes:'Notes for '+revision.slice(0,4),tree,...fields};
   for(const [key,value] of Object.entries(manifest))if(value===undefined)delete manifest[key];

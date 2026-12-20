@@ -58,7 +58,7 @@ draft skips. Which of them a run starts depends on the files the change touches
   [UI journeys and visual regression](#ui-journeys-and-visual-regression)).
 - `desktop.yml`: desktop typecheck and unit tests; packaging stays manual.
 - `desktop-source-checks.yml`: source-update protocol regressions.
-- `windows-suite.yml`: three native desktop shards on PRs, with a fail-closed
+- `windows-suite.yml`: four native desktop shards on PRs, with a fail-closed
   `Windows desktop` aggregate. Source-update recovery cases share an isolated
   fixture across nine duration-balanced files. Actual executed-file inventories
   must form an exact disjoint union; the aggregate reports runtime test counts
@@ -481,7 +481,7 @@ secrets; workflow-default permissions are `contents: read`, using only
 standard free hosted runners. Only the `CI` job can cancel the run
 (`actions: write`) and write issues, for the non-blocking journey
 reporting step of a push to main (see below). Windows calls select the existing
-three desktop shards, not the separate stable-release portability matrix.
+four desktop shards, not the separate stable-release portability matrix.
 
 | Local `full` stage | Hosted job / reusable workflow |
 | --- | --- |
