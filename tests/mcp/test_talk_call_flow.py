@@ -168,10 +168,15 @@ async def test_native_call_keeps_target_across_two_requests(desktop, monkeypatch
                 assert len(json.dumps(body["tools"])) < 14000
                 batch = wire[pc_surface.BATCH]
                 assert "duration_ms" in batch["description"]
+                assert "queued=[] keeps" in batch["description"] and "state=done" in batch["description"]
                 steps = batch["parameters"]["properties"]["actions"]
                 assert steps["maxItems"] == 12
                 assert steps["items"]["properties"]["duration_ms"]["maximum"] == 5000
-                assert len(json.dumps(batch)) < 1450
+                # Bound the extended schema as well as its pre-guidance core.
+                props = batch["parameters"]["properties"]
+                assert {"question", "state", "queued", "mark"} <= props.keys()
+                assert {"coordinate", "screenshot_id"} <= steps["items"]["properties"].keys()
+                assert len(json.dumps(batch)) < 2600
                 assert "progress" in batch["parameters"]["properties"]
                 caption = f"Writing {letter}"
                 visible = []
@@ -179,6 +184,12 @@ async def test_native_call_keeps_target_across_two_requests(desktop, monkeypatch
                 args = {"progress": caption, "actions": [{"action": "type", "text": letter}]}
                 if not i:
                     args["app"] = "Notepad"
+                else:
+                    # A new spoken turn cannot blindly type over a takeover.
+                    early = await engine._gated_call(sid, tid, pc_surface.BATCH, "early", args)
+                    assert early.is_error and "STALE_OBSERVATION" in early.text
+                    view = await engine._gated_call(sid, tid, pc_surface.BATCH, "check", {"actions": []})
+                    assert view.images and not view.is_error
                 outcome = await engine._gated_call(sid, tid, pc_surface.BATCH, f"step-{i}", args)
                 assert not outcome.is_error and outcome.images, outcome.text
                 assert desktop.native.focused == [101]

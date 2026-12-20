@@ -363,11 +363,51 @@ class _CallOverlay:
         self._expires = 0.0
         self._painted = None
         self._geometry = None
+        self._mark = None
+        self._ink = None
+
+    def _clear_ink(self):
+        if self._ink:
+            self._ink.destroy()
+            self._ink = None
+
+    def _update_mark(self, mark, now):
+        # A moved window invalidates the mark permanently, even if it moves back.
+        changed = mark is not self._mark
+        if changed:
+            self._clear_ink()
+            self._mark = mark
+        if not mark or (not changed and not self._ink):
+            return
+        try:
+            if now >= mark.expires or not mark.visible():
+                self._clear_ink()
+                return
+            if changed:
+                import tkinter as tk
+                from . import call_guidance, call_paint
+
+                ink = self._ink = tk.Toplevel(self.window, bg=_TRANSPARENT_KEY)
+                ink.withdraw()
+                ink.overrideredirect(True)
+                ink.attributes("-topmost", True)
+                ink.update_idletasks()
+                _protect(ink, require_exclusion=True)
+                ink.deiconify()
+                hwnd = _protect(ink, require_exclusion=True)
+                _position(hwnd, *mark.points[0], 1, 1)
+                left, top, image = call_guidance.render(mark, call_paint.dpi_scale(hwnd))
+                _position(hwnd, left, top, *image.size)
+                call_paint.present(hwnd, image)
+        except Exception:
+            self._clear_ink()
+            logger.warning("Could not draw the desktop mark")
 
     def update(self, call: dict, *, reserve_badge: bool) -> None:
         from app.mcp.computer_use.safety import escape_available
 
         now = time.monotonic()
+        self._update_mark(call.get("mark"), now)
         if now >= self._check_display:
             self._area = _primary_work_area()
             self._check_display = now + 1
@@ -390,7 +430,7 @@ class _CallOverlay:
             self._expires = now + 8
         status = call["status"] + (" · PC audio" if call["pc_audio"] else "")
         stop = "Esc to stop" if escape_available() else "Stop in AI Shuffle"
-        frame = w, h, scale, status, stop, tail if now < self._expires else ""
+        frame = w, h, scale, status, stop, tail if call.get("sticky") or now < self._expires else ""
         if frame != self._painted:
             _paint_call(self.hwnd, *frame)
             self._painted = frame

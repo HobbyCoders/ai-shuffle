@@ -129,8 +129,18 @@ def render(w, h, scale, status, stop, reply):
     return art.resize(output, Image.Resampling.LANCZOS)
 
 
+def dpi_scale(hwnd):
+    dpi = ctypes.WinDLL("user32").GetDpiForWindow
+    dpi.argtypes = [wintypes.HWND]
+    dpi.restype = wintypes.UINT
+    return (dpi(hwnd) or 96) / 96
+
+
 def paint(hwnd, *frame):
-    image = render(*frame)
+    present(hwnd, render(*frame))
+
+
+def present(hwnd, image):
     pixels = image.convert("RGBa").tobytes("raw", "BGRa")
     with _bitmap(*image.size, pixels) as (dc, _):
         gui.UpdateLayeredWindow(hwnd, None, None, image.size, dc, (0, 0), 0,
