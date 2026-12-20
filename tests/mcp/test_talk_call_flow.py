@@ -166,16 +166,42 @@ async def test_native_call_keeps_target_across_two_requests(desktop, monkeypatch
                 assert "app" in wire[pc_surface.BATCH]["parameters"]["properties"]
                 assert set(wire) <= {pc_surface.PREFIX + action for action in pc_surface.TOOLS}
                 assert len(json.dumps(body["tools"])) < 14000
-                args = {"actions": [{"action": "type", "text": letter}]}
+                batch = wire[pc_surface.BATCH]
+                assert "duration_ms" in batch["description"]
+                assert "queued=[] keeps" in batch["description"] and "state=done" in batch["description"]
+                steps = batch["parameters"]["properties"]["actions"]
+                assert steps["maxItems"] == 12
+                assert steps["items"]["properties"]["duration_ms"]["maximum"] == 5000
+                # Bound the extended schema as well as its pre-guidance core.
+                props = batch["parameters"]["properties"]
+                assert {"question", "state", "queued", "mark"} <= props.keys()
+                assert {"coordinate", "screenshot_id"} <= steps["items"]["properties"].keys()
+                assert len(json.dumps(batch)) < 2600
+                assert "progress" in batch["parameters"]["properties"]
+                caption = f"Writing {letter}"
+                visible = []
+                desktop.keyboard.type.side_effect = lambda _: visible.append(talk_control.overlay_state()["response"])
+                args = {"progress": caption, "actions": [{"action": "type", "text": letter}]}
                 if not i:
                     args["app"] = "Notepad"
+                else:
+                    # A new spoken turn cannot blindly type over a takeover.
+                    early = await engine._gated_call(sid, tid, pc_surface.BATCH, "early", args)
+                    assert early.is_error and "STALE_OBSERVATION" in early.text
+                    view = await engine._gated_call(sid, tid, pc_surface.BATCH, "check", {"actions": []})
+                    assert view.images and not view.is_error
                 outcome = await engine._gated_call(sid, tid, pc_surface.BATCH, f"step-{i}", args)
                 assert not outcome.is_error and outcome.images, outcome.text
                 assert desktop.native.focused == [101]
                 assert not access.is_granted(sid)
+                assert visible == [caption]
+                runtime.talk_permit.caption(0, "Done")
+                assert talk_control.overlay_state()["response"] == "Done"
                 lease.pause()
+                assert not talk_control.overlay_state()["response"]
                 blocked = await engine._gated_call(sid, tid, pc_surface.BATCH, f"late-{i}", args)
                 assert blocked.is_error and "paused or ended" in blocked.text, blocked.text
+                assert not talk_control.overlay_state()["response"]
                 abort.complete_turn(sid, runtime.talk_permit)
                 assert not abort.is_stopped(sid)
                 status = activity.snapshot()

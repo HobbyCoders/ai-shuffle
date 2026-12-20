@@ -145,6 +145,17 @@ def inbound_rows() -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 
+def test_unlinked_chat_only_reads_the_link_table(mock_db) -> None:
+    statements = []
+    mock_db.set_trace_callback(statements.append)
+    try:
+        assert agent_chat._plan() == ([], [])
+    finally:
+        mock_db.set_trace_callback(None)
+    assert len(statements) == 1
+    assert "FROM agent_chat_links" in statements[0]
+
+
 def test_commands_are_read_from_the_first_word_only() -> None:
     assert agent_chat.command("/agent") == ("/agent", "")
     assert agent_chat.command("  /Agent@MyBot  OFF ") == ("/agent", "off")
@@ -623,6 +634,36 @@ async def test_a_removed_owner_account_gets_nothing_more(
 def retry_now() -> None:
     with get_db() as conn:
         conn.cursor().execute("UPDATE agent_chat_outbox SET next_attempt_at=NULL")
+
+
+@pytest.mark.parametrize("owner_fails", [False, True])
+async def test_hourly_maintenance_sweeps_settled_posts(
+    bot: FakeTelegram, agent: dict[str, Any], monkeypatch: MonkeyPatch,
+    caplog: pytest.LogCaptureFixture, owner_fails: bool,
+) -> None:
+    from app.core.watch_manager import WatchManager
+    from app.db import owner_state
+
+    linked = await link(bot)
+    await post(agent, "delivered")
+    assert await agent_chat.run_once() == 1
+    assert store.outbox(linked["id"])[0]["status"] == store.SENT
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE agent_chat_outbox SET sent_at=%s",
+                              (datetime.now(timezone.utc) - store.RETENTION - timedelta(days=1),))
+
+    if owner_fails:
+        def fail_owner(*args, **kwargs):
+            raise RuntimeError("owner retention unavailable")
+
+        monkeypatch.setattr(owner_state, "retention_sweep", fail_owner)
+    # Run one real pass, including run_maintenance's stop signal, then stop at the hourly wait.
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock(side_effect=asyncio.CancelledError))
+    with pytest.raises(asyncio.CancelledError):
+        await WatchManager()._maintenance_loop()
+    assert store.outbox(linked["id"]) == []
+    messages = [r.getMessage() for r in caplog.records if r.name == "app.core.watch_manager"]
+    assert messages == (["Watch accounting retention failed"] if owner_fails else [])
 
 
 async def test_a_message_telegram_keeps_refusing_is_given_up_and_the_rest_go(

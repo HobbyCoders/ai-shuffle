@@ -39,11 +39,6 @@ async def _turn(loop: NativeLoop, text: str, parent: str | None = None) -> None:
     await loop.wait_turn()
 
 
-async def _assistant_nodes(store, sid) -> list:
-    path = await store.load_path(sid)
-    return [n for n in path if n.message.role == "assistant"]
-
-
 async def test_fork_rewind_persist_and_reload(tmp_path) -> None:
     store = JsonlStore(tmp_path)
     provider = ScriptedProvider()

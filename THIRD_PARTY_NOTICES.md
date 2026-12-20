@@ -422,7 +422,6 @@ From `frontend/package-lock.json`, all locked packages (the build bundles from t
 | @types/aria-query | 5.0.4 | MIT | https://www.npmjs.com/package/@types/aria-query/v/5.0.4 |
 | @types/chai | 5.2.3 | MIT | https://www.npmjs.com/package/@types/chai/v/5.2.3 |
 | @types/deep-eql | 4.0.2 | MIT | https://www.npmjs.com/package/@types/deep-eql/v/4.0.2 |
-| @types/dompurify | 3.0.5 | MIT | https://www.npmjs.com/package/@types/dompurify/v/3.0.5 |
 | @types/estree | 1.0.10 | MIT | https://www.npmjs.com/package/@types/estree/v/1.0.10 |
 | @types/hast | 3.0.5 | MIT | https://www.npmjs.com/package/@types/hast/v/3.0.5 |
 | @types/json-schema | 7.0.15 | MIT | https://www.npmjs.com/package/@types/json-schema/v/7.0.15 |

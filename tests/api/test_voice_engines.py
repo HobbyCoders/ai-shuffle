@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from app.core import encryption, voice_availability
-from app.core.voice_models import CODEX_MODEL, CODEX_VOICES, LIVE_11_MODEL, LIVE_MODEL, LIVE_VOICES
+from app.core.voice_models import CODEX_12_MODEL, CODEX_MODEL, CODEX_VOICES, LIVE_11_MODEL, LIVE_MODEL, LIVE_VOICES
 from tests.api.test_voice_api import RAW_KEY, VOICE_ROOT, VOICE_SETTINGS, _enable_voice, _make_provider
 from tests.helpers import unlock_encryption
 
@@ -19,9 +19,12 @@ def _api_key_provider(mock_db, provider_id="prov-openai", name="OpenAI"):
 
 
 def _models_answer(monkeypatch, status):
+    """``status`` for the GPT-Live-1.1 lookup (recorded); 404 for other gated engines."""
     calls = []
 
-    async def fetch(api_key):
+    async def fetch(api_key, model=LIVE_11_MODEL):
+        if model != LIVE_11_MODEL:
+            return 404
         calls.append(api_key)
         return status
 
@@ -177,7 +180,7 @@ class TestLive11Gate:
         _enable_voice()
         probes = []
 
-        async def fetch(api_key):
+        async def fetch(api_key, model=LIVE_11_MODEL):
             probes.append(api_key)
             return 200 if api_key == RAW_KEY else status
 
@@ -206,7 +209,7 @@ class TestLive11Gate:
         voice_availability.clear_cache()
         _models_answer(monkeypatch, 200)
         body = authenticated_client.get(VOICE_SETTINGS).json()
-        assert _engine_ids(body) == ["gpt-live-1", LIVE_11_MODEL, "grok-voice-latest", "grok-voice-supergrok", CODEX_MODEL]
+        assert _engine_ids(body) == ["gpt-live-1", LIVE_11_MODEL, "grok-voice-latest", "grok-voice-supergrok", CODEX_MODEL, CODEX_12_MODEL]
         assert body["voice_engines"][1]["label"] == "GPT-Live-1.1"
         saved = authenticated_client.put(VOICE_SETTINGS, json={"voice_model": LIVE_11_MODEL, "voice_voice": "quartz"}).json()
         assert saved["voice_model"] == LIVE_11_MODEL and saved["voice_voice"] == "quartz"
@@ -260,7 +263,7 @@ class TestLive11Probe:
         assert calls == ["key-a", "key-b"]
 
     async def test_network_failure_hides_without_logging_the_key(self, monkeypatch, caplog):
-        async def boom(api_key):
+        async def boom(api_key, model=None):
             raise httpx.ConnectError("failed with " + api_key)
         monkeypatch.setattr(voice_availability, "_fetch_status", boom)
         with caplog.at_level(logging.DEBUG):

@@ -14,7 +14,7 @@ from app.core.connectors import hue_actions, spotify_actions
 from app.core.connectors.hue import HueConnector
 from app.core.connectors.spotify import SpotifyConnector
 from app.mcp.connector_gateway_sdk import build_gateway_tools
-from tests.mcp.tool_helpers import tool_result_json
+from tests.mcp.tool_helpers import patched_connector_db, tool_result_json
 
 
 def _resp(status=200, body=None, content=b"x"):
@@ -176,14 +176,6 @@ class TestHueHandlers:
 # Gateway registration — global mode (non-messaging connectors)
 # ---------------------------------------------------------------------------
 
-def _patched_db():
-    return patch.multiple(
-        "app.db.database",
-        get_connector_sessions_for_ai_session=MagicMock(return_value=[]),
-        get_connector=MagicMock(return_value=None),
-    )
-
-
 class TestRegistration:
     def test_spotify_and_hue_register_globally(self):
         sp = make_spotify()
@@ -195,7 +187,7 @@ class TestRegistration:
                 return pairs
             return [(cid, c) for cid, c in pairs if c.connector_type == ctype]
 
-        with _patched_db(), patch(
+        with patched_connector_db(), patch(
             "app.core.connectors.manager.connector_manager.get_running_connectors",
             side_effect=fake_running,
         ):
@@ -212,7 +204,7 @@ class TestRegistration:
         def fake_running(ctype=None):
             return [("sp1", sp)] if ctype in (None, "spotify") else []
 
-        with _patched_db(), patch(
+        with patched_connector_db(), patch(
             "app.core.connectors.manager.connector_manager.get_running_connectors",
             side_effect=fake_running,
         ):

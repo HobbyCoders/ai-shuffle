@@ -6,7 +6,7 @@
 	import { Mic, MicOff, PhoneOff, Volume2, VolumeX } from 'lucide-svelte';
 	import { voiceCallState, hangup, toggleAgent, toggleMic, MIC_PROBLEM_LABEL } from '$lib/services/voiceCall';
 	import { getVoiceCallState, voiceModelLabel, usesDelegation, usesAudioStream } from '$lib/api/voice';
-	import { ASTRA_CONTROL_MODEL, isLiveApiModel } from '$lib/constants/voice-engines';
+	import { ASTRA_CONTROL_MODEL, isCodexVoiceModel, isLiveApiModel } from '$lib/constants/voice-engines';
 
 	interface Props {
 		sessionId: string;
@@ -45,7 +45,7 @@
 					? 'Speaking…'
 					: call.userSpeaking
 						? 'Hearing you…'
-						: direct || realtime || isLiveApiModel(call.model) || call.model === 'grok-voice-latest' || call.model === 'grok-voice-supergrok' || call.model === 'gpt-live-1-codex' ? 'Listening' : 'Audio connected'
+						: direct || realtime || isLiveApiModel(call.model) || call.model === 'grok-voice-latest' || call.model === 'grok-voice-supergrok' || isCodexVoiceModel(call.model) ? 'Listening' : 'Audio connected'
 			: status === 'connecting'
 				? 'Connecting…'
 				: status === 'reconnecting'

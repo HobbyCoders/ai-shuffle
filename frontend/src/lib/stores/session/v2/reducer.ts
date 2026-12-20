@@ -1035,10 +1035,14 @@ function insertAgentPost(state: V2SessionState, msg: ChatMessage, seq: number): 
  * server's copy rendered as a second bubble (#747).
  */
 function withoutMessages(state: V2SessionState, drop: (m: ChatMessage) => boolean): V2SessionState {
-	const messages: ChatMessage[] = [];
+	// Usually nothing matches: copy nothing until the first row that goes.
+	const first = state.messages.findIndex(drop);
+	if (first < 0) return state;
+	const messages: ChatMessage[] = state.messages.slice(0, first);
 	let messageOriginSeq = state.messageOriginSeq;
-	for (const m of state.messages) {
-		if (!drop(m)) {
+	for (let i = first; i < state.messages.length; i++) {
+		const m = state.messages[i];
+		if (i !== first && !drop(m)) {
 			messages.push(m);
 			continue;
 		}
@@ -2472,10 +2476,12 @@ function reduceInternal(
 			const absorbedCard = launchToolUseId
 				? next.messages.find((m) => m.type === 'subagent' && m.toolId === launchToolUseId)
 				: undefined;
+			// Id first: this runs over every row once per started task, and the
+			// swarm test allocates for each tool row it reads.
 			next = withoutMessages(next, (m) =>
 				(m.type === 'tool_use' &&
-					!isSwarmTool(m.toolName ?? '') &&
-					(m.toolId === taskId || (!!launchToolUseId && m.toolId === launchToolUseId))) ||
+					(m.toolId === taskId || (!!launchToolUseId && m.toolId === launchToolUseId)) &&
+					!isSwarmTool(m.toolName ?? '')) ||
 				(!!absorbedCard && m.id === absorbedCard.id)
 			);
 			// The absorbed card no longer exists, so a following turn.parked could

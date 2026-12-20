@@ -13,7 +13,6 @@ import re
 import subprocess
 import sys
 import threading
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Tuple
 
@@ -532,7 +531,6 @@ def apply_delegated_cli_limits(
 # version) get no override and keep their own guard. An unknown version keeps
 # the lift, the behaviour every CLI to date needs.
 BLOCKING_LIMIT_LIFT_UNTIL: Optional[str] = None
-BLOCKING_LIMIT_LIFT_VERIFIED_THROUGH = "2.1.312"
 _CLI_VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 
 

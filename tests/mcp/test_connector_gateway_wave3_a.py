@@ -17,7 +17,7 @@ from app.core.connectors.telegram import TelegramConnector
 from app.core.connectors.whatsapp import WhatsAppConnector
 from app.mcp.connector_gateway_sdk import build_gateway_tools
 from tests.fakes.http import fake_response
-from tests.mcp.tool_helpers import tool_result_json
+from tests.mcp.tool_helpers import patched_connector_db, tool_result_json
 
 BOUND_CHAT = "1000001"
 FORBIDDEN_CHAT = "9999999"
@@ -177,15 +177,7 @@ class TestWhatsAppHandlers:
 # ---------------------------------------------------------------------------
 
 def _patched_db(connector_type=None):
-    sessions = (
-        [{"connector_id": "c1", "platform_chat_id": BOUND_CHAT}]
-        if connector_type else []
-    )
-    return patch.multiple(
-        "app.db.database",
-        get_connector_sessions_for_ai_session=MagicMock(return_value=sessions),
-        get_connector=MagicMock(return_value={"type": connector_type} if connector_type else None),
-    )
+    return patched_connector_db(connector_type, BOUND_CHAT)
 
 
 class TestRegistration:

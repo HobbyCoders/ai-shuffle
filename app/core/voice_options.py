@@ -54,13 +54,13 @@ RETIRED_OPTIONS = ("opening",)
 def validate_options(model: str, value: dict) -> dict:
     if isinstance(value, dict):
         value = {k: v for k, v in value.items() if k not in RETIRED_OPTIONS}
-    from app.core.voice_models import CODEX_MODEL, GROK_MODEL, LIVE_MODELS, PERSONAPLEX_MODEL, SUPERGROK_MODEL
+    from app.core.voice_models import CODEX_MODELS, GROK_MODEL, LIVE_MODELS, PERSONAPLEX_MODEL, SUPERGROK_MODEL
 
     cls = (
         GrokOptions
         if model in (GROK_MODEL, SUPERGROK_MODEL)
         else LiveOptions
-        if model in (*LIVE_MODELS, CODEX_MODEL)
+        if model in (*LIVE_MODELS, *CODEX_MODELS)
         else PromptOptions
         if model == PERSONAPLEX_MODEL
         else RealtimeOptions

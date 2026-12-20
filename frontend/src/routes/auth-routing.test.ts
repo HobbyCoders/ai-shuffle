@@ -44,6 +44,16 @@ vi.mock('lucide-svelte', async () => {
 	return { Link2: icon, ShieldCheck: icon, Smartphone: icon, KeyRound: icon, Loader2: icon,
 		Check: icon, ExternalLink: icon, RefreshCw: icon, Wallet: icon };
 });
+// Unit tests load lucide icons from their own entries (scripts/vitest-lucide-icons.js), so each stub is mocked there too.
+vi.mock('lucide-svelte/icons/link-2', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
+vi.mock('lucide-svelte/icons/shield-check', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
+vi.mock('lucide-svelte/icons/smartphone', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
+vi.mock('lucide-svelte/icons/key-round', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
+vi.mock('lucide-svelte/icons/loader-2', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
+vi.mock('lucide-svelte/icons/check', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
+vi.mock('lucide-svelte/icons/external-link', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
+vi.mock('lucide-svelte/icons/refresh-cw', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
+vi.mock('lucide-svelte/icons/wallet', () => import('$lib/test-stubs/EmptyRouteDependency.svelte'));
 
 let Harness: Component;
 let render: typeof import('@testing-library/svelte')['render'];
@@ -81,7 +91,12 @@ beforeEach(async () => {
 	auth = (await import('$lib/stores/auth.svelte')).auth;
 	Harness = (await import('$lib/test-stubs/AuthRouteHarness.svelte')).default;
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => {
+	// The icon stubs render nothing: a real lucide icon here means an icon mock stopped applying.
+	const realIcons = document.querySelectorAll('svg.lucide-icon').length;
+	cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks();
+	expect(realIcons, 'a real lucide icon rendered in place of its stub').toBe(0);
+});
 
 it.each(['503', 'network', 'empty-json', 'invalid-boolean', 'html'])('keeps a failed fresh bootstrap out of the local-network notice, then recovers on resume (%s)', async failure => {
 	if (failure === '503') statusRequests.mockResolvedValueOnce(Response.json({ detail: 'Unavailable' }, { status: 503 }));

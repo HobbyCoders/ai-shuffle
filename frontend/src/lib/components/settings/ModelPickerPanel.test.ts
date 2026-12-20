@@ -231,8 +231,6 @@ describe('ModelPickerPanel', () => {
 });
 
 describe('ModelPickerPanel Standard cap editor', () => {
-	const settle = () => new Promise((resolve) => setTimeout(resolve, 350));
-
 	function renderCap(props: Record<string, unknown> = {}) {
 		const onContextStandardChange = vi.fn();
 		const onContextChoiceSelect = vi.fn();

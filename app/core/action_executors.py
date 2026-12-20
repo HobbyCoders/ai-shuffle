@@ -42,7 +42,6 @@ logger = logging.getLogger(__name__)
 
 PROVIDER = "gmail_connector"
 CONNECTOR_TYPE = "gmail"
-MAIL_KINDS = ("mail.send", "mail.reply", "mail.trash")
 MAX_RECIPIENTS = 50
 MAX_SUBJECT_CHARS = 900
 MAX_BODY_CHARS = 50_000

@@ -35,7 +35,7 @@
 	import RangeField from '../rows/RangeField.svelte';
 	import ExpandToggle from '../rows/ExpandToggle.svelte';
 	import CallPromptsEditor from './editors/CallPromptsEditor.svelte';
-	import { CODEX_VOICE_MODEL, SUPERGROK_VOICE_MODEL } from '$lib/constants/voice-engines';
+	import { CODEX_12_VOICE_MODEL, CODEX_VOICE_MODEL, isCodexVoiceModel, SUPERGROK_VOICE_MODEL } from '$lib/constants/voice-engines';
 	import { maxCallMinutesFromInput, NO_CALL_LIMIT, voiceModelLabel, type VoiceEngine } from '$lib/api/voice';
 	import { VoicePreview, VoiceState } from './voice-state.svelte';
 	import { voiceVolume, setVoiceVolume, MAX_VOICE_VOLUME } from '$lib/services/voiceVolume';
@@ -82,8 +82,10 @@
 	 * reported for the selected engine only, as a sanitized reason. Its states
 	 * are plain helper text, not warnings.
 	 */
-	const chatgpt = $derived(s?.voice_model === CODEX_VOICE_MODEL);
+	const chatgpt = $derived(isCodexVoiceModel(s?.voice_model));
 	const chatgptLabel = voiceModelLabel(CODEX_VOICE_MODEL);
+	/** The selected subscription engine's own name (1.1 or 1.2). */
+	const chatgptEngineLabel = $derived(chatgpt && s?.voice_model ? voiceModelLabel(s.voice_model) : chatgptLabel);
 	const chatgptUnavailable = $derived(chatgpt && details?.available === false);
 	const chatgptReason = $derived(details?.unavailable_reason || "ChatGPT voice isn't ready yet.");
 	/**
@@ -95,17 +97,31 @@
 	/** Engines funded by a subscription login: no voice samples. */
 	const loginEngine = $derived(chatgpt || supergrok);
 	/**
-	 * The server lists the engines it offers now (GPT-Live-1.1 only once the
-	 * selected OpenAI key can use it). Older servers send no list.
+	 * The server lists the engines it offers now (GPT-Live-1.1 and 1.2 each only
+	 * once the selected OpenAI key can use it). Older servers send no list.
 	 */
 	const voiceEngineProviders: Record<string, string> = {
 		openai: 'OpenAI API key', xai: 'xAI API key', chatgpt: 'ChatGPT subscription', grok: 'SuperGrok'
 	};
 	// The existing engine contract on workers too old to return funding metadata.
 	const legacyVoiceFunding: Record<string, string> = {
-		'gpt-live-1': 'openai', 'gpt-live-1.1': 'openai', 'grok-voice-latest': 'xai',
-		[SUPERGROK_VOICE_MODEL]: 'grok', [CODEX_VOICE_MODEL]: 'chatgpt'
+		'gpt-live-1': 'openai', 'gpt-live-1.1': 'openai', 'gpt-live-1.2': 'openai', 'grok-voice-latest': 'xai',
+		[SUPERGROK_VOICE_MODEL]: 'grok', [CODEX_VOICE_MODEL]: 'chatgpt', [CODEX_12_VOICE_MODEL]: 'chatgpt'
 	};
+	const fundingOf = (id: string | undefined): string | undefined =>
+		id ? (s?.voice_engines?.find((e) => e.id === id)?.funding ?? legacyVoiceFunding[id]) : undefined;
+	/**
+	 * A version change in the same funding family (GPT Live 1 / 1.1 / 1.2 on an
+	 * API key, or the two ChatGPT subscription versions) leaves out the provider,
+	 * so the server keeps a pin that can fund the new engine. Changing family
+	 * clears it, as before.
+	 */
+	function selectEngine(model: string) {
+		preview.stop();
+		const family = fundingOf(model);
+		const sameFamily = !!family && family === fundingOf(s?.voice_model);
+		void voice.save(sameFamily ? { voice_model: model } : { voice_model: model, voice_provider_id: null });
+	}
 	const engineCatalog = $derived.by(() => {
 		const listed: VoiceEngine[] = s?.voice_engines?.length ? [...s.voice_engines] : [
 			{ id: 'gpt-live-1', label: 'GPT Live 1' },
@@ -260,7 +276,7 @@
 			expanded={chatgptHelp ? chatgptNote : supergrokNeedsLogin ? supergrokConnect : undefined}
 		>
 			<ModelPicker value={s?.voice_model ?? 'gpt-live-1'} catalogOverride={engineCatalog} formSelect allowCustom={false} disabled={locked}
-				onSelect={(model) => { preview.stop(); void voice.save({ voice_model: model, voice_provider_id: null }); }} />
+				onSelect={selectEngine} />
 		</SettingRow>
 		<SettingRow
 			label="Voice access"
@@ -280,7 +296,7 @@
 				<button
 					type="button"
 					class="st-btn ghost icon"
-					aria-label="Samples are not available for {chatgpt ? chatgptLabel : supergrokLabel}"
+					aria-label="Samples are not available for {chatgpt ? chatgptEngineLabel : supergrokLabel}"
 					title={details?.preview_note || 'Samples are not available for this engine.'}
 					disabled
 				>

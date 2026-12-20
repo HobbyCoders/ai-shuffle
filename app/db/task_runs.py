@@ -132,13 +132,6 @@ def handoff(session_id: str, conn: Any = None, *, lock: bool = False) -> dict[st
         return row_to_dict(c.fetchone())
 
 
-def handoff_for_action(action_id: str) -> dict[str, Any] | None:
-    with get_db() as conn:
-        c = conn.cursor()
-        c.execute("SELECT * FROM task_handoffs WHERE action_id=%s", (action_id,))
-        return row_to_dict(c.fetchone())
-
-
 def for_task(task_id: str) -> list[dict[str, Any]]:
     with get_db() as conn:
         c = conn.cursor()

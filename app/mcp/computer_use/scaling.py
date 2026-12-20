@@ -463,6 +463,7 @@ class DisplayManager:
             region = {"left": geo.left, "top": geo.top, "width": geo.width, "height": geo.height}
         with _mss.mss() as sct:
             raw = sct.grab(region)
+            captured_at = time.time()
         pw, ph = raw.width, raw.height
 
         # Only ever downscale; never upscale a small display. Never exceed what
@@ -487,12 +488,13 @@ class DisplayManager:
             "scale": scale, "pw": pw, "ph": ph,
             "left": region["left"], "top": region["top"], "vw": vw, "vh": vh,
             "display_rect": (geo.left, geo.top, geo.width, geo.height),
-            "id": shot_id, "at": time.time(),
+            "id": shot_id, "at": captured_at,
             "window_id": window.id if window is not None else None,
             "window_bounds": tuple(window.bounds) if window is not None else None,
         }
         info = {
             "screenshot_id": shot_id,
+            "captured_at_ms": round(captured_at * 1000),
             "display": self.selected_index,
             "virtual_width": vw, "virtual_height": vh,
             "physical_width": pw, "physical_height": ph,

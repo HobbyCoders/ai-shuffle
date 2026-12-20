@@ -88,7 +88,6 @@ LOCK_WAIT_SECONDS = 5.0
 #: chat's next close). Other chats never wait for it.
 REFLECTION_WAIT_SECONDS = 60.0
 
-OWNER_RULE = "owner_rule"
 OWNER_PREFERENCE = "owner_preference"
 OWNER_FACT = "owner_fact"
 PROJECT = "project"

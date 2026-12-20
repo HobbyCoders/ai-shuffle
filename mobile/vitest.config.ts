@@ -3,6 +3,7 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { fileURLToPath } from 'node:url';
 import { appVersion } from '../frontend/app-version.js';
 import { svelteOptions } from '../frontend/svelte-options.js';
+import { lucideIcons } from '../frontend/scripts/vitest-lucide-icons.js';
 
 // Tests here exercise the mobile shell: same build flag as `vite build`.
 process.env.VITE_SHUFFLE_SHELL = 'mobile';
@@ -21,13 +22,15 @@ const FULL_RUN_TRIGGERS = [
 	'**/app-version.js',
 	'**/src/lib/test-stubs/**',
 	'**/scripts/vitest-changed.mjs',
+	'**/scripts/vitest-lucide-icons.js',
 	'**/.github/workflows/ci-frontend.yml'
 ];
 
 export default defineConfig({
 	cacheDir: '.svelte-kit/vitest-cache',
 	// SvelteKit 3 has no svelte.config.js for the plugin to find: pass the options.
-	plugins: [svelte({ ...svelteOptions, hot: !process.env.VITEST })],
+	// Each test file loads only the lucide icons it names (see the plugin).
+	plugins: [lucideIcons(), svelte({ ...svelteOptions, hot: !process.env.VITEST })],
 	define: {
 		__APP_VERSION__: JSON.stringify(appVersion)
 	},

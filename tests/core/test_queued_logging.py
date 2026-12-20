@@ -10,6 +10,28 @@ def record(message="message", level=logging.ERROR, exc_info=None):
     return logging.LogRecord("test.queued", level, __file__, 1, message, (), exc_info)
 
 
+def test_idle_consumer_waits_for_records_and_close_without_timeouts(monkeypatch):
+    from app.core import queued_logging
+
+    calls = []
+    get = queued_logging.queue.Queue.get
+
+    def observe(self, block=True, timeout=None):
+        calls.append((self, timeout))
+        return get(self, block, timeout)
+
+    monkeypatch.setattr(queued_logging.queue.Queue, "get", observe)
+    handler = QueuedHandler(logging.NullHandler())
+    try:
+        handler.handle(record())
+        handler.flush()
+    finally:
+        handler.close()
+    waits = [timeout for queue, timeout in calls if queue is handler.queue]
+    assert waits and all(timeout is None for timeout in waits)
+    assert not handler._thread.is_alive()
+
+
 def test_sink_failure_does_not_kill_consumer_or_recurse():
     messages = []
 

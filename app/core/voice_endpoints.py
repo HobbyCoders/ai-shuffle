@@ -28,7 +28,7 @@ import ipaddress
 import os
 from urllib.parse import urlsplit
 
-from app.core.voice_models import GROK_URL, LIVE_11_MODEL
+from app.core.voice_models import GATED_LIVE_MODELS, GROK_URL, LIVE_11_MODEL
 
 ENV_KEY = "SHUFFLE_DEV_FAKE_VOICE_URL"
 LIVE_URL = "wss://api.openai.com/v1/live/sessions"
@@ -89,10 +89,17 @@ def grok_url() -> str:
     return f"ws://{origin}{GROK_PATH}" if origin else GROK_URL
 
 
+def live_model_probe_url(model: str) -> str:
+    """Where a gated GPT Live engine's access check asks (the fake: 404 for 1.1)."""
+    if model not in GATED_LIVE_MODELS:
+        raise ValueError("Only gated GPT Live engines have an access check.")
+    origin = fake_voice_origin()
+    return f"http://{origin}/v1/models/{model}" if origin else f"https://api.openai.com/v1/models/{model}"
+
+
 def live_11_probe_url() -> str:
     """Where the GPT-Live-1.1 access check asks (the fake always says 404)."""
-    origin = fake_voice_origin()
-    return f"http://{origin}/v1/models/{LIVE_11_MODEL}" if origin else LIVE_11_PROBE_URL
+    return live_model_probe_url(LIVE_11_MODEL)
 
 
 def dev_calls_allowed() -> bool:

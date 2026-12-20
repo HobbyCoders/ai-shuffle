@@ -25,6 +25,7 @@ def local(monkeypatch):
     monkeypatch.setattr(computer_use, "get_computer_use_enabled", lambda: True)
     monkeypatch.setattr(scaling, "computer_use_available", lambda: (True, ""))
     monkeypatch.setattr(safety, "ensure_started", lambda: True)
+    monkeypatch.setattr(safety.Takeover, "start", lambda self: None)
     monkeypatch.setattr("app.mcp.computer_use.overlay.ensure_started", lambda: None)
     monkeypatch.setattr(network, "owner_of", lambda row: row.get("owner_device_id"))
     req = Request({"type": "http", "scheme": "http", "path": "/", "shuffle.ingress": "local",
@@ -416,6 +417,10 @@ async def test_asides_retain_active_goal_but_escape_drops_it(local, monkeypatch)
     runtime = SimpleNamespace(session_id=SID, turn_id="one")
     token = talk_control.bind(runtime)
     try:
+        runtime.talk_permit.heard(1)
+        runtime.talk_permit.guide({"progress": "Editing the title", "queued": ["Check the layout"],
+                                   "question": "Which heading?"})
+        assert runtime.talk_permit.paused
         for i in range(6):
             call.lease.pause()
             call.remember_input(bytes([i, 0]))
@@ -426,11 +431,14 @@ async def test_asides_retain_active_goal_but_escape_drops_it(local, monkeypatch)
         blocks = await pc.media_source(engine, SID, "main", "sub")(SimpleNamespace(model=MODEL))
         data = [base64.b64decode(b.data) for b in blocks if isinstance(b, Audio)]
         assert data[0] == b"goal" and len(data) == 4 and data[-1] == bytes([5, 0])
+        assert all(s in blocks[0].text for s in ("Editing the title", "Which heading?", "Check the layout"))
+        assert not runtime.talk_permit.paused
         assert "continue any unfinished task" in pc.MARKER
         monkeypatch.setattr(abort, "request_stop", lambda *a, **k: None)
         talk_control.stop("escape")
         call.lease.pause()
         call.remember_input(b"next")
+        assert not call.lease.checkpoint
         assert len(call.clips) == 1 and call.anchor[1] == b"next"
     finally:
         await call.close()

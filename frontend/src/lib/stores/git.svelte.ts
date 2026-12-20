@@ -221,6 +221,8 @@ const _lastPrStateFetch = new Map<string, number>();
 // same field can otherwise complete out of order and snap the UI backwards.
 let _requestSeq = 0;
 const _appliedSeq = new Map<string, number>();
+// A newer file list replaces this ticket; another poll of the same files does not.
+let _pollDetails: number | 'retry' | null = null;
 
 function _nextSeq(): number {
 	return ++_requestSeq;
@@ -236,6 +238,7 @@ function _acceptSeq(field: string, seq: number): boolean {
 /** Mark `field` as written right now (used when state is applied from a source
  *  other than a tracked request, e.g. an inline mutation payload). */
 function _claimSeq(...fields: string[]): void {
+	if (fields.includes('status') || fields.includes('changedFiles')) _pollDetails = null;
 	const seq = _nextSeq();
 	for (const field of fields) _appliedSeq.set(field, seq);
 }
@@ -681,6 +684,38 @@ export function whenTranscriptSettled(source: TranscriptSource, sessionId: strin
 	});
 }
 
+async function _readChanges(projectId: string, worktreeId?: string, scope?: gitApi.GitRequestScope) {
+	const [diffStats, changes] = await Promise.all([
+		gitApi.getDiffStats(projectId, true, worktreeId, undefined, scope).catch(() => null),
+		gitApi.getChangedFiles(projectId, worktreeId, scope).catch(() => null)
+	]);
+	return { diffStats, changedFiles: changes?.files ?? null };
+}
+
+async function _refreshPollDetails(projectId: string, status: gitApi.GitStatus, seq: number) {
+	const generation = _navigationGeneration;
+	const scope = _loadedScope;
+	const key = _loadedKey;
+	_pollDetails = seq;
+	const changes = status.has_changes ? await _readChanges(projectId,
+		_state.worktreeId ?? undefined, _state.sessionId ?? _state.workerTarget ?? undefined) : CLEAN;
+	if (_pollDetails !== seq || generation !== _navigationGeneration || scope !== _loadedScope || key !== _loadedKey) return;
+	// Keep the last coherent pair on transport failure, even if only one read failed.
+	if (!changes.diffStats || !changes.changedFiles) {
+		_pollDetails = 'retry';
+		return;
+	}
+	_pollDetails = null;
+	const patch: Partial<CachedState> = {};
+	if (_acceptSeq('diffStats', seq)) patch.diffStats = changes.diffStats;
+	if (_acceptSeq('changedFiles', seq)) patch.changedFiles = changes.changedFiles;
+	_update((s) => ({ ...s, ...patch }));
+	_syncToCache(patch);
+}
+
+// A clean status already answers both questions, including on a remote worker.
+const CLEAN = { diffStats: { additions: 0, deletions: 0, files_changed: 0 }, changedFiles: [] };
+
 /**
  * Core load logic shared by loadRepository and loadForWorktree.
  *
@@ -756,7 +791,7 @@ async function _loadCore(
 			const deferOpen = deferGitOnOpen();
 			const remote = _remoteSessions.has(sessionId ?? "") || (typeof requestScope === 'object' && requestScope.workerId !== 'local');
 			const gate = deferOpen ? options?.afterCriticalPath : undefined;
-			const [branches, graphResponse, worktrees, diffStats, changedFilesResp, prState] = await Promise.all([
+			const [branches, graphResponse, worktrees, changes, prState] = await Promise.all([
 				gitApi.getBranches(projectId, true, worktreeId, undefined, requestScope),
 				deferOpen ? Promise.resolve(null) : gitApi.getCommitGraph(projectId, 50, undefined, requestScope),
 				remote ? Promise.resolve([]) : deferOpen && sessionId ? Promise.resolve(cached?.worktrees ?? []) : gitApi.getWorktrees(projectId, worktreeId).catch((e) => {
@@ -765,8 +800,7 @@ async function _loadCore(
 					console.warn('Failed to load worktree list:', e);
 					return [];
 				}),
-				gitApi.getDiffStats(projectId, true, worktreeId, undefined, requestScope).catch(() => null),
-				gitApi.getChangedFiles(projectId, worktreeId, requestScope).catch(() => null),
+				status.has_changes ? _readChanges(projectId, worktreeId, requestScope) : CLEAN,
 				(async () => {
 					if (gate) {
 						await gate.catch(() => undefined);
@@ -794,9 +828,8 @@ async function _loadCore(
 				branches,
 				commits: graphResponse?.commits ?? cached?.commits ?? [],
 				worktrees,
-				diffStats: diffStats ?? null,
+				...changes,
 				prState: resolvedPr,
-				changedFiles: changedFilesResp?.files ?? null,
 				prStateStale: prLookupFailed,
 				lastKnownPr
 			};
@@ -1365,12 +1398,14 @@ export const git = {
 			}
 			_nonRepoProjects.delete(projectId);
 			_releaseDeferredFetch(status);
-			// Skip the write when nothing changed — with the canonical flat status
-			// this genuinely suppresses the poll, instead of comparing fresh array
-			// references that never match.
-			if (gitApi.gitStatusEqual(status, _state.status) && !_state.error) return;
-			_update((s) => ({ ...s, status, error: null }));
-			_syncToCache({ status });
+			const refreshDetails = _pollDetails === 'retry' || status.files_fingerprint !== _state.status?.files_fingerprint
+				|| status.current_branch !== _state.status?.current_branch;
+			if (!gitApi.gitStatusEqual(status, _state.status) || _state.error) {
+				_update((s) => ({ ...s, status, error: null }));
+				_syncToCache({ status });
+			}
+			// Don't hold the status poll (or its timeout) open for a slow remote diff.
+			if (refreshDetails) void _refreshPollDetails(projectId, status, seq);
 		} catch (e) {
 			if (controller.signal.aborted) return; // Timeout or manual abort — silently skip
 			if (_loadedKey !== key) return;
@@ -1938,6 +1973,7 @@ export const git = {
 		_lastPrStateFetch.clear();
 		_prFallback.clear();
 		_appliedSeq.clear();
+		_pollDetails = null;
 		_worktreeGone = false;
 		_stopCheckoutRetry();
 		_refusedScope = null;

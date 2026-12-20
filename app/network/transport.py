@@ -44,7 +44,7 @@ logger = logging.getLogger(__name__)
 SYNC_IDLE_SECONDS = 10.0
 # Each quiet pass doubles the wait up to this; any activity or wake resets it.
 # It stays well inside ONLINE_WINDOW_SECONDS so connected peers still read as online.
-SYNC_IDLE_MAX_SECONDS = 30.0
+SYNC_IDLE_MAX_SECONDS = 40.0
 SYNC_ACTIVE_SECONDS = 1.0
 # A peer that does not answer is retried after an exponentially growing,
 # jittered wait (half fixed, half random) of at most this long. A success,
@@ -88,7 +88,7 @@ SYNC_PASS_WAIT_SECONDS = 1.0
 # least every SYNC_IDLE_MAX_SECONDS, an offline one retried within
 # PEER_BACKOFF_MAX_SECONDS.
 PASS_CURRENT, PASS_BEHIND, PASS_OFFLINE = "current", "behind", "offline"
-PASS_FRESH_SECONDS = {PASS_CURRENT: 4 * SYNC_IDLE_MAX_SECONDS, PASS_OFFLINE: PEER_BACKOFF_MAX_SECONDS + 300.0}
+PASS_FRESH_SECONDS = {PASS_CURRENT: 120.0, PASS_OFFLINE: PEER_BACKOFF_MAX_SECONDS + 300.0}
 # ``caught_up_since_start`` runs every 15 seconds (the snooze sweep). Between
 # two calls, a wall-clock gap over RESUME_GAP_SECONDS, or wall time running
 # RESUME_DRIFT_SECONDS ahead of awake time (``_awake_seconds``, which stops in a

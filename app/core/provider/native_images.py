@@ -4,7 +4,6 @@ import asyncio
 import base64
 import binascii
 import json
-import re
 import struct
 import zlib
 from contextlib import aclosing

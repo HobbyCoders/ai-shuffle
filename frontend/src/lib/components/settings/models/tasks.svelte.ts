@@ -10,6 +10,7 @@ import { sessionOwnerEpoch } from '$lib/stores/session-owner';
 import { notify } from '$lib/stores/notifications';
 import { loadTextGenerationSettings, saveTextGenerationSettings } from '$lib/api/text-generation';
 import { loadVoiceSettings, saveVoiceSettings, type VoiceSettings } from '$lib/api/voice';
+import { isCodexVoiceModel } from '$lib/constants/voice-engines';
 import {
 	decodeProviderModel,
 	getClaudeAuth,
@@ -235,7 +236,7 @@ export class VoiceDefaults {
 		const id = this.settings?.voice_provider_id;
 		const model = this.settings?.voice_model;
 		const fallback =
-			model === 'gpt-live-1-codex'
+			isCodexVoiceModel(model)
 				? 'ChatGPT login'
 				: model === 'grok-voice-supergrok'
 					? 'SuperGrok login'

@@ -350,6 +350,21 @@ def test_remote_worktree_target_queues_only_on_the_target_owner(
 
     monkeypatch.setattr(database, "get_session", get_session_with_dates)
 
+    # Observe both real writes at commit, before any later UPDATE can mask
+    # a branchless session seen by the catalog scanner or first turn.
+    from app.core import resource_sync
+    from app.network import catalog
+
+    committed = []
+    emit = resource_sync._emit
+
+    def observe(resource, scope, arguments, before, result):
+        if resource == "sessions" and before is None and arguments.get("session_id"):
+            row = get_session(arguments["session_id"])
+            committed.append((settings.effective_instance_id, row["branch"]))
+        return emit(resource, scope, arguments, before, result)
+
+    monkeypatch.setattr(resource_sync, "_emit", observe)
     body = CreateWorktreeSessionRequest(
         project_id=PROJECT_ID,
         branch_name="feature/network-owner",
@@ -357,7 +372,12 @@ def test_remote_worktree_target_queues_only_on_the_target_owner(
         create_new_branch=True,
         target_instance_id=b.device_id,
     )
-    with patch.object(sessions_worktree, "_broadcast_session_created"):
+    with (
+        patch.object(sessions_worktree, "_broadcast_session_created"),
+        patch.object(catalog, "publish_owned", wraps=catalog.publish_owned) as publish,
+        patch.object(transport, "request_scan", wraps=transport.request_scan) as scan,
+        patch.object(git_ops_runner, "kick") as kick,
+    ):
         with a.active():
             store.touch_member(b.device_id, endpoints=["http://peer.local:8000"])
             transport.note_contact(b.device_id)
@@ -385,6 +405,10 @@ def test_remote_worktree_target_queues_only_on_the_target_owner(
     # The request identity crosses the owner boundary so the target's
     # new-branch refusal can tell a retry of THIS session from another (#1528).
     assert queued[0]["params"]["session_id"] == response.session_id
+    assert committed == [(LEGACY_A, body.branch_name), (LEGACY_B, body.branch_name)]
+    assert publish.call_count == 0  # no inline catalog scan on the create request
+    scan.assert_any_call(["sessions"], session_ids=[response.session_id])
+    kick.assert_called_once_with()
 
 
 def test_remote_worktree_target_still_works_with_a_worker_without_session_id(

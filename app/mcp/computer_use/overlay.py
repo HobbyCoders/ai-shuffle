@@ -9,7 +9,7 @@ hidden when control stops or is paused. Computer calls instead keep a compact
 status and a short-lived reply on the primary monitor, even between turns.
 
 Implementation notes:
-- Pure stdlib (tkinter); no new dependencies.
+- Tk owns the windows. Calls use the Windows runtime's Pillow and pywin32 for alpha.
 - Windows click-through/no-activate so it never blocks or steals input.
 - A fully transparent center (Windows ``-transparentcolor``) means only the
   border + badge are painted, so almost nothing on screen is obscured.
@@ -349,11 +349,8 @@ class _CallOverlay:
             window.withdraw()
             window.overrideredirect(True)
             window.attributes("-topmost", True)
-            window.attributes("-transparentcolor", _TRANSPARENT_KEY)
-            self.canvas = tk.Canvas(
-                window, highlightthickness=0, bd=0, bg=_TRANSPARENT_KEY
-            )
-            self.canvas.pack(fill="both", expand=True)
+            # A colour key forces binary edges and disables UpdateLayeredWindow.
+            # Let the protected layered window stay invisible until its first frame.
             window.update_idletasks()
             _protect(window, require_exclusion=True)
             window.deiconify()
@@ -366,11 +363,51 @@ class _CallOverlay:
         self._expires = 0.0
         self._painted = None
         self._geometry = None
+        self._mark = None
+        self._ink = None
+
+    def _clear_ink(self):
+        if self._ink:
+            self._ink.destroy()
+            self._ink = None
+
+    def _update_mark(self, mark, now):
+        # A moved window invalidates the mark permanently, even if it moves back.
+        changed = mark is not self._mark
+        if changed:
+            self._clear_ink()
+            self._mark = mark
+        if not mark or (not changed and not self._ink):
+            return
+        try:
+            if now >= mark.expires or not mark.visible():
+                self._clear_ink()
+                return
+            if changed:
+                import tkinter as tk
+                from . import call_guidance, call_paint
+
+                ink = self._ink = tk.Toplevel(self.window, bg=_TRANSPARENT_KEY)
+                ink.withdraw()
+                ink.overrideredirect(True)
+                ink.attributes("-topmost", True)
+                ink.update_idletasks()
+                _protect(ink, require_exclusion=True)
+                ink.deiconify()
+                hwnd = _protect(ink, require_exclusion=True)
+                _position(hwnd, *mark.points[0], 1, 1)
+                left, top, image = call_guidance.render(mark, call_paint.dpi_scale(hwnd))
+                _position(hwnd, left, top, *image.size)
+                call_paint.present(hwnd, image)
+        except Exception:
+            self._clear_ink()
+            logger.warning("Could not draw the desktop mark")
 
     def update(self, call: dict, *, reserve_badge: bool) -> None:
         from app.mcp.computer_use.safety import escape_available
 
         now = time.monotonic()
+        self._update_mark(call.get("mark"), now)
         if now >= self._check_display:
             self._area = _primary_work_area()
             self._check_display = now + 1
@@ -380,7 +417,6 @@ class _CallOverlay:
         w, h = min(round(460 * scale), width - round(16 * scale)), round(150 * scale)
         geometry = left + (width - w) // 2, top + offset + round(10 * scale), w, h
         if geometry != self._geometry:
-            self.canvas.configure(width=w, height=h)
             _position(self.hwnd, *geometry)
             self._geometry = geometry
 
@@ -388,103 +424,22 @@ class _CallOverlay:
         # bring an expired caption back or keep repainting the same screen.
         response = call["response"]
         tail = response[-320:]
-        key = call["session_id"], len(response), tail
+        key = call["session_id"], call.get("response_at"), len(response), tail
         if key != self._last_reply:
             self._last_reply = key
             self._expires = now + 8
         status = call["status"] + (" · PC audio" if call["pc_audio"] else "")
         stop = "Esc to stop" if escape_available() else "Stop in AI Shuffle"
-        frame = w, h, scale, status, stop, tail if now < self._expires else ""
+        frame = w, h, scale, status, stop, tail if call.get("sticky") or now < self._expires else ""
         if frame != self._painted:
-            _paint_call(self.canvas, *frame)
+            _paint_call(self.hwnd, *frame)
             self._painted = frame
 
 
-def _rounded(canvas, x, y, w, h, radius, fill) -> None:
-    r = min(radius, h / 2, w / 2)
-    right, bottom = x + w, y + h
-    canvas.create_polygon(
-        (x + r, y), (right - r, y), (right, y), (right, y + r),
-        (right, bottom - r), (right, bottom), (right - r, bottom), (x + r, bottom),
-        (x, bottom), (x, bottom - r), (x, y + r), (x, y),
-        smooth=True,
-        fill=fill,
-        outline="#b6cbea",
-    )
+def _paint_call(hwnd, *frame) -> None:
+    from app.mcp.computer_use.call_paint import paint
 
-
-def _paint_call(
-    canvas, w: int, h: int, scale: float, status: str, stop: str, reply: str
-) -> None:
-    """Use Tk's actual pixel bounds, including fallback fonts for non-Latin text."""
-
-    def px(n: int) -> int:
-        return round(n * scale)
-
-    canvas.delete("all")
-    mid = w // 2
-    cy = px(19)
-    font = ("Segoe UI", -px(14), "bold")
-    hint = canvas.create_text(0, cy, text=stop, font=font, fill="#902534")
-    label = canvas.create_text(0, cy, font=font, fill="#102c57")
-
-    def width(item) -> int:
-        x0, _, x1, _ = canvas.bbox(item)
-        return x1 - x0
-
-    hint_width = width(hint)
-    text = " ".join(status.split())[:48] or "Control active"
-    canvas.itemconfigure(label, text=text)
-    while width(label) + hint_width + px(88) > w and len(text) > 1:
-        text = text[:-1]
-        canvas.itemconfigure(label, text=text + "…")
-    pill = px(84) + width(label) + hint_width
-    x = mid - pill // 2
-    _rounded(canvas, x, 2, pill, 2 * cy - 4, cy, "#edf5ff")
-    canvas.tag_raise(label)
-    canvas.tag_raise(hint)
-    cx = x + cy
-    for r, color in ((14, "#c7deff"), (11, "#006aff"), (7, "#248bff")):
-        canvas.create_oval(
-            cx - px(r), cy - px(r), cx + px(r), cy + px(r), fill=color, outline=""
-        )
-    canvas.coords(label, x + px(41) + width(label) // 2, cy)
-    canvas.coords(hint, x + pill - px(14) - hint_width // 2, cy)
-    divider = x + pill - hint_width - px(28)
-    canvas.create_line(divider, px(10), divider, px(28), fill="#afc4e4")
-    _rounded(canvas, divider + px(10), cy - px(4), px(8), px(8), px(2), "#dc3545")
-
-    text = " ".join(reply.split())
-    if not text:
-        return
-    caption = canvas.create_text(
-        mid,
-        px(57),
-        anchor="n",
-        width=w - px(36),
-        font=("Segoe UI", -px(16)),
-        fill="#112344",
-    )
-    # Follow the latest words rather than clipping the end of a long reply.
-    start = 0
-    while True:
-        canvas.itemconfigure(caption, text=("…" if start else "") + text[start:])
-        x0, y0, x1, y1 = canvas.bbox(caption)
-        if y1 + px(11) < h or start >= len(text):
-            break
-        # Prefer a word boundary; still advance through unbroken strings.
-        space = text.find(" ", start + 8, start + 24)
-        start = space + 1 if space >= 0 else start + 12
-    _rounded(
-        canvas,
-        x0 - px(14),
-        y0 - px(10),
-        x1 - x0 + px(28),
-        y1 - y0 + px(20),
-        px(15),
-        "#ffffff",
-    )
-    canvas.tag_raise(caption)
+    paint(hwnd, *frame)
 
 
 def _blend(hex_a: str, hex_b: str, t: float) -> str:
