@@ -1468,6 +1468,76 @@ async def test_a_finish_cut_off_after_its_post_settles_at_the_posted_figure(
     assert store.get(watch["id"])["cost_usd"] == pytest.approx(duty_runs.WORK_RESERVE_USD)
 
 
+async def test_a_refused_start_cut_off_after_its_post_is_finished_never_started(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    """Admitted, then its start is refused (its access was revoked): the finish
+    posts $0 and is cut off before it settles. Access is back before the
+    retry. The retry finishes that same run at the posted $0 and never starts
+    it: no turn, nothing spent under a $0 post, the event and the watch's
+    total at $0, and settling again changes nothing."""
+    watch = await make_duty(chat)
+    global_before = spending_limits.status()["spent_today_usd"]
+    ev = pending_event(watch)
+
+    def revoked(*_args: Any) -> None:
+        raise PermissionError("Its Gmail access was revoked")
+
+    def cut_off(*_args: Any, **_kwargs: Any) -> bool:
+        raise RuntimeError("the worker stopped between the post and the settle")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(watches, "assert_allowed", revoked)
+        patch.setattr(store, "finish_work", cut_off)
+        try:
+            await fire(watch, ev)
+        except RuntimeError:
+            pass
+    [post] = posts(agent_id())
+    assert post["cost_usd"] == 0 and "its Gmail access was revoked" in post["text"]
+    sid = work_session_id(ev["id"])
+    for _ in range(2):  # The retry, then settling again: neither starts it.
+        await settle_pass(store.get(watch["id"]), ev)
+        assert turns.get_turn_by_command(sid, ev["id"]) is None
+        assert (event(ev["id"])["status"], event(ev["id"])["cost_usd"]) == ("delivered", 0)
+        assert store.get(watch["id"])["cost_usd"] == 0
+        [post] = posts(agent_id())
+        assert post["cost_usd"] == 0
+        assert spending_limits.status()["spent_today_usd"] == pytest.approx(global_before)
+
+
+async def test_a_run_released_before_its_finish_closes_it_posts_nothing(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
+) -> None:
+    """Completion and the other ends of an admitted event exclude each other:
+    once a finish has closed it (figure fixed, no longer admitted), renewal
+    and release leave it alone; an event released first is not the run's to
+    finish, so its finish posts nothing and fixes no figure."""
+    watch = await make_duty(chat)
+    closed = pending_event(watch)
+    assert await duty_runs.admit(watch, event(closed["id"]))
+    token = event(closed["id"])["lease_owner"] or "lease"
+    assert store.decide_cost(closed["id"], 0.0) == 0
+    assert store.renew_admission(closed["id"], token) is None
+    assert not store.release_admission(closed["id"], "pending")
+    assert (event(closed["id"])["status"], event(closed["id"])["cost_usd"]) == ("running", 0)
+    await settle_pass(store.get(watch["id"]), closed)
+    assert event(closed["id"])["status"] == "delivered"
+    released = pending_event(store.get(watch["id"]))
+    assert await duty_runs.admit(store.get(watch["id"]), event(released["id"]))
+    assert store.release_admission(released["id"], "pending")
+    assert store.decide_cost(released["id"], 0.0) is None
+    await duty_runs.finish(store.get(watch["id"]), None, event(released["id"]), None, reason="refused")
+    assert (event(released["id"])["status"], event(released["id"])["cost_usd"]) == ("pending", None)
+    assert [p["event_id"] for p in posts(agent_id())] == [closed_post_event(closed)]
+
+
+def closed_post_event(ev: dict[str, Any]) -> str:
+    from app.db import agent_posts
+
+    return agent_posts.event_id_for(duty_runs.post_id(ev["id"]))
+
+
 async def test_a_run_admitted_yesterday_counts_todays_calls_today(
     owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, monkeypatch: MonkeyPatch,
 ) -> None:

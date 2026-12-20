@@ -240,3 +240,60 @@ def test_a_delete_committing_mid_settlement_leaves_one_figure_on_real_postgres(
                        (sid,))
         assert float(cursor.fetchone()["kept"]) == 0.6
     assert spending_limits.run_cost(sid, 1.0, ran=True) == 0.6
+
+
+def test_a_finish_closing_a_run_and_its_release_or_renewal_never_both_win_on_real_postgres(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A finish closing an admitted run (``decide_cost``) races, on its own
+    connection, a release of that admission and a renewal of it. Against a
+    release exactly one wins: closed at its figure and no longer admitted,
+    or released with no figure (and then nothing is posted). A renewal never
+    reopens a closed run: it ends running at the figure, never admitted."""
+    from app.core import spending_limits
+    from app.core.config import settings
+    from app.db import watches as store
+
+    identity = "close-pg-" + uuid4().hex
+    agent_id = live_agent(identity)
+    monkeypatch.setattr(settings, "instance_id", identity)
+    monkeypatch.setattr(spending_limits, "assistant_id", lambda: identity)
+    [(wid, first), _] = _duties(identity, agent_id)
+    store.update_event(first, status="cancelled")
+
+    def admitted(n: int) -> str:
+        store.checkpoint(store.get(wid), [(f"slot-{n}", {})], {"next": n + 2})
+        [eid] = [e["id"] for e in store.events(wid, ("pending",))]
+        assert store.reserve(wid, eid, 1.0, max_per_hour=100) and store.claim_delivery(eid, "lease")
+        return eid
+
+    released_wins = closed_wins = 0
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        for n in range(12):
+            eid = admitted(n)
+            close = executor.submit(store.decide_cost, eid, 0.6)
+            release = executor.submit(store.release_admission, eid, "pending")
+            decided, released = close.result(timeout=20), release.result(timeout=20)
+            assert (decided is not None) != released
+            row = next(e for e in store.events(wid) if e["id"] == eid)
+            if released:
+                released_wins += 1
+                assert (row["status"], row["cost_usd"]) == ("pending", None)
+                assert store.decide_cost(eid, 0.6) is None
+                store.update_event(eid, status="cancelled")
+            else:
+                closed_wins += 1
+                assert (row["status"], row["cost_usd"]) == ("running", 0.6)
+                assert store.finish_work(eid, 0.6, None) is False
+        for n in range(12, 18):
+            eid = admitted(n)
+            close = executor.submit(store.decide_cost, eid, 0.6)
+            renew = executor.submit(store.renew_admission, eid, "lease", 600, readmit=True)
+            assert close.result(timeout=20) == 0.6
+            renew.result(timeout=20)
+            row = next(e for e in store.events(wid) if e["id"] == eid)
+            assert (row["status"], row["cost_usd"]) == ("running", 0.6)
+            assert store.renew_admission(eid, "lease") is None
+            assert not store.release_admission(eid, "pending")
+            assert store.finish_work(eid, 0.6, None) is False
+    assert released_wins + closed_wins == 12

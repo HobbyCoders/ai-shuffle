@@ -901,10 +901,14 @@ async def finish(
 
     cost = await run_sync(
         run_cost, sid, float(event["reserved_usd"] or 0), ran=turn is not None)
-    # Decided once, before anything shows it: a retry after this finish was
-    # interrupted (post written, settle not) reuses the first figure, not a
-    # new one from records a delete has meanwhile moved.
-    cost = await run_sync(store.decide_cost, event["id"], cost)
+    # Decided once, before anything shows it, in the step that also ends the
+    # event's dispatchability (``store.decide_cost``): a retry after this
+    # finish was interrupted (post written, settle not) finishes the same run
+    # at the same figure, never starts it, whatever changed meanwhile.
+    decided = await run_sync(store.decide_cost, event["id"], cost)
+    if decided is None:
+        return  # Released, cancelled or settled first: not this run's to post.
+    cost = decided
     outcome = await run_sync(store.outcome, event["id"])
     current = await run_sync(store.get, watch["id"]) or watch
     task_out = None

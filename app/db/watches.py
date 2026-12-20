@@ -976,26 +976,29 @@ def skip_pending(eid: str) -> bool:
         return bool(c.rowcount)
 
 
-def decide_cost(eid: str, cost: float) -> float:
-    """The one figure a dispatched duty run settles at, decided once.
+def decide_cost(eid: str, cost: float) -> float | None:
+    """Close a duty run for completion and fix the one figure it settles at.
 
-    The first call records ``cost`` on the running event; every later call (a
-    retry after a finish was interrupted between its post and its settle,
-    whatever happened to the run's session meanwhile) gets that first figure
-    back, so the post, the task card, the event and the watch's total never
-    show two figures for one run. An event that is not running records
-    nothing: an admitted one made no call, so any retry computes $0 again.
+    One statement, before anything shows the figure: it records ``cost`` (the
+    first call's; a later call gets that first figure back) and moves an event
+    admitted but never started (its start was refused) to ``running``, so no
+    pass can start it any more (dispatch needs ``admitted``; renewal and
+    release need ``admitted`` too). A finish cut off after its post is then
+    retried as a running run with no turn (``duty_runs.deliver``'s lost-submit
+    path), at the figure recorded here, however its session or access changed
+    meanwhile, so the post, the task card, the event and the watch's total
+    never show two figures for one run. ``None``: the event is no longer this
+    run's to finish (released, cancelled or settled first); nothing is posted.
     """
     with get_db() as conn:
         c = conn.cursor()
         c.execute(
-            "UPDATE watch_events SET cost_usd=%s WHERE id=%s AND status='running'"
-            " AND cost_usd IS NULL",
+            "UPDATE watch_events SET cost_usd=COALESCE(cost_usd,%s),status='running'"
+            " WHERE id=%s AND status IN ('admitted','running') RETURNING cost_usd",
             (cost, eid),
         )
-        c.execute("SELECT cost_usd FROM watch_events WHERE id=%s", (eid,))
         row = c.fetchone()
-    return float(row["cost_usd"]) if row and row["cost_usd"] is not None else cost
+    return float(row["cost_usd"]) if row else None
 
 
 def settle(eid: str, cost: float) -> None:
