@@ -595,9 +595,28 @@ def create_computer_use_server(
             win = None
         _pin(win, action)
 
+    def _pulse(point):
+        if _direct_call(action_lease):
+            action_lease.show_pointer(call_guidance.Pointer(point, point, monotonic(), clicked=True))
+
     def _move(point, action):
         if action_lease is not None:
             _pointer_target(point)
+        if _direct_call(action_lease):
+            # Glide the locator, not the OS pointer: intermediate hovers could
+            # open menus or cross ungranted apps. Follow real drag samples as-is.
+            dragging = any(device is mouse for device, _ in inputs.held)
+            start = point if dragging else _pointer()
+            if start is None:
+                raise ActionError("DESKTOP_LOCKED", "The pointer cannot be read.")
+            motion = call_guidance.travel(start, point)
+            action_lease.show_pointer(motion)
+            if motion.duration and overlay.status()["available"]:
+                inputs.sleep(motion.duration)
+                # Never use the window check cached before the animation.
+                mgr.begin_action()
+                mgr.mapped_geometry()
+                _pointer_target(point)
         inputs.move(point)
         _record(action, cursor=point)
 
@@ -683,6 +702,7 @@ def create_computer_use_server(
                         _pointer_target(point)
                     inputs.press(mouse, button)
                     inputs.release(mouse, button)
+                    _pulse(point)
                     if i < count - 1:
                         inputs.sleep(0.05)
         finally:
@@ -1085,6 +1105,7 @@ def create_computer_use_server(
                     inputs.press(keyboard, m)
                 _pointer_target(start)
                 inputs.press(mouse, button)
+                _pulse(start)
                 inputs.sleep(hold)
                 previous = start
                 for point in points:
@@ -1142,6 +1163,7 @@ def create_computer_use_server(
                     inputs.press(keyboard, m)
                 mouse_mods.setdefault(button, []).extend(pressed)
                 inputs.press(mouse, button)
+                _pulse(point)
                 inputs.expire_held_after()
             else:
                 inputs.release(mouse, button)
@@ -1409,6 +1431,10 @@ def create_computer_use_server(
                          check=inputs.check, on_dispatch=dispatched)
         if result.route == "mouse":
             _click_element_centre(backend, result.element, win)
+        elif _direct_call(action_lease) and action == "click_element" and not result.element.offscreen:
+            # UI Automation invokes the control directly, without a mouse move.
+            if point := result.element.center():
+                _pulse(point)
         inputs.check()
         out: dict = {"success": True, "action": action, "element_id": str(p.get("element_id")),
                      "route": result.route}

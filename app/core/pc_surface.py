@@ -39,9 +39,10 @@ BATCH_HELP = (
     "After new speech or takeover, observe again before input. Check completed_actions; never replay uncertain input. "
     "Only with actions=[] and app empty: question asks in the pill and waits for speech; state pauses or "
     "records completion. queued=[] keeps remaining tasks. Replace the list or send state=done with "
-    "queued=[] to clear it on cancellation or completion. To point things out, send mark alone "
-    "with screenshot_id and points in screenshot pixels: ring (1), arrow (tail, tip), stroke (2-64), "
-    "or clear. Each mark replaces the last. No secrets in public notes."
+    "queued=[] to clear on cancellation or completion. For temporary on-screen annotations (no input), "
+    "send mark alone with screenshot_id and points in screenshot pixels: kind=text (1 anchor and text, "
+    "80 chars max), ring (1 center), oval (2 opposite corners), arrow (tail, tip), stroke (2-64 points) "
+    "or clear. Each replaces the last. No secrets in marks or public notes."
 )
 
 
@@ -178,7 +179,8 @@ class DesktopSurface:
                     "state": {"type": "string", "enum": ["active", "paused", "done"]},
                     "queued": {"type": "array", "items": note, "maxItems": 4},
                     "mark": {"type": "object", "required": ["kind"], "properties": {
-                        "kind": {"type": "string", "enum": ["none", "ring", "arrow", "stroke", "clear"]},
+                        "kind": {"type": "string", "enum": ["none", "ring", "oval", "arrow", "stroke", "text", "clear"]},
+                        "text": {"type": "string", "maxLength": 80},
                         "screenshot_id": {"type": "string"},
                         "points": {"type": "array", "items": point, "maxItems": 64},
                     }},

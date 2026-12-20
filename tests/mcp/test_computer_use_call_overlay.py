@@ -1,4 +1,4 @@
-"""Call indicator tests without opening a desktop or installing an input hook."""
+"""Call indicator tests. Only the Windows layer check creates native windows; no input hooks."""
 
 import sys
 from types import SimpleNamespace
@@ -94,7 +94,7 @@ def test_question_stays_visible_until_speech(desktop):
     assert not overlay._paint_call.call_args.args[-1]
 
 
-@pytest.mark.parametrize("kind", ["ring", "stroke", "arrow"])
+@pytest.mark.parametrize("kind", ["ring", "stroke", "arrow", "oval"])
 def test_mark_geometry_has_transparent_background_and_negative_origin(kind):
     from app.mcp.computer_use.call_guidance import Mark, render
 
@@ -104,6 +104,45 @@ def test_mark_geometry_has_transparent_background_and_negative_origin(kind):
     assert left < -250 and top < -75
     assert image.getpixel((0, 0))[3] == 0
     assert image.getchannel("A").getextrema() == (0, 255)
+
+
+@pytest.mark.parametrize("scale", [1, 1.5, 2])
+def test_note_types_in_place_at_display_edge(scale):
+    from app.mcp.computer_use.call_guidance import Mark, render
+
+    note = Mark("text", ((-1, -1),), (-1920, -1080, 1920, 1080), None, None, 16, "A note. " * 10)
+    x, y, early = render(note, scale, note.characters(10))
+    left, top, final = render(note, scale, note.characters(12))
+    assert early.size == final.size and (left, top) == (x, y)
+    assert early.tobytes() != final.tobytes()
+    assert -1920 <= left <= -final.width and -1080 <= top <= -final.height
+
+
+def test_pointer_moves_pulses_and_expires_in_one_protected_layer(desktop, monkeypatch):
+    from app.mcp import computer_use
+    from app.mcp.computer_use import call_guidance
+
+    manager, state, _, window = desktop
+    paint = SimpleNamespace(present=Mock(), dpi_scale=lambda hwnd: 1.5)
+    monkeypatch.setattr(computer_use, "call_paint", paint, raising=False)
+    state["pointer"] = call_guidance.Pointer((-500, 140), (500, 340), 10, .2)
+    manager._update()
+    overlay.time.monotonic.return_value = 10.1
+    manager._update()
+    overlay._position.assert_called_with(123, -57, 183, 114, 114)
+    state["pointer"] = call_guidance.Pointer((500, 340), (500, 340), 10.2, clicked=True)
+    overlay.time.monotonic.return_value = 10.25
+    manager._update()
+    first = paint.present.call_args.args[1]
+    overlay.time.monotonic.return_value = 10.4
+    manager._update()
+    assert first.tobytes() != paint.present.call_args.args[1].tobytes()
+    overlay._position.assert_called_with(123, 443, 283, 114, 114)
+    assert overlay._protect.call_count == 4
+    window.destroy.assert_not_called()
+    overlay.time.monotonic.return_value = 11
+    manager._update()
+    window.destroy.assert_called_once()
 
 
 def test_repeated_progress_can_renew_an_expired_caption(desktop):
@@ -135,6 +174,45 @@ def test_native_call_art_has_smooth_edges_and_separate_stop_label(scale, hint):
     assert any(0 < a < 255 for a in frame.getchannel("A").crop((0, 0, w, round(16 * scale))).tobytes())
     assert frame.getbbox()[3] < h
     assert frame.getbbox()[3] > round(70 * scale)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native Windows layered windows")
+def test_native_ink_layer_tracks_pointer_and_remains_click_through():
+    import tkinter as tk
+
+    import win32api
+    import win32gui
+
+    from app.mcp.computer_use import call_guidance, windows
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        layer = overlay._CallOverlay(root)
+        point = (240, 260)
+        motion = call_guidance.Pointer((160, 220), point, 10, .2)
+        layer._update_mark(motion, 10.1)
+        root.update()
+        assert layer._ink is not None
+        hwnd = layer._ink_hwnd
+        first = win32gui.GetWindowRect(hwnd)
+        layer._update_mark(call_guidance.Pointer(point, point, 10.2, clicked=True), 10.24)
+        root.update()
+        assert layer._ink is not None and layer._ink_hwnd == hwnd
+        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+        assert first[0] < left and first[1] < top
+        assert ((left + right) // 2, (top + bottom) // 2) == point
+        monitor = win32api.MonitorFromPoint(point, 0)
+        x, y, r, b = win32api.GetMonitorInfo(monitor)["Monitor"]
+        note = call_guidance.Mark("text", (point,), (x, y, r-x, b-y), None, None, 17, "Here")
+        layer._update_mark(note, 11.5)
+        root.update()
+        assert layer._ink is not None and layer._typed == 4
+        assert windows.window_at((255, 275)) != hwnd
+        layer._update_mark(note, 17)
+        assert not win32gui.IsWindow(hwnd)
+    finally:
+        root.destroy()
 
 
 def test_another_chats_safety_frame_is_not_suppressed(desktop):

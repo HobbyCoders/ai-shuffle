@@ -199,6 +199,59 @@ async def test_guidance_never_bundles_input_or_invents_permission(pc, direct, ca
     pc.keyboard.press.assert_not_called()
 
 
+async def test_annotation_is_public_ink_not_keystrokes(pc, direct, call):
+    shot = last_result(await direct({"app": "Notepad", "actions": []}))
+    note = {"screenshot_id": shot["screenshot_id"], "kind": "text", "text": "Start here", "points": [[5, 6]]}
+    for bad in ["  ", "x" * 81, "line\nfeed", None]:
+        assert (await direct({"actions": [], "mark": note | {"text": bad}}))["isError"]
+    assert not (await direct({"actions": [], "mark": note})).get("isError")
+    mark = talk_control.overlay_state()["mark"]
+    assert mark.text == "Start here" and mark.points == ((15, 16),)
+    oval = {"screenshot_id": note["screenshot_id"], "kind": "oval", "points": [[40, 29], [5, 6]]}
+    assert not (await direct({"actions": [], "mark": oval})).get("isError")
+    assert talk_control.overlay_state()["mark"].points == ((50, 39), (15, 16))
+    pc.mouse.press.assert_not_called()
+    pc.keyboard.type.assert_not_called()
+    call.lease.call.pause()
+    assert talk_control.overlay_state()["mark"] is None
+
+
+@pytest.mark.parametrize("interrupt", [None, "speech", "moved"])
+async def test_glide_precedes_one_guarded_click_and_pulse(pc, direct, call, monkeypatch, interrupt):
+    from app.mcp.computer_use import overlay
+
+    shot = last_result(await direct({"app": "Notepad", "actions": []}))
+    monkeypatch.setattr(overlay, "status", lambda: {"available": True})
+    frames = []
+
+    def observe(inputs, duration):
+        if not frames:
+            frames.append((talk_control.overlay_state()["pointer"], pc.mouse.position, pc.mouse.press.called))
+            if interrupt == "speech":
+                call.lease.call.pause()
+            elif interrupt == "moved":
+                pc.windows[0] = replace(pc.windows[0], bounds=(15, 10, 100, 50))
+        inputs.check()
+
+    monkeypatch.setattr(sdk.safety.SafeInput, "sleep", observe)
+    click = {"action": "left_click", "coordinate": [80, 30], "screenshot_id": shot["screenshot_id"]}
+    result = await direct({"actions": [click]})
+    (motion, start, pressed), = frames
+    assert motion.start == start == (20, 20) and motion.target == (90, 40)
+    assert 0 < motion.duration <= .21 and not motion.clicked and not pressed
+    pulse = talk_control.overlay_state()["pointer"]
+    if interrupt:
+        assert result["isError"] and pc.mouse.position == start
+        pc.mouse.press.assert_not_called()
+        assert not pulse or not pulse.clicked
+    else:
+        assert not result.get("isError") and pulse.clicked and pulse.target == pc.mouse.position == motion.target
+        pc.mouse.press.assert_called_once_with("left")
+        pc.mouse.release.assert_called_once_with("left")
+        call.lease.call.takeover(call.lease.revision)
+        assert talk_control.overlay_state()["pointer"] is None
+
+
 async def test_guidance_follows_crop_and_clears_on_action_or_stop(pc, direct, call):
     shot = last_result(await direct({"app": "Notepad", "actions": []}))
     mark = {"kind": "arrow", "points": [[5, 5], [35, 20]], "screenshot_id": shot["screenshot_id"]}
