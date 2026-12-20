@@ -48,6 +48,42 @@ describe('composer live transcription delivery', () => {
 				isRecording: false, error: 'Add an OpenAI API key in Providers.' });
 		} finally { vi.unstubAllGlobals(); }
 	});
+	it('ends the recording with the message when the model is refused after capture began', async () => {
+		const getUserMedia = vi.fn();
+		vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+		try {
+			const onCommit = vi.fn();
+			session.stop.mockRejectedValue(new Error('Voice input settings changed. Press the microphone again.'));
+			toggleVoiceInput(vi.fn(), { onText: vi.fn(), onCommit });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(get(globalSttState)).toMatchObject({ mode: 'live', isRecording: true });
+			handlers.onError?.('Voice input settings changed. Press the microphone again.', true);
+			handlers.onClosed?.();
+			await vi.advanceTimersByTimeAsync(0);
+			// No second recorder takes over mid-sentence: the words already said
+			// would be missing from its upload.
+			expect(getUserMedia).not.toHaveBeenCalled();
+			expect(onCommit).toHaveBeenCalledOnce();
+			expect(get(globalSttState)).toMatchObject({ mode: 'idle', isRecording: false, isPreparing: false,
+				isTranscribing: false, error: 'Voice input settings changed. Press the microphone again.' });
+		} finally { vi.unstubAllGlobals(); }
+	});
+	it('a discard while a stopped recording is still draining aborts that session', async () => {
+		let settle!: (text: string) => void;
+		session.stop.mockReturnValue(new Promise<string>((resolve) => { settle = resolve; }));
+		// As the real session does: an abort ends the stop that is waiting on it.
+		session.abort.mockImplementation(() => settle(''));
+		toggleVoiceInput(vi.fn(), { onText: vi.fn(), onCommit: vi.fn(), onDiscard: vi.fn() });
+		await vi.advanceTimersByTimeAsync(0);
+		toggleVoiceInput(vi.fn());
+		await vi.advanceTimersByTimeAsync(0);
+		expect(get(globalSttState)).toMatchObject({ isRecording: false, isTranscribing: true });
+		expect(session.abort).not.toHaveBeenCalled();
+		cancelVoiceInput();
+		expect(session.abort).toHaveBeenCalledOnce();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(get(globalSttState)).toMatchObject({ isTranscribing: false, isRecording: false, error: null });
+	});
 	it('toggle mode stays open through no speech and long pauses, then commits on a second press', async () => {
 		mocks.settings.mockResolvedValue({ voice_input_mode: 'toggle', voice_input_silence_seconds: 1 });
 		const onCommit = vi.fn();
