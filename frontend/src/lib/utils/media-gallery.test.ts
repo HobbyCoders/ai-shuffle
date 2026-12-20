@@ -1,6 +1,8 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { marked } from 'marked';
 import type { ChatMessage } from '$lib/stores/types';
-import { galleryHiddenEmbeds, galleryMediaForTurn, proseEmbedLexCount, proseMediaSources } from './media-gallery';
+import { galleryHiddenEmbeds, galleryMediaForTurn, proseMediaSources } from './media-gallery';
+import { mayHoldMediaEmbed, resolveMediaUrl } from './media';
 import { renderChatMarkdown } from './chat-markdown';
 import { sanitizeHtml } from './sanitize';
 import { buildDisplayItems } from './work-log';
@@ -185,18 +187,65 @@ describe('lexing only prose that can embed media', () => {
 		}
 	});
 
+	// marked removes a backslash escape from an href, so an escape can split a
+	// route or scheme the raw text would otherwise spell.
+	it.each([
+		['an escaped hyphen in the generated-video route', '[Clip](/api/generated\\-videos/demo.avi)', '/api/generated-videos/demo.avi'],
+		['an escaped colon in a data URL', '[Clip](data\\:video/mp4;base64,AAAA)', 'data:video/mp4;base64,AAAA']
+	])('keeps the gallery for %s', (_case, text, href) => {
+		const turn = [tool, message('r', { type: 'text', content: text })];
+		expect([...proseMediaSources(turn)]).toEqual([resolveMediaUrl(href)]);
+		const gallery = galleryMediaForTurn(turn);
+		expect(gallery.map(item => [item.kind, item.src])).toEqual([['image', resolveMediaUrl(image)], ['video', resolveMediaUrl(href)]]);
+		const sources = new Set(gallery.map(item => item.src));
+		expect(galleryHiddenEmbeds(text, sources)).toEqual([href]);
+		expect(renderWithGallery(text, sources)).not.toContain('<video');
+	});
+
+	// The render is the reference: whatever spelling of an href it gives a
+	// player, the pre-check must send to the lexer, and the dedupe must count it.
+	const drawn = (text: string) => {
+		const root = document.createElement('div');
+		root.innerHTML = sanitizeHtml(renderChatMarkdown(text, false, {}));
+		return root.querySelectorAll('img, video, audio').length;
+	};
+	it.each([
+		['an HTML entity for the dot', '[Clip](/demo&#46;mp4)'],
+		['a named entity for the dot', '[Clip](/demo&period;mp4)'],
+		['an HTML entity in the route', '[Clip](/api/generated&#45;videos/demo)'],
+		['a percent-encoded extension', '[Clip](/demo.m%70%34)'],
+		['a percent-encoded ?path=', '[Clip](/api/files/by-path?path=/w/demo%2Emp4)'],
+		['an angle-bracket destination with a space', '[Clip](</api/generated-videos/demo clip.avi>)'],
+		['an escaped angle-bracket destination', '[Clip](</api/generated\\-videos/demo.avi>)'],
+		['padding inside the destination', '[Clip](   /demo.mp4   "Title")'],
+		['a definition on the next line', '[Clip][c]\n\n[c]:\n    /api/generated\\-audio/demo'],
+		['an escaped definition', '[Clip][c]\n\n[c]: </demo\\.ogg>'],
+		['a link that only looks escaped', '[Clip](/demo\\mp4)']
+	])('agrees with the render for %s', (_case, text) => {
+		const players = drawn(text);
+		if (players > 0) expect(mayHoldMediaEmbed(text)).toBe(true);
+		expect(proseMediaSources(reply(text)).size).toBe(players);
+	});
+
 	it('never lexes a long reply of links, code and tables that embeds nothing', () => {
 		const section = (n: number) => `### Check ${n}\n\nA [local reference](#check-${n}) and **bold** \`code\`.\n\n` +
 			'| Stage | Input |\n| --- | --- |\n| snapshot | `limit=120` |\n\n```python\nprint("window")\n```\n';
 		const history = Array.from({ length: 200 }, (_, n) => message(`a${n}`, { type: 'text', content: section(n) }));
-		const before = proseEmbedLexCount;
-		expect(proseMediaSources(history).size).toBe(0);
-		expect(galleryMediaForTurn(history)).toEqual([]);
-		expect(proseEmbedLexCount - before).toBe(0);
-		// Control: one embed among them is lexed once and found.
-		const withImage = [...history, message('img', { type: 'text', content: `Done.\n\n![A](${image})` })];
-		expect(proseMediaSources(withImage).size).toBe(1);
-		expect(proseEmbedLexCount - before).toBe(1);
+		const lex = vi.spyOn(marked, 'lexer');
+		try {
+			expect(proseMediaSources(history).size).toBe(0);
+			expect(galleryMediaForTurn(history)).toEqual([]);
+			expect(lex).toHaveBeenCalledTimes(0);
+			// Control: one embed among them is lexed once and found. Its text is
+			// this test's own, so no other test can have cached it.
+			const control = `Lexer ratchet control.\n\n![A](${image})`;
+			const withImage = [...history, message('img', { type: 'text', content: control })];
+			expect(proseMediaSources(withImage).size).toBe(1);
+			expect(lex).toHaveBeenCalledTimes(1);
+			expect(lex).toHaveBeenCalledWith(control);
+		} finally {
+			lex.mockRestore();
+		}
 	});
 });
 

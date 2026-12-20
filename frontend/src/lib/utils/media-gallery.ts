@@ -71,9 +71,6 @@ function collectEmbeds(tokens: readonly Token[], embeds: ProseEmbed[]): void {
 	}
 }
 
-/** Number of `marked.lexer` calls `embedsOf` has made (for the perf ratchet). */
-export let proseEmbedLexCount = 0;
-
 function embedsOf(content: string): readonly ProseEmbed[] {
 	// A long chat's cold open reads every settled answer here; lexing all of them
 	// cost a phone ~2.4 s. Text that cannot embed anything skips the lexer and,
@@ -82,7 +79,6 @@ function embedsOf(content: string): readonly ProseEmbed[] {
 	const cached = proseEmbeds.get(content);
 	if (cached) return cached;
 	const embeds: ProseEmbed[] = [];
-	proseEmbedLexCount++;
 	collectEmbeds(marked.lexer(content), embeds);
 	return remember(proseEmbeds, content, embeds.length ? embeds : NO_EMBEDS);
 }
