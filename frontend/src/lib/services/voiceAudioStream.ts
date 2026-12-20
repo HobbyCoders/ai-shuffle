@@ -2,11 +2,63 @@ import { wsUrl } from '$lib/api/runtime';
 import { randomUUID } from '$lib/utils/id';
 import type { UploadReference } from '$lib/api/rewind';
 import { createVoiceOutput } from './voiceVolume';
+import { MAX_VIDEO_FRAME_BYTES } from './voiceVideo';
 
 /** The attachments of text typed into a call; the server validates them. */
 export interface VoiceTextUploads {
  paths?: string[];
  references?: UploadReference[];
+}
+
+/** Live video into a call (GPT-Live 1.2): what the server says about it. */
+export type VoiceVideoState = 'available' | 'unavailable' | 'sharing' | 'stopped' | 'error';
+export type VoiceVideoSource = 'camera' | 'screen';
+export interface VoiceVideoStatus {
+ state: VoiceVideoState;
+ source?: VoiceVideoSource;
+ /** `native`: the model's own video input. Anything else is not offered. */
+ mode?: 'native' | 'assisted';
+ /** Server text, already reduced to one short plain line. */
+ message?: string;
+}
+/**
+ * The video half of ONE audio socket. A status and its link always come from
+ * the same socket, so a frame can never reach a later socket or call.
+ */
+export interface VoiceVideoLink {
+ start(source: VoiceVideoSource): boolean;
+ stop(): boolean;
+ /** True while a frame may go out now (open socket, upload not backed up). */
+ canSendFrame(): boolean;
+ /** One plain-base64 JPEG; `busy` drops it (backpressure or too large), `closed` ends sharing. */
+ frame(base64Jpeg: string): 'sent' | 'busy' | 'closed';
+ /** Called on the audio clock (about every 80 ms, once a second while muted), which hidden pages do not throttle. */
+ onClock(listener: () => void): () => void;
+}
+/** Largest JPEG the server accepts (200 KiB), as base64 text. */
+export const MAX_VIDEO_FRAME_BASE64 = 4 * Math.ceil(MAX_VIDEO_FRAME_BYTES / 3);
+/** A frame goes out only while less than this is waiting to be sent, so video never delays speech. */
+export const VIDEO_SEND_BUFFER = 32 * 1024;
+const VIDEO_STATES: readonly string[] = ['available', 'unavailable', 'sharing', 'stopped', 'error'];
+
+/** One short plain line from server text: no control characters, at most 200 characters. */
+function safeLine(text: string): string | undefined {
+ // eslint-disable-next-line no-control-regex
+ const line = text.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]+/g, ' ').replace(/\s+/g, ' ').trim();
+ return line ? (line.length > 200 ? line.slice(0, 199) + '…' : line) : undefined;
+}
+
+/** A server `video` message, or null when it is not one this page understands. */
+export function parseVideoStatus(message: unknown): VoiceVideoStatus | null {
+ if (!message || typeof message !== 'object') return null;
+ const m = message as Record<string, unknown>;
+ if (m.type !== 'video' || typeof m.state !== 'string' || !VIDEO_STATES.includes(m.state)) return null;
+ const status: VoiceVideoStatus = { state: m.state as VoiceVideoState };
+ if (m.source === 'camera' || m.source === 'screen') status.source = m.source;
+ if (m.mode === 'native' || m.mode === 'assisted') status.mode = m.mode;
+ const text = typeof m.message === 'string' ? safeLine(m.message) : undefined;
+ if (text) status.message = text;
+ return status;
 }
 
 export interface VoiceAudioStream {
@@ -33,6 +85,8 @@ interface Handlers {
   * PCM this call sends, so the meter moves exactly when the provider hears.
   */
  level?(level: number, hearing: boolean): void;
+ /** A `video` status from the server (sent after `ready`), with this socket's video link. */
+ video?(status: VoiceVideoStatus, link: VoiceVideoLink): void;
 }
 /**
  * Why the stream ended without the client asking it to (#1671). The labels are
@@ -225,6 +279,10 @@ export async function openVoiceAudioStream(sessionId: string, mic: MediaStream, 
   graceUntil = now + MIC_SILENT_MS;
   if (context.state === 'suspended') void context.resume().catch(() => {});
  };
+ // Video frames share the socket with speech. A queued frame must not make the
+ // microphone look backed up, so its bytes are allowed on top of the audio limit.
+ let videoActive = false, videoAllowance = 0;
+ const clockListeners = new Set<() => void>();
  const pendingText = new Map<string, { resolve: (sent: boolean) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
  let pcAudioTimer: ReturnType<typeof setTimeout> | undefined;
  const settlePending = () => {
@@ -235,6 +293,7 @@ export async function openVoiceAudioStream(sessionId: string, mic: MediaStream, 
  const close = async () => {
   if (stopped) return;
   stopped = true;
+  clockListeners.clear(); videoActive = false;
   refreshAbort.abort();
   settlePending();
   if (watchTimer) clearInterval(watchTimer);
@@ -279,8 +338,30 @@ export async function openVoiceAudioStream(sessionId: string, mic: MediaStream, 
   socket = new WebSocket(wsUrl(`/api/v1/voice/sessions/${encodeURIComponent(sessionId)}/audio`, computerControl ? { computer_control: '1' } : { resume: resume ? '1' : null }));
   socket.binaryType = 'arraybuffer';
   const ws = socket;
+  let ready = false;
+  const videoOpen = () => ready && !stopped && ws.readyState === WebSocket.OPEN;
+  const sendVideo = (message: object): boolean => {
+   if (!videoOpen()) return false;
+   try { ws.send(JSON.stringify(message)); return true; } catch { return false; }
+  };
+  const videoLink: VoiceVideoLink = {
+   start: source => { const sent = sendVideo({ type: 'video.start', source }); if (sent) videoActive = true; return sent; },
+   stop: () => { videoActive = false; return sendVideo({ type: 'video.stop' }); },
+   canSendFrame: () => videoOpen() && videoActive && ws.bufferedAmount <= VIDEO_SEND_BUFFER,
+   frame: data => {
+    if (!videoOpen()) return 'closed';
+    if (!videoActive || !data || data.length > MAX_VIDEO_FRAME_BASE64 || ws.bufferedAmount > VIDEO_SEND_BUFFER) return 'busy';
+    if (!sendVideo({ type: 'video.frame', data })) return 'closed';
+    videoAllowance = data.length + 64;
+    return 'sent';
+   },
+   onClock: listener => {
+    if (stopped) return () => {};
+    clockListeners.add(listener);
+    return () => { clockListeners.delete(listener); };
+   },
+  };
   await new Promise<void>((resolve, reject) => {
-   let ready = false;
    const timer = setTimeout(() => reject(new Error('The voice provider did not connect in time.')), 110000);
    const cancel = () => { clearTimeout(timer); reject(new Error('Voice connection cancelled.')); };
    signal.addEventListener('abort', cancel, { once: true });
@@ -318,6 +399,11 @@ export async function openVoiceAudioStream(sessionId: string, mic: MediaStream, 
        else pending.reject(new Error(message.message || 'The voice call could not accept your message.'));
       }
      }
+     else if (message.type === 'video') {
+      // Only after ready: the link must belong to a call that is up.
+      const status = ready ? parseVideoStatus(message) : null;
+      if (status) handlers.video?.(status, videoLink);
+     }
      else if (message.type === 'clear') player?.port.postMessage({ type: 'clear' });
      else if (message.type === 'caption') handlers.caption(message.id, message.role, message.delta);
      else if (message.type === 'status') {
@@ -354,6 +440,9 @@ export async function openVoiceAudioStream(sessionId: string, mic: MediaStream, 
    try { handlers.level?.(level, heard); } catch (handlerError) { console.warn('[voice] ignoring a failed voice event handler:', handlerError); }
   };
   capture.port.onmessage = event => {
+   for (const listener of clockListeners) {
+    try { listener(); } catch (handlerError) { console.warn('[voice] ignoring a failed voice event handler:', handlerError); }
+   }
    // A muted microphone sends no audio. The worklet still ticks on the audio
    // clock, so a muted call keeps reporting even when the page's own timers
    // are throttled in the background (#741).
@@ -373,7 +462,8 @@ export async function openVoiceAudioStream(sessionId: string, mic: MediaStream, 
    const level = micLevel(input);
    // A stalled connection is caught by its close; a burst after a stall only
    // loses the microphone audio that could not be sent in time.
-   if (socket.bufferedAmount > MAX_UPLOAD_BUFFER) {
+   if (!videoActive && videoAllowance && socket.bufferedAmount <= VIDEO_SEND_BUFFER) videoAllowance = 0;
+   if (socket.bufferedAmount > MAX_UPLOAD_BUFFER + videoAllowance) {
     stats.upload_dropped++;
     if (!droppedUpload++) console.info('[voice] upload fell behind; dropping microphone audio to catch up');
     // Dropped audio never reaches the provider, so it is not "heard" either.

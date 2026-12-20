@@ -17,7 +17,8 @@
 	 */
 	import { onMount, tick } from 'svelte';
 	import PcSoundButton from './PcSoundButton.svelte';
-	import { Mic, MicOff, PhoneOff, Volume2, VolumeX, ArrowUpRight, GripVertical, PictureInPicture2, Undo2 } from 'lucide-svelte';
+	import { Mic, MicOff, PhoneOff, Volume2, VolumeX, ArrowUpRight, GripVertical, PictureInPicture2, Undo2, ScreenShareOff, VideoOff } from 'lucide-svelte';
+	import { voiceVideoState, stopVideo } from '$lib/services/voiceVideo';
 	import { activeSession } from '$lib/stores/active-session';
 	import { layout } from '$lib/stores/layout.svelte';
 	import { sessions } from '$lib/stores/app-data.svelte';
@@ -39,11 +40,16 @@
 		? `PC control · ${micProblem ? MIC_PROBLEM_LABEL : call.status}`
 		: micProblem ? MIC_PROBLEM_LABEL : `Voice call · ${call.status}`);
 	const title = $derived(owner?.title || 'Voice session');
+	// Camera or screen video going to the call: its Stop stays on every page.
+	const video = $derived($voiceVideoState);
+	const videoOn = $derived(active && video.phase !== 'off');
+	const videoLabel = $derived(video.phase === 'requesting' ? 'Cancel video request' : video.source === 'screen' ? 'Stop sharing screen' : 'Stop camera');
 
 	const popout = desktop?.voiceCall ?? null;
 	const nativeCall = nativeCallControls();
 	let poppedOut = $state(false);
-	const visible = $derived(active && away && !poppedOut);
+	// The pop-out window has no video Stop, so the bar stays while video is on.
+	const visible = $derived(active && away && (!poppedOut || videoOn));
 
 	let position = $state<CallBarPosition | null>(loadCallBarPosition());
 	let dragging = $state(false);
@@ -207,6 +213,11 @@
 			<span><strong class:mic-problem={micProblem}>{label}</strong><span class="owner">{title}</span></span>
 			<ArrowUpRight size={16} />
 		</button>
+		{#if videoOn}
+			<button class="video-stop" class:confirmed={video.phase === 'sharing'} aria-label={videoLabel} title={videoLabel} onclick={stopVideo}>
+				{#if video.source === 'screen'}<ScreenShareOff size={18} />{:else}<VideoOff size={18} />{/if}<span class="video-stop-text">Stop</span>
+			</button>
+		{/if}
 		<button aria-label={call.micMuted ? 'Unmute microphone' : 'Mute microphone'} aria-pressed={call.micMuted} onclick={toggleMic}>
 			{#if call.micMuted}<MicOff size={18} />{:else}<Mic size={18} />{/if}
 		</button>
@@ -261,6 +272,8 @@
 	.put-back { min-width: 32px; color: var(--muted-foreground); }
 	.put-back:hover { color: var(--foreground); }
 	.end { color: var(--destructive); }
+	.video-stop { gap: 4px; color: var(--destructive); border: 1px solid color-mix(in oklab, var(--destructive) 40%, var(--border)); font-size: 12px; }
+	.video-stop.confirmed { border-color: var(--destructive); }
 	.mic-problem { color: var(--warning); }
 
 	/* Moved by the user. The fraction is of the free space: CSS keeps the card

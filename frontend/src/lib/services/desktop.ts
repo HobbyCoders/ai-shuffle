@@ -102,6 +102,12 @@ export interface ShuffleDesktopBridge {
 	agentAccess?: DesktopAgentAccess | null;
 	/** Only exposed by a supported installed shell. */
 	loginItem?: DesktopLoginItem;
+	/**
+	 * The video sources a voice call may capture in this shell after the
+	 * user's own choice (a granted camera, a screen picker). Older shells lack
+	 * it and allow audio only, so the page offers no video there.
+	 */
+	callVideo?: readonly ('camera' | 'screen')[];
 	window: {
 		getState(): Promise<DesktopWindowState>;
 		onStateChange(listener: (state: DesktopWindowState) => void): () => void;

@@ -19,5 +19,11 @@ export const ASTRA_CONTROL_MODEL = 'gpt-6.3-astra';
 /** Transport capabilities, independent of saved settings and provider credentials. */
 export const usesDelegation = (model: string | null | undefined, options?: { delegation_type?: string }): boolean =>
  isCodexVoiceModel(model) || model === 'grok-voice-latest' || model === 'grok-voice-supergrok' || (isLiveApiModel(model) && options?.delegation_type !== 'responses');
-export const usesAudioStream = (model: string | null | undefined): boolean =>
+/**
+ * Engines whose call may offer live camera or screen video. The server still
+ * decides per call with its `video` status; older engines never send one.
+ */
+export const supportsLiveVideo = (model: string | null | undefined): boolean =>
+ model === LIVE_12_VOICE_MODEL || model === CODEX_12_VOICE_MODEL;
+export const usesAudioStream =(model: string | null | undefined): boolean =>
  model === ASTRA_CONTROL_MODEL || isCodexVoiceModel(model) || isLiveApiModel(model) || model === 'grok-voice-latest' || model === 'grok-voice-supergrok' || model === 'fal-ai/personaplex/realtime';
