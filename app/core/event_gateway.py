@@ -252,7 +252,9 @@ class EventGateway:
                             self._dispatch(sid, LOG_RECHECK)
                     for payload in payloads:
                         self._handle_payload(payload)
-                    self._stop_event.wait(0.025)
+                    # Keep the fast poll for streams and bursts. Even with no
+                    # readers, notice typed messages and child exits in 100 ms.
+                    self._stop_event.wait(0.025 if self._subscribers or payloads else 0.1)
             except Exception as e:  # noqa: BLE001 — must never crash the app.
                 self._connected = False
                 logger.warning(

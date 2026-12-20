@@ -32,7 +32,7 @@ _generation = 0
 # The hub's last tunnel_limit refusal ({limit, used, licensed}), shown in the
 # remote-access UI until a connector starts or the worker signs out.
 _refusal = None
-# Bumped by retry_soon() (a license was just activated): cuts the hub backoff short.
+# A new link offer or license activation cuts the idle wait short.
 _wake = 0
 
 # Hub failures back off exponentially with jitter, from 15 s up to 10 minutes,
@@ -142,8 +142,8 @@ def _set_refusal(exc):
 def retry_soon():
     """Ask the hub again within seconds instead of after the backoff.
 
-    Called when a license was activated: an account the hub refused a tunnel
-    (tunnel_limit) may now be allowed more.
+    A new link offer needs approval polling. License activation can lift a
+    previous refusal (tunnel_limit).
     """
     global _wake
     _wake += 1
@@ -185,6 +185,7 @@ def _begin(name):
         'secret_hash': hashlib.sha256(pending['secret'].encode()).hexdigest(),
         'code_hash': hashlib.sha256(pending['code'].encode()).hexdigest()})
     _state, _error = 'waiting', None
+    retry_soon()
     return status()
 
 
@@ -213,11 +214,14 @@ def _credentials():
 
 
 def _load_credentials():
+    global _state
     binding = mobile_hub.get_binding()
     if not binding:
         pending = _pending()
         if not pending or pending['expires'] <= time.time():
+            _state = 'disconnected'
             return None
+        _state = 'waiting'  # Also restore a still-live offer after a restart.
         result = account_hub.worker_link_call('poll', {'id': pending['id'], 'secret': pending['secret']})
         if result.get('status') == 'pending':
             return None
@@ -352,7 +356,7 @@ async def _sleep(delay, generation):
         remaining = end - time.monotonic()
         if remaining <= 0:
             return
-        await asyncio.sleep(min(remaining, 15))
+        await asyncio.sleep(min(remaining, 3 if _state == 'disconnected' else 15))
 
 
 async def supervise():
@@ -411,6 +415,9 @@ async def supervise():
                     delay = hub_retry_at - time.monotonic()
                 else:
                     credentials = await run_sync(_credentials)
+                    if not credentials and _state == 'disconnected':
+                        # begin() wakes us; still recheck durable state once a minute.
+                        delay = 60
                     if credentials and generation == _generation:
                         executable = await asyncio.to_thread(cloudflared.launch_executable)
                         if generation != _generation:
@@ -449,7 +456,8 @@ async def supervise():
                     _set_refusal(exc)
                 else:
                     failures = 0
-            await _sleep(delay, generation)
+            if seen_wake == _wake:
+                await _sleep(delay, generation)
     finally:
         await _stop()
         _state = 'disconnected'

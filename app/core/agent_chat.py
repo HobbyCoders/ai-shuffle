@@ -546,9 +546,10 @@ def _plan() -> tuple[list[dict[str, Any]], list[tuple[dict[str, Any], list[dict[
     from app.core import owner_agent
     from app.core.connector_service import sender_is_owner
 
-    active = owner_agent.local_active()
+    links = store.links()
+    active = owner_agent.local_active() if links else None
     dropped, plan = [], []
-    for link in store.links():
+    for link in links:
         if active is None or active["id"] != link["agent_id"]:
             if store.unlink(link["id"]):
                 dropped.append(link)
@@ -572,7 +573,6 @@ def _plan() -> tuple[list[dict[str, Any]], list[tuple[dict[str, Any], list[dict[
         rows = store.due(link["id"])
         if rows:
             plan.append((link, rows))
-    store.sweep()
     return dropped, plan
 
 

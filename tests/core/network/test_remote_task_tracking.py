@@ -994,8 +994,13 @@ def test_existing_remote_task_table_adds_uncertain_start_marker(workers):
         old_schema = remote_tasks._PARENT_DDL.replace(",\n    unconfirmed_start_at TEXT", "")
         assert old_schema != remote_tasks._PARENT_DDL
         with get_db() as conn:
+            # The fresh worker already has the current table. Recreate the pre-marker one.
+            conn.cursor().execute("DROP TABLE remote_tasks")
             conn.cursor().execute(old_schema)
             assert not column_exists(conn.cursor(), "remote_tasks", "unconfirmed_start_at")
+        remote_tasks.init_schema()  # Startup upgrades the table before the first dispatch.
+        with get_db() as conn:
+            assert column_exists(conn.cursor(), "remote_tasks", "unconfirmed_start_at")
         remote_tasks.record_dispatch(worker_session_id="uncertain", target_device_id="remote",
             owner_session_id="caller", root_session_id="caller", tool_use_id=None,
             mode="background", label="Check disk", agent="helper")
