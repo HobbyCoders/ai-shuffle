@@ -955,6 +955,15 @@ class SessionRuntime:
         sid = self.session_id
         tid = self.turn_id
         runner_id = settings.effective_instance_id
+        from datetime import datetime, timezone
+
+        from app.core.startup_timing import StepTimer
+
+        # Measurement only: this method's steps up to the query generator,
+        # logged on its options_built line (``dispatch_parts=``), and when it
+        # was entered (``queue_parts=kick:``, wall clock against the row).
+        self.dispatch_entered_at = datetime.now(timezone.utc)
+        self.dispatch_steps = dispatch = StepTimer()
         from app.core.task_registry import task_registry
         self._stop_generation = task_registry.stop_generation(sid)
         self._claimed_turn = self.turn
@@ -970,6 +979,7 @@ class SessionRuntime:
         admitted = await start_admission.admission.wait(
             tid, sid, self._stop_applies, self._publish_start_queued,
         )
+        dispatch.step("start_gate")
         if admitted != "ready":
             if admitted == "deferred":
                 from app.core import turn_scheduler
@@ -978,6 +988,7 @@ class SessionRuntime:
         if self._stop_applies() or await asyncio.to_thread(turns_db.wake_cancelled_by_stop, self.turn):
             await asyncio.to_thread(turns_db.remove_queued_turn, tid, keep_unsent_words=True)
             return None
+        dispatch.step("stop_read")
 
         # 0. Placement gate. A session explicitly placed on ANOTHER
         #    runner must not be executed here even if this install's kick fired
@@ -1007,6 +1018,7 @@ class SessionRuntime:
                 "SessionRuntime: placement resolution failed for %s — "
                 "failing open to local execution", sid, exc_info=True,
             )
+        dispatch.step("placement")
         if session_loaded and session_row is None and self.source == "unpark":
             # Task producers outlive their chat (including a queued wake whose
             # admission raced deletion). Missing is terminal, not a provider
@@ -1055,10 +1067,12 @@ class SessionRuntime:
                 "it stays queued", sid, tid, exc_info=True,
             )
             return None
+        dispatch.step("principal")
 
         if self._stop_applies() or await asyncio.to_thread(turns_db.wake_cancelled_by_stop, self.turn):
             await asyncio.to_thread(turns_db.remove_queued_turn, tid, keep_unsent_words=True)
             return None
+        dispatch.step("stop_read")
 
         # 0b. Another turn already holds the live slot: stay queued without
         #     claiming. A slot held under a dead lease still makes the session
@@ -1080,6 +1094,7 @@ class SessionRuntime:
                 sid, live["id"], live["state"], tid,
             )
             return None
+        dispatch.step("live_read")
 
         # 1. Claim the run lease — MANDATORY. No claim ⇒ another runner owns the
         #    session; leave the turn queued for a later kick/reap.
@@ -1096,6 +1111,7 @@ class SessionRuntime:
                 sid, tid,
             )
             return None
+        dispatch.step("claim_run")
         run_id = run["id"]
         fence_token = run["fence_token"]
         self._run_id = run_id
@@ -1121,6 +1137,7 @@ class SessionRuntime:
         if moved:
             await asyncio.to_thread(runs_db.release_run, run_id, fence_token)
             return None
+        dispatch.step("handoff_read")
         # Run went active — force the board-spinner ON frame NOW. The first
         # event append would eventually tick the gateway recheck, but by then
         # _last_broadcast may still hold the PREVIOUS turn's stale busy entry,
@@ -1144,9 +1161,11 @@ class SessionRuntime:
                 # A direct API turn owns this chat. Leave our input queued and
                 # do not run session-wide cleanup against that turn's workers.
                 return None
+            dispatch.step("admission")
             if self._stop_applies() or await asyncio.to_thread(turns_db.wake_cancelled_by_stop, self.turn):
                 await asyncio.to_thread(turns_db.remove_queued_turn, tid, keep_unsent_words=True)
                 return None
+            dispatch.step("stop_read")
             # 2. Take the session's single live slot.
             started = await asyncio.to_thread(
                 turns_db.start_turn, tid, run_id, runner_id,
@@ -1158,6 +1177,7 @@ class SessionRuntime:
                     sid, tid,
                 )
                 return None
+            dispatch.step("start_turn")
 
             # start_turn can atomically absorb this queued input into a parked
             # turn. Every subsequent lease, event and settlement uses that id.
@@ -1175,6 +1195,7 @@ class SessionRuntime:
                     turns_db.settle_turn, tid, "aborted", "interrupted", keep_unsent_words=True,
                 )
                 return "aborted"
+            dispatch.step("stop_check")
 
             # Register as the session's live runtime the instant we own it, so
             # the command→runtime interrupt seam (turn_manager.interrupt →
@@ -1210,6 +1231,7 @@ class SessionRuntime:
             broadcast_task.add_done_callback(lambda t: t.cancelled() or t.exception())
             work_task = asyncio.create_task(_broadcast_work_time(sid))
             work_task.add_done_callback(lambda t: t.cancelled() or t.exception())
+            dispatch.step("register")
 
             # 3. Sticky pin: the FIRST winner of an
             #    "anywhere"/capability placement pins the session to itself
@@ -1232,10 +1254,13 @@ class SessionRuntime:
             #     a PRIOR turn on ANOTHER runner. Bring it onto this runner's
             #     clean checkout before the pump starts. Best-effort — a git
             #     failure must never delay/kill the turn.
+            dispatch.step("pin")
             await self._restore_working_set(sid)
+            dispatch.step("restore")
 
             # 4. Stop any idle reader so this pump is the session's single reader.
             await stop_idle_reader(sid)
+            dispatch.step("idle_reader")
 
             # 4b. Self-heal: settle any STALE parked turn rows for this
             #     session (excluding the turn we are about to run). 'parked' is
@@ -1314,6 +1339,7 @@ class SessionRuntime:
                     exc_info=True,
                 )
 
+            dispatch.step("settle")
             # 5. Recorder bound to the INJECTED lease/turn ids (no self-claim).
             recorder = await TurnRecorder.create_for_run(
                 sid,
@@ -1329,6 +1355,7 @@ class SessionRuntime:
             # driving (same cancel path as interrupt escalation).
             recorder.on_superseded = self._on_recorder_superseded
             recorder.on_recording_failed = self._on_recorder_recording_failed
+            dispatch.step("recorder")
 
             # 6/7. Pump under the reader token, then ALWAYS finalize. A pump
             #    crash is absorbed (``_terminal`` stays ``None`` → finalize
@@ -1338,6 +1365,7 @@ class SessionRuntime:
             #    execute() itself.
             try:
                 async with get_reader_lock(sid):
+                    dispatch.step("reader_lock")
                     # Pooled engines do not reconnect. Their Swarm recovery
                     # callback correctly refuses this newly claimed active run;
                     # repair only here, with its live local ownership proof.
@@ -1350,6 +1378,7 @@ class SessionRuntime:
                             "SessionRuntime: owned Swarm recovery failed for %s",
                             sid, exc_info=True,
                         )
+                    dispatch.step("swarm")
                     from app.core.session_plan import CURRENT_PLAN_RUN
 
                     plan_token = CURRENT_PLAN_RUN.set((sid, run_id, fence_token))

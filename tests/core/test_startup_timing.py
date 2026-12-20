@@ -33,3 +33,91 @@ async def test_query_producer_reports_only_reached_stages(tmp_path, caplog):
         await collect(qe._stream_to_websocket_impl("hi", "timing-session", "claude-code"))
     records = [r.getMessage() for r in caplog.records if r.name == "app.core.startup_timing"]
     assert [r.split("stage=")[1].split()[0] for r in records] == ["options_built", "adapter_ready"]
+
+
+async def _queue_line(tmp_path, caplog, turn, claimed):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from app.core import query_engine as qe
+    from app.core.provider.events import ResultMessage
+    from app.core.startup_timing import StepTimer
+    from tests.core.engine_harness import collect
+    from tests.core.query_engine_flow_harness import engine_patches, fresh_adapter
+
+    runtime = SimpleNamespace(
+        turn_id=turn["id"], turn=turn, _claimed_turn=claimed, dispatch_steps=StepTimer(),
+        dispatch_entered_at=datetime.now(timezone.utc),
+    )
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="app.core.startup_timing"), ExitStack() as stack:
+        engine_patches(stack, cwd=str(tmp_path), adapter=fresh_adapter([ResultMessage(subtype="success")]))
+        stack.enter_context(patch("app.core.session_runtime.get_live_runtime", return_value=runtime))
+        await collect(qe._stream_to_websocket_impl(
+            "hi", "timing-session", "claude-code", loop_guard_turn=turn))
+    return next(r.getMessage() for r in caplog.records
+                if r.name == "app.core.startup_timing" and "stage=options_built" in r.getMessage())
+
+
+@pytest.mark.asyncio
+async def test_queue_receipt_drops_admit_and_kick_for_an_absorbed_parked_send(tmp_path, caplog):
+    """A follow-up absorbed into a turn parked ten minutes ago runs under the
+    parked row and its old created_at: that age is not startup delay."""
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    fresh = {"id": "turn-new", "created_at": now - timedelta(milliseconds=200),
+             "started_at": now - timedelta(milliseconds=50), "payload": {}}
+    line = await _queue_line(tmp_path, caplog, fresh, claimed=fresh)
+    assert "queue_parts=admit:" in line and ",kick:" in line and "dispatch:" in line
+
+    parked = {"id": "turn-parked", "created_at": now - timedelta(minutes=10),
+              "started_at": now - timedelta(milliseconds=50),
+              "payload": {"continued_turn": True}}
+    line = await _queue_line(tmp_path, caplog, parked, claimed={"id": "turn-followup"})
+    assert "admit:" not in line and "kick:" not in line
+    assert "queue_parts=dispatch:" in line and "dispatch_parts=" in line
+    # A wake that the runtime claimed as this very row is still a continuation.
+    line = await _queue_line(tmp_path, caplog, parked, claimed=parked)
+    assert "admit:" not in line and "kick:" not in line
+
+
+def test_parts_and_details_ride_the_next_mark_only(caplog):
+    from app.core.startup_timing import StepTimer, TurnStartupTiming
+
+    ticks = iter([0.0, 0.010, 0.030, 0.035, 0.100])
+    timing = TurnStartupTiming("s", "t", clock=lambda: next(ticks))
+    timing.part("profile")                      # 10 ms
+    timing.part("session")                      # 20 ms
+    timing.detail("queue", {"admit": 12.0})
+    with caplog.at_level(logging.INFO, logger="app.core.startup_timing"):
+        timing.mark("options_built")            # at 35 ms
+        timing.mark("adapter_ready")
+    first, second = (r.getMessage() for r in caplog.records)
+    assert first.endswith("parts=profile:10.0,session:20.0 queue_parts=admit:12.0")
+    assert "parts=" not in second and second.endswith("stage_ms=65.000")
+
+    steps = iter([0.0, 0.002, 0.005, 0.009])
+    timer = StepTimer(clock=lambda: next(steps))
+    timer.step("store")
+    timer.step("leg")
+    timer.step("store")
+    assert timer.steps == pytest.approx({"store": 6.0, "leg": 3.0})
+
+
+def test_queue_parts_reads_the_row_clock():
+    from datetime import datetime, timedelta, timezone
+
+    from app.core.startup_timing import queue_parts
+
+    created = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)
+    started = created + timedelta(milliseconds=150)
+    now = started + timedelta(milliseconds=40)
+    assert queue_parts({"created_at": created, "started_at": started}, now=now) == pytest.approx(
+        {"admit": 150.0, "dispatch": 40.0})
+    # Naive and ISO strings read as UTC; missing or unreadable stamps are absent.
+    naive = {"created_at": created.replace(tzinfo=None).isoformat(), "started_at": "junk"}
+    assert queue_parts(naive, now=now) == {}
+    assert queue_parts({"started_at": started.replace(tzinfo=None)}, now=now) == pytest.approx({"dispatch": 40.0})
+    assert queue_parts(None) == {}

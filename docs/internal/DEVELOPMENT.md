@@ -282,7 +282,28 @@ samples superseded by another navigation, are dropped.
 (the first adapter event, which may be an init frame, not a token). `elapsed_ms`
 counts from entry to the query generator and `stage_ms` from the previous stage. A
 stage that is missing means the turn ended before it. Queue time before the
-generator and cross-worker delivery are not included.
+generator and cross-worker delivery are not included in `elapsed_ms`.
+
+Each line can carry `parts=name:ms,...`, the stage's own consecutive steps:
+`profile`, `project`, `session`, `lane` and `access` before `options_built`;
+`credential_gate`, `turn_guards`, `pool`, `memory`, `connect` and `bind` before
+`adapter_ready` (a pooled turn has no `pool`, `memory` or `connect`); `turn_context`,
+`binding_reread` and `send` before `submitted`. A new adapter's `connect` is split
+further in `connect_parts=` (`store`, `leg`, `registry`, `attribution`,
+`permissions`, `identity`, `provider_client`, `ctx`, `agents`, `memory_codemode`,
+`workspace_card`, `prompt`, `engine`, `session`, `reconcile`). The `options_built`
+line of a scheduled turn also carries `queue_parts=admit:ms,dispatch:ms,kick:ms`, wall
+clock against the turn row (`admit` from the row's insert to `started_at`, which is
+the start of `start_turn`'s transaction; `dispatch` from there to the generator;
+`kick` from the insert until the runtime begins executing the turn; `admit` and
+`kick` are left out when the input ran under another row, such as a send absorbed
+into a parked turn, whose insert time is the logical turn's start), and
+`dispatch_parts=`, the runtime's steps from that point to the generator
+(`start_gate`, `stop_read`, `placement`, `principal`, `live_read`, `claim_run`,
+`handoff_read`, `admission`, `start_turn`, then `stop_check`, `register`, `pin`,
+`restore`, `idle_reader`, `settle`, `recorder`, `reader_lock`, `swarm`, `pump`).
+Only `queue_parts` uses the wall clock, so read it only for turns written on the
+same machine.
 
 A fifth INFO line, `perf.agent_startup.options`, splits `options_built` into its
 parts: `prelude_ms` (profile, project, session and lane reads), `checkout_ms` (the
@@ -337,6 +358,8 @@ Short-lived switches for performance changes. Each is on by default. Set a `VITE
 | `AI_SHUFFLE_PERF_PROVIDER_HTTP_REUSE` | Kill switch (server) | Native Anthropic and OpenAI-format chat sessions build a new HTTP client for every model call (a CA bundle load and a new TLS connection each time), and every provider client loads its own TLS context. |
 | `AI_SHUFFLE_PERF_BRIDGE_DEFER` | Kill switch (server) | Every app tool on the bundled bridge is loaded into the Claude Code CLI's context again (~30k tokens of "MCP tools" instead of ~12k). By default only `DELEGATED_LOADED_TOOLS` in `app/core/provider/fluid_tool_bridge.py` is loaded and the rest wait behind the CLI's ToolSearch. |
 | `AI_SHUFFLE_PERF_LAZY_CONNECTORS` | Kill switch (server, read at process import; restart required) | Import every built-in connector and its optional SDK at boot. Normally type listing, config schemas, capabilities and action catalogs need no SDK; only a configured connector's connection or action imports it. Installed connector packages retain their isolated runtime and take precedence over bundled classes. |
+| `AI_SHUFFLE_PERF_PYTEST_PROBE_ONCE` | Kill switch (server, read per card) | Every new adapter's "# Workspace facts" card runs `pytest --version` again (0.3-0.4 s on a worker whose own interpreter lacks pytest), and the first turn in a process no longer starts the probe early. By default a working console script is remembered per process, keyed by its resolved path and recorded file identity (device, inode, mtime in ns, size): the cached success is used while that identity is unchanged, and any change to it causes a new probe (not noticed: an in-place overwrite that preserves all four, and a venv whose packages broke under an unchanged launcher); a failed probe is never remembered and the next card tries again. |
+| `AI_SHUFFLE_PERF_GH_AUTH_BACKGROUND` | Kill switch (server, read per turn) | The options build waits for `gh auth status` whenever the prompt's cached GitHub answer has expired (5 min signed in, 30 s signed out); field watch turns spent 0.7-1.4 s there. By default an expired "signed in" is used while one background refresh runs, started as the build begins, so the turn after it sees the new answer; an expired "signed out", or nothing cached, waits for that refresh (about 30 ms signed out, no process without gh), so a sign-in outside the app reaches the next new chat. Sign-in, sign-out and status reads in the app still update the answer at once, and a probe that started earlier, background or blocking, cannot overwrite a newer answer. |
 
 Server-side switches are environment variables read by the worker on each event-feed request, so no rebuild is needed. Each is on by default; set it to `0` in the worker's environment to restore the old behaviour.
 
