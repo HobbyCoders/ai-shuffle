@@ -38,10 +38,8 @@
 import { BrowserWindow, shell, session, type BrowserWindowConstructorOptions, type Session, type WebContents } from 'electron';
 import { attachTextContextMenu } from './context-menu';
 import type { CaptureRequestDetails } from './capture';
-import { externalHttpUrl, originOf, trustedPage, workerEndpoint } from './pages';
+import { externalHttpUrl, originOf, trustedPage } from './pages';
 import { PARTITION } from './window';
-
-export { workerEndpoint };
 
 const WORKER_PERMISSIONS = new Set(['media', 'clipboard-sanitized-write', 'fullscreen']);
 
@@ -89,6 +87,24 @@ export function permissionAllowed(
 	if (!WORKER_PERMISSIONS.has(permission)) return false;
 	if (permission === 'media') return mediaTypes.every((type) => type === 'audio');
 	return true;
+}
+
+/**
+ * Whether `url` is one of the worker's non-document endpoints: its API
+ * (`/api/...`, JSON and file responses) or its WebSocket paths. These are
+ * fetched by the app, never shown as the window's page.
+ */
+export function workerEndpoint(url: string, workerOrigin: string | null): boolean {
+	if (!workerOrigin || !/^https?:/i.test(url)) return false;
+	let parsed: URL;
+	try {
+		parsed = new URL(url);
+	} catch {
+		return false;
+	}
+	if (parsed.origin !== originOf(workerOrigin)) return false;
+	const path = parsed.pathname;
+	return path === '/api' || path.startsWith('/api/') || path === '/ws' || path.startsWith('/ws/');
 }
 
 /**

@@ -34,7 +34,8 @@
  * browsers keep their own screen-sharing picker.
  */
 import { dialog, systemPreferences, type BrowserWindow, type WebContents } from 'electron';
-import { originOf, trustedPage, workerEndpoint } from './pages';
+import { originOf, trustedPage } from './pages';
+import { workerEndpoint } from './navigation';
 
 /**
  * The live video sources a voice call can use in this shell, as the preload
