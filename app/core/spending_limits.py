@@ -533,9 +533,10 @@ def carry_removed(conn: Any, session_id: str, *, deleting: bool) -> int:
     nothing. A failure raises, so the clear or delete rolls back with it
     rather than lose spend the limits count.
     """
-    from app.core.orchestration_limits import role
     cursor = conn.cursor()
-    kind = role(session_id, strict=True)
+    if not _has_spend_records(cursor, session_id):
+        return 0  # Nothing a limit could count: no role or identity is read.
+    kind = _role_for_removal(session_id)
     roles = {session_id: kind} if kind in ("coordinator", "job") else {}
     tracked = {sid: since for sid, since in _tracked(cursor, roles).items() if sid == session_id}
     watch_turns = {}
@@ -564,6 +565,38 @@ def carry_removed(conn: Any, session_id: str, *, deleting: bool) -> int:
     return kept
 
 
+def _has_spend_records(cursor: Any, session_id: str) -> bool:
+    """Whether ``session_id`` has any record :func:`carry_removed` could keep:
+    a booking, or a per-call usage event (an unbooked or live attempt's).
+    Without one the carry keeps nothing whatever the session's role is."""
+    cursor.execute("SELECT 1 FROM usage_log WHERE session_id=%s LIMIT 1", (session_id,))
+    if cursor.fetchone():
+        return True
+    cursor.execute("SELECT 1 FROM session_events WHERE session_id=%s AND event_type='turn.usage' LIMIT 1",
+                   (session_id,))
+    return cursor.fetchone() is not None
+
+
+def _role_for_removal(session_id: str) -> str | None:
+    """``session_id``'s role for a clear or delete about to remove its records.
+
+    A failed database read raises (the clear or delete rolls back, nothing is
+    lost). A worker that cannot read its own device identity cannot tell
+    whether it owns the chat, the same rule its delete follows
+    (``sessions._remember_owner_deletion``): it guesses no role, warns, and
+    the removal goes on; a duty or watch run's spend is kept regardless, as it
+    needs no identity."""
+    from app.core.orchestration_limits import role
+    from app.network.identity import IdentityError
+
+    try:
+        return role(session_id, strict=True)
+    except IdentityError as exc:
+        logger.warning("Session %s: its spend is not kept for the owner's limits as coordinated work: "
+                       "this worker's identity could not be read (%s)", session_id, exc)
+        return None
+
+
 def keep_descendant_jobs(conn: Any, session_id: str) -> int:
     """Before ``session_id`` is deleted, mark the chats it started that are
     jobs of the owner's limits (Task workers it is the parent of, chats it
@@ -572,9 +605,9 @@ def keep_descendant_jobs(conn: Any, session_id: str) -> int:
     Their role comes from this session (``orchestration_limits._role``), and
     the delete detaches them from it; without the mark their spend from then
     on would stop counting. Their own descendants resolve through them. Runs
-    in the delete's transaction; a failure raises and the delete rolls back.
+    in the delete's transaction; a failed read raises and the delete rolls
+    back (an unreadable device identity is :func:`_role_for_removal`'s rule).
     """
-    from app.core.orchestration_limits import role
     cursor = conn.cursor()
     cursor.execute("SELECT id FROM sessions WHERE parent_session_id=%s", (session_id,))
     children = {row["id"] for row in cursor.fetchall()}
@@ -585,7 +618,7 @@ def keep_descendant_jobs(conn: Any, session_id: str) -> int:
                  if (_payload(row["payload"]) or {}).get("orchestration_sender") == session_id}
     marked = 0
     for child in sorted(children - {session_id}):
-        if role(child, strict=True) == "job":
+        if _role_for_removal(child) == "job":
             cursor.execute(
                 "INSERT INTO assistant_job_marks (session_id, assistant_id) VALUES (%s,%s)"
                 " ON CONFLICT (session_id) DO NOTHING", (child, assistant_id()))

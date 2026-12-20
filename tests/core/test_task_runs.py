@@ -1225,6 +1225,71 @@ async def test_a_failed_identity_read_rolls_back_a_delete_or_clear(
     assert spent_today() == pytest.approx(before + 1.4)
 
 
+def unreadable_identity(monkeypatch: MonkeyPatch, sid: str) -> None:
+    """This worker's device identity cannot be read (``runners.self_device_id``
+    raises, as ``engine.context`` does with no identity), for a chat that names
+    an owner device, so its role would need it."""
+    from app.network import identity, runners
+
+    def missing() -> Any:
+        raise identity.IdentityError("Device identity is missing.")
+
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE sessions SET owner_device_id=%s WHERE id=%s", ("dev-owner", sid))
+    monkeypatch.setattr(runners, "self_device_id", missing)
+
+
+@pytest.mark.parametrize("action", ["delete", "clear"])
+async def test_a_chat_with_nothing_to_keep_is_removed_without_reading_any_identity(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch, action: str,
+) -> None:
+    """No booking and no per-call usage: the delete or clear keeps nothing
+    whatever the chat's role, so it reads neither this worker's device
+    identity nor the chat's principal. Both failing changes nothing."""
+    from app.db import mobile_tool_identity
+
+    sid = owner["id"]
+    before = spent_today()
+    unreadable_identity(monkeypatch, sid)
+
+    def no_principal(session_id: str) -> Any:
+        raise AssertionError("a chat with nothing to keep must not read its principal")
+
+    monkeypatch.setattr(mobile_tool_identity, "read", no_principal)
+    if action == "delete":
+        assert database.delete_session(sid)
+        assert database.get_session(sid) is None
+    else:
+        database.clear_session_conversation(sid)
+        assert database.get_session(sid) is not None
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT COUNT(*) AS n FROM assistant_limit_carry WHERE session_id=%s", (sid,))
+        assert c.fetchone()["n"] == 0
+    assert spent_today() == pytest.approx(before)
+
+
+async def test_a_delete_whose_child_needs_an_unreadable_identity_still_goes_through(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A coordinator with a Task worker is deleted while the worker's role
+    would need this worker's unreadable device identity: the delete is not
+    blocked, the worker is detached, and the log says its role was not read.
+    A failed database read still rolls back (the test above)."""
+    from app.core import spending_limits
+
+    sid = owner["id"]
+    worker = "worker-of-" + sid
+    database.create_session(worker, owner["profile_id"], title="Worker", parent_session_id=sid,
+                            is_worker=True, hidden=True, target_instance_id=owner_services.assistant_id())
+    unreadable_identity(monkeypatch, worker)
+    with caplog.at_level("WARNING", logger=spending_limits.logger.name):
+        assert database.delete_session(sid)
+    assert database.get_session(sid) is None
+    assert database.get_session(worker)["parent_session_id"] is None
+    assert f"Session {worker}" in caplog.text and "identity could not be read" in caplog.text
+
+
 def next_run(sid: str, runner: str) -> dict[str, Any]:
     """A fresh run lease for the chat (the previous one lapsed, as a wake on
     another pass claims it)."""
