@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { writable } from 'svelte/store';
 import { tick } from 'svelte';
@@ -9,6 +9,10 @@ vi.mock('$lib/services/voiceVideo', () => ({
 }));
 const OFF = { offer: 'available', reason: null, phase: 'off', source: null, stream: null, notice: null };
 video.state = writable({ ...OFF });
+beforeEach(() => {
+	vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+});
+afterEach(() => { vi.unstubAllGlobals(); });
 vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
 const { default: VoiceVideoControls } = await import('./VoiceVideoControls.svelte');
 afterEach(() => { cleanup(); vi.clearAllMocks(); video.state.set({ ...OFF }); video.supported = { camera: true, screen: true }; });
@@ -66,12 +70,20 @@ describe('call video controls', () => {
 	});
 	it('keeps Stop and the notice visible while the call reconnects', async () => {
 		video.state.set({ ...OFF, phase: 'sharing', source: 'camera', stream: { getTracks: () => [] } });
-		render(VoiceVideoControls, { live: false });
+		const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(188);
+		try {
+			render(VoiceVideoControls, { live: false });
+			await tick();
+		} finally {
+			height.mockRestore();
+		}
 		expect(screen.getByRole('button', { name: 'Stop camera' })).toBeTruthy();
 		expect(screen.queryByRole('button', { name: /instead/ })).toBeNull();
 		video.state.set({ ...OFF, offer: 'none', notice: 'Video stopped because the connection dropped.' });
 		await tick();
 		expect(screen.getByRole('alert').textContent).toContain('connection dropped');
+		expect(screen.getByTestId('voice-video').style.minHeight).toBe('188px');
+		expect(screen.queryByLabelText('Preview of your camera')).toBeNull();
 		await fireEvent.click(screen.getByRole('button', { name: 'Dismiss video message' }));
 		expect(video.dismissVideoNotice).toHaveBeenCalledOnce();
 	});

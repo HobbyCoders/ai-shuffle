@@ -24,6 +24,14 @@
 					: ''
 	);
 
+	// Replace a lost preview in place, so an unexpected disconnect doesn't
+	// move the call controls under the pointer. Dismiss or share to resize.
+	let panelHeight = $state(0);
+	let sharedHeight = $state(0);
+	$effect(() => {
+		if (!video.notice) sharedHeight = on ? panelHeight : 0;
+	});
+
 	let preview = $state<HTMLVideoElement>();
 	$effect(() => {
 		const el = preview;
@@ -35,7 +43,8 @@
 </script>
 
 {#if (live && video.offer !== 'none') || video.phase !== 'off' || video.notice}
-	<div class="vv" data-testid="voice-video">
+	<div class="vv" data-testid="voice-video" bind:clientHeight={panelHeight}
+		style:min-height={video.notice && sharedHeight ? `${sharedHeight}px` : undefined}>
 		{#if video.phase !== 'off'}
 			<div class="vv-live" class:confirmed={video.phase === 'sharing'}>
 				{#if on && video.stream}
@@ -79,7 +88,7 @@
 {/if}
 
 <style>
-	.vv { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 100%; max-width: 32rem; }
+	.vv { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; width: 100%; max-width: 32rem; }
 	.vv-live { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--background); max-width: 100%; }
 	.vv-live.confirmed { border-color: var(--destructive); }
 	.vv-preview { display: block; width: auto; height: auto; max-width: min(176px, 60vw); max-height: 132px; border-radius: calc(var(--radius) - 2px); background: var(--muted); object-fit: contain; }

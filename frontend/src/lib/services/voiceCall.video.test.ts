@@ -82,6 +82,21 @@ describe('video on a voice call', () => {
 		expect(camera.stop).toHaveBeenCalled();
 		expect(get(voiceVideoState)).toMatchObject({ offer: 'none', phase: 'off', stream: null });
 	});
+	it('keeps the stop notice when the server stops sharing before announcing a reconnect', async () => {
+		await startCall('owner', { client_secret: 'x', model: 'gpt-live-1.2' });
+		const l = link();
+		await shareCamera(l);
+		latest().video!({ state: 'sharing', source: 'camera', mode: 'native' }, l);
+		latest().video!({ state: 'stopped', source: 'camera' }, l);
+		latest().video!({ state: 'unavailable' }, l);
+		latest().reconnecting!(true);
+		expect(get(voiceVideoState)).toMatchObject({ phase: 'off', stream: null, notice: expect.stringContaining('stopped') });
+		latest().reconnecting!(false);
+		latest().video!(offer, l);
+		expect(get(voiceVideoState).notice).toContain('stopped');
+		await hangup();
+		expect(get(voiceVideoState).notice).toBeNull();
+	});
 	it('a provider renewal stops video but keeps the same audio socket talking', async () => {
 		await startCall('owner', { client_secret: 'x', model: 'gpt-live-1.2' });
 		const l = link();

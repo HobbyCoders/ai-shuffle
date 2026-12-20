@@ -372,7 +372,10 @@ export function endVideo(notice: string | null = null): void {
 	token++;
 	link = null;
 	pendingStops = 0;
-	voiceVideoState.set({ ...INITIAL, notice: wasActive ? notice : null });
+	// Provider renewal can send `stopped` before `reconnecting`. Keep the
+	// existing stop notice through reconnect, but never across a hang-up.
+	const keep = notice && !wasActive ? s.notice : notice;
+	voiceVideoState.set({ ...INITIAL, notice: keep });
 }
 
 /** Clear a shown notice. */
