@@ -33,6 +33,25 @@ def connect(monkeypatch, source, destination):
     return served
 
 
+@pytest.mark.parametrize("enrolled", [False, True])
+async def test_launch_waits_for_admission_and_first_copy(enrolled, monkeypatch):
+    from types import SimpleNamespace
+
+    ctx = SimpleNamespace(bootstrap_state="copying") if enrolled else None
+    monkeypatch.setattr(engine, "cached_context", lambda: ctx)
+
+    async def admission():
+        await asyncio.sleep(0.3)
+        return {"status": "partial", "first_copy": True} if enrolled else {"status": "not_enrolled"}
+
+    monkeypatch.setattr(startup_sync, "_sync", admission)
+    result = await startup_sync.synchronize(launch=True)
+    if enrolled:
+        assert result["first_copy"] is True
+    else:
+        assert result["status"] == "not_enrolled"
+
+
 async def test_desktop_uses_local_copy_while_shared_sync_continues(workers, monkeypatch):
     from app.api.network import desktop_startup_sync
 

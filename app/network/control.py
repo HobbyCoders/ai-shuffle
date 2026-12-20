@@ -100,30 +100,58 @@ inbound_https: contextvars.ContextVar[bool] = contextvars.ContextVar("control_in
 # Client side (the device whose UI is driving)
 # ---------------------------------------------------------------------------
 
-# A peer slower than the UI budget must still be usable on the next read.
-# Only retain late answers, never action results or authorization decisions.
-_panel_reads: dict[tuple, asyncio.Task] = {}
+# Only panel reads use saved answers. Control operations always ask the owner.
+_panel_reads: dict[tuple[str, str], dict] = {}
 
 
-async def panel_read(key: tuple, read, on_late=None):
-    loop = asyncio.get_running_loop()
-    key = (loop, *key)
-    if task := _panel_reads.get(key):
-        return await asyncio.shield(task)
+def forget_panel_read(kind: str, peer_id: str) -> None:
+    _panel_reads.pop((kind, peer_id), None)
 
-    task = _panel_reads[key] = asyncio.create_task(read())
-    waiter = asyncio.shield(task)
 
-    def finished(reply):
-        if reply.cancelled() or reply.exception() is not None or not waiter.cancelled():
-            _panel_reads.pop(key, None)
-        else:
-            loop.call_later(10, _panel_reads.pop, key, None)
-            if on_late:
-                on_late()
+def retain_panel_peers(kind: str, peers: set[str]) -> None:
+    for key in list(_panel_reads):
+        if key[0] == kind and key[1] not in peers:
+            forget_panel_read(*key)
 
-    task.add_done_callback(finished)
-    return await waiter
+
+async def panel_read(kind: str, peer_id: str, read, on_changed=None):
+    """Wait for a first live answer; reuse it only while a refresh runs."""
+    from app.core.project_setup import peer_status_generation
+
+    key = kind, peer_id
+    ctx = engine.cached_context()
+    generation = (ctx.generation if ctx else None, peer_status_generation(peer_id))
+    entry = _panel_reads.get(key)
+    if not entry or entry["ctx"] is not ctx or entry["generation"] != generation:
+        entry = _panel_reads[key] = {"ctx": ctx, "generation": generation, "task": None, "answer": None}
+
+    def check_current():
+        if (entry is not _panel_reads.get(key) or ctx is not engine.cached_context()
+                or generation != (ctx.generation if ctx else None, peer_status_generation(peer_id))):
+            raise RunnerUnreachable("Peer changed during panel read")
+
+    async def refresh():
+        try:
+            answer = await read()
+            check_current()
+            old, entry["answer"] = entry["answer"], answer
+            if on_changed and old is not None and old != answer:
+                on_changed()
+            return answer
+        finally:
+            entry["task"] = None
+
+    if entry["task"] is None:
+        entry["task"] = asyncio.create_task(refresh())
+        # Retrieve a failed refresh even after the panel has returned.
+        entry["task"].add_done_callback(lambda t: None if t.cancelled() else t.exception())
+    task = entry["task"]
+    if entry["answer"] is not None:
+        done, _ = await asyncio.wait({task}, timeout=0.1)
+        if not done:
+            check_current()
+            return entry["answer"]
+    return await asyncio.shield(task)
 
 
 def owner_of(session_row: Dict[str, Any]) -> Optional[str]:

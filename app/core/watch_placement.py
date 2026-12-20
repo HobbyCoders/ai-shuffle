@@ -16,9 +16,8 @@ from app.db.async_database import run_sync
 from app.network import control, runners
 
 PREFERENCE = "watch_preferred_worker"
-# One budget across all peers; the panel can also use their synced directories.
 PEER_LIST_CONCURRENCY = 4
-PEER_LIST_TIMEOUT_SECONDS = 0.1
+PEER_LIST_TIMEOUT_SECONDS = 5.0
 
 
 def resolve(requested: str | None = None) -> str:
@@ -81,7 +80,10 @@ def local(worker_id: str) -> bool:
 async def call(worker_id: str, operation: str, **body: Any) -> dict[str, Any]:
     if local(worker_id):
         return await handle(dict(body, operation=operation), "local")
-    return await control.call(worker_id, "watches", dict(body, operation=operation))
+    result = await control.call(worker_id, "watches", dict(body, operation=operation))
+    if operation in ("create", "replace", "status", "export", "import", "complete"):
+        control.forget_panel_read("watches", worker_id)
+    return result
 
 
 def publish() -> None:
@@ -114,32 +116,37 @@ def cached_rows() -> list[dict[str, Any]]:
 
 
 async def rows(timeout: float | None = None) -> list[dict[str, Any]]:
-    """Use a shared deadline for the panel, no extra bound on control lookups."""
+    """Bound each panel read; control lookups always wait for live data."""
     from app.core.watches import panel_rows
 
     directory = await run_sync(runners.directory)
-    members = {peer["id"] for peer in directory["runners"] if not peer["is_self"]}
+    members = {peer["id"] for peer in directory["runners"] if not peer["is_self"] and peer.get("approved", True)}
     result = [row for row in await run_sync(cached_rows)
               if row["placement_device_id"] in members]
     device = directory.get("self_device_id") or await run_sync(canonical, assistant_id())
     result.extend(dict(row, placement_device_id=device) for row in await run_sync(panel_rows))
-    peers = [peer["id"] for peer in directory["runners"] if not peer["is_self"] and peer["online"]]
+    peers = [peer["id"] for peer in directory["runners"] if peer["id"] in members and peer["online"]]
+    control.retain_panel_peers("watches", set(peers))
     semaphore = asyncio.Semaphore(PEER_LIST_CONCURRENCY)
 
-    expires = asyncio.get_running_loop().time() + timeout if timeout is not None else None
-
     async def listing(peer_id: str) -> dict[str, Any] | None:
-        # A single panel deadline includes time waiting for a slot.
-        deadline = asyncio.timeout_at(expires)
+        async def fetch():
+            async with semaphore:
+                deadline = asyncio.timeout(timeout)
+                try:
+                    async with deadline:
+                        return await call(peer_id, "list")
+                except TimeoutError:
+                    if not deadline.expired():
+                        raise
+                    raise control.RunnerUnreachable("Watch list timed out") from None
+
         try:
-            async with deadline, semaphore:
-                return await call(peer_id, "list")
+            if timeout is None:
+                return await fetch()
+            return await control.panel_read("watches", peer_id, fetch)
         except control.RunnerUnreachable:
             return None  # keep this peer's synced rows
-        except TimeoutError:
-            if not deadline.expired():
-                raise
-            return None
 
     # Ask the peers at once; apply their answers in directory order. Any other
     # error still fails the listing, the first peer's in that order.

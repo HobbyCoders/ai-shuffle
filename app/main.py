@@ -787,13 +787,15 @@ class _PathRouter(APIRouter):
             default_response_class=router.default_response_class,
             generate_unique_id_function=router.generate_unique_id_function,
         )
+        self.routes = router.routes
+        self._path_count = len(self.routes)
         # Only literal prefixes are safe to reject. Nested includes without
         # their own path still have at least the parent router's prefix.
         self._prefixes = tuple({getattr(route, "path", router.prefix).partition("{")[0]
                                 for route in self.routes})
 
     def matches(self, scope):
-        if not get_route_path(scope).startswith(self._prefixes):
+        if len(self.routes) == self._path_count and not get_route_path(scope).startswith(self._prefixes):
             return Match.NONE, {}
         return super().matches(scope)
 

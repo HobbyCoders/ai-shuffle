@@ -64,19 +64,7 @@ async def catalog(runner_id: str) -> list[str]:
     ctx = engine.context()
     target = await run_sync(device_id, runner_id)
     if ctx and target != ctx.device_id:
-        from app.core.project_setup import peer_status_generation
-
-        generation = peer_status_generation(target)
-
-        def refresh():
-            from app.core.global_events import global_events
-            if peer_status_generation(target) == generation:
-                for kind in ("admin", "api_user", "account", "paired"):
-                    global_events.resources_changed("projects", user_type=kind)
-
-        key = ("git-catalog", ctx.network_id, ctx.generation, target, generation)
-        answer = await control.panel_read(key, lambda: control.call(target, "git-catalog", {}), refresh)
-        return answer["project_ids"]
+        return (await control.call(target, "git-catalog", {}))["project_ids"]
     return await run_sync(checkouts.eligible_base_project_ids, settings.effective_instance_id)
 
 

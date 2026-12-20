@@ -522,18 +522,64 @@ async def test_panel_bound_skips_a_silent_peer_and_concurrency_is_capped(
 
 
 @pytest.mark.asyncio
-async def test_panel_reads_the_directory_only_once(monkeypatch: MonkeyPatch) -> None:
-    from unittest.mock import Mock
+async def test_slow_peer_preserves_full_watch_rows_until_removed(monkeypatch: MonkeyPatch) -> None:
+    import asyncio
 
-    monkeypatch.setattr(placement, "cached_rows", lambda: [])
-    monkeypatch.setattr(watches, "panel_rows", lambda: [{"id": "local"}])
-    directory = Mock(return_value={"self_device_id": "dev_self", "runners": [
-        {"id": "dev_self", "online": True, "is_self": True},
-    ]})
-    monkeypatch.setattr(runners, "directory", directory)
-    listed = await placement.rows(placement.PEER_LIST_TIMEOUT_SECONDS)
-    assert listed == [{"id": "local", "placement_device_id": "dev_self"}]
-    assert directory.call_count <= 1
+    peer_directory(monkeypatch, ["peer"], cached=[{"id": "w", "placement_device_id": "peer"}])
+    live = {"id": "w", "creating_session_id": "only-this-chat", "next_check_at": "later", "duty": {}}
+    refreshed = asyncio.Event()
+    calls = 0
+
+    async def listing(device, operation):
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.3)
+        if calls == 1:
+            return {"watches": [live]}
+        refreshed.set()
+        return {"watches": []}
+
+    monkeypatch.setattr(placement, "call", listing)
+    for _ in range(2):
+        assert await placement.rows(timeout=5) == [{**live, "placement_device_id": "peer"}]
+    await asyncio.wait_for(refreshed.wait(), timeout=5)
+    peer_directory(monkeypatch, [], cached=[])
+    assert await placement.rows(timeout=5) == []
+    assert ("watches", "peer") not in control._panel_reads
+
+
+@pytest.mark.asyncio
+async def test_watch_write_drops_old_answer_and_hung_refresh_expires(monkeypatch: MonkeyPatch) -> None:
+    import asyncio
+
+    peer_directory(monkeypatch, ["peer"], cached=[])
+    monkeypatch.setattr(placement, "local", lambda device: False)
+    cancelled = asyncio.Event()
+    state = "active"
+    calls = 0
+
+    async def remote(device, action, body):
+        nonlocal state, calls
+        if body["operation"] == "status":
+            state = body["status"]
+            return {}
+        calls += 1
+        if calls == 2:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+        if calls == 3:
+            await asyncio.sleep(0.3)
+        return {"watches": [{"id": "w", "status": state}]}
+
+    monkeypatch.setattr(control, "call", remote)
+    for _ in range(2):
+        assert (await placement.rows(timeout=0.3))[0]["status"] == "active"
+    await asyncio.wait_for(cancelled.wait(), timeout=5)
+    await placement.call("peer", "status", status="paused")
+    assert (await placement.rows(timeout=5))[0]["status"] == "paused"
+    assert calls == 3
 
 
 @pytest.mark.asyncio
