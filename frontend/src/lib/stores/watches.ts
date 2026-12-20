@@ -68,6 +68,7 @@ const state = writable<WatchesState>({ ...EMPTY });
 let inflight: Promise<void> | null = null;
 let users = 0;
 let timer: ReturnType<typeof setInterval> | null = null;
+let expireRows: ReturnType<typeof setTimeout> | undefined;
 
 function refresh(): Promise<void> {
 	if (inflight) return inflight;
@@ -96,6 +97,7 @@ function onVisibility() {
 function track(): () => void {
 	users += 1;
 	if (users === 1) {
+		clearTimeout(expireRows);
 		void refresh();
 		timer = setInterval(() => {
 			if (visible()) void refresh();
@@ -110,6 +112,10 @@ function track(): () => void {
 		if (users === 0) {
 			if (timer !== null) clearInterval(timer);
 			timer = null;
+			// A later mount must not offer stale controls before its first reply.
+			expireRows = setTimeout(() => {
+				state.update((s) => ({ ...s, list: [], loaded: false, fetched: false, error: false }));
+			}, WATCH_POLL_MS);
 			if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
 		}
 	};
@@ -249,6 +255,7 @@ export const watches = {
 
 /** Test hook: forget everything between cases. */
 export function __resetWatches() {
+	clearTimeout(expireRows);
 	if (timer !== null) clearInterval(timer);
 	timer = null;
 	users = 0;

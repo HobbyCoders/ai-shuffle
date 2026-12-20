@@ -21,6 +21,21 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe('watches store', () => {
+	it('does not show a previous status while reopening after a missed poll', async () => {
+		const close = watches.track();
+		await watches.refresh();
+		expect(get(watches).list[0].status).toBe('active');
+		close();
+		await vi.advanceTimersByTimeAsync(40_000);
+		api.listWatches.mockResolvedValue(listing([row('a', 'paused')]));
+		const release = watches.track();
+		expect(get(watches).list).toEqual([]);
+		await watches.refresh();
+		expect(get(watches).list[0].status).toBe('paused');
+		expect(api.listWatches).toHaveBeenCalledTimes(2);
+		release();
+	});
+
 	it('keeps the last list and flags an error when a refresh fails', async () => {
 		await watches.refresh();
 		api.listWatches.mockRejectedValueOnce(new Error('offline'));

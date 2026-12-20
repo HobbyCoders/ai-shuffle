@@ -925,9 +925,8 @@ def tools(session_id: str) -> list[Any]:
         await run_sync(owner_session, session_id)
         from app.core.watch_placement import PEER_LIST_TIMEOUT_SECONDS, rows
 
-        # Read-only, so it takes the panel's per-peer bound and cached rows;
-        # Pause/Stop/Move keep waiting for the live row.
-        return wrap(await rows(PEER_LIST_TIMEOUT_SECONDS))
+        # A tool result has no later poll to correct it. Keep the per-peer bound.
+        return wrap(await rows(PEER_LIST_TIMEOUT_SECONDS, fresh=True))
 
     result = [create, listing]
     for name, status in [("PauseWatch", "paused"), ("StopWatch", "stopped")]:

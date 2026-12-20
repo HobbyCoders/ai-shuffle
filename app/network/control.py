@@ -114,30 +114,40 @@ def retain_panel_peers(kind: str, peers: set[str]) -> None:
             forget_panel_read(*key)
 
 
-async def panel_read(kind: str, peer_id: str, read, on_changed=None):
-    """Wait for a first live answer; reuse it only while a refresh runs."""
+async def panel_read(kind: str, peer_id: str, read, on_changed=None, *, max_age=None, revision=None):
+    """Reuse a current live answer only while another read is in progress."""
     from app.core.project_setup import peer_status_generation
 
+    def generation():
+        # Routine context reloads preserve the same network and device.
+        ctx = engine.cached_context()
+        network = ctx and (ctx.network_id, ctx.device_id, ctx.identity.incarnation, ctx.generation)
+        return network, peer_status_generation(peer_id)
+
     key = kind, peer_id
-    ctx = engine.cached_context()
-    generation = (ctx.generation if ctx else None, peer_status_generation(peer_id))
     entry = _panel_reads.get(key)
-    if not entry or entry["ctx"] is not ctx or entry["generation"] != generation:
-        entry = _panel_reads[key] = {"ctx": ctx, "generation": generation, "task": None, "answer": None}
+    current = generation()
+    if not entry or entry["generation"] != current:
+        entry = _panel_reads[key] = {"generation": current, "task": None, "answer": None}
 
     def check_current():
-        if (entry is not _panel_reads.get(key) or ctx is not engine.cached_context()
-                or generation != (ctx.generation if ctx else None, peer_status_generation(peer_id))):
+        if entry is not _panel_reads.get(key) or generation() != current:
             raise RunnerUnreachable("Peer changed during panel read")
+
+    clock = asyncio.get_running_loop().time
 
     async def refresh():
         try:
             answer = await read()
             check_current()
             old, entry["answer"] = entry["answer"], answer
+            entry["answered_at"], entry["revision"] = clock(), revision
             if on_changed and old is not None and old != answer:
                 on_changed()
             return answer
+        except BaseException:
+            entry["answer"] = None
+            raise
         finally:
             entry["task"] = None
 
@@ -146,7 +156,8 @@ async def panel_read(kind: str, peer_id: str, read, on_changed=None):
         # Retrieve a failed refresh even after the panel has returned.
         entry["task"].add_done_callback(lambda t: None if t.cancelled() else t.exception())
     task = entry["task"]
-    if entry["answer"] is not None:
+    if (entry["answer"] is not None and entry["revision"] == revision
+            and (max_age is None or clock() - entry["answered_at"] < max_age)):
         done, _ = await asyncio.wait({task}, timeout=0.1)
         if not done:
             check_current()
