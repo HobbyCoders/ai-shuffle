@@ -199,16 +199,18 @@ async def test_takeover_needs_person_entered_correction(chat, tmp_path, monkeypa
     assert permit.paused and "chat" in talk_control.overlay_state()["response"]
     row = {"source": "user", "id": "correct", "prompt": "Use red instead"}
     assert chat.runtime._steer_refusal(row, guarded_now=False)
-    talk_control.delivered(chat.runtime, row["id"])
+    talk_control.delivered(chat.runtime, row["id"], row=row)
     assert permit.paused
     row["payload"] = {"person_entered": True}
     assert not chat.runtime._steer_refusal(row, guarded_now=False)
-    talk_control.delivered(chat.runtime, row["id"], typed=True)
+    talk_control.delivered(chat.runtime, "other", row=row)
+    assert permit.paused
+    talk_control.delivered(chat.runtime, row["id"], row=row)
     assert not permit.paused and permit.call.need_view
     result = await chat.tools["computer_batch"]({"app": "Notepad", "actions": []})
     assert not result.get("isError"), result
     abort.stop_active()
-    talk_control.delivered(chat.runtime, "late", typed=True)
+    talk_control.delivered(chat.runtime, row["id"], row=row)
     assert permit.paused
 
 

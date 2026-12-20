@@ -404,31 +404,36 @@ def current(session_id: str | None) -> Permit | None:
     return getattr(get_live_runtime(session_id), "talk_permit", None)
 
 
-def _typed_correction(permit):
+def _typed_correction(permit, row_id, row):
+    # Inspect the already-loaded queue row only for a live desktop task.
     # Never let an unrelated row clear a voice handoff, speech pause or Stop.
-    return bool(permit and _call and _call.task and _call.running is permit
-                and _call.last_stop < 0 and not permit.awaiting_speech)
+    if not (permit and _call and _call.task and _call.running is permit
+            and _call.last_stop < 0 and not permit.awaiting_speech):
+        return False
+    from app.db.turns import person_entered
+
+    return bool(row and row.get("id") == row_id and person_entered(row))
 
 
-def separate(runtime, row_id: str, *, typed=False) -> bool:
+def separate(runtime, row_id: str, *, row=None) -> bool:
     """Only a user-entered correction can join a task without a call handoff."""
     with _lock:
         permit = getattr(runtime, "talk_permit", None)
         queued = _call if _call and row_id in _call.pending else None
-        if typed and _typed_correction(permit):
+        if _typed_correction(permit, row_id, row):
             return False
         if permit:
             return permit.call is not queued or permit.call.running is not permit
         return queued is not None
 
 
-def delivered(runtime, row_id: str, *, typed=False) -> None:
+def delivered(runtime, row_id: str, *, row=None) -> None:
     with _lock:
         permit = getattr(runtime, "talk_permit", None)
         if not permit or not _call or _call.running is not permit:
             return
         revision = _call.pending.pop(row_id, None)
-        if revision is None and typed and _typed_correction(permit):
+        if revision is None and _typed_correction(permit, row_id, row):
             _call.revision += 1
             revision = _call.revision
             _call.hold_revision = -1
