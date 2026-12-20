@@ -134,6 +134,11 @@
     "reason": "Mark agent children with the managing worker identity",
     "base_settings": false
   },
+  "AI_SHUFFLE_PERF_ASSET_CACHE": {
+    "kind": "internal",
+    "reason": "Default-on rollback switch for the year-long Cache-Control header on content-hashed UI files (_app/immutable/); 0/false/off/no sends the previous headers. It cannot revoke files a browser already cached.",
+    "base_settings": false
+  },
   "AI_SHUFFLE_PERF_BRIDGE_DEFER": {
     "kind": "internal",
     "reason": "Temporary legacy behaviour reader; DEFAULT migration deferred: Defer non-core bridge tools behind tool discovery",

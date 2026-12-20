@@ -1,7 +1,7 @@
 // node --test scripts/perf/stats.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizePath } from './journeys.mjs';
+import { normalizePath, parseArgs as journeyArgs } from './journeys.mjs';
 import { parseArgs } from './chat-journeys.mjs';
 import { main as startupMain } from './startup-repeat.mjs';
 
@@ -19,6 +19,22 @@ test('CLI cannot accept access URLs/files and rejects invalid measurement counts
 		'--small', 'local-1', '--runs', '1', '--out', '/tmp/result.json', '--field']);
 	assert.equal(args.field, true);
 	assert.equal(args.remote, 'remote-1,remote-2');
+});
+
+test('journey --platform measures only the launch cells it labels', () => {
+	assert.equal(journeyArgs(['--journeys', 'launch', '--platform', 'mobile', '--runs', '3']).platform, 'mobile');
+	assert.throws(() => journeyArgs(['--journeys', 'launch', '--platform', 'phone']), /platform must be desktop or mobile/);
+	// The default journeys include open, which would run the desktop shell unthrottled.
+	assert.throws(() => journeyArgs(['--platform', 'mobile']), /only --journeys launch; drop --journeys launch,open/);
+	for (const extra of [['--probe', 'launch.mobile.cold'], ['--small', 's1'], ['--large', 'l1'], ['--other', 'o1'],
+		['--viewport', '390x844'], ['--sends', '1'], ['--sendSession', 'x'], ['--probePaths', '/api/v1/x']]) {
+		assert.throws(() => journeyArgs(['--journeys', 'launch', '--platform', 'mobile', ...extra]),
+			new RegExp(`drop ${extra[0]}`), extra[0]);
+	}
+	assert.throws(() => journeyArgs(['--journeys', 'launch,open', '--platform', 'desktop', '--small', 's1']),
+		/drop --journeys launch,open, --small/);
+	// Without --platform nothing changes.
+	assert.equal(journeyArgs(['--probe', 'launch.deeplink.cold', '--small', 's1']).probe, 'launch.deeplink.cold');
 });
 
 test('normalizePath groups ids, project git paths and hashed assets', () => {

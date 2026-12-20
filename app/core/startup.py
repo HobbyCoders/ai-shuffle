@@ -26,6 +26,47 @@ logger = logging.getLogger(__name__)
 PR_SET_DUMPABLE = 4
 
 
+def process_age_ms() -> float | None:
+    """Milliseconds since this process was spawned (Linux), else None."""
+    try:
+        with open("/proc/self/stat", encoding="ascii") as handle:
+            # Field 22 (starttime, clock ticks since boot) follows the ")"-ended name.
+            started = int(handle.read().rsplit(")", 1)[1].split()[19])
+        with open("/proc/uptime", encoding="ascii") as handle:
+            uptime = float(handle.read().split()[0])
+        return max(0.0, (uptime - started / os.sysconf("SC_CLK_TCK")) * 1000)
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+class StartupClock:
+    """Wall-clock phases of one app start, logged once as ``perf.app_startup``.
+
+    Content-free: phase names and milliseconds only. ``spawn_to_lifespan_ms``
+    covers interpreter start and importing ``app.main`` (Linux only).
+    """
+
+    def __init__(self, clock=time.perf_counter):
+        self._clock = clock
+        self._start = self._last = clock()
+        self._spawn_ms = process_age_ms()
+        self.phases: list[tuple[str, float]] = []
+
+    def mark(self, phase: str) -> None:
+        now = self._clock()
+        self.phases.append((phase, (now - self._last) * 1000))
+        self._last = now
+
+    def line(self) -> str:
+        total = (self._last - self._start) * 1000
+        spawn = "" if self._spawn_ms is None else f" spawn_to_lifespan_ms={self._spawn_ms:.0f}"
+        phases = " ".join(f"{name}={ms:.0f}" for name, ms in self.phases)
+        return f"perf.app_startup lifespan_ms={total:.0f}{spawn} modules={len(sys.modules)} {phases}"
+
+    def log(self) -> None:
+        logger.info(self.line())
+
+
 def harden_process_introspection(*, force: bool = False) -> bool:
     """Make this process non-dumpable on Linux; True when it now is.
 
