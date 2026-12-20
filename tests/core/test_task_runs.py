@@ -1727,3 +1727,87 @@ async def test_a_remote_receipt_in_a_chat_whose_role_needs_no_identity_waits_on_
         device["device"] = "dev-new"
     device["readable"] = True
     assert carried_now() == pytest.approx(0.4 if restored == "device A" else 0.0)
+
+
+@pytest.mark.parametrize("restored", ["device A", "device B"])
+@pytest.mark.parametrize("action", ["clear", "delete"])
+async def test_an_inaccessible_identity_file_defers_a_removal_like_a_missing_one(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch, restored: str, action: str,
+) -> None:
+    """R12 S7. An enrolled worker restarted with its identity file
+    inaccessible (a controlled PermissionError at the file read; no real
+    credentials) and no cached context. Reading the device id raises the
+    identity error the rest of the app already expects, so clearing or
+    deleting an automation chat with a $0.40 remote receipt goes through,
+    keeps the receipt waiting on device A, counts it (high) while unreadable,
+    and settles it once the id is back: $0.40 as A, $0 as B."""
+    from app.db import watch_delivery
+    from app.network import engine, identity, runners
+
+    sid = "automation-" + owner["id"]
+    database.create_session(sid, owner["profile_id"], title="Automation chat", automation_id="auto-1",
+                            target_instance_id=owner_services.assistant_id())
+    owned_by(OWN_DEVICE, sid)
+    receipt = "remote-event-" + sid
+    watch_delivery.receive(receipt, "dev-peer", {"event": "remote"})
+    turn = turns.enqueue_turn(sid, "watch", prompt="remote", profile_id=owner["profile_id"], command_id=receipt)
+    _turn, run = attempt(sid, turn["id"], "runner-remote", call(0.4))
+    restart(run)
+    monkeypatch.setattr(engine, "_context", None)
+    monkeypatch.setattr(identity, "_cached", None)
+    monkeypatch.setattr(engine.store, "get_state", lambda _conn=None: {"network_id": "net-enrolled"})
+
+    def denied(path: Any) -> Any:
+        raise PermissionError(13, "Permission denied", str(path))
+
+    with monkeypatch.context() as outage:
+        outage.setattr(identity, "_read", denied)
+        with pytest.raises(identity.IdentityError):
+            runners.self_device_id()
+        if action == "clear":
+            database.clear_session_conversation(sid)
+        else:
+            assert database.delete_session(sid)
+        assert [(row["cost_usd"], row["pending_owner_device"], row["pending_if_ours"])
+                for row in carry_rows(sid)] == [(0.4, OWN_DEVICE, True)]
+        assert carried_now() == pytest.approx(0.4)  # Unreadable: the upper bound, no error.
+    device = device_id_state(monkeypatch)
+    if restored == "device B":
+        device["device"] = "dev-new"
+    assert carried_now() == pytest.approx(0.4 if restored == "device A" else 0.0)
+
+
+async def test_a_transient_failure_reading_the_identity_file_still_rolls_a_clear_back(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch,
+) -> None:
+    """Only an inaccessible identity file reads as an unreadable identity: a
+    timeout at the same read is not caught, the clear raises and removes
+    nothing, so no spend is kept on a guess."""
+    from app.db import watch_delivery
+    from app.network import engine, identity
+
+    sid = "automation-" + owner["id"]
+    database.create_session(sid, owner["profile_id"], title="Automation chat", automation_id="auto-1",
+                            target_instance_id=owner_services.assistant_id())
+    owned_by(OWN_DEVICE, sid)
+    receipt = "remote-event-" + sid
+    watch_delivery.receive(receipt, "dev-peer", {"event": "remote"})
+    turn = turns.enqueue_turn(sid, "watch", prompt="remote", profile_id=owner["profile_id"], command_id=receipt)
+    _turn, run = attempt(sid, turn["id"], "runner-remote", call(0.4))
+    restart(run)
+    monkeypatch.setattr(engine, "_context", None)
+    monkeypatch.setattr(identity, "_cached", None)
+    monkeypatch.setattr(engine.store, "get_state", lambda _conn=None: {"network_id": "net-enrolled"})
+
+    def slow(path: Any) -> Any:
+        raise TimeoutError("identity file read timed out")
+
+    monkeypatch.setattr(identity, "_read", slow)
+    with pytest.raises(TimeoutError):
+        database.clear_session_conversation(sid)
+    assert carry_rows(sid) == []
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT COUNT(*) AS n FROM session_events WHERE session_id=%s AND event_type='turn.usage'",
+                  (sid,))
+        assert c.fetchone()["n"] == 1  # Nothing was cleared.
