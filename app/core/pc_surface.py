@@ -35,7 +35,8 @@ BATCH_HELP = (
     "The final screenshot (or UI tree) follows input, not necessarily its visible effect. "
     "After new speech or takeover, observe again before input. Check completed_actions; never replay uncertain input. "
     "Only with actions=[] and app empty: question asks in the pill and waits for speech; state pauses or "
-    "records completion. queued lists remaining tasks, not actions. To point things out, send mark alone "
+    "records completion. queued=[] keeps remaining tasks. Replace the list or send state=done with "
+    "queued=[] to clear it on cancellation or completion. To point things out, send mark alone "
     "with screenshot_id and points in screenshot pixels: ring (1), arrow (tail, tip), stroke (2-64), "
     "or clear. Each mark replaces the last. No secrets in public notes."
 )

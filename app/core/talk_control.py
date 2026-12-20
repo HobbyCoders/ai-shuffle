@@ -236,6 +236,11 @@ class Permit:
         with _lock:
             if self.paused:
                 return
+            if delta.strip() and self.call.checkpoint.get("state") == "waiting":
+                # A new reply supersedes the question. Keep unfinished work
+                # paused, but don't show the old question on the next sound.
+                self.call.checkpoint["state"] = "paused"
+                self.call.checkpoint.pop("reason", None)
             if index is None or index != self._caption_block:
                 self._caption_block = index
                 self.call.response = ""

@@ -168,6 +168,7 @@ async def test_native_call_keeps_target_across_two_requests(desktop, monkeypatch
                 assert len(json.dumps(body["tools"])) < 14000
                 batch = wire[pc_surface.BATCH]
                 assert "duration_ms" in batch["description"]
+                assert "queued=[] keeps" in batch["description"] and "state=done" in batch["description"]
                 steps = batch["parameters"]["properties"]["actions"]
                 assert steps["maxItems"] == 12
                 assert steps["items"]["properties"]["duration_ms"]["maximum"] == 5000

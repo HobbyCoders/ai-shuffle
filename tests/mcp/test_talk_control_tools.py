@@ -177,6 +177,19 @@ async def test_pill_question_before_target_pauses_until_answer(pc, direct, call)
     assert not talk_control.overlay_state()["sticky"]
 
 
+async def test_answered_pill_question_cannot_reappear_on_later_speech(pc, direct, call):
+    permit = call.lease
+    assert not (await direct({"question": "Which heading?", "actions": []})).get("isError")
+    permit.call.pause()
+    permit.call.continue_work(1)
+    permit.heard(1)
+    permit.caption(1, "It's noon.")
+    assert talk_control.overlay_state()["response"] == "It's noon."
+    permit.call.pause()
+    assert not talk_control.overlay_state()["sticky"]
+    assert not talk_control.overlay_state()["response"]
+
+
 async def test_guidance_never_bundles_input_or_invents_permission(pc, direct, call):
     for special in [{"question": "Where?"}, {"state": "paused"}, {"mark": {"kind": "clear"}},
                     {"queued": "not a list"}]:
@@ -315,6 +328,8 @@ async def test_empty_queue_padding_keeps_unfinished_work_until_done(pc, direct, 
     assert permit.context_note()["queued"] == ["Check layout"]
     assert not (await direct(empty | {"state": "done"})).get("isError")
     assert not permit.context_note().get("queued")
+    assert not (await direct(empty | {"progress": "Continuing with the first page"})).get("isError")
+    assert permit.context_note() == {"state": "active", "progress": "Continuing with the first page"}
 
 
 async def test_filled_optional_fields_from_direct_provider(pc, direct, call):
