@@ -105,6 +105,7 @@ class Lease:
         self.hold_revision = -1
         self.checkpoint = {}
         self.mark = None
+        self.pointer = None
         self.need_view = False
         self.feed = None
 
@@ -116,7 +117,7 @@ class Lease:
                 return
             if revision not in self.pending.values() and not (self.running and self.running.revision == revision):
                 return  # Idle guidance is for the caller to follow with their pointer.
-            self.mark = None
+            self.mark = self.pointer = None
             self.hold_revision = revision
             self.need_view = True
             self.checkpoint.update(state="paused", reason="User took over; await spoken directions.")
@@ -149,7 +150,7 @@ class Lease:
             if self is not _call:
                 return
             self.revision += 1
-            self.mark = None
+            self.mark = self.pointer = None
             self.need_view = self.direct and bool(self.apps)
             self.response = ""
             running = self.running is not None
@@ -169,7 +170,7 @@ class Lease:
             if self is not _call:
                 return
             _call = None
-            self.mark = None
+            self.mark = self.pointer = None
             self.checkpoint.clear()
             self.apps.clear()
             self.pending.clear()
@@ -190,6 +191,11 @@ class Permit:
         self.observed_revision = None
         self._caption_block = None
 
+    def show_pointer(self, pointer) -> None:
+        with _lock:
+            if not self.paused:
+                self.call.pointer = pointer
+
     def guide(self, args: dict, mark=None) -> None:
         """Only validated, public notes. Never resume queued actions from these."""
         with _lock:
@@ -197,6 +203,8 @@ class Permit:
                 raise abort.Aborted()
             call = self.call
             call.mark = mark
+            if "mark" in args or "question" in args or args.get("state") == "paused":
+                call.pointer = None
             state = args.get("state", "active")
             question = args.get("question", "").strip()
             progress = args.get("progress", "").strip()[:120]
@@ -378,6 +386,7 @@ def overlay_state() -> dict | None:
             response = call.checkpoint["reason"]
             sticky = True
         return {"session_id": call.session_id, "status": status, "mark": call.mark, "sticky": sticky,
+                "pointer": call.pointer,
                 "response": response, "response_at": call.response_at, "pc_audio": call.pc_audio}
 
 
@@ -389,7 +398,7 @@ def stop(reason: str) -> None:
             return
         call.revision += 1
         call.last_stop = call.revision
-        call.mark = None
+        call.mark = call.pointer = None
         call.checkpoint.clear()
         call.need_view = False
         call.response = ""
