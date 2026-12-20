@@ -2329,6 +2329,11 @@
     "reason": "Dev-loop launcher's loopback fake realtime voice provider; voice calls use it only for a bare loopback ws:// URL on a launcher-marked disposable preview data directory, never inherited from the worker",
     "base_settings": false
   },
+  "SHUFFLE_DEV_FAKE_VOICE_RTC_URL": {
+    "kind": "internal",
+    "reason": "Dev-loop launcher's loopback fake GPT Live WebRTC answerer; GPT-Live-1.2 calls post to it only for a bare loopback http:// URL on a launcher-marked disposable preview data directory, and a dev instance without it never uses WebRTC, never inherited from the worker",
+    "base_settings": false
+  },
   "SHUFFLE_DEV_REMOTES_DIR": {
     "kind": "internal",
     "reason": "Dev-loop two-worker launcher's shared directory for the seed's bare git remotes, outside both disposable workspaces so the second worker can clone them; never inherited from the worker",

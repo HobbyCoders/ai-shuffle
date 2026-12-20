@@ -694,6 +694,16 @@ class VoiceStream:
         self.remote_owner: str | None = None
         # One id per call for the forwarded requests' command ids.
         self.call_key = uuid.uuid4().hex[:12]
+        # Live video input (app.core.voice_video): GPT-Live-1.2 engines only,
+        # None (no video events at all) for every older engine. This plain
+        # socket cannot carry video; LiveRtcVoiceStream replaces it.
+        from app.core import voice_video
+        from app.core.voice_models import CODEX_12_MODEL, LIVE_12_MODEL
+        self.video: voice_video.VideoChannel | None = None
+        if config.get("model") == LIVE_12_MODEL:
+            self.video = voice_video.VideoChannel(self, unavailable=voice_video.UNAVAILABLE_RUNTIME)
+        elif config.get("model") == CODEX_12_MODEL:
+            self.video = voice_video.VideoChannel(self, unavailable=voice_video.UNAVAILABLE_SUBSCRIPTION)
 
     @property
     def is_live(self):
@@ -1382,10 +1392,22 @@ class VoiceStream:
     async def receive_text(self, raw: str):
         """Admit user input only, never browser-supplied provider/tool events."""
         import re
+
+        from app.core.voice_video import MAX_FRAME_MESSAGE_BYTES
         # JSON escaping may expand each text byte to a six-byte \uXXXX escape.
-        if len(raw.encode("utf-8")) > MAX_TEXT_BYTES * 6 + MAX_TEXT_UPLOAD_BYTES + 512:
+        size = len(raw.encode("utf-8"))
+        oversized = size > MAX_TEXT_BYTES * 6 + MAX_TEXT_UPLOAD_BYTES + 512
+        # Only a video frame may be larger, and only on a call that has video.
+        if oversized and (self.video is None or size > MAX_FRAME_MESSAGE_BYTES):
             raise ValueError("Voice text frame is too large.")
         event = json.loads(raw)
+        if isinstance(event, dict) and isinstance(event.get("type"), str) and event["type"].startswith("video."):
+            # Engines without video ignore these, as an older server would.
+            if self.video is not None:
+                await self.video.handle(event)
+            return
+        if oversized:
+            raise ValueError("Voice text frame is too large.")
         if (isinstance(event, dict) and set(event) == {"type", "enabled"}
                 and event["type"] == "pc_audio" and isinstance(event["enabled"], bool)
                 and getattr(self.lease, "direct", False)):
@@ -1762,6 +1784,9 @@ class VoiceStream:
         Raises VoiceConnectionLost when every attempt fails. Returns early,
         without a new session, when the call is hung up meanwhile.
         """
+        if self.video is not None:
+            # Video never carries over to a new provider session on its own.
+            await self.video.suspend()
         old, self.upstream = self.upstream, None
         self.connected = False
         self.restoring = True
@@ -1826,6 +1851,8 @@ class VoiceStream:
                 if announced:
                     await self.tell_browser("live")
                 await self.send_held()
+                if self.video is not None:
+                    await self.video.announce()  # Shared again only if the caller chooses.
                 return
             raise VoiceConnectionLost("Every reconnect attempt failed.") from self.last_drop
         finally:
@@ -1912,6 +1939,8 @@ class VoiceStream:
                 if not self.remote_owner:
                     await run_sync(database.set_session_active, self.session_id, True)
                 await self.emit({"type": "ready", "model": self.config["model"], "sample_rate": 24000})
+                if self.video is not None:
+                    await self.video.announce()
                 tasks = [asyncio.create_task(self.receive_browser()), asyncio.create_task(self.checkpoint()),
                          asyncio.create_task(self.health())]
                 if self.progress is not None:
@@ -1983,6 +2012,8 @@ class VoiceStream:
                 pass  # The browser leg is gone as well; nobody is left to tell.
         finally:
             self.revoke_control()
+            if self.video is not None:
+                self.video.close()
             try:
                 if self.approval_task is not None:
                     provider.append(self.approval_task)

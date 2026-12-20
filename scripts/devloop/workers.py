@@ -108,6 +108,7 @@ def worker_environment(args: argparse.Namespace, directory: Path, index: int,
     protected = port()
     vite = None if args.no_vite else port(pinned(args.vite_port))
     extra = {"SHUFFLE_DEV_FAKE_AI_URL": fake.url, "SHUFFLE_DEV_FAKE_VOICE_URL": fake_voice.url,
+             **({"SHUFFLE_DEV_FAKE_VOICE_RTC_URL": fake_voice.rtc_url} if getattr(fake_voice, "rtc_url", None) else {}),
              "SHUFFLE_DEV_VOICE_ENGINE": args.voice_engine,
              "SHUFFLE_DEV_ACCESS_FILE": str(directory / "access.json"),
              "SHUFFLE_DEV_SEED_FILE": str(directory / "seed.json"),
@@ -241,7 +242,8 @@ def up_workers(args: argparse.Namespace) -> int:
                 fake = FakeAI(log_path=directory / "fake-ai-requests.jsonl",
                               latency_ms=args.latency_ms, tps=args.tps, models=DEV_MODELS)
                 voice = FakeVoice(log_path=directory / "fake-voice.jsonl", host=str(args.fake_voice_host))
-                used = {p for p in (args.port, args.vite_port, urlsplit(fake.url).port, voice.port) if p}
+                used = {p for p in (args.port, args.vite_port, urlsplit(fake.url).port, voice.port,
+                                    getattr(voice, "rtc_port", 0)) if p}
                 for index, name in enumerate(WORKER_NAMES):
                     home = directory / ("worker-a" if index == 0 else "worker-b")
                     env, vite_port = worker_environment(args, home, index, fake, voice, used_ports=used)

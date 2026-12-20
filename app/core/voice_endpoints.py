@@ -31,7 +31,11 @@ from urllib.parse import urlsplit
 from app.core.voice_models import GATED_LIVE_MODELS, GROK_URL, LIVE_11_MODEL
 
 ENV_KEY = "SHUFFLE_DEV_FAKE_VOICE_URL"
+# The fake's WebRTC answerer (plain http:// on loopback, same checks).
+RTC_ENV_KEY = "SHUFFLE_DEV_FAKE_VOICE_RTC_URL"
 LIVE_URL = "wss://api.openai.com/v1/live/sessions"
+# GPT-Live-1.2 over WebRTC: the same path, POSTed with the SDP offer.
+LIVE_RTC_URL = "https://api.openai.com/v1/live/sessions"
 LIVE_11_PROBE_URL = f"https://api.openai.com/v1/models/{LIVE_11_MODEL}"
 # Paths on the fake, mirroring the real ones.
 LIVE_PATH = "/v1/live/sessions"
@@ -47,7 +51,7 @@ def _loopback(host: str) -> bool:
         return False
 
 
-def fake_voice_origin() -> str | None:
+def fake_voice_origin(env_key: str = ENV_KEY, scheme: str = "ws") -> str | None:
     """``host:port`` of the dev loop's fake voice provider, or None.
 
     None unless this is the dev loop's disposable instance and the configured
@@ -55,7 +59,7 @@ def fake_voice_origin() -> str | None:
     environment read and one small marker file), so nothing is cached past a
     change of environment.
     """
-    raw = (os.environ.get(ENV_KEY) or "").strip()
+    raw = (os.environ.get(env_key) or "").strip()
     if not raw:
         return None
     try:
@@ -64,7 +68,7 @@ def fake_voice_origin() -> str | None:
     except ValueError:
         return None
     host = parts.hostname or ""
-    if (parts.scheme != "ws" or not port or not _loopback(host) or parts.username
+    if (parts.scheme != scheme or not port or not _loopback(host) or parts.username
             or parts.password or parts.path not in ("", "/") or parts.query or parts.fragment):
         return None
     try:
@@ -81,6 +85,20 @@ def live_url() -> str:
     """The GPT Live socket a call opens."""
     origin = fake_voice_origin()
     return f"ws://{origin}{LIVE_PATH}" if origin else LIVE_URL
+
+
+def live_rtc_url() -> str | None:
+    """Where a GPT-Live-1.2 WebRTC call posts its offer, or None for no WebRTC.
+
+    A dev instance (its fake voice provider configured) uses only the fake's
+    own WebRTC answerer, named in :data:`RTC_ENV_KEY`; without one it gets
+    None and keeps the plain socket, so a dev call can never reach the real
+    endpoint with its dummy key.
+    """
+    if fake_voice_origin() is None:
+        return LIVE_RTC_URL
+    origin = fake_voice_origin(RTC_ENV_KEY, "http")
+    return f"http://{origin}{LIVE_PATH}" if origin else None
 
 
 def grok_url() -> str:

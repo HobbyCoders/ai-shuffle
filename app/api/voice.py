@@ -46,7 +46,8 @@ from app.api.sessions_helpers import check_session_access_for_api_user
 from app.db import database
 from app.db.async_database import run_sync
 from app.core.voice_models import (
-    CODEX_MODELS, DIRECT_MODEL, FAL_PROVIDER_ID, GATED_LIVE_MODELS, GROK_MODEL, LIVE_MODEL, LIVE_MODELS, PERSONAPLEX_MODEL,
+    CODEX_MODELS, DIRECT_MODEL, FAL_PROVIDER_ID, GATED_LIVE_MODELS, GROK_MODEL, LIVE_12_MODEL, LIVE_MODEL, LIVE_MODELS,
+    PERSONAPLEX_MODEL,
     SUPERGROK_MODEL, call_voice, engine_label, session_config, transport_for,
 )
 
@@ -1691,6 +1692,13 @@ async def voice_audio_socket(websocket: WebSocket, session_id: str, token: Optio
             if not available:
                 raise HTTPException(400, reason)
         key = "" if direct else await _provider_api_key(provider, api_user=api_user)
+        live_12 = None
+        if config["model"] == LIVE_12_MODEL:
+            # WebRTC with live video where its optional runtime is present,
+            # else the same plain Live socket as before (voice only). Decided
+            # here: no await may sit between the capacity check and reservation.
+            from app.core.voice_live_rtc import stream_class
+            live_12 = await stream_class(config)
         if resume == "1":
             # The caller already has access to this session, which is all the
             # hangup endpoint asks to end the same call.
@@ -1700,6 +1708,7 @@ async def voice_audio_socket(websocket: WebSocket, session_id: str, token: Optio
         if len(voice_stream.calls) >= voice_stream.MAX_CONNECTIONS:
             raise HTTPException(429, "Too many voice calls are connected.")
         from app.core.voice_grok import GrokVoiceStream, SuperGrokVoiceStream
+        stream_options = {}
         if direct:
             stream_cls = astra_control.ComputerStream
         elif config["model"] in CODEX_MODELS:
@@ -1707,6 +1716,8 @@ async def voice_audio_socket(websocket: WebSocket, session_id: str, token: Optio
             stream_cls = CodexVoiceStream
         elif config["model"] == SUPERGROK_MODEL:
             stream_cls = SuperGrokVoiceStream
+        elif live_12 is not None:
+            stream_cls, stream_options = live_12
         else:
             stream_cls = GrokVoiceStream if config["model"] == GROK_MODEL else voice_stream.VoiceStream
         from app.core.session_modes import caller_of
@@ -1714,7 +1725,8 @@ async def voice_audio_socket(websocket: WebSocket, session_id: str, token: Optio
                           api_user_id=(api_user or {}).get("id"),
                           # Who this socket authenticated (ws_auth), stamped on
                           # every request the call submits (#654).
-                          caller=caller_of(getattr(websocket.state, "mobile_tool_principal", None)))
+                          caller=caller_of(getattr(websocket.state, "mobile_tool_principal", None)),
+                          **stream_options)
         # A reopened socket is the same call carrying on: it never greets again.
         call.resumed = resume == "1"
         # A conversation another worker runs: the call forwards, never writes (#700).
