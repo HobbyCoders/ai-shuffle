@@ -1614,17 +1614,20 @@ def _console_pytest_works(pytest_exe: str) -> bool:
 
     Every new chat's first connect builds the card, and the spawn cost
     300-400 ms there, so a success is remembered for the process, keyed by the
-    resolved path and the file's identity (mtime in ns, size): a replaced
-    script is probed again. A failure is never remembered: a probe that timed
-    out under load, or a script installed later, is tried again on the next
-    card, one spawn per connect while it lasts, as before the cache.
+    resolved path and the launcher file's identity (device, inode, mtime in ns,
+    size). It promises a new probe whenever the launcher file changes,
+    including an atomic replace or a restore that keeps its size and times. It
+    cannot notice a venv whose packages broke while the launcher stayed the
+    same. A failure is never remembered: a probe that timed out under load, or
+    a script installed later, is tried again on the next card, one spawn per
+    connect while it lasts, as before the cache.
     """
     import subprocess
 
     key = ("console", os.path.normcase(os.path.realpath(pytest_exe)))
     try:
         st = os.stat(pytest_exe)
-        identity: Optional[Tuple[int, int]] = (st.st_mtime_ns, st.st_size)
+        identity: Optional[tuple] = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
     except OSError:
         identity = None
     if _pytest_probe_once() and identity is not None and _PYTEST_PROBE.get(key) == identity:

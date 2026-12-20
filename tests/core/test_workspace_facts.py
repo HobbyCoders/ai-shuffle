@@ -152,6 +152,26 @@ def test_a_replaced_console_script_is_probed_again(tmp_path, monkeypatch):
     assert len(script.spawns) == 2
 
 
+def test_an_atomic_replacement_keeping_size_and_mtime_is_probed_again(tmp_path, monkeypatch):
+    """A venv restored from a backup, or an atomic replace that preserves
+    times: same path, size and mtime, but a different file."""
+    import os
+
+    monkeypatch.delenv(env.PYTEST_PROBE_ONCE_ENV, raising=False)
+    script = _console_script(tmp_path, monkeypatch)
+    assert script.works_in(script.card(tmp_path))
+    old = script.path.stat()
+    staged = script.path.with_name("pytest.new")
+    staged.write_text(script.path.read_text())
+    os.utime(staged, ns=(old.st_atime_ns, old.st_mtime_ns))
+    os.replace(staged, script.path)
+    new = script.path.stat()
+    assert (new.st_size, new.st_mtime_ns) == (old.st_size, old.st_mtime_ns)
+    script.returncode = 1
+    assert not script.works_in(script.card(tmp_path))
+    assert len(script.spawns) == 2
+
+
 def test_prewarm_runs_the_probe_off_the_card_path(tmp_path, monkeypatch):
     """The first turn after a restart starts the probe early; the card it
     builds later then spawns nothing, and a warm process skips the prewarm."""
