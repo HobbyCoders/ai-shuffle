@@ -178,6 +178,11 @@
     "kind": "internal",
     "reason": "Supervisor-only dependency-cache rollback switch; source signatures, runtime checks and per-revision app code remain mandatory."
   },
+  "AI_SHUFFLE_PERF_GH_AUTH_BACKGROUND": {
+    "kind": "internal",
+    "reason": "Default-on rollback switch for refreshing the prompt's cached gh sign-in answer off the turn path (an expired signed-in answer is served while one background refresh runs, started at turn entry); 0/false/off makes the options build wait for gh auth status on every expired answer again and drops the turn-entry prefetch.",
+    "base_settings": false
+  },
   "AI_SHUFFLE_PERF_LAZY_CONNECTORS": {
     "kind": "internal",
     "reason": "Temporary process-start rollback switch for SDK-free connector discovery; restores eager connector and optional SDK imports while the startup optimization is validated",
@@ -192,6 +197,11 @@
     "reason": "Temporary legacy behaviour reader; DEFAULT migration deferred: Reuse native HTTP clients instead of rebuilding them per operation",
     "target_pr": 2,
     "base_settings": true
+  },
+  "AI_SHUFFLE_PERF_PYTEST_PROBE_ONCE": {
+    "kind": "internal",
+    "reason": "Default-on rollback switch for remembering a working pytest console script per process (keyed by path and file identity; failures are never remembered) and prewarming that probe at turn entry; 0/false/off runs pytest --version for every workspace-facts card again and drops the prewarm.",
+    "base_settings": false
   },
   "AI_SHUFFLE_PERF_RESOURCE_WAKE": {
     "kind": "internal",
