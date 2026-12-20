@@ -382,6 +382,29 @@ class TestPreview:
             assert response.json()["detail"] == "GPT-Live-1.2 isn't available for this OpenAI API key yet."
             generate.assert_not_called()
 
+    @pytest.mark.parametrize("model", [CODEX_MODEL, CODEX_12_MODEL])
+    def test_preview_uses_exact_login_and_model(self, authenticated_client, mock_db, monkeypatch, model):
+        from app.core import voice_dependencies, voice_preview
+        from app.core.provider import fluid_credentials
+        _api_key_provider(mock_db)
+        login = _subscription_provider()
+        load = AsyncMock(return_value=("login-token", "account"))
+        generate = AsyncMock(return_value=b"RIFF")
+        monkeypatch.setattr(fluid_credentials, "_load_codex_access_token", load)
+        monkeypatch.setattr(voice_preview, "_generate_codex", generate)
+        body = {"model": model, "voice": "juniper", "provider_id": login}
+        monkeypatch.setattr(voice_dependencies, "availability", lambda: (False, "Not ready"))
+        assert authenticated_client.post(f"{VOICE_ROOT}/preview", json=body).status_code == 400
+        monkeypatch.setattr(voice_dependencies, "availability", lambda: (True, None))
+        for invalid in [dict(body, voice="marin"), dict(body, provider_id="prov-openai")]:
+            assert authenticated_client.post(f"{VOICE_ROOT}/preview", json=invalid).status_code == 400
+        load.assert_not_called()
+        response = authenticated_client.post(f"{VOICE_ROOT}/preview", json=body)
+        assert response.status_code == 200 and response.content == b"RIFF"
+        assert "no-store" in response.headers["cache-control"]
+        load.assert_awaited_once_with(login)
+        generate.assert_awaited_once_with("login-token", "account", "juniper", model)
+
     @pytest.mark.parametrize("model,voice", [(LIVE_MODEL, "lino"), (LIVE_11_MODEL, "lino"), (CODEX_12_MODEL, "cove")])
     def test_preview_refuses_other_engines_for_new_voices_and_subscriptions(self, authenticated_client, mock_db, monkeypatch, model, voice):
         _api_key_provider(mock_db)

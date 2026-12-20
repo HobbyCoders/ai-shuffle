@@ -22,7 +22,7 @@ import { settingsNav } from '$lib/settings/navigation.svelte';
 
 const SUPERGROK = 'grok-voice-supergrok';
 const LABEL = 'Grok voice (SuperGrok subscription)';
-const PREVIEW_NOTE = 'Calls use your connected SuperGrok login. Previews are not available for this engine.';
+const PREVIEW_NOTE = 'Calls and samples use your SuperGrok login.';
 const GROK_VOICES = [{ id: 'eve', label: 'Eve' }, { id: 'ara', label: 'Ara' }];
 
 type Details = Record<string, unknown>;
@@ -124,6 +124,7 @@ describe('Grok voice (SuperGrok subscription)', () => {
 		await waitFor(() => expect((screen.getByRole('combobox', { name: 'Voice' }) as HTMLSelectElement).value).toBe('eve'));
 		expect(screen.getByRole('option', { name: 'Ara' })).toBeTruthy();
 		expect(screen.getByText('SuperGrok login · server VAD')).toBeTruthy();
+		expect((screen.getByRole('button', { name: 'Play Eve sample' }) as HTMLButtonElement).disabled).toBe(false);
 	});
 
 	it('lets the user pick between several SuperGrok logins and lists only those', async () => {
@@ -141,6 +142,7 @@ describe('Grok voice (SuperGrok subscription)', () => {
 		serve({ voice_model: SUPERGROK });
 		await mountPage();
 		expect(rowOf(engine()).textContent).toContain('Needs a SuperGrok login');
+		expect((screen.getByRole('button', { name: 'Play Eve sample' }) as HTMLButtonElement).disabled).toBe(true);
 		expect(screen.getByText('Connect your SuperGrok login in Settings → Providers to use this.')).toBeTruthy();
 		expect(document.querySelector('.st-banner')).toBeNull();
 		expect(screen.queryByText('xAI API key')).toBeNull();

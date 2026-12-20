@@ -182,14 +182,28 @@ class TestCreateSession:
         assert response.json()["detail"] == LOGIN_REQUIRED
         load.assert_not_called()
 
-    def test_preview_is_refused_without_provider_traffic(self, authenticated_client, mock_db, monkeypatch):
+    def test_preview_uses_login_not_xai_key(self, authenticated_client, mock_db, monkeypatch):
         from app.core import voice_preview
         _make_login()
-        generate = AsyncMock(side_effect=AssertionError("no preview for this engine"))
-        monkeypatch.setattr(voice_preview, "generate_live_preview", generate)
-        response = authenticated_client.post(f"{VOICE_ROOT}/preview", json={"voice": "eve", "model": SUPERGROK_MODEL})
-        assert response.status_code == 400
-        generate.assert_not_called()
+        _make_provider("xai-key", name="xAI", provider_type="xai")
+        load = _load_login(monkeypatch)
+        generate = AsyncMock(return_value=b"RIFF")
+        monkeypatch.setattr(voice_preview, "_generate_grok", generate)
+        body = {"voice": "eve", "model": SUPERGROK_MODEL}
+        assert authenticated_client.post(f"{VOICE_ROOT}/preview", json=dict(body, provider_id="xai-key")).status_code == 400
+        load.assert_not_called()
+        response = authenticated_client.post(f"{VOICE_ROOT}/preview", json=body)
+        assert response.status_code == 200 and response.content == b"RIFF"
+        load.assert_awaited_once_with("prov-grok")
+        generate.assert_awaited_once_with(FAKE_LOGIN_TOKEN, "eve")
+
+    def test_api_user_cannot_preview_owner_login(self, client, mock_db, monkeypatch):
+        login = _make_login()
+        load = _load_login(monkeypatch)
+        response = client.post(f"{VOICE_ROOT}/preview", headers=_api_user("voice-api", "aih_supergrok_preview"),
+                               json={"voice": "eve", "model": SUPERGROK_MODEL, "provider_id": login})
+        assert response.status_code == 400 and response.json()["detail"] == LOGIN_REQUIRED
+        load.assert_not_called()
 
 
 @pytest.mark.asyncio
