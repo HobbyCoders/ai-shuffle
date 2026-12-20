@@ -372,20 +372,27 @@ class _CallOverlay:
             self._ink = None
 
     def _update_mark(self, mark, now):
+        from . import call_guidance
+
         # A moved window invalidates the mark permanently, even if it moves back.
         changed = mark is not self._mark
-        if changed:
+        self._mark = mark
+        if not mark or now >= mark.expires:
             self._clear_ink()
-            self._mark = mark
-        if not mark or (not changed and not self._ink):
+            return
+        if not changed and not self._ink:
             return
         try:
-            if now >= mark.expires or not mark.visible():
+            from . import call_paint
+
+            pointer = isinstance(mark, call_guidance.Pointer)
+            if not pointer and not mark.visible():
                 self._clear_ink()
                 return
-            if changed:
+            # Reuse one protected layer across drag samples and click pulses.
+            fresh = not self._ink
+            if fresh:
                 import tkinter as tk
-                from . import call_guidance, call_paint
 
                 ink = self._ink = tk.Toplevel(self.window, bg=_TRANSPARENT_KEY)
                 ink.withdraw()
@@ -394,11 +401,22 @@ class _CallOverlay:
                 ink.update_idletasks()
                 _protect(ink, require_exclusion=True)
                 ink.deiconify()
-                hwnd = _protect(ink, require_exclusion=True)
-                _position(hwnd, *mark.points[0], 1, 1)
-                left, top, image = call_guidance.render(mark, call_paint.dpi_scale(hwnd))
-                _position(hwnd, left, top, *image.size)
-                call_paint.present(hwnd, image)
+                self._ink_hwnd = _protect(ink, require_exclusion=True)
+            hwnd = self._ink_hwnd
+            if pointer:
+                if fresh:
+                    _position(hwnd, *mark.position(now), 1, 1)
+                left, top, image = call_guidance.render_pointer(mark, call_paint.dpi_scale(hwnd), now)
+            else:
+                count = mark.characters(now)
+                if not changed and count == self._typed:
+                    return
+                if changed:
+                    _position(hwnd, *mark.points[0], 1, 1)
+                self._typed = count
+                left, top, image = call_guidance.render(mark, call_paint.dpi_scale(hwnd), count)
+            _position(hwnd, left, top, *image.size)
+            call_paint.present(hwnd, image)
         except Exception:
             self._clear_ink()
             logger.warning("Could not draw the desktop mark")
@@ -407,7 +425,7 @@ class _CallOverlay:
         from app.mcp.computer_use.safety import escape_available
 
         now = time.monotonic()
-        self._update_mark(call.get("mark"), now)
+        self._update_mark(call.get("mark") or call.get("pointer"), now)
         if now >= self._check_display:
             self._area = _primary_work_area()
             self._check_display = now + 1

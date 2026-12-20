@@ -528,6 +528,9 @@ async def test_native_call_projects_only_wired_actions_and_public_text(local, mo
         assert "# Code mode" not in developer and developer.count(surface.RULE) == 1
         assert "window_id" not in tools[surface.PREFIX + "zoom"]["parameters"]["properties"]
         assert tools[surface.BATCH]["strict"] is False
+        mark = tools[surface.BATCH]["parameters"]["properties"]["mark"]["properties"]
+        assert {"text", "stroke", "oval"} <= set(mark["kind"]["enum"])
+        assert mark["text"]["maxLength"] == 80
         assert all("strict" not in t for t in before.tools)
         original = [Message("user", [Image("image/png", "attachment")])]
         for i in range(10):

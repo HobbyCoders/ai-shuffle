@@ -406,24 +406,33 @@ async def preview_voice(
     http_request: Request,
     token: str = Depends(require_auth),
 ):
-    """Generate a short sample on the same GPT Live model used by calls."""
+    """Generate a short sample on the same model used by calls."""
     from app.api.settings import get_voice_settings
     from app.core.voice_models import voices_for
-    from app.core.voice_preview import generate_live_preview
+    from app.core.voice_preview import generate_live_preview, generate_subscription_preview
 
     voice = (request.voice or "").strip()
-    if request.model not in (*LIVE_MODELS, GROK_MODEL) or voice not in voices_for(request.model):
+    if request.model not in (*LIVE_MODELS, GROK_MODEL, *CODEX_MODELS, SUPERGROK_MODEL) or voice not in voices_for(request.model):
         raise HTTPException(400, "Choose a supported voice and engine.")
-    voice_settings = await run_sync(get_voice_settings)
+    voice_settings = await run_sync(get_voice_settings, gate_saved_pin=False)
     api_user = get_api_user_from_request(http_request)
     provider_row = await run_sync(
         _resolve_provider_row, request.provider_id, voice_settings["voice_provider_id"], api_user, request.model
     )
-    api_key = await _provider_api_key(provider_row, api_user=api_user)
-    if request.model in GATED_LIVE_MODELS:
-        from app.core import voice_availability
-        if not await voice_availability.probe(provider_row["id"], api_key, request.model):
-            raise HTTPException(400, f"{engine_label(request.model)} isn't available for this OpenAI API key yet.")
+
+    async def generate():
+        if request.model in CODEX_MODELS or request.model == SUPERGROK_MODEL:
+            # A disabled pin can resolve to another active account for calls.
+            # Never cache that account's sample under the selected login.
+            if request.provider_id and request.provider_id.strip() != provider_row["id"]:
+                raise HTTPException(400, "Select an active subscription login for the sample.")
+            return await generate_subscription_preview(provider_row["id"], voice, request.model)
+        api_key = await _provider_api_key(provider_row, api_user=api_user)
+        if request.model in GATED_LIVE_MODELS:
+            from app.core import voice_availability
+            if not await voice_availability.probe(provider_row["id"], api_key, request.model):
+                raise HTTPException(400, f"{engine_label(request.model)} isn't available for this OpenAI API key yet.")
+        return await generate_live_preview(api_key, voice, request.model)
 
     finished = asyncio.Event()
 
@@ -436,7 +445,7 @@ async def preview_voice(
                 return
             await asyncio.sleep(.2)
 
-    generation = asyncio.create_task(generate_live_preview(api_key, voice, request.model))
+    generation = asyncio.create_task(generate())
     disconnect = asyncio.create_task(disconnected())
     try:
         done, _ = await asyncio.wait({generation, disconnect}, return_when=asyncio.FIRST_COMPLETED)
@@ -450,7 +459,7 @@ async def preview_voice(
         raise HTTPException(502, str(exc) or "Voice preview timed out. Try again.") from exc
     except Exception as exc:
         logger.warning("GPT Live preview connection failed: %s", type(exc).__name__)
-        raise HTTPException(502, "Could not connect for a voice preview. Check the selected engine’s API-key provider.") from exc
+        raise HTTPException(502, "Could not connect for a voice preview. Check the selected provider.") from exc
     finally:
         finished.set()
         generation.cancel()
