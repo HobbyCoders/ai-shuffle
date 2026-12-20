@@ -71,6 +71,14 @@ def service_files():
             _set_file_ids(os.geteuid(), os.getegid())
 
 
+class ProtectionDenied(OSError):
+    """Windows refused to set a private object's ACL (ERROR_ACCESS_DENIED).
+
+    A plain ``OSError`` to every caller, as before (never a
+    ``PermissionError``), carrying no path. Only callers that must tell this
+    denial apart from other protection failures catch it by type."""
+
+
 def protect_private_path(path: Path, *, directory: bool = False) -> None:
     """Restrict an existing local object before writing secrets; fail closed.
 
@@ -208,6 +216,8 @@ def _windows_private_acl(path: Path, *, directory: bool, create: bool = False) -
         # DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION.
         # No SACL access or SeSecurityPrivilege is needed.
         if not advapi.SetFileSecurityW(str(path.absolute()), 0x80000004, descriptor):
+            if ctypes.get_last_error() == 5:  # ERROR_ACCESS_DENIED
+                raise ProtectionDenied(failure)
             raise OSError(failure)
     finally:
         if descriptor.value:

@@ -73,7 +73,6 @@ from typing import Any
 import json
 import logging
 import math
-import os
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -522,30 +521,23 @@ class _DeviceUnreadable(Exception):
     """This worker's device id cannot be read right now."""
 
 
-#: A file access error that means this worker's identity file cannot be read.
-_IDENTITY_FILE_ACCESS = (PermissionError, IsADirectoryError, NotADirectoryError)
-
-
 def _device_id_or_unreadable():
     """This worker's device id (None off a network), for the two spending
     reads that can wait on it (a removal, :func:`_role_for_removal`, and the
     kept rows that wait on it, :func:`_carry_counts`).
 
     Raises :class:`_DeviceUnreadable` when the identity is missing or invalid
-    (``IdentityError``) or its file cannot be accessed: a permission or path
-    error whose file is this worker's identity file. Every other failure
-    raises as it is: a database error, a timeout, an error about another
-    file. The identity is never replaced, and network startup is untouched
-    (it still sees the raw access error, as it always has)."""
+    (``IdentityError``) or the identity read itself was denied access to its
+    folder or file (``IdentityUnreadable``, typed where the denial happens).
+    Every other failure raises as it is: a database error, a timeout, another
+    protection failure, an error about another file. Nothing is read again to
+    classify the error, the identity is never replaced, and network startup
+    is untouched."""
     from app.network import identity, runners
 
     try:
         return runners.self_device_id()
-    except identity.IdentityError as exc:
-        raise _DeviceUnreadable(exc) from exc
-    except _IDENTITY_FILE_ACCESS as exc:
-        if exc.filename is None or os.fspath(exc.filename) != os.fspath(identity._path()):
-            raise
+    except (identity.IdentityError, identity.IdentityUnreadable) as exc:
         raise _DeviceUnreadable(exc) from exc
 
 
