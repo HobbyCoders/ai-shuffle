@@ -83,16 +83,28 @@ class DesktopFeed:
         The recorder never takes the desktop lock. Only the SDK can crop the
         pixels and mint a coordinate map, after checking focus and grants.
         """
+        from app.mcp.computer_use.errors import stale
+
+        if self.closed:
+            raise stale("Recording ended.")
+        lease = self.call.lease
+        epoch, revision, permit = lease.last_stop, lease.revision, lease.running
         with self._condition:
-            if self.closed:
-                return None
             self._pending = object()
             try:
                 self._condition.wait_for(lambda: self._frame is not None or self.closed,
                                          timeout=PERIOD * 2)
-                return self._frame
+                frame = self._frame
             finally:
                 self._pending = self._frame = None
+
+        # None authorizes exactly one synchronous grab after a timeout, not a
+        # retry of the input. Recheck the recorder's policy outside the lock.
+        if frame is None and (self.closed or not _allowed(self.call.session_id, self.profile_id)):
+            raise stale("No fresh desktop frame available.")
+        if not self.active(epoch) or lease.revision != revision or not permit or permit.paused:
+            raise stale("Control interrupted. Observe again before input.")
+        return frame
 
     def _publish(self, ticket, raw, captured_at):
         with self._condition:

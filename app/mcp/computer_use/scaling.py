@@ -461,13 +461,12 @@ class DisplayManager:
             region = {"left": int(cl), "top": int(ct), "width": int(cw), "height": int(ch)}
         else:
             region = {"left": geo.left, "top": geo.top, "width": geo.width, "height": geo.height}
-        streamed = feed is not None and geo.left == geo.top == 0
-        if streamed:
+        # A slow or saturated recorder may return no frame. In that case the
+        # checked SDK grab below is still newer than the last input.
+        frame = feed.next_frame() if feed is not None and geo.left == geo.top == 0 else None
+        if frame is not None:
             from app.mcp.computer_use.errors import stale
 
-            frame = feed.next_frame()
-            if frame is None:
-                raise stale("No fresh desktop frame. Observe again before input.")
             raw, captured_at = frame
             if (raw.width, raw.height) != (geo.width, geo.height):
                 raise stale("Display changed during capture. Observe again before input.")
@@ -514,7 +513,7 @@ class DisplayManager:
             "physical_width": pw, "physical_height": ph,
             "geometry": geo.to_dict(),
         }
-        if streamed:
+        if frame is not None:
             info["source"] = "desktop_feed"
         if crop is not None:
             info["region"] = [region["left"], region["top"], pw, ph]

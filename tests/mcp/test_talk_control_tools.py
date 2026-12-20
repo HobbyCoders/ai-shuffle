@@ -261,6 +261,35 @@ async def test_direct_automatic_view_uses_next_recorded_frame(pc, direct, call, 
         await asyncio.wait_for(sampler, 2)
 
 
+async def test_slow_recording_falls_back_to_one_checked_window_grab(pc, direct, call, monkeypatch):
+    from app.core import desktop_feed as video
+
+    # The recorder is open but busy: no producer can answer this ticket.
+    stream = SimpleNamespace(lease=call.lease.call, session_id="test", connected=True)
+    source = stream.lease.feed = video.DesktopFeed(stream, None)
+    monkeypatch.setattr(video, "PERIOD", 0.01)
+    monkeypatch.setattr(video, "_allowed", lambda *args: True)
+    step = {"action": "type", "text": "x"}
+    result = await direct({"app": "Notepad", "actions": [step]})
+    assert not result.get("isError")
+    shot = last_result(result)
+    assert shot["window_id"] == 101 and "source" not in shot
+    assert len(pc.captures) == 1 and pc.captures[0]["width"] == 100
+    assert source._pending is None
+    pc.keyboard.type.assert_called_once_with("x")
+
+    monkeypatch.setattr(video, "_allowed", lambda *args: False)
+    assert (await direct({"actions": []}))["isError"]
+
+    def ended(*args):
+        source.close()
+        return True
+
+    monkeypatch.setattr(video, "_allowed", ended)
+    assert (await direct({"actions": []}))["isError"]
+    assert len(pc.captures) == 1
+
+
 async def test_direct_does_not_reuse_a_stopped_recording(pc, direct, call):
     from app.core.desktop_feed import DesktopFeed
 
