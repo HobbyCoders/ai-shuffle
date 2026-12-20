@@ -74,7 +74,9 @@ class Mark:
         from . import windows
 
         monitor = win32api.MonitorFromPoint(self.points[0], 0)
-        if not monitor or tuple(win32api.GetMonitorInfo(monitor)["Monitor"]) != self.display_rect:
+        left, top, width, height = self.display_rect
+        rect = (left, top, left + width, top + height)
+        if not monitor or tuple(win32api.GetMonitorInfo(monitor)["Monitor"]) != rect:
             return False
         if self.window:
             left, top, width, height = self.bounds

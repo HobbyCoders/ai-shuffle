@@ -113,9 +113,9 @@ class Lease:
             if (self is not _call or not self.direct or self.revision != revision
                     or self.last_stop == revision or self.hold_revision == revision):
                 return
+            if revision not in self.pending.values() and not (self.running and self.running.revision == revision):
+                return  # Idle guidance is for the caller to follow with their pointer.
             self.mark = None
-            if not self.pending and not (self.running and self.running.revision == revision):
-                return
             self.hold_revision = revision
             self.need_view = True
             self.checkpoint.update(state="paused", reason="User took over; await spoken directions.")
@@ -203,8 +203,10 @@ class Permit:
                 note.clear()
             note["state"] = "waiting" if question else state
             note.pop("reason", None)
-            if "queued" in args:
+            if args.get("queued"):
                 note["queued"] = list(args["queued"])
+            elif state == "done":
+                note.pop("queued", None)  # An empty array on other calls is provider padding.
             if progress:
                 note["progress"] = progress
             if question:
@@ -362,6 +364,11 @@ def overlay_state() -> dict | None:
         if sticky:
             status = "Listening" if call.checkpoint.get("state") == "waiting" else "Paused"
         response = call.response if sticky or time.monotonic() - call.response_at < 10 else ""
+        # Mic activity alone (e.g. a cough) doesn't answer a question. Keep it
+        # visible until the next batch or public reply, without blocking speech.
+        if not call.response and call.checkpoint.get("state") == "waiting":
+            response = call.checkpoint["reason"]
+            sticky = True
         return {"session_id": call.session_id, "status": status, "mark": call.mark, "sticky": sticky,
                 "response": response, "response_at": call.response_at, "pc_audio": call.pc_audio}
 

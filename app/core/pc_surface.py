@@ -33,7 +33,7 @@ BATCH_HELP = (
     "(start_coordinate, coordinate, screenshot_id), scroll (scroll_direction, scroll_amount, "
     "coordinate, screenshot_id). Use fresh screenshot pixels, never passive frames. "
     "The final screenshot (or UI tree) follows input, not necessarily its visible effect. "
-    "On interruption, get a fresh screenshot. Check completed_actions; never replay uncertain input. "
+    "After new speech or takeover, observe again before input. Check completed_actions; never replay uncertain input. "
     "Only with actions=[] and app empty: question asks in the pill and waits for speech; state pauses or "
     "records completion. queued lists remaining tasks, not actions. To point things out, send mark alone "
     "with screenshot_id and points in screenshot pixels: ring (1), arrow (tail, tip), stroke (2-64), "

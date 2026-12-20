@@ -169,6 +169,8 @@ async def test_pill_question_before_target_pauses_until_answer(pc, direct, call)
     assert (await direct({"app": "Notepad", "actions": []}))["isError"]
     assert not pc.native.focused
     permit.call.pause()
+    assert talk_control.overlay_state()["response"] == question
+    assert talk_control.overlay_state()["sticky"]
     permit.call.continue_work(permit.call.revision)
     permit.heard(permit.call.revision)
     assert not (await direct({"app": "Notepad", "actions": []})).get("isError")
@@ -259,6 +261,60 @@ async def test_wrong_search_text_never_presses_enter(pc, direct, monkeypatch):
     outcome = await direct({"app": "Paint", "actions": []})
     assert outcome["isError"] and "Search text differs" in payload(outcome)["error"]
     assert not any(c.args == ("enter",) for c in pc.keyboard.press.call_args_list)
+
+
+async def test_negative_monitor_map_reaches_native_mark(pc, direct, call, monkeypatch):
+    import sys
+
+    shot = last_result(await direct({"app": "Edge", "actions": []}))
+    mark = {"kind": "arrow", "points": [[12, 10], [49, 20]], "screenshot_id": shot["screenshot_id"]}
+    assert not (await direct({"mark": mark, "actions": []})).get("isError")
+    rendered = talk_control.overlay_state()["mark"]
+    assert rendered.display_rect == (-300, -100, 300, 200)
+    assert rendered.points[0][0] < 0
+    rect = {"Monitor": (-300, -100, 0, 100)}
+    monkeypatch.setitem(sys.modules, "win32api", SimpleNamespace(
+        MonitorFromPoint=lambda point, flags: 7, GetMonitorInfo=lambda monitor: rect))
+    monkeypatch.setattr(windows, "_frame_rect", lambda wid: (-290, -90, -90, 60))
+    assert rendered.visible()
+    rect["Monitor"] = (-300, -100, 1, 100)
+    assert not rendered.visible()
+
+
+async def test_reaching_for_idle_arrow_does_not_clear_it(pc, direct, call, monkeypatch):
+    import asyncio
+
+    lease = call.lease.call
+    shot = last_result(await direct({"app": "Notepad", "actions": []}))
+    mark = {"kind": "arrow", "points": [[5, 5], [35, 20]], "screenshot_id": shot["screenshot_id"]}
+    assert not (await direct({"mark": mark, "actions": []})).get("isError")
+    arrow = lease.mark
+    assert arrow is not None
+    watcher = sdk.safety.Takeover(lease, asyncio.get_running_loop())
+    monkeypatch.setattr(sdk.safety, "_watch", watcher)
+    lease.running = None
+    watcher.pointer(0x200, SimpleNamespace(flags=0))
+    await asyncio.sleep(0)
+    assert talk_control.overlay_state()["mark"] is arrow
+    lease.pending["old"] = 0
+    lease.pause()
+    watcher.pointer(0x200, SimpleNamespace(flags=0))
+    await asyncio.sleep(0)
+    assert lease.hold_revision != lease.revision
+
+
+async def test_empty_queue_padding_keeps_unfinished_work_until_done(pc, direct, call):
+    permit = call.lease
+    empty = {"actions": [], "queued": []}
+    assert not (await direct({"app": "Notepad", "actions": [], "queued": ["Check layout"]})).get("isError")
+    assert not (await direct(empty)).get("isError")
+    assert not (await direct(empty | {"question": "Which heading?"})).get("isError")
+    permit.call.pause()
+    permit.call.continue_work(1)
+    permit.heard(1)
+    assert permit.context_note()["queued"] == ["Check layout"]
+    assert not (await direct(empty | {"state": "done"})).get("isError")
+    assert not permit.context_note().get("queued")
 
 
 async def test_filled_optional_fields_from_direct_provider(pc, direct, call):

@@ -99,7 +99,7 @@ def test_mark_geometry_has_transparent_background_and_negative_origin(kind):
     from app.mcp.computer_use.call_guidance import Mark, render
 
     points = ((-250, -75),) if kind == "ring" else ((-250, -75), (-204, -41))
-    mark = Mark(kind, points, (-1920, -1080, 0, 0), None, None, 12)
+    mark = Mark(kind, points, (-1920, -1080, 1920, 1080), None, None, 12)
     left, top, image = render(mark, 1.5)
     assert left < -250 and top < -75
     assert image.getpixel((0, 0))[3] == 0
