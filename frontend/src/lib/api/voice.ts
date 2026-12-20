@@ -308,11 +308,11 @@ export async function isVoiceEnabled(): Promise<boolean> {
  * Returns the raw audio as a Blob — the ApiClient only speaks JSON, so this
  * goes through fetch directly (same cookie auth, same error shape).
  */
-export async function previewVoice(voice: string, signal?: AbortSignal, model = 'gpt-live-1'): Promise<Blob> {
+export async function previewVoice(voice: string, signal?: AbortSignal, model = 'gpt-live-1', providerId?: string): Promise<Blob> {
 	const response = await fetch(`${apiBase()}/voice/preview`, withAuth({
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ voice, model }),
+		body: JSON.stringify({ voice, model, provider_id: providerId }),
 		signal,
 	}));
 	if (!response.ok) {

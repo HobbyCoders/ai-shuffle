@@ -169,10 +169,10 @@ def model_details(model: str, options: dict | None = None) -> dict:
         "prompts": prompts,
         "prompt_note": note,
         # Preview generation uses the same Live transport and voice as new calls.
-        "preview_note": ("Uses your ChatGPT subscription login. Previews aren't available for subscription voice."
+        "preview_note": ("Uses your ChatGPT subscription login. Samples count toward your usage."
                          + (" " + unavailable_reason if unavailable_reason else "")
                          if model in CODEX_MODELS
-                         else "Calls use your connected SuperGrok login. Previews are not available for this engine."
+                         else "Calls and samples use your SuperGrok login."
                          if model == SUPERGROK_MODEL
                          else "Previews use the selected engine and voice with your API key."),
     }
