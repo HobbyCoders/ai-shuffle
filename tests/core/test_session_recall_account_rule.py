@@ -149,6 +149,25 @@ async def test_member_chat_tools_cannot_read_the_owners_chat(store):
 
 
 @pytest.mark.asyncio
+async def test_pinned_agent_is_private_even_to_another_owner_chat(store):
+    from app.db import owner_agents
+    from app.db.base import get_db
+
+    agent = owner_agents.claim(profile_id="default", home_device_id="local")
+    with get_db() as conn:
+        assert owner_agents.finish_claim(agent["id"], "legacy-chat", "default", conn)
+    ctx = _ctx(store, "ses_owner")
+    for args in ({"scope": "all"}, {"scope": "all", "query": "zebrafish"}):
+        found = await session_search.handler(args, ctx)
+        assert "ses_member" in found.text and "ses_legacy" not in found.text
+    for target in ("legacy-chat", "ses_legacy"):
+        viewed = await session_view.handler({"session_id": target}, ctx)
+        assert viewed.is_error and "no stored session" in viewed.text
+    assert await store.session_slice("ses_legacy", viewer_session_id="legacy-chat")
+    assert await store.session_slice("ses_legacy")
+
+
+@pytest.mark.asyncio
 async def test_owner_chat_tools_still_read_every_chat(store):
     ctx = _ctx(store, "ses_owner")
     found = await session_search.handler({"query": "zebrafish", "scope": "all", "limit": 25}, ctx)

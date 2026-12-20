@@ -501,6 +501,20 @@ async def _user_stopped(session_id: str) -> bool:
     return not await reconcile_user_stop(session_id)
 
 
+def _is_peer_command(row: Dict[str, Any]) -> bool:
+    """MessageSession commands, including pre-transport rows. Task returns,
+    reports, duties and owner input do not carry this command identity."""
+    payload = row.get("payload") or {}
+    return row.get("source") == "agent_message" and bool(
+        (row.get("command_id") or "").startswith("orchestration:message:")
+        or payload.get("orchestration_sender") or payload.get("orchestration_message_transport"))
+
+
+def _private_peer_command(row: Dict[str, Any]) -> bool:
+    from app.core import owner_agent
+    return _is_peer_command(row) and row["session_id"] in owner_agent.private_conversation_ids()
+
+
 async def _kick_impl(session_id: str) -> None:
     """Peek the front queued turn and execute it. Ownership is DB-raced inside
     ``execute`` (run lease + guarded ``start_turn``) — a lost race returns
@@ -512,9 +526,25 @@ async def _kick_impl(session_id: str) -> None:
     try:
         # Progress notes never start a turn of their own (#960).
         await hold_queued_progress(session_id)
-        row = await asyncio.to_thread(turns_db.pop_ready, session_id)
-        if row is None or task_registry.stop_invalidated(session_id, generation):
-            return
+        while True:
+            row = await asyncio.to_thread(turns_db.pop_ready, session_id)
+            if row is None or task_registry.stop_invalidated(session_id, generation):
+                return
+            if _is_peer_command(row):
+                if not await asyncio.to_thread(_private_peer_command, row):
+                    break
+            elif (row.get("payload") or {}).get("held_peer_messages"):
+                async with _terminal_delivery_lock(session_id):
+                    row = await asyncio.to_thread(_check_carried_notes, row["id"])
+                if row is None:
+                    return
+                if row.get("prompt"):
+                    break
+            else:
+                break
+            # Retire only the refused command. Owner input may be queued behind it.
+            if not await asyncio.to_thread(turns_db.remove_queued_turn, row["id"], "private_agent"):
+                return  # another consumer won the queue race
         if _is_compaction_continuation(row) and not await _gate_continuation(session_id, row):
             return
         if await asyncio.to_thread(turns_db.get_cwd_failure, session_id):
@@ -1540,6 +1570,52 @@ def _terminal_delivery_lock(session_id: str) -> asyncio.Lock:
     return _terminal_delivery_locks.setdefault(session_id, asyncio.Lock())
 
 
+def _allowed_held(session_id: str, held: str) -> str:
+    """Old progress notes may predate the Agent fence. Only carry Task notes
+    backed by a real held turn here, never trust a sender tag in the text."""
+    from app.core import owner_agent
+    if not held or session_id not in owner_agent.private_conversation_ids():
+        return held
+    allowed = []
+    for key, text in _held_entries(held):
+        turn_id = key.partition(" ")[0].removeprefix("hp_")
+        row = turns_db.get_turn(turn_id)
+        if (row and row["session_id"] == session_id and row.get("stop_reason") == HELD_PROGRESS_STOP_REASON
+                and (row.get("payload") or {}).get("task_peer_sender") and row["prompt"].strip() == text):
+            allowed.append((key, text))
+    return _join_entries(allowed)
+
+
+def _check_carried_notes(turn_id: str) -> Optional[Dict[str, Any]]:
+    """Check a wake already bundled before upgrade, under the same lock as
+    unpark merges. Keep the actual completion or urgent Task message."""
+    row = turns_db.get_turn(turn_id)
+    if not row or row["state"] != "queued":
+        return None
+    payload = row["payload"]
+    held = payload.get("held_peer_messages")
+    allowed = _allowed_held(row["session_id"], held)
+    if held == allowed:
+        return row
+    if allowed:
+        payload["held_peer_messages"] = allowed
+    else:
+        payload.pop("held_peer_messages", None)
+    if row["source"] == "unpark":
+        prompt = _unpark_prompt(payload.get("pending_frames") or [], payload)
+    elif row["source"] == "promotion":
+        prompt = _held_peer_block(allowed, promoted=True) if allowed else ""
+    else:
+        # Urgent Task messages prepend the held block to the sender's message.
+        prefix = _held_peer_block(held) + "\n\n"
+        prompt = row["prompt"][len(prefix):] if row["prompt"].startswith(prefix) else ""
+        if prompt and allowed:
+            prompt = _held_peer_block(allowed) + "\n\n" + prompt
+    if not prompt:
+        return {**row, "prompt": ""}  # nothing left to run
+    return turns_db.update_queued_turn_prompt(turn_id, prompt, payload)
+
+
 async def _take_held(session_id: str) -> Optional[str]:
     """Remove the session's held messages from the durable store and return
     them, oldest first. Three answers: the messages taken; "" when there is
@@ -1571,6 +1647,12 @@ async def _take_held(session_id: str) -> Optional[str]:
         session_id, wakeup_service.HELD_PEER_SOURCE,
     )
     held = _undelivered(session_id, _join_held(*(row.get("prompt") for row in rows)))
+    if held:
+        try:
+            held = await asyncio.to_thread(_allowed_held, session_id, held)
+        except Exception:
+            _restore_held_peer_messages(session_id, held)
+            raise
     if refusal and held.strip():
         refuse_held_peer_messages(session_id, held, refusal)
         return ""
@@ -1746,6 +1828,8 @@ async def promote_held_peer_messages(
     through :func:`_take_held` (:func:`_release_held_to`).
     """
     held = _undelivered(session_id, held)
+    if not released:  # legacy timer; the release path already checked in _take_held
+        held = await asyncio.to_thread(_allowed_held, session_id, held)
     if not held.strip():
         return None
     async with _terminal_delivery_lock(session_id):
@@ -1792,6 +1876,9 @@ def _move_progress_rows(session_id: str, rows: List[Dict[str, Any]]) -> List[str
     context = _latest_context_turn(session_id) or {}
     moved: List[str] = []
     for row in rows:
+        if _private_peer_command(row):
+            turns_db.remove_queued_turn(row["id"], "private_agent")
+            continue
         payload = row.get("payload") or {}
         sender = payload.get("task_peer_sender") or payload.get("orchestration_sender")
         entry = _held_entry(row.get("prompt") or "", key=f"hp_{row['id']}", sender=sender)

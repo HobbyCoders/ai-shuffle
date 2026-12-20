@@ -13,7 +13,7 @@ import logging
 
 from fluid.tools.builtins.session_orchestration import MAX_SESSIONS_PER_CALL
 
-from app.core import session_orchestration as orchestration
+from app.core import owner_agent, session_orchestration as orchestration
 from app.core.config import settings
 from app.db import sessions
 
@@ -41,10 +41,12 @@ def visible_session(row):
                 and not row.get("parent_session_id") and row.get("mode") != "voice")
 
 
-def check(caller_id, caller_owner, target_id, row):
+def check(caller_id, caller_owner, target_id, row, *, private=None):
     """Every per-session access rule, shared by the single and bulk forms."""
     from app.core import mobile_tool_identity
-    if not visible_session(row) or orchestration._owner(row) != caller_owner:
+    if private is None:
+        private = owner_agent.private_conversation_ids()
+    if target_id in private or not visible_session(row) or orchestration._owner(row) != caller_owner:
         raise ValueError(INACCESSIBLE)
     mobile_tool_identity.validate(orchestration._principal(target_id))
     return row
@@ -98,7 +100,7 @@ def _issue(session_id, outcome, reason):
     return {"session_id": session_id[:200], "outcome": outcome, "reason": str(reason)[:MAX_REASON]}
 
 
-def _settled_matches(caller, caller_id, caller_owner, scope):
+def _settled_matches(caller, caller_id, caller_owner, scope, private):
     """The settled chats ListSessions(state='settled', scope) would show, capped.
 
     Snoozed chats are not selected (``get_settled_sessions``): an explicit
@@ -111,7 +113,7 @@ def _settled_matches(caller, caller_id, caller_owner, scope):
     while len(matches) <= MAX_SESSIONS_PER_CALL:
         page = sessions.get_settled_sessions(caller.get("api_user_id") or "", MAX_SESSIONS_PER_CALL, offset)
         for row in page:
-            if (row["id"] == caller_id or not visible_session(row)
+            if (row["id"] == caller_id or row["id"] in private or not visible_session(row)
                     or orchestration._owner(row) != caller_owner
                     or (scope == "project" and (row.get("project_v2_id") or row.get("project_id")) != project)):
                 continue
@@ -129,18 +131,18 @@ def plan(caller_id, action, key, value):
     caller = orchestration._caller(caller_id, allow_settled=True)
     caller_owner = orchestration._owner(caller)
     remaining = False
+    private = owner_agent.private_conversation_ids()
     if key == "session_ids":
         ids, rows = value, sessions.get_sessions_by_ids(value)
     else:
-        ids, rows, remaining = _settled_matches(caller, caller_id, caller_owner, value)
+        ids, rows, remaining = _settled_matches(caller, caller_id, caller_owner, value, private)
     targets, issues, already = [], [], 0
     for session_id in ids:
         row = rows.get(session_id)
         try:
-            check(caller_id, caller_owner, session_id, row)
+            check(caller_id, caller_owner, session_id, row, private=private)
             if action != "unsettle":
                 # Refused before the batched write, which skips update_membership.
-                from app.core import owner_agent
                 owner_agent.refuse_settle(session_id)
         except (ValueError, PermissionError, LookupError) as exc:
             issues.append(_issue(session_id, "refused", exc))

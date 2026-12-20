@@ -318,6 +318,27 @@ def remote_active() -> dict[str, Any] | None:
     return earliest(member_entries())
 
 
+def private_conversation_ids() -> set[str]:
+    """Conversations other chats cannot address or discover (blocking).
+
+    Read once per listing. During a split, protect *every* published Agent,
+    not just the one currently winning the directory election. The receiving
+    worker always checks its own live row, even before publication.
+    """
+    from app.network import engine
+
+    agent = local_active()
+    ids = {agent["conversation_session_id"]} if agent else set()
+    ctx = engine.cached_context()
+    for entry in cached_entries():
+        if ctx and entry["placement_device_id"] == ctx.device_id:
+            continue  # local_active is authoritative even after retirement
+        sid = entry.get("conversation_session_id")
+        if isinstance(sid, str) and sid and entry.get("id") not in _RETIRED_HERE:
+            ids.add(sid)
+    return ids
+
+
 def is_conversation(session_id: str | None) -> bool:
     """Whether ``session_id`` is the active agent's conversation.
 
