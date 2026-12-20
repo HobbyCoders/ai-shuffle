@@ -244,19 +244,19 @@ def test_the_legacy_archive_write_refuses_the_agent_conversation(client: Any) ->
 
 @pytest.mark.asyncio
 async def test_the_settle_tools_refuse_the_agent_conversation(client: Any) -> None:
-    """SettleSession / ArchiveSession plan every id before one batched write."""
+    """Bypass peer eligibility to exercise the independent settle guard before a batched write."""
     from app.core import session_management
 
     sid, other = _agent_and_ordinary_chat(client)
     for action in ("settle", "archive"):
-        with patch.object(session_management, "check", lambda *args: args[-1]), \
+        with patch.object(session_management, "check", lambda *args, private: args[-1]), \
                 patch.object(session_management.orchestration, "_caller", return_value={}), \
                 patch.object(session_management.orchestration, "_owner", return_value="owner"):
             planned = session_management.plan("caller", action, "session_ids", [sid, other])
         assert [row["id"] for row in planned["targets"]] == [other], action
         assert planned["issues"] == [{"session_id": sid, "outcome": "refused",
                                       "reason": owner_agent.SETTLE_REFUSAL}], action
-    with patch.object(session_management, "check", lambda *args: args[-1]), \
+    with patch.object(session_management, "check", lambda *args, private: args[-1]), \
             patch.object(session_management.orchestration, "_caller", return_value={}), \
             patch.object(session_management.orchestration, "_owner", return_value="owner"):
         planned = session_management.plan("caller", "unsettle", "session_ids", [sid])
