@@ -64,13 +64,12 @@ export function callState(value: unknown): CallState | null {
 
 /**
  * Where the pop-out opens: the saved spot, moved fully onto the display it is
- * on; the bottom-right corner of the primary display when there is no saved
- * spot or its display is gone.
+ * on; otherwise the bottom-right corner of the display showing the app.
  */
 export function placement(
 	saved: { x: number; y: number } | null,
 	workAreas: Rectangle[],
-	primary: Rectangle,
+	appArea: Rectangle,
 	size: { width: number; height: number } = POPOUT_SIZE
 ): { x: number; y: number } {
 	const fit = (area: Rectangle, x: number, y: number) => ({
@@ -83,7 +82,7 @@ export function placement(
 		);
 		if (area) return fit(area, saved.x, saved.y);
 	}
-	return fit(primary, primary.x + primary.width - size.width - MARGIN, primary.y + primary.height - size.height - MARGIN);
+	return fit(appArea, appArea.x + appArea.width - size.width - MARGIN, appArea.y + appArea.height - size.height - MARGIN);
 }
 
 /** The parts of the main window the pop-out uses. */
@@ -95,6 +94,7 @@ export interface CallPopoutHost {
 
 export class CallPopout {
 	private win: BrowserWindow | null = null;
+	private opening: Promise<boolean> | null = null;
 	private state: CallState | null = null;
 	private detachHost: (() => void) | null = null;
 	private saveTimer: NodeJS.Timeout | null = null;
@@ -154,19 +154,20 @@ export class CallPopout {
 		const host = this.host.browserWindow;
 		if (!valid || !host) return false;
 		this.state = valid;
+		if (this.opening) return this.opening;
 		if (this.isOpen) {
 			this.push();
-			this.win!.showInactive();
-			return true;
+			return this.show(this.win!);
 		}
+		this.opening = this.createWindow(host).finally(() => { this.opening = null; });
+		return this.opening;
+	}
+
+	private async createWindow(host: BrowserWindow): Promise<boolean> {
 		const saved = await this.loadPosition();
-		const at = placement(saved, screen.getAllDisplays().map((d) => d.workArea), screen.getPrimaryDisplay().workArea);
-		// The host may have closed while the saved position loaded.
-		if (!this.host.browserWindow) return false;
-		if (this.isOpen) {
-			this.push();
-			return true;
-		}
+		if (host.isDestroyed() || host !== this.host.browserWindow) return false;
+		const appArea = screen.getDisplayMatching(host.getBounds()).workArea;
+		const at = placement(saved, screen.getAllDisplays().map((d) => d.workArea), appArea);
 		const win = new BrowserWindow({
 			...POPOUT_SIZE,
 			...at,
@@ -201,19 +202,28 @@ export class CallPopout {
 		contents.setWindowOpenHandler(() => ({ action: 'deny' }));
 		contents.on('did-finish-load', () => this.push());
 		contents.on('render-process-gone', () => this.close());
-
-		win.once('ready-to-show', () => {
-			if (!win.isDestroyed()) win.showInactive();
-		});
+		win.on('closed', () => this.onClosed(win));
+		this.watchHost(host);
+		try {
+			await win.loadFile(this.pagePath);
+		} catch {
+			if (!win.isDestroyed()) win.close();
+			return false;
+		}
+		if (this.win !== win || win.isDestroyed()) return false;
+		if (!this.show(win)) return false;
+		// Do not save the initial placement as a user move.
 		win.on('moved', () => this.rememberPosition());
 		win.on('move', () => this.rememberPosition());
-		win.on('closed', () => this.onClosed(win));
+		return true;
+	}
 
-		this.watchHost(host);
-		await win.loadFile(this.pagePath).catch(() => {
-			/* Closed while loading. */
-		});
-		return this.isOpen;
+	private show(win: BrowserWindow): boolean {
+		// ready-to-show may arrive after loadFile resolves, or not at all.
+		win.showInactive();
+		if (win.isVisible()) return true;
+		win.close();
+		return false;
 	}
 
 	/** New state for an open pop-out; ignored when closed or not valid. */

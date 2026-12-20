@@ -49,7 +49,7 @@ SHAPES = ("old", "user", "output", "instructions", "context", "unanswered")
 # The receipt before this change (#768/#769), for the "old" shape only.
 OLD_RECEIPT = "Handed off. Your reply to the caller follows in the next note."
 REQUEST = "Can you check how last night's build went for me?"
-# A reply of the size the chat now writes for the ear (about 60 words).
+# A longer reply with a caveat and a closing question.
 REPLY = ("Last night's build passed except for one flaky test, the upload retry test. It failed once "
          "and passed on the rerun. Everything else is green, and the type check is clean. "
          "Should I mark that test as flaky so it stops blocking merges?")

@@ -135,12 +135,17 @@
 		poppedOut = (await popout.open(snapshot()).catch(() => false)) === true;
 	}
 
+	function bringBack() {
+		// Don't depend on a closed event from a window that may already be gone.
+		poppedOut = false;
+		popout?.close();
+	}
+
 	// Keep the popped-out window in step with the call; close it when the call ends.
 	$effect(() => {
 		if (!popout || !poppedOut) return;
 		if (!active) {
-			popout.close();
-			poppedOut = false;
+			bringBack();
 			return;
 		}
 		popout.update(snapshot());
@@ -224,7 +229,11 @@
 	</aside>
 {/snippet}
 
-{#if visible && call.sessionId}
+{#if active && poppedOut}
+	<NotificationSlot order={DOCK_ORDER.voiceCall}>
+		<button class="recover" onclick={bringBack}><Undo2 size={16} /> Bring call controls back</button>
+	</NotificationSlot>
+{:else if visible && call.sessionId}
 	<!-- The area a moved bar may cover: below the desktop title strip and inside the phone's safe areas. -->
 	<div class="call-bounds" bind:this={bounds} aria-hidden="true"></div>
 	{#if position}
@@ -238,6 +247,7 @@
 	/* Placed by the notification dock (#1823) until moved: it used to sit 12px from the window top, inside the desktop title bar's drag strip. */
 	.active-call { display: flex; align-items: center; gap: 4px; max-width: 100%; padding: 6px; border: 1px solid var(--primary); border-radius: var(--radius); background: var(--background); color: var(--foreground); box-shadow: var(--shadow-l); }
 	button { display: flex; align-items: center; justify-content: center; flex-shrink: 0; min-width: 40px; min-height: 40px; padding: 8px; border: 0; border-radius: var(--radius); background: transparent; color: inherit; cursor: pointer; }
+	.recover { gap: 6px; padding: 8px 12px; background: var(--background); color: var(--foreground); border: 1px solid var(--primary); box-shadow: var(--shadow-l); }
 	button:hover, button[aria-pressed='true'] { background: var(--muted); }
 	button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 	.grip { min-width: 28px; padding: 8px 2px; color: var(--muted-foreground); cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
