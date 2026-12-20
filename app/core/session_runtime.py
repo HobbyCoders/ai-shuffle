@@ -788,6 +788,7 @@ class SessionRuntime:
         # with no principal at all is resolved against the session row in
         # ``execute`` (``_resolve_principal``) before anything runs.
         payload = turn_row.get("payload") or {}
+        self.forwarded_voice = bool(payload.get("forwarded_voice"))
         self.api_user_id = api_user_id if api_user_id is not None else payload.get("api_user_id")
         self.user_id = user_id if user_id is not None else payload.get("user_id")
 
@@ -2209,6 +2210,8 @@ class SessionRuntime:
 
                     await adapter.steer(_with_voice_note(prompt, row.get("payload")), id=steer_id,
                                         accepted_at=owner_message_receipt(row)["owner_message_at"])
+                    if (row.get("payload") or {}).get("forwarded_voice"):
+                        self.forwarded_voice = True
                     # Armed only once the engine took the message: a steer that
                     # failed leaves the pass for the turn the row runs in.
                     from app.core import owner_confirm as _confirm

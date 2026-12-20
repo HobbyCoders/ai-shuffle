@@ -2656,6 +2656,11 @@ class HarnessAdapter:
         from app.core import talk_control
 
         sid = (getattr(self._options, "extra", None) or {}).get("app_session_id")
+        if sid:
+            from app.core import voice_questions
+
+            if voice_questions.on_call(sid):
+                blocks.insert(0, f"<system•reminder>{voice_questions.CHAT_RULE}</system•reminder>")
         lease = talk_control.current(sid) if sid else None
         if lease is not None and not lease.paused and not getattr(getattr(lease, "call", None), "direct", False):
             blocks.insert(0, (

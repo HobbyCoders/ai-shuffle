@@ -2789,6 +2789,14 @@ async def _stream_to_websocket_turn(
                             return
                         await sync_engine.broadcast_user_question(_user_id, payload)
 
+                    # The SDK can ask directly. A nonblocking Fluid event,
+                    # by contrast, already has a durable request to recover.
+                    if tool_name == "AskUserQuestion":
+                        from app.core import voice_questions
+
+                        redirect = voice_questions.redirect(questions) if voice_questions.on_call(_sid) else None
+                        if redirect:
+                            return PermissionResultDeny(message=redirect)
                     if tool_name == "AskUserQuestion" or getattr(context, "nonblocking_question", False):
                         posted = await user_question_handler.post_question(
                             request_id=request_id,

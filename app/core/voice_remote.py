@@ -98,7 +98,9 @@ async def submit(owner: str, row: Dict[str, Any], transcript: str, *, instructio
     note = instructions
     if prompt != transcript.strip():
         note = f"{instructions}\n\n{transcript.strip()}"
-    payload: Dict[str, Any] = {turn_manager.VOICE_DELEGATION: True, VOICE_INSTRUCTIONS: note, **(uploads or {})}
+    payload: Dict[str, Any] = {
+        turn_manager.VOICE_DELEGATION: True, VOICE_INSTRUCTIONS: note, "forwarded_voice": True, **(uploads or {}),
+    }
     # The owner's spoken request ends a snooze here too, as a forwarded typed
     # send does; a plain settled chat stays settled. The owner does the same
     # on intake, so a failure here never holds the request back.
