@@ -147,7 +147,7 @@ TOOL_RULE_PHRASES = {
         "Do not quote work the user already sees",
     ),
     "MessageSession": ("verified-delegation rules", "no parallel recipient turn starts",
-                       "next eligible normal steering boundary",
+                       "next eligible normal steering boundary", "pinned Agent cannot receive peer messages",
                        "Use a stable request_id for this message and reuse it on retries"),
     "ListSessions": ("return to Active on their own",),
     "RequestChatAccess": (

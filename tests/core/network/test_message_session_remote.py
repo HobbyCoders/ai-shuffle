@@ -517,6 +517,11 @@ async def test_pinned_agent_is_not_a_local_peer(workers, monkeypatch, kicks):
         # The Agent can still coordinate its own work. A matching name is not identity.
         outcome = await _tool("MessageSession", {**MESSAGE, "session_id": "ordinary"}, sender="target")
         assert not outcome.is_error, outcome.text
+        assert "cannot receive peer messages" in json.loads(outcome.text)["note"]
+        # The ordinary chat has a reply credit, not permission to steer the Agent.
+        answer = await _tool("MessageSession", {**MESSAGE, "request_id": "reply"}, sender="ordinary")
+        assert answer.is_error and "not an eligible peer" in answer.text
+        assert not agent_turns("target")
         assert kicks == ["ordinary"]
 
 

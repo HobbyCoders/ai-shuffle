@@ -147,8 +147,8 @@ SPECS = (
         "wake. Stopped, settled, hidden, subagent and foreign-owner sessions are refused. A chat "
         "on another of the owner's workers is relayed and checked again there; only the owner's "
         "chats message across workers, and an offline worker's chat is refused. Queued is not "
-        "delivered. There is no automatic reply; a peer can answer with MessageSession to your "
-        "sender session ID. Use a stable request_id for this message and reuse it on retries to avoid duplicates. "
+        "delivered. No automatic reply. Peers can reply to your sender ID, except the pinned Agent "
+        "cannot receive peer messages. Use a stable request_id for this message and reuse it on retries. "
         + _COMMON), input_schema={"type": "object", "properties": {
             "session_id": {"type": "string"}, "message": {"type": "string", "maxLength": 8000},
             "request_id": {"type": "string", "maxLength": 120},

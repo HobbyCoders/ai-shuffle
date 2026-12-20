@@ -1421,8 +1421,10 @@ def _peer_prompt(sender_id, text):
 
 
 _POLICY_WORDS = ("cyber_policy", "content_policy", "policy rejection", "policy violation", "safety policy")
+_PEER_REPLY_NOTE = ("No automatic reply or completion notification. Peers can reply with MessageSession "
+                    "unless the sender is the pinned Agent, which cannot receive peer messages.")
 _QUEUED_NOTE = ("Queued is not delivered. Retry the same request_id to read queued/held/begun/consumed/stopped "
-                "status. No automatic reply or completion notification; peers must use MessageSession.")
+                "status. " + _PEER_REPLY_NOTE)
 _HELD_NOTE = ("Held: the chat is not working now, so this progress note rides its next wake. "
               "Do not resend; use alert only if it must act now.")
 
@@ -2111,7 +2113,7 @@ def _queue(sender_id, data, action, placement=None, model_plan=None, discovered_
                               project_id=project_v2_id, action_id=None, start_turn_id=turn["id"])
     result = {"session_id": target["id"], "turn_id": turn["id"], "status": "queued",
               "delivery_status": "queued", "created": action == "start", "url": "/?session=" + target["id"],
-              "note": "Queued is not delivered. Retry the same request_id to read queued/begun/consumed/stopped status. No automatic reply or completion notification; peers must use MessageSession."}
+              "note": _QUEUED_NOTE}
     if action == "start":
         result.update(_model_receipt(target, plan))
         if checkout is not None:
@@ -2128,7 +2130,7 @@ def _queue(sender_id, data, action, placement=None, model_plan=None, discovered_
         result["note"] = (
             ("Runs in " + (project.get("name") or project["id"]) + " on this worker. " if project else "")
             + result["note"].replace(
-                "No automatic reply or completion notification; peers must use MessageSession.",
+                _PEER_REPLY_NOTE,
                 "It reports back to you automatically when it finishes or fails; do not ask it to use "
                 "MessageSession. Its questions get the recommended option; approvals it needs appear "
                 "to the owner in this conversation."))

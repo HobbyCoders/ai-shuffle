@@ -325,13 +325,14 @@ def private_conversation_ids() -> set[str]:
     not just the one currently winning the directory election. The receiving
     worker always checks its own live row, even before publication.
     """
-    from app.network import engine
+    from app.network import runners
 
     agent = local_active()
     ids = {agent["conversation_session_id"]} if agent else set()
-    ctx = engine.cached_context()
-    for entry in cached_entries():
-        if ctx and entry["placement_device_id"] == ctx.device_id:
+    entries = cached_entries()
+    own_device = runners.own_device_id() if entries else None
+    for entry in entries:
+        if entry["placement_device_id"] == own_device:
             continue  # local_active is authoritative even after retirement
         sid = entry.get("conversation_session_id")
         if isinstance(sid, str) and sid and entry.get("id") not in _RETIRED_HERE:

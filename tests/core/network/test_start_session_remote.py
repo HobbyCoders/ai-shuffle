@@ -528,9 +528,9 @@ def _project_on(a, b, tmp_path, *, checked_out_on_a=True):
     return project
 
 
-@pytest.mark.parametrize("settled_starter", [False, True])
+@pytest.mark.parametrize("settled_starter,pinned", [(False, False), (True, False), (False, True)])
 async def test_owner_project_runs_on_the_worker_with_the_checkout_and_reports_back(
-        workers, monkeypatch, kicks, tmp_path, settled_starter):
+        workers, monkeypatch, kicks, tmp_path, settled_starter, pinned):
     from app.core import away_mode
     from app.db import session_events
     from app.services import push_notification
@@ -543,6 +543,11 @@ async def test_owner_project_runs_on_the_worker_with_the_checkout_and_reports_ba
     _as_owner_chat(b, monkeypatch)
     project = _project_on(a, b, tmp_path)
     with b.active():
+        if pinned:
+            from app.db import owner_agents
+            agent = owner_agents.claim(profile_id="default", home_device_id=b.device_id)
+            with get_db() as conn:
+                assert owner_agents.finish_claim(agent["id"], "caller", "default", conn)
         outcome = await start({"title": "Fix the flaky test", "prompt": "Fix it.", "request_id": "p1",
                                "project": "ai-shuffle"})
         assert not outcome.is_error, outcome.text
