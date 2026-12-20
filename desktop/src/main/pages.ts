@@ -53,6 +53,24 @@ export function trustedPage(url: string, workerOrigin: string | null, bundledPag
 	return origin !== null && origin === originOf(workerOrigin) ? 'worker' : null;
 }
 
+/**
+ * Whether `url` is one of the worker's non-document endpoints: its API
+ * (`/api/...`, JSON and file responses) or its WebSocket paths. These are
+ * fetched by the app, never shown as the window's page.
+ */
+export function workerEndpoint(url: string, workerOrigin: string | null): boolean {
+	if (!workerOrigin || !/^https?:/i.test(url)) return false;
+	let parsed: URL;
+	try {
+		parsed = new URL(url);
+	} catch {
+		return false;
+	}
+	if (parsed.origin !== originOf(workerOrigin)) return false;
+	const path = parsed.pathname;
+	return path === '/api' || path.startsWith('/api/') || path === '/ws' || path.startsWith('/ws/');
+}
+
 /** An http(s) URL that is safe to hand to the system browser, normalised, or null. */
 export function externalHttpUrl(url: string): string | null {
 	try {

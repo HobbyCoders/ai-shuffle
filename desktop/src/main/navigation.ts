@@ -30,11 +30,18 @@
  *   captures the screen, locks the pointer or shows web notifications, so
  *   those are denied too. Every other origin, including OAuth, hub and Plaid
  *   pop-ups, gets nothing.
+ * - The camera (a voice call's live video) is never granted here: those
+ *   requests go to capture.ts, which asks the user in a native prompt every
+ *   time, and only for the main window's own page. Screen capture, in any of
+ *   its forms, is refused (see mediaRequest).
  */
 import { BrowserWindow, shell, session, type BrowserWindowConstructorOptions, type Session, type WebContents } from 'electron';
 import { attachTextContextMenu } from './context-menu';
-import { externalHttpUrl, originOf, trustedPage } from './pages';
+import type { CaptureRequestDetails } from './capture';
+import { externalHttpUrl, originOf, trustedPage, workerEndpoint } from './pages';
 import { PARTITION } from './window';
+
+export { workerEndpoint };
 
 const WORKER_PERMISSIONS = new Set(['media', 'clipboard-sanitized-write', 'fullscreen']);
 
@@ -85,24 +92,6 @@ export function permissionAllowed(
 }
 
 /**
- * Whether `url` is one of the worker's non-document endpoints: its API
- * (`/api/...`, JSON and file responses) or its WebSocket paths. These are
- * fetched by the app, never shown as the window's page.
- */
-export function workerEndpoint(url: string, workerOrigin: string | null): boolean {
-	if (!workerOrigin || !/^https?:/i.test(url)) return false;
-	let parsed: URL;
-	try {
-		parsed = new URL(url);
-	} catch {
-		return false;
-	}
-	if (parsed.origin !== originOf(workerOrigin)) return false;
-	const path = parsed.pathname;
-	return path === '/api' || path.startsWith('/api/') || path === '/ws' || path.startsWith('/ws/');
-}
-
-/**
  * Whether the main frame may show `url`: the bundled status page, or the
  * worker origin's app pages (not its API or WebSocket endpoints).
  */
@@ -117,10 +106,38 @@ function openExternally(url: string): void {
 	if (safe) void shell.openExternal(safe);
 }
 
-export function installPermissionPolicy(currentOrigin: () => string | null): void {
+/**
+ * How a media request is answered: `camera` (a video-only `getUserMedia`)
+ * goes to the camera prompt; `refuse` is a request naming no device, which is
+ * how Electron reports both `getDisplayMedia` and the legacy desktop/tab
+ * `getUserMedia` constraints. The two cannot be told apart before a grant, and
+ * a grant would let the legacy one capture any screen with system audio, so
+ * it is refused outright. Null: the ordinary rule decides (the microphone).
+ */
+export function mediaRequest(permission: string, mediaTypes: readonly string[]): 'camera' | 'refuse' | null {
+	if (permission !== 'media') return null;
+	if (mediaTypes.length === 0) return 'refuse';
+	if (mediaTypes.length === 1 && mediaTypes[0] === 'video') return 'camera';
+	return null;
+}
+
+/** The camera prompt (capture.ts's CapturePolicy). */
+export interface CameraRequests {
+	camera(contents: WebContents | null, details: CaptureRequestDetails, callback: (granted: boolean) => void): void;
+}
+
+export function installPermissionPolicy(currentOrigin: () => string | null, cameras?: CameraRequests): void {
 	const ses = session.fromPartition(PARTITION);
 	ses.setPermissionRequestHandler((contents, permission, callback, details) => {
 		const mediaTypes = 'mediaTypes' in details ? details.mediaTypes ?? [] : [];
+		const media = mediaRequest(permission, mediaTypes);
+		if (media === 'refuse') return callback(false);
+		// The camera: only ever through its prompt, never by this rule.
+		if (media === 'camera') {
+			if (cameras) cameras.camera(contents, details, callback);
+			else callback(false);
+			return;
+		}
 		callback(permissionAllowed(permission, details.requestingUrl || contents?.getURL(), currentOrigin(), mediaTypes));
 	});
 	ses.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) => {

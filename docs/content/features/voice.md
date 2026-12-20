@@ -56,6 +56,8 @@ Choose **GPT-Live-1.2** with an **OpenAI API key** in **Settings → Voice**, th
 
 Sharing starts off. It sends video to GPT-Live, not system sound, and doesn’t give the assistant control of your computer. Muting your microphone **doesn’t stop video**. Press **Stop** in the call dock or the call bar on another page to stop sharing and keep talking. Hanging up or reconnecting stops sharing too. You have to start it again yourself. Stopping prevents new frames from being sent; it doesn’t erase what was already shared.
 
+The desktop app supports **Camera** and asks for permission each time. To share a screen, use a supported web browser. The native phone apps don’t offer video.
+
 Video needs a secure connection, a supported device and the worker’s WebRTC voice components. If video isn’t available, you can still talk. **GPT-Live-1.2 · ChatGPT subscription** is voice-only here and never switches to a paid API key.
 
 ## Handing work to the chat
