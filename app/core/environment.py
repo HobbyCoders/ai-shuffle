@@ -1615,10 +1615,10 @@ def _console_pytest_works(pytest_exe: str) -> bool:
     Every new chat's first connect builds the card, and the spawn cost
     300-400 ms there, so a success is remembered for the process, keyed by the
     resolved path and the launcher file's identity (device, inode, mtime in ns,
-    size). It promises a new probe whenever the launcher file changes,
-    including an atomic replace or a restore that keeps its size and times. It
-    cannot notice a venv whose packages broke while the launcher stayed the
-    same. A failure is never remembered: a probe that timed out under load, or
+    size). A cached success is used while that recorded identity is
+    unchanged, and any change to it causes a new probe. Not noticed: an
+    in-place overwrite that preserves all four, and a venv whose packages
+    broke under an unchanged launcher. A failure is never remembered: a probe that timed out under load, or
     a script installed later, is tried again on the next card, one spawn per
     connect while it lasts, as before the cache.
     """
