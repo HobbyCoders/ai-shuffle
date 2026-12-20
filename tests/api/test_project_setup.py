@@ -245,14 +245,14 @@ def test_setup_never_overwrites_another_folder(client, ws, test_db):
     assert (ws / "demo-2" / ".git").is_dir()
 
 
-def test_remote_that_wants_credentials_is_github_auth(client, ws, test_db):
+def test_remote_that_wants_credentials_is_git_auth(client, ws, test_db):
     with auth_required_http_remote() as url:
         pv2 = _peer_project(test_db, "private", "Private", remote=url)
         op_id = client.post("/api/v1/projects/setup",
                             json={"project_v2_id": pv2["id"], "install_id": ME}).json()["op_id"]
         _run_setups()
     result = git_ops_db.get_op(op_id)["result"]
-    assert result["error_code"] == "github_auth"
+    assert result["error_code"] == "git_auth"
     assert "127.0.0.1" not in result["error"]
     assert not (ws / "private").exists()
 
@@ -604,6 +604,22 @@ def test_withdraw_a_request_waiting_for_an_offline_peer(client, ws, test_db, net
 # ---------------------------------------------------------------------------
 # Pure helpers
 # ---------------------------------------------------------------------------
+
+def test_classify_clone_auth_on_the_target_worker(monkeypatch):
+    from app.core.gitlab_service import gitlab_service
+
+    monkeypatch.setattr(gitlab_service, "host", lambda: "https://code.example.com/lab")
+    classify = project_setup.classify_clone_failure
+    message = "fatal: Authentication failed"
+    for url, code in [
+        ("https://git.example.com/github.com/demo.git", "git_auth"),
+        ("git@github.com:owner/demo.git", "github_auth"),
+        ("https://gitlab.com/group/repo.git", "gitlab_auth"),
+        ("https://code.example.com/lab/group/repo.git", "gitlab_auth"),
+        ("https://code.example.com/other/repo.git", "git_auth"),
+    ]:
+        assert classify(message, url).error_code == code
+
 
 def test_classify_clone_failure_codes_and_redaction():
     classify = project_setup.classify_clone_failure
@@ -1506,7 +1522,7 @@ def test_clone_new_never_stores_credentials_from_the_pasted_url(client, ws, test
         assert "secret" not in str(op["params"])
         _run_setups()
     status = client.get(f"/api/v1/projects/setup/{resp.json()['op_id']}").json()
-    assert status["error_code"] == "github_auth" and "secret" not in (status["error"] or "")
+    assert status["error_code"] == "git_auth" and "secret" not in (status["error"] or "")
     assert database.get_project("private") is None
 
 

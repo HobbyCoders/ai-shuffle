@@ -162,6 +162,17 @@ describe('AddProjectModal create flow', () => {
 		expect(onClose).toHaveBeenCalledTimes(1);
 	});
 
+	it('offers the integration reported by the cloning worker for a self-hosted GitLab URL', async () => {
+		m.overview.mockResolvedValue([]);
+		m.installs.mockResolvedValue({ installs: [inst('self', 'Desktop', { is_self: true })], self_instance_id: 'self' });
+		m.cloneNew.mockResolvedValue({ op_id: 'op-1', status: 'queued' });
+		m.setupStatus.mockResolvedValue({ op_id: 'op-1', status: 'error', error_code: 'gitlab_auth' });
+		await openClone();
+		await fireEvent.input(urlInput(), { target: { value: 'https://code.example.com/lab/group/app.git' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Clone project' }));
+		expect(await screen.findByRole('button', { name: 'GitLab settings' })).toBeTruthy();
+	});
+
 	it('a failed clone keeps the dialog open with the reason, selects nothing, and Retry sends it again', async () => {
 		m.overview.mockResolvedValue([]);
 		m.installs.mockResolvedValue({ installs: [inst('self', 'Home server', { is_self: true })], self_instance_id: 'self' });

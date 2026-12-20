@@ -91,7 +91,7 @@ async function simulateWorkers(page, { overview404 = false, failOn = {}, holdOve
 				...peers.map((p) => ({ ...p, is_self: false, approved: true }))
 			];
 			const P = [
-				{ id: 'pv2-sandbox', local: 'dev-sandbox', name: 'Dev sandbox', kind: 'git', remote: 'github.com/example/dev-sandbox',
+				{ id: 'pv2-sandbox', local: 'dev-sandbox', name: 'Dev sandbox', kind: 'git', remote: failOn['pv2-sandbox:Desktop']?.[0] === 'git_auth' ? 'git.example.com/team/dev-sandbox' : 'github.com/example/dev-sandbox',
 					st: { self: 'ready', studio: 'ready', 'Desktop': 'missing', laptop: 'offline_missing' } },
 				{ id: 'pv2-couch', local: null, name: 'couch-cash', kind: 'git', remote: 'github.com/example/couch-cash',
 					st: { self: 'missing', studio: 'ready', 'Desktop': 'failed', laptop: 'offline_has' } }
@@ -292,15 +292,18 @@ await runJourney({
 				await page.waitForTimeout(1500);
 			}
 		},
-		{
-			name: 'new-chat-fails',
+		...[
+			{ name: 'new-chat-fails', code: 'network', reason: "Desktop couldn't reach the repository." },
+			{ name: 'git-access', code: 'git_auth', reason: 'This worker has no access to the repository.' }
+		].map(({ name, code, reason }) => ({
+			name,
 			viewports: ['desktop'],
 			throttles: ['fast'],
 			async setup(ctx) {
-				await simulateWorkers(ctx.page, { failOn: { 'pv2-sandbox:Desktop': ['network', "Desktop couldn't reach the repository."] } });
+				await simulateWorkers(ctx.page, { failOn: { 'pv2-sandbox:Desktop': [code, reason] } });
 				await openNewChat(ctx, { project: PROJECT });
 			},
-			async act({ page, mark }) {
+			async act({ page, mark, variant }) {
 				const hero = page.getByRole('region', { name: 'New chat' });
 				await mark('open Runs on');
 				await withChatSetup(page, async () => {
@@ -324,11 +327,21 @@ await runJourney({
 				await mark('Set up & send');
 				await page.getByRole('button', { name: 'Set up & send' }).click();
 				await page.locator('[data-ui-setup="failed"]').waitFor({ timeout: 20_000 });
-				await page.getByText("Desktop couldn't reach the repository.").waitFor();
+				await page.getByText(reason).waitFor();
 				await waitChat(page, { surface: 'new' });
 				const kept = (await box.innerText()).trim();
 				expect(kept === text, `the draft is kept after a failed setup, got ${JSON.stringify(kept)}`);
 				await page.waitForTimeout(1500);
+				if (code === 'git_auth') {
+					await page.getByText('On Desktop, open Settings → Integrations → Git.', { exact: true }).waitFor();
+					await mark('check the same failed setup in Workers');
+					await openProjects(page, variant);
+					await projectRow(page, PROJECT).click();
+					await page.locator('#pw-row-Desktop').click();
+					const card = page.locator('#pw-card-Desktop');
+					await card.getByRole('button', { name: 'Set up Git access on Desktop' }).click();
+					await card.getByText(/Settings → Integrations → Git and set up access/).waitFor();
+				}
 			},
 			allow: [
 				{
@@ -343,7 +356,7 @@ await runJourney({
 					reason: 'the console line of that same git status refusal (simulated peers on a single dev instance)'
 				}
 			]
-		}
+		}))
 	],
 	allow: [...DEV_INSTANCE_NOISE]
 });

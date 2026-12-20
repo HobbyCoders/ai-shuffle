@@ -40,6 +40,8 @@ export type WorkerProjectState =
 /** Stable failure classes; each comes with a plain-English `error` too. */
 export type SetupErrorCode =
 	| 'github_auth'
+	| 'gitlab_auth'
+	| 'git_auth'
 	| 'network'
 	| 'folder_exists'
 	| 'not_found'

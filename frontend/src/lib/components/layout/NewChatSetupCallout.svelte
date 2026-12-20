@@ -59,8 +59,8 @@
 		if (opId) await cancelProjectSetup(opId).catch(() => {});
 	}
 
-	function openGitHubSettings() {
-		layout.openFeaturePage('settings', 'category=integrations&item=github');
+	function openGitSettings() {
+		if (action?.kind === 'access') layout.openFeaturePage('settings', `category=integrations&item=${action.target}`);
 	}
 </script>
 
@@ -82,20 +82,23 @@
 				<p class="ncs-sub">Your message is held and sends on its own once {running.workerName} is ready.</p>
 			{:else if failed && need}
 				<p><b>Couldn't set up {need.projectName} on {need.workerName}.</b> {failed.reason}</p>
+				{#if action?.kind === 'access' && !isSelfTarget}
+					<p class="ncs-sub">On {need.workerName}, open Settings → Integrations → {action.name}.</p>
+				{/if}
 				<p class="ncs-sub">Your message is still in the box. Fix that, then press Set up &amp; send again.</p>
 			{:else if need}
 				<p><b>{need.projectName} isn't on {need.workerName} yet.</b> We'll set it up there first, then send your message.</p>
 				<p class="ncs-sub">
 					{need.kind === 'folder'
 						? `Uses an existing ${need.projectName} folder there, or creates an empty one; files aren't copied.`
-						: `${need.workerName} clones it with its own GitHub sign-in.`}
+						: `${need.workerName} clones it with its own Git credentials.`}
 				</p>
 			{/if}
 		</div>
 		{#if running}
 			<button type="button" class="ncs-btn" onclick={cancel}>Cancel</button>
-		{:else if action?.kind === 'github' && isSelfTarget}
-			<button type="button" class="ncs-btn" onclick={openGitHubSettings}>{action.label}</button>
+		{:else if action?.kind === 'access' && isSelfTarget}
+			<button type="button" class="ncs-btn" onclick={openGitSettings}>{action.label}</button>
 		{/if}
 	</div>
 {/if}

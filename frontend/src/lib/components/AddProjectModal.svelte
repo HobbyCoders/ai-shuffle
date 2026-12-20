@@ -34,6 +34,7 @@
 	import { appData } from '$lib/stores/app-data.svelte';
 	import { loadProjectsOverview, projectsOverview, projectsOverviewSupported } from '$lib/stores/projects-overview';
 	import { getWorkspaceConfig } from '$lib/api/auth';
+	import { gitAccess } from '$lib/components/deck/cards/project-workers-view';
 	import {
 		cancelProjectSetup,
 		cloneNewProject,
@@ -86,7 +87,8 @@
 	let progress = $state<number | null>(null);
 	let addError = $state<string | null>(null);
 	/** What the error lets the owner do next. */
-	let errorAction = $state<'retry' | 'github' | 'advanced' | null>(null);
+	type CloneAction = 'retry' | 'advanced' | ReturnType<typeof gitAccess>;
+	let errorAction = $state<CloneAction>(null);
 	/** A running clone's setup op (cancel target). */
 	let runningOp = $state<string | null>(null);
 	let cancelling = $state(false);
@@ -286,9 +288,9 @@
 	}
 
 	class RunError extends Error {
-		action: 'retry' | 'github' | 'advanced' | null;
+		action: CloneAction;
 		existingId: string | null;
-		constructor(message: string, action: 'retry' | 'github' | 'advanced' | null, existingId: string | null = null) {
+		constructor(message: string, action: CloneAction, existingId: string | null = null) {
 			super(message);
 			this.action = action;
 			this.existingId = existingId;
@@ -329,8 +331,9 @@
 			return new RunError(CANCELLED, 'retry');
 		}
 		const message = status.error || 'The clone failed.';
+		const access = gitAccess(status.error_code);
+		if (access) return new RunError(message, access);
 		switch (status.error_code) {
-			case 'github_auth': return new RunError(message, 'github');
 			case 'folder_exists': return new RunError(message, 'advanced');
 			// The repository's project moved to another one: the message names it.
 			case 'moved': return new RunError(message, null);
@@ -520,12 +523,8 @@
 			{#if addError}
 				<Banner
 					message={addError}
-					action={errorAction === 'github'
-						? remoteKey(cloneUrl).startsWith('https://github.com/')
-							? { label: 'GitHub settings', onClick: () => openGitSettings('github') }
-							: remoteKey(cloneUrl).startsWith('https://gitlab.com/')
-								? { label: 'GitLab settings', onClick: () => openGitSettings('gitlab') }
-								: { label: 'Git settings', onClick: () => openGitSettings('git') }
+					action={errorAction && typeof errorAction === 'object'
+						? { label: `${errorAction.name} settings`, onClick: openGitSettings.bind(null, errorAction.target) }
 						: existingId
 							? { label: 'Open it', onClick: () => openExisting(existingId!) }
 							: undefined}

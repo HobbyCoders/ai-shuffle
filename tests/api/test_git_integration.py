@@ -37,6 +37,27 @@ def fill(host, protocol="https"):
     ).stdout
 
 
+def test_restore_after_worker_home_replacement(client, tmp_path, monkeypatch):
+    identity = {"name": "Dev Author", "email": "author@example.com"}
+    assert client.post(BASE + "identity", json=identity).status_code == 200
+    assert client.post(BASE + "connect", json=SERVER).status_code == 200
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "new-home.gitconfig"))
+    git(tmp_path, "config", "--global", "user.name", "Worker Default")
+    assert not fill(SERVER["server"])
+    assert git(tmp_path, "config", "user.name") == "Worker Default"
+    assert client.get(BASE + "status").status_code == 400  # never show detached settings as active
+    # Startup, before an owner opens Settings, must recover both includes.
+    git_integration.restore_includes()
+    git_integration.restore_includes()
+    assert SERVER["token"] in fill(SERVER["server"])
+    assert git(tmp_path, "config", "user.name") == identity["name"]
+    assert len(git(tmp_path, "config", "--global", "--get-all", "include.path").splitlines()) == 2
+    assert client.post(BASE + "reset").json()["name"] == "Worker Default"
+    assert client.post(BASE + "disconnect").json()["server"] is None
+    git_integration.restore_includes()
+    assert not fill(SERVER["server"])
+
+
 def test_commit_identity_is_independent_and_reversible(client, tmp_path):
     git(tmp_path, "init", "-q")
     git(tmp_path, "config", "--global", "user.name", "Original")
@@ -91,6 +112,9 @@ def test_independent_of_gitlab(client, monkeypatch):
     assert gitlab_service.logout()["success"]
     assert not fill("gitlab.example.com")
     assert SERVER["token"] in fill(SERVER["server"])
+    assert client.post(BASE + "connect", json={**SERVER, "server": HOST}).status_code == 200
+    assert not gitlab_service.login(TOKEN, HOST)["success"]
+    assert SERVER["token"] in fill("gitlab.example.com")
 
 
 @pytest.mark.parametrize("invalid", [

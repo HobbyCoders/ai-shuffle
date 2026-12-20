@@ -43,6 +43,19 @@ class GitIntegration(GitConfigInclude):
         super().__init__("git-server")
         self.identity = GitConfigInclude("git-identity")
 
+    def saved_server(self) -> dict:
+        try:
+            return json.loads(self.account_file.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+
+    def restore_includes(self) -> None:
+        """A replaced container keeps the data folder but not ~/.gitconfig."""
+        with self._lock:
+            for config in (self.identity, self):
+                if config.git_config_file.is_file():
+                    config._register_include()
+
     def _defaults(self) -> tuple[str, str]:
         def get(key):
             result = self._git_config("--includes", "--get", key)
@@ -101,11 +114,12 @@ class GitIntegration(GitConfigInclude):
                 if not self._save_credentials(host, user, token, {"host": host, "user": user}):
                     raise GitSettingsError("Could not save the Git credentials. Check the worker's Git configuration.")
 
+            if version and action == "status":
+                for config in (self.identity, self):
+                    if config.git_config_file.is_file() and not config._include_registered():
+                        raise GitSettingsError("Git settings are inactive. Check global Git config permissions and restart the worker.")
             name, email = self._defaults() if version else ("", "")
-            try:
-                account = json.loads(self.account_file.read_text(encoding="utf-8"))
-            except FileNotFoundError:
-                account = {}
+            account = self.saved_server()
             return {"version": version, "name": name, "email": email,
                     "managed": self.identity.git_config_file.exists(),
                     "server": account.get("host"), "username": account.get("user")}

@@ -214,8 +214,14 @@ class GitLabService(GitConfigInclude):
             return {"success": False, "error": f"Could not validate the token: {exc}"}
         username = str(user["username"])
         account = {"host": host, "token": token, "user": username}
-        if not self._save_credentials(host, username, token, account):
-            return {"success": False, "error": "GitLab accepted the token, but it or the git credentials could not be saved. Retry connecting."}
+        # Serialize the host check and save with generic Git sign-in, so one
+        # integration's helper cannot silently shadow the other's credentials.
+        from app.core.git_integration import git_integration
+        with git_integration._lock:
+            if urlsplit(git_integration.saved_server().get("host", "")).hostname == urlsplit(host).hostname:
+                return {"success": False, "error": "Disconnect this server in the Git integration first."}
+            if not self._save_credentials(host, username, token, account):
+                return {"success": False, "error": "GitLab accepted the token, but it or the git credentials could not be saved. Retry connecting."}
         self.invalidate_repos_cache()
         self._project_cache.invalidate()
         return {"success": True, "user": username, "host": host}
