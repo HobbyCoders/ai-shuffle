@@ -14,6 +14,7 @@ from app.core import (
     owner_auth,
     session_runtime,
     talk_control,
+    voice_bridge,
     voice_models,
     voice_stream,
 )
@@ -134,6 +135,36 @@ async def test_chat_task(chat, tmp_path, monkeypatch, voice):
     assert permit.paused and not await media(request)
     assert (await chat.tools["computer_batch"]({"actions": []}))["isError"]
     assert not access.is_granted(SID)
+
+
+async def test_realtime_typed_correction_is_bound_to_its_response(chat, tmp_path, monkeypatch):
+    await approve(chat, tmp_path, monkeypatch, voice=True)
+    await chat.tools["request_access"](ARGS)
+    permit = chat.surface.active()
+    bridge = voice_bridge.VoiceBridge(SID, "rtc_1", api_key="unused", model="gpt-realtime-2",
+                                      max_call_minutes=30, conversation_surface=True, lease=permit.call)
+    bridge._send = bridge._flush_exchange = bridge._record_tool_exchange = AsyncMock()
+    delegate = AsyncMock(return_value="")
+    monkeypatch.setattr(voice_stream, "delegate_to_selected_model", delegate)
+
+    async def typed(identity, text):
+        item = {"id": identity, "role": "user", "content": [{"type": "input_text", "text": text}]}
+        await bridge._handle_event({"type": "conversation.item.added", "item": item})
+
+    await typed("note", "[agent update] checking progress")
+    assert not permit.paused
+    await typed("correction", "Use the second tab instead")
+    assert permit.paused
+    await bridge._handle_event({"type": "response.created", "response": {"id": "fresh"}})
+    args = json.dumps({"request": "provider summary"})
+    await bridge._maybe_service_call("old", "submit_to_chat", args, "stale")
+    delegate.assert_not_awaited()
+    await bridge._maybe_service_call("new", "submit_to_chat", args, "fresh")
+    assert delegate.await_args.args[1] == "Use the second tab instead"
+    assert delegate.await_args.kwargs["lease"] is permit.call
+    permit.call.submitted("edit", permit.call.revision)
+    talk_control.delivered(chat.runtime, "edit")
+    assert not permit.paused and permit.call.need_view
 
 
 async def test_typed_correction_during_talk_keeps_the_task(chat, tmp_path, monkeypatch):
