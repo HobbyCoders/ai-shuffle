@@ -79,9 +79,11 @@ draft skips. Which of them a run starts depends on the files the change touches
   PostgreSQL failure, identity and inherited environment), `Container checks
   (updater)` (the synthetic signed source update and its controlled restart)
   and `Container checks (install)` (Compose configuration, agent isolation and
-  the buyer compose file). The gate requires all three. Pull requests read
-  main's cache and do not write it; main and the daily run write it. The
-  release workflows still run both phases of `verify_container_postgres.py`
+  the buyer compose file). The gate requires all three. Each group builds with
+  the engine's own builder on the containerd image store, so the image needs no
+  export and reload. Pull requests read main's cache and do not write it; main
+  and the daily run write it, and a failed cache write does not fail the check.
+  The release workflows still run both phases of `verify_container_postgres.py`
   (lifecycle and updater) in one job.
 - `ci-android-minified.yml`: build the R8/resource-shrunk Play release bundle and
   test the non-debuggable `releaseSmoke` variant on API 34/36. Its fixture launcher
