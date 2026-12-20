@@ -1572,3 +1572,44 @@ async def test_owner_typed_spend_of_a_watch_investigation_chat_stays_exempt_with
         device["device"] = "dev-new"
     device["readable"] = True
     assert carried_now() == pytest.approx(0.5 if restored == "this device" else 1.6)
+
+
+@pytest.mark.parametrize("restored", ["this device", "another device"])
+async def test_a_live_watch_delivery_in_a_coordinator_counts_whoever_owns_it(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch, restored: str,
+) -> None:
+    """R9 S4. An active no-project coordinator that a live watch delivers into:
+    the delivery's turn booked $0.40, the coordinator's own automated work
+    $0.60, the owner's typed turn $0.50. Deleted with the device id unreadable:
+    the delivery counts either way, so it is kept unconditionally, once; the
+    coordinator's work only if the chat is this worker's; the owner's turn
+    never. Once the id is back: $1.00 as this device, $0.40 as another."""
+    from tests.core.test_watches import make_watch
+
+    device = device_id_state(monkeypatch)
+    sid = owner["id"]
+    owned_by(OWN_DEVICE, sid)
+    watch = make_watch(owner)
+    ev = pending_event(watch)
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE watch_events SET route='live', session_id=%s, status='delivered'"
+                              " WHERE id=%s", (sid, ev["id"]))
+    base = spent_today()
+    delivery = turns.start_turn(turns.enqueue_turn(sid, "watch", prompt="delivery", profile_id=owner["profile_id"],
+                                                   command_id=ev["id"])["id"])
+    book(sid, delivery, 0.4)
+    end(delivery)
+    booked_turn(sid, owner["profile_id"], 0.6)
+    booked_turn(sid, owner["profile_id"], 0.5, "user")
+    assert spent_today() == pytest.approx(base + 1.0)
+    device["readable"] = False
+    assert database.delete_session(sid)
+    rows = carry_rows(sid)
+    assert len(rows) == len({row["key"] for row in rows}) == 2
+    assert sorted((row["cost_usd"], row["pending_owner_device"]) for row in rows) == [
+        (0.4, None), (0.6, OWN_DEVICE)]
+    assert carried_now() == pytest.approx(1.0)  # Unreadable: the upper bound.
+    if restored == "another device":
+        device["device"] = "dev-new"
+    device["readable"] = True
+    assert carried_now() == pytest.approx(1.0 if restored == "this device" else 0.4)

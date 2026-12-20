@@ -550,24 +550,49 @@ def _removal_items(cursor, session_id, roles, deleting):
     """``(key, session, cost, at)`` of what the limits count for
     ``session_id`` under ``roles``, from the records a clear (``deleting``
     False: unbooked attempts) or a delete (also bookings and live calls)
-    removes; and whether the session is tracked by a duty or watch run."""
-    watched = session_id in _tracked(cursor, {})
+    removes, exactly as the limits' own readers select them."""
     tracked = {sid: since for sid, since in _tracked(cursor, roles).items() if sid == session_id}
     watch_turns = {}
     if session_id not in tracked:
         turns_here = _watch_turns(cursor).get(session_id)
         if not turns_here:
-            return [], False
+            return []
         watch_turns = {session_id: turns_here}
         tracked = {session_id: None}
-        watched = True
     live = [turn for turn in _live_turns(cursor, [session_id])
             if session_id not in watch_turns or turn["id"] in watch_turns[session_id]]
     items = _unbooked_items(cursor, tracked, live, _EPOCH, roles, watch_turns)
     if deleting:
         items += _booked_items(cursor, tracked, _EPOCH, roles, watch_turns)
         items += _in_flight_items(cursor, tracked, live, roles)
-    return items, watched
+    return items
+
+
+def _removal_rows(cursor, session_id, kind, pending, deleting):
+    """``(item, pending owner device, counts if ours)`` to keep for
+    ``session_id``. With the role known (``pending`` None), every counted
+    item counts. With only the device comparison left open, the limits'
+    selection is taken both ways, the chat this worker's (``kind``) and not
+    (no role): what both select, with the same amount, counts either way and
+    is kept once unconditionally; what only the first selects counts if the
+    chat is this worker's; what only the second selects (owner-typed turns
+    a watch-tracked chat counts when it is no coordinator here) counts if it
+    is not."""
+    roles = {session_id: kind} if kind in ("coordinator", "job") else {}
+    ours = _removal_items(cursor, session_id, roles, deleting)
+    if pending is None:
+        return [(item, None, True) for item in ours]
+    theirs = _removal_items(cursor, session_id, {}, deleting)
+    common = set(ours) & set(theirs)
+    rows = [(item, None, True) for item in ours if item in common]
+    rows += [(item, pending, True) for item in ours if item not in common]
+    rows += [(item, pending, False) for item in theirs if item not in common]
+    keys = [item[0] for item, _device, _if in rows]
+    if len(keys) != len(set(keys)):
+        # One record selected both ways with different amounts: no split of it
+        # is exact, so the removal rolls back rather than keep a wrong figure.
+        raise ValueError(f"Session {session_id}: a record's amount differs by owner; nothing removed")
+    return rows
 
 
 def carry_removed(conn: Any, session_id: str, *, deleting: bool) -> int:
@@ -584,10 +609,9 @@ def carry_removed(conn: Any, session_id: str, *, deleting: bool) -> int:
     rather than lose spend the limits count.
 
     With this worker's device id unreadable, only the device comparison is
-    left open (:func:`_role_for_removal`): what counts only if the chat is
-    this worker's is kept waiting on its owner device, as are owner-typed
-    turns of a watch-tracked chat (they count only if it is not); what counts
-    either way is kept as usual. :func:`_carry_counts` settles them once the
+    left open (:func:`_role_for_removal`): what counts either way is kept as
+    usual, once; what counts only if the chat is (or is not) this worker's is
+    kept waiting on its owner device (:func:`_removal_rows`). :func:`_carry_counts` settles them once the
     device id is read again. A later keep of the same record with the device
     id readable replaces the waiting one.
     """
@@ -595,18 +619,7 @@ def carry_removed(conn: Any, session_id: str, *, deleting: bool) -> int:
     if not _has_spend_records(cursor, session_id):
         return 0  # Nothing a limit could count: no role or identity is read.
     kind, pending = _role_for_removal(session_id)
-    roles = {session_id: kind} if kind in ("coordinator", "job") else {}
-    items, watched = _removal_items(cursor, session_id, roles, deleting)
-    rows = [(item, None, True) for item in items]
-    if pending is not None:
-        if watched:
-            # Counted either way, except owner-typed turns: those count only
-            # if the chat is not this worker's (then it is no coordinator).
-            counted = {item[0] for item in items}
-            every, _ = _removal_items(cursor, session_id, {}, deleting)
-            rows += [(item, pending, False) for item in every if item[0] not in counted]
-        else:
-            rows = [(item, pending, True) for item in items]
+    rows = _removal_rows(cursor, session_id, kind, pending, deleting)
     aid = assistant_id()
     kept = 0
     for (key, sid, cost, at), device, if_ours in rows:

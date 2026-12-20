@@ -396,3 +396,59 @@ def test_the_pending_attribution_columns_upgrade_an_old_schema_in_place_on_real_
             assert [(r["session_id"], r["pending_owner_device"]) for r in cursor.fetchall()] == [("child-old", None)]
         finally:
             conn.rollback()
+
+
+def test_a_fingerprint_driven_boot_upgrades_an_old_install_on_real_postgres(monkeypatch: MonkeyPatch) -> None:
+    """R9 S5 on real PostgreSQL, through the normal startup path. A database
+    the previous build left: no pending columns, a kept row and a job mark,
+    and that build's migration fingerprint (this build's sources with
+    ``spending_limits.py`` as it was). ``init_database()`` must see a new
+    fingerprint, run the column pass, keep both rows and their meaning, and
+    stamp this build; a second boot changes nothing."""
+    from app.core import spending_limits as accounting
+    from app.db import base, database
+    from tests.db.test_spending_limits_upgrade import previous_build_fingerprint
+
+    identity_id = "upgrade-pg-" + uuid4().hex
+    monkeypatch.setattr(accounting, "assistant_id", lambda: identity_id)
+    database.init_database()
+    old = previous_build_fingerprint(monkeypatch)
+    assert old != database.migrations_fingerprint()
+    mark = "child-" + uuid4().hex
+
+    def columns(table):
+        with base.get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT column_name FROM information_schema.columns WHERE table_name=%s", (table,))
+            return {row["column_name"] for row in cursor.fetchall()}
+
+    with base.get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("ALTER TABLE assistant_limit_carry DROP COLUMN pending_owner_device")
+        cursor.execute("ALTER TABLE assistant_limit_carry DROP COLUMN pending_if_ours")
+        cursor.execute("ALTER TABLE assistant_job_marks DROP COLUMN pending_owner_device")
+        cursor.execute("INSERT INTO assistant_limit_carry (key, assistant_id, session_id, cost_usd, booked_at)"
+                       " VALUES (%s,%s,'s-old',0.7,NOW())", ("old-" + identity_id, identity_id))
+        cursor.execute("INSERT INTO assistant_job_marks (session_id, assistant_id) VALUES (%s,'me')", (mark,))
+        database._set_marker(cursor, database.MIGRATIONS_FINGERPRINT_KEY, old)
+    assert "pending_owner_device" not in columns("assistant_limit_carry")
+
+    database.init_database()  # The upgrade boot.
+
+    assert {"pending_owner_device", "pending_if_ours"} <= columns("assistant_limit_carry")
+    assert "pending_owner_device" in columns("assistant_job_marks")
+    with base.get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT cost_usd, pending_owner_device, pending_if_ours FROM assistant_limit_carry"
+                       " WHERE assistant_id=%s", (identity_id,))
+        assert [(r["cost_usd"], r["pending_owner_device"], r["pending_if_ours"]) for r in cursor.fetchall()] == [
+            (0.7, None, True)]
+        cursor.execute("SELECT pending_owner_device FROM assistant_job_marks WHERE session_id=%s", (mark,))
+        assert cursor.fetchone()["pending_owner_device"] is None
+        assert accounting._carried(cursor, accounting._EPOCH) == 0.7
+        assert database._get_marker(cursor, database.MIGRATIONS_FINGERPRINT_KEY) == database.migrations_fingerprint()
+    database.init_database()  # A second boot is safe and changes nothing.
+    with base.get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) AS n FROM assistant_limit_carry WHERE assistant_id=%s", (identity_id,))
+        assert cursor.fetchone()["n"] == 1
