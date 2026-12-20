@@ -10,7 +10,8 @@ Everything else it serves (``version.json``, ``env.js``) keeps the old headers:
 those files change from one build to the next.
 
 Kill switch: ``AI_SHUFFLE_PERF_ASSET_CACHE=0`` (or false/off/no) sends the old
-headers again, read per response.
+headers again, read per response. It cannot revoke files a browser already
+cached under the year-long header; a new build's files have new names anyway.
 """
 from __future__ import annotations
 
