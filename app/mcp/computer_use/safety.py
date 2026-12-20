@@ -6,6 +6,7 @@ import logging
 import sys
 import threading
 import time
+from contextlib import contextmanager
 
 from app.mcp.computer_use import abort
 
@@ -53,6 +54,65 @@ def _x11() -> bool:
     return sys.platform.startswith("linux")
 
 
+# At most one direct call per host. Hooks only signal the call loop: waiting
+# on an input lock here could deadlock with SendInput on the executor thread.
+_watch = None
+
+
+class Takeover:
+    def __init__(self, call, loop):
+        self.call = call
+        self.loop = loop
+        self.pending = None
+        self.mouse = None
+        self.placed = None
+
+    def start(self):
+        global _watch
+        if sys.platform != "win32":
+            return
+        from pynput.mouse import Listener
+
+        self.mouse = Listener(win32_event_filter=self.pointer)
+        self.mouse.start()
+        _watch = self
+
+    def close(self):
+        global _watch
+        if _watch is self:
+            _watch = None
+        if self.mouse:
+            self.mouse.stop()
+
+    def pointer(self, msg, data):
+        # Ignore injected buttons/wheels and a SetCursorPos echo, not a
+        # nearby physical move. No input contents leave the hook.
+        if not data.flags & 1 and _watch is self:
+            if msg == 0x200 and self.placed:
+                point, when = self.placed
+                if time.monotonic() - when < .1 and point == (data.pt.x, data.pt.y):
+                    return True
+            self.signal()
+        return True
+
+    def signal(self):
+        rev = self.call.revision
+        if (self.pending == rev or self.call.hold_revision == rev or
+                not (self.call.running or self.call.pending or self.call.mark)):
+            return
+        self.pending = rev
+        try:
+            self.loop.call_soon_threadsafe(self._deliver, rev)
+        except RuntimeError:  # loop closed during call teardown
+            self.pending = None
+
+    def _deliver(self, rev):
+        if self is _watch:
+            self.call.takeover(rev)
+        if self.pending == rev:
+            self.pending = None
+
+
 def _win32_event_filter(msg, data):
     # Physical Escape only: the agent's key('Escape') must still close
     # menus/dialogs. The injected flag is authoritative on Windows.
@@ -60,6 +120,10 @@ def _win32_event_filter(msg, data):
         abort.stop_active("escape", detail=(
             f"physical Esc key-down (msg=0x{msg:x}, flags=0x{int(data.flags):x}, "
             f"scan={getattr(data, 'scanCode', '?')})"))
+    elif msg in (0x100, 0x104) and not (data.flags & _LLKHF_INJECTED):
+        watch = _watch
+        if watch:
+            watch.signal()
     return True  # Observe; never swallow the user's keys.
 
 
@@ -129,18 +193,29 @@ class SafeInput:
         self._hold_timer = None
         abort.register_controller(self)
 
-    def check(self):
+    @contextmanager
+    def _guard(self):
         with abort.input_guard(self.session_id, self.token):
+            # Close the short gap between the OS notification and the call
+            # loop invalidating the batch. Releases never take this guard.
+            watch = _watch
+            if (watch and watch.pending is not None and watch.pending == watch.call.revision
+                    and self.session_id == watch.call.session_id):
+                raise abort.Aborted()
+            yield
+
+    def check(self):
+        with self._guard():
             pass
 
     def call(self, fn, *args):
-        with abort.input_guard(self.session_id, self.token):
+        with self._guard():
             self.sent += 1
             return fn(*args)
 
     def click(self, button, count=1):
         """Native click-count path, with emergency release if the controller fails."""
-        with abort.input_guard(self.session_id, self.token):
+        with self._guard():
             pair = (self.mouse, button)
             if pair not in self.held:
                 self.held.append(pair)
@@ -156,11 +231,14 @@ class SafeInput:
 
     def move(self, point):
         """Place the pointer. Not counted as a side effect: nothing is clicked."""
-        with abort.input_guard(self.session_id, self.token):
+        with self._guard():
+            watch = _watch
+            if watch and watch.call.session_id == self.session_id:
+                watch.placed = (tuple(point), time.monotonic())
             self.mouse.position = point
 
     def press(self, device, key):
-        with abort.input_guard(self.session_id, self.token):
+        with self._guard():
             self._press(device, key)
 
     def _press(self, device, key):

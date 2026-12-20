@@ -34,7 +34,7 @@ from typing import Any, List, Optional
 
 from fluid.tools.child_env import scrub_child_env
 
-from app.mcp.computer_use import abort, access, activity, safety, uia, windows
+from app.mcp.computer_use import abort, access, activity, call_guidance, safety, uia, windows
 from app.mcp.computer_use.abort import Aborted as _Aborted
 from app.mcp.computer_use.abort import is_stopped
 from app.mcp.computer_use.errors import ActionError, stale
@@ -121,6 +121,8 @@ def _direct_steps(actions: list[dict]) -> list[dict]:
     steps = []
     for step in actions:
         name = step.get("action")
+        if name != "wait" and type(step.get("duration_ms")) in (int, float) and step["duration_ms"] == 0:
+            step = {k: v for k, v in step.items() if k != "duration_ms"}
         if "duration_ms" in step:
             ms = step["duration_ms"]
             if (name != "wait" or "duration" in step or isinstance(ms, bool)
@@ -386,6 +388,9 @@ async def talk_denial(
     token = abort.generation(session_id)
     if lease.paused or is_stopped(session_id):
         return CALL_PAUSED
+    if action == "computer_batch" and _direct_call(lease):
+        args = call_guidance.normalize(args)
+    notice = action == "computer_batch" and _direct_call(lease) and call_guidance.notice(args)
     targeting = action == "computer_batch" and "app" in args
     if targeting and not _direct_call(lease):
         return "Only direct computer calls can select an app in computer_batch."
@@ -398,7 +403,7 @@ async def talk_denial(
             return "Call request_access with the names of the apps needed for this task."
         if any(args.get(k) for k in ("clipboardRead", "clipboardWrite", "systemKeyCombos")):
             return "Talk & control does not grant clipboard or system-key access."
-    elif action != "list_granted_applications" and not lease.info():
+    elif not notice and action != "list_granted_applications" and not lease.info():
         if _direct_call(lease):
             return "Start with computer_batch: set app to the application name and actions to []."
         return "Call request_access with the names of the apps needed for this task first."
@@ -425,7 +430,7 @@ async def talk_denial(
                     ("focus_window", {"action": "focus_window"}),
                     ("open_application", {"action": "open_application", "app": app}),
                 ])
-            if _direct_call(lease) and _batch_needs_shot(actions):
+            if _direct_call(lease) and not notice and _batch_needs_shot(actions):
                 calls.append(("screenshot", {"action": "screenshot"}))
         for name, data in calls:
             decision = saved_rule_decision(session_id, profile_id, f"mcp__computer-use__{name}", data)
@@ -918,7 +923,11 @@ def create_computer_use_server(
             device is mouse for device, key in inputs.held)
         mgr.begin_action(defer_window_check=continuing_drag)
         try:
-            return _execute_action(action, p)
+            result = _execute_action(action, p)
+            if _direct_call(action_lease) and action == "screenshot":
+                inputs.check()
+                action_lease.observed()
+            return result
         finally:
             mgr.end_action()
 
@@ -928,6 +937,11 @@ def create_computer_use_server(
             _grant_info()  # recheck every step, including inspection in a batch
         _enforce_grant(action, p)
         _ready(action)
+        if _direct_call(action_lease):
+            if action in _INPUT_ACTIONS and action_lease.call.need_view and action not in ("open_application", "focus_window"):
+                raise stale("Control was interrupted. Take a screenshot before acting.")
+            if action in _INPUT_ACTIONS or action in ("switch_display", "screenshot"):
+                action_lease.call.mark = None
         if action in _INPUT_ACTIONS:
             _user_mouse_wait()
         action_displays[:] = mgr.list_displays()
@@ -1474,6 +1488,10 @@ def create_computer_use_server(
                               "name was not typed. Take a screenshot before retrying.")
         _type_text(name, launching=True)
         inputs.sleep(0.6)
+        if _direct_call(action_lease):
+            field = _focused_value()
+            if field is not None and field[1].strip().casefold() != name.strip().casefold():
+                raise ActionError("TARGET_CHANGED", "Search text differs from the app name. Observe again.")
         if action_lease is not None and not windows.start_search_focused():
             raise ActionError("TARGET_CHANGED", "Start Search lost focus.")
         _chord([], Key.enter)
@@ -1512,7 +1530,7 @@ def create_computer_use_server(
 
     # ----- async wrapper -----------------------------------------------------
 
-    def _serialized(fn, token, lease):
+    def _serialized(fn, token, lease, notice=None):
         nonlocal action_lease, call_observation
         # Multiple calls and sessions share one desktop. Never interleave a
         # click/type batch, a display switch, and another action's coordinates.
@@ -1541,6 +1559,13 @@ def create_computer_use_server(
                 raise ActionError("DESKTOP_BUSY",
                                   "Another chat is using the desktop. Do other work and retry later.")
             try:
+                if notice is not None:
+                    # A pure pill update may precede the first target. No capture,
+                    # app grant or desktop executor is reachable from this branch.
+                    with abort.input_guard(session_id, token):
+                        lease.guide(notice)
+                        inputs.release_all(cancel_drag=True)
+                    return _ok({"waiting_for_caller": lease.paused, "completed_actions": []})
                 if lease is not None:
                     _grant_info()
                 result = fn()
@@ -2142,6 +2167,8 @@ def create_computer_use_server(
         if err:
             return err
         direct = _direct_call(lease)
+        if direct:
+            args = call_guidance.normalize(args)
         if "app" in args and not direct:
             return _err("Only direct computer calls can select an app in computer_batch.",
                         code="PERMISSION_REQUIRED", outcome="rejected")
@@ -2154,6 +2181,9 @@ def create_computer_use_server(
         if direct:
             try:
                 actions = _direct_steps(actions)
+                call_guidance.validate(args)
+                if lease.call.need_view and any(a.get("action") in _INPUT_ACTIONS for a in actions):
+                    raise stale("Control was interrupted. Check a new screenshot before acting.")
             except ActionError as exc:
                 return _fail(exc.payload())
         elif (seconds := sum(_planned_seconds(a) for a in actions)) > _MAX_BATCH_SECONDS:
@@ -2191,10 +2221,12 @@ def create_computer_use_server(
             steps.append((None, {"action": "screenshot"}))
 
         def _run_all():
-            # Only a validated, admitted call may update the public desktop caption.
-            progress = args.get("progress")
-            if direct and isinstance(progress, str) and progress.strip():
-                lease.caption(None, progress.strip()[:120])
+            if direct:
+                if "mark" in args:
+                    mark = call_guidance.resolve(args["mark"], mgr)
+                    lease.guide(args, mark)
+                    return _ok({"mark": mark.kind if mark else "clear", "completed_actions": []})
+                lease.guide(args)
             out: list = []
             done: list[int] = []
             batch_start = inputs.sent
@@ -2212,9 +2244,11 @@ def create_computer_use_server(
                         target = _activate_batch_app(app)
                     else:
                         pin = pinned["window"]
+                        dispatched = round((monotonic() - started) * 1000)
                         shot = _execute("screenshot", {"window_id": pin["id"]} if pin else {})
                         info = json.loads(shot[0]["text"])
-                        info.update(after_actions=len(done), batch_elapsed_ms=round((monotonic() - started) * 1000))
+                        info.update(after_actions=len(done), dispatched_ms=dispatched,
+                                    batch_elapsed_ms=round((monotonic() - started) * 1000))
                         out.extend([_text_item(info), *shot[1:]])
                     continue
                 except _Aborted:
@@ -2241,7 +2275,8 @@ def create_computer_use_server(
 
         sent_before = inputs.sent
         try:
-            return await asyncio.to_thread(_serialized, _run_all, token, lease)
+            notice = args if direct and call_guidance.notice(args) else None
+            return await asyncio.to_thread(_serialized, _run_all, token, lease, notice)
         except _Aborted:
             return _fail(_aborted_payload(sent_before))
         except asyncio.CancelledError:

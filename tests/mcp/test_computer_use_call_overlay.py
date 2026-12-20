@@ -82,6 +82,30 @@ def test_caption_follows_stream_expires_and_fits_new_primary(desktop, monkeypatc
     assert overlay._paint_call.call_args.args[-1] == ""
 
 
+def test_question_stays_visible_until_speech(desktop):
+    manager, state, _, _window = desktop
+    state.update(sticky=True, response="Which heading?")
+    manager._update()
+    overlay.time.monotonic.return_value = 100
+    manager._update()
+    assert overlay._paint_call.call_args.args[-1] == "Which heading?"
+    state.update(sticky=False, response="")
+    manager._update()
+    assert not overlay._paint_call.call_args.args[-1]
+
+
+@pytest.mark.parametrize("kind", ["ring", "stroke", "arrow"])
+def test_mark_geometry_has_transparent_background_and_negative_origin(kind):
+    from app.mcp.computer_use.call_guidance import Mark, render
+
+    points = ((-250, -75),) if kind == "ring" else ((-250, -75), (-204, -41))
+    mark = Mark(kind, points, (-1920, -1080, 0, 0), None, None, 12)
+    left, top, image = render(mark, 1.5)
+    assert left < -250 and top < -75
+    assert image.getpixel((0, 0))[3] == 0
+    assert image.getchannel("A").getextrema() == (0, 255)
+
+
 def test_repeated_progress_can_renew_an_expired_caption(desktop):
     manager, state, _, _ = desktop
     state.update(response="Checking focus", response_at=10)
