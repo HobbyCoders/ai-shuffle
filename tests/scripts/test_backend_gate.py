@@ -6,6 +6,7 @@ digest: receipts that agree with each other on too few files still fail.
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -195,16 +196,32 @@ def test_the_selection_digest_is_the_choosers():
     assert plan["selection"] == selection_digest(tests) == selection_digest(sorted(tests))
 
 
-def shard_step_rules():
-    """(targets, --ignore paths, --deselect paths) of a full run's shard step in ci-backend.yml."""
+def shard_step_run():
     jobs = yaml.load((ROOT / ".github/workflows/ci-backend.yml").read_text(), Loader=yaml.BaseLoader)["jobs"]
-    step = next(s for s in jobs["backend-shard"]["steps"] if s.get("name") == "Run fast test subset")
-    words = shlex.split(step["run"].replace("\\\n", " "), comments=True)
-    start = next(i for i, word in enumerate(words) if word.startswith("targets=("))
+    return next(s for s in jobs["backend-shard"]["steps"] if s.get("name") == "Run fast test subset")["run"]
+
+
+def shard_step_rules(run=None):
+    """(targets, --ignore paths, --deselect paths) of a full run's shard step in ci-backend.yml.
+
+    Fails on what it cannot account for: a second or appended assignment of
+    the targets, ``--ignore``/``--deselect`` with their value as a separate
+    argument (or any other spelling, such as ``--ignore-glob``), and a
+    ``--deselect`` of a single test rather than a whole file.
+    """
+    words = shlex.split((shard_step_run() if run is None else run).replace("\\\n", " "), comments=True)
+    assignments = [i for i, word in enumerate(words) if re.match(r"targets(\[[^]]*\])?\+?=", word)]
+    assert len(assignments) == 1, f"the step assigns its targets {len(assignments)} times"
+    start = assignments[0]
+    assert words[start].startswith("targets=("), f"unexpected targets assignment {words[start]!r}"
     end = next(i for i in range(start, len(words)) if words[i].endswith(")"))
     targets = [word.removeprefix("targets=(").removesuffix(")") for word in words[start:end + 1]]
+    for word in words:
+        if word.startswith(("--ignore", "--deselect")):
+            assert word.startswith(("--ignore=", "--deselect=")), f"option the guard cannot read: {word!r}"
     ignored = [w.removeprefix("--ignore=") for w in words if w.startswith("--ignore=")]
     deselected = [w.removeprefix("--deselect=") for w in words if w.startswith("--deselect=")]
+    assert not [path for path in deselected if "::" in path], f"a --deselect of a single test: {deselected}"
     return targets, ignored, deselected
 
 
@@ -213,15 +230,55 @@ def test_the_gate_lists_files_by_the_shard_steps_own_rules():
     assert targets == [*gate.FULL_TARGETS, gate.TOP_LEVEL_TARGETS]
     assert sorted(ignored) == sorted(gate.IGNORED)
     assert sorted(deselected) == sorted(gate.DESELECTED)
-    assert all("::" not in path for path in deselected)
 
 
-def test_the_commits_file_list_is_what_the_chooser_may_select():
+@pytest.mark.parametrize("old, new", [
+    # A second assignment, after the first.
+    ("\nelse\n", "\n  targets=(tests/api)\nelse\n"),
+    # An appended target.
+    ("\nelse\n", "\n  targets+=(tests/scripts)\nelse\n"),
+    ("\nelse\n", "\n  targets[9]=tests/scripts\nelse\n"),
+    # An option whose value is a separate argument.
+    ("--ignore=tests/scripts ", "--ignore tests/scripts "),
+    ("--deselect=tests/test_buyer_docs.py ", "--deselect tests/test_buyer_docs.py "),
+    ("--ignore=tests/scripts ", "--ignore-glob=tests/scripts/* "),
+    # A single test deselected, not a whole file.
+    ("--deselect=tests/test_buyer_docs.py ", "--deselect=tests/test_buyer_docs.py::test_x "),
+], ids=["second-assignment", "appended", "indexed", "ignore-separate", "deselect-separate", "ignore-glob",
+        "deselect-one-test"])
+def test_the_step_guard_fails_on_what_it_cannot_account_for(old, new):
+    run = shard_step_run()
+    assert run.count(old) == 1, old
+    with pytest.raises(AssertionError):
+        shard_step_rules(run.replace(old, new))
+
+
+def chooser_files(root):
+    """The in_shards files of the working tree at ``root``, by a walk of its own (not the gate's)."""
+    names = (path.relative_to(root).as_posix() for path in (Path(root) / "tests").rglob("*.py"))
+    return sorted(name for name in names if in_shards(name))
+
+
+@pytest.mark.parametrize("change", ["checkout", "untracked", "deleted"])
+def test_the_file_list_is_what_the_chooser_may_select(tmp_path, change):
     # A pull request selects among in_shards files; every one is in a full
-    # run's list and the list holds nothing else.
-    tracked = subprocess.run(["git", "ls-files", "tests"], cwd=ROOT, text=True, capture_output=True,
-                             check=True).stdout.split()
-    assert gate.inventory(ROOT) == sorted(path for path in tracked if in_shards(path))
+    # run's list and the list holds nothing else. Both read the working
+    # tree, so an uncommitted new or deleted test file changes both alike.
+    if change == "checkout":
+        root = ROOT
+    else:
+        root = tmp_path
+        commit_tree(root, ["tests/core/test_a.py", "tests/core/test_b.py", "tests/api/test_c.py",
+                           "tests/scripts/test_policy.py", "tests/test_top.py", "tests/test_buyer_docs.py"])
+        if change == "untracked":
+            (root / "tests/core/test_new.py").write_text("def test_new():\n    pass\n")
+        else:
+            (root / "tests/core/test_b.py").unlink()
+    assert gate.inventory(root) == chooser_files(root)
+    if change == "untracked":
+        assert "tests/core/test_new.py" in gate.inventory(root)
+    elif change == "deleted":
+        assert "tests/core/test_b.py" not in gate.inventory(root)
 
 
 def commit_tree(root, files):
