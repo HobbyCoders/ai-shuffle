@@ -1,5 +1,5 @@
 /**
- * Integrations: GitHub, GitLab and API users.
+ * Integrations: Git, GitHub, GitLab and API users.
  *
  * Only rows that render without data are registry entries (the shared
  * coverage test renders each collection with nothing loaded). Rows inside a
@@ -25,11 +25,14 @@ export function setApiUserSearchItems(users: { id: string; name: string }[]): vo
 	apiUserItems = users.map((u) => ({ id: u.id, name: u.name }));
 }
 
+const git = { category: 'integrations' as const, item: 'git' };
 const github = { category: 'integrations' as const, item: 'github' };
 const gitlab = { category: 'integrations' as const, item: 'gitlab' };
 
 export function searchSource(): SearchItem[] {
 	return [
+		{ title: 'Git', where: 'Integrations, Accounts', keywords: 'commit identity name email git config version', target: git },
+		{ title: 'Git server', where: 'Integrations, Git', keywords: 'HTTPS credentials token clone fetch push', target: git },
 		{ title: 'GitHub', where: 'Integrations, Accounts', keywords: 'gh git sign in', target: github },
 		{
 			title: 'Connect GitHub',

@@ -93,8 +93,8 @@ describe('AddProjectModal "Set it up on"', () => {
 		expect(screen.getByText(/runs when it's back/)).toBeTruthy();
 		expect(screen.getByRole('button', { name: 'Create on 1 worker' })).toBeTruthy();
 
-		// Clone from GitHub: online workers pre-ticked, offline left unticked.
-		await fireEvent.click(screen.getByRole('radio', { name: /Clone from GitHub/ }));
+		// Clone a repository: online workers pre-ticked, offline left unticked.
+		await fireEvent.click(screen.getByRole('radio', { name: /Clone a repository/ }));
 		await tick();
 		expect((screen.getByRole('checkbox', { name: /Studio/ }) as HTMLInputElement).checked).toBe(true);
 		expect((screen.getByRole('checkbox', { name: /Laptop/ }) as HTMLInputElement).checked).toBe(false);
@@ -120,8 +120,12 @@ describe('AddProjectModal create flow', () => {
 
 	async function openClone(props: Record<string, unknown> = {}) {
 		render(AddProjectModal, { props: { open: true, onClose: vi.fn(), ...props } });
-		await fireEvent.click(await screen.findByRole('radio', { name: /Clone from GitHub/ }));
+		await fireEvent.click(await screen.findByRole('radio', { name: /Clone a repository/ }));
 	}
+	it('offers Git access for a pasted URL without a forge sign-in', async () => {
+		await openClone();
+		expect(screen.getByRole('button', { name: 'Set up Git access' })).toBeTruthy();
+	});
 	const urlInput = () => screen.getByLabelText('Or paste a clone URL') as HTMLInputElement;
 
 	afterEach(() => {

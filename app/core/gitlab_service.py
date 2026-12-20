@@ -30,22 +30,19 @@ already understands pull requests needs no GitLab branch.
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 import logging
-import os
 import re
 import subprocess
-import tempfile
 import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlsplit
 
 import httpx
-
 from fluid.tools.child_env import scrub_child_env
 
+from app.core.git_config_include import GitConfigInclude
 from app.core.github_service import GitHubCliError, PullRequest
 from app.core.ttl_cache import CACHE_MISS, TTLCache
 
@@ -118,12 +115,11 @@ def _mergeable(mr: Dict[str, Any]) -> Optional[bool]:
     return None
 
 
-class GitLabService:
+class GitLabService(GitConfigInclude):
     """GitLab REST client for one signed-in account on this worker."""
 
     def __init__(self, config_dir: Optional[Path] = None):
-        self._config_dir_override = config_dir
-        self._lock = threading.Lock()
+        super().__init__("gitlab", config_dir)
         self._repos_lock = threading.Lock()
         self._repos_cache = TTLCache(ttl=USER_REPOS_TTL_SECONDS, max_entries=1, name="gitlab-user-repos")
         self._project_cache = TTLCache(ttl=60.0, max_entries=64, name="gitlab-projects")
@@ -141,32 +137,6 @@ class GitLabService:
         return view
 
     # ------------------------------------------------------------------ config
-
-    @property
-    def config_dir(self) -> Path:
-        if self._config_dir_override is not None:
-            return self._config_dir_override
-        from app.core.config import settings
-        data_dir = settings.data_dir
-        if data_dir is None:  # set in model_post_init; never None at runtime
-            raise RuntimeError("App data folder is not configured")
-        return Path(data_dir) / "gitlab"
-
-    @property
-    def account_file(self) -> Path:
-        return self.config_dir / "account.json"
-
-    @property
-    def git_config_file(self) -> Path:
-        """App-owned git config holding the credential helper; the owner's
-        global config only gains an ``include.path`` line pointing here."""
-        return self.config_dir / "gitconfig"
-
-    def credential_file_for(self, host: str) -> Path:
-        """The token in git's credential format, one file per server, so a
-        helper written for one server can never answer with another's token."""
-        digest = hashlib.sha256(host.encode("utf-8")).hexdigest()[:16]
-        return self.config_dir / f"git-credential-{digest}"
 
     @property
     def credential_file(self) -> Optional[Path]:
@@ -199,87 +169,6 @@ class GitLabService:
             return self._pinned_host or None
         account = self.load_account()
         return account["host"] if account else None
-
-    def _write_private(self, path: Path, text: str) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, name = tempfile.mkstemp(prefix=f".{path.name}-", dir=path.parent)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
-                stream.write(text)
-                stream.flush()
-                os.fsync(stream.fileno())
-            try:
-                os.chmod(name, 0o600)
-            except OSError:
-                pass
-            os.replace(name, path)
-        finally:
-            Path(name).unlink(missing_ok=True)
-
-    # ------------------------------------------------------------- git helper
-
-    def _helper_command(self, host: str) -> str:
-        path = self.credential_file_for(host).as_posix()
-        if "'" in path:
-            raise RuntimeError("The app data folder path contains a quote; git credentials cannot be configured.")
-        # Answers only "get": a rejected push makes git call "erase", which
-        # must not delete the saved token.
-        return f"!f() {{ test \"$1\" = get && cat '{path}'; }}; f"
-
-    def _git_config_text(self, host: str) -> str:
-        """The app-owned config: a helper scoped to *host*, nothing else.
-
-        The section is the full server URL, path included: git matches a
-        path prefix on whole segments, so a server at ``/gitlab`` never hands
-        its token to another one on the same domain (``/other``).
-        """
-        def quoted(value: str) -> str:
-            return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
-
-        return (
-            "# Written by AI Shuffle for its GitLab connection; removed on disconnect.\n"
-            f"[credential {quoted(host)}]\n"
-            # The empty helper first clears helpers configured before this
-            # file is included (a system credential manager would otherwise
-            # answer first); the owner's own entries are never rewritten.
-            "\thelper =\n"
-            f"\thelper = {quoted(self._helper_command(host))}\n"
-        )
-
-    def _git_config(self, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            ["git", "config", "--global", *args],
-            capture_output=True, text=True, timeout=10, env=scrub_child_env(),
-        )
-
-    def _include_registered(self) -> bool:
-        current = self._git_config("--get-all", "include.path")
-        return self.git_config_file.as_posix() in (current.stdout or "").splitlines()
-
-    def _register_include(self) -> None:
-        if self._include_registered():
-            return
-        result = self._git_config("--add", "include.path", self.git_config_file.as_posix())
-        if result.returncode:
-            raise RuntimeError("git config failed")
-
-    def _unregister_include(self) -> None:
-        """Remove only our ``include.path`` line. Best effort: once the
-        included file is gone git ignores a dangling include."""
-        if self._include_registered():
-            self._git_config("--fixed-value", "--unset-all", "include.path", self.git_config_file.as_posix())
-
-    def _unregister_include_quietly(self) -> None:
-        try:
-            self._unregister_include()
-        except Exception as exc:  # noqa: BLE001 (git missing or hung: the include dangles harmlessly)
-            logger.warning("Could not remove the GitLab include from git config (%s)", type(exc).__name__)
-
-    def _credential_files(self) -> List[Path]:
-        try:
-            return sorted(self.config_dir.glob("git-credential-*"))
-        except OSError:
-            return []
 
     # -------------------------------------------------------------- sign in/out
 
@@ -324,70 +213,16 @@ class GitLabService:
         except GitLabApiError as exc:
             return {"success": False, "error": f"Could not validate the token: {exc}"}
         username = str(user["username"])
-        credential_file = self.credential_file_for(host)
-        with self._lock:
-            # What a failure must put back. The account file is written last,
-            # so the app never reports Connected for an unfinished sign-in.
-            files = (credential_file, self.git_config_file, self.account_file)
-            backups = {path: self._read_or_none(path) for path in files}
-            # Until git answers, assume the line is ours to keep: a failed
-            # probe must not remove an include an earlier sign-in added.
-            was_registered = True
-            try:
-                was_registered = self._include_registered()
-                self._write_private(credential_file, f"username={username}\npassword={token}\n")
-                self._write_private(self.git_config_file, self._git_config_text(host))
-                self._register_include()
-                self._write_private(
-                    self.account_file,
-                    json.dumps({"host": host, "token": token, "user": username}),
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("GitLab sign-in could not be saved (%s)", type(exc).__name__)
-                self._restore(backups)
-                if not was_registered:
-                    self._unregister_include_quietly()
-                return {"success": False, "error": "GitLab accepted the token, but it or the git credentials could not be saved. Retry connecting."}
-            # The included config now names only this server; drop the
-            # previous server's token.
-            for stale in self._credential_files():
-                if stale != credential_file:
-                    stale.unlink(missing_ok=True)
+        account = {"host": host, "token": token, "user": username}
+        if not self._save_credentials(host, username, token, account):
+            return {"success": False, "error": "GitLab accepted the token, but it or the git credentials could not be saved. Retry connecting."}
         self.invalidate_repos_cache()
         self._project_cache.invalidate()
         return {"success": True, "user": username, "host": host}
 
-    @staticmethod
-    def _read_or_none(path: Path) -> Optional[bytes]:
-        try:
-            return path.read_bytes()
-        except FileNotFoundError:
-            return None
-
-    def _restore(self, backups: Dict[Path, Optional[bytes]]) -> None:
-        for path, data in backups.items():
-            try:
-                if data is None:
-                    path.unlink(missing_ok=True)
-                else:
-                    self._write_private(path, data.decode("utf-8"))
-            except Exception:  # noqa: BLE001
-                logger.warning("Could not restore %s after a failed GitLab sign-in", path.name)
-
     def logout(self) -> Dict[str, Any]:
-        with self._lock:
-            try:
-                # The account goes first: from here on the app is signed out
-                # even if a later step fails, and git's helper goes with its
-                # config file (a dangling include.path is ignored by git).
-                self.account_file.unlink(missing_ok=True)
-                self.git_config_file.unlink(missing_ok=True)
-                for path in self._credential_files():
-                    path.unlink(missing_ok=True)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("GitLab sign-out failed (%s)", type(exc).__name__)
-                return {"success": False, "error": "Could not remove the saved GitLab token."}
-            self._unregister_include_quietly()
+        if not self._clear_credentials():
+            return {"success": False, "error": "Could not remove the saved GitLab token."}
         self.invalidate_repos_cache()
         self._project_cache.invalidate()
         return {"success": True}
