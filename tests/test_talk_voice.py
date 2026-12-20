@@ -370,7 +370,8 @@ def routes(monkeypatch):
     row = {"id": "chat", "mode": "chat", "voice_config": {
         "model": LIVE_MODEL, "conversation_surface": True, "voice": "marin", "provider_id": "voice",
     }}
-    control = SimpleNamespace(start=AsyncMock(return_value=Lease()), capability=AsyncMock(return_value={"ok": True}))
+    control = SimpleNamespace(start=AsyncMock(return_value=Lease()), capability=AsyncMock(return_value={"ok": True}),
+                              local_owner=Mock(return_value=True))
     monkeypatch.setattr(core, "talk_control", control, raising=False)
     monkeypatch.setattr(voice, "_require_voice_enabled", AsyncMock(return_value={"voice_max_call_minutes": 5}))
     monkeypatch.setattr(voice, "_load_voice_session", AsyncMock(return_value=row))
@@ -399,6 +400,8 @@ async def test_audio_admission_before_ready_and_socket_cleanup(routes, monkeypat
     seen = []
 
     async def run(call):
+        control.local_owner.assert_called_once_with(ws)
+        assert call.local_desktop_owner is True
         seen.append(call.lease)
 
     monkeypatch.setattr(voice_stream.VoiceStream, "run", run)
@@ -471,6 +474,8 @@ async def test_http_control_opt_in_and_attach_failure(routes, monkeypatch, enabl
     body = voice.VoiceCallRequest(call_id="rtc", **({"computer_control": True} if enabled else {}))
     response = await voice.attach_voice_call(request, "chat", body)
     assert response.ok
+    control.local_owner.assert_called_once_with(request)
+    assert attach.return_value.local_desktop_owner is True
     kwargs = attach.await_args.kwargs
     assert ("open_application" in kwargs["instructions_override"]) == enabled
     assert kwargs["caller"] == CALLER_AUTHENTICATED
