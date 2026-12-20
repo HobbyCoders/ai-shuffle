@@ -166,11 +166,15 @@ _MUTATING_ACTIONS = {
     'create_pull_request', 'finish', 'ship',
 }
 
+def _read_root(path):
+    return _enclosing_repository(path, allow_fast_path=False)
+
+
 async def _guard_mutation(action_name, values, endpoint=None):
     if action_name == "get_git_status":
         return
     from app.api.common import check_project_access
-    from app.api.git_helpers import get_working_dir_async
+    from app.api.git_helpers import get_working_dir_async, shared_git_read
     from app.core.git_activity import require_idle_git_target
     project_id = values['project_id']
     # Use the endpoint's existing ACL/cwd implementation (the registered
@@ -205,7 +209,12 @@ async def _guard_mutation(action_name, values, endpoint=None):
     try:
         # Only status polling may trust the structural fast path. All actions
         # must use Git's actual discovery, including reads of parent-wide data.
-        root = await run_sync(_enclosing_repository, cwd, allow_fast_path=False) if cwd else None
+        # Share one actual discovery during the header fan-out, never a cached
+        # verdict. Mutations always run their own probe, as before.
+        if cwd and action_name in {"list_branches", "get_diff_stats", "get_changed_files", "get_pr_state"}:
+            root = await shared_git_read(_read_root, cwd, runner=run_sync)
+        else:
+            root = await run_sync(_read_root, cwd) if cwd else None
     except (OSError, subprocess.SubprocessError) as exc:
         raise checkout_probe_error(exc) from exc
     if root:
@@ -622,10 +631,7 @@ async def _handle_project_git(body, from_device):
             except (OSError, subprocess.SubprocessError) as exc:
                 error = checkout_probe_error(exc)
                 return {"status": error.status_code, "detail": error.detail}
-        actual = None if plain_folder else await run_sync(git_service.get_current_branch, path)
-        if branch is None and row.get("branch"):
-            continue
-        if branch is not None and actual != branch:
+        if branch is not None and await run_sync(git_service.get_current_branch, path) != branch:
             continue
         found.setdefault(os.path.normcase(os.path.realpath(path)), (path, row, plain_folder))
     if not found:

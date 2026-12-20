@@ -76,40 +76,24 @@ async def run_git(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         raise
 
 
-class _RequestCoalescer:
-    """Coalesce concurrent requests for the same key into a single execution.
-
-    When multiple polls arrive while a git operation is already in-flight,
-    they all await the SAME future instead of queuing more thread-pool work.
-    This is the primary mechanism that prevents thread-pool saturation.
-    """
-
-    def __init__(self) -> None:
-        self._in_flight: Dict[str, asyncio.Future] = {}
-
-    async def get_or_run(
-        self, key: str, fn: Callable[..., Any], *args: Any
-    ) -> Any:
-        """Return an in-flight result if one exists, otherwise execute *fn*."""
-        if key in self._in_flight:
-            return await self._in_flight[key]
-
-        loop = asyncio.get_running_loop()
-        future: asyncio.Future = loop.create_future()
-        self._in_flight[key] = future
-
-        try:
-            result = await run_git(fn, *args)
-            future.set_result(result)
-            return result
-        except Exception as exc:
-            future.set_exception(exc)
-            raise
-        finally:
-            self._in_flight.pop(key, None)
+_reads: dict[tuple, asyncio.Task] = {}
 
 
-_coalescer = _RequestCoalescer()
+async def shared_git_read(fn: Callable, working_dir: str, *args, runner=run_git) -> Any:
+    """Share only in-flight, identical reads; never join a pre-mutation scan."""
+    key = (asyncio.get_running_loop(), fn, working_dir, git_service.status_generation(working_dir), args)
+    task = _reads.get(key)
+    if task is None:
+        task = asyncio.create_task(runner(fn, working_dir, *args))
+        _reads[key] = task
+
+        def finished(done):
+            _reads.pop(key, None)
+            if not done.cancelled():
+                done.exception()  # Even if all HTTP waiters disconnected.
+
+        task.add_done_callback(finished)
+    return await asyncio.shield(task)
 
 
 # =============================================================================
