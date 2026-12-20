@@ -100,6 +100,71 @@ inbound_https: contextvars.ContextVar[bool] = contextvars.ContextVar("control_in
 # Client side (the device whose UI is driving)
 # ---------------------------------------------------------------------------
 
+# Only panel reads use saved answers. Control operations always ask the owner.
+_panel_reads: dict[tuple[str, str], dict] = {}
+
+
+def forget_panel_read(kind: str, peer_id: str) -> None:
+    _panel_reads.pop((kind, peer_id), None)
+
+
+def retain_panel_peers(kind: str, peers: set[str]) -> None:
+    for key in list(_panel_reads):
+        if key[0] == kind and key[1] not in peers:
+            forget_panel_read(*key)
+
+
+async def panel_read(kind: str, peer_id: str, read, on_changed=None, *, max_age=None, revision=None):
+    """Reuse a current live answer only while another read is in progress."""
+    from app.core.project_setup import peer_status_generation
+
+    def generation():
+        # Routine context reloads preserve the same network and device.
+        ctx = engine.cached_context()
+        network = ctx and (ctx.network_id, ctx.device_id, ctx.identity.incarnation, ctx.generation)
+        return network, peer_status_generation(peer_id)
+
+    key = kind, peer_id
+    entry = _panel_reads.get(key)
+    current = generation()
+    if not entry or entry["generation"] != current:
+        entry = _panel_reads[key] = {"generation": current, "task": None, "answer": None}
+
+    def check_current():
+        if entry is not _panel_reads.get(key) or generation() != current:
+            raise RunnerUnreachable("Peer changed during panel read")
+
+    clock = asyncio.get_running_loop().time
+
+    async def refresh():
+        try:
+            answer = await read()
+            check_current()
+            old, entry["answer"] = entry["answer"], answer
+            entry["answered_at"], entry["revision"] = clock(), revision
+            if on_changed and old is not None and old != answer:
+                on_changed()
+            return answer
+        except BaseException:
+            entry["answer"] = None
+            raise
+        finally:
+            entry["task"] = None
+
+    if entry["task"] is None:
+        entry["task"] = asyncio.create_task(refresh())
+        # Retrieve a failed refresh even after the panel has returned.
+        entry["task"].add_done_callback(lambda t: None if t.cancelled() else t.exception())
+    task = entry["task"]
+    if (entry["answer"] is not None and entry["revision"] == revision
+            and (max_age is None or clock() - entry["answered_at"] < max_age)):
+        done, _ = await asyncio.wait({task}, timeout=0.1)
+        if not done:
+            check_current()
+            return entry["answer"]
+    return await asyncio.shield(task)
+
+
 def owner_of(session_row: Dict[str, Any]) -> Optional[str]:
     """The device id that executes this session, or None when it is ours."""
     ctx = engine.context()

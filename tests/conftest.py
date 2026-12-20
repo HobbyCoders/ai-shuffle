@@ -201,6 +201,13 @@ def _no_real_gitlab_account(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_peer_panel_reads_across_tests():
+    control = sys.modules.get("app.network.control")
+    if control is not None:
+        control._panel_reads.clear()
+
+
+@pytest.fixture(autouse=True)
 def _no_session_admission_across_tests():
     """Which engine holds a session is per process; a test's engines end with it."""
     admission = sys.modules.get("app.core.provider.session_admission")

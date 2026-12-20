@@ -90,6 +90,92 @@ def _install(response_body, device_id):
     return rows[0]
 
 
+async def test_catalog_context_reload_and_failed_refresh(workers, monkeypatch):
+    from copy import copy
+    from app.network import control
+
+    a, b = _join_with_distinct_legacy_ids(workers, monkeypatch)
+    calls = 0
+    failed = asyncio.Event()
+
+    async def answer(device_id, action, body):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            # Usage-budget updates reload the same network while the call runs.
+            reloaded = copy(engine.cached_context())
+            monkeypatch.setattr(engine, "cached_context", lambda: reloaded)
+            return {"project_ids": []}
+        await asyncio.sleep(0.3)
+        failed.set()
+        raise control.RunnerUnreachable("offline")
+
+    monkeypatch.setattr(control, "call", answer)
+    with a.active():
+        transport.note_contact(b.device_id)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_cluster_app()),
+                                     base_url="http://test") as client:
+            async def incomplete():
+                return (await client.get("/api/v1/cluster/projects")).json()["incomplete"]
+
+            assert not await incomplete()
+            assert not await incomplete()  # previous answer during the refresh
+            await asyncio.wait_for(failed.wait(), timeout=5)
+            assert await incomplete()  # no good answer remains
+            assert calls == 3
+
+
+async def test_slow_catalog_keeps_only_current_members_answers(workers, monkeypatch, tmp_path):
+    from app.core import project_setup
+    from app.core.global_events import global_events
+    from app.network import control
+
+    a, b = _join_with_distinct_legacy_ids(workers, monkeypatch)
+    project = _seed_project(b, tmp_path)
+    with b.active():
+        engine.scan_all()
+    exchange(b, a)
+    refresh, release = asyncio.Event(), asyncio.Event()
+    requests = []
+    ids = [project["pv2"]["id"]]
+
+    async def answer(device_id, action, body):
+        requests.append((device_id, action))
+        if len(requests) == 2:
+            await release.wait()
+        await asyncio.sleep(0.3)
+        return {"project_ids": list(ids)}
+
+    def changed(resource, *, user_type, relay):
+        assert resource == "projects" and relay is False
+        refresh.set()
+
+    monkeypatch.setattr(control, "call", answer)
+    monkeypatch.setattr(global_events, "resources_changed", changed)
+    with a.active():
+        transport.note_contact(b.device_id)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_cluster_app()),
+                                     base_url="http://test") as client:
+            async def projects():
+                return (await client.get("/api/v1/cluster/projects")).json()["projects"]
+
+            first = await projects()
+            assert [row["project_v2_id"] for row in first] == ids
+            ids.clear()
+            assert await projects() == first  # a complete answer while the refresh runs
+            with patch.object(cluster_api, "_catalog_scoped_origin", return_value="another-origin"):
+                assert await projects() == []
+            release.set()
+            await asyncio.wait_for(refresh.wait(), timeout=5)
+            assert len(requests) == 2  # concurrent readers shared the refresh
+            project_setup.invalidate_peer_status(b.device_id)
+            assert await projects() == []
+            assert len(requests) == 3
+            transport.forget_peers()
+            assert await projects() == []
+            assert ("projects", b.device_id) not in control._panel_reads
+
+
 def test_catalog_discovers_clone_less_viewer_project_from_owner(
     workers, monkeypatch, tmp_path
 ):

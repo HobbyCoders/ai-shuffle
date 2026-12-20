@@ -107,6 +107,17 @@ async def test_discovery_probes_recipient_despite_stale_capabilities(peers, monk
 
 
 @pytest.mark.asyncio
+async def test_slow_healthy_peer_remains_available(peers, monkeypatch):
+    async def probe(*args, **kwargs):
+        await asyncio.sleep(0.3)
+        return {"available": True}
+
+    monkeypatch.setattr(control, "call", probe)
+    for _ in range(2):
+        assert (await targets.targets(None))[0]["available"]
+
+
+@pytest.mark.asyncio
 async def test_discovery_reports_unreachable_and_insecure_peers(peers, monkeypatch):
     monkeypatch.setattr(control, "call", AsyncMock(side_effect=ConnectionError("offline")))
     rows = await targets.targets(None)
