@@ -334,9 +334,38 @@ def streamed_text(session_id: str, turn_id: str, upto_seq: int) -> str:
     return text
 
 
-# A real interaction still needs its original screen response (for example,
-# blocking elicitation). Never read unknown form fields or solicit speech.
-SCREEN_QUESTION = "A question needs a response in chat. Tell the caller once to check it there. Don't read it aloud."
+# Unlike conversational decisions, real forms (including blocking MCP
+# elicitation) still need the original interaction answered in chat.
+SCREEN_QUESTION = "A question needs a response in chat. "
+
+
+def question_note(request: dict, limit: int = 900) -> str:
+    """The text of an on-screen question card, for the voice to read out.
+
+    Only the question, its short header and the option labels: the parts the
+    owner sees on the card.
+    """
+    request = request if isinstance(request, dict) else {}
+    from app.core.voice_approval import needs_screen
+
+    if needs_screen(request) or needs_screen({"tool_input": request}):
+        return ""
+    questions = request.get("questions")
+    if not isinstance(questions, list) or not questions:
+        single = request.get("question") or request.get("message") or request.get("prompt")
+        questions = [{"question": single}] if isinstance(single, str) and single.strip() else []
+    parts: list[str] = []
+    for entry in questions[:4]:
+        if not isinstance(entry, dict):
+            continue
+        asked = _clip(excerpt(entry.get("question") or entry.get("header") or "", 320), 320)
+        if not asked:
+            continue
+        labels = [excerpt(o.get("label") if isinstance(o, dict) else o, 60)
+                  for o in (entry.get("options") or [])[:6]]
+        labels = [label for label in labels if label]
+        parts.append(asked + (" Options: " + "; ".join(labels) + "." if labels else ""))
+    return _clip(" ".join(parts), limit)
 
 
 class VoiceProgress:
@@ -716,7 +745,10 @@ class VoiceProgress:
             if self.approvals is not None and p.get("kind") == "permission" and p.get("request_id"):
                 self.offer({**(p.get("request") or {}), "request_id": p.get("request_id")})
             elif p.get("kind") != "permission":
-                self.note("interaction:" + str(p.get("interaction_id")), SCREEN_QUESTION, urgent=True)
+                question = question_note(p.get("request") or {})
+                detail = ("Explain the question and options once. Don't take a spoken answer: " + question
+                          if question else "Tell the caller once to check it there. Don't read it aloud.")
+                self.note("interaction:" + str(p.get("interaction_id")), SCREEN_QUESTION + detail, urgent=True)
             else:
                 self.note("interaction:" + str(p.get("interaction_id")), "The work needs the caller's " + ("approval" if p.get("kind") == "permission" else "answer") + " on screen. Tell them in one sentence to check the request in chat.", urgent=True)
         elif kind in {"interaction.answered", "interaction.expired"}:

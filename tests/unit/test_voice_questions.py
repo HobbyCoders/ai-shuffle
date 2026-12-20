@@ -44,10 +44,6 @@ async def test_live_ask_user_does_not_post_or_answer_and_disconnect_restores_car
     ctx.extra["post_questions"].assert_not_awaited()
     away_mode.answer_if_away.assert_not_awaited()
     assert "not posted" in result.text and "reply" in result.text
-    secure = context()
-    await handler({"questions": [{"question": "Private prompt", "sensitive": True}]}, secure)
-    secure.extra["post_questions"].assert_awaited_once()
-    away_mode.answer_if_away.assert_not_awaited()
     other = context("other")
     await handler(CHOICE, other)
     other.extra["post_questions"].assert_awaited_once()

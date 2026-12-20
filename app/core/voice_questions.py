@@ -36,8 +36,6 @@ def redirect(questions: list[dict]) -> str | None:
     """On a call, return guidance instead of posting unless the form needs a screen."""
     from app.core.voice_approval import needs_screen
 
-    if needs_screen({"tool_input": questions}) or any(
-        item.get("sensitive") or item.get("screen_only") for item in questions
-    ):
+    if needs_screen({"tool_input": questions}):
         return None
     return NOT_POSTED

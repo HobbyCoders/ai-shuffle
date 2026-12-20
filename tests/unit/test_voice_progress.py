@@ -471,11 +471,29 @@ def test_split_bytes_is_lossless_and_bounded(size):
 
 
 @pytest.mark.asyncio
+async def test_blocking_elicitation_keeps_question_and_options_without_soliciting_speech():
+    from app.core.user_question_handler import questions_from_tool_input
+
+    questions = questions_from_tool_input({"question": "Which branch?", "schema": {
+        "question": "Which branch?", "options": [{"label": "main"}, {"label": "dev"}],
+    }})
+    send = AsyncMock()
+    p = voice_progress.VoiceProgress("s", send)
+    p.consume(event("interaction.requested", {"kind": "question", "interaction_id": "q",
+                                               "request": {"questions": questions}}))
+    await p.flush(force=True)
+    (sent,) = _spoken(send)
+    assert "Which branch? Options: main; dev." in sent["content"]
+    assert "in chat" in sent["content"]
+    assert voice_progress.note_kind(sent["content"]) == "question"
+
+
+@pytest.mark.asyncio
 async def test_screen_only_elicitation_is_not_read_as_a_voice_question():
     send = AsyncMock()
     p = voice_progress.VoiceProgress("s", send)
     p.consume(event("interaction.requested", {"kind": "question", "interaction_id": "q", "request": {
-        "questions": [{"question": "Private prompt", "options": [{"label": "Private label"}]}]}}))
+        "questions": [{"question": "Private prompt", "properties": {"password": {"type": "string"}}}]}}))
     await p.flush(force=True)
     (sent,) = _spoken(send)
     assert "Private" not in sent["content"]
