@@ -72,6 +72,11 @@
 	],
 	"rules": [
 		{
+			"why": "the Integrations collection opens Git and API user details in the same list",
+			"journeys": ["settings-narrow-collection", "settings-draft-save-back"],
+			"globs": ["frontend/src/lib/components/settings/integrations/IntegrationsCollection.svelte", "frontend/src/lib/components/settings/integrations/GitDetail.svelte", "frontend/src/lib/components/settings/integrations/git-settings.svelte.ts", "frontend/src/lib/settings/entries/integrations.ts"]
+		},
+		{
 			"why": "first-run setup and the owner gate keep navigation reachable on short viewports",
 			"journeys": ["setup-scroll"],
 			"globs": [

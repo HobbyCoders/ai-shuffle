@@ -476,6 +476,21 @@ the gated engines' access checks: 200 for GPT-Live-1.2 (so Settings offers it
 and its extra voices) and 404 for GPT-Live-1.1. It runs alone too:
 `python -m scripts.devloop.fake_voice --port N [--host 0.0.0.0] [--log PATH]`.
 
+**GPT-Live-1.2 with live video** (`up --voice-engine gpt-live-1.2`): where
+aiortc is installed, the fake also runs a WebRTC answerer on a second loopback
+port (`scripts/devloop/fake_voice_rtc.py`, status `fake_voice.rtc_url`, named
+to the app in `SHUFFLE_DEV_FAKE_VOICE_RTC_URL`). The app's
+`LiveRtcVoiceStream` posts its offer there as it would to the Live API; audio
+goes both ways on media tracks, the same scenarios play over the `oai-events`
+channel, and the camera or screen frames the browser sends over the audio
+socket arrive as H.264. The log gets `session.start` with `transport`,
+`audio_format` (must be false) and `video_offered`, `video.track`, and one
+`video.frame` entry per changed picture with its size and an 8x8 average-hash
+`fingerprint`; `GET …/video` sums each session's frames. No picture is kept or
+logged. A `session.start` or audio append on the channel is logged as
+`rtc.unexpected_event`. A dev instance without the answerer keeps the plain
+socket and never posts to the real API.
+
 The fake is used only on a dev instance: the URL must be a bare loopback
 `ws://host:port` and the data directory must carry the launcher's
 `.branch-preview` marker (as for the seed). On that instance, and only there,

@@ -154,11 +154,25 @@ export function runsOnNote(worker: ProjectWorker | undefined): string | null {
 	return null;
 }
 
-export type ErrorAction = { kind: 'github'; label: string } | { kind: 'folder'; label: string } | null;
+export type GitTarget = 'git' | 'github' | 'gitlab';
+export type ErrorAction =
+	| { kind: 'access'; target: GitTarget; name: string; label: string }
+	| { kind: 'folder'; label: string }
+	| null;
+
+export function gitAccess(code: string | null | undefined) {
+	switch (code) {
+		case 'github_auth': return { target: 'github', name: 'GitHub' } as const;
+		case 'gitlab_auth': return { target: 'gitlab', name: 'GitLab' } as const;
+		case 'git_auth': return { target: 'git', name: 'Git' } as const;
+		default: return null;
+	}
+}
 
 /** The fix a failed setup offers besides Retry. */
 export function errorAction(code: string | null | undefined, workerName: string): ErrorAction {
-	if (code === 'github_auth') return { kind: 'github', label: `Sign in to GitHub on ${workerName}` };
+	const access = gitAccess(code);
+	if (access) return { kind: 'access', ...access, label: `Set up ${access.name} access on ${workerName}` };
 	if (code === 'folder_exists') return { kind: 'folder', label: 'Choose another folder' };
 	return null;
 }
@@ -168,7 +182,9 @@ export function failureReason(worker: Pick<ProjectWorker, 'device_name' | 'setup
 	const s = worker.setup;
 	if (s?.error) return s.error;
 	switch (s?.error_code) {
-		case 'github_auth': return `${worker.device_name} isn't signed in to GitHub, and this repo is private.`;
+		case 'github_auth':
+		case 'gitlab_auth':
+		case 'git_auth': return `${worker.device_name} doesn't have access to this repository.`;
 		case 'network': return `${worker.device_name} couldn't reach the repository.`;
 		case 'folder_exists': return 'That folder already exists and holds something else.';
 		case 'not_found': return 'The repository no longer exists.';

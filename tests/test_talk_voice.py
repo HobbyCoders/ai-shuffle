@@ -422,6 +422,42 @@ async def test_audio_admission_before_ready_and_socket_cleanup(routes, monkeypat
     assert seen == {"allowed": [control.start.return_value], "ordinary": [None]}.get(case, [])
 
 
+@pytest.mark.parametrize("case", ["control", "ordinary"])
+async def test_live_12_pc_control_keeps_the_plain_socket_without_video(routes, monkeypatch, case):
+    """An API-key GPT-Live-1.2 control call never gets the WebRTC video transport,
+    even where it could run, and ignores video messages a client forges."""
+    from app.core import voice_dependencies, voice_endpoints, voice_live_rtc
+    from app.core.voice_models import LIVE_12_MODEL
+    row, control = routes
+    row["voice_config"]["model"] = LIVE_12_MODEL
+    monkeypatch.setattr(voice_endpoints, "live_rtc_url", lambda: "https://api.example.invalid/v1/live/sessions")
+    monkeypatch.setattr(voice_dependencies, "availability", lambda: (True, None))
+    monkeypatch.setattr(voice_live_rtc, "h264_encoder_available", lambda: True)
+    ws = socket()
+    seen = []
+
+    async def run(call):
+        seen.append((type(call), call.lease, call.video))
+        await call.receive_text(json.dumps({"type": "video.start", "source": "screen"}))
+        await call.receive_text(json.dumps({"type": "video.frame", "data": "AAAA"}))
+        await call.receive_text(json.dumps({"type": "video.stop"}))
+
+    monkeypatch.setattr(voice_stream.VoiceStream, "run", run)
+    await voice.voice_audio_socket(ws, "chat", token=None, resume=None,
+                                   computer_control="1" if case == "control" else None)
+    ws.accept.assert_awaited_once()
+    [(cls, lease, video)] = seen
+    statuses = [c.args[0] for c in ws.send_json.call_args_list if c.args[0].get("type") == "video"]
+    if case == "control":
+        assert cls is voice_stream.VoiceStream and lease is control.start.return_value
+        assert video is None and statuses == []
+    else:
+        # The same engine without PC control does get the video transport.
+        assert cls is voice_live_rtc.LiveRtcVoiceStream and lease is None and video is not None
+        assert statuses and all(s["state"] != "sharing" for s in statuses)
+    assert "chat" not in voice_stream.calls
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 async def test_http_control_opt_in_and_attach_failure(routes, monkeypatch, enabled):
     row, control = routes

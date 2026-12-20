@@ -37,7 +37,8 @@
 
 import { get, writable } from 'svelte/store';
 import { attachVoiceCall, hangupVoiceCall, mintVoiceSecret, prepareConversationCall, getVoiceCallState, type VoiceOptions } from '$lib/api/voice';
-import { ASTRA_CONTROL_MODEL, isLiveApiModel, usesAudioStream, usesDelegation } from '$lib/constants/voice-engines';
+import { ASTRA_CONTROL_MODEL, isLiveApiModel, supportsLiveVideo, usesAudioStream, usesDelegation } from '$lib/constants/voice-engines';
+import { applyVideoStatus, endVideo } from './voiceVideo';
 import { createVoiceOutput } from './voiceVolume';
 import { CALL_LOAD_FAILED_MESSAGE, registerReloadBlocker, reportChunkLoadFailure } from './app-update';
 import type { VoiceAudioStream, VoiceStreamEndReason, VoiceTextUploads } from './voiceAudioStream';
@@ -889,6 +890,7 @@ export async function startCall(
 		await teardown({ notifyBackend: false, status: 'idle' });
 	}
 	const myGeneration = ++generation;
+	endVideo();
 
 	sessionId = sessionIdIn;
 	voiceCallState.set({
@@ -942,7 +944,9 @@ export async function startCall(
 				// new track with it; no second AudioContext to keep running.
 				return next;
 			};
-			const open = (resume: boolean, signal: AbortSignal) => openVoiceAudioStream(sessionIdIn, micStream ?? acquired, {
+			// Video belongs to the newest socket only, never to one a restore replaced.
+			let socketSeq = 0;
+			const open = (resume: boolean, signal: AbortSignal, mySocket = ++socketSeq) => openVoiceAudioStream(sessionIdIn, micStream ?? acquired, {
 				caption: (id, role, delta) => { if (myGeneration === generation) appendCaption(id, role, delta, false); },
 				speaking: active => { if (myGeneration === generation) patch({ agentSpeaking: active }); },
 				// The server is restoring its provider connection; the caller
@@ -953,6 +957,8 @@ export async function startCall(
 						endStream('The voice connection dropped. PC control ended.', 'connection-dropped');
 						return;
 					}
+					// A renewed provider session starts without video; the server offers it again.
+					if (active) endVideo('Video stopped while the call reconnects. Share again once it is back.');
 					if (!audioStream) return;
 					patch(active ? { status: 'reconnecting', agentSpeaking: false, pcAudioTask: null, pcAudio: undefined } : { status: 'live' });
 				},
@@ -969,6 +975,10 @@ export async function startCall(
 					else patch({ pcAudio: undefined });
 				},
 				micHealth: ok => { if (myGeneration === generation) patch({ micProblem: !ok }); },
+				// Live video (GPT-Live 1.2) rides this socket; other engines never offer it.
+				video: (status, link) => {
+					if (myGeneration === generation && mySocket === socketSeq && !computerControl && supportsLiveVideo(cred.model)) applyVideoStatus(status, link);
+				},
 				// Streamed engines have no client-side VAD events: the meter and
 				// "Hearing you…" come from the PCM the call sends.
 				level: (value, hearing) => { if (myGeneration === generation) applyStreamLevel(value, hearing); },
@@ -1022,6 +1032,7 @@ export async function startCall(
 			};
 			const reopenStream = async (dropped: VoiceAudioStream | null, reason: VoiceStreamEndReason) => {
 				patch({ status: 'reconnecting', agentSpeaking: false, micProblem: false });
+				endVideo('Video stopped because the connection dropped. Share again once the call is back.');
 				console.info(`[voice] audio connection ended (${reason}); reconnecting`);
 				// The dropped stream's microphone audio is discarded with it; the
 				// new socket starts with live audio, never a replayed backlog.
@@ -1187,6 +1198,7 @@ async function teardown(opts: {
 }): Promise<void> {
 	generation++;
 	streamRestoring = false;
+	endVideo();
 	micHandover = Promise.resolve();
 	pendingMicStream?.getTracks().forEach(t => t.stop()); pendingMicStream = null;
 	controlPage?.abort(); controlPage = null;

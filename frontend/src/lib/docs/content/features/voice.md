@@ -50,6 +50,16 @@ In the Android app, a call keeps running when you lock the phone or switch to an
 
 Hanging up ends the audio. Work already handed to the chat keeps running. Stop it separately if you want to cancel it.
 
+## Share a camera or screen while you talk
+
+Choose **GPT-Live-1.2** with an **OpenAI API key** in **Settings → Voice**, then start a new call. In a supported browser, choose **Camera** or **Share screen** in the call dock. Allow camera access or choose the screen, window or tab to share. The preview shows what you’re sharing. You can talk and interrupt as usual, or switch sources without starting a new call.
+
+Sharing starts off. It sends video to GPT-Live, not system sound, and doesn’t give the assistant control of your computer. Muting your microphone **doesn’t stop video**. Press **Stop** in the call dock or the call bar on another page to stop sharing and keep talking. Hanging up or reconnecting stops sharing too. You have to start it again yourself. Stopping prevents new frames from being sent; it doesn’t erase what was already shared.
+
+The desktop app supports **Camera** and asks for permission each time. To share a screen, use a supported web browser. The native phone apps don’t offer video.
+
+Video needs a secure connection, a supported device and the worker’s WebRTC voice components. If video isn’t available, you can still talk. **GPT-Live-1.2 · ChatGPT subscription** is voice-only here and never switches to a paid API key.
+
 ## Handing work to the chat
 
 Ask for something in plain words, for example "fix the failing test" or "summarize today's emails". The request goes to the voice chat itself, with its model, agent, tools and approval rules.

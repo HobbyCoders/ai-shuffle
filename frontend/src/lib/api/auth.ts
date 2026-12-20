@@ -85,6 +85,26 @@ export async function getGithubAuthStatus(): Promise<{
 	return api.get('/auth/github/status');
 }
 
+export interface GitSettings {
+	version: string | null;
+	name: string;
+	email: string;
+	managed: boolean;
+	server: string | null;
+	username: string | null;
+}
+
+export type GitChange =
+	| { action: 'identity'; name: string; email: string }
+	| { action: 'connect'; server: string; username: string; token: string }
+	| { action: 'reset' | 'disconnect' };
+
+export function gitSettings(change?: GitChange): Promise<GitSettings> {
+	if (!change) return api.get('/auth/git/status');
+	const { action, ...body } = change;
+	return api.post(`/auth/git/${action}`, body);
+}
+
 // GitLab auth (personal access token; gitlab.com or a self-managed server)
 export interface GitlabAuthStatus {
 	authenticated: boolean;

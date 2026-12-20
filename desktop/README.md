@@ -278,7 +278,14 @@ restart. The main process answers IPC only from the main window's main frame
 while it shows the bundled status page (that exact file) or the worker's own
 origin (`src/main/ipc.ts`); redirects and links that would leave those two go
 to the system browser (`src/main/navigation.ts`). Only the worker origin gets
-browser permissions: microphone, clipboard write and fullscreen. Neither page
+browser permissions: microphone, clipboard write and fullscreen. The camera
+(`getUserMedia` with video only) is never granted up front: each request from
+the main window's own page, while that window is in front, gets a native
+dialog, and nothing is remembered (`src/main/capture.ts`); pop-ups, iframes and
+other windows are refused. Screen capture is refused in every form, since
+Electron cannot tell `getDisplayMedia` from the legacy `chromeMediaSource`
+desktop constraint before a grant. The preload advertises what a call can use
+as `window.shuffleDesktop.callVideo` (`['camera']`). Neither page
 exposes credentials, the listener token or connection forms. The app registers
 no URL scheme (`aishuffle://` was dropped: nothing produced or read such links).
 

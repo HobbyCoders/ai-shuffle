@@ -7,7 +7,7 @@
 	 *
 	 * Used by WorkspaceSelector, WorkspaceFolderSelector and ProjectCard. Two sources:
 	 * - "Folder on <this worker>": DirectoryBrowser + path, auto-derived name/ID.
-	 * - "Clone from GitHub": pick a repository (GitHubRepoPicker, the same
+	 * - "Clone a repository": pick a repository (GitHubRepoPicker, the same
 	 *   picker the Git panel's clone dialog uses) or paste a URL. The clone runs
 	 *   on this worker as a background setup (POST /projects/clone): the dialog
 	 *   shows its stages and progress, and the project is registered only once
@@ -30,10 +30,11 @@
 	 * local create (and clone) succeeded; a worker that refuses to start one is
 	 * named in a notice. Progress stays on the project's Workers tab.
 	 */
-	import { X, Folder, Github, Check } from 'lucide-svelte';
+	import { X, Folder, GitBranch, Check } from 'lucide-svelte';
 	import { appData } from '$lib/stores/app-data.svelte';
 	import { loadProjectsOverview, projectsOverview, projectsOverviewSupported } from '$lib/stores/projects-overview';
 	import { getWorkspaceConfig } from '$lib/api/auth';
+	import { gitAccess } from '$lib/components/deck/cards/project-workers-view';
 	import {
 		cancelProjectSetup,
 		cloneNewProject,
@@ -49,7 +50,6 @@
 	import Segmented from '$lib/components/settings/rows/Segmented.svelte';
 	import DirectoryBrowser from '$lib/components/DirectoryBrowser.svelte';
 	import GitHubRepoPicker from '$lib/components/git/GitHubRepoPicker.svelte';
-	import { gitlabAuthenticated } from '$lib/stores/auth.svelte';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
 	import { portal } from '$lib/components/ui/portal';
 	import { layout } from '$lib/stores/layout.svelte';
@@ -87,7 +87,8 @@
 	let progress = $state<number | null>(null);
 	let addError = $state<string | null>(null);
 	/** What the error lets the owner do next. */
-	let errorAction = $state<'retry' | 'github' | 'advanced' | null>(null);
+	type CloneAction = 'retry' | 'advanced' | ReturnType<typeof gitAccess>;
+	let errorAction = $state<CloneAction>(null);
 	/** A running clone's setup op (cancel target). */
 	let runningOp = $state<string | null>(null);
 	let cancelling = $state(false);
@@ -287,9 +288,9 @@
 	}
 
 	class RunError extends Error {
-		action: 'retry' | 'github' | 'advanced' | null;
+		action: CloneAction;
 		existingId: string | null;
-		constructor(message: string, action: 'retry' | 'github' | 'advanced' | null, existingId: string | null = null) {
+		constructor(message: string, action: CloneAction, existingId: string | null = null) {
 			super(message);
 			this.action = action;
 			this.existingId = existingId;
@@ -330,8 +331,9 @@
 			return new RunError(CANCELLED, 'retry');
 		}
 		const message = status.error || 'The clone failed.';
+		const access = gitAccess(status.error_code);
+		if (access) return new RunError(message, access);
 		switch (status.error_code) {
-			case 'github_auth': return new RunError(message, 'github');
 			case 'folder_exists': return new RunError(message, 'advanced');
 			// The repository's project moved to another one: the message names it.
 			case 'moved': return new RunError(message, null);
@@ -473,7 +475,7 @@
 		}
 	}
 
-	function openGitHubSettings(provider: 'github' | 'gitlab' = 'github') {
+	function openGitSettings(provider: 'git' | 'github' | 'gitlab' = 'github') {
 		onClose();
 		layout.openFeaturePage('settings', `category=integrations&item=${provider}`);
 	}
@@ -510,7 +512,7 @@
 			<div class="ui-dialog-header">
 				<div>
 					<h3 id="add-project-title" class="ui-dialog-title">New project</h3>
-					<p class="ui-dialog-subtitle">Add a folder, or clone a repo from {$gitlabAuthenticated ? 'GitHub or GitLab' : 'GitHub'}.</p>
+					<p class="ui-dialog-subtitle">Add a folder or clone a Git repository.</p>
 				</div>
 				<button class="ui-button ghost icon" onclick={onClose} aria-label="Close">
 					<X size={16} strokeWidth={1.5} />
@@ -521,8 +523,8 @@
 			{#if addError}
 				<Banner
 					message={addError}
-					action={errorAction === 'github'
-						? { label: 'GitHub settings', onClick: openGitHubSettings }
+					action={errorAction && typeof errorAction === 'object'
+						? { label: `${errorAction.name} settings`, onClick: openGitSettings.bind(null, errorAction.target) }
 						: existingId
 							? { label: 'Open it', onClick: () => openExisting(existingId!) }
 							: undefined}
@@ -539,7 +541,7 @@
 
 			<fieldset class="form-set" disabled={adding}>
 			<Segmented label="Source" selection="radio" stretch bind:value={source} disabled={adding}
-				options={[{ value: 'folder', label: `Folder on ${selfName}`, icon: Folder }, { value: 'github', label: $gitlabAuthenticated ? 'Clone a repository' : 'Clone from GitHub', icon: Github }]} />
+				options={[{ value: 'folder', label: `Folder on ${selfName}`, icon: Folder }, { value: 'github', label: 'Clone a repository', icon: GitBranch }]} />
 
 			{#if source === 'folder'}
 				<div class="ui-field">
@@ -563,7 +565,7 @@
 			{:else}
 				<div class="ui-field" data-repo-picker>
 					<span class="ui-label">Repository</span>
-					<GitHubRepoPicker selectedUrl={cloneUrl} disabled={adding} onSelect={pickRepo} onConnect={openGitHubSettings} {isAdded} />
+					<GitHubRepoPicker selectedUrl={cloneUrl} disabled={adding} onSelect={pickRepo} onConnect={openGitSettings} {isAdded} />
 				</div>
 				<div class="ui-field">
 					<label class="ui-label" for="add-project-url">Or paste a clone URL</label>
@@ -571,11 +573,12 @@
 						id="add-project-url"
 						type="text"
 						class="ui-input mono"
-						placeholder="https://github.com/owner/repo.git"
+						placeholder="https://git.example.com/team/repo.git"
 						value={cloneUrl}
 						oninput={(e) => setCloneUrl((e.target as HTMLInputElement).value)}
 						onkeydown={onFieldEnter}
 					/>
+					<span class="path-hint">HTTPS or SSH. <button type="button" class="link-btn" disabled={adding} onclick={() => openGitSettings('git')}>Set up Git access</button></span>
 					{#if alreadyAdded}
 						<span class="field-note" data-testid="already-added">
 							Already added as <strong>{alreadyAdded.name}</strong>.
@@ -663,7 +666,7 @@
 					<p class="hint foot">
 						{#if source === 'github'}
 							{#if !ticksTouched}Online workers start ticked for a repository.{/if}
-							Each worker clones with its own GitHub sign-in, into its workspace folder. You can add or remove workers later in the project's Workers tab.
+							Each worker clones with its own Git credentials, into its workspace folder. You can add or remove workers later in the project's Workers tab.
 						{:else}
 							{#if !ticksTouched}Other workers start unticked for a folder.{/if}
 							A Git repo with a remote is cloned on each worker instead. You can add or remove workers later in the project's Workers tab.

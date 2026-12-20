@@ -8,6 +8,7 @@ into focused, testable functions.
 import asyncio
 import logging
 import os
+import subprocess
 import sys
 import time
 from typing import List, Optional
@@ -335,6 +336,13 @@ def init_workspace() -> None:
     """Phase 3: Configure and verify workspace directory."""
     load_workspace_from_database()
     settings.effective_workspace_dir.mkdir(parents=True, exist_ok=True)
+    # Docker replaces the home directory independently of the worker data.
+    # Restore Git defaults before any clone, agent or scheduled job can run.
+    from app.core.git_integration import git_integration
+    try:
+        git_integration.restore_includes()
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
+        logger.warning("Could not restore worker Git configuration (%s)", type(exc).__name__)
     # Legacy workspace-relative checkout rows can only be resolved now that the
     # workspace folder is known; repair them before anything reads checkouts.
     try:

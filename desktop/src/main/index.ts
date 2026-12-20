@@ -20,6 +20,7 @@ import path from 'node:path';
 import { registerIpc, type DesktopState, type PostgresStatus, type WorkerControl } from './ipc';
 import { installMenu } from './menu';
 import { forgetServiceWorkers, installPermissionPolicy } from './navigation';
+import { CapturePolicy } from './capture';
 import { installListenerHeader, type ListenerTarget } from './listener';
 import { AGENT_ACCESS, agentAccessDetail, DisclosureStore, ensureAgentAccessAcknowledged } from './disclosure';
 import { PostgresSupervisor, resolvePostgresBinaries } from './postgres';
@@ -222,7 +223,8 @@ async function main(): Promise<void> {
 
 	const ses = session.fromPartition(PARTITION);
 	ses.setUserAgent(`${ses.getUserAgent()} AIShuffleDesktop/${app.getVersion()}`);
-	installPermissionPolicy(() => window.currentWorkerUrl);
+	// The camera in a call: a native prompt each time, for the main window's page only.
+	installPermissionPolicy(() => window.currentWorkerUrl, new CapturePolicy({ window: () => window.browserWindow, origin: () => window.currentWorkerUrl }));
 	// Requests to the worker from its own UI (and top-level loads of it) carry the listener token.
 	const listenerTarget = (): ListenerTarget | null => {
 		const token = supervisor?.listenerToken;

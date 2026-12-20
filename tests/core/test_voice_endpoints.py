@@ -111,6 +111,24 @@ def test_anything_but_a_bare_loopback_socket_is_ignored(tmp_path, monkeypatch, u
     _real()
 
 
+def test_gpt_live_12_webrtc_posts_to_the_real_api_only_on_a_real_install(monkeypatch):
+    monkeypatch.delenv("SHUFFLE_DEV_FAKE_VOICE_URL", raising=False)
+    monkeypatch.setenv("SHUFFLE_DEV_FAKE_VOICE_RTC_URL", "http://127.0.0.1:18992")  # Stray: ignored.
+    assert voice_endpoints.live_rtc_url() == "https://api.openai.com/v1/live/sessions"
+
+
+def test_a_dev_instance_posts_webrtc_offers_only_to_the_fake(tmp_path, monkeypatch):
+    _dev_instance(tmp_path, monkeypatch)
+    monkeypatch.delenv("SHUFFLE_DEV_FAKE_VOICE_RTC_URL", raising=False)
+    assert voice_endpoints.live_rtc_url() is None  # No answerer: the plain socket, never the real API.
+    monkeypatch.setenv("SHUFFLE_DEV_FAKE_VOICE_RTC_URL", "http://127.0.0.1:18992")
+    assert voice_endpoints.live_rtc_url() == "http://127.0.0.1:18992/v1/live/sessions"
+    for url in ("https://127.0.0.1:18992", "http://10.0.0.5:18992", "http://127.0.0.1:18992/x",
+                "http://u:p@127.0.0.1:18992", "ws://127.0.0.1:18992"):
+        monkeypatch.setenv("SHUFFLE_DEV_FAKE_VOICE_RTC_URL", url)
+        assert voice_endpoints.live_rtc_url() is None
+
+
 @pytest.mark.parametrize("model", ["gpt-live-1", "gpt-live-1.2-codex", "../v1/files"])
 def test_only_gated_engines_have_an_access_check(model):
     with pytest.raises(ValueError):

@@ -93,8 +93,8 @@ describe('AddProjectModal "Set it up on"', () => {
 		expect(screen.getByText(/runs when it's back/)).toBeTruthy();
 		expect(screen.getByRole('button', { name: 'Create on 1 worker' })).toBeTruthy();
 
-		// Clone from GitHub: online workers pre-ticked, offline left unticked.
-		await fireEvent.click(screen.getByRole('radio', { name: /Clone from GitHub/ }));
+		// Clone a repository: online workers pre-ticked, offline left unticked.
+		await fireEvent.click(screen.getByRole('radio', { name: /Clone a repository/ }));
 		await tick();
 		expect((screen.getByRole('checkbox', { name: /Studio/ }) as HTMLInputElement).checked).toBe(true);
 		expect((screen.getByRole('checkbox', { name: /Laptop/ }) as HTMLInputElement).checked).toBe(false);
@@ -120,8 +120,12 @@ describe('AddProjectModal create flow', () => {
 
 	async function openClone(props: Record<string, unknown> = {}) {
 		render(AddProjectModal, { props: { open: true, onClose: vi.fn(), ...props } });
-		await fireEvent.click(await screen.findByRole('radio', { name: /Clone from GitHub/ }));
+		await fireEvent.click(await screen.findByRole('radio', { name: /Clone a repository/ }));
 	}
+	it('offers Git access for a pasted URL without a forge sign-in', async () => {
+		await openClone();
+		expect(screen.getByRole('button', { name: 'Set up Git access' })).toBeTruthy();
+	});
 	const urlInput = () => screen.getByLabelText('Or paste a clone URL') as HTMLInputElement;
 
 	afterEach(() => {
@@ -156,6 +160,17 @@ describe('AddProjectModal create flow', () => {
 		expect(m.startSetup).toHaveBeenCalledWith({ project_id: 'repo-a' }, { install_id: 'pc', folder: 'repo-a' });
 		expect(m.cloneNew).toHaveBeenCalledTimes(1);
 		expect(onClose).toHaveBeenCalledTimes(1);
+	});
+
+	it('offers the integration reported by the cloning worker for a self-hosted GitLab URL', async () => {
+		m.overview.mockResolvedValue([]);
+		m.installs.mockResolvedValue({ installs: [inst('self', 'Desktop', { is_self: true })], self_instance_id: 'self' });
+		m.cloneNew.mockResolvedValue({ op_id: 'op-1', status: 'queued' });
+		m.setupStatus.mockResolvedValue({ op_id: 'op-1', status: 'error', error_code: 'gitlab_auth' });
+		await openClone();
+		await fireEvent.input(urlInput(), { target: { value: 'https://code.example.com/lab/group/app.git' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Clone project' }));
+		expect(await screen.findByRole('button', { name: 'GitLab settings' })).toBeTruthy();
 	});
 
 	it('a failed clone keeps the dialog open with the reason, selects nothing, and Retry sends it again', async () => {

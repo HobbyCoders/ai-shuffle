@@ -27,6 +27,7 @@ import ProjectWorkersTab from './ProjectWorkersTab.svelte';
 import { cancelProjectSetup, changeWorkerFolder, getProjectRemovalPreview, getProjectWorkers, removeProjectFromWorker, startProjectSetup } from '$lib/api/project-workers';
 import { watchResources } from '$lib/services/watch-resources';
 import { appData } from '$lib/stores/app-data.svelte';
+import { layout } from '$lib/stores/layout.svelte';
 
 const worker = (install_id: string, device_name: string, state: string, extra: Record<string, unknown> = {}) => ({
 	install_id, device_name, is_self: install_id === 'self', online: true, approved: true, state, setup: null,
@@ -50,6 +51,16 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 describe('Worker rows', () => {
+	it.each(['git', 'github', 'gitlab'])('opens the right settings after a %s auth failure', async (target) => {
+		vi.mocked(getProjectWorkers).mockResolvedValue(response([
+			worker('self', 'Desktop', 'failed', { setup: { status: 'error', error_code: `${target}_auth` } })
+		]));
+		render(ProjectWorkersTab, { projectRef: ref, projectName: 'Demo', localProjectId: null });
+		await openRow('Desktop');
+		await fireEvent.click(within(details('Desktop')).getByRole('button', { name: /Set up .* access on Desktop/ }));
+		expect(layout.openFeaturePage).toHaveBeenCalledWith('settings', `category=integrations&item=${target}`);
+	});
+
 	const mixed = response([
 		worker('self', 'Home server', 'ready', { changed_files: 2, dirty: true }),
 		worker('desk', 'Desktop', 'setting_up', { setup: { op_id: 'op-1', status: 'running', progress: 40, error: null } }),

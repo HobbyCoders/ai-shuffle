@@ -3,6 +3,7 @@
 	 * persistent text composer; unmounting this view never ends the call. */
 	import { onDestroy, untrack } from 'svelte';
 	import PcSoundButton from './PcSoundButton.svelte';
+	import VoiceVideoControls from './VoiceVideoControls.svelte';
 	import { Mic, MicOff, PhoneOff, Volume2, VolumeX } from 'lucide-svelte';
 	import { voiceCallState, hangup, toggleAgent, toggleMic, MIC_PROBLEM_LABEL } from '$lib/services/voiceCall';
 	import { getVoiceCallState, voiceModelLabel, usesDelegation, usesAudioStream } from '$lib/api/voice';
@@ -183,6 +184,7 @@
 			</span>
 		{/if}
 	</p>
+	{#if mine && !call.computerControl}<VoiceVideoControls live={status === 'live'} />{/if}
 	{#if realtime && live && workingLabel}<p class="vp-working">{workingLabel}</p>{/if}
 	{#if realtime && costLabel}<span class="vp-cost" title="Estimated OpenAI spend for this call">{costLabel}</span>{/if}
 </div>
