@@ -472,7 +472,8 @@ Everything it saw and said is logged as JSON lines: the status file's
 `unlabelled_user_item`, since a real model would take it for the caller), also `GET <fake_voice.control>log?since=N`. `GET …/scenarios` lists the
 scenarios; `GET …/arm?scenario=NAME` makes the next new session without a tag
 play NAME (for a client that cannot type a tag first). The fake also answers
-the GPT-Live-1.1 access check with 404. It runs alone too:
+the gated engines' access checks: 200 for GPT-Live-1.2 (so Settings offers it
+and its extra voices) and 404 for GPT-Live-1.1. It runs alone too:
 `python -m scripts.devloop.fake_voice --port N [--host 0.0.0.0] [--log PATH]`.
 
 The fake is used only on a dev instance: the URL must be a bare loopback

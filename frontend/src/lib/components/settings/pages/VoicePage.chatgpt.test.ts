@@ -22,6 +22,8 @@ import { settingsNav } from '$lib/settings/navigation.svelte';
 
 const CODEX = 'gpt-live-1-codex';
 const LABEL = 'GPT-Live-1.1 · ChatGPT subscription';
+const CODEX_12 = 'gpt-live-1.2-codex';
+const LABEL_12 = 'GPT-Live-1.2 · ChatGPT subscription';
 const UNAVAILABLE =
 	"ChatGPT voice isn't ready yet. Voice components are still installing; start a call to finish setup.";
 const PREVIEW_NOTE = "Uses your ChatGPT subscription login. Previews aren't available for subscription voice.";
@@ -39,7 +41,7 @@ let runtimeAvailable: boolean;
 /** Server rule: model_details describe the CURRENTLY selected engine only. */
 function serve(patch: Record<string, unknown> = {}) {
 	const next = { ...server, ...patch } as typeof server;
-	const codex = next.voice_model === CODEX;
+	const codex = next.voice_model === CODEX || next.voice_model === CODEX_12;
 	server = {
 		...next,
 		voice_voice: codex ? (CODEX_VOICES.includes(next.voice_voice) ? next.voice_voice : 'cove') : next.voice_voice,
@@ -47,8 +49,8 @@ function serve(patch: Record<string, unknown> = {}) {
 		model_details: codex
 			? {
 					...next.model_details,
-					model: CODEX,
-					label: LABEL,
+					model: next.voice_model,
+					label: next.voice_model === CODEX_12 ? LABEL_12 : LABEL,
 					available: runtimeAvailable,
 					unavailable_reason: runtimeAvailable ? null : UNAVAILABLE,
 					voices: CODEX_VOICES.map((id) => ({ id, label: cap(id) })),
@@ -204,5 +206,61 @@ describe('GPT-Live-1.1 · ChatGPT subscription', () => {
 		await waitFor(() => expect(engine().textContent?.trim()).toBe('GPT-Live-1.1'));
 		expect(screen.getByRole('button', { name: /Calls run on OpenAI API key/ })).toBeTruthy();
 		expect((screen.getByRole('button', { name: 'Play marin sample' }) as HTMLButtonElement).disabled).toBe(false);
+	});
+});
+
+describe('GPT-Live-1.2 on the API and on the ChatGPT subscription', () => {
+	const NEW_VOICES = ['tanyang', 'bailin', 'senda', 'lino', 'yaz', 'orkun', 'sandeul', 'aabha', 'yomna', 'nader'];
+	beforeEach(() => {
+		server.voice_engines = [
+			{ id: 'gpt-live-1', label: 'GPT Live 1', funding: 'openai' },
+			{ id: 'gpt-live-1.2', label: 'GPT-Live-1.2', funding: 'openai' },
+			{ id: 'grok-voice-latest', label: 'Grok Voice', funding: 'xai' },
+			{ id: CODEX, label: LABEL, funding: 'chatgpt' },
+			{ id: CODEX_12, label: LABEL_12, funding: 'chatgpt' }
+		];
+	});
+
+	it('lists each 1.2 engine under its own funding', async () => {
+		await mountPage();
+		await fireEvent.click(engine());
+		const listbox = screen.getByRole('listbox', { name: 'Voice engine' });
+		const group = (name: string) =>
+			within(within(listbox).getByRole('group', { name })).getAllByRole('option').map((o) => o.dataset.value);
+		expect(group('OpenAI API key')).toEqual(['gpt-live-1', 'gpt-live-1.2']);
+		expect(group('ChatGPT subscription')).toEqual([CODEX, CODEX_12]);
+		expect(transport.put).not.toHaveBeenCalled();
+	});
+
+	it('the subscription 1.2 engine is a login engine with its own name and no API-key fallback', async () => {
+		server.voice_provider_id = 'openai-key';
+		await mountPage();
+		await selectEngine(CODEX_12);
+		await waitFor(() => expect(transport.put).toHaveBeenCalledExactlyOnceWith('/settings/voice', { voice_model: CODEX_12, voice_provider_id: null }));
+		await waitFor(() => expect(engine().textContent?.trim()).toBe(LABEL_12));
+		expect((screen.getByRole('combobox', { name: 'Voice' }) as HTMLSelectElement).value).toBe('cove');
+		expect(screen.getByText('ChatGPT subscription login · server VAD')).toBeTruthy();
+		expect(screen.getByText("Doesn't fall back to an API key")).toBeTruthy();
+		expect(screen.getByLabelText(`Samples are not available for ${LABEL_12}`)).toBeTruthy();
+		// The only ChatGPT login funds it; the pinned OpenAI key never does.
+		expect(screen.getByRole('button', { name: /Calls run on ChatGPT Plus/ })).toBeTruthy();
+		expect(screen.queryByRole('button', { name: /Calls run on OpenAI API key/ })).toBeNull();
+		for (const voice of NEW_VOICES) expect(screen.queryByRole('option', { name: cap(voice) })).toBeNull();
+	});
+
+	it('the API 1.2 engine runs on the OpenAI key with the voices the server lists', async () => {
+		const voices = ['marin', ...NEW_VOICES].map((id) => ({ id, label: cap(id) }));
+		transport.put.mockImplementation(async (_path: string, patch: Record<string, unknown>) =>
+			serve({ ...patch, ...(patch.voice_model === 'gpt-live-1.2' ? { model_details: { ...server.model_details, voices } } : {}) })
+		);
+		await mountPage();
+		await selectEngine('gpt-live-1.2');
+		await waitFor(() => expect(transport.put).toHaveBeenCalledExactlyOnceWith('/settings/voice', { voice_model: 'gpt-live-1.2', voice_provider_id: null }));
+		await waitFor(() => expect(engine().textContent?.trim()).toBe('GPT-Live-1.2'));
+		expect(screen.getByRole('button', { name: /Calls run on OpenAI API key/ })).toBeTruthy();
+		for (const voice of NEW_VOICES) expect(screen.getByRole('option', { name: cap(voice) })).toBeTruthy();
+		await fireEvent.change(screen.getByRole('combobox', { name: 'Voice' }), { target: { value: 'tanyang' } });
+		await waitFor(() => expect(transport.put).toHaveBeenLastCalledWith('/settings/voice', { voice_voice: 'tanyang' }));
+		expect((screen.getByRole('button', { name: 'Play Tanyang sample' }) as HTMLButtonElement).disabled).toBe(false);
 	});
 });

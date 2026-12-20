@@ -364,8 +364,8 @@ async def delegate_to_selected_model(session_id: str, transcript: str, on_submit
         binding = json.loads(binding)
     # Direct speech is the user input, not a voice assistant's delegation.
     instructions = "" if direct_provider else DELEGATION_INSTRUCTIONS
-    from app.core.voice_models import CODEX_MODEL, GROK_MODEL, SUPERGROK_MODEL
-    if binding.get("model") in (*LIVE_MODELS, GROK_MODEL, SUPERGROK_MODEL, CODEX_MODEL):
+    from app.core.voice_models import CODEX_MODELS, GROK_MODEL, SUPERGROK_MODEL
+    if binding.get("model") in (*LIVE_MODELS, GROK_MODEL, SUPERGROK_MODEL, *CODEX_MODELS):
         options = validate_options(binding["model"], binding.get("options") or {})
         instructions = options["delegation_instructions"] or DELEGATION_INSTRUCTIONS
     if direct_provider:
@@ -462,8 +462,8 @@ async def _delegate_to_owner(owner: str, row: dict, transcript: str, on_submitte
     if isinstance(binding, str):
         binding = json.loads(binding)
     instructions = DELEGATION_INSTRUCTIONS
-    from app.core.voice_models import CODEX_MODEL, GROK_MODEL, SUPERGROK_MODEL
-    if binding.get("model") in (*LIVE_MODELS, GROK_MODEL, SUPERGROK_MODEL, CODEX_MODEL):
+    from app.core.voice_models import CODEX_MODELS, GROK_MODEL, SUPERGROK_MODEL
+    if binding.get("model") in (*LIVE_MODELS, GROK_MODEL, SUPERGROK_MODEL, *CODEX_MODELS):
         options = validate_options(binding["model"], binding.get("options") or {})
         instructions = options["delegation_instructions"] or DELEGATION_INSTRUCTIONS
     try:

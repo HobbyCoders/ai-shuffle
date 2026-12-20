@@ -1,4 +1,4 @@
-"""ChatGPT subscription voice (GPT-Live-1.1) over Codex WebRTC.
+"""ChatGPT subscription voice (GPT-Live-1.1 and 1.2) over Codex WebRTC.
 
 Reuses the server-owned PCM browser leg and same-chat delegation lifecycle.
 Explicit engine selection opts in; the default remains API-key GPT Live.

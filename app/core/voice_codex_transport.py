@@ -14,6 +14,8 @@ from fractions import Fraction
 import json
 import math
 
+from app.core.voice_models import CODEX_MODEL, CODEX_MODELS
+
 
 class CodexCallRefused(ValueError):
     def __init__(self, status: int):
@@ -26,12 +28,16 @@ class CodexPeerClosed(Exception):
 
 
 CALL_URL = "https://chatgpt.com/backend-api/codex/realtime/calls?intent=quicksilver&architecture=avas"
-CODEX_MODEL = "gpt-live-1-codex"
 
 
 def codex_session(config: dict, options: dict, history: list[dict]) -> dict:
     from app.core.voice_prompts import LIVE_INSTRUCTIONS
-    session = {"model": CODEX_MODEL, "instructions": options.get("instructions") or LIVE_INSTRUCTIONS,
+    # The bound engine's own id goes upstream: never another version's, never
+    # an arbitrary id. A binding without a model predates 1.2 and is 1.1.
+    model = config.get("model") or CODEX_MODEL
+    if model not in CODEX_MODELS:
+        raise ValueError("Not a ChatGPT subscription voice engine.")
+    session = {"model": model, "instructions": options.get("instructions") or LIVE_INSTRUCTIONS,
                "audio": {"output": {"voice": config["voice"]}}, "delegation": {"type": "client"}}
     if history:
         session["initial_items"] = [

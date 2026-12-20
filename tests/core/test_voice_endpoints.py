@@ -42,6 +42,7 @@ def _real() -> None:
     assert voice_endpoints.live_url() == "wss://api.openai.com/v1/live/sessions"
     assert voice_endpoints.grok_url() == GROK_URL
     assert voice_endpoints.live_11_probe_url() == "https://api.openai.com/v1/models/gpt-live-1.1"
+    assert voice_endpoints.live_model_probe_url("gpt-live-1.2") == "https://api.openai.com/v1/models/gpt-live-1.2"
     assert voice_endpoints.dev_calls_allowed() is False
     for path in CALL_PATHS:
         assert preview_access.mutation_allowed(path, "POST") is False
@@ -53,6 +54,7 @@ def test_a_dev_instance_calls_the_fake(tmp_path, monkeypatch):
     assert voice_endpoints.live_url() == "ws://127.0.0.1:18991/v1/live/sessions"
     assert voice_endpoints.grok_url() == "ws://127.0.0.1:18991/v1/realtime?model=grok-voice-latest"
     assert voice_endpoints.live_11_probe_url() == "http://127.0.0.1:18991/v1/models/gpt-live-1.1"
+    assert voice_endpoints.live_model_probe_url("gpt-live-1.2") == "http://127.0.0.1:18991/v1/models/gpt-live-1.2"
     for path in CALL_PATHS:
         assert preview_access.mutation_allowed(path, "POST") is True
         assert preview_access.mutation_allowed(path, "WEBSOCKET") is True
@@ -107,3 +109,9 @@ def test_only_the_launchers_disposable_data_counts(tmp_path, monkeypatch, marker
 def test_anything_but_a_bare_loopback_socket_is_ignored(tmp_path, monkeypatch, url):
     _dev_instance(tmp_path, monkeypatch, url=url)
     _real()
+
+
+@pytest.mark.parametrize("model", ["gpt-live-1", "gpt-live-1.2-codex", "../v1/files"])
+def test_only_gated_engines_have_an_access_check(model):
+    with pytest.raises(ValueError):
+        voice_endpoints.live_model_probe_url(model)

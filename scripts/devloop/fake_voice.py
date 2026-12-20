@@ -37,7 +37,9 @@ HTTP on the same port (GET only):
 * ``/fake/log?since=N``: log entries with ``seq`` > N, as JSON.
 * ``/fake/scenarios``: scenario names and descriptions.
 * ``/fake/arm?scenario=NAME``: the next new session without a tag plays NAME.
-* ``/v1/models/<id>``: 404 (the GPT-Live-1.1 access check).
+* ``/v1/models/<id>``: the gated engines' access check: 200 for
+  ``gpt-live-1.2`` (so its engine and voices can be tried), 404 otherwise
+  (GPT-Live-1.1 stays unavailable).
 """
 from __future__ import annotations
 
@@ -66,6 +68,8 @@ SCENARIOS_DIR = Path(__file__).resolve().parent / "voice_scenarios"
 LIVE_PATH = "/v1/live/sessions"
 GROK_PATH = "/v1/realtime"
 HANDOFF_TOOL = "delegate_to_chat_agent"
+#: The one gated GPT Live engine the fake offers (app.core.voice_models).
+LIVE_12_MODEL = "gpt-live-1.2"
 CHECK_WORK_TOOL = "check_work"
 #: How the app frames notes (app.core.voice_progress), and the renewal note
 #: (app.core.voice_stream.RESUME_NOTE). Keep these in step with the app.
@@ -697,6 +701,8 @@ class FakeVoice:
                 return self._respond(connection, 404, {"error": f"unknown scenario {name!r}"})
             self.arm(name)
             return self._respond(connection, 200, {"armed": name})
+        if url.path == f"/v1/models/{LIVE_12_MODEL}":
+            return self._respond(connection, 200, {"id": LIVE_12_MODEL, "object": "model"})
         if url.path.startswith("/v1/models/"):
             return self._respond(connection, 404, {"error": {"message": "The fake has no such model."}})
         return self._respond(connection, 404, {"error": "not found"})
