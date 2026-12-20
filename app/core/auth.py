@@ -631,20 +631,30 @@ def _start_github_auth_refresh(probe: Optional[Callable[[], bool]]) -> threading
         done = _github_auth_refresh = threading.Event()
         generation = _github_auth_generation
 
-    def run() -> None:
+    def land() -> None:
+        # Always end the flight: a waiter then reads the cache, or probes itself.
         global _github_auth_refresh
-
-        try:
-            value = bool((probe or auth_service.is_github_authenticated)())
-        except Exception:  # noqa: BLE001 — the probe already maps failure to False
-            logger.debug("gh auth refresh failed", exc_info=True)
-            value = False
-        _publish_github_auth(value, generation)
         with _github_auth_lock:
-            _github_auth_refresh = None
+            if _github_auth_refresh is done:
+                _github_auth_refresh = None
         done.set()
 
-    threading.Thread(target=run, name="gh-auth-refresh", daemon=True).start()
+    def run() -> None:
+        try:
+            try:
+                value = bool((probe or auth_service.is_github_authenticated)())
+            except Exception:  # noqa: BLE001 — the probe already maps failure to False
+                logger.debug("gh auth refresh failed", exc_info=True)
+                value = False
+            _publish_github_auth(value, generation)
+        finally:
+            land()
+
+    try:
+        threading.Thread(target=run, name="gh-auth-refresh", daemon=True).start()
+    except Exception:  # noqa: BLE001 — e.g. no threads left; callers probe themselves
+        logger.warning("could not start the gh auth refresh", exc_info=True)
+        land()
     return done
 
 
@@ -687,7 +697,9 @@ def is_github_authenticated_cached(
     cache, waits for one refresh as before, joining any prefetch already
     running: that probe is cheap (tens of ms signed out, no process at all
     without gh), and a new chat must not freeze a stale "not connected" into
-    its prompt after a sign-in outside the app. A first-hand answer from the
+    its prompt after a sign-in outside the app. A waiter whose refresh ends
+    without an accepted answer (refused by a reset, or never started) probes
+    once itself; one that times out reads signed out. A first-hand answer from the
     login, logout or status endpoints still lands at once. Not for decisions
     that need the current state: only the prompt's "# GitHub" section reads it.
     """
@@ -698,9 +710,16 @@ def is_github_authenticated_cached(
         pending = _start_github_auth_refresh(probe)
         if cached is not None and cached[0]:
             return True
-        pending.wait(12.0)  # gh's own timeout is 10 s
+        if not pending.wait(12.0):
+            # gh's own timeout is 10 s: a hung probe reads as signed out, as it
+            # always did. Probing again here would double that worst case.
+            return False
         cached = _github_auth_cache
-        return bool(cached and cached[0])
+        if _github_auth_fresh(cached, time.monotonic()):
+            return cached[0]
+        # The refresh ended without an accepted answer (a reset refused its
+        # publication, or it never started): probe once here, as every caller
+        # did before the background refresh, and trust what it observed.
     with _github_auth_lock:
         generation = _github_auth_generation
     value = bool((probe or auth_service.is_github_authenticated)())

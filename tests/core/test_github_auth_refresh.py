@@ -84,6 +84,50 @@ def test_refreshes_are_single_flight():
     assert len(probe.threads) == 1
 
 
+def test_a_joined_caller_probes_itself_when_a_reset_refuses_the_refresh():
+    """A failed sign-in in settings resets the cache while a new chat waits on
+    a probe that saw True: the refused answer must not read as signed out."""
+    probe = _Probe(value=True)
+    probe.release.clear()
+    result = []
+    caller = threading.Thread(
+        target=lambda: result.append(auth.is_github_authenticated_cached(probe, stale_ok=True)),
+        name="new-chat")
+    caller.start()
+    assert probe.entered.wait(5)
+    auth.reset_github_auth_cache()
+    probe.release.set()
+    caller.join(5)
+    assert result == [True]
+    assert probe.threads == ["gh-auth-refresh", "new-chat"]  # one probe of its own
+
+
+def test_a_refresh_that_cannot_start_never_strands_its_waiters(monkeypatch):
+    """No threads left during the turn-entry prefetch (whose error the options
+    builder swallows): later misses must not wait 12 s on a dead flight."""
+    import contextlib
+    import time
+
+    start = threading.Thread.start
+    failures = []
+
+    def start_once_failing(self):
+        if self.name == "gh-auth-refresh" and not failures:
+            failures.append(self.name)
+            raise RuntimeError("can't start new thread")
+        return start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", start_once_failing)
+    probe = _Probe(value=True)
+    with contextlib.suppress(RuntimeError):
+        auth.prefetch_github_auth(probe)
+    assert failures
+    began = time.monotonic()
+    assert auth.is_github_authenticated_cached(probe, stale_ok=True) is True
+    assert time.monotonic() - began < 2
+    assert probe.threads == ["gh-auth-refresh"]  # threads are back: a real refresh ran
+
+
 def test_a_late_background_refresh_never_overwrites_a_newer_blocking_answer():
     """The prefetch stalls on gh; a blocking reader observes True meanwhile;
     the stalled probe then fails and returns False. The newer answer stays."""
