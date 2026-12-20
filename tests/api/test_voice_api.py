@@ -302,6 +302,7 @@ class TestVoiceSettings:
                 {"id": "grok-voice-latest", "label": "Grok Voice", "funding": "xai"},
                 {"id": "grok-voice-supergrok", "label": "Grok voice (SuperGrok subscription)", "funding": "grok"},
                 {"id": "gpt-live-1-codex", "label": "GPT-Live-1.1 · ChatGPT subscription", "funding": "chatgpt"},
+                {"id": "gpt-live-1.2-codex", "label": "GPT-Live-1.2 · ChatGPT subscription", "funding": "chatgpt"},
             ],
         }
         assert resp.json()["model_details"]["model"] == "gpt-live-1"

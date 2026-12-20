@@ -971,8 +971,8 @@ async def revert_security_instructions(token: str = Depends(require_admin)):
 # The realtime models a voice session may run on. Anything outside this
 # allowlist is rejected on write, so a typo can never reach OpenAI.
 from app.core.voice_models import (
-    ENGINE_IDS, ENGINES, FAL_PROVIDER_ID, LIVE_11_MODEL, LIVE_MODEL, LIVE_MODELS,
-    default_voice_for, voices_for,
+    CODEX_MODEL, CODEX_MODELS, ENGINE_IDS, ENGINES, FAL_PROVIDER_ID, GATED_LIVE_MODELS, LIVE_MODEL, LIVE_MODELS,
+    default_voice_for, engine_label, voices_for,
 )
 DEFAULT_VOICE_MODEL = LIVE_MODEL
 # New calls may choose only these engines; legacy bindings stay readable.
@@ -984,14 +984,17 @@ def _default_voice_for(model: str) -> str:
 
 
 def _options_key(model: str) -> str:
-    # GPT-Live-1.1 shares GPT Live 1's saved prompts and controls, so moving
-    # between them (or falling back) keeps what the owner wrote.
-    return f"voice_options:{LIVE_MODEL if model in LIVE_MODELS else model}"
+    # GPT-Live-1.1 and 1.2 share GPT Live 1's saved prompts and controls (and
+    # the subscription versions share theirs), so moving between versions (or
+    # falling back) keeps what the owner wrote.
+    if model in LIVE_MODELS:
+        return f"voice_options:{LIVE_MODEL}"
+    return f"voice_options:{CODEX_MODEL if model in CODEX_MODELS else model}"
 
 
-def _live_11_available(pinned_provider_id: Optional[str]) -> bool:
+def _gated_available(model: str, pinned_provider_id: Optional[str]) -> bool:
     from app.core import voice_availability
-    return voice_availability.selected_available(pinned_provider_id)
+    return voice_availability.selected_available(pinned_provider_id, model)
 
 
 def offered_voice_engines(pinned_provider_id: Optional[str]) -> list[dict]:
@@ -999,7 +1002,7 @@ def offered_voice_engines(pinned_provider_id: Optional[str]) -> list[dict]:
     return [
         {"id": engine["id"], "label": engine["label"], "funding": engine["funding"]}
         for engine in ENGINES
-        if not engine.get("gated") or (engine["id"] == LIVE_11_MODEL and _live_11_available(pinned_provider_id))
+        if not engine.get("gated") or (engine["id"] in GATED_LIVE_MODELS and _gated_available(engine["id"], pinned_provider_id))
     ]
 # Total wall-clock budget for one call. Provider session limits (OpenAI's
 # 60-minute session, GPT Live and Grok expiry) are bridged by renewing the
@@ -1062,12 +1065,11 @@ def get_voice_options(model: str) -> dict:
     import json
     from app.core.voice_options import validate_options
     retired = ("delegation_type", "delegation_model", "delegation_effort")
-    from app.core.voice_models import CODEX_MODEL
     try:
         value = json.loads(database.get_system_setting(_options_key(model)) or "{}")
         if not isinstance(value, dict):
             raise ValueError("Voice options must be an object")
-        if model in (*LIVE_MODELS, CODEX_MODEL):
+        if model in (*LIVE_MODELS, *CODEX_MODELS):
             # Retire settings-level overrides without discarding saved prompts.
             for key in retired:
                 value.pop(key, None)
@@ -1081,11 +1083,15 @@ def get_voice_options(model: str) -> dict:
     return options
 
 
-def get_voice_settings() -> dict:
+def get_voice_settings(*, gate_saved_pin: bool = True) -> dict:
     """Read the voice knobs, applying defaults for unset/invalid values.
 
     Plain function (no auth, no request) so the voice router can call it
     directly; the endpoint below is a thin wrapper over it.
+
+    ``gate_saved_pin=False`` keeps a saved gated GPT Live engine and its voice
+    instead of checking them against the saved pin: a new call checks the key
+    that actually funds it (``app.api.voice._available_call_model``).
     """
     raw_minutes = database.get_system_setting(VOICE_MAX_CALL_MINUTES_KEY)
     try:
@@ -1115,9 +1121,9 @@ def get_voice_settings() -> dict:
     provider_id = (database.get_system_setting(VOICE_PROVIDER_ID_KEY) or "").strip() or None
     if provider_id == FAL_PROVIDER_ID:
         provider_id = None
-    if model == LIVE_11_MODEL and not _live_11_available(provider_id):
+    if gate_saved_pin and model in GATED_LIVE_MODELS and not _gated_available(model, provider_id):
         # Not (or no longer) visible to this key: calls quietly use GPT Live 1,
-        # which has the same voices and shares its saved options.
+        # which shares its saved options (a 1.2-only voice uses the default).
         model = LIVE_MODEL
 
     voice = (database.get_system_setting(VOICE_VOICE_KEY) or "").strip()
@@ -1160,7 +1166,7 @@ def _read_voice_settings_response() -> VoiceSettingsResponse:
 async def get_voice_settings_endpoint(token: str = Depends(require_auth)):
     """Get the current voice-mode settings (defaults applied)."""
     from app.core import voice_availability
-    # Whether GPT-Live-1.1 is offered depends on the selected OpenAI key (cached).
+    # Whether GPT-Live-1.1 and 1.2 are offered depends on the selected OpenAI key (cached).
     await voice_availability.refresh_from_settings()
     # Keep all synchronous settings reads in one worker hop.
     return await run_sync(_read_voice_settings_response)
@@ -1209,8 +1215,8 @@ async def update_voice_settings(
                 row = database.get_model_provider(provider)
                 if not row or not provider_matches_model(row, model):
                     provider = None
-        if model == LIVE_11_MODEL and "voice_model" in supplied and not _live_11_available(provider):
-            raise HTTPException(400, "GPT-Live-1.1 isn't available for this OpenAI API key yet.")
+        if model in GATED_LIVE_MODELS and "voice_model" in supplied and not _gated_available(model, provider):
+            raise HTTPException(400, f"{engine_label(model)} isn't available for this OpenAI API key yet.")
         voice = request.voice_voice if "voice_voice" in supplied else current["voice_voice"]
         if voice not in voices_for(model):
             if "voice_voice" in supplied:
@@ -1237,10 +1243,15 @@ async def update_voice_settings(
 
         if supplied & {"voice_model", "voice_provider_id", "voice_voice"}:
             stored_model = database.get_system_setting(VOICE_MODEL_KEY)
-            if "voice_model" not in supplied and stored_model == LIVE_11_MODEL and model == LIVE_MODEL:
-                # Keep a GPT-Live-1.1 choice that is only falling back for now;
-                # both engines share voices, so the voice stays valid.
-                model = LIVE_11_MODEL
+            if "voice_model" not in supplied and stored_model in GATED_LIVE_MODELS and model == LIVE_MODEL:
+                # Keep a gated choice that is only falling back for now.
+                model = stored_model
+            if "voice_voice" not in supplied and model == stored_model:
+                # The saved engine stays: keep its saved voice, not the voice
+                # of a temporary fallback (a 1.2-only voice, for example).
+                stored_voice = (database.get_system_setting(VOICE_VOICE_KEY) or "").strip()
+                if stored_voice in voices_for(model):
+                    voice = stored_voice
             database.set_system_setting(VOICE_MODEL_KEY, model)
             database.set_system_setting(VOICE_VOICE_KEY, voice)
             if provider:
@@ -1262,7 +1273,7 @@ async def update_voice_settings(
         return _voice_settings_response(get_voice_settings())
 
     from app.core import voice_availability
-    # Check GPT-Live-1.1 against the provider this save would leave pinned.
+    # Check gated GPT Live engines against the provider this save would leave pinned.
     if "voice_provider_id" in request.model_fields_set:
         await voice_availability.refresh((request.voice_provider_id or "").strip() or None)
     else:

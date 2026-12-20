@@ -153,6 +153,25 @@ async def test_old_provider_end_is_renewed_without_failure(codex_call, monkeypat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["gpt-live-1-codex", "gpt-live-1.2-codex"])
+async def test_renewal_keeps_the_bound_subscription_wire_model(codex_call, monkeypatch, model):
+    h = codex_call
+    monkeypatch.setattr(voice_stream, "MAX_RECONNECTS", 0)
+    h.call.config = {**h.call.config, "model": model}
+    first, second = FakeRTC(), FakeRTC()
+    h.script += [first, second]
+    run = asyncio.create_task(h.call.run())
+    await until(lambda: h.browser.events("ready"))
+    h.call.session_started_at -= voice_codex.CODEX_EXPIRY_CLOSE_S
+    first.event({"type": "session.closed", "reason": "expired"})
+    await until(lambda: len(h.adapters) == 2 and h.call.connected)
+    # The call's own engine id goes upstream every time: 1.2 is never sent as 1.1.
+    assert [c.kwargs["json"]["session"]["model"] for c in h.client.post.await_args_list] == [model, model]
+    await h.call.close()
+    await asyncio.wait_for(run, 3)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("signal", ["early-close", "old-error", "old-rejected-close"])
 async def test_failures_are_counted_but_never_start_an_automatic_retry(codex_call, signal):
     h = codex_call
