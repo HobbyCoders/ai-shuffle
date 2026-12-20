@@ -60,10 +60,10 @@ ROW_CHECK_INTERVAL = 5.0
 # voice must not add claims of its own ("It'll ship with the next batch", #768).
 # Keep the framing short so a conversational reply and its closing question
 # fit together in a single Live append, including the quoted-data label.
-RESULT_NOTE = ("Tell the caller the result briefly in first person, not just an acknowledgement. "
-               "Keep any caveat, required action or question. Add nothing. Your reply: ")
-MILESTONE_NOTE = ("Briefly say in first person what changed and what you are waiting for. "
-                  "Keep any caveat, required action or question. Add nothing. Your reply so far: ")
+RESULT_NOTE = ("The caller hasn't heard this. Briefly give the result in first person, not just an OK. "
+               "Keep caveats, required actions and questions. Add nothing. Your reply: ")
+MILESTONE_NOTE = ("The caller hasn't heard this. Briefly say what you did and what you're waiting for. "
+                  "Keep caveats, required actions and questions. Add nothing. Your reply so far: ")
 # Interim text from a turn that is still running. Framed as unfinished, so the
 # voice never tells the caller a passing remark as the conclusion (#732).
 PROGRESS_NOTE = ("What you are doing now, still unfinished and not a result. If the caller asks, say in your "

@@ -95,9 +95,9 @@ class VoicePlayback extends AudioWorkletProcessor {
   // WebRTC keeps sending silence between replies. After a stall the queue
   // can stay above target for the rest of the call. Catch up only after a
   // long pause has played AND the entire remaining queue is digital silence.
-  // Keep the jitter reserve and leave large provider bursts alone.
+  // Keep the jitter reserve even when the silence lasts several seconds.
   if (this.state === 'playing' && this.read - this.quietFrom >= ms(UNDERRUN_GAP_MS)
-      && this.depth() > this.target + ms(40) && this.depth() <= ms(1000)) {
+      && this.depth() > this.target + ms(40)) {
    this.read += Math.floor(this.depth() - this.target);
    this.quietFrom = this.read;
   }
