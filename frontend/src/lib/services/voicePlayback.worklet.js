@@ -25,6 +25,11 @@
  * over MAX_BACKLOG_MS is cut once, oldest audio first, down to TRIM_TO_MS. A
  * backlog that would overflow the ring is cut the same way, so a runaway
  * stream stays bounded. Barge-in (`clear`) still empties the buffer at once.
+ *
+ * "Speaking" follows the audible samples played, not the queue: a WebRTC track
+ * keeps streaming near-silence between replies without ever running dry. It
+ * turns on with the first sample at or above AUDIBLE and off once none has
+ * played for SPEAKING_OFF_MS, whether quiet is playing or the queue starved.
  */
 const INPUT_RATE = 24000;
 const START_MS = 150; // held before playback starts
@@ -37,6 +42,9 @@ const TRIM_TO_MS = 3000;
 const MAX_BURST_RATE = 16;
 const UNDERRUN_GAP_MS = 600; // speech resuming sooner than this was an underrun, not a new reply
 const SPEAKING_OFF_MS = 250;
+// Quieter than this is near-silence (Opus-decoded quiet between replies), not
+// the voice speaking: about -50 dBFS, AUDIBLE_PEAK in app/core/voice_stream.py.
+const AUDIBLE = 100 / 32768;
 const STATS_MS = 1000;
 const CAPACITY = 1 << 21; // about 87 s at 24 kHz (8 MB)
 const MASK = CAPACITY - 1;
@@ -55,6 +63,7 @@ class VoicePlayback extends AudioWorkletProcessor {
   this.starved = 0; // output frames since the buffer ran dry
   this.target = ms(START_MS);
   this.speaking = false;
+  this.sinceAudible = 0; // output frames since the last audible sample, while speaking
   this.step = INPUT_RATE / sampleRate;
   this.clock = 0; // output frames rendered, as input samples: the audio thread's own clock
   this.replyAt = 0; // clock when the current reply's first audio arrived
@@ -126,30 +135,28 @@ class VoicePlayback extends AudioWorkletProcessor {
   const out = channels?.[0];
   if (!out) return true;
   for (let i = 0; i < out.length; i++) {
+   let sound = 0;
    if (this.state === 'buffering') {
     // Start once the buffer holds the target, or once the audio has waited
     // that long anyway (the short tail of a reply must still play).
-    if (this.depth() >= this.target || this.waited * this.step >= this.target) { this.state = 'playing'; this.setSpeaking(true); }
-    else { this.waited++; out[i] = 0; continue; }
+    if (this.depth() >= this.target || this.waited * this.step >= this.target) this.state = 'playing';
+    else this.waited++;
    }
    if (this.state === 'playing') {
     if (this.depth() > 0) {
      const at = Math.floor(this.read), frac = this.read - at;
      const a = this.ring[at & MASK];
      const b = at + 1 < this.written ? this.ring[(at + 1) & MASK] : a;
-     out[i] = a + (b - a) * frac;
+     sound = a + (b - a) * frac;
      this.read += this.step;
-     continue;
+    } else {
+     this.read = this.written; this.state = 'starved'; this.starved = 0;
     }
-    this.read = this.written; this.state = 'starved'; this.starved = 0;
    }
-   out[i] = 0;
-   if (this.state === 'starved') {
-    this.starved++;
-    const quiet = this.starved * 1000 / sampleRate;
-    if (quiet >= SPEAKING_OFF_MS) this.setSpeaking(false);
-    if (quiet >= UNDERRUN_GAP_MS) this.state = 'idle';
-   }
+   out[i] = sound;
+   if (sound >= AUDIBLE || sound <= -AUDIBLE) { this.sinceAudible = 0; this.setSpeaking(true); }
+   else if (this.speaking && ++this.sinceAudible * 1000 / sampleRate >= SPEAKING_OFF_MS) this.setSpeaking(false);
+   if (this.state === 'starved' && ++this.starved * 1000 / sampleRate >= UNDERRUN_GAP_MS) this.state = 'idle';
   }
   for (let c = 1; c < channels.length; c++) channels[c].set(out);
   this.clock += out.length * this.step;

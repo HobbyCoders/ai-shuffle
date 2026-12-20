@@ -258,8 +258,9 @@ class VideoChannel:
     # ── what the call can do now ──
     def peer(self):
         peer = self.call.upstream
+        # Never on a call holding the PC-control lease (those calls carry no video).
         if (self.unavailable is None and not self.closed and not self.call.closed and not self.call.restoring
-                and getattr(peer, "video_ready", False)):
+                and getattr(self.call, "lease", None) is None and getattr(peer, "video_ready", False)):
             return peer
         return None
 

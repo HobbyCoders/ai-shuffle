@@ -21,7 +21,7 @@ import pytest
 pytest.importorskip("aiortc")
 av = pytest.importorskip("av")
 
-from app.core import http_client
+from app.core import http_client, voice_stream
 from app.core.voice_live_rtc import LiveRtcVoiceStream, h264_encoder_available
 from scripts.devloop.fake_voice import FakeVoice, tone
 
@@ -134,6 +134,14 @@ async def test_duplex_audio_and_h264_video_reach_the_live_answerer(monkeypatch, 
         # Nothing about the pictures beyond fingerprints reaches the fake's log.
         assert all(set(e) <= {"seq", "ts", "kind", "session", "dialect", "frames", "width", "height", "fingerprint"}
                    for e in kinds(fake, "video.frame"))
+
+        # The reply is over; the track keeps streaming Opus-decoded quiet.
+        # Every frame still reaches the browser, but only the speech counted
+        # as the voice talking, so the deaf-session watchdog can run (#1824).
+        frames = call.out_frames
+        assert await until(lambda: call.out_frames > frames + 25)
+        assert call.last_audible_out_at is not None
+        assert call.last_out_at - call.last_audible_out_at > voice_stream.PROVIDER_DEAF_OUTPUT_QUIET_S
     finally:
         if reader is not None:
             reader.cancel()

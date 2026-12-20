@@ -203,6 +203,8 @@ class LiveRtcPeer(CodexPeer):
 class LiveRtcVoiceStream(VoiceStream):
     """GPT-Live-1.2 calls on an API key, over WebRTC with live video input."""
     provider_label = "GPT Live (WebRTC)"
+    # The provider's track streams Opus-decoded quiet between replies.
+    output_carries_silence = True
     START_FAILED = "GPT Live could not start. Try the call again."
 
     def __init__(self, *args, rtc_url: str, **kwargs):

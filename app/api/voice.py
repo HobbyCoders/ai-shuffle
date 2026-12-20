@@ -1693,10 +1693,11 @@ async def voice_audio_socket(websocket: WebSocket, session_id: str, token: Optio
                 raise HTTPException(400, reason)
         key = "" if direct else await _provider_api_key(provider, api_user=api_user)
         live_12 = None
-        if config["model"] == LIVE_12_MODEL:
+        if config["model"] == LIVE_12_MODEL and computer_control != "1":
             # WebRTC with live video where its optional runtime is present,
             # else the same plain Live socket as before (voice only). Decided
             # here: no await may sit between the capacity check and reservation.
+            # A PC-control call keeps the plain socket, without video.
             from app.core.voice_live_rtc import stream_class
             live_12 = await stream_class(config)
         if resume == "1":
@@ -1727,6 +1728,10 @@ async def voice_audio_socket(websocket: WebSocket, session_id: str, token: Optio
                           # every request the call submits (#654).
                           caller=caller_of(getattr(websocket.state, "mobile_tool_principal", None)),
                           **stream_options)
+        if computer_control == "1":
+            # PC control has no video: no status, no share, and video
+            # messages are ignored as on an engine without video.
+            call.video = None
         # A reopened socket is the same call carrying on: it never greets again.
         call.resumed = resume == "1"
         # A conversation another worker runs: the call forwards, never writes (#700).

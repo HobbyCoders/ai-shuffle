@@ -274,6 +274,17 @@ class TestChannel:
         assert call.upstream.pushed == [] and not decoded
 
     @pytest.mark.asyncio
+    async def test_a_call_holding_the_pc_control_lease_never_sends_video(self, decoded):
+        call = Call(Peer())
+        call.lease = object()
+        channel = VideoChannel(call)
+        await channel.handle({"type": "video.start", "source": "screen"})
+        await channel.handle({"type": "video.frame", "data": frame_b64()})
+        await settle(channel)
+        assert channel.peer() is None and channel.state == "idle"
+        assert call.upstream.pushed == [] and call.upstream.attached == 0 and not decoded
+
+    @pytest.mark.asyncio
     async def test_a_peer_that_refused_video_is_unavailable(self):
         call = Call(Peer(ready=False))
         channel = VideoChannel(call)
@@ -407,6 +418,60 @@ class TestRtcContract:
         monkeypatch.setattr(voice_dependencies, "availability", lambda: (True, None))
         monkeypatch.setattr(voice_endpoints, "live_rtc_url", lambda: None)  # A dev instance without the answerer.
         assert (await voice_live_rtc.stream_class({"model": "gpt-live-1.2"}))[0] is VoiceStream
+
+
+def pcm(peak: int, ms: int = 20) -> bytes:
+    """``ms`` of 24 kHz PCM16 alternating between +peak and -peak."""
+    return b"".join(((peak if n % 2 else -peak) & 0xFFFF).to_bytes(2, "little") for n in range(24 * ms))
+
+
+class TestDeafWatchdogOnStreamedSilence:
+    """#1824's deaf-session recovery when the provider's track streams quiet between replies."""
+
+    async def talk(self, call, monkeypatch, output: list[bytes], seconds: float = 22.0):
+        from types import SimpleNamespace
+
+        from app.core import voice_stream
+        now = [1000.0]
+        monkeypatch.setattr(voice_stream, "time", SimpleNamespace(monotonic=lambda: now[0], time=voice_stream.time.time))
+        call.flush = AsyncMock()
+        await call.caption("user", "Hello there.")  # The provider heard the caller once.
+        assert call.heard_this_session
+        voiced = pcm(3000)
+        for step in range(int(seconds / 0.02)):
+            now[0] += 0.02
+            await call.send_audio(output[step % len(output)])  # Provider frame, every 20 ms.
+            call.count_mic(voiced)  # The caller keeps talking; nothing is transcribed.
+        return now[0]
+
+    def rtc(self):
+        from app.core.voice_live_rtc import LiveRtcVoiceStream
+        return LiveRtcVoiceStream(AsyncMock(), {"id": "chat"}, {"model": "gpt-live-1.2", "voice": "marin"},
+                                  "unused", 5, rtc_url="https://api.example.invalid/v1/live/sessions")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("quiet", [[pcm(0)], [pcm(0), pcm(60), pcm(99)]], ids=["zeros", "codec-noise"])
+    async def test_streamed_quiet_does_not_hide_a_deaf_provider(self, monkeypatch, quiet):
+        call = self.rtc()
+        end = await self.talk(call, monkeypatch, quiet)
+        assert call.deaf.is_set()
+        assert call.unheard_voiced_s >= 20.0
+        # The health log still counts every frame the browser was sent.
+        assert call.out_frames == 1100 and call.last_out_at == end
+        assert call.last_audible_out_at is None
+
+    @pytest.mark.asyncio
+    async def test_audible_provider_speech_still_masks_its_own_echo(self, monkeypatch):
+        call = self.rtc()
+        await self.talk(call, monkeypatch, [pcm(2000)] + [pcm(0)] * 40)  # A word every 820 ms.
+        assert not call.deaf.is_set() and call.unheard_voiced_s == 0.0
+
+    @pytest.mark.asyncio
+    async def test_socket_streams_still_treat_any_provider_audio_as_talking(self, monkeypatch):
+        call = VoiceStream(AsyncMock(), {"id": "chat"}, {"model": "gpt-live-1.2", "voice": "marin"}, "unused", 5)
+        end = await self.talk(call, monkeypatch, [pcm(0)])
+        assert not call.deaf.is_set() and call.unheard_voiced_s == 0.0
+        assert call.last_audible_out_at == call.last_out_at == end
 
 
 class FakePc:

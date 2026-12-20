@@ -124,6 +124,11 @@ PROVIDER_DEAF_COOLDOWN_S = 300.0
 # Speech-level microphone audio only counts toward deafness while the voice
 # itself has been quiet this long (its own speech may leak into the mic).
 PROVIDER_DEAF_OUTPUT_QUIET_S = 1.0
+# Provider PCM16 whose peak stays below this is near-silence, not speech: the
+# quiet a WebRTC track keeps sending between replies, after Opus decoding
+# (codec noise and the decay of the last word). About -50 dBFS. The browser's
+# playback worklet uses the same level (voicePlayback.worklet.js, AUDIBLE).
+AUDIBLE_PEAK = 100
 _CLIENT_STAT_KEY = re.compile(r"[a-z0-9_]{1,32}")
 _CLIENT_STAT_TEXT = re.compile(r"[a-z0-9-]{0,24}")
 MAX_CLIENT_STATS = 32
@@ -149,6 +154,12 @@ def sanitize_client_stats(stats) -> dict:
 
 def _age(now: float, at: float | None) -> str:
     return "never" if at is None else f"{now - at:.1f} s ago"
+
+
+def audible(pcm: bytes) -> bool:
+    """Whether native-order PCM16 reaches :data:`AUDIBLE_PEAK` anywhere."""
+    samples = memoryview(pcm)[:len(pcm) // 2 * 2].cast("h")
+    return bool(samples) and (max(samples) >= AUDIBLE_PEAK or min(samples) <= -AUDIBLE_PEAK)
 
 
 def is_backchannel(text: str) -> bool:
@@ -573,6 +584,10 @@ class VoiceStream:
     # tokens. None sends a note whole, for a transport that turns every
     # append into its own spoken response (Grok, #732).
     append_bytes: int | None = MAX_NOTE_BYTES
+    # A media track that streams silence between replies (WebRTC). Only its
+    # audible audio then counts as the voice talking; on every other
+    # transport each provider audio chunk does, as before.
+    output_carries_silence = False
 
     def __init__(self, websocket: WebSocket, row: dict, config: dict, api_key: str, max_minutes: int,
                  api_user_id: str | None = None, resumed: bool = False, caller: str | None = None):
@@ -670,6 +685,9 @@ class VoiceStream:
         self.out_frames = 0
         self.out_bytes = 0
         self.last_out_at: float | None = None
+        # The last provider audio that was speech, not streamed quiet: the
+        # deaf-session watchdog's "the voice is talking" (#1824).
+        self.last_audible_out_at: float | None = None
         self.provider_events = 0
         self.last_provider_at: float | None = None
         self.heard = 0
@@ -1350,7 +1368,10 @@ class VoiceStream:
             await self.websocket.send_bytes(audio)
         self.out_frames += 1
         self.out_bytes += len(audio)
-        self.last_out_at = time.monotonic()
+        now = time.monotonic()
+        self.last_out_at = now
+        if not self.output_carries_silence or audible(audio):
+            self.last_audible_out_at = now
 
     async def _admit_text_uploads(self, event: dict, text: str) -> tuple[list[str], str, dict | None]:
         """Check typed attachments as a chat send's are; raises to refuse the send.
@@ -1571,7 +1592,7 @@ class VoiceStream:
         self.mic_voiced_s += seconds
         if self.config["model"] not in LIVE_MODELS or self.restoring:
             return
-        if self.last_out_at is not None and now - self.last_out_at < PROVIDER_DEAF_OUTPUT_QUIET_S:
+        if self.last_audible_out_at is not None and now - self.last_audible_out_at < PROVIDER_DEAF_OUTPUT_QUIET_S:
             return  # The voice is talking; its own speech may be what the mic hears.
         self.unheard_voiced_s += seconds
         if (self.heard_this_session and not self.deaf.is_set()
