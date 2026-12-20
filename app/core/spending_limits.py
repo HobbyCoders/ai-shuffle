@@ -233,8 +233,13 @@ def _chunks(ids):
         yield ids[index:index + _CHUNK]
 
 
-def _watch_turns(cursor: Any) -> dict[str, set[str]]:
-    """Live deliveries count only their own turns, even after a watch stops."""
+def _watch_turns(cursor: Any, owned: Any = None) -> dict[str, set[str]]:
+    """Live deliveries count only their own turns, even after a watch stops.
+
+    ``owned`` decides whether a remote delivery's receipt is this worker's
+    (default ``owner_services._owned_here``); a removal that cannot read this
+    worker's device id passes each device assumption explicitly instead
+    (:func:`_removal_rows`)."""
     cursor.execute(
         "SELECT e.session_id, COALESCE(e.turn_id,t.id) AS turn_id "
         "FROM watch_events e JOIN watches w ON w.id=e.watch_id "
@@ -254,7 +259,7 @@ def _watch_turns(cursor: Any) -> dict[str, set[str]]:
     )
     # Reuse admission's device-first predicate, including its standalone fallback.
     # A matching legacy instance must not override another device's ownership.
-    rows.extend(row for row in cursor.fetchall() if service._owned_here(row))
+    rows.extend(row for row in cursor.fetchall() if (owned or service._owned_here)(row))
     tracked: dict[str, set[str]] = {}
     for row in rows:
         if row["turn_id"]:
@@ -546,15 +551,16 @@ def _carried(cursor, start):
     return math.fsum(max(0.0, float(row["cost_usd"] or 0)) for row in _carry_counts(cursor.fetchall()))
 
 
-def _removal_items(cursor, session_id, roles, deleting):
+def _removal_items(cursor, session_id, roles, deleting, owned=None):
     """``(key, session, cost, at)`` of what the limits count for
-    ``session_id`` under ``roles``, from the records a clear (``deleting``
-    False: unbooked attempts) or a delete (also bookings and live calls)
-    removes, exactly as the limits' own readers select them."""
+    ``session_id`` under ``roles`` (and ``owned``, :func:`_watch_turns`),
+    from the records a clear (``deleting`` False: unbooked attempts) or a
+    delete (also bookings and live calls) removes, exactly as the limits'
+    own readers select them."""
     tracked = {sid: since for sid, since in _tracked(cursor, roles).items() if sid == session_id}
     watch_turns = {}
     if session_id not in tracked:
-        turns_here = _watch_turns(cursor).get(session_id)
+        turns_here = _watch_turns(cursor, owned).get(session_id)
         if not turns_here:
             return []
         watch_turns = {session_id: turns_here}
@@ -579,10 +585,23 @@ def _removal_rows(cursor, session_id, kind, pending, deleting):
     a watch-tracked chat counts when it is no coordinator here) counts if it
     is not."""
     roles = {session_id: kind} if kind in ("coordinator", "job") else {}
-    ours = _removal_items(cursor, session_id, roles, deleting)
     if pending is None:
-        return [(item, None, True) for item in ours]
-    theirs = _removal_items(cursor, session_id, {}, deleting)
+        return [(item, None, True) for item in _removal_items(cursor, session_id, roles, deleting)]
+
+    def owned_if(ours_device):
+        # A remote receipt's chat naming the pending device is this worker's
+        # exactly when that device is (device first, as ``_owned_here`` with
+        # a context); a legacy chat without one keeps the install rule.
+        def owned(row):
+            if not row or row.get("api_user_id") is not None:
+                return False
+            if row.get("owner_device_id"):
+                return (row["owner_device_id"] == pending) == ours_device
+            return row.get("instance_id") == assistant_id()
+        return owned
+
+    ours = _removal_items(cursor, session_id, roles, deleting, owned_if(True))
+    theirs = _removal_items(cursor, session_id, {}, deleting, owned_if(False))
     common = set(ours) & set(theirs)
     rows = [(item, None, True) for item in ours if item in common]
     rows += [(item, pending, True) for item in ours if item not in common]
@@ -661,19 +680,26 @@ def _role_for_removal(session_id: str) -> tuple[str | None, str | None]:
     that device for :func:`carry_removed` and :func:`keep_descendant_jobs` to
     keep waiting on it. The removal is never refused for it."""
     from app.core.orchestration_limits import role, role_deferred
+    from app.db import sessions
     from app.network.identity import IdentityError
 
     try:
         return role(session_id, strict=True), None
     except IdentityError as exc:
         kind, devices = role_deferred(session_id)
-        if kind not in ("coordinator", "job"):
-            return kind, None
-        if len(devices) != 1:
+        # The device left open: the chat's own owner device (what its remote
+        # watch receipts are owned by, role or not), else the one its
+        # ancestry named. The role holds only if every device it named is it.
+        device = (sessions.get_session(session_id) or {}).get("owner_device_id")
+        if device is None and len(devices) == 1:
+            device = next(iter(devices))
+        if device is None:
             return (None, None) if devices else (kind, None)
+        if kind in ("coordinator", "job") and devices - {device}:
+            kind = None
         logger.warning("Session %s: its spend is kept waiting on its owner device: this worker's "
                        "identity could not be read (%s)", session_id, exc)
-        return kind, next(iter(devices))
+        return kind, device
 
 
 def keep_descendant_jobs(conn: Any, session_id: str) -> int:

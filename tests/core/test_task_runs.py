@@ -1361,6 +1361,10 @@ def device_id_state(monkeypatch: MonkeyPatch) -> dict[str, Any]:
         return state["device"]
 
     monkeypatch.setattr(runners, "self_device_id", self_device_id)
+    # The cached network context remote watch receipts are owned through
+    # (``owner_services._owned_here``): none while the identity is missing.
+    monkeypatch.setattr(owner_services, "_network", lambda: (
+        type("Context", (), {"device_id": state["device"]})() if state["readable"] else None))
     return state
 
 
@@ -1613,3 +1617,69 @@ async def test_a_live_watch_delivery_in_a_coordinator_counts_whoever_owns_it(
         device["device"] = "dev-new"
     device["readable"] = True
     assert carried_now() == pytest.approx(1.0 if restored == "this device" else 0.4)
+
+
+@pytest.mark.parametrize("restored", ["device A", "device B"])
+@pytest.mark.parametrize("action", ["delete", "clear"])
+@pytest.mark.parametrize("chat_kind", ["coordinator", "no role"])
+async def test_a_remote_watch_receipt_counts_only_on_the_device_that_owns_its_chat(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch, restored: str, action: str, chat_kind: str,
+) -> None:
+    """R10 S6. A chat of device A, on this worker's install, that a remote
+    watch delivered into ($0.40, received through ``watch_delivery.receive``).
+    Removed while the device id is missing and no network context is cached,
+    where receipt ownership would fall back to the install. Once the id is
+    back the receipt counts exactly once as device A and not at all as B,
+    device first, as the live limit does. A local live delivery into the
+    coordinator ($0.30) counts whoever owns it. A clear keeps the same split
+    for unbooked attempts."""
+    from app.db import watch_delivery
+    from tests.core.test_watches import make_watch
+
+    device = device_id_state(monkeypatch)
+    if chat_kind == "coordinator":
+        sid = owner["id"]
+    else:
+        sid = "hidden-" + owner["id"]
+        database.create_session(sid, owner["profile_id"], title="No role", hidden=True,
+                                target_instance_id=owner_services.assistant_id())
+    owned_by(OWN_DEVICE, sid)
+    assert database.get_session(sid)["instance_id"] == owner_services.assistant_id()
+
+    def charge(source: str, cost: float, command_id: str) -> None:
+        turn = turns.enqueue_turn(sid, source, prompt=source, profile_id=owner["profile_id"],
+                                  command_id=command_id)
+        if action == "delete":
+            booked = turns.start_turn(turn["id"])
+            book(sid, booked, cost)
+            end(booked)
+        else:
+            _turn, run = attempt(sid, turn["id"], "runner-" + command_id, call(cost))
+            restart(run)
+
+    receipt = "remote-event-" + sid
+    watch_delivery.receive(receipt, "dev-peer", {"event": "remote"})
+    charge("watch", 0.4, receipt)
+    local = 0.0
+    if chat_kind == "coordinator":
+        watch = make_watch(owner)
+        ev = pending_event(watch)
+        with get_db() as conn:
+            conn.cursor().execute("UPDATE watch_events SET route='live', session_id=%s, status='delivered'"
+                                  " WHERE id=%s", (sid, ev["id"]))
+        charge("watch", 0.3, ev["id"])
+        local = 0.3
+    device["readable"] = False
+    if action == "delete":
+        assert database.delete_session(sid)
+    else:
+        database.clear_session_conversation(sid)
+    rows = carry_rows(sid)
+    assert len(rows) == len({row["key"] for row in rows})
+    assert sorted((row["cost_usd"], row["pending_owner_device"], row["pending_if_ours"]) for row in rows) == sorted(
+        [(0.4, OWN_DEVICE, True)] + ([(0.3, None, True)] if local else []))
+    assert carried_now() == pytest.approx(0.4 + local)  # Unreadable: the upper bound.
+    if restored == "device B":
+        device["device"] = "dev-new"
+    device["readable"] = True
+    assert carried_now() == pytest.approx(local + (0.4 if restored == "device A" else 0.0))
