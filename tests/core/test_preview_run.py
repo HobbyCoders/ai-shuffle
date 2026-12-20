@@ -227,6 +227,29 @@ def test_setup_bootstrap_requires_preview_and_disposable_data(
         assert capsys.readouterr().out == ""
 
 
+@pytest.mark.parametrize("value,passed", [
+    (None, None), ("", None), ("1", None), ("on", None), ("yes", None),
+    ("0", "0"), ("false", "0"), (" OFF ", "0"), ("No", "0"),
+])
+def test_only_the_asset_cache_switch_passes_and_only_as_off(tmp_path, monkeypatch, value, passed):
+    if value is None:
+        monkeypatch.delenv("AI_SHUFFLE_PERF_ASSET_CACHE", raising=False)
+    else:
+        monkeypatch.setenv("AI_SHUFFLE_PERF_ASSET_CACHE", value)
+    monkeypatch.setenv("AI_SHUFFLE_PERF_BRIDGE_DEFER", "0")
+    env = preview_environment(tmp_path, 18880, 18881)
+    assert env.get("AI_SHUFFLE_PERF_ASSET_CACHE") == passed
+    # No other perf switch or variable rides along with it.
+    assert "AI_SHUFFLE_PERF_BRIDGE_DEFER" not in env
+    assert [key for key in env if key.startswith("AI_SHUFFLE_PERF_")] == (
+        [] if passed is None else ["AI_SHUFFLE_PERF_ASSET_CACHE"])
+
+
+def test_dev_extras_cannot_set_the_asset_cache_switch(tmp_path):
+    with pytest.raises(ValueError, match="SHUFFLE_DEV_"):
+        preview_environment(tmp_path, 18880, 18881, extra={"AI_SHUFFLE_PERF_ASSET_CACHE": "1"})
+
+
 # ─── dev loop (scripts/devloop) ─────────────────────────────────────────────
 
 
