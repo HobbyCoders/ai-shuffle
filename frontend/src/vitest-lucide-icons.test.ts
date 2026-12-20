@@ -1,7 +1,50 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { iconFiles, lucideIcons, rewriteIconImports } from '../scripts/vitest-lucide-icons.js';
 
 const files = iconFiles();
+// Vitest runs from frontend/ (iconFiles resolves the package from there too).
+const REPO = join(process.cwd(), '..');
+const SELF = 'frontend/src/vitest-lucide-icons.test.ts';
+// `vi.mock('lucide-svelte', ...)` (or doMock, or an automock), and a mock of one icon's own entry.
+const BARREL_MOCK = /vi\.(?:mock|doMock)\(\s*(['"])lucide-svelte\1\s*([,)])/g;
+const ICON_MOCK = /vi\.(?:mock|doMock)\(\s*(['"])lucide-svelte\/icons\/([a-z0-9-]+)\1/g;
+
+/** Repo-relative paths of the scripts under dir, outside installed and generated folders. */
+function scripts(dir: string): string[] {
+	return readdirSync(join(REPO, dir), { withFileTypes: true }).flatMap((entry) => {
+		const path = `${dir}/${entry.name}`;
+		if (entry.isDirectory()) return entry.name === 'node_modules' || entry.name.startsWith('.') ? [] : scripts(path);
+		return entry.isFile() && /\.[cm]?[jt]s$/.test(entry.name) ? [path] : [];
+	});
+}
+
+/**
+ * What a source's barrel mocks stub that components would not see: the rewrite
+ * imports each icon from its own entry, so a stubbed name needs that entry mocked
+ * too. A barrel mock that names no icon (an automock, a spread) is reported whole.
+ */
+function bypassedIconMocks(source: string): string[] {
+	const entries = new Set([...source.matchAll(ICON_MOCK)].map((match) => match[2]));
+	const bypassed: string[] = [];
+	for (const match of source.matchAll(BARREL_MOCK)) {
+		let factory = '';
+		if (match[2] === ',') {
+			// The factory runs to the parenthesis that closes the vi.mock call.
+			let depth = 1;
+			for (let at = match.index + match[0].length; at < source.length && depth > 0; at++) {
+				if (source[at] === '(') depth++;
+				else if (source[at] === ')') depth--;
+				if (depth > 0) factory += source[at];
+			}
+		}
+		const names = [...factory.matchAll(/\b(\w+)\s*:/g)].map((name) => name[1]).filter((name) => files.has(name));
+		if (!names.length) bypassed.push('the whole barrel mock');
+		bypassed.push(...names.filter((name) => !entries.has(files.get(name)!)));
+	}
+	return bypassed;
+}
 
 describe('lucide icon imports in unit tests', () => {
 	it('maps every name the barrel exports to the module the barrel re-exports', async () => {
@@ -53,5 +96,29 @@ describe('lucide icon imports in unit tests', () => {
 		for (const id of ['/app/src/lib/thing.test.ts', '/app/src/routes/page.spec.js', '/app/node_modules/pkg/index.js']) {
 			expect(transform(code, id), id).toBeNull();
 		}
+	});
+
+	it('reports a barrel mock whose stubs the rewrite would bypass', () => {
+		const stub = "() => import('./Stub.svelte')";
+		const barrel = "vi.mock('lucide-svelte', async () => {\n\tconst { default: icon } = await import('./Stub.svelte');\n\treturn { Loader2: icon, Check: icon };\n});";
+		expect(bypassedIconMocks(barrel)).toEqual(['Loader2', 'Check']);
+		expect(bypassedIconMocks(`${barrel}\nvi.mock('lucide-svelte/icons/loader-2', ${stub});`)).toEqual(['Check']);
+		expect(bypassedIconMocks(`${barrel}\nvi.mock("lucide-svelte/icons/loader-2", ${stub});\nvi.doMock('lucide-svelte/icons/check', ${stub});`)).toEqual([]);
+		expect(bypassedIconMocks("vi.mock('lucide-svelte');")).toEqual(['the whole barrel mock']);
+		expect(bypassedIconMocks("vi.mock('lucide-svelte', async (original) => ({ ...(await original()) }));")).toEqual(['the whole barrel mock']);
+		expect(bypassedIconMocks("vi.mock('lucide-svelte/icons/x', () => ({}));\nimport { X } from 'lucide-svelte';")).toEqual([]);
+	});
+
+	it('finds no frontend or mobile test mocking a lucide icon only through the barrel', () => {
+		const problems: string[] = [];
+		const scanned = ['frontend/src', 'frontend/tests', 'mobile/src', 'mobile/tests'].flatMap(scripts).filter((file) => file !== SELF);
+		for (const file of scanned) {
+			const source = readFileSync(join(REPO, file), 'utf8');
+			const bypassed = source.includes('lucide-svelte') ? bypassedIconMocks(source) : [];
+			if (bypassed.length) problems.push(`${file}: also mock lucide-svelte/icons/<name> for ${bypassed.join(', ')}`);
+		}
+		expect(scanned).toContain('frontend/src/routes/auth-routing.test.ts');
+		expect(scanned.some((file) => file.startsWith('mobile/src/'))).toBe(true);
+		expect(problems).toEqual([]);
 	});
 });

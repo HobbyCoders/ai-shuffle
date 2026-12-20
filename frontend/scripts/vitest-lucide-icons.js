@@ -14,6 +14,10 @@
  * Lucide- prefixed and -Icon suffixed names). An import with any other name
  * (`Icon`, `icons`, a type) or another shape is left exactly as written, and
  * so are test files themselves (none imports the barrel).
+ *
+ * A test that stubs an icon must mock its own entry (`vi.mock('lucide-svelte/icons/x', ...)`):
+ * a mock of the barrel alone no longer reaches the components. The plugin's
+ * test fails, naming the file, for a barrel mock without those entry mocks.
  */
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
