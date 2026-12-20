@@ -90,6 +90,41 @@ def _install(response_body, device_id):
     return rows[0]
 
 
+async def test_catalog_context_reload_and_failed_refresh(workers, monkeypatch):
+    from copy import copy
+    from app.network import control
+
+    a, b = _join_with_distinct_legacy_ids(workers, monkeypatch)
+    calls = 0
+    failed = asyncio.Event()
+
+    async def answer(device_id, action, body):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            # Usage-budget updates reload the same network while the call runs.
+            reloaded = copy(engine.cached_context())
+            monkeypatch.setattr(engine, "cached_context", lambda: reloaded)
+            return {"project_ids": []}
+        await asyncio.sleep(0.3)
+        failed.set()
+        raise control.RunnerUnreachable("offline")
+
+    monkeypatch.setattr(control, "call", answer)
+    with a.active():
+        transport.note_contact(b.device_id)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_cluster_app()),
+                                     base_url="http://test") as client:
+            async def incomplete():
+                return (await client.get("/api/v1/cluster/projects")).json()["incomplete"]
+
+            assert not await incomplete()
+            assert not await incomplete()  # previous answer during the refresh
+            await asyncio.wait_for(failed.wait(), timeout=5)
+            assert await incomplete()  # no good answer remains
+            assert calls == 3
+
+
 async def test_slow_catalog_keeps_only_current_members_answers(workers, monkeypatch, tmp_path):
     from app.core import project_setup
     from app.core.global_events import global_events
