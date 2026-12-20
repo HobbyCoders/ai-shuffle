@@ -48,7 +48,9 @@ describe('call video on other pages', () => {
 		expect(screen.queryByTestId('active-voice-call-bar')).toBeNull();
 		video.state.set({ phase: 'starting', source: 'camera' });
 		await tick();
-		expect(screen.getByRole('button', { name: 'Stop camera' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Bring call controls back' })).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Stop camera' }));
+		expect(video.stopVideo).toHaveBeenCalledTimes(2);
 		// No Stop for a call that is over.
 		stores.call.set({ sessionId: 'owner', status: 'ended', micMuted: false, agentMuted: false });
 		await tick();
