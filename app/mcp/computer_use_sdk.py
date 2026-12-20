@@ -114,6 +114,33 @@ def _drag_time(params: dict, name: str, default: float) -> float:
     return float(value)
 
 
+def _direct_steps(actions: list[dict]) -> list[dict]:
+    """Resolve units before granting or sending any input. Never guess a delay."""
+    error = ("Use duration_ms for wait (e.g. 250). Legacy duration, hold and drop_delay are "
+             "in seconds. Limit waits, holds and drags to 5 seconds total per live batch.")
+    steps = []
+    for step in actions:
+        name = step.get("action")
+        if "duration_ms" in step:
+            ms = step["duration_ms"]
+            if (name != "wait" or "duration" in step or isinstance(ms, bool)
+                    or not isinstance(ms, (int, float)) or not 0 <= ms <= 5000):
+                raise ActionError("INVALID_ARGUMENT", error)
+            step = {**step, "duration": ms / 1000}
+        if name in ("wait", "hold_key", "left_click_drag"):
+            keys = ("duration", "hold", "drop_delay") if name == "left_click_drag" else ("duration",)
+            for key in keys:
+                value = step.get(key, 0)
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 5:
+                    raise ActionError("INVALID_ARGUMENT", error)
+        steps.append(step)
+    if math.fsum(map(_planned_seconds, steps)) > 5:
+        raise ActionError("INVALID_ARGUMENT", error)
+    if len(steps) > 12:
+        raise ActionError("INVALID_ARGUMENT", "Send at most 12 actions, then check the screen before continuing.")
+    return steps
+
+
 def _planned_seconds(action: dict) -> float:
     """Seconds one batch step deliberately waits or holds (bounded per action)."""
     name = action.get("action")
@@ -2124,8 +2151,12 @@ def create_computer_use_server(
         if not isinstance(actions, list) or len(actions) > 100 \
                 or not all(isinstance(a, dict) for a in actions):
             return _err("actions must be a list of at most 100 action objects")
-        seconds = sum(_planned_seconds(a) for a in actions)
-        if seconds > _MAX_BATCH_SECONDS:
+        if direct:
+            try:
+                actions = _direct_steps(actions)
+            except ActionError as exc:
+                return _fail(exc.payload())
+        elif (seconds := sum(_planned_seconds(a) for a in actions)) > _MAX_BATCH_SECONDS:
             return _fail({"error": f"This batch would wait or hold for {seconds:g} s; the limit is "
                                    f"{_MAX_BATCH_SECONDS:g} s per call. Split it into several calls.",
                           "code": "INVALID_ARGUMENT", "outcome": "rejected"})
@@ -2160,9 +2191,14 @@ def create_computer_use_server(
             steps.append((None, {"action": "screenshot"}))
 
         def _run_all():
+            # Only a validated, admitted call may update the public desktop caption.
+            progress = args.get("progress")
+            if direct and isinstance(progress, str) and progress.strip():
+                lease.caption(None, progress.strip()[:120])
             out: list = []
             done: list[int] = []
             batch_start = inputs.sent
+            started = monotonic()
             target = None
             for i, a in steps:
                 sent_before = inputs.sent
@@ -2176,7 +2212,10 @@ def create_computer_use_server(
                         target = _activate_batch_app(app)
                     else:
                         pin = pinned["window"]
-                        out.extend(_execute("screenshot", {"window_id": pin["id"]} if pin else {}))
+                        shot = _execute("screenshot", {"window_id": pin["id"]} if pin else {})
+                        info = json.loads(shot[0]["text"])
+                        info.update(after_actions=len(done), batch_elapsed_ms=round((monotonic() - started) * 1000))
+                        out.extend([_text_item(info), *shot[1:]])
                     continue
                 except _Aborted:
                     failure = _aborted_payload(sent_before)

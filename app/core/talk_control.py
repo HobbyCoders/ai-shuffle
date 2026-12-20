@@ -164,12 +164,12 @@ class Permit:
         self.heard_revision = None
         self._caption_block = None
 
-    def caption(self, index: int, delta: str) -> None:
-        """Only public text of the current response, never reasoning or tool output."""
+    def caption(self, index: int | None, delta: str) -> None:
+        """Append public reply text, or replace it with an explicit progress note (no index)."""
         with _lock:
             if self.paused:
                 return
-            if index != self._caption_block:
+            if index is None or index != self._caption_block:
                 self._caption_block = index
                 self.call.response = ""
             self.call.response = (self.call.response + delta)[-512:]
@@ -294,7 +294,7 @@ def overlay_state() -> dict | None:
             status = "Working"
         response = call.response if time.monotonic() - call.response_at < 10 else ""
         return {"session_id": call.session_id, "status": status,
-                "response": response, "pc_audio": call.pc_audio}
+                "response": response, "response_at": call.response_at, "pc_audio": call.pc_audio}
 
 
 def stop(reason: str) -> None:
