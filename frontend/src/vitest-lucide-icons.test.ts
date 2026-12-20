@@ -31,7 +31,7 @@ function bypassedIconMocks(source: string, fileName = 'source.ts'): string[] {
 	const bypassed: string[] = [];
 	for (const { module, factory } of calls) {
 		if (module !== BARREL) continue;
-		const names = factory ? propertyNames(factory).filter((name) => files.has(name)) : [];
+		const names = (factory && propertyNames(factory)?.filter((name) => files.has(name))) || [];
 		if (!names.length) bypassed.push('the whole barrel mock');
 		bypassed.push(...names.filter((name) => !entries.has(files.get(name)!)));
 	}
@@ -63,16 +63,22 @@ function moduleName(node: ts.Node | undefined): string | undefined {
 	return undefined;
 }
 
-/** The property names of every object literal in a mock factory (`{ Check: icon, Wallet }`). */
-function propertyNames(node: ts.Node): string[] {
+/**
+ * The property names of every object literal in a mock factory (`{ Check: icon, Wallet }`),
+ * or undefined when one holds a property it cannot name (`...shared`, `[key]: icon`).
+ */
+function propertyNames(node: ts.Node): string[] | undefined {
 	const names: string[] = [];
+	let unnamed = false;
 	const visit = (child: ts.Node) => {
-		if ((ts.isPropertyAssignment(child) || ts.isShorthandPropertyAssignment(child))
-			&& (ts.isIdentifier(child.name) || ts.isStringLiteral(child.name))) names.push(child.name.text);
+		if (ts.isObjectLiteralElementLike(child) && ts.isObjectLiteralExpression(child.parent)) {
+			if (child.name && (ts.isIdentifier(child.name) || ts.isStringLiteral(child.name))) names.push(child.name.text);
+			else unnamed = true;
+		}
 		ts.forEachChild(child, visit);
 	};
 	visit(node);
-	return names;
+	return unnamed ? undefined : names;
 }
 
 describe('lucide icon imports in unit tests', () => {
@@ -152,6 +158,9 @@ describe('lucide icon imports in unit tests', () => {
 		expect(bypassedIconMocks("vi.mock(import('lucide-svelte'), () => ({ Check }));\nvi.mock(import(`lucide-svelte/icons/check`), stub);")).toEqual([]);
 		expect(bypassedIconMocks('vi.doMock(`lucide-svelte`, () => ({ Wallet: icon }));')).toEqual(['Wallet']);
 		expect(bypassedIconMocks("vi.doMock(`lucide-svelte`, () => ({ Wallet: icon }));\nvi.mock(`lucide-svelte/icons/wallet`, stub);")).toEqual([]);
+		// A spread or a computed key could stub any icon, so the mock counts whole even beside named icons.
+		expect(bypassedIconMocks("vi.mock('lucide-svelte', () => ({ ...shared, Check }));\nvi.mock('lucide-svelte/icons/check', stub);")).toEqual(['the whole barrel mock']);
+		expect(bypassedIconMocks("vi.mock('lucide-svelte', () => ({ [name]: icon, Check }));\nvi.mock('lucide-svelte/icons/check', stub);")).toEqual(['the whole barrel mock']);
 		// A name with a substitution cannot be read, so neither call is counted.
 		expect(bypassedIconMocks('vi.mock(`${pkg}`, () => ({ Wallet: icon }));')).toEqual([]);
 	});
