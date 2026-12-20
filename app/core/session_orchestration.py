@@ -247,11 +247,18 @@ def _list_caller(session_id):
     return _caller(session_id, allow_settled=True)
 
 
+def _check_peer_id(session_id):
+    from app.core import owner_agent
+    if session_id in owner_agent.private_conversation_ids():
+        raise ValueError("Session is not an eligible peer; use ListSessions.")
+
+
 def _target(caller, session_id, *, allow_stopped=False, owner=None):
     """``owner``: whose chat the receiver must be, when the caller is a chat on
     another worker (its ``_owner()`` cannot be read here)."""
     from app.db import sessions
     from app.core.task_registry import task_registry
+    _check_peer_id(session_id)
     row = sessions.get_session(session_id)
     expected = owner if owner is not None else _owner(caller)
     if (session_id == caller["id"] or not _local_top_level(row)
@@ -315,8 +322,12 @@ def list_sessions(session_id, data):
                                  active_only=state == "active", limit=100, offset=offset)
     result = []
     caller_owner = _owner(caller)
+    from app.core import owner_agent
     from app.core.session_management import visible_session
+    private = owner_agent.private_conversation_ids()
     for row in rows:
+        if row["id"] in private:
+            continue
         if state == "active":
             eligible = _local_top_level(row) and not task_registry.is_user_stopped(row["id"])
         else:
@@ -447,12 +458,14 @@ def _mirrored_peers(session_id, data, answers):
     from app.db import sessions
     from app.network import control
     caller = _list_caller(session_id)
+    from app.core import owner_agent
+    private = owner_agent.private_conversation_ids()
     scope = data.get("scope", "project")
     out = []
     for worker, entries in answers:
         for entry in entries[:100]:
             peer_id = entry.get("id") if isinstance(entry, dict) else None
-            if not isinstance(peer_id, str) or peer_id == session_id:
+            if not isinstance(peer_id, str) or peer_id == session_id or peer_id in private:
                 continue
             row = sessions.get_session(peer_id)
             if row and (control.owner_of(row) != worker["device_id"]
@@ -521,7 +534,9 @@ def accept_peer_listing(body, from_device):
     may message, after every local rule (stopped included)."""
     from app.db import sessions
     from app.core.task_registry import task_registry
+    from app.core import owner_agent
     _calling_worker(from_device, "list chats here")
+    private = owner_agent.private_conversation_ids()
     if body.get("session_id") is not None:
         row = sessions.get_session(_text(body, "session_id", 200))
         rows = [row] if row else []
@@ -530,8 +545,8 @@ def accept_peer_listing(body, from_device):
     return {"enforces_owner_labels": True,
             "sessions": _with_run_states(
                 [_list_entry(row) for row in rows
-                 if _local_top_level(row) and not task_registry.is_user_stopped(row["id"])
-                 and _owner(row) == _OWNER_CHAT])}
+                 if row["id"] not in private and _local_top_level(row)
+                 and not task_registry.is_user_stopped(row["id"]) and _owner(row) == _OWNER_CHAT])}
 
 
 async def handle_peer_listing(body, from_device):
@@ -1406,8 +1421,10 @@ def _peer_prompt(sender_id, text):
 
 
 _POLICY_WORDS = ("cyber_policy", "content_policy", "policy rejection", "policy violation", "safety policy")
+_PEER_REPLY_NOTE = ("No automatic reply or completion notification. Peers can reply with MessageSession "
+                    "unless the sender is the pinned Agent, which cannot receive peer messages.")
 _QUEUED_NOTE = ("Queued is not delivered. Retry the same request_id to read queued/held/begun/consumed/stopped "
-                "status. No automatic reply or completion notification; peers must use MessageSession.")
+                "status. " + _PEER_REPLY_NOTE)
 _HELD_NOTE = ("Held: the chat is not working now, so this progress note rides its next wake. "
               "Do not resend; use alert only if it must act now.")
 
@@ -1923,7 +1940,8 @@ def _queue(sender_id, data, action, placement=None, model_plan=None, discovered_
             raise ValueError(f"{remote['device_name']} cannot separate report-back from assistant permissions; "
                              "update that worker before retrying. Nothing was started.")
     if action != "start":
-        peer = _remote_peer(sender, _text(data, "session_id", 200))
+        target_id = _text(data, "session_id", 200)
+        peer = _remote_peer(sender, target_id)
         if (peer is None and discovered_peer is not None
                 and sessions.get_session(data["session_id"]) is None):
             # Revalidate the caller and membership after the network lookup.
@@ -1931,6 +1949,7 @@ def _queue(sender_id, data, action, placement=None, model_plan=None, discovered_
                 raise PermissionError("Only the owner's chats can message chats on another worker.")
             peer = _peer_worker(discovered_peer["device_id"], data["session_id"])
         if peer is not None:
+            _check_peer_id(target_id)
             return _reserve_remote_message(
                 sender, context, peer, session_id=_text(data, "session_id", 200), text=text,
                 root_id=root_id, depth=depth, command_id=command_id, fingerprint=fingerprint,
@@ -2094,7 +2113,7 @@ def _queue(sender_id, data, action, placement=None, model_plan=None, discovered_
                               project_id=project_v2_id, action_id=None, start_turn_id=turn["id"])
     result = {"session_id": target["id"], "turn_id": turn["id"], "status": "queued",
               "delivery_status": "queued", "created": action == "start", "url": "/?session=" + target["id"],
-              "note": "Queued is not delivered. Retry the same request_id to read queued/begun/consumed/stopped status. No automatic reply or completion notification; peers must use MessageSession."}
+              "note": _QUEUED_NOTE}
     if action == "start":
         result.update(_model_receipt(target, plan))
         if checkout is not None:
@@ -2111,7 +2130,7 @@ def _queue(sender_id, data, action, placement=None, model_plan=None, discovered_
         result["note"] = (
             ("Runs in " + (project.get("name") or project["id"]) + " on this worker. " if project else "")
             + result["note"].replace(
-                "No automatic reply or completion notification; peers must use MessageSession.",
+                _PEER_REPLY_NOTE,
                 "It reports back to you automatically when it finishes or fails; do not ask it to use "
                 "MessageSession. Its questions get the recommended option; approvals it needs appear "
                 "to the owner in this conversation."))

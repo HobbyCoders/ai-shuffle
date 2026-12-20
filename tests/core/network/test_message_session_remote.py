@@ -448,6 +448,113 @@ async def test_uncertain_delivery_keeps_the_receipt_for_a_retry(workers, monkeyp
         assert retry.is_error and len(_receipts()) == 1
 
 
+def _pin(worker):
+    from app.db import owner_agents
+
+    agent = owner_agents.claim(profile_id="default", home_device_id=worker.device_id, name="Private")
+    with get_db() as conn:
+        assert owner_agents.finish_claim(agent["id"], "target", "default", conn)
+
+
+async def test_pinned_agent_drops_old_peer_queue_and_held_notes_but_keeps_owner_turn(workers, monkeypatch, kicks):
+    from app.core import session_runtime, turn_scheduler, wakeup_service
+
+    monkeypatch.setattr(wakeup_service, "_publish_presence", lambda sid: None)
+    a, b, _ = _two_workers(workers, monkeypatch)
+    with b.active():
+        note = await _tool("MessageSession", {**MESSAGE, "kind": "progress", "request_id": "progress"})
+        assert json.loads(note.text)["delivery_status"] == "held"
+        sent = await _tool("MessageSession", MESSAGE)
+        assert not sent.is_error
+    with a.active():
+        _pin(a)
+        owner = turns.enqueue_turn("target", "user", prompt="Hello", profile_id="default")
+        run = AsyncMock()
+        monkeypatch.setattr(session_runtime, "execute", run)
+        await turn_scheduler._kick_impl("target")
+        assert turns.get_turn(json.loads(sent.text)["turn_id"])["state"] == "aborted"
+        assert run.await_args.args[0]["id"] == owner["id"]
+        assert not await turn_scheduler.fold_held_peer_messages_for_turn("target", owner)
+
+
+async def test_pinned_agent_keeps_own_report_not_the_peer_note_bundled_with_it(workers, monkeypatch, kicks):
+    from app.core import session_runtime, turn_scheduler, wakeup_service
+
+    monkeypatch.setattr(wakeup_service, "_publish_presence", lambda sid: None)
+    a, b, _ = _two_workers(workers, monkeypatch)
+    with b.active():
+        note = await _tool("MessageSession", {**MESSAGE, "kind": "progress"})
+        assert json.loads(note.text)["delivery_status"] == "held"
+    with a.active():
+        frame = {"task_id": "own-task", "status": "completed", "summary": "My result"}
+        payload = {"pending_frames": [frame], "held_peer_messages": await turn_scheduler._take_held("target")}
+        wake = turns.enqueue_turn("target", "unpark", profile_id="default", payload=payload,
+                                  prompt=turn_scheduler._unpark_prompt([frame], payload))
+        assert MESSAGE["message"] in wake["prompt"]
+        _pin(a)
+        run = AsyncMock()
+        monkeypatch.setattr(session_runtime, "execute", run)
+        await turn_scheduler._kick_impl("target")
+        delivered = turns.get_turn(wake["id"])
+        assert run.await_args.args[0]["prompt"] == delivered["prompt"]
+        assert "My result" in delivered["prompt"] and MESSAGE["message"] not in delivered["prompt"]
+        assert "held_peer_messages" not in delivered["payload"]
+
+
+async def test_pinned_agent_is_not_a_local_peer(workers, monkeypatch, kicks):
+    a, _, _ = _two_workers(workers, monkeypatch)
+    _chat(a, "ordinary", title="Private")
+    with a.active():
+        _pin(a)
+        for state in ("active", "all"):
+            listing = orch.list_sessions("ordinary", {"state": state})
+            assert "target" not in {row["id"] for row in listing["sessions"]}
+        for tool in ("MessageSession", "SettleSession", "UnsettleSession", "ArchiveSession"):
+            result = await _tool(tool, MESSAGE if tool == "MessageSession" else {"session_id": "target"},
+                                 sender="ordinary")
+            assert result.is_error, result.text
+        assert not agent_turns("target")
+        # The Agent can still coordinate its own work. A matching name is not identity.
+        outcome = await _tool("MessageSession", {**MESSAGE, "session_id": "ordinary"}, sender="target")
+        assert not outcome.is_error, outcome.text
+        assert "cannot receive peer messages" in json.loads(outcome.text)["note"]
+        # The ordinary chat has a reply credit, not permission to steer the Agent.
+        answer = await _tool("MessageSession", {**MESSAGE, "request_id": "reply"}, sender="ordinary")
+        assert answer.is_error and "not an eligible peer" in answer.text
+        assert not agent_turns("target")
+        assert kicks == ["ordinary"]
+
+
+async def test_pinned_agent_rejects_remote_peers_before_and_after_directory_sync(workers, monkeypatch, kicks):
+    from app.core import owner_agent
+
+    a, b, _ = _two_workers(workers, monkeypatch)
+    with a.active():
+        _pin(a)
+        assert not orch.accept_peer_listing({"session_id": "target"}, b.device_id)["sessions"]
+    with b.active():
+        listed = await _tool("ListSessions", {"scope": "all"})
+        assert not listed.is_error and "target" not in _run_states(listed)
+        refused = await _tool("MessageSession", MESSAGE)
+        assert refused.is_error and "not an eligible peer" in refused.text, refused.text
+        assert not _receipts()
+    with a.active():
+        assert not agent_turns("target")
+        owner_agent.publish()
+        assert owner_agent.cached_entries()
+        engine.scan_all()
+    converge([a, b])
+    with b.active():
+        assert any(e["conversation_session_id"] == "target" for e in owner_agent.cached_entries())
+        assert "target" not in _run_states(await _tool("ListSessions", {"state": "all", "scope": "all"}))
+        monkeypatch.setattr(control, "call", AsyncMock(side_effect=AssertionError("no relay")))
+        assert (await _tool("MessageSession", MESSAGE)).is_error
+        bulk = await _tool("SettleSession", {"session_ids": ["target"]})
+        assert json.loads(bulk.text)["refused"] == 1
+        assert database.get_session("target")["is_active"]
+    assert not kicks
+
+
 async def test_owning_worker_applies_its_own_peer_checks(workers, monkeypatch, kicks):
     a, b, _ = _two_workers(workers, monkeypatch)
     _api_user(a, user_id="someone-else")
@@ -568,7 +675,7 @@ async def test_local_message_with_remote_start_lineage_steers_a_busy_receiver(
 
 
 @pytest.mark.parametrize("invalidate", [None, "membership", "receiver_stop", "receiver_archive",
-                                        "receiver_owner", "forwarding_provenance", "missing_forwarding",
+                                        "receiver_owner", "pinned_agent", "forwarding_provenance", "missing_forwarding",
                                         "empty_forwarding", "transport_mismatch", "legacy_transport"])
 async def test_remote_message_steers_a_busy_receiver_with_current_remote_scope(
     workers, monkeypatch, kicks, invalidate,
@@ -598,6 +705,8 @@ async def test_remote_message_steers_a_busy_receiver_with_current_remote_scope(
         if invalidate == "membership":
             ctx = engine.context()
             ctx.members[b.device_id] = replace(ctx.member(b.device_id), status=membership.STATUS_REVOKED)
+        elif invalidate == "pinned_agent":
+            _pin(a)
         elif invalidate == "receiver_stop":
             task_registry.mark_user_stopped("target")
         elif invalidate == "receiver_archive":
