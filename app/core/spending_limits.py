@@ -73,6 +73,7 @@ from typing import Any
 import json
 import logging
 import math
+import os
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -517,6 +518,37 @@ def _snapshot(cursor):
     cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
 
 
+class _DeviceUnreadable(Exception):
+    """This worker's device id cannot be read right now."""
+
+
+#: A file access error that means this worker's identity file cannot be read.
+_IDENTITY_FILE_ACCESS = (PermissionError, IsADirectoryError, NotADirectoryError)
+
+
+def _device_id_or_unreadable():
+    """This worker's device id (None off a network), for the two spending
+    reads that can wait on it (a removal, :func:`_role_for_removal`, and the
+    kept rows that wait on it, :func:`_carry_counts`).
+
+    Raises :class:`_DeviceUnreadable` when the identity is missing or invalid
+    (``IdentityError``) or its file cannot be accessed: a permission or path
+    error whose file is this worker's identity file. Every other failure
+    raises as it is: a database error, a timeout, an error about another
+    file. The identity is never replaced, and network startup is untouched
+    (it still sees the raw access error, as it always has)."""
+    from app.network import identity, runners
+
+    try:
+        return runners.self_device_id()
+    except identity.IdentityError as exc:
+        raise _DeviceUnreadable(exc) from exc
+    except _IDENTITY_FILE_ACCESS as exc:
+        if exc.filename is None or os.fspath(exc.filename) != os.fspath(identity._path()):
+            raise
+        raise _DeviceUnreadable(exc) from exc
+
+
 def _carry_counts(rows):
     """The rows of ``assistant_limit_carry`` that count, of ``rows`` (each
     with ``pending_owner_device`` and ``pending_if_ours``). Job marks settle
@@ -532,12 +564,9 @@ def _carry_counts(rows):
     rows = list(rows)
     if not any(row.get("pending_owner_device") for row in rows):
         return rows
-    from app.network import runners
-    from app.network.identity import IdentityError
-
     try:
-        device = runners.self_device_id()
-    except IdentityError:
+        device = _device_id_or_unreadable()
+    except _DeviceUnreadable:
         return rows
     return [row for row in rows if not row.get("pending_owner_device")
             or (row["pending_owner_device"] == device) == bool(row.get("pending_if_ours", True))]
@@ -685,13 +714,11 @@ def _role_for_removal(session_id: str) -> tuple[str | None, str | None]:
     the removal is never refused for the device id."""
     from app.core.orchestration_limits import role, role_deferred
     from app.db import sessions
-    from app.network import runners
-    from app.network.identity import IdentityError
 
     try:
-        runners.self_device_id()
-    except IdentityError as exc:
-        missing = exc
+        _device_id_or_unreadable()
+    except _DeviceUnreadable as exc:
+        missing = exc.__cause__
     else:
         return role(session_id, strict=True), None
     kind, devices = role_deferred(session_id)

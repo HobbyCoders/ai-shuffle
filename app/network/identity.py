@@ -202,13 +202,6 @@ def load(*, create: bool = True) -> DeviceIdentity:
             )
             _cached = _write_new(path, fresh)
             logger.info("Created device identity %s (%s)", _cached.device_id, _cached.fingerprint)
-        except (PermissionError, IsADirectoryError, NotADirectoryError) as exc:
-            # The file is there but cannot be read: as unavailable as a missing
-            # one to every caller (never replaced). A timeout or other transient
-            # read failure is not this and still raises as it is.
-            raise IdentityError("Device identity cannot be read: check the permissions of this "
-                                "worker's .credential-keys folder; refusing to create a replacement "
-                                "device.") from exc
         return _cached
 
 

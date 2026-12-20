@@ -1734,13 +1734,14 @@ async def test_a_remote_receipt_in_a_chat_whose_role_needs_no_identity_waits_on_
 async def test_an_inaccessible_identity_file_defers_a_removal_like_a_missing_one(
     owner: dict[str, Any], monkeypatch: MonkeyPatch, restored: str, action: str,
 ) -> None:
-    """R12 S7. An enrolled worker restarted with its identity file
+    """R12/R13 S7. An enrolled worker restarted with its identity file
     inaccessible (a controlled PermissionError at the file read; no real
-    credentials) and no cached context. Reading the device id raises the
-    identity error the rest of the app already expects, so clearing or
-    deleting an automation chat with a $0.40 remote receipt goes through,
-    keeps the receipt waiting on device A, counts it (high) while unreadable,
-    and settles it once the id is back: $0.40 as A, $0 as B."""
+    credentials) and no cached context. Reading the device id still raises
+    the raw error (network startup is untouched); the two spending reads
+    treat that error on the identity file as an unreadable device id, so
+    clearing or deleting an automation chat with a $0.40 remote receipt goes
+    through, keeps it waiting on device A, counts it (high) while
+    unreadable, and settles it once the id is back: $0.40 as A, $0 as B."""
     from app.db import watch_delivery
     from app.network import engine, identity, runners
 
@@ -1762,7 +1763,7 @@ async def test_an_inaccessible_identity_file_defers_a_removal_like_a_missing_one
 
     with monkeypatch.context() as outage:
         outage.setattr(identity, "_read", denied)
-        with pytest.raises(identity.IdentityError):
+        with pytest.raises(PermissionError):
             runners.self_device_id()
         if action == "clear":
             database.clear_session_conversation(sid)
@@ -1811,3 +1812,82 @@ async def test_a_transient_failure_reading_the_identity_file_still_rolls_a_clear
         c.execute("SELECT COUNT(*) AS n FROM session_events WHERE session_id=%s AND event_type='turn.usage'",
                   (sid,))
         assert c.fetchone()["n"] == 1  # Nothing was cleared.
+
+
+def denied_identity_read(monkeypatch: MonkeyPatch, error: Exception) -> None:
+    """An enrolled worker (a network state row) restarted: nothing cached,
+    and reading its identity file fails with ``error`` (controlled; no real
+    credentials are read)."""
+    from app.network import engine, identity
+
+    monkeypatch.setattr(engine, "_context", None)
+    monkeypatch.setattr(identity, "_cached", None)
+    monkeypatch.setattr(engine.store, "get_state", lambda _conn=None: {"network_id": "net-enrolled"})
+
+    def failing(path: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(identity, "_read", failing)
+
+
+def startup_decision() -> str:
+    """What ``app.main`` makes of network startup (main.py, network init):
+    ``PrivateDatabaseRequiredError`` is fatal, any other failure non-fatal."""
+    from app.network import startup as network_startup
+
+    try:
+        network_startup.initialize()
+    except network_startup.PrivateDatabaseRequiredError:
+        return "fatal"
+    except Exception:  # noqa: BLE001 - as main.py: logged, the worker serves on
+        return "non-fatal"
+    return "started"
+
+
+@pytest.mark.parametrize(("read_error", "decision"), [
+    ("denied", "non-fatal"), ("missing", "fatal"), ("corrupt", "fatal")])
+async def test_network_startup_decides_on_the_identity_file_as_before(
+    monkeypatch: MonkeyPatch, read_error: str, decision: str,
+) -> None:
+    """R13 S7. The spending fix changes nothing at startup: an inaccessible
+    identity file still fails network startup non-fatally (the worker comes
+    up and serves clears and deletes), while a missing or corrupt key stays
+    the fatal private-database safeguard."""
+    from app.network import identity
+
+    path = str(identity._path())
+    error = {
+        "denied": PermissionError(13, "Permission denied", path),
+        "missing": FileNotFoundError(2, "No such file or directory", path),
+        "corrupt": identity.IdentityError("Identity file is not a regular file"),
+    }[read_error]
+    denied_identity_read(monkeypatch, error)
+    assert startup_decision() == decision
+
+
+async def test_a_permission_error_on_another_file_is_not_an_unreadable_identity(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch,
+) -> None:
+    """Only an access error on this worker's identity file reads as an
+    unreadable device id: the same error about another file raises, the
+    clear rolls back and nothing is kept or cleared."""
+    from app.db import watch_delivery
+
+    sid = "automation-" + owner["id"]
+    database.create_session(sid, owner["profile_id"], title="Automation chat", automation_id="auto-1",
+                            target_instance_id=owner_services.assistant_id())
+    owned_by(OWN_DEVICE, sid)
+    receipt = "remote-event-" + sid
+    watch_delivery.receive(receipt, "dev-peer", {"event": "remote"})
+    turn = turns.enqueue_turn(sid, "watch", prompt="remote", profile_id=owner["profile_id"], command_id=receipt)
+    _turn, run = attempt(sid, turn["id"], "runner-remote", call(0.4))
+    restart(run)
+    denied_identity_read(monkeypatch, PermissionError(13, "Permission denied", "/elsewhere/other.key"))
+    with pytest.raises(PermissionError):
+        database.clear_session_conversation(sid)
+    assert carry_rows(sid) == []
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT COUNT(*) AS n FROM session_events WHERE session_id=%s AND event_type='turn.usage'",
+                  (sid,))
+        assert c.fetchone()["n"] == 1
