@@ -169,6 +169,7 @@ class WatchManager:
             await asyncio.sleep(LIMIT_INTERVAL_SECONDS)
 
     async def _maintenance_loop(self) -> None:
+        from app.db import agent_chat, watch_journal
         from app.db import owner_state as owner_store
 
         while True:
@@ -177,9 +178,8 @@ class WatchManager:
                     await run_maintenance(
                         owner_store.retention_sweep, owner_services.assistant_id()
                     )
-                    from app.db.watch_journal import sweep
-
-                    await run_maintenance(sweep)
+                    await run_maintenance(watch_journal.sweep)
+                    await run_maintenance(agent_chat.sweep)
             except Exception:
                 logger.warning("Watch accounting retention failed", exc_info=True)
             await asyncio.sleep(RETENTION_INTERVAL_SECONDS)

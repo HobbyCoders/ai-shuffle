@@ -991,34 +991,19 @@ type CapabilityAttempt = {
 	done: boolean;
 	failures: number;
 	nextAttemptAt: number;
-	timer?: ReturnType<typeof setTimeout>;
 };
 const capabilityAttempts = new Map<string, CapabilityAttempt>();
 let latestCapabilityProviders: RegistryProviderPayload[] = [];
 const needsCapabilities = (p: RegistryProviderPayload) => p.speed_tiers_stale === true || p.models?.some(m =>
 	(m.effort_metadata_version ?? 0) < 1 || m.effort_levels == null);
 
-function retryCapabilities(id: string, attempt: CapabilityAttempt) {
-	attempt.failures++;
-	const delay = Math.min(60_000 * 2 ** (attempt.failures - 1), 600_000);
-	attempt.nextAttemptAt = Date.now() + delay;
-	if (attempt.failures <= 3) attempt.timer = setTimeout(async () => {
-		attempt.timer = undefined;
-		if (!await hydrateRegistry(true) && capabilityAttempts.get(id) === attempt) {
-			retryCapabilities(id, attempt);
-		}
-	}, delay);
-}
-
 /** Discovery never blocks initial hydration. Four-provider requests fit the
  * server's concurrency budget and 40s total deadline (including queueing).
- * Transient failures retry with backoff; later hydration can retry exhausted
- * attempts after cooldown, without permanently suppressing repair for a page. */
+ * Transient failures retry on the next hydration after backoff. */
 function refreshStaleCapabilities(providers: RegistryProviderPayload[]) {
 	const pending: Array<[string, CapabilityAttempt]> = [];
-	for (const [id, attempt] of capabilityAttempts) {
+	for (const id of capabilityAttempts.keys()) {
 		if (!providers.some(p => p.id === id && needsCapabilities(p))) {
-			clearTimeout(attempt.timer);
 			capabilityAttempts.delete(id);
 		}
 	}
@@ -1026,12 +1011,10 @@ function refreshStaleCapabilities(providers: RegistryProviderPayload[]) {
 		let attempt = capabilityAttempts.get(provider.id);
 		if (attempt?.inFlight) continue;
 		if (attempt && attempt.generation !== provider.capability_generation) {
-			clearTimeout(attempt.timer);
 			attempt = undefined;
 		}
 		if (attempt?.done || (attempt && Date.now() < attempt.nextAttemptAt)) continue;
 		attempt ??= { generation: provider.capability_generation, inFlight: false, done: false, failures: 0, nextAttemptAt: 0 };
-		clearTimeout(attempt.timer);
 		attempt.inFlight = true;
 		capabilityAttempts.set(provider.id, attempt);
 		pending.push([provider.id, attempt]);
@@ -1063,7 +1046,10 @@ function refreshStaleCapabilities(providers: RegistryProviderPayload[]) {
 					attempt.generation = current?.capability_generation;
 					continue;
 				}
-				retryCapabilities(id, attempt);
+				// Live sync already reloads settings each minute and on reconnect.
+				// Keep the cooldown, not a second poll per provider in hidden tabs.
+				attempt.nextAttemptAt = Date.now() + Math.min(60_000 * 2 ** attempt.failures, 600_000);
+				attempt.failures++;
 			}
 		}
 	})();

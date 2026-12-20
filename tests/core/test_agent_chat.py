@@ -145,6 +145,17 @@ def inbound_rows() -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 
+def test_unlinked_chat_only_reads_the_link_table(mock_db) -> None:
+    statements = []
+    mock_db.set_trace_callback(statements.append)
+    try:
+        assert agent_chat._plan() == ([], [])
+    finally:
+        mock_db.set_trace_callback(None)
+    assert len(statements) == 1
+    assert "FROM agent_chat_links" in statements[0]
+
+
 def test_commands_are_read_from_the_first_word_only() -> None:
     assert agent_chat.command("/agent") == ("/agent", "")
     assert agent_chat.command("  /Agent@MyBot  OFF ") == ("/agent", "off")

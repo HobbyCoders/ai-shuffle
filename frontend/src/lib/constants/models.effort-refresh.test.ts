@@ -53,6 +53,19 @@ describe('capability migration hydration', () => {
   await vi.waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(count + 1));
   expect(mocks.post).toHaveBeenCalledTimes(1); // even when refresh returned stale data
  });
+ it('uses the next settings reconcile for retries instead of polling a hidden tab', async () => {
+  vi.useFakeTimers();
+  mocks.post.mockClear().mockRejectedValue(new Error('offline'));
+  mocks.get.mockResolvedValue(payload('retry-on-sync', [{ id: 'model', effort_levels: null }]));
+  await hydrateModelRegistry();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(mocks.post).toHaveBeenCalledTimes(1);
+  mocks.get.mockClear();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(mocks.get).not.toHaveBeenCalled();
+  await hydrateModelRegistry();
+  expect(mocks.post).toHaveBeenCalledTimes(2);
+ });
  it('retains state on failure without immediately looping, and accepts a later hydration', async () => {
   mocks.post.mockClear().mockRejectedValue(new Error('offline'));
   mocks.get.mockResolvedValue(payload('failure', [{ id: 'model', effort_levels: null }]));
