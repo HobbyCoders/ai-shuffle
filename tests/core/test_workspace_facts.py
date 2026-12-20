@@ -77,35 +77,79 @@ def test_card_is_byte_stable_and_bounded(tmp_path, monkeypatch):
     assert len(first) <= env.WORKSPACE_FACTS_MAX_CHARS
 
 
-def _count_console_probes(monkeypatch, *, returncode=0):
-    """Route ``pytest`` to a fake console script and count its spawns."""
-    import shutil
-    import subprocess
+class _ConsoleScript:
+    """A fake ``pytest`` console script on disk whose spawns are counted."""
 
-    spawns = []
-    monkeypatch.setattr(env, "_PYTEST_PROBE", {"value": None})
-    monkeypatch.setattr(shutil, "which", lambda name: "/opt/tools/bin/pytest" if name == "pytest" else None)
+    def __init__(self, tmp_path, monkeypatch, returncode=0):
+        import shutil
+        import subprocess
 
-    def run(cmd, **kwargs):
-        spawns.append(list(cmd))
-        return subprocess.CompletedProcess(cmd, returncode)
+        self.path = tmp_path / "tools" / "pytest"
+        self.path.parent.mkdir()
+        self.path.write_text("#!/bin/sh\n")
+        self.returncode = returncode
+        self.spawns: list = []
+        monkeypatch.setattr(env, "_PYTEST_PROBE", {"value": None})
+        monkeypatch.setattr(shutil, "which", lambda name: str(self.path) if name == "pytest" else None)
 
-    monkeypatch.setattr(subprocess, "run", run)
-    return spawns
+        def run(cmd, **kwargs):
+            self.spawns.append(list(cmd))
+            return subprocess.CompletedProcess(cmd, self.returncode)
+
+        monkeypatch.setattr(subprocess, "run", run)
+
+    def card(self, tmp_path):
+        return env.workspace_facts_card(str(tmp_path / "ai-shuffle"), app_port=8000)
+
+    def works_in(self, card):
+        return f"`{self.path}` works" in card
 
 
-@pytest.mark.parametrize("returncode", [0, 1])
-def test_console_pytest_probe_spawns_once_per_process(tmp_path, monkeypatch, returncode):
+def _console_script(tmp_path, monkeypatch, returncode=0):
+    _shuffle_checkout(tmp_path)
+    return _ConsoleScript(tmp_path, monkeypatch, returncode)
+
+
+def test_console_pytest_probe_spawns_once_per_process(tmp_path, monkeypatch):
     """Every new chat's first connect builds the card; ``pytest --version`` cost
     300-400 ms each time on a worker whose own interpreter lacks pytest.
-    Ratchet: one spawn per process for a given console script, whatever it said."""
+    Ratchet: one spawn per process for a working console script."""
     monkeypatch.delenv(env.PYTEST_PROBE_ONCE_ENV, raising=False)
-    spawns = _count_console_probes(monkeypatch, returncode=returncode)
-    root = _shuffle_checkout(tmp_path)
-    cards = [env.workspace_facts_card(str(root), app_port=8000) for _ in range(3)]
-    assert spawns == [["/opt/tools/bin/pytest", "--version"]]
+    script = _console_script(tmp_path, monkeypatch)
+    cards = [script.card(tmp_path) for _ in range(3)]
+    assert len(script.spawns) == 1
     assert cards[0] == cards[1] == cards[2]
-    assert ("`/opt/tools/bin/pytest` works" in cards[0]) is (returncode == 0)
+    assert script.works_in(cards[0])
+
+
+def test_a_failed_console_probe_is_not_remembered(tmp_path, monkeypatch):
+    """A ``pytest --version`` that times out under load must not tell every
+    later chat to install pytest: the next card probes again and recovers."""
+    monkeypatch.delenv(env.PYTEST_PROBE_ONCE_ENV, raising=False)
+    script = _console_script(tmp_path, monkeypatch, returncode=1)
+    assert not script.works_in(script.card(tmp_path))
+    assert not script.works_in(script.card(tmp_path))
+    assert len(script.spawns) == 2  # one per card while it fails, as before
+    script.returncode = 0
+    assert script.works_in(script.card(tmp_path))
+    assert script.works_in(script.card(tmp_path))
+    assert len(script.spawns) == 3  # then remembered
+
+
+def test_a_replaced_console_script_is_probed_again(tmp_path, monkeypatch):
+    """Same path, new file (an upgrade, or a broken reinstall): its identity
+    changed, so the remembered success no longer answers for it."""
+    import os
+
+    monkeypatch.delenv(env.PYTEST_PROBE_ONCE_ENV, raising=False)
+    script = _console_script(tmp_path, monkeypatch)
+    assert script.works_in(script.card(tmp_path))
+    script.path.write_text("#!/bin/sh\nexit 1\n")
+    st = script.path.stat()
+    os.utime(script.path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+    script.returncode = 1
+    assert not script.works_in(script.card(tmp_path))
+    assert len(script.spawns) == 2
 
 
 def test_prewarm_runs_the_probe_off_the_card_path(tmp_path, monkeypatch):
@@ -114,16 +158,16 @@ def test_prewarm_runs_the_probe_off_the_card_path(tmp_path, monkeypatch):
     monkeypatch.delenv(env.PYTEST_PROBE_ONCE_ENV, raising=False)
     import importlib.util
 
-    spawns = _count_console_probes(monkeypatch)
+    script = _console_script(tmp_path, monkeypatch)
     monkeypatch.setattr(env, "_PYTEST_PROBE", {})
     find_spec = importlib.util.find_spec
     monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name == "pytest" else find_spec(name, *a))
     assert env.pytest_probe_pending() is True
     env.prewarm_pytest_probe()
-    assert spawns == [["/opt/tools/bin/pytest", "--version"]]
+    assert script.spawns == [[str(script.path), "--version"]]
     assert env.pytest_probe_pending() is False
-    env.workspace_facts_card(str(_shuffle_checkout(tmp_path)), app_port=8000)
-    assert len(spawns) == 1
+    script.card(tmp_path)
+    assert len(script.spawns) == 1
 
     monkeypatch.setenv(env.PYTEST_PROBE_ONCE_ENV, "0")
     assert env.pytest_probe_pending() is False  # nothing to warm without the cache
@@ -131,8 +175,9 @@ def test_prewarm_runs_the_probe_off_the_card_path(tmp_path, monkeypatch):
 
 def test_console_pytest_probe_kill_switch_probes_every_card(tmp_path, monkeypatch):
     monkeypatch.setenv(env.PYTEST_PROBE_ONCE_ENV, "0")
-    spawns = _count_console_probes(monkeypatch)
-    root = _shuffle_checkout(tmp_path)
+    script = _console_script(tmp_path, monkeypatch)
+    spawns = script.spawns
+    root = tmp_path / "ai-shuffle"
     for _ in range(3):
         env.workspace_facts_card(str(root), app_port=8000)
     assert len(spawns) == 3

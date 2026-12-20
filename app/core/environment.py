@@ -1568,8 +1568,8 @@ def pytest_interpreter() -> Optional[str]:
 
 
 #: Kill switch: ``0`` (or false/off/no) runs ``pytest --version`` for every
-#: card again instead of once per process per console script, and drops the
-#: turn-start prewarm.
+#: card again instead of once per process per working console script, and
+#: drops the turn-start prewarm.
 PYTEST_PROBE_ONCE_ENV = "AI_SHUFFLE_PERF_PYTEST_PROBE_ONCE"
 # Held while probing, so a card waits for a prewarm in flight instead of
 # spawning the same probe a second time.
@@ -1612,14 +1612,23 @@ def _pytest_probe() -> Tuple[Optional[str], Optional[str]]:
 def _console_pytest_works(pytest_exe: str) -> bool:
     """Whether the ``pytest`` console script at ``pytest_exe`` runs.
 
-    Remembered per process and path, like :func:`pytest_interpreter`: every new
-    chat's first connect builds the card, and the spawn cost 300-400 ms there.
+    Every new chat's first connect builds the card, and the spawn cost
+    300-400 ms there, so a success is remembered for the process, keyed by the
+    resolved path and the file's identity (mtime in ns, size): a replaced
+    script is probed again. A failure is never remembered: a probe that timed
+    out under load, or a script installed later, is tried again on the next
+    card, one spawn per connect while it lasts, as before the cache.
     """
     import subprocess
 
-    key = ("console", os.path.normcase(pytest_exe))
-    if _pytest_probe_once() and key in _PYTEST_PROBE:
-        return _PYTEST_PROBE[key]
+    key = ("console", os.path.normcase(os.path.realpath(pytest_exe)))
+    try:
+        st = os.stat(pytest_exe)
+        identity: Optional[Tuple[int, int]] = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        identity = None
+    if _pytest_probe_once() and identity is not None and _PYTEST_PROBE.get(key) == identity:
+        return True
     try:
         result = subprocess.run(
             [pytest_exe, "--version"], capture_output=True, timeout=10,
@@ -1629,7 +1638,10 @@ def _console_pytest_works(pytest_exe: str) -> bool:
         works = result.returncode == 0
     except (OSError, subprocess.SubprocessError):
         works = False
-    _PYTEST_PROBE[key] = works
+    if works and identity is not None:
+        _PYTEST_PROBE[key] = identity
+    else:
+        _PYTEST_PROBE.pop(key, None)
     return works
 
 
