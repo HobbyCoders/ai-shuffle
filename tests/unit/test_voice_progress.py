@@ -471,16 +471,38 @@ def test_split_bytes_is_lossless_and_bounded(size):
 
 
 @pytest.mark.asyncio
-async def test_an_on_screen_question_is_read_out_not_just_check_the_chat():
+async def test_screen_only_elicitation_is_not_read_as_a_voice_question():
     send = AsyncMock()
     p = voice_progress.VoiceProgress("s", send)
     p.consume(event("interaction.requested", {"kind": "question", "interaction_id": "q", "request": {
-        "questions": [{"question": "Keep the old icons?", "options": [{"label": "Yes"}, {"label": "No"}]}]}}))
+        "questions": [{"question": "Private prompt", "options": [{"label": "Private label"}]}]}}))
     await p.flush(force=True)
-    sent = send.call_args.args[0]
-    assert sent["type"] == "session.commentary.append"
-    assert "Keep the old icons? Options: Yes; No." in sent["content"]
-    assert "answer it on screen" in sent["content"]
+    (sent,) = _spoken(send)
+    assert "Private" not in sent["content"]
+    assert voice_progress.note_kind(sent["content"]) == "question"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["AskUser", "AskUserQuestion"])
+async def test_question_preamble_cannot_compete_with_the_spoken_reply(tool):
+    send = AsyncMock()
+    p = voice_progress.VoiceProgress("s", send)
+    p.consume(event("turn.started"))
+    for frame in [
+        {"type": "chunk", "content": "Should I keep going?"},
+        {"type": "tool_use", "id": "q", "name": tool},
+        {"type": "tool_result", "tool_use_id": "q", "output": "Question not posted."},
+    ]:
+        for row in recorded(frame):
+            p.consume(row)
+    assert not p.progress_line and not p.latest_progress
+    for row in recorded({"type": "chunk", "content": "Should I keep going?"}):
+        p.consume(row)
+    p.consume(event("turn.completed"))
+    await p.flush(force=True)
+    await p.flush(force=True)
+    (sent,) = _spoken(send)
+    assert sent["content"].count("Should I keep going?") == 1
 
 
 def _long_reply():

@@ -778,7 +778,12 @@ CONVERSATION_WORK_RULES = (
     "what is running, what finished and what needs a decision. For questions like "
     "what are you working on or is it done yet, call check_work when you have it: "
     "it reads the app's task list right away and never starts work; otherwise "
-    "answer from the latest notes. A spoken yes or no to an approval is the app's "
+    "answer from the latest notes. When your work needs a decision, ask once, "
+    "out loud, without offering a screen choice. Give the caller time. Don't repeat, "
+    "rephrase or ask anything else during a pause or correction. Hand off their "
+    "complete answer once, even a short choice like 'yes', and hand off later "
+    "corrections. Never do this for approvals, permissions or secure prompts. "
+    "A spoken yes or no to an approval is the app's "
     "to take from the caller's voice, never an answer you submit to the chat."
 )
 

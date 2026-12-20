@@ -106,7 +106,7 @@ def note_kind(content: str) -> str:
     for prefix in (SPOKEN_NOTE_PREFIX, NOTE_PREFIX):
         text = text.removeprefix(prefix)
     for kind, lead in (("result", RESULT_NOTE), ("milestone", MILESTONE_NOTE), ("progress", SPOKEN_PROGRESS_NOTE),
-                       ("status", STATUS_NOTE), ("question", "You stopped to ask the caller a question"),
+                       ("status", STATUS_NOTE), ("question", SCREEN_QUESTION),
                        ("task", "A background task you started"), ("failed", "Your work on the request stopped")):
         if text.startswith(lead):
             return kind
@@ -334,29 +334,9 @@ def streamed_text(session_id: str, turn_id: str, upto_seq: int) -> str:
     return text
 
 
-def question_note(request: dict, limit: int = 900) -> str:
-    """The text of an on-screen question card, for the voice to read out.
-
-    Only the question, its short header and the option labels: the parts the
-    owner sees on the card.
-    """
-    request = request if isinstance(request, dict) else {}
-    questions = request.get("questions")
-    if not isinstance(questions, list) or not questions:
-        single = request.get("question") or request.get("message") or request.get("prompt")
-        questions = [{"question": single}] if isinstance(single, str) and single.strip() else []
-    parts: list[str] = []
-    for entry in questions[:4]:
-        if not isinstance(entry, dict):
-            continue
-        asked = _clip(excerpt(entry.get("question") or entry.get("header") or "", 320), 320)
-        if not asked:
-            continue
-        labels = [excerpt(o.get("label") if isinstance(o, dict) else o, 60)
-                  for o in (entry.get("options") or [])[:6]]
-        labels = [label for label in labels if label]
-        parts.append(asked + (" Options: " + "; ".join(labels) + "." if labels else ""))
-    return _clip(" ".join(parts), limit)
+# A real interaction still needs its original screen response (for example,
+# blocking elicitation). Never read unknown form fields or solicit speech.
+SCREEN_QUESTION = "A question needs a response in chat. Tell the caller once to check it there. Don't read it aloud."
 
 
 class VoiceProgress:
@@ -509,7 +489,7 @@ class VoiceProgress:
             return status_text
         if self.last_was_milestone or chat == "waiting_on_background":
             return status_text + " Your last update to the caller, sent before you began waiting on background work: " + self.last_result
-        return status_text + " Your last reply to the caller, which may be waiting on their answer: " + self.last_result
+        return status_text + " Last reply for context only. Don't repeat the question: " + self.last_result
 
     @property
     def active_count(self):
@@ -662,6 +642,10 @@ class VoiceProgress:
                 self.text[tid] = (p.get("content") or "")[:TEXT_MAX_CHARS]
         elif kind == "tool.use":
             text = excerpt(self.text.pop(tid, ""))
+            # Only the final reply asks the caller. A preamble before the
+            # redirected tool must not become a second spoken question.
+            if p.get("name") in {"AskUser", "AskUserQuestion"}:
+                return
             if text:
                 self.note("chat", PROGRESS_NOTE + text)
                 self.latest_progress = text
@@ -731,15 +715,8 @@ class VoiceProgress:
             # With a desk, the voice asks it and the caller's own voice answers.
             if self.approvals is not None and p.get("kind") == "permission" and p.get("request_id"):
                 self.offer({**(p.get("request") or {}), "request_id": p.get("request_id")})
-            elif p.get("kind") != "permission" and question_note(p.get("request") or {}):
-                # Read the question itself: "check the chat" alone left the
-                # caller not knowing what was asked or that work had stopped.
-                self.note("interaction:" + str(p.get("interaction_id")),
-                          "You stopped to ask the caller a question on screen, and the work waits for the answer. "
-                          "Ask the question and give its options, then say they can answer it on screen. "
-                          "The question: " + question_note(p.get("request") or {}), urgent=True)
-            elif self.approvals is not None:
-                self.note("interaction:" + str(p.get("interaction_id")), "A question for the caller waits on screen. Tell them in one sentence to check the chat.", urgent=True)
+            elif p.get("kind") != "permission":
+                self.note("interaction:" + str(p.get("interaction_id")), SCREEN_QUESTION, urgent=True)
             else:
                 self.note("interaction:" + str(p.get("interaction_id")), "The work needs the caller's " + ("approval" if p.get("kind") == "permission" else "answer") + " on screen. Tell them in one sentence to check the request in chat.", urgent=True)
         elif kind in {"interaction.answered", "interaction.expired"}:
