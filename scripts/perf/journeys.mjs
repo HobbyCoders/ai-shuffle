@@ -31,6 +31,9 @@
  *   ... --journeys send --sends 4 --sendSession <id>   (follow-ups in an existing chat)
  *   ... --probe launch.deeplink.cold   (delay each API path by 1.5 s and report
  *                                       which ones move the milestone)
+ *   ... --journeys launch --platform desktop|mobile   (launch.<platform>.cold/warm
+ *       on that platform's route, viewport and CPU rate: milestone = composer
+ *       visible, then the composer must take text; no other journey or flag)
  * Read-only for launch/open. `send` sends real prompts and creates a chat.
  */
 import fs from 'node:fs';
@@ -41,18 +44,32 @@ import { fileURLToPath } from 'node:url';
 import { summarize, median } from './stats.mjs';
 
 // ── arguments ───────────────────────────────────────────────────────────────
-function parseArgs(argv) {
+export function parseArgs(argv) {
 	const a = {
 		journeys: 'launch,open', runs: 20, warmup: 1, viewport: '1280x800', small: null, large: null, other: null,
 		out: null, probe: null, probeRuns: 3, probeDelay: 1500, sends: 0, model: null, prompt: 'Reply with exactly OK',
 		settleMs: 2000, label: '', probePaths: '', sendSession: null, platform: ''
 	};
+	const given = new Set();
 	for (let i = 0; i < argv.length; i++) {
 		const k = argv[i].replace(/^--/, '');
 		const v = argv[i + 1];
 		if (!(k in a)) throw new Error(`unknown flag --${k}`);
 		a[k] = typeof a[k] === 'number' ? Number(v) : v;
+		given.add(k);
 		i++;
+	}
+	if (a.platform) {
+		// --platform drives only the two launch cells (cold, warm) on that
+		// platform's own route, viewport and CPU rate. Every other cell would
+		// still open the desktop shell unthrottled under a phone label.
+		if (!PLATFORMS[a.platform]) throw new Error('--platform must be desktop or mobile');
+		const other = ['viewport', 'small', 'large', 'other', 'probe', 'probePaths', 'sends', 'sendSession']
+			.filter((k) => given.has(k));
+		if (a.journeys !== 'launch' || other.length) {
+			throw new Error(`--platform measures only --journeys launch; drop ${
+				[...(a.journeys !== 'launch' ? [`--journeys ${a.journeys}`] : []), ...other.map((k) => `--${k}`)].join(', ')}`);
+		}
 	}
 	return a;
 }
@@ -121,7 +138,8 @@ async function newPage(browser, ctxOpts, { route, cpu = 1 } = {}) {
 	return { ctx, page, quiet, cdp };
 }
 
-/** Bytes and requests that finished before the milestone, split by kind. */
+/** Bytes and requests that finished before the milestone (composer visible
+ * for the --platform launch cells), split by kind. */
 export function bootCounts(r) {
 	const t0 = r.t0 ?? 0, end = t0 + r.usable;
 	const before = r.res.filter((e) => e.s >= t0 && e.e <= end);
@@ -193,15 +211,21 @@ async function launchRun(browser, env, cell, page0) {
 	const live = cell.keys.map((k) => (k === 'sidebarFull' ? 'sidebar' : k));
 	await waitFor(page, (keys) => keys.every((k) => window.__perf && window.__perf.marks[k] != null), live);
 	const cpu = cpuDelta(c0, await cpuNow(cdp));
+	let typedAt = null;
 	if (cell.typeable) {
-		// The composer must take text, not only be on screen.
+		// The milestone is "composer visible". Typeability is checked after it:
+		// a run whose composer does not take the probe text fails. typedAt is
+		// when the rig saw the text land, an upper bound that includes the
+		// rig's own round-trips, not the moment typing first became possible.
 		await page.locator(SEL.composer).fill('launch input probe');
 		if (await page.locator(SEL.composer).textContent() !== 'launch input probe') throw new Error('Composer not typeable');
+		typedAt = await page.evaluate(() => performance.now());
 		await page.locator(SEL.composer).fill('');
 	}
 	await quiet(800, env.settleMs + 6000);
 	const r = await collect(page);
 	r.usable = usableOf(r, cell.keys);
+	r.typed = typedAt == null ? null : Math.round(typedAt - (r.t0 ?? 0));
 	r.sidebarCards = r.cards.length ? r.cards[r.cards.length - 1][1] : 0;
 	r.cpu = cpu; // main-thread time until the last live milestone was observed (+<=50 ms poll)
 	const feed = r.feeds.find((f) => /from_seq=0/.test(f.url));
@@ -368,7 +392,6 @@ async function main() {
 	meta.sizes = sizes;
 	const storageState = await setupCtx.storageState();
 	await setupCtx.close();
-	if (args.platform && !PLATFORMS[args.platform]) throw new Error('--platform must be desktop or mobile');
 	const plat = args.platform ? platformOptions(args.platform, storageState) : null;
 	console.error(`rig: origin ${base} revision ${meta.revision} ${plat ? `platform ${args.platform}` : `viewport ${args.viewport}`} runs ${args.runs}+${args.warmup} warm-up`);
 	const env = { base, ctxOpts: plat ? plat.ctxOpts : contextOptions(args.viewport, storageState), settleMs: args.settleMs,
@@ -401,9 +424,10 @@ async function main() {
 		return out.cells[name];
 	};
 
-	// Journey 1: launch. With --platform: navigation -> typeable composer on
-	// that platform's own app route (the phone shell is /mobile/), cold (fresh
-	// context, empty HTTP cache) and warm (repeat visit in the same context).
+	// Journey 1: launch. With --platform: navigation -> composer visible on
+	// that platform's own app route (the phone shell is /mobile/), then a check
+	// that it takes text; cold (fresh context, empty HTTP cache) and warm
+	// (repeat visit in the same context).
 	if (journeys.includes('launch') && plat) {
 		const cell = { path: plat.route, keys: ['composer'], typeable: true };
 		await runCell(`launch.${args.platform}.cold`, () => launchRun(browser, env, cell));
@@ -514,13 +538,14 @@ async function main() {
 			for (const k of ['composer', 'sidebar', 'sidebarFull', 'transcript', 'assistant']) c[k] = summarize(c.runs.map((r) => r.marks[k]));
 			for (const r of c.runs) r.boot = bootCounts(r);
 			c.boot = Object.fromEntries(Object.keys(c.runs[0]?.boot || {}).map((k) => [k, summarize(c.runs.map((r) => r.boot[k]))]));
+			if (c.runs.some((r) => r.typed != null)) c.typed = summarize(c.runs.map((r) => r.typed));
 			c.sidebarCards = summarize(c.runs.map((r) => r.sidebarCards));
 			c.ttfb = summarize(c.runs.map((r) => r.nav?.ttfb));
 			c.dcl = summarize(c.runs.map((r) => r.nav?.dcl));
 		}
 		// Drop bulky per-request detail from the JSON; keep per-run headline numbers.
 		c.runs = c.runs.map((r) => ({
-			usable: r.usable, cpu: r.cpu, feed: r.feed, feeds: r.feeds, marks: r.marks, cards: r.cards, open: r.open, nav: r.nav, paints: r.paints, lcp: r.lcp,
+			usable: r.usable, typed: r.typed, cpu: r.cpu, feed: r.feed, feeds: r.feeds, marks: r.marks, cards: r.cards, open: r.open, nav: r.nav, paints: r.paints, lcp: r.lcp,
 			longtasks: r.longtasks, shifts: r.shifts, boot: r.boot, measures: r.measures, dom: r.dom, skeleton: r.skeleton, settled: r.settled,
 			res: r.res.map((e) => ({ ...e, u: normalizePath(e.u) }))
 		}));
@@ -542,6 +567,7 @@ function printTable(out) {
 	}
 	for (const [name, c] of Object.entries(out.cells)) {
 		if (c.boot && Object.keys(c.boot).length) console.log(`${name}: boot counts p75 ${JSON.stringify(Object.fromEntries(Object.entries(c.boot).map(([k, s]) => [k, s.p75])))}`);
+		if (c.typed) console.log(`${name}: composer visible p75 ${c.usable.p75}; probe text confirmed p75 ${c.typed.p75} (upper bound, includes rig round-trips)`);
 	}
 	for (const [name, c] of Object.entries(out.cells)) {
 		const f = (k) => c['feed_' + k]?.p75;
