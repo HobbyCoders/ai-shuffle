@@ -90,42 +90,46 @@ def _local_sources():
 def _project_sessions(source):
     from app.core.git_activity import active_git_sessions
     from app.db.base import get_db
-    from app.db.sessions import list_sessions_for_cleanup
 
-    rows = {}
-    for alias in source["aliases"]:
-        for row in list_sessions_for_cleanup(alias):
-            rows[row["id"]] = row
+    # Same legacy/v2 union as list_sessions_for_cleanup, plus explicit bindings
+    # outside these aliases. Don't materialize every chat's full history metadata.
+    aliases = source["aliases"]
+    marks = ",".join("%s" for _ in aliases)
+    where = f"project_id IN ({marks}) OR project_v2_id IN ({marks})"
+    params = aliases + aliases
     ids = sorted({i for registered in source["registered"] for i in registered["registry_ids"]})
     if ids:
-        placeholders = ",".join("%s" for _ in ids)
-        with get_db() as conn:
-            cursor = conn.cursor()
-            cursor.execute(f"SELECT * FROM sessions WHERE worktree_id IN ({placeholders}) "
-                           f"OR id IN (SELECT session_id FROM worktrees WHERE id IN ({placeholders}))", ids + ids)
-            for row in cursor.fetchall():
-                row = dict(row)
-                rows[row["id"]] = row
-    finished = {}
-    if rows:
-        placeholders = ",".join("%s" for _ in rows)
-        with get_db() as conn:
-            cursor = conn.cursor()
-            cursor.execute(f"SELECT session_id, MAX(ended_at) AS finished_at, "
-                           f"MAX(CASE WHEN ended_at IS NULL THEN 1 ELSE 0 END) AS open_turn FROM turns "
-                           f"WHERE session_id IN ({placeholders}) GROUP BY session_id", list(rows))
-            turns = [dict(r) for r in cursor.fetchall()]
-            finished = {r["session_id"]: r["finished_at"] for r in turns}
-    busy = {s["id"] for s in active_git_sessions(list(rows.values()))}
-    if rows:
-        busy.update(r["session_id"] for r in turns if r["open_turn"])
-    return [{**s, "running": s["id"] in busy, "finished_at": finished.get(s["id"])} for s in rows.values()]
+        marks = ",".join("%s" for _ in ids)
+        where += f" OR worktree_id IN ({marks}) OR id IN (SELECT session_id FROM worktrees WHERE id IN ({marks}))"
+        params += ids + ids
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT id, project_v2_id, branch, worktree_branch, worktree_id, worktree_path, "
+                       "is_active, status, snoozed_until, updated_at, pr_state, pr_number "
+                       f"FROM sessions WHERE {where}", params)
+        rows = [dict(row) for row in cursor.fetchall()]
+        if not rows:
+            return []
+        marks = ",".join("%s" for _ in rows)
+        cursor.execute("SELECT session_id, MAX(ended_at) AS finished_at, "
+                       "MAX(CASE WHEN ended_at IS NULL THEN 1 ELSE 0 END) AS open_turn FROM turns "
+                       f"WHERE session_id IN ({marks}) GROUP BY session_id", [s["id"] for s in rows])
+        turns = {r["session_id"]: dict(r) for r in cursor.fetchall()}
+    busy = {s["id"] for s in active_git_sessions(rows)}
+    for session in rows:
+        turn = turns.get(session["id"], {})
+        session["running"] = session["id"] in busy or bool(turn.get("open_turn"))
+        session["finished_at"] = turn.get("finished_at")
+    return rows
 
 
 def _context(source):
+    return {**_git_context(source["path"]), "sessions": _project_sessions(source)}
+
+
+def _git_context(repo):
     from app.core.github_service import github_service
 
-    repo = source["path"]
     if not wr._is_checkout_root(repo):
         raise ValueError("base checkout unavailable")
     listing = wr._git(repo, "worktree", "list", "--porcelain")
@@ -153,7 +157,7 @@ def _context(source):
         raise ValueError("PR repository could not be resolved")
     return {"items": items, "default_branch": branch, "default_sha": default_sha,
             "default_label": default or branch,
-            "sessions": _project_sessions(source), "github_repo": github_repo}
+            "github_repo": github_repo}
 
 
 def _branch_head(repo, branch):
@@ -395,9 +399,7 @@ def _open(session) -> bool:
 def _unrecorded_user(context, session, branches, target=None):
     """Whether an open session with no recorded branch or folder may be using
     this checkout (``target``, when it has a folder) or these branches."""
-    if not _open(session):
-        return False
-    if session.get("branch") or session.get("worktree_branch") or session.get("worktree_path"):
+    if session.get("branch") or session.get("worktree_branch") or session.get("worktree_path") or not _open(session):
         return False
     found = _unrecorded_folder(context, session)
     if found is None:
@@ -409,17 +411,17 @@ def _unrecorded_user(context, session, branches, target=None):
 
 
 def _bound_sessions(context, registered, branch):
-    target = os.path.normcase(str(Path(registered["path"]).resolve()))
-    inside = target.rstrip(os.sep) + os.sep
-    branches = {b for b in (branch, registered.get("branch")) if b}
-    ids = set(registered["registry_ids"])
+    # An unattached branch has no checkout path or registry ids to match.
+    target = os.path.normcase(str(Path(registered["path"]).resolve())) if registered else None
+    branches = {b for b in (branch, registered and registered.get("branch")) if b}
+    ids = set(registered["registry_ids"]) if registered else set()
     bound = []
     for session in context["sessions"]:
-        logical = {b for b in (session.get("branch"), session.get("worktree_branch")) if b}
         cwd = session.get("worktree_path")
-        folder = _session_folder(context, cwd) if cwd else None
-        by_path = bool(folder and (folder == target or folder.startswith(inside)))
-        if (logical & branches or session.get("worktree_id") in ids or by_path
+        folder = _session_folder(context, cwd) if target and cwd else None
+        if (session.get("branch") in branches or session.get("worktree_branch") in branches
+                or session.get("worktree_id") in ids
+                or (folder and (folder == target or folder.startswith(target.rstrip(os.sep) + os.sep)))
                 or _unrecorded_user(context, session, branches, target)):
             bound.append(session)
     return bound
@@ -463,20 +465,39 @@ def _pulls(context, branch):
     return []
 
 
-def _open_pr_claimed(sessions, prs):
-    """Whether a bound session's cached ``pr_state`` of open still stands.
+def _open_heads(context):
+    """Complete current open heads, or None (including a failed/truncated lookup).
 
-    The session row caches PR state and can lag a merge. GitHub's answer for
-    that PR number (from this plan's lookup) overrides it; a claim GitHub's
-    lookup cannot confirm or refute keeps the checkout.
+    Shared only for planning. Before release, _prepare still checks this exact
+    branch and commit afresh; _apply verifies the same repository under lock.
     """
+    from app.core.github_service import github_service
+
+    repo = context["github_repo"]
+    if not repo:
+        return None
+    answers = context.setdefault("open_heads", {})
+    if repo not in answers:
+        extra = {"timeout": REPORT_GH_TIMEOUT} if context.get("report_cache") else {}
+        answers[repo] = None
+        try:
+            prs = github_service.list_pulls(repo, state="open", limit=100, **extra)
+            if isinstance(prs, list) and len(prs) < 100 and all(
+                    pr.state.lower() == "open" and pr.head_branch.strip() for pr in prs):
+                answers[repo] = {pr.head_branch for pr in prs}
+        except Exception:
+            logger.warning("Checkout reclaim: open PRs unavailable; retaining claimed heads", exc_info=True)
+    return answers[repo]
+
+
+def _open_claims(sessions):
+    return {s.get("pr_number") for s in sessions if str(s.get("pr_state") or "").lower() == "open"}
+
+
+def _open_pr_claimed(sessions, prs):
+    """Branch-only deletion and worker exceptions still require per-PR history."""
     states = {getattr(pr, "number", None): str(pr.state).lower() for pr in prs}
-    for session in sessions:
-        if str(session.get("pr_state") or "").lower() != "open":
-            continue
-        if states.get(session.get("pr_number")) in (None, "open"):
-            return True
-    return False
+    return any(states.get(number) in (None, "open") for number in _open_claims(sessions))
 
 
 def _commit_pulls(context, sha):
@@ -496,24 +517,20 @@ def _activity_time(value):
     return (stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)).timestamp()
 
 
-def _session_grace_reason(sessions):
+def _session_blocker(sessions):
+    if any(_open(s) for s in sessions):
+        return "bound to an active or running session"
     for session in sessions:
-        if not session.get("finished_at"):
-            # Failed/cancelled dispatch can settle without ever opening a turn.
-            # Keep the dispatch window, not the checkout forever.
-            try:
-                old_settled = (session.get("is_active") in (False, 0)
-                               and time.time() - _activity_time(session.get("updated_at")) >= GRACE_SECONDS)
-            except (ValueError, TypeError):
-                old_settled = False
-            if not old_settled:
-                return "bound session has no finished turn; dispatch may still be pending"
-        try:
-            last = max(_activity_time(v) for v in (session.get("updated_at"), session.get("finished_at")) if v)
-            if time.time() - last < GRACE_SECONDS:
-                return "bound session has activity within the 15-minute freshness guard"
-        except (ValueError, TypeError):
+        age = _activity_age(session)
+        # Failed/cancelled dispatch can settle without ever opening a turn.
+        # Keep the dispatch window, not the checkout forever.
+        if not session.get("finished_at") and (
+                session.get("is_active") not in (False, 0) or age is None or age < GRACE_SECONDS):
+            return "bound session has no finished turn; dispatch may still be pending"
+        if age is None:
             return "bound session activity time unavailable"
+        if age < GRACE_SECONDS:
+            return "bound session has activity within the 15-minute freshness guard"
     return None
 
 
@@ -648,9 +665,7 @@ def _ignored_reason(path):
 def _plan(source, registered, context, *, pulls=None):
 
     path, repo = registered["path"], source["path"]
-    row = {"path": path, "registry_ids": registered["registry_ids"],
-           "branch": registered.get("branch"), "head_sha": None, "branch_sha": None, "proof": None,
-           "decision": "keep", "reason": "safety unknown", "applied": False}
+    row = _checkout_row(registered, "safety unknown")
 
     def keep(reason):
         return {**row, "reason": reason}
@@ -664,6 +679,17 @@ def _plan(source, registered, context, *, pulls=None):
     for part in (target, *target.parents):
         if part.is_symlink() or (hasattr(part, "is_junction") and part.is_junction()):
             return keep("checkout path contains a link or junction")
+    # Session protection alone can keep a checkout. Only the automatic scan
+    # short-circuits: manual/report reasons and all apply rechecks stay intact.
+    if context.get("automatic"):
+        if blocker := _session_blocker(_bound_sessions(context, registered, row["branch"])):
+            return keep(blocker)
+        if "items" not in context:
+            try:
+                context.update(_git_context(repo))
+            except Exception:
+                context["project_unavailable"] = True
+                raise
     item = context["items"].get(wr._path_key(path))
     if item and item.get("locked"):
         return keep("worktree locked")
@@ -711,23 +737,33 @@ def _plan(source, registered, context, *, pulls=None):
     if branch and branch.casefold() == context["default_branch"].casefold():
         return keep("default branch protected")
     sessions = _bound_sessions(context, registered, branch)
-    if any(_open(s) for s in sessions):
-        return keep("bound to an active or running session")
-    grace_reason = _session_grace_reason(sessions)
-    if grace_reason:
-        return keep(grace_reason)
-    # Look up PRs outside repo_worktree_lock; apply supplies this snapshot while
-    # rechecking the matching HEAD, local Git state and liveness under the lock.
-    prs = _pulls(context, branch) if pulls is None else pulls
+    if blocker := _session_blocker(sessions):
+        return keep(blocker)
+    # A PR number cached before a repository move can be missing or reused.
+    # Only a complete answer for the current repo can disprove an open claim.
+    claimed = _open_claims(sessions)
+    if claimed and not (branch and context["github_repo"]):
+        return keep("open PR head branch")
+    if claimed and pulls is None:
+        heads = _open_heads(context)
+        if heads is None or branch in heads:
+            row["pr_states"] = {}  # Don't retry a failed or conclusive lookup per report row.
+            return keep("open PR head branch")
+        prs = _pulls(context, branch) if reviewer else []
+    else:
+        prs = _pulls(context, branch) if pulls is None else pulls
     if len(prs) >= 100:
         return keep("PR history truncated; status unknown")
-    # Head-branch PRs here; PRs GitHub ties to the exact commit come below.
     branch_prs = [pr for pr in prs if not getattr(pr, "contains_commit", None)]
-    if any(pr.state.lower() == "open" for pr in branch_prs) or _open_pr_claimed(sessions, branch_prs):
+    if any(pr.state.lower() == "open" for pr in branch_prs):
         return keep("open PR head branch")
-    row["pr_states"] = {pr.number: str(pr.state).lower() for pr in prs if getattr(pr, "number", None)}
+    # A disproved claim does not tell us whether the old PR closed or merged.
+    row["pr_states"] = dict.fromkeys(claimed)
+    row["pr_states"].update({pr.number: str(pr.state).lower() for pr in prs if getattr(pr, "number", None)})
     branch_head = _branch_head(repo, branch)
     if reviewer:
+        if _open_pr_claimed(sessions, branch_prs):
+            return keep("open PR head branch")
         # Re-proven under every plan (and again under the apply lock).
         if branch_head != reviewer["branch_sha"]:
             return keep("worker branch moved during the check")
@@ -749,11 +785,20 @@ def _plan(source, registered, context, *, pulls=None):
         return keep("an open PR contains this commit")
     # Missing directories with no remaining branch/head have only stale metadata.
     proof = None if dirty else (head and _proof(repo, context, head, prs))
+    if claimed and pulls is None and not proof and head:
+        # Only unresolved work may need historic evidence of an exact merged
+        # PR head (or a closed PR before archiving abandoned worker scratch).
+        branch_prs = _pulls(context, branch)
+        if len(branch_prs) >= 100 or any(pr.state.lower() == "open" for pr in branch_prs):
+            return keep("PR history truncated or open PR head branch")
+        if not dirty:
+            proof = wr.integration_proof(repo, context["default_sha"], head, branch_prs, local=False,
+                                         base_branch=context["default_branch"])
     row["proof"] = proof or None
     if not (proof or (missing and not branch_head and not head)):
         reason = (f"uncommitted changes ({dirty} file{'s' if dirty != 1 else ''})" if dirty
                   else "unmerged or unpushed work; integration not proven")
-        if missing or not _worker_session_id(branch):
+        if missing or not _worker_session_id(branch) or _open_pr_claimed(sessions, branch_prs):
             return keep(reason)
         # Abandoned worker scratch is archived (snapshot, then removed), never
         # dropped. Chat checkouts and named branches never take this path.
@@ -771,7 +816,7 @@ def _plan(source, registered, context, *, pulls=None):
                           f"snapshot kept at {ARCHIVE_REF_PREFIX}{branch}"}
     if branch_head and head != branch_head:
         return keep("branch moved away from checkout HEAD")
-    reflog = wr._git(repo, "reflog", "show", "--format=%H", f"refs/heads/{branch}") if branch else None
+    reflog = wr._git(repo, "reflog", "show", "--format=%H", f"refs/heads/{branch}") if branch and head else None
     no_own_commits = bool(head == context["default_sha"] and reflog and reflog.splitlines()[-1].strip() == head)
     if no_own_commits and not missing:
         checkout_grace = _checkout_grace_reason(target, registered)
@@ -837,7 +882,7 @@ def _prepare(source, registered, preview, automatic):
         row = {**row, "decision": "keep", "reason": "PR repository changed during lookup"}
     if _changed(row, preview):
         row = {**row, "decision": "keep", "reason": "safety changed: " + row["reason"]}
-    elif automatic and not _old_activity(source, registered, row, time.time()):
+    elif automatic and not _old_activity(_context(source), registered, row, time.time()):
         row = {**row, "decision": "keep", "reason": "session activity changed during automatic grace check"}
     return row, snapshot
 
@@ -991,11 +1036,11 @@ def _apply(source, registered, preview, *, automatic=False, pulls):
         row = _plan(source, registered, context, pulls=pulls["pulls"])
         if _changed(row, preview):
             return {**row, "decision": "keep", "reason": "safety changed: " + row["reason"]}
-        if automatic and not _old_activity(source, registered, row, time.time()):
+        if automatic and not _old_activity(_context(source), registered, row, time.time()):
             return {**row, "decision": "keep", "reason": "session activity changed during automatic grace check"}
         try:
             users = _bound_sessions({"sessions": _project_sessions(source)}, registered, row["branch"])
-            if any(_open(s) for s in users) or _session_grace_reason(users):
+            if _session_blocker(users):
                 return {**row, "decision": "keep", "reason": "session activity changed immediately before removal"}
             if row["decision"] == "archive":
                 # The resume path recreates the branch at the snapshot.
@@ -1006,7 +1051,7 @@ def _apply(source, registered, preview, *, automatic=False, pulls):
                 # Failure here aborts removal rather than leaving an unrestorable row.
                 _stamp_head(source, row)
                 users = _bound_sessions({"sessions": _project_sessions(source)}, registered, row["branch"])
-                if any(_open(s) for s in users) or _session_grace_reason(users):
+                if _session_blocker(users):
                     return {**row, "decision": "keep", "reason": "session activity changed immediately before removal"}
                 if row["decision"] == "forget":
                     forget_stale_worktree_metadata(repo, row["path"])
@@ -1027,19 +1072,12 @@ def _apply(source, registered, preview, *, automatic=False, pulls):
             _invalidate(source, row["path"])
 
 
-def _old_activity(source, registered, row, now):
-    sessions = _bound_sessions(_context(source), registered, row["branch"])
-    for session in sessions:
-        try:
-            value = session.get("updated_at")
-            stamp = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-            if stamp.tzinfo is None:
-                stamp = stamp.replace(tzinfo=timezone.utc)
-            if now - stamp.timestamp() < GRACE_SECONDS:
-                return False
-        except (ValueError, TypeError):
-            return False
-    return True
+def _old_activity(context, registered, row, now):
+    sessions = _bound_sessions(context, registered, row["branch"])
+    try:
+        return all(now - _activity_time(s.get("updated_at")) >= GRACE_SECONDS for s in sessions)
+    except (ValueError, TypeError):
+        return False
 
 
 def _candidates(source):
@@ -1057,10 +1095,10 @@ def _candidates(source):
     return sorted(registered.values(), key=lambda i: i["path"])
 
 
-def _ambiguous_row(candidate):
+def _checkout_row(candidate, reason="ambiguous checkout registrations"):
     return {"path": candidate["path"], "registry_ids": candidate["registry_ids"],
             "branch": candidate.get("branch"), "head_sha": None, "branch_sha": None, "proof": None,
-            "decision": "keep", "reason": "ambiguous checkout registrations", "applied": False}
+            "decision": "keep", "reason": reason, "applied": False}
 
 
 def _observe(observations, key, row, old_activity, now):
@@ -1080,7 +1118,21 @@ def _observe(observations, key, row, old_activity, now):
     return row
 
 
-async def reclaim(project_id, *, dry_run=True, limit=MAX_ITEMS, offset=0, observations=None):
+def _source_for(project_id, previous=None, candidate=None):
+    for source in _local_sources():
+        if project_id not in source["aliases"]:
+            continue
+        # Shared discovery is for planning only. Revalidate the registration
+        # before release and use the fresh set of bindings for every recheck.
+        if previous and (source["path"] != previous["path"] or source["aliases"] != previous["aliases"]
+                         or candidate not in _candidates(source)):
+            raise LookupError("checkout registration changed")
+        return source
+    raise LookupError("local project base checkout not found")
+
+
+async def reclaim(project_id, *, dry_run=True, limit=MAX_ITEMS, offset=0, observations=None, source=None,
+                  open_heads=None):
     """Shared manual/automatic entry point; bounded, fresh decisions per item.
 
     ``observations`` is supplied ONLY by the automatic pass. First-observed
@@ -1090,32 +1142,35 @@ async def reclaim(project_id, *, dry_run=True, limit=MAX_ITEMS, offset=0, observ
     if not _pass_lock.acquire(blocking=False):
         raise ValueError("another reclaim pass is in progress")
     try:
-        sources = await asyncio.to_thread(_local_sources)
-        source = next((s for s in sources if project_id in s["aliases"]), None)
-        if not source:
-            raise LookupError("local project base checkout not found")
+        if source is None or observations is None:
+            source = await asyncio.to_thread(_source_for, project_id)
         candidates = _candidates(source)
         items = []
         started = time.monotonic()
-        context = await asyncio.to_thread(_context, source)
+        context = ({"automatic": True, "sessions": await asyncio.to_thread(_project_sessions, source)}
+                   if observations is not None else await asyncio.to_thread(_context, source))
+        if open_heads is not None:
+            context["open_heads"] = open_heads
         # Time per checkout: its plan, and any recheck and removal.
         item_seconds, slowest = 0.0, 0.0
         for candidate in candidates[offset:offset + min(max(limit, 1), 200)]:
             if time.monotonic() - started >= PASS_SECONDS:
                 break
             item_started = time.monotonic()
-            row = _ambiguous_row(candidate)
+            row = _checkout_row(candidate)
             try:
                 if not candidate.get("ambiguous"):
                     row = await asyncio.to_thread(_plan, source, candidate, context)
                 if observations is not None:
                     now = time.time()
                     old_activity = (row["decision"] == "keep"
-                                    or await asyncio.to_thread(_old_activity, source, candidate, row, now))
+                                    or await asyncio.to_thread(_old_activity, context, candidate, row, now))
                     row = _observe(observations, wr._path_key(candidate["path"]), row, old_activity, now)
                 if not dry_run and row["decision"] != "keep":
                     from app.api.git_operations import _release_checkout_sessions
 
+                    if observations is not None:
+                        source = await asyncio.to_thread(_source_for, project_id, source, candidate)
                     row, pulls = await asyncio.to_thread(_prepare, source, candidate, row, observations is not None)
                     if row["decision"] != "keep":
                         if await _release_checkout_sessions(project_id, row["path"], None, idle_only=True):
@@ -1127,6 +1182,8 @@ async def reclaim(project_id, *, dry_run=True, limit=MAX_ITEMS, offset=0, observ
                 logger.warning("Checkout reclaim: %s: %s", candidate["path"], exc)
                 row = {**row, "decision": "keep", "reason": str(exc), "error": True}
             except Exception:
+                if context.get("project_unavailable"):
+                    raise  # Skip this project once, preserving the page offset.
                 logger.warning("Checkout reclaim item failed", exc_info=True)
                 row = {**row, "decision": "keep", "reason": "safety check or reclaim failed; refresh preview before retry", "error": True}
             items.append(row)
@@ -1169,15 +1226,15 @@ def _app_branch(name):
 
 
 def _local_branches(repo):
-    listing = wr._git(repo, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads")
+    # %(worktreepath) requires Git 2.23+; older Git skips branch cleanup.
+    # Git already knows which heads have a worktree. Avoid loading sessions
+    # and proving the default/remote just to discover an empty branch page.
+    fmt = "%(if)%(worktreepath)%(then)%(else)%(objectname) %(refname:strip=2)%(end)"
+    listing = wr._git(repo, "for-each-ref", "--format=" + fmt, "refs/heads")
     if listing is None:
         raise ValueError("branch listing unavailable")
-    branches = []
-    for line in listing.splitlines():
-        sha, _, ref = line.strip().partition(" ")
-        if ref.startswith("refs/heads/"):
-            branches.append((ref.removeprefix("refs/heads/"), sha))
-    return sorted(branches)
+    refs = (line.partition(" ") for line in listing.splitlines())
+    return sorted((name, sha) for sha, _, name in refs if _app_branch(name))
 
 
 def _remote_refs_at(repo, sha):
@@ -1208,15 +1265,6 @@ def _branch_pulls(context, repo, name, sha):
     return [*pulls, *_commit_pulls(context, sha)]
 
 
-def _branch_sessions(context, name):
-    bound = []
-    for session in context["sessions"]:
-        logical = {b for b in (session.get("branch"), session.get("worktree_branch")) if b}
-        if name in logical or _unrecorded_user(context, session, {name}):
-            bound.append(session)
-    return bound
-
-
 def _plan_branch(source, context, name, sha, *, pulls=None):
     repo = source["path"]
     row = {"branch": name, "head_sha": sha, "decision": "keep", "reason": "safety unknown", "applied": False}
@@ -1233,12 +1281,9 @@ def _plan_branch(source, context, name, sha, *, pulls=None):
         return keep("bound to a registered checkout")
     if name.casefold() == context["default_branch"].casefold():
         return keep("default branch protected")
-    sessions = _branch_sessions(context, name)
-    if any(_open(s) for s in sessions):
-        return keep("bound to an active or running session")
-    grace_reason = _session_grace_reason(sessions)
-    if grace_reason:
-        return keep(grace_reason)
+    sessions = _bound_sessions(context, None, name)
+    if blocker := _session_blocker(sessions):
+        return keep(blocker)
     prs = _branch_pulls(context, repo, name, sha) if pulls is None else pulls
     if len(prs) >= 100:
         return keep("PR history truncated; status unknown")
@@ -1308,15 +1353,10 @@ async def reclaim_branches(project_id, *, dry_run=True, limit=MAX_ITEMS, offset=
     if not _pass_lock.acquire(blocking=False):
         raise ValueError("another reclaim pass is in progress")
     try:
-        sources = await asyncio.to_thread(_local_sources)
-        source = next((s for s in sources if project_id in s["aliases"]), None)
-        if not source:
-            raise LookupError("local project base checkout not found")
+        source = await asyncio.to_thread(_source_for, project_id)
         context = await asyncio.to_thread(_context, source)
-        checked_out = {i.get("branch") for i in context["items"].values() if i.get("branch")}
         branches = [(name, sha) for name, sha in await asyncio.to_thread(_local_branches, source["path"])
-                    if _app_branch(name) and name not in checked_out
-                    and name.casefold() != context["default_branch"].casefold()]
+                    if name.casefold() != context["default_branch"].casefold()]
         items = []
         started = time.monotonic()
         for name, sha in branches[offset:offset + min(max(limit, 1), 200)]:
@@ -1410,6 +1450,7 @@ async def automatic_pass():
     if not sources:
         logger.info("Checkout reclaim: no local projects")
         return
+    open_heads = {}
     observations = state.setdefault("observations", {})
     offsets = state.setdefault("offsets", {})
     branch_offsets = state.setdefault("branch_offsets", {})
@@ -1418,14 +1459,17 @@ async def automatic_pass():
     for source in sources:
         project_id = source["aliases"][0]
         try:
-            result = await reclaim(project_id, dry_run=False, offset=offsets.get(project_id, 0),
-                                   observations=observations)
+            result = await reclaim(project_id, source=source, dry_run=False, offset=offsets.get(project_id, 0),
+                                   observations=observations, open_heads=open_heads)
             offsets[project_id] = result["next_offset"] or 0
             totals["inspected"] += len(result["items"])
             totals["eligible"] += result["reclaimable"]
             totals["reclaimed"] += result["reclaimed"]
             totals["item_seconds"] += result["item_seconds"]
             totals["slowest_seconds"] = max(totals["slowest_seconds"], result["slowest_seconds"])
+            if not await asyncio.to_thread(_local_branches, source["path"]):
+                branch_offsets[project_id] = 0
+                continue
             branches = await reclaim_branches(project_id, dry_run=False, offset=branch_offsets.get(project_id, 0),
                                               observations=observations)
             branch_offsets[project_id] = branches["next_offset"] or 0
@@ -1498,8 +1542,7 @@ def _report_facts(source, candidate, context, row):
         return row
     row = {**row, "head_sha": head}
     sessions = _bound_sessions(context, candidate, branch)
-    if branch and row.get("pr_states") is None and any(
-            str(s.get("pr_state") or "").lower() == "open" for s in sessions):
+    if branch and row.get("pr_states") is None and _open_claims(sessions):
         row["pr_states"] = {pr.number: str(pr.state).lower() for pr in _pulls(context, branch)}
     proof = _proof(repo, context, head)
     if not proof:
@@ -1525,18 +1568,20 @@ def plan_preview(source, deadline=None):
     from concurrent.futures import ThreadPoolExecutor
 
     context = {**_context(source), "report_cache": True}
+    if _open_claims(context["sessions"]):
+        _open_heads(context)  # Share one complete answer across the report threads.
     observations = _load_state().get("observations", {})
     now = time.time()
 
     def one(candidate):
         key = wr._path_key(candidate["path"])
         if deadline is not None and time.monotonic() >= deadline:
-            return key, {**_ambiguous_row(candidate), "reason": "not checked (time limit)",
+            return key, {**_checkout_row(candidate), "reason": "not checked (time limit)",
                          "not_checked": True, "cleanup": NOT_CHECKED}
         try:
-            row = _ambiguous_row(candidate) if candidate.get("ambiguous") else _plan(source, candidate, context)
+            row = _checkout_row(candidate) if candidate.get("ambiguous") else _plan(source, candidate, context)
         except Exception as exc:  # noqa: BLE001 — a report row, not a removal
-            return key, {**_ambiguous_row(candidate), "cleanup": f"kept: safety check failed ({type(exc).__name__})"}
+            return key, {**_checkout_row(candidate), "cleanup": f"kept: safety check failed ({type(exc).__name__})"}
         cleanup = describe_cleanup(row, observations.get(key), now)
         if row["decision"] == "keep" and not row.get("proof") and (deadline is None or time.monotonic() < deadline):
             try:

@@ -34,6 +34,7 @@ only when done. A post changed after it was mirrored is not sent again.
 
 from __future__ import annotations
 
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -466,11 +467,16 @@ def outbox(link_id: str) -> list[dict[str, Any]]:
         return [row_to_dict(row) for row in c.fetchall()]
 
 
-def sweep() -> None:
+def sweep(*, stop: threading.Event | None = None) -> None:
     """Drop inbound claims and finished outbox rows older than :data:`RETENTION`."""
+    from app.db.retention import set_timeout
+
+    if stop is not None and stop.is_set():
+        return
     cutoff = _now() - RETENTION
     with get_db() as conn:
         c = conn.cursor()
+        set_timeout(c)
         c.execute("DELETE FROM agent_chat_inbound WHERE created_at<%s", (cutoff,))
         c.execute("DELETE FROM agent_chat_outbox WHERE status<>'pending' AND sent_at<%s", (cutoff,))
         # What a chat was shown stays while its action is open (cards never expire).

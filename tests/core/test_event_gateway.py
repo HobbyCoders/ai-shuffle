@@ -108,6 +108,16 @@ def _drive_listen_loop(monkeypatch, gateway, connect_effects, max_sleeps=10):
     return connect_calls, record
 
 
+async def test_quiet_listener_polls_four_times_less_until_a_reader_subscribes(monkeypatch, gw):
+    waits = []
+    monkeypatch.setattr(gw._stop_event, "wait", waits.append)
+    _drive_listen_loop(monkeypatch, gw, ["success"], max_sleeps=1)
+    gw._stop = False
+    gw.subscribe("s1")
+    _drive_listen_loop(monkeypatch, gw, ["success"], max_sleeps=1)
+    assert waits == [0.1, 0.025]
+
+
 def test_listen_loop_connects_with_parsed_dsn_kwargs(monkeypatch, gw):
     """The listener must decompose the DSN like the pool does — a raw URL with
     a literal '@' in the password makes libpq mis-parse the host."""

@@ -163,6 +163,26 @@ def test_peer_cannot_replace_target_identity_in_receipts(setup):
     assert result["results"][0]["device_name"] == "Peer"
 
 
+async def test_cold_poll_does_not_wait_for_a_peer_or_cancel_its_read(setup):
+    values, remote = setup
+    values[updates.ALL_KEY] = "true"
+    finish = asyncio.Event()
+
+    async def slow(*args, **kwargs):
+        await finish.wait()
+        return {"supported": True, "phase": "available", "version": B[:12]}
+
+    remote.side_effect = slow
+    try:
+        pending = await asyncio.wait_for(fleet.snapshot(), timeout=5)
+        assert pending["workers"][1]["phase"] == "unknown"
+        assert not pending["plan"]["ready"]
+    finally:
+        finish.set()
+    assert (await fleet.snapshot())["workers"][1]["phase"] == "available"
+    assert remote.await_count == 1
+
+
 def test_all_snapshot_handles_partial_failures_without_aborting(setup):
     values, remote = setup
     values[updates.ALL_KEY] = "true"

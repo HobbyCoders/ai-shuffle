@@ -141,11 +141,6 @@ export function isOnThisWorker(row: Pick<ProjectOverviewRow, 'local_project_id' 
 	return !!self && hasProject(self.state);
 }
 
-/** Last path segment, for either separator. */
-export function folderLeaf(path: string | null | undefined): string {
-	return (path ?? '').split(/[/\\]/).filter(Boolean).pop() ?? '';
-}
-
 /**
  * The trailing note of a worker row in the new-chat "Runs on" menu.
  * `null` = no note (state unknown, or no project picked).

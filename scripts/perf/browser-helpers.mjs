@@ -71,8 +71,22 @@ export const SEL = {
 
 // Installed before any app script runs, in every document.
 export function initScript(SEL) {
-	const P = (window.__perf = { marks: {}, cards: [], longtasks: [], paints: {}, lcp: 0, ws: [], feeds: [], open: null, send: null });
+	const P = (window.__perf = { marks: {}, cards: [], longtasks: [], paints: {}, lcp: 0, ws: [], feeds: [], shifts: [], open: null, send: null });
 	try { performance.setResourceTimingBufferSize(5000); } catch { /* old engines */ }
+	try {
+		// Layout Instability entries with the first source's element, so a shift
+		// can be named (sidebar, composer, transcript) rather than only scored.
+		new PerformanceObserver((l) => {
+			for (const e of l.getEntries()) {
+				if (P.shifts.length >= 500) break;
+				const node = e.sources?.[0]?.node;
+				const el = node && node.nodeType === 1 ? node : node?.parentElement;
+				const name = el ? (el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') +
+					(typeof el.className === 'string' && el.className ? '.' + el.className.trim().split(/\s+/).slice(0, 2).join('.') : '')) : '';
+				P.shifts.push([Math.round(e.startTime), +e.value.toFixed(5), e.hadRecentInput ? 1 : 0, name]);
+			}
+		}).observe({ type: 'layout-shift', buffered: true });
+	} catch { /* unsupported */ }
 	try {
 		new PerformanceObserver((l) => {
 			for (const e of l.getEntries()) P.longtasks.push([Math.round(e.startTime), Math.round(e.duration)]);
@@ -276,6 +290,7 @@ export async function collect(page) {
 			paints: { ...P.paints },
 			lcp: P.lcp,
 			longtasks: P.longtasks.slice(),
+			shifts: P.shifts.slice(),
 			nav: nav ? {
 				ttfb: Math.round(nav.responseStart),
 				dcl: Math.round(nav.domContentLoadedEventEnd),

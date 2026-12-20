@@ -59,8 +59,8 @@ This release does not automatically delete local operation history or cloud data
 
 ## Desktop startup and recovery
 
-Desktop keeps its startup screen open while its worker checks account admission,
-refreshes known peer addresses, and exchanges updates with paired workers. This
+An already-joined desktop worker opens saved data at once and syncs with paired
+workers in the background; enrollment and first-copy checks still run first. This
 also happens when desktop attaches to a worker that is already running. Each
 reachable peer is read through the watermark advertised at the start of the
 exchange, including additional operation pages or a verified state snapshot.

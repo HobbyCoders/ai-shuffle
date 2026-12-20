@@ -9,19 +9,8 @@ salt/KDF/Fernet primitives the script imports from app.core.encryption.
 
 import base64
 
-from cryptography.fernet import Fernet
-
-
-SALT = b"\x00" * 32  # fixed salt; the real one comes from the DB, irrelevant here
-
-
-def _encrypt(key: bytes, plaintext: str) -> str:
-    enc = Fernet(key).encrypt(plaintext.encode())
-    return f"enc:{base64.b64encode(enc).decode()}"
-
 
 class TestRekeyModuleImports:
-
 
     def test_server_probe_returns_none_when_nothing_listening(self, monkeypatch):
         """With no server, the probe reports clear (None)."""

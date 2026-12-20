@@ -20,7 +20,7 @@ import logging
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Depends, Request, status
 
@@ -28,6 +28,7 @@ from app.core.config import settings
 from app.core.detached_tasks import spawn_detached
 from app.core.git_service import classify_clone_url, git_service
 from app.core.git_base_diff import BaseReviewUnavailable
+from app.core.git_diff_ops import diff_totals
 from app.core.scrub import redact_url_credentials, strip_url_userinfo
 from app.db import database
 from app.db.async_database import run_sync
@@ -38,7 +39,7 @@ from app.api.common import check_project_access, is_path_served
 # Import from sub-modules
 from app.api.git_helpers import (
     run_git,
-    _coalescer,
+    shared_git_read,
     get_project_path,
     get_working_dir_async,
     get_session_review_working_dir_async,
@@ -105,6 +106,17 @@ from app.api.schemas.git import (  # noqa: E402
 # Endpoints
 # =============================================================================
 
+def _repo_record(working_dir: str, project_id: str):
+    return ensure_git_repository_record(project_id, working_dir)
+
+
+def _status_scope(working_dir: str):
+    from app.api.git_owner import _enclosing_repository, _is_plain_project_folder
+
+    plain = _is_plain_project_folder(working_dir)
+    return plain, None if plain else _enclosing_repository(working_dir)
+
+
 @router.get("/status", response_model=GitStatusResponse)
 @session_git_action
 async def get_git_status(
@@ -134,13 +146,9 @@ async def get_git_status(
         if working_dir is None:
             raise HTTPException(409, "This project has no local checkout. Restore it or select a worker with a checkout.")
 
-    # Check the filesystem before native status: an already-open native repo
-    # handle can outlive a permission change to .git. Never hide that failure
-    # behind either a cached success or a false non-repository answer.
-    from app.api.git_owner import _enclosing_repository, _is_plain_project_folder
+    # Check permissions and nesting on each poll, even before serving a cached status.
     try:
-        plain_folder = await run_git(_is_plain_project_folder, working_dir)
-        enclosing = None if plain_folder else await run_git(_enclosing_repository, working_dir)
+        plain_folder, enclosing = await shared_git_read(_status_scope, working_dir)
     except (OSError, subprocess.SubprocessError) as exc:
         raise checkout_probe_error(exc) from exc
     if plain_folder:
@@ -154,10 +162,7 @@ async def get_git_status(
         return GitStatusResponse(is_git_repo=True, enclosing_repository_root=enclosing,
                                  mutations_blocked=True)
 
-    # Coalesced: concurrent polls for the same dir share one in-flight call
-    status_data = await _coalescer.get_or_run(
-        f"status:{working_dir}", git_service.get_status, working_dir
-    )
+    status_data = await shared_git_read(git_service.get_status, working_dir)
     if not status_data.get("is_git_repo", False):
         raise HTTPException(503, "Git could not read the checkout's repository status. Check its Git metadata and access permissions.")
 
@@ -167,17 +172,13 @@ async def get_git_status(
         for s in status_data.get("staged", [])
     ]
 
-    # Ensure repository record exists and get additional info.
-    # The record is cached (60s TTL); check the cache FIRST so a hit never
-    # submits a GitPool job. /git/status is polled every ~2s per active session,
-    # so submitting on every poll (even a cache hit) needlessly burned a queue
-    # slot on the 4-worker pool. Only a genuine cache miss touches the executor.
+    # A cached repository record needs no GitPool slot.
     repo = peek_repo_record_cache(project_id)
     if repo is _CACHE_MISS:
-        repo = await run_git(ensure_git_repository_record, project_id, working_dir)
+        repo = await shared_git_read(_repo_record, working_dir, project_id)
 
     from app.core.git_activity import git_target_mutations_blocked
-    blocked = await run_git(git_target_mutations_blocked, project_id, working_dir)
+    blocked = await run_sync(git_target_mutations_blocked, project_id, working_dir)
     return GitStatusResponse(
         mutations_blocked=blocked,
         is_git_repo=status_data.get("is_git_repo", False),
@@ -500,6 +501,13 @@ async def clone_repository(
     )
 
 
+def _branch_inventory(working_dir: str, include_remote: bool):
+    if not git_service.is_git_repo(working_dir):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Project is not a git repository")
+    branches = git_service.list_branches(working_dir, include_remote=include_remote)
+    return branches, git_service.get_current_branch(working_dir)
+
+
 @router.get("/branches", response_model=BranchListResponse)
 @session_git_action
 async def list_branches(
@@ -521,16 +529,7 @@ async def list_branches(
     check_project_access(request, project_id)
     working_dir = await get_working_dir_async(project_id, worktree_id, session_id)
 
-    if not await run_git(git_service.is_git_repo, working_dir):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Project is not a git repository"
-        )
-
-    # Get branches directly from git CLI
-    branches_list = await run_git(git_service.list_branches, working_dir, include_remote=include_remote)
-    current_branch = await run_git(git_service.get_current_branch, working_dir)
-    branch_data = {"branches": branches_list, "current_branch": current_branch}
+    branches, current_branch = await shared_git_read(_branch_inventory, working_dir, include_remote)
 
     # Enrich with worktree associations from database. The repo lookup and its
     # worktree fan-out are a contiguous read pair — one hop, not two.
@@ -561,12 +560,12 @@ async def list_branches(
             has_worktree=b["name"] in worktree_branch_map,
             worktree_id=worktree_branch_map.get(b["name"])
         )
-        for b in branch_data.get("branches", [])
+        for b in branches
     ]
 
     return BranchListResponse(
         branches=branch_infos,
-        current_branch=branch_data.get("current_branch")
+        current_branch=current_branch
     )
 
 
@@ -913,19 +912,8 @@ async def get_diff_stats(
         if working_dir is None:
             return DiffStatsResponse(additions=0, deletions=0, files_changed=0)
 
-    # get_diff_stats handles non-git-repo gracefully (returns zeros),
-    # so skip the separate is_git_repo check to avoid an extra subprocess call.
-    # Coalesced: concurrent polls share one in-flight call.
-    stats = await _coalescer.get_or_run(
-        f"diff_stats:{working_dir}:{include_unstaged}",
-        git_service.get_diff_stats, working_dir, include_unstaged,
-    )
-
-    return DiffStatsResponse(
-        additions=stats.get("additions", 0),
-        deletions=stats.get("deletions", 0),
-        files_changed=stats.get("files_changed", 0),
-    )
+    rows = await shared_git_read(git_service.get_per_file_diff_stats, working_dir, include_unstaged)
+    return DiffStatsResponse(**diff_totals(rows))
 
 
 # =============================================================================
@@ -962,99 +950,44 @@ async def get_changed_files(
             raise HTTPException(409, str(exc)) from exc
     working_dir = await get_working_dir_async(project_id, worktree_id, session_id)
 
-    # Fetch status and per-file stats in parallel via the thread pool
     git_status, per_file_stats = await asyncio.gather(
-        _coalescer.get_or_run(
-            f"status:{working_dir}",
-            git_service.get_status, working_dir,
-        ),
-        _coalescer.get_or_run(
-            f"per_file_diff:{working_dir}",
-            git_service.get_per_file_diff_stats, working_dir,
-        ),
+        shared_git_read(git_service.get_status, working_dir),
+        shared_git_read(git_service.get_per_file_diff_stats, working_dir, True),
     )
 
     if not git_status.get("is_git_repo"):
         return ChangedFilesResponse(files=[])
 
-    # Build a lookup from per-file stats: file -> {additions, deletions, is_binary}
-    stats_by_file: Dict[str, Dict[str, Any]] = {}
-    for entry in per_file_stats:
-        fname = entry["file"]
-        # Merge staged and unstaged stats for the same file
-        if fname in stats_by_file:
-            stats_by_file[fname]["additions"] += entry["additions"]
-            stats_by_file[fname]["deletions"] += entry["deletions"]
-            stats_by_file[fname]["is_binary"] = (
-                stats_by_file[fname]["is_binary"] or entry["is_binary"]
-            )
-        else:
-            stats_by_file[fname] = {
-                "additions": entry["additions"],
-                "deletions": entry["deletions"],
-                "is_binary": entry["is_binary"],
-            }
+    # Preserve one row per status category, with both sides of the index
+    # merged for each path. The numstat snapshot is shared; never mutate it.
+    stats_by_file: dict[str, dict] = {}
+    for row in per_file_stats:
+        stats = stats_by_file.setdefault(row["file"], {"additions": 0, "deletions": 0, "is_binary": False})
+        stats["additions"] += row["additions"]
+        stats["deletions"] += row["deletions"]
+        stats["is_binary"] |= row["is_binary"]
 
-    files: List[FileChangeInfo] = []
-    total_add = 0
-    total_del = 0
+    def tracked(path, code, category):
+        return FileChangeInfo(file=path, status=code, category=category, **stats_by_file.get(path, {}))
 
-    # Conflicts
-    for fname in git_status.get("conflicts", []):
-        fstats = stats_by_file.get(fname, {})
-        add = fstats.get("additions", 0)
-        dele = fstats.get("deletions", 0)
-        total_add += add
-        total_del += dele
-        files.append(FileChangeInfo(
-            file=fname, status="U", category="conflict",
-            additions=add, deletions=dele,
-            is_binary=fstats.get("is_binary", False),
-        ))
-
-    # Staged files
+    files = [tracked(path, "U", "conflict") for path in git_status.get("conflicts", [])]
     for entry in git_status.get("staged", []):
-        fname = entry["file"] if isinstance(entry, dict) else entry
-        file_status = entry.get("status", "M") if isinstance(entry, dict) else "M"
-        fstats = stats_by_file.get(fname, {})
-        add = fstats.get("additions", 0)
-        dele = fstats.get("deletions", 0)
-        total_add += add
-        total_del += dele
-        files.append(FileChangeInfo(
-            file=fname, status=file_status, category="staged",
-            additions=add, deletions=dele,
-            is_binary=fstats.get("is_binary", False),
-        ))
+        if isinstance(entry, dict):
+            files.append(tracked(entry["file"], entry.get("status", "M"), "staged"))
+        else:
+            files.append(tracked(entry, "M", "staged"))
+    files.extend(tracked(path, "M", "modified") for path in git_status.get("modified", []))
 
-    # Modified (unstaged)
-    for fname in git_status.get("modified", []):
-        fstats = stats_by_file.get(fname, {})
-        add = fstats.get("additions", 0)
-        dele = fstats.get("deletions", 0)
-        total_add += add
-        total_del += dele
-        files.append(FileChangeInfo(
-            file=fname, status="M", category="modified",
-            additions=add, deletions=dele,
-            is_binary=fstats.get("is_binary", False),
-        ))
-
-    # Untracked. Status lists a new directory as one "dir/" entry; this panel
-    # shows (and diffs) each file, so only it pays for the expansion.
+    # Only the panel needs the contents of untracked directories.
     untracked = git_status.get("untracked", [])
     if any(entry.endswith("/") for entry in untracked):
-        untracked = await run_git(git_service.expand_untracked_dirs, working_dir, untracked)
-    for fname in untracked:
-        files.append(FileChangeInfo(
-            file=fname, status="?", category="untracked",
-            additions=0, deletions=0, is_binary=False,
-        ))
+        untracked = await shared_git_read(git_service.expand_untracked_dirs, working_dir, tuple(untracked))
+    files.extend(FileChangeInfo(file=path, status="?", category="untracked") for path in untracked)
 
     return ChangedFilesResponse(
         files=files,
-        total_additions=total_add,
-        total_deletions=total_del,
+        total_additions=sum(f.additions for f in files),
+        total_deletions=sum(f.deletions for f in files),
     )
 
 

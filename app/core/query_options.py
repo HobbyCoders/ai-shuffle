@@ -15,6 +15,7 @@ import contextlib
 import contextvars
 import hashlib
 import logging
+import threading
 import time
 from pathlib import Path
 from functools import partial
@@ -141,6 +142,28 @@ def time_options_build():
             yield timing
         finally:
             _options_timing.reset(token)
+
+
+def _start_turn_prewarms() -> None:
+    """Start the per-process probes this turn will read later, so they overlap
+    the build instead of following it. Never blocks; never raises.
+
+    - The connect's "# Workspace facts" card needs the pytest probe (a 0.3 s
+      spawn on a worker whose interpreter lacks pytest), once per process.
+    - The ``stamps`` phase reads the gh signal; an expired or empty answer
+      starts refreshing now (no-op while it is fresh).
+    """
+    try:
+        from app.core import environment
+        from app.core.auth import prefetch_github_auth
+
+        if environment.pytest_probe_pending():
+            threading.Thread(
+                target=environment.prewarm_pytest_probe, name="pytest-probe-prewarm", daemon=True,
+            ).start()
+        prefetch_github_auth()
+    except Exception:  # noqa: BLE001 — a warm-up never fails a turn
+        logger.debug("turn prewarm failed", exc_info=True)
 
 
 def _build_phase(phase: str) -> None:
@@ -1164,6 +1187,7 @@ def build_options_from_profile(
     """
     config = profile["config"]
     overrides = overrides or {}
+    _start_turn_prewarms()
 
     # Determine the working directory. Priority order:
     # 1. Override cwd (explicit worktree path from agent engine)
@@ -1481,6 +1505,12 @@ def build_options_from_profile(
 
         if override_append:
             final_system_prompt += "\n\n" + override_append
+
+    # Keep the exact boundary between the selected chat persona and the
+    # app-owned blocks appended below. A desktop turn can use its own persona
+    # on a pooled session without losing the owner's or host's restrictions.
+    profile_prefix = (final_system_prompt.get("append", "") if isinstance(final_system_prompt, dict)
+                      else final_system_prompt).strip()
 
     # SDK AgentDefinitions are retired: the CLI's native Task/Agent/Workflow
     # tools are banned on the delegated leg (harness_adapter passes
@@ -2470,6 +2500,7 @@ def build_options_from_profile(
     from app.core import claude_auth_mode
 
     options.aih_claude_auth_fingerprint = claude_auth_mode.spawn_fingerprint() if not provider_id else None
+    _build_part("auth_fingerprint")
     # ``ai-tools`` owns a persistent Node worker whose FAL_KEY is fixed at
     # spawn. Force a fresh pooled session when the configured credential moves
     # absent → set, rotates, or is removed; the fingerprint contains no secret.
@@ -2499,7 +2530,14 @@ def build_options_from_profile(
     # fluid id at connect time at all.
     options.aih_session_id = session_id
     options.aih_worker_run = _is_worker_run(session_id)
+    _build_part("worker_run")
     options.aih_profile_id = profile.get("id")
+    if computer_use_enabled and "computer-use" in mcp_servers_dict:
+        from app.core.pc_surface import host_instructions
+
+        options.aih_pc_instructions = host_instructions(
+            final_system_prompt, profile_prefix, security_instructions, override_append,
+        )
     options.aih_assistant_proactive = assistant_proactive
     options.aih_assistant_scope = assistant_scope
     # Durable turn provenance must also survive SDK option rebuilding.
@@ -2518,15 +2556,24 @@ def build_options_from_profile(
     # "# GitHub" section — without it the model reconstructs PR/CI state from
     # raw git plumbing or asks the user for something gh would just answer.
     # Cached behind a TTL: the underlying check runs `gh auth status`, and a
-    # subprocess per turn is not a price the prompt builder should pay. Inert
+    # subprocess per turn is not a price the prompt builder should pay. An
+    # expired True is used while it refreshes in the background (turn entry
+    # starts that refresh): watch turns arrive past the TTL and each waited
+    # 0.7-1.4 s here for gh. An expired False waits for the (cheap) probe, so a
+    # sign-in outside the app is not frozen out of a new chat's prompt; the
+    # pooled adapter keeps its first prompt for the session. The reverse case
+    # (signed out of gh outside the app while a stale True is served) is
+    # accepted: the 300 s positive TTL already allows it, the in-app sign-out
+    # updates the cache at once, and the section grants no permission. Inert
     # on the delegated leg, whose CLI already knows its own environment.
     try:
         from app.core.auth import is_github_authenticated_cached
 
-        options.aih_github_connected = is_github_authenticated_cached()
+        options.aih_github_connected = is_github_authenticated_cached(stale_ok=True)
     except Exception:  # noqa: BLE001 — a prompt section is never a blocker
         logger.warning("could not resolve gh connectivity", exc_info=True)
         options.aih_github_connected = False
+    _build_part("github")
     # The app turn source (user, unpark, wakeup, ...). The fluid adapter
     # records it on the turn's TurnStarted event; inert elsewhere.
     options.aih_turn_source = overrides.get("turn_source")

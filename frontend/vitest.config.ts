@@ -3,6 +3,7 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { fileURLToPath } from 'node:url';
 import { appVersion } from './app-version.js';
 import { svelteOptions } from './svelte-options.js';
+import { lucideIcons } from './scripts/vitest-lucide-icons.js';
 
 const lib = fileURLToPath(new URL('./src/lib', import.meta.url));
 const stubs = fileURLToPath(new URL('./src/lib/test-stubs', import.meta.url));
@@ -19,6 +20,7 @@ const FULL_RUN_TRIGGERS = [
 	'**/app-version.js',
 	'**/src/lib/test-stubs/**',
 	'**/scripts/vitest-changed.mjs',
+	'**/scripts/vitest-lucide-icons.js',
 	'**/.github/workflows/ci-frontend.yml'
 ];
 
@@ -26,7 +28,8 @@ export default defineConfig({
 	// Keep generated caches local when dependencies are shared by worktrees.
 	cacheDir: '.svelte-kit/vitest-cache',
 	// SvelteKit 3 has no svelte.config.js for the plugin to find: pass the options.
-	plugins: [svelte({ ...svelteOptions, hot: !process.env.VITEST })],
+	// Each test file loads only the lucide icons it names (see the plugin).
+	plugins: [lucideIcons(), svelte({ ...svelteOptions, hot: !process.env.VITEST })],
 	define: {
 		__APP_VERSION__: JSON.stringify(appVersion)
 	},

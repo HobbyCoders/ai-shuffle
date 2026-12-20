@@ -49,6 +49,7 @@ from app.api.auth import require_auth
 from app.api.common import check_project_access
 from app.api.git_helpers import (
     run_git,
+    shared_git_read,
     get_working_dir_async,
     stage_and_commit,
 )
@@ -1463,7 +1464,7 @@ async def get_pr_state(
     # off the GitPool; anything else is one GitPool job (branch + root check).
     proven = await asyncio.to_thread(_proven_checkout_branch, working_dir)
     if proven is _UNPROVEN:
-        proven = await run_git(_prove_checkout_branch, working_dir)
+        proven = await shared_git_read(_prove_checkout_branch, working_dir, runner=run_git)
     branch, identity = proven
     if not branch:
         return PrStateResponse(current_branch=None, has_github=False, open_pr=None)

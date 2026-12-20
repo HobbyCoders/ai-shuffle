@@ -229,6 +229,10 @@ async def enforce(now=None):
         log.exception("Assistant limits: could not collect the spend of jobs on other workers")
         observed = []
     try:
+        # Remote booking above is unconditional. Only the stop plans need
+        # today's spend, and neither can act without a turn to interrupt.
+        if not observed and not await run_sync(accounting.has_live_turns):
+            return
         state, stops = await run_sync(accounting.plan, now)
         remote = await run_sync(accounting.plan_remote, state, observed)
     except Exception:

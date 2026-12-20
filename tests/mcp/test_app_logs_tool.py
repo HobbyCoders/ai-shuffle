@@ -10,29 +10,14 @@ a browser through a Cloudflare login to read them.
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
 
 import pytest
 
-from tests.mcp.tool_helpers import tool_result_json
+from tests.mcp.tool_helpers import builtin_tools_by_name, tool_result_json
 
 
 def _handlers(session_id="session-logs"):
-    import app.mcp.inproc as sdk
-
-    from app.mcp import builtin_tools
-
-    captured = {}
-    real_create = sdk.create_tool_server
-
-    def _spy(name, version, tools):
-        captured["tools"] = tools
-        return real_create(name=name, version=version, tools=tools)
-
-    with patch.object(sdk, "create_tool_server", side_effect=_spy):
-        builtin_tools.create_builtin_tools_server(session_id=session_id, is_admin=True)
-
-    return {tool.name: tool for tool in captured["tools"]}
+    return builtin_tools_by_name(session_id, is_admin=True)
 
 
 def _get(**args):

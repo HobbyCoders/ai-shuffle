@@ -158,8 +158,3 @@ export function duplicateAgentName(name: string, taken: Iterable<string> = []): 
 	for (let n = 2; used.has(copy); n += 1) copy = fit(` copy ${n}`);
 	return copy;
 }
-
-/** "1 tool", "3 tools". */
-export function plural(n: number, word: string): string {
-	return `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
-}

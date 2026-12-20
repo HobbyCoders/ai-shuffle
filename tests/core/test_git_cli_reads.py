@@ -314,6 +314,13 @@ def test_diff_stats_staged_unstaged_and_binary(svc, repo):
     assert staged_only == {"additions": 1, "deletions": 0, "files_changed": 1}
 
 
+def test_diff_stats_follow_outside_edits_without_app_invalidation(svc, repo):
+    write(repo / "mod.txt", "one\ntwo\n")
+    assert svc.get_diff_stats(str(repo))["additions"] == 1
+    write(repo / "mod.txt", "one\ntwo\nthree\n")
+    assert svc.get_per_file_diff_stats(str(repo))[0]["additions"] == 2
+
+
 def test_per_file_stats_split_staged_and_flag_binary(svc, repo):
     write(repo / "mod.txt", "one\ntwo\n")
     git(repo, "add", "mod.txt")

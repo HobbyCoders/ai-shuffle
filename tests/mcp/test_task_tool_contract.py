@@ -2,30 +2,14 @@
 
 import asyncio
 import json
-from unittest.mock import patch
+
+from tests.mcp.tool_helpers import builtin_tools_by_name
 
 
 def _task_handler(*, profile_id: str, provider_id: str | None = None):
-    import app.mcp.inproc as sdk
-
-    from app.mcp import builtin_tools
-
-    captured = {}
-    real_create = sdk.create_tool_server
-
-    def _spy(name, version, tools):
-        captured["tools"] = tools
-        return real_create(name=name, version=version, tools=tools)
-
-    with patch.object(sdk, "create_tool_server", side_effect=_spy):
-        builtin_tools.create_builtin_tools_server(
-            session_id="session-parent",
-            profile_id=profile_id,
-            provider_id=provider_id,
-        )
-
-    tools = {tool.name: tool for tool in captured["tools"]}
-    return tools["Task"].handler
+    return builtin_tools_by_name(
+        "session-parent", profile_id=profile_id, provider_id=provider_id
+    )["Task"].handler
 
 
 def test_task_mcp_preserves_structured_error_and_machine_error_status(

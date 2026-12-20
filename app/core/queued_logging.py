@@ -45,11 +45,10 @@ class QueuedHandler(logging.Handler):
         reported = 0
         try:
             while not self._stopping.is_set() or not self.queue.empty():
+                record = self.queue.get()
                 try:
-                    record = self.queue.get(timeout=0.1)
-                except queue.Empty:
-                    continue
-                try:
+                    if record is None:  # close() woke an idle consumer
+                        continue
                     if isinstance(record, threading.Event):
                         self.sink.flush()
                         record.set()
@@ -71,7 +70,7 @@ class QueuedHandler(logging.Handler):
             self.sink.close()
 
     def flush(self) -> None:
-        if not hasattr(self, "_thread") or not self._thread.is_alive():
+        if not hasattr(self, "_thread") or self._stopping.is_set() or not self._thread.is_alive():
             return
         if threading.current_thread() is self._thread:
             return
@@ -88,7 +87,12 @@ class QueuedHandler(logging.Handler):
         # consumer observes a stopped, empty queue. Never take the sink lock.
         self.acquire()
         try:
-            self._stopping.set()
+            if not self._stopping.is_set():
+                self._stopping.set()
+                try:
+                    self.queue.put_nowait(None)
+                except queue.Full:
+                    pass  # Already awake; drains the queue before exiting.
         finally:
             self.release()
         if threading.current_thread() is not self._thread:

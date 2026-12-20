@@ -376,10 +376,6 @@ export class BrowserManager {
     return page;
   }
 
-  isReconnecting(): boolean {
-    return this.reconnecting;
-  }
-
   /** Close only the pages this process opened; leave the browser/profile alone. */
   async cleanup(): Promise<void> {
     this.closed = true;

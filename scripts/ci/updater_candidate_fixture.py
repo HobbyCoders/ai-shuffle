@@ -111,7 +111,7 @@ def wait_for_service():
                 and status.get("phase") not in ("checking", "downloading")
                 and (status.get("checked_at") is not None or status.get("error") is not None)):
             return
-        time.sleep(1)
+        time.sleep(0.25)
     raise TimeoutError("Resident updater did not complete its first service pass")
 
 
@@ -260,7 +260,7 @@ def wait_for(mode):
                 return
         if state.get("blocked") or revision in state.get("failed", []):
             raise AssertionError("Candidate update failed or blocked")
-        time.sleep(1)
+        time.sleep(0.5)
     raise TimeoutError("Candidate updater lifecycle did not complete")
 
 

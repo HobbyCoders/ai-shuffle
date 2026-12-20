@@ -319,29 +319,6 @@ def test_plugin_skills_and_commands_join_discovery(tmp_path, monkeypatch) -> Non
 # ─── NativeLoop seam ─────────────────────────────────────────────────────────
 
 
-def _loop(cwd, *, mcp_servers=None):
-    from fluid.engine.native import NativeLoop
-    from fluid.providers.base import ProviderCaps
-    from fluid.store.base import MemoryStore
-    from fluid.tools.registry import ToolCtx
-
-    class _Provider:
-        name = "anthropic"
-        caps = ProviderCaps()
-
-        async def stream(self, request):  # pragma: no cover - never streamed
-            if False:
-                yield None
-
-    return NativeLoop(
-        provider=_Provider(),
-        store=MemoryStore(),
-        model="m",
-        ctx=ToolCtx(cwd=str(cwd)),
-        mcp_servers=mcp_servers,
-    )
-
-
 def test_native_loop_never_reads_provider_settings(tmp_path, monkeypatch) -> None:
     from fluid.engine.native import NativeLoop
     from fluid.providers.base import ProviderCaps

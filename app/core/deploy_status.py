@@ -288,7 +288,7 @@ async def _peer_row(peer: Dict[str, Any]) -> Dict[str, Any]:
         return row
     try:
         from app.core import update_workers
-        state = await update_workers._peer_status_for(peer["device_id"], fresh=False)
+        state = await update_workers._peer_status_for(peer["device_id"], fresh=True)
     except Exception:  # noqa: BLE001
         state = {"phase": "unknown"}
     row["revision"] = _revision(state.get("revision")) or _revision(state.get("running_version"))

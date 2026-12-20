@@ -186,21 +186,6 @@ describe('streamingSplit on the sanitized DOM (#1627)', () => {
 		check(doc, 'the whole text');
 	});
 
-	// Closed tags, plain or not, and bogus closing forms of void tags: the
-	// split may move past the plain ones, never past the rest (#1627 review).
-	const closed = [
-		'<b>x</b>', '<B>x</B>', '<a href="/d">x</a>', '<a href="/d">x</a >', '<code>x</code>', '<kbd>x</kbd>',
-		'<b><i>x</b></i>', '<span>x', '</b>', '<style>x</style>', '<script>x</script>', '<textarea>x</textarea>',
-		'<title>x</title>', '<xmp>x</xmp>', '<iframe>x</iframe>', '<pre>x</pre>', '<!-- x -->', '<br>', '<br/>',
-		'<wbr>', '<hr>', '<img src="/a.png">', '</hr>', '</wbr>', '</br>', '<hr-foo>', '<hr foo>',
-		'<a href="/d" title="x>y">x</a>', "<a title='a<b'>x</a>", '<a href=/d hidden>x</a>', '<a\nhref="/d">x</a>',
-		'<a title="x>y', '<a href="/d" title="a"b">x</a>', '<!-- a > b -->', '`<style>`', '<b title="<i>">x</b>'
-	];
-	const closedCases = closed.flatMap((tag) => [
-		[`inline ${tag}`, `Zero.\n\nIntro ${tag} more\n\n${media}\n\n<title style="display:block">Visible</title>\n\nend`],
-		[`block ${tag}`, `Zero.\n\nOne.\n\n${tag}\n\n<title style="display:block">Visible caption</title>\n\n${media}`]
-	]);
-
 	it('keeps a title after a bogus </hr> or </wbr> visible while streaming (#1627 review)', () => {
 		for (const tag of ['</hr>', '</wbr>']) {
 			const text = `Zero.\n\nOne.\n\n${tag}\n\n<title style="display:block">Visible caption</title>\n\nTail.`;

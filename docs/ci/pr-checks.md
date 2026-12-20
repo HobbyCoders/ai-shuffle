@@ -49,7 +49,8 @@ draft skips. Which of them a run starts depends on the files the change touches
 - `ci-frontend.yml`: four full frontend Vitest shards, production build (including
   mobile postbuild), frontend/mobile typechecks, mobile tests, contracts/docs/audit,
   tools/WebCrypto vectors, Browser MCP, `Select UI journeys` with the
-  `UI journeys (N/4)` shards it starts, and `Visual regression (4 viewports)`
+  `UI journeys (N/8)` shards it starts, the `Phone app journeys (N)` shards,
+  and `Visual regression (4 viewports)`
   run in parallel. The stable `JavaScript package checks` aggregate requires
   every branch to succeed (the journeys may be skipped only when the selection
   succeeded and chose none), so the selected journeys and the visual comparison
@@ -57,7 +58,7 @@ draft skips. Which of them a run starts depends on the files the change touches
   [UI journeys and visual regression](#ui-journeys-and-visual-regression)).
 - `desktop.yml`: desktop typecheck and unit tests; packaging stays manual.
 - `desktop-source-checks.yml`: source-update protocol regressions.
-- `windows-suite.yml`: three native desktop shards on PRs, with a fail-closed
+- `windows-suite.yml`: four native desktop shards on PRs, with a fail-closed
   `Windows desktop` aggregate. Source-update recovery cases share an isolated
   fixture across nine duration-balanced files. Actual executed-file inventories
   must form an exact disjoint union; the aggregate reports runtime test counts
@@ -78,9 +79,11 @@ draft skips. Which of them a run starts depends on the files the change touches
   PostgreSQL failure, identity and inherited environment), `Container checks
   (updater)` (the synthetic signed source update and its controlled restart)
   and `Container checks (install)` (Compose configuration, agent isolation and
-  the buyer compose file). The gate requires all three. Pull requests read
-  main's cache and do not write it; main and the daily run write it. The
-  release workflows still run both phases of `verify_container_postgres.py`
+  the buyer compose file). The gate requires all three. Each group builds with
+  the engine's own builder on the containerd image store, so the image needs no
+  export and reload. Pull requests read main's cache and do not write it; main
+  and the daily run write it, and a failed cache write does not fail the check.
+  The release workflows still run both phases of `verify_container_postgres.py`
   (lifecycle and updater) in one job.
 - `ci-android-minified.yml`: build the R8/resource-shrunk Play release bundle and
   test the non-debuggable `releaseSmoke` variant on API 34/36. Its fixture launcher
@@ -210,7 +213,10 @@ PostgreSQL safety always run in full.
   or writes one, even when it runs every test. Losing a map only makes pull
   requests run every test, so nothing about saving it can fail a run:
   `backend-map` and the shards' upload of their records may fail
-  (`continue-on-error`); the test receipts may not.
+  (`continue-on-error`); the test receipts may not. `backend-map` does not wait
+  for the gate, so before it merges it runs the gate's own file check
+  (`backend_gate.py --files-only`): the shards must have run every test file of
+  the commit, each once, or no map is published.
 - A pull request diffs from the commit the map was recorded on to its own merge
   commit, so what main changed since the map is chosen too, and picks the test
   files that ran a changed function (the rules are in the script's docstring).
@@ -246,7 +252,9 @@ PostgreSQL safety always run in full.
 - When no shard test can reach the change, no shard runs (`none`).
 - `scripts/ci/backend_gate.py` checks one receipt from each chosen shard, each
   naming the same selection and shard count; only a pull request may choose
-  fewer than every test. Main runs every test after the merge and gates the
+  fewer than every test. For a selection it recomputes the chooser's `files-`
+  digest over the files the receipts ran, so shards started with fewer files
+  than were chosen fail the gate even when they agree with each other. Main runs every test after the merge and gates the
   nightly, so a test the map missed fails there, before anything ships.
 
 The file lists are what makes a skip safe, and they have limits:
@@ -480,7 +488,7 @@ secrets; workflow-default permissions are `contents: read`, using only
 standard free hosted runners. Only the `CI` job can cancel the run
 (`actions: write`) and write issues, for the non-blocking journey
 reporting step of a push to main (see below). Windows calls select the existing
-three desktop shards, not the separate stable-release portability matrix.
+four desktop shards, not the separate stable-release portability matrix.
 
 | Local `full` stage | Hosted job / reusable workflow |
 | --- | --- |
@@ -500,7 +508,7 @@ three desktop shards, not the separate stable-release portability matrix.
 | full preflight security | `supply-chain` → offline secret scan and identical report-only dependency audit, including source-publisher |
 | android-app (SDK optional) | Explicitly not covered by the reference Linux attestation; remains separate `android.yml` Gradle/native checks |
 
-Additional existing gates are required too: Windows desktop (three shards),
+Additional existing gates are required too: Windows desktop (four shards),
 real browser workspace (three cases + smoke), container lifecycle/buyer install,
 Windows identity, desktop-source protocol checks and, when their files changed,
 the two Android emulator suites. `CI` runs unless
@@ -619,11 +627,28 @@ classifier, skip approval, or reduced-coverage lane.
 Full coverage runs eight `ubuntu-24.04` shards with four xdist workers apiece (one
 per vCPU) and
 `fail-fast: false`, plus serial real boot/schema, checkpoint/crash recovery, Mobile
-PostgreSQL and network migration contracts on a separate runner. Each worker
-partitions the actual unsharded collection using `scripts/ci/backend_shards.py` and
-proves exact union, no duplicates and no empty shard. Workers must agree on the
-collection and assignment. Controllers also verify executed node IDs, then upload
-per-shard receipts, timings and JUnit. The unchanged hermetic exclusions
+PostgreSQL and network migration contracts on a separate runner. A shard collects
+only its own test files (`scripts/ci/backend_shards.py`). Before collection, the
+controller and each worker expand the step's targets into the complete list of
+test files the unsharded run would collect, with its `--ignore` and whole-file
+`--deselect` options applied the way pytest applies them, split that list by
+recorded seconds per file and narrow pytest's arguments to their own part. Each
+worker proves it collected exactly those files, every one without error (a file
+with no test counts), and workers must agree on the list and the split.
+Controllers also verify executed node IDs, then upload per-shard receipts (with
+the shard's file list), timings and JUnit. The gate never takes the shards'
+word for what the complete list is: for a full run it lists the test files
+itself, from its own checkout, which must be the tested commit with `tests/`
+unmodified, using the shard step's own targets, `--ignore` and `--deselect`
+(`FULL_TARGETS`, `IGNORED` and `DESELECTED` in `backend_gate.py`;
+`tests/scripts/test_backend_gate.py` fails if the step says otherwise), and the
+receipts' files must be exactly that list, each file in exactly one shard. A
+directory it cannot read, a directory symlink (pytest would follow one) or a
+test file that is not a regular file fails the list instead of shortening it. Before this, every
+process of every shard collected the whole suite (80-117 s before a hosted
+shard's first test) and then deselected seven eighths of it; collecting only
+its own files about halved a shard's time to its first test in a local
+four-core measurement. The unchanged hermetic exclusions
 still run with their stronger real-environment prerequisites. The legacy dispatch
 input remains accepted; shard parallelism is fixed at four workers, and the
 backend gate refuses a receipt from any other count.
@@ -700,19 +725,24 @@ The stable `Backend tests` gate uses `if: always()` and depends on all shards,
 contracts, security and PostgreSQL. `scripts/ci/backend_gate.py` requires every
 dependency to succeed and all eight successful shard receipts. Failed, cancelled, missing or
 skipped jobs, missing/duplicate receipts, inconsistent collection/partition
-digests, incomplete counts and failed tests without a recorded passing rerun all
+digests, receipts whose files are not the tested commit's test files (or, for a
+pull request's selection, not the chosen files), incomplete counts and failed tests without a recorded passing rerun all
 fail closed. No classifier output can approve
 a skipped job.
 
 `tests/backend-durations.json` is versioned scheduling data, never execution
-authority. Its keys are SHA-256 hashes of node IDs: parametrized IDs can contain
-synthetic credential-scanner fixtures, which must not be republished in the
-manifest. Refresh validates the exact union of raw executed IDs before hashing;
-collection always starts from the actual tests, not the manifest. Unknown/new
-tests receive at least ten seconds or the maximum observed duration, and are
-never dropped. The initial seed is taken once from a complete
-successful PR CI run; subsequent refreshes accept only successful main CI Backend
-runs, downloading fresh artifacts rather than trusting a PR-controlled cache.
+authority: the recorded seconds of each test file, summed from a full run's
+executed node IDs (file names only; parametrized IDs can contain synthetic
+credential-scanner fixtures and are not republished). Refresh validates each
+shard's executed IDs against its receipt and the receipts against the gate
+before summing; the file list always comes from the checkout, not the
+manifest. A new or renamed file the manifest does not know is scheduled as ten
+seconds and is never dropped. The file-level seed (December 2026) came from the
+daily main run 50494792446; subsequent refreshes accept only successful full runs on
+main (a push, the daily schedule or a manual run of `CI`, which calls CI
+Backend), downloading fresh artifacts rather than trusting a PR-controlled cache.
+Refresh when the shards' wall times drift apart: the seed was months old by
+December 2026 and its slowest shard ran half again as long as its fastest.
 Artifacts are named `backend-shard-N-aATTEMPT`; refresh and the aggregate select
 the numerically latest attempt per shard before validating receipts and timings.
 A partial rerun retains earlier evidence only for shards that were not rerun.
@@ -1370,7 +1400,7 @@ and shell overrides on this check, and keeps `contracts` in both the aggregate's
 `needs` and its expected-results list.
 This validates the selection metadata the pull request selection below relies on.
 
-`Select UI journeys` (`python3 -m scripts.devloop.ci matrix --shards 4`) decides
+`Select UI journeys` (`python3 -m scripts.devloop.ci matrix --shards 8`) decides
 what a run needs and prints three outputs: `only` (`*` for every journey, else
 the journey names), `shards` (the shard numbers that got a file) and `key`
 (`all`, or a hash of the selected names, which names the selection in a pass
@@ -1418,18 +1448,18 @@ each repeats the same split with `--only`. With an empty selection the
 success in every other case. A regression in a journey the pull request did
 not select is caught by the run on main before the nightly is published.
 
-`UI journeys (N/4)`: each shard installs the Python and JavaScript
+`UI journeys (N/8)`: each shard installs the Python and JavaScript
 dependencies (pip/npm caches) and Chromium (browser-mcp's pinned
 playwright-core build and its OS packages, both cached), builds and stamps the
 desktop UI, then runs
-`python -m scripts.devloop.ci journeys --shard N/4 --only <selection> --retry-failures`. That starts a fresh dev
+`python -m scripts.devloop.ci journeys --shard N/8 --only <selection> --retry-failures`. That starts a fresh dev
 instance (`python -m scripts.devloop up --ci`: real app, its own throwaway
 PostgreSQL 16 from the runner's `/usr/lib/postgresql/16/bin`, seed data, the
 scripted fake AI, loopback only), waits for its ready line and `status`, runs
 the shard's `frontend/tests/journeys/*.journey.mjs` files in Chromium, then
-`down`. The plan step splits the selected journey files across the four shards by
+`down`. The plan step splits the selected journey files across the eight shards by
 measured hosted runtime, longest first, each file exactly once
-(`python -m scripts.devloop.ci plan --shards 4 --only <selection>`). On a pull
+(`python -m scripts.devloop.ci plan --shards 8 --only <selection>`). On a pull
 request only, the plan job also splits a heavy file into parts of about 2.5
 minutes (`name.journey.mjs#k/n`, every n-th case from k) while that shortens the
 longest shard and no shard holds two parts of one file. It lists each split
@@ -1452,20 +1482,30 @@ job log and step summary (excluding instance setup/teardown); stdout remains
 the JSON partition consumed by the workflow. A shard with no file stops after
 the plan, and a plan with no journey file at all fails.
 
-Four free standard-runner shards run the whole suite: 69 journey files, 115
-cases and 123 case runs (most cases run once, on desktop at full speed; a case
-adds a phone or throttled run only when the bug it guards needs one). The
+Eight free standard-runner shards run the whole suite: 75 journey files
+(most cases run once, on desktop at full speed; a case adds a phone or
+throttled run only when the bug it guards needs one). The
 planner keeps its bounds: 30 seconds of setup, the full 180-second retry phase
 and 180 seconds of teardown inside the unchanged 1500-second step, plus the
 120-second prediction error allowed by the hosted calibration. The Dec 5 cut
 removed 42 journey files and 454 cases that repeated a unit test, measured
 layout geometry or frame timing, or ran one flow at every viewport and
 throttle. The suite had been 111 files and 1,659 case runs over nineteen shards
-of about 20 minutes each. The weights of the journeys that stayed were scaled
-by their remaining case runs, so they are estimates until the next refresh from
-a green main run: about 1,150 seconds of journeys in total, about 6 step
-minutes on the fullest shard. No file is split any more; a regression test
-still refuses any file estimated above 600 seconds.
+of about 20 minutes each. The weights were refreshed from main's run
+49982794359 (Dec 17, every journey on four shards of 339–417 seconds): about
+1,480 seconds of journeys in total, about 185 seconds on each of the eight
+shards, and the longest file (`watch-confirm`) 163 seconds. A shard also pays
+about two minutes of setup (dependencies, Chromium, the desktop UI build, the
+dev instance), so a run of every journey takes about five minutes per shard.
+Main's runs never split a file; a regression test still refuses any file
+estimated above 600 seconds.
+
+The `Phone app journeys (N)` shards run the phone- and fold-width cases in the
+built phone app. The plan cuts those cases into shards of about 90 estimated
+seconds (each file's measured desktop seconds per case; phone cases run about
+a third slower than that), at most eight: every phone-width case, about 230
+estimated and 300 hosted seconds, makes three shards. Each phone shard builds
+both UIs (about two minutes) before its cases run.
 
 Refresh after journey runtime changes, using one or more recent green
 `ci.yml` run IDs of pushes to main with authenticated `gh`, in a checkout of the runs'

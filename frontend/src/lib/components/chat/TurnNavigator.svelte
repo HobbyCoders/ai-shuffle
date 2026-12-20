@@ -563,28 +563,26 @@
 		-webkit-user-select: none;
 		user-select: none;
 		-webkit-touch-callout: none;
-		--fade-top: 0px;
-		--fade-bottom: 0px;
-		mask-image: linear-gradient(
-			to bottom,
-			transparent 0,
-			#000 var(--fade-top),
-			#000 calc(100% - var(--fade-bottom)),
-			transparent 100%
-		);
+		mask-image: linear-gradient(to bottom, transparent 0, #000 0px, #000 100%, transparent 100%);
 	}
 
 	.turn-rail::-webkit-scrollbar {
 		display: none;
 	}
 
-	/* Fade the edge that has more turns beyond it. */
+	/* Fade the edge that has more turns beyond it. Each state spells out its
+	   mask rather than setting a custom property: custom properties inherit, so
+	   toggling one here restyled every tick of a long history on each scroll. */
 	.turn-rail.can-scroll-up {
-		--fade-top: 24px;
+		mask-image: linear-gradient(to bottom, transparent 0, #000 24px, #000 100%, transparent 100%);
 	}
 
 	.turn-rail.can-scroll-down {
-		--fade-bottom: 24px;
+		mask-image: linear-gradient(to bottom, transparent 0, #000 0px, #000 calc(100% - 24px), transparent 100%);
+	}
+
+	.turn-rail.can-scroll-up.can-scroll-down {
+		mask-image: linear-gradient(to bottom, transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%);
 	}
 
 	.tick {

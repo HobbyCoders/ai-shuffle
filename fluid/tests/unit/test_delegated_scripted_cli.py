@@ -1094,13 +1094,6 @@ async def test_rejected_rate_limit_without_utilization_reaches_the_bus(tmp_path)
         await run.aclose()
 
 
-# ─── Stop while the loop waits on the CLI ───────────────────────────────────
-
-
-def _user_texts(run: Scripted) -> list[str]:
-    return [f["message"]["content"][0]["text"] for f in run.stdin_frames("user")]
-
-
 # ─── A turn the host's storage cut off ──────────────────────────────────────
 
 

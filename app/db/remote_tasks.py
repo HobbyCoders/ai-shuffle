@@ -21,8 +21,8 @@ Two worker-local tables (never replicated):
   acknowledged) or ``refused`` (the parent refused it; not retried).
   ``stop_requested_at`` records that the parent stopped it.
 
-Each function creates its table on first use, so a worker that never runs a
-remote subagent pays nothing at boot.
+Startup creates and upgrades both sides under the database boot lock.
+The delivery and tracking loops must not run migrations on every poll.
 """
 from __future__ import annotations
 
@@ -114,18 +114,22 @@ STOP_INCOMPLETE_NOTICE = "pending_incomplete"
 EXPLICIT_TASK_STOP = "explicit_task_stop_v1"
 
 
+def create_schema(cursor: Any) -> None:
+    """Create the local tracking tables on a fresh database."""
+    cursor.execute(_PARENT_DDL)
+    cursor.execute(_TARGET_DDL)
+    cursor.execute(_NEVER_STARTED_DDL)
+
+
 def init_schema(conn=None) -> None:
+    """Upgrade older installs before admitting work or starting the periodic sweeps."""
     if conn is None:
         with get_db() as connection:
             return init_schema(connection)
     cursor = conn.cursor()
-    cursor.execute(_PARENT_DDL)
-    cursor.execute(_TARGET_DDL)
-    cursor.execute(_NEVER_STARTED_DDL)
-    # This runs on every use, from concurrent threads: two can both see a
-    # column missing, so the ALTER itself must tolerate the other adding it
-    # first (IF NOT EXISTS). The check keeps the ALTER, and the exclusive
-    # table lock it takes, off the path once the column exists.
+    create_schema(cursor)
+    # Avoid an exclusive ALTER lock on upgraded tables. Keep IF NOT EXISTS
+    # for concurrent explicit initializers that both observe a missing column.
     for name in _PARENT_ADDED:
         if not column_exists(cursor, "remote_tasks", name):
             cursor.execute(f"ALTER TABLE remote_tasks ADD COLUMN IF NOT EXISTS {name} TEXT")
@@ -154,7 +158,6 @@ def record_dispatch(*, worker_session_id: str, target_device_id: str, owner_sess
     answer clears it (:func:`note_contact`)."""
     now = utc_now_iso()
     with get_db() as conn:
-        init_schema(conn)
         conn.cursor().execute(
             "INSERT INTO remote_tasks (worker_session_id, target_device_id, owner_session_id, "
             "root_session_id, tool_use_id, mode, label, agent, target_name, created_at, published_base, "
@@ -167,7 +170,6 @@ def record_dispatch(*, worker_session_id: str, target_device_id: str, owner_sess
 def forget_dispatch(worker_session_id: str) -> None:
     """Drop a record whose child provably never started."""
     with get_db() as conn:
-        init_schema(conn)
         conn.cursor().execute(
             "DELETE FROM remote_tasks WHERE worker_session_id=%s AND completion_id IS NULL",
             (worker_session_id,))
@@ -177,7 +179,6 @@ def mark_start_unconfirmed(worker_session_id: str) -> None:
     """The start may or may not have reached the target: track it until the
     target confirms or denies it, and bound its unknown grace."""
     with get_db() as conn:
-        init_schema(conn)
         conn.cursor().execute(
             "UPDATE remote_tasks SET unconfirmed_start_at=COALESCE(unconfirmed_start_at, %s) "
             "WHERE worker_session_id=%s AND completion_id IS NULL",
@@ -186,7 +187,6 @@ def mark_start_unconfirmed(worker_session_id: str) -> None:
 
 def get_dispatch(worker_session_id: str) -> Optional[Dict[str, Any]]:
     with get_db() as conn:
-        init_schema(conn)
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM remote_tasks WHERE worker_session_id=%s", (worker_session_id,))
         return _row(cursor.fetchone())
@@ -196,7 +196,6 @@ def mark_delivered(worker_session_id: str, *, completion_id: str, status: str,
                    report_path: Optional[str]) -> bool:
     """Record the report; False when one was already recorded (a duplicate)."""
     with get_db() as conn:
-        init_schema(conn)
         cursor = conn.cursor()
         cursor.execute(
             "UPDATE remote_tasks SET completion_id=%s, status=%s, report_path=%s, delivered_at=%s "
@@ -208,7 +207,6 @@ def mark_delivered(worker_session_id: str, *, completion_id: str, status: str,
 def tracked_dispatches() -> List[Dict[str, Any]]:
     """Every child sent from here whose report has not arrived yet, oldest first."""
     with get_db() as conn:
-        init_schema(conn)
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM remote_tasks WHERE completion_id IS NULL ORDER BY created_at")
         return [_row(row) for row in cursor.fetchall()]
@@ -224,7 +222,6 @@ def note_contact(target_states: Dict[str, Optional[str]]) -> None:
     """
     now = utc_now_iso()
     with get_db() as conn:
-        init_schema(conn)
         cursor = conn.cursor()
         for worker_session_id, state in target_states.items():
             cursor.execute(
@@ -245,7 +242,6 @@ def note_unreachable(worker_session_ids: List[str]) -> Dict[str, str]:
     now = utc_now_iso()
     since: Dict[str, str] = {}
     with get_db() as conn:
-        init_schema(conn)
         cursor = conn.cursor()
         for worker_session_id in worker_session_ids:
             cursor.execute(
@@ -267,7 +263,6 @@ def claim_offline_notice(worker_session_id: str, *, unknown_start: bool = False)
     Returns the row, or None when there is nothing to notice.
     """
     with get_db() as conn:
-        init_schema(conn)
         cursor = conn.cursor()
         guard = "AND unconfirmed_start_at IS NOT NULL AND target_state='unknown' " if unknown_start else ""
         cursor.execute(
@@ -287,7 +282,6 @@ def close_never_started(worker_session_id: str) -> Optional[Dict[str, Any]]:
     when there is nothing to close.
     """
     with get_db() as conn:
-        init_schema(conn)
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM remote_tasks WHERE worker_session_id=%s AND completion_id IS NULL "
                        "AND unconfirmed_start_at IS NOT NULL", (worker_session_id,))
@@ -304,7 +298,6 @@ def close_never_started(worker_session_id: str) -> Optional[Dict[str, Any]]:
 def unfinished_never_started(worker_session_id: Optional[str] = None) -> List[Dict[str, Any]]:
     """Records closed as never started whose caller may not have been woken yet."""
     with get_db() as conn:
-        init_schema(conn)
         cursor = conn.cursor()
         sql = "SELECT * FROM remote_tasks WHERE completion_id=%s AND delivered_at IS NULL"
         args: tuple = (NEVER_STARTED_COMPLETION,)
@@ -318,7 +311,6 @@ def unfinished_never_started(worker_session_id: Optional[str] = None) -> List[Di
 def finish_never_started(worker_session_id: str) -> None:
     """The caller of a record closed as never started was woken: done."""
     with get_db() as conn:
-        init_schema(conn)
         conn.cursor().execute(
             "UPDATE remote_tasks SET delivered_at=%s WHERE worker_session_id=%s "
             "AND completion_id=%s AND delivered_at IS NULL",
@@ -333,7 +325,6 @@ def noticed_unstopped(session_id: str) -> List[Dict[str, Any]]:
     here (S12). Oldest first.
     """
     with get_db() as conn:
-        init_schema(conn)
         cursor = conn.cursor()
         cursor.execute(
             "SELECT * FROM remote_tasks WHERE completion_id IS NULL "
@@ -354,7 +345,6 @@ def request_stop(worker_session_id: str, reason: str, *, explicit_task_stop: boo
     """
     origin = EXPLICIT_TASK_STOP if explicit_task_stop else None
     with get_db() as conn:
-        init_schema(conn)
         cursor = conn.cursor()
         cursor.execute(
             "UPDATE remote_tasks SET stop_requested_at=COALESCE(stop_requested_at, %s), "
@@ -372,7 +362,6 @@ def pending_stops() -> List[Dict[str, Any]]:
     longer owed.
     """
     with get_db() as conn:
-        init_schema(conn)
         cursor = conn.cursor()
         cursor.execute(
             "SELECT * FROM remote_tasks WHERE stop_state IN (%s,%s) AND completion_id IS NULL "
@@ -383,7 +372,6 @@ def pending_stops() -> List[Dict[str, Any]]:
 def settle_stop(worker_session_ids: List[str], state: str, *, error: Optional[str] = None) -> None:
     """The target answered these stops (``sent``) or refused them (``refused``)."""
     with get_db() as conn:
-        init_schema(conn)
         cursor = conn.cursor()
         for worker_session_id in worker_session_ids:
             cursor.execute(
@@ -421,7 +409,6 @@ def record_scoped_stop(worker_id: str, reason: str) -> None:
 def note_stop_failed(worker_session_ids: List[str], error: str) -> None:
     """The target could not be reached: the stops stay pending, with why."""
     with get_db() as conn:
-        init_schema(conn)
         cursor = conn.cursor()
         for worker_session_id in worker_session_ids:
             cursor.execute(
@@ -433,7 +420,6 @@ def note_stop_failed(worker_session_ids: List[str], error: str) -> None:
 
 def record_child(worker_session_id: str, parent_device_id: str, *, conn, input_order: Optional[int] = None) -> None:
     """Called inside the transaction that creates the child."""
-    init_schema(conn)
     now = utc_now_iso()
     conn.cursor().execute(
         "INSERT INTO remote_task_children (worker_session_id, parent_device_id, state, created_at, "
@@ -445,7 +431,6 @@ def record_child(worker_session_id: str, parent_device_id: str, *, conn, input_o
 
 def get_child(worker_session_id: str) -> Optional[Dict[str, Any]]:
     with get_db() as conn:
-        init_schema(conn)
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM remote_task_children WHERE worker_session_id=%s",
                        (worker_session_id,))
@@ -457,7 +442,6 @@ def children_for(worker_session_ids: List[str], parent_device_id: str) -> Dict[s
     if not worker_session_ids:
         return {}
     with get_db() as conn:
-        init_schema(conn)
         cursor = conn.cursor()
         placeholders = ", ".join(["%s"] * len(worker_session_ids))
         cursor.execute(
@@ -475,7 +459,6 @@ def fence_never_started(worker_session_id: str, parent_device_id: str) -> Option
     now on). Call it holding the id's start lock.
     """
     with get_db() as conn:
-        init_schema(conn)
         cursor = conn.cursor()
         cursor.execute("SELECT state FROM remote_task_children WHERE worker_session_id=%s "
                        "AND parent_device_id=%s", (worker_session_id, parent_device_id))
@@ -492,7 +475,6 @@ def fence_never_started(worker_session_id: str, parent_device_id: str) -> Option
 def is_fenced_never_started(worker_session_id: str) -> bool:
     """Whether this worker already told a parent it never started this id."""
     with get_db() as conn:
-        init_schema(conn)
         cursor = conn.cursor()
         cursor.execute("SELECT 1 FROM remote_task_never_started WHERE worker_session_id=%s",
                        (worker_session_id,))
@@ -504,7 +486,6 @@ def children_by_id(worker_session_ids: List[str]) -> Dict[str, Dict[str, Any]]:
     if not worker_session_ids:
         return {}
     with get_db() as conn:
-        init_schema(conn)
         cursor = conn.cursor()
         placeholders = ", ".join(["%s"] * len(worker_session_ids))
         cursor.execute(
@@ -517,7 +498,6 @@ def children_by_id(worker_session_ids: List[str]) -> Dict[str, Dict[str, Any]]:
 def mark_child_stopped(worker_session_id: str) -> None:
     """The parent stopped this child: keep the first time it asked."""
     with get_db() as conn:
-        init_schema(conn)
         now = utc_now_iso()
         conn.cursor().execute(
             "UPDATE remote_task_children SET stop_requested_at=COALESCE(stop_requested_at, %s), "
@@ -526,7 +506,6 @@ def mark_child_stopped(worker_session_id: str) -> None:
 
 def running_children() -> List[str]:
     with get_db() as conn:
-        init_schema(conn)
         cursor = conn.cursor()
         cursor.execute("SELECT worker_session_id FROM remote_task_children WHERE state=%s", (RUNNING,))
         return [row["worker_session_id"] for row in cursor.fetchall()]
@@ -535,7 +514,6 @@ def running_children() -> List[str]:
 def owe_report(worker_session_id: str, completion_id: str, report: Dict[str, Any]) -> bool:
     """Store the final report once; False when it was already stored."""
     with get_db() as conn:
-        init_schema(conn)
         cursor = conn.cursor()
         now = utc_now_iso()
         cursor.execute(
@@ -550,7 +528,6 @@ def replace_owed_report(worker_session_id: str, old_completion_id: Optional[str]
                         completion_id: str, report: Dict[str, Any]) -> bool:
     """A report not sent yet is replaced by the child's newer one (#1812)."""
     with get_db() as conn:
-        init_schema(conn)
         cursor = conn.cursor()
         now = utc_now_iso()
         cursor.execute(
@@ -565,7 +542,6 @@ def reowe_report(worker_session_id: str, state: str, completion_id: str,
                  report: Dict[str, Any]) -> bool:
     """A child ran again after its report was delivered or refused: owe the new one."""
     with get_db() as conn:
-        init_schema(conn)
         cursor = conn.cursor()
         now = utc_now_iso()
         cursor.execute(
@@ -578,7 +554,6 @@ def reowe_report(worker_session_id: str, state: str, completion_id: str,
 
 def due_reports(now: Optional[str] = None) -> List[Dict[str, Any]]:
     with get_db() as conn:
-        init_schema(conn)
         cursor = conn.cursor()
         cursor.execute(
             "SELECT * FROM remote_task_children WHERE state=%s AND "
@@ -591,7 +566,6 @@ def settle_report(worker_session_id: str, state: str, *, error: Optional[str] = 
                   completion_id: Optional[str] = None) -> None:
     """``completion_id``: settle only that report, not a newer one that replaced it."""
     with get_db() as conn:
-        init_schema(conn)
         if completion_id is None:
             conn.cursor().execute(
                 "UPDATE remote_task_children SET state=%s, last_error=%s, updated_at=%s "
@@ -608,7 +582,6 @@ def retry_report_later(worker_session_id: str, *, next_attempt_at: str, error: s
                        attempt: bool = True) -> None:
     """``attempt=False``: a wait that is not a failed send (no backoff step)."""
     with get_db() as conn:
-        init_schema(conn)
         conn.cursor().execute(
             "UPDATE remote_task_children SET attempts=attempts+%s, next_attempt_at=%s, last_error=%s, "
             "updated_at=%s WHERE worker_session_id=%s AND state=%s",
@@ -643,7 +616,6 @@ _COMPLETIONS_DDL = """CREATE TABLE IF NOT EXISTS remote_task_completions (
 
 
 def _init_messaging(conn) -> None:
-    init_schema(conn)
     cursor = conn.cursor()
     cursor.execute(_MESSAGES_DDL)
     cursor.execute(_COMPLETIONS_DDL)
@@ -669,7 +641,6 @@ _UNCONFIRMED_DDL = """CREATE TABLE IF NOT EXISTS remote_task_unconfirmed_message
 
 
 def _init_unconfirmed(conn) -> None:
-    init_schema(conn)
     conn.cursor().execute(_UNCONFIRMED_DDL)
 
 

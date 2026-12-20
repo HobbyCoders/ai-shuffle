@@ -684,6 +684,11 @@ class HarnessAdapter:
     async def _connect(self, options: SessionOptions) -> None:
         from fluid.tools.child_env import scrub_claude_auth_env
 
+        from app.core.startup_timing import StepTimer
+
+        # Measurement only: the turn's perf.agent_startup adapter_ready line
+        # names these steps (``connect_parts=``).
+        self.connect_steps = timer = StepTimer()
         options.env = scrub_claude_auth_env(options.env or {})
         self._options = options
         from app.core.provider.sdk_hook_bridge import sdk_hooks_bus
@@ -703,6 +708,7 @@ class HarnessAdapter:
         claimed_id = options.session_id or options.resume_session_id
         if claimed_id and inspect.iscoroutinefunction(claim):
             await claim(claimed_id)
+        timer.step("store")
 
         # Decide the leg BEFORE building the registry: the native legs need
         # fluid's builtin file/shell tools registered, the delegated leg must not
@@ -744,10 +750,12 @@ class HarnessAdapter:
             # signed-in turn. Use one snapshot for registry deferral and kernel
             # setup. The per-call fence still checks the live row independently.
             options.extra["google_fenced"] = await run_sync(fence.held_or_doubt, app_session_id)
+        timer.step("leg")
         self._registry = await self._build_registry(
             options, native=native,
             host_mcp=self._acp_deferred is not None,
         )
+        timer.step("registry")
 
         fluid_session_id = options.session_id or options.resume_session_id
         system, append_system = _system_parts(options.system_prompt)
@@ -756,12 +764,15 @@ class HarnessAdapter:
         # Read on the executing worker, including remote Task/subagent children.
         # Fixed for this connection, never inserted into the per-turn context.
         attribution_enabled = await run_sync(commit_attribution.read)
+        timer.step("attribution")
         permissions = self._build_permissions(options)
+        timer.step("permissions")
         # Which worker this is, once per connect: a session moved to another
         # worker reconnects there and renders that worker's name.
         self._worker_identity = await run_sync(
             _session_identity_text, (options.extra or {}).get("session_runtime")
         )
+        timer.step("identity")
         # A one-shot generation sends the caller's prompt alone: no system
         # prompt, no app text, no per-turn notes (see _turn_context_note).
         one_shot = bool((options.extra or {}).get("one_shot"))
@@ -1000,6 +1011,7 @@ class HarnessAdapter:
             self._engine.deny_carries_steers = deny_carries_steers
         else:
             provider_client, provider_http = await _build_provider_client(kind, options)
+            timer.step("provider_client")
             # Credential resolution may follow a switch after the SDK snapshot.
             # Turn settlement reads these options; the original Task pin stays put.
             self._record_applied("aih_provider_id", options.extra.get("provider_id"))
@@ -1124,7 +1136,9 @@ class HarnessAdapter:
             # The delegation catalog (CE6 + the app's own DB agents) — one
             # name+description index for the prompt, plus the matching
             # descriptors for the "Custom agents" usage row.
+            timer.step("ctx")
             _, declared_agent_descriptors = await run_sync(_agent_context, options)
+            timer.step("agents")
             # Code-mode + the continual harness, mirroring fluid's own
             # config/loader.py wiring. ON by default for every native leg; the
             # skill store and its episodic journal live under the app's data
@@ -1237,9 +1251,11 @@ class HarnessAdapter:
             # The "# Workspace facts" card: probed on the session's first
             # connect and persisted; every later connect reuses those bytes
             # (it lives in the cached prefix).
+            timer.step("memory_codemode")
             self._workspace_card = await run_sync(
                 self._build_workspace_card, options
             )
+            timer.step("workspace_card")
             self._prompt_inputs = {
                 "system": system,
                 "append_system": append_system,
@@ -1263,6 +1279,7 @@ class HarnessAdapter:
                 **{k: v for k, v in self._prompt_inputs.items()
                    if k not in ("system", "append_system")},
             )
+            timer.step("prompt")
             request_extra = await run_sync(_native_request_extra, kind, options)
             from fluid.context.attribution import prompt_block
 
@@ -1382,7 +1399,9 @@ class HarnessAdapter:
             if kind == "openai_responses" and app_session_id:
                 from app.core.pc_surface import DesktopSurface
 
-                native_ctx.extra["primary_turn_surface"] = DesktopSurface(app_session_id, self._engine)
+                native_ctx.extra["primary_turn_surface"] = DesktopSurface(
+                    app_session_id, self._engine, instructions=options.extra.get("pc_instructions"),
+                )
                 self._engine.media_context = media_source(
                     self._engine, app_session_id, options.extra.get("profile_id"),
                     options.extra.get("provider_id"),
@@ -1404,6 +1423,7 @@ class HarnessAdapter:
             if not prompt_has_agents_index:
                 self._engine.agents = []
 
+        timer.step("engine")
         # Prime the session so ``session_id`` and ``events()`` are usable
         # immediately (both engines lazily create it inside the first turn task,
         # which would otherwise race receive_events()).
@@ -1431,6 +1451,7 @@ class HarnessAdapter:
                     )
             await self._anchor_replay_cursor(meta.session_id)
             await self._recover_compaction_cards(meta.session_id)
+        timer.step("session")
 
         self._connected = True
 
@@ -1578,6 +1599,9 @@ class HarnessAdapter:
             opts.extra["one_shot"] = True
         if getattr(sdk_options, "aih_automatic_workflows", False):
             opts.extra["automatic_workflows"] = True
+        pc_instructions = getattr(sdk_options, "aih_pc_instructions", None)
+        if isinstance(pc_instructions, str):
+            opts.extra["pc_instructions"] = pc_instructions
         profile_id = getattr(sdk_options, "aih_profile_id", None)
         if profile_id:
             opts.extra["profile_id"] = profile_id
@@ -1662,6 +1686,9 @@ class HarnessAdapter:
                 logger.debug(
                     "[HarnessAdapter] engine pending reconcile failed", exc_info=True
                 )
+            steps = getattr(self, "connect_steps", None)
+            if steps is not None:
+                steps.step("reconcile")
         except BaseException:
             # Same rule as connect(): the caller gets no adapter to close.
             await self._undo_connect()

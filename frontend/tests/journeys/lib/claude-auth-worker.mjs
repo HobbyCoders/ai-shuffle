@@ -77,7 +77,8 @@ function readGuardianReport(statusPath) {
 	return [...new Set(actions.map(([, action]) => action))];
 }
 
-export async function startClaudeAuthWorker({ deferCleanup, log }, { readyMs = 31_000 } = {}) {
+// stopMs: how long a SIGTERM may take before SIGKILL (the unit tests shorten it).
+export async function startClaudeAuthWorker({ deferCleanup, log }, { readyMs = 31_000, stopMs = 12_000 } = {}) {
 	const directory = mkdtempSync(join(tmpdir(), 'claude-auth-case-'));
 	const statusPath = join(directory, 'status.json');
 	const python = process.env.DEVLOOP_PYTHON || 'python';
@@ -111,7 +112,7 @@ export async function startClaudeAuthWorker({ deferCleanup, log }, { readyMs = 3
 		let stopError;
 		if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
 		try {
-			await deadline(exited, 12_000, 'Disposable Claude worker did not stop after SIGTERM');
+			await deadline(exited, stopMs, 'Disposable Claude worker did not stop after SIGTERM');
 		} catch (error) {
 			stopError = error;
 			rememberStatus();

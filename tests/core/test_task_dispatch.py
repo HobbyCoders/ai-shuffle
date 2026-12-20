@@ -7,6 +7,7 @@ import pytest
 
 import app.core.task_dispatch as td
 from app.core.provider_agent import WorkerOutcome
+from tests.mcp.tool_helpers import builtin_tools_by_name
 
 
 def test_voice_worker_provider_uses_selected_model_not_realtime_provider():
@@ -968,20 +969,7 @@ def _builtin_task_tool(session_id, profile_id, cwd):
 
 
 def _builtin_tools(session_id, profile_id, cwd):
-    import app.mcp.inproc as sdk
-    import app.mcp.builtin_tools as bt
-
-    captured = {}
-
-    def _spy(name, version, tools):
-        captured["tools"] = tools
-        return {"name": name, "version": version, "tools": tools}
-
-    with patch.object(sdk, "create_tool_server", side_effect=_spy):
-        bt.create_builtin_tools_server(
-            session_id=session_id, profile_id=profile_id, project_id=None, cwd=cwd,
-        )
-    return {t.name: t for t in captured["tools"]}
+    return builtin_tools_by_name(session_id, profile_id=profile_id, cwd=cwd)
 
 
 def _builtin_task_handler(session_id, profile_id, cwd):

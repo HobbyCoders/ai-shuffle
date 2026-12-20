@@ -90,19 +90,6 @@ export function errorText(err: unknown, fallback: string): string {
 	return fallback;
 }
 
-/** Capability words for a package ("skills, commands"). */
-export function capabilities(
-	p: Pick<PluginInfo, 'has_skills' | 'has_commands' | 'has_agents' | 'has_hooks' | 'has_mcp'>
-): string[] {
-	const out: string[] = [];
-	if (p.has_skills) out.push('skills');
-	if (p.has_commands) out.push('commands');
-	if (p.has_agents) out.push('agents');
-	if (p.has_hooks) out.push('hooks');
-	if (p.has_mcp) out.push('MCP');
-	return out;
-}
-
 export function plural(n: number, word: string): string {
 	return `${n} ${word}${n === 1 ? '' : 's'}`;
 }

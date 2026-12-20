@@ -25,6 +25,7 @@ def local(monkeypatch):
     monkeypatch.setattr(computer_use, "get_computer_use_enabled", lambda: True)
     monkeypatch.setattr(scaling, "computer_use_available", lambda: (True, ""))
     monkeypatch.setattr(safety, "ensure_started", lambda: True)
+    monkeypatch.setattr(safety.Takeover, "start", lambda self: None)
     monkeypatch.setattr("app.mcp.computer_use.overlay.ensure_started", lambda: None)
     monkeypatch.setattr(network, "owner_of", lambda row: row.get("owner_device_id"))
     req = Request({"type": "http", "scheme": "http", "path": "/", "shuffle.ingress": "local",
@@ -231,6 +232,16 @@ async def test_speech_and_current_screen_reach_only_the_active_request(local, mo
                     for p in parts if p["type"] == "input_image"] == expected
             assert sum("Desktop at" in p.get("text", "") for p in parts) == len(expected)
             assert not runtime.talk_permit.paused and len(request.messages) == 1
+        from fluid.messages import Image, ToolResultBlock
+
+        runtime.talk_permit.observed()
+        action = ToolResultBlock("batch", [Text("complete"), Image("image/png", "YQ==")])
+        action_request = ProviderRequest(model=MODEL, messages=[Message("user", [action])])
+        projected = await engine._with_request_media(action_request)
+        parts = build_request_body(projected, input_audio=True)["input"]
+        assert [p["type"] for p in parts[0]["output"]].count("input_image") == 1
+        assert not any(p["type"] == "input_image" for p in parts[-1]["content"])
+        assert sum(p["type"] == "input_audio" for p in parts[-1]["content"]) == 2
         await call.receive_pcm(sound[:480])
         assert runtime.talk_permit.paused and await engine._with_request_media(request) is request
     finally:
@@ -416,6 +427,10 @@ async def test_asides_retain_active_goal_but_escape_drops_it(local, monkeypatch)
     runtime = SimpleNamespace(session_id=SID, turn_id="one")
     token = talk_control.bind(runtime)
     try:
+        runtime.talk_permit.heard(1)
+        runtime.talk_permit.guide({"progress": "Editing the title", "queued": ["Check the layout"],
+                                   "question": "Which heading?"})
+        assert runtime.talk_permit.paused
         for i in range(6):
             call.lease.pause()
             call.remember_input(bytes([i, 0]))
@@ -426,15 +441,42 @@ async def test_asides_retain_active_goal_but_escape_drops_it(local, monkeypatch)
         blocks = await pc.media_source(engine, SID, "main", "sub")(SimpleNamespace(model=MODEL))
         data = [base64.b64decode(b.data) for b in blocks if isinstance(b, Audio)]
         assert data[0] == b"goal" and len(data) == 4 and data[-1] == bytes([5, 0])
+        assert all(s in blocks[0].text for s in ("Editing the title", "Which heading?", "Check the layout"))
+        assert not runtime.talk_permit.paused
         assert "continue any unfinished task" in pc.MARKER
         monkeypatch.setattr(abort, "request_stop", lambda *a, **k: None)
         talk_control.stop("escape")
         call.lease.pause()
         call.remember_input(b"next")
+        assert not call.lease.checkpoint
         assert len(call.clips) == 1 and call.anchor[1] == b"next"
     finally:
         await call.close()
         talk_control.unbind(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("persona", ["Review code", {"type": "preset", "append": "Review code"}])
+async def test_desktop_prompt_survives_sdk_options_without_chat_persona(mock_db, monkeypatch, tmp_path, persona):
+    from app.core import query_options as options
+    from app.core.provider.harness_adapter import HarnessAdapter
+    from app.mcp import computer_use_sdk
+
+    monkeypatch.setattr(options, "get_security_instructions", lambda: "Owner policy")
+    monkeypatch.setattr(computer_use, "get_computer_use_enabled", lambda: True)
+    monkeypatch.setattr(scaling, "computer_use_available", lambda: (True, ""))
+    monkeypatch.setattr(computer_use_sdk, "create_computer_use_server", lambda **kw: {"name": "computer-use"})
+    profile = {"id": "normal", "config": {"system_prompt": persona, "cwd": str(tmp_path)}}
+    opts, _ = await asyncio.to_thread(options.build_options_from_profile, profile,
+                                      overrides={"system_prompt_append": "Turn constraint"})
+    adapter = HarnessAdapter()
+    adapter.connect = AsyncMock()
+    await adapter.connect_with_sdk_options(opts)
+    final = adapter.connect.await_args.args[0]
+    direct_rules = final.extra["pc_instructions"]
+    assert "Review code" in str(final.system_prompt) and "Review code" not in direct_rules
+    assert "Owner policy" in direct_rules and "Turn constraint" in direct_rules
+    assert computer_use_sdk.system_guidance() not in direct_rules
 
 
 @pytest.mark.asyncio
@@ -457,7 +499,7 @@ async def test_native_call_projects_only_wired_actions_and_public_text(local, mo
         registry.register_builtin(ToolSpec(name=name, description=name, input_schema={"type": "object"}), AsyncMock())
     engine = NativeLoop(provider=OpenAIResponsesClient(api_key="test"), store=MemoryStore(), model=MODEL,
                         registry=registry, system=compiled.text, system_sections=compiled)
-    direct_tools = surface.DesktopSurface(SID, engine)
+    direct_tools = surface.DesktopSurface(SID, engine, instructions="Owner's desktop rules")
     engine.ctx.extra["primary_turn_surface"] = direct_tools
     history = [Message("user", [Text("Open Paint")])]
     before = engine._build_request(history)
@@ -477,8 +519,33 @@ async def test_native_call_projects_only_wired_actions_and_public_text(local, mo
         assert surface.PREFIX + "release_control" not in tools
         developer = next(part["content"][0]["text"] for part in body["input"] if part.get("role") == "developer")
         assert "# Code mode" not in developer and "computer_batch" in developer
+        from app.core.provider.harness_adapter import SAFETY_BLOCK
+        from fluid.messages import Image, ToolResultBlock, ToolUseBlock
+
+        assert len(developer) < 7000
+        assert developer.count(SAFETY_BLOCK) == developer.count("Owner's desktop rules") == 1
+        assert "You are a coding assistant" not in developer and "# Subagent delegation" not in developer
+        assert "# Code mode" not in developer and developer.count(surface.RULE) == 1
+        assert "window_id" not in tools[surface.PREFIX + "zoom"]["parameters"]["properties"]
+        assert tools[surface.BATCH]["strict"] is False
+        assert all("strict" not in t for t in before.tools)
+        original = [Message("user", [Image("image/png", "attachment")])]
+        for i in range(10):
+            original.extend([
+                Message("assistant", [ToolUseBlock(str(i), surface.BATCH, args)]),
+                Message("user", [ToolResultBlock(str(i), [Text("result"), Image("image/png", str(i))])]),
+            ])
+        def images(messages):
+            return [part.data for m in messages for b in m.content if isinstance(b, ToolResultBlock)
+                    for part in b.content if isinstance(part, Image)]
+
+        assert not images(engine._build_request(original).messages)  # pre-call screens
+        runtime.talk_permit.observed()
+        latest = engine._build_request(original).messages
+        assert images(latest) == ["9"] and latest[0] == original[0]
+        assert len(images(original)) == 10 and len(latest) == len(original)
+        assert all(m.content[0].content[0].text == "result" for m in latest[2::2])
         assert len(developer) < len(before.system) * 0.7
-        assert developer.count(surface.RULE) == 1
         assert direct_tools.accepts(surface.BATCH, args)
         assert not direct_tools.accepts("run_python", {}) and not direct_tools.accepts("Bash", {})
         engine.disallowed_tools = [surface.PREFIX + "key"]
@@ -503,6 +570,7 @@ async def test_native_call_projects_only_wired_actions_and_public_text(local, mo
     engine.disallowed_tools = []
     after = engine._build_request(history)
     assert after.tools == before.tools and after.system == before.system
+    assert engine._build_request(original).messages is original
 
 
 @pytest.mark.asyncio

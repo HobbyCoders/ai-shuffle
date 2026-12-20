@@ -9,14 +9,14 @@
 """
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app.core import monitor_spawn as ms
 from app.core.task_registry import task_registry
 from app.mcp import builtin_tools as bt
-from tests.mcp.tool_helpers import tool_result_json
+from tests.mcp.tool_helpers import builtin_tools_by_name, tool_result_json
 
 SESSION = "sess-r9"
 
@@ -31,18 +31,8 @@ def _clean():
 
 
 def _handlers(session_id=SESSION):
-    import app.mcp.inproc as sdk
-
-    captured = {}
-    real_create = sdk.create_tool_server
-
-    def _spy(name, version, tools):
-        captured["tools"] = tools
-        return real_create(name=name, version=version, tools=tools)
-
-    with patch.object(sdk, "create_tool_server", side_effect=_spy):
-        bt.create_builtin_tools_server(session_id=session_id, profile_id="p", project_id=None)
-    return {t.name: t.handler for t in captured["tools"]}
+    tools = builtin_tools_by_name(session_id, profile_id="p")
+    return {name: tool.handler for name, tool in tools.items()}
 
 
 def _shell(task_id="t-live", lines=None, running=True):

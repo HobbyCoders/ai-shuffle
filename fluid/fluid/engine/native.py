@@ -5624,6 +5624,7 @@ class NativeLoop(BackgroundLifecycleMixin):
         surface = self.ctx.extra.get("primary_turn_surface")
         if surface is not None:
             system, tools_api = surface.project(system, tools_api)
+            history = surface.project_history(history)
         # A single-call run cannot dispatch even one tool. A prose warning
         # alone still elicited a call (and no answer) from GPT Luna. Don't
         # advertise impossible actions. Keep the catalog for tool history

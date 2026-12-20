@@ -80,9 +80,11 @@
 		sessionId: string;
 		embedded?: boolean;
 		panelActions?: Snippet;
+		/** Idle time before a viewer hands control back to the agent (the UI fixture shortens it). */
+		idleReleaseMs?: number;
 	}
 
-	let { sessionId: requestedSessionId, embedded = false, panelActions }: Props = $props();
+	let { sessionId: requestedSessionId, embedded = false, panelActions, idleReleaseMs = 15000 }: Props = $props();
 	// LazyPanel spreads a fresh props object on chat updates. Compare the ID
 	// value before effects read it so typing/streaming cannot reconnect the feed.
 	const sessionId = $derived(requestedSessionId);
@@ -639,7 +641,7 @@
 		releaseTimer = setTimeout(() => {
 			if (humanControl && !keyboardOpen && !navigationPending) sendIdentified({ type: 'workspace-command', op: 'release', args: {} });
 			else if (humanControl) noteInteraction();
-		}, 15000);
+		}, idleReleaseMs);
 	}
 	async function ensureControl() {
 		const scope = operation;

@@ -804,17 +804,6 @@ describe('openSessionNeeds scan cost (spec §5)', () => {
 		...Array.from({ length: 50 }, (_, i): ChatMessage => ({ id: `t${i}`, role: 'assistant', type: 'tool_use', toolName: 'Bash', toolId: `b${i}`, content: '' })),
 		{ id: 'a1', role: 'assistant', type: 'text', content: 'Staging too, or prod only?' }
 	];
-	function counted(messages: ChatMessage[]) {
-		const reads = { n: 0 };
-		const proxy = new Proxy(messages, {
-			get(target, key, receiver) {
-				if (typeof key === 'string' && /^\d+$/.test(key)) reads.n++;
-				return Reflect.get(target, key, receiver);
-			}
-		});
-		return { proxy, reads };
-	}
-
 	it('uses the remembered question while the history loads', () => {
 		expect(openSessionNeeds({ messages: [], isLoadingSession: true }, true, true).proseQuestion).toBe(true);
 		expect(openSessionNeeds({ messages: [], isLoadingSession: true }, false, true).proseQuestion).toBe(false);

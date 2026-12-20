@@ -196,7 +196,7 @@ def resolve(value: Any, leg: Optional[str] = None, *, runs_here: bool = True) ->
     """
     if not isinstance(value, str) or not value.strip() or len(value) > 300:
         raise ValueError("model must be a non-empty model id of at most 300 characters.")
-    from app.core.query_options import decode_provider_model, is_native_claude_model
+    from app.core.query_options import decode_provider_model
     from app.core import subagent_default
     from app.core.claude_api_provider import is_claude_api_id
     from app.core.task_dispatch import _credential_gap

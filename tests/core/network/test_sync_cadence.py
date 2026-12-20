@@ -227,9 +227,9 @@ async def test_quiet_connected_peers_back_off_to_the_idle_ceiling(peers):
         assert gaps[:2] == [transport.SYNC_IDLE_SECONDS, 2 * transport.SYNC_IDLE_SECONDS]
         assert set(gaps[2:]) == {transport.SYNC_IDLE_MAX_SECONDS}
         assert exchanges[-1] >= 900 - transport.SYNC_IDLE_MAX_SECONDS
-        # 15 quiet minutes: 32 exchanges where a fixed 10 s wait made 91
-        # (per day per peer: 2,880 instead of 8,640).
-        assert len(exchanges) == 32
+        # 15 quiet minutes: 24 exchanges, down from 32 at a 30 s ceiling.
+        assert len(exchanges) == 24
+        assert transport.PASS_FRESH_SECONDS[transport.PASS_CURRENT] == 120
         assert _times(node, "/peer/ops", since=0) == []
         # Connected peers still count as online between two idle passes.
         assert transport.SYNC_IDLE_MAX_SECONDS < transport.ONLINE_WINDOW_SECONDS / 2

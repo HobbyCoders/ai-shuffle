@@ -26,8 +26,9 @@ def checkout(tmp_path):
     build = root / "frontend" / "build"
     (build / "_app").mkdir(parents=True)
     (build / "icons").mkdir()
-    (build / "mobile" / "_app").mkdir(parents=True)
-    for name, content in {"index.html": "<title>Branch fixture</title><button>Branch UI</button>", "_app/app.js": "branch bundle", "icons/icon.svg": "<svg/>", "sw.js": "// fixture", "favicon.svg": "<svg/>", "manifest.json": "{}", "mobile/index.html": "Branch phone UI", "mobile/_app/m.js": "branch phone bundle"}.items():
+    (build / "mobile" / "_app" / "immutable").mkdir(parents=True)
+    (build / "_app" / "immutable").mkdir()
+    for name, content in {"index.html": "<title>Branch fixture</title><button>Branch UI</button>", "_app/app.js": "branch bundle", "_app/immutable/h1.js": "hashed bundle", "mobile/_app/immutable/h2.js": "hashed phone bundle", "icons/icon.svg": "<svg/>", "sw.js": "// fixture", "favicon.svg": "<svg/>", "manifest.json": "{}", "mobile/index.html": "Branch phone UI", "mobile/_app/m.js": "branch phone bundle"}.items():
         (build / name).write_text(content, encoding="utf-8")
     preview.stamp_build(root)
     return root
@@ -62,6 +63,20 @@ def test_identity_and_assets_are_the_stamped_branch(app, checkout):
         assert page.headers["cache-control"] == "no-store"
     assert c.get("/_app/missing.js").status_code == 404
     assert c.get("/api/not-a-route").status_code == 404
+
+
+def test_hashed_assets_cache_privately_like_a_worker(app, monkeypatch):
+    c = client(app)
+    for path, content in (("/_app/immutable/h1.js", "hashed bundle"), ("/mobile/_app/immutable/h2.js", "hashed phone bundle")):
+        page = c.get(path)
+        assert page.status_code == 200
+        assert page.text == content
+        assert page.headers["cache-control"] == "private, max-age=31536000, immutable"
+        assert "x-ai-shuffle-preview" in page.headers
+    # The owner check still runs before any cached-asset header is set.
+    assert client(app, peer="203.0.113.4").get("/_app/immutable/h1.js").status_code == 403
+    monkeypatch.setenv("AI_SHUFFLE_PERF_ASSET_CACHE", "0")
+    assert c.get("/_app/immutable/h1.js").headers["cache-control"] == "no-store"
 
 
 @pytest.mark.parametrize("header", ["Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "CF-Connecting-IP", "CF-Ray"])

@@ -166,7 +166,6 @@ export function settingsAddressTarget(search: string): SettingsTarget | 'index' 
 }
 
 const STORAGE_KEY = 'settings.nav';
-const DEPTH: Record<SettingsView, number> = { index: 0, page: 1, detail: 2 };
 
 interface Persisted {
 	category?: string;

@@ -11,11 +11,6 @@ import subprocess
 from typing import Any, Dict, List, Tuple
 
 from app.core.git_base_diff import GitBaseDiffMixin
-from app.core.git_cache import (
-    _git_cache,
-    checkout_key,
-    DIFF_STATS_CACHE_TTL,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -51,60 +46,23 @@ def _parse_numstat_z(output: str) -> List[Tuple[str, int, int, bool]]:
     return rows
 
 
+def diff_totals(rows: list[dict[str, Any]]) -> dict[str, int]:
+    """Count both sides of the index, but each changed path only once."""
+    return {
+        "additions": sum(row["additions"] for row in rows),
+        "deletions": sum(row["deletions"] for row in rows),
+        "files_changed": len({row["file"] for row in rows}),
+    }
+
+
 class GitDiffMixin(GitBaseDiffMixin):
     """Mixin providing diff operations for GitService."""
 
     def get_diff_stats(
-        self,
-        working_dir: str,
-        include_unstaged: bool = True
-    ) -> Dict[str, Any]:
-        """
-        Get diff statistics (lines added/removed).
-        Results are cached for a short TTL to coalesce rapid polls.
-
-        Args:
-            working_dir: Repository directory
-            include_unstaged: If True, include both staged and unstaged changes
-
-        Returns:
-            Dictionary with:
-            - additions: Total lines added
-            - deletions: Total lines deleted
-            - files_changed: Number of files changed
-        """
-        cache_key = f"diff_stats:{checkout_key(working_dir)}:{include_unstaged}"
-        cached = _git_cache.get(cache_key, DIFF_STATS_CACHE_TTL)
-        if cached is not None:
-            return cached
-
-        try:
-            total_additions = 0
-            total_deletions = 0
-            files = set()
-
-            numstat_runs = [["diff", "--staged", "--numstat", "-z"]]
-            if include_unstaged:
-                numstat_runs.append(["diff", "--numstat", "-z"])
-            for args in numstat_runs:
-                result = self._run_git(working_dir, args, timeout=10)
-                if result.returncode != 0:
-                    continue
-                for path, added, deleted, _binary in _parse_numstat_z(result.stdout):
-                    total_additions += added
-                    total_deletions += deleted
-                    files.add(path)
-
-            result_data = {
-                "additions": total_additions,
-                "deletions": total_deletions,
-                "files_changed": len(files)
-            }
-            _git_cache.put(cache_key, result_data)
-            return result_data
-        except Exception as e:
-            logger.error(f"Error getting diff stats: {e}")
-            return {"additions": 0, "deletions": 0, "files_changed": 0}
+        self, working_dir: str, include_unstaged: bool = True,
+    ) -> dict[str, int]:
+        """Use the same numstat snapshot as the changed-files panel."""
+        return diff_totals(self.get_per_file_diff_stats(working_dir, include_unstaged))
 
     def get_file_diff(
         self,
@@ -218,31 +176,20 @@ class GitDiffMixin(GitBaseDiffMixin):
 
         return result_data
 
-    def get_per_file_diff_stats(self, working_dir: str) -> List[Dict[str, Any]]:
-        """
-        Get per-file diff statistics (additions/deletions per file).
-
-        Returns separate entries for staged and unstaged changes.
-        Cached with the same TTL as aggregate diff stats.
-
-        Args:
-            working_dir: Repository directory
-
-        Returns:
-            List of dicts with: file, additions, deletions, is_binary, staged
-        """
-        cache_key = f"per_file_diff:{checkout_key(working_dir)}"
-        cached = _git_cache.get(cache_key, DIFF_STATS_CACHE_TTL)
-        if cached is not None:
-            return cached
-
-        files: List[Dict[str, Any]] = []
+    def get_per_file_diff_stats(
+        self, working_dir: str, include_unstaged: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Separate numstat rows for staged and (optionally) unstaged changes."""
+        # The API shares concurrent reads; a TTL would hide edits made outside the app.
+        files: list[dict[str, Any]] = []
 
         try:
             for staged, args in (
                 (True, ["diff", "--staged", "--numstat", "-z"]),
                 (False, ["diff", "--numstat", "-z"]),
             ):
+                if not staged and not include_unstaged:
+                    break
                 result = self._run_git(working_dir, args, timeout=10)
                 if result.returncode != 0:
                     continue
@@ -255,7 +202,6 @@ class GitDiffMixin(GitBaseDiffMixin):
                         "staged": staged,
                     })
 
-            _git_cache.put(cache_key, files)
         except Exception as e:
             logger.error(f"Error getting per-file diff stats: {e}")
 
