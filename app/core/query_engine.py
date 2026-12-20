@@ -1982,6 +1982,11 @@ async def _stream_to_websocket_turn(
     # How long the turn row waited before this generator ran (wall clock
     # against the row's database timestamps; local turns only).
     _queue_parts = queue_parts(loop_guard_turn)
+    # ``admit`` reads the row's created_at, which is only this input's own
+    # submit time when the runtime claimed this very row. A send absorbed into
+    # a parked turn (or a wake of one) runs under the parked row, whose
+    # created_at is the logical turn's start, minutes or hours ago.
+    _own_input = False
     if loop_guard_turn and session_id:
         from app.core.session_runtime import get_live_runtime as _timing_runtime
 
@@ -1990,14 +1995,21 @@ async def _stream_to_websocket_turn(
         if isinstance(_dispatch_steps, StepTimer) and getattr(_dispatching, "turn_id", None) == loop_guard_turn.get("id"):
             _dispatch_steps.step("pump")
             startup_timing.detail("dispatch", _dispatch_steps.steps)
+            _claimed = getattr(_dispatching, "_claimed_turn", None)
+            _own_input = (
+                isinstance(_claimed, dict) and _claimed.get("id") == loop_guard_turn.get("id")
+                and not (loop_guard_turn.get("payload") or {}).get("continued_turn")
+            )
             # ``kick``: the row's insert to the runtime's entry (``admit``
             # then also holds that entry's own steps up to the claim).
             _kick = queue_parts({
                 "created_at": loop_guard_turn.get("created_at"),
                 "started_at": getattr(_dispatching, "dispatch_entered_at", None),
             }).get("admit")
-            if _kick is not None:
+            if _own_input and _kick is not None:
                 _queue_parts["kick"] = _kick
+    if not _own_input:
+        _queue_parts.pop("admit", None)
     startup_timing.detail("queue", _queue_parts)
     _turn_t0 = time.perf_counter()
     # Get profile. Log at ERROR: consumers may have no surface for this yield

@@ -295,7 +295,9 @@ further in `connect_parts=` (`store`, `leg`, `registry`, `attribution`,
 line of a scheduled turn also carries `queue_parts=admit:ms,dispatch:ms,kick:ms`, wall
 clock against the turn row (`admit` from the row's insert to `started_at`, which is
 the start of `start_turn`'s transaction; `dispatch` from there to the generator;
-`kick` from the insert until the runtime begins executing the turn), and
+`kick` from the insert until the runtime begins executing the turn; `admit` and
+`kick` are left out when the input ran under another row, such as a send absorbed
+into a parked turn, whose insert time is the logical turn's start), and
 `dispatch_parts=`, the runtime's steps from that point to the generator
 (`start_gate`, `stop_read`, `placement`, `principal`, `live_read`, `claim_run`,
 `handoff_read`, `admission`, `start_turn`, then `stop_check`, `register`, `pin`,
