@@ -177,6 +177,8 @@ async def test_native_call_keeps_target_across_two_requests(desktop, monkeypatch
                 assert {"question", "state", "queued", "mark"} <= props.keys()
                 assert {"coordinate", "screenshot_id"} <= steps["items"]["properties"].keys()
                 assert len(json.dumps(batch)) < 2600
+                for kind in ("text", "oval", "stroke"):
+                    assert kind in batch["description"] and kind in props["mark"]["properties"]["kind"]["enum"]
                 assert "progress" in batch["parameters"]["properties"]
                 caption = f"Writing {letter}"
                 visible = []
