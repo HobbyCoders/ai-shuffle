@@ -671,35 +671,40 @@ def _role_for_removal(session_id: str) -> tuple[str | None, str | None]:
     """``(role, pending owner device)`` of ``session_id`` for a clear or
     delete about to remove its records.
 
-    A failed database read raises (the clear or delete rolls back, nothing is
-    lost). If this worker's device id cannot be read, the role is resolved with
-    only that comparison left open (``orchestration_limits.role_deferred``):
-    nothing else is assumed. A role that would need two different devices to
-    be this worker's cannot hold, so it is no role. Otherwise the role is the
-    one the chat has if its one owner device is this worker's, returned with
-    that device for :func:`carry_removed` and :func:`keep_descendant_jobs` to
-    keep waiting on it. The removal is never refused for it."""
+    Whether this worker's device id can be read is asked directly, not
+    inferred from role lookup (which returns early for automation and API
+    chats, legacy rows and more without ever reading it): what the limits
+    count can hang on the device even then, through a remote watch receipt.
+    Readable: the role, nothing pending. Unreadable: the device left open is
+    the chat's own owner device, else the one its ancestry names; the role
+    (``orchestration_limits.role_deferred``) holds only if every device it
+    named is that one, and :func:`_removal_rows` settles receipts and role
+    under the same assumption. No device to leave open (a legacy chat whose
+    ancestry names none): the role as resolved, nothing pending. A failed
+    database read raises (the clear or delete rolls back, nothing is lost);
+    the removal is never refused for the device id."""
     from app.core.orchestration_limits import role, role_deferred
     from app.db import sessions
+    from app.network import runners
     from app.network.identity import IdentityError
 
     try:
-        return role(session_id, strict=True), None
+        runners.self_device_id()
     except IdentityError as exc:
-        kind, devices = role_deferred(session_id)
-        # The device left open: the chat's own owner device (what its remote
-        # watch receipts are owned by, role or not), else the one its
-        # ancestry named. The role holds only if every device it named is it.
-        device = (sessions.get_session(session_id) or {}).get("owner_device_id")
-        if device is None and len(devices) == 1:
-            device = next(iter(devices))
-        if device is None:
-            return (None, None) if devices else (kind, None)
-        if kind in ("coordinator", "job") and devices - {device}:
-            kind = None
-        logger.warning("Session %s: its spend is kept waiting on its owner device: this worker's "
-                       "identity could not be read (%s)", session_id, exc)
-        return kind, device
+        missing = exc
+    else:
+        return role(session_id, strict=True), None
+    kind, devices = role_deferred(session_id)
+    device = (sessions.get_session(session_id) or {}).get("owner_device_id")
+    if device is None and len(devices) == 1:
+        device = next(iter(devices))
+    if device is None:
+        return (None, None) if devices else (kind, None)
+    if kind in ("coordinator", "job") and devices - {device}:
+        kind = None
+    logger.warning("Session %s: its spend is kept waiting on its owner device: this worker's "
+                   "identity could not be read (%s)", session_id, missing)
+    return kind, device
 
 
 def keep_descendant_jobs(conn: Any, session_id: str) -> int:

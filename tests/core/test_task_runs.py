@@ -1683,3 +1683,47 @@ async def test_a_remote_watch_receipt_counts_only_on_the_device_that_owns_its_ch
         device["device"] = "dev-new"
     device["readable"] = True
     assert carried_now() == pytest.approx(local + (0.4 if restored == "device A" else 0.0))
+
+
+@pytest.mark.parametrize("restored", ["device A", "device B"])
+@pytest.mark.parametrize("action", ["delete", "clear"])
+async def test_a_remote_receipt_in_a_chat_whose_role_needs_no_identity_waits_on_its_device(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch, restored: str, action: str,
+) -> None:
+    """R11 S6. A top-level automation chat of device A, on this install,
+    accepts a remote watch delivery ($0.40, ``watch_delivery.receive``). Its
+    role is settled without the device id (automations are no coordination
+    work), so nothing in role lookup notices the device id is missing. The
+    receipt's ownership still depends on the device: once the id is back it
+    counts as device A and not as B, after a delete or a clear."""
+    from app.core import orchestration_limits
+    from app.db import watch_delivery
+
+    device = device_id_state(monkeypatch)
+    sid = "automation-" + owner["id"]
+    database.create_session(sid, owner["profile_id"], title="Automation chat", automation_id="auto-1",
+                            target_instance_id=owner_services.assistant_id())
+    owned_by(OWN_DEVICE, sid)
+    assert database.get_session(sid)["instance_id"] == owner_services.assistant_id()
+    assert orchestration_limits.role(sid) is None
+    receipt = "remote-event-" + sid
+    watch_delivery.receive(receipt, "dev-peer", {"event": "remote"})
+    turn = turns.enqueue_turn(sid, "watch", prompt="remote", profile_id=owner["profile_id"], command_id=receipt)
+    if action == "delete":
+        started = turns.start_turn(turn["id"])
+        book(sid, started, 0.4)
+        end(started)
+    else:
+        _turn, run = attempt(sid, turn["id"], "runner-remote", call(0.4))
+        restart(run)
+    device["readable"] = False
+    if action == "delete":
+        assert database.delete_session(sid)
+    else:
+        database.clear_session_conversation(sid)
+    assert [(row["cost_usd"], row["pending_owner_device"], row["pending_if_ours"]) for row in carry_rows(sid)] == [
+        (0.4, OWN_DEVICE, True)]
+    if restored == "device B":
+        device["device"] = "dev-new"
+    device["readable"] = True
+    assert carried_now() == pytest.approx(0.4 if restored == "device A" else 0.0)
