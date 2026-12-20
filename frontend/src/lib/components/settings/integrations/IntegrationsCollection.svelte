@@ -1,11 +1,11 @@
 <script lang="ts">
 	/**
-	 * Integrations: GitHub (the worker's gh sign-in), GitLab (a personal
+	 * Integrations: Git, GitHub (the worker's gh sign-in), GitLab (a personal
 	 * access token) and API users for connectors. "Add API user" adds one draft row; the key shows once after
 	 * Create or Rotate.
 	 */
 	import { onDestroy, onMount } from 'svelte';
-	import { Bot, Github, Gitlab, Plug, Puzzle } from 'lucide-svelte';
+	import { Bot, GitBranch, Github, Gitlab, Plug, Puzzle } from 'lucide-svelte';
 	import { watchResources } from '$lib/services/watch-resources';
 	import { settingsNav } from '$lib/settings/navigation.svelte';
 	import { FORBIDDEN_TEXT } from '$lib/settings/access.svelte';
@@ -15,6 +15,8 @@
 	import ListItem from '../rows/ListItem.svelte';
 	import RowGroup from '../rows/RowGroup.svelte';
 	import InlineBanner from '../rows/InlineBanner.svelte';
+	import GitDetail from './GitDetail.svelte';
+	import { GitSettingsFlow } from './git-settings.svelte';
 	import GitHubDetail from './GitHubDetail.svelte';
 	import GitLabDetail from './GitLabDetail.svelte';
 	import ApiUserDetail from './ApiUserDetail.svelte';
@@ -24,12 +26,14 @@
 
 	const CATEGORY = 'integrations' as const;
 	const model = new ApiUsersModel();
+	const git = new GitSettingsFlow();
 	const github = new GitHubAuthFlow();
 	const gitlab = new GitLabAuthFlow();
 	let filter = $state('');
 
 	onMount(() => {
 		void model.load();
+		void git.run();
 		void github.load();
 		void gitlab.load();
 	});
@@ -87,6 +91,8 @@
 	);
 	const shownUsers = $derived(userRows.filter((r) => matches(r.name, r.summary, 'api users')));
 	const showDraft = $derived(model.draft !== null && matches(model.draft.name || 'New API user', 'api users'));
+	const gitSummary = $derived(git.forbidden ? FORBIDDEN_TEXT : git.summary);
+	const showGit = $derived(matches('Git', gitSummary, 'accounts commit identity https server'));
 	const showGithub = $derived(matches('GitHub', githubSummary, 'accounts'));
 	const showGitlab = $derived(matches('GitLab', gitlabSummary, 'accounts'));
 
@@ -99,24 +105,28 @@
 
 <CollectionPage
 	category={CATEGORY}
-	count={2 + model.users.length}
+	count={3 + model.users.length}
 	addLabel="Add API user"
- filterPlaceholder={2 + model.users.length + Number(!!model.draft) > 6 ? 'Filter integrations' : null}
+ filterPlaceholder={3 + model.users.length + Number(!!model.draft) > 6 ? 'Filter integrations' : null}
 	onAdd={add}
 	addDisabled={model.forbidden}
 	bind:filter
 >
 	{#snippet list()}
 		<!-- App connections (Slack, Gmail, Discord...) live under Plugins > Apps;
-		     this page is GitHub, GitLab and keys for outside callers. Point there. -->
+		     this page is Git, GitHub, GitLab and keys for outside callers. Point there. -->
 		<InlineBanner tone="info" icon={Puzzle}>
 			Connected apps such as Slack, Gmail and Discord are set up in Plugins.
 			{#snippet actions()}<button type="button" class="st-btn sm" onclick={() => settingsNav.go({ category: 'plugins' })}
 					>Open Plugins</button
 				>{/snippet}
 		</InlineBanner>
-		{#if showGithub || showGitlab}
+		{#if showGit || showGithub || showGitlab}
 			<RowGroup title="Accounts">
+			{#if showGit}
+				<ListItem id="git" name="Git" icon={GitBranch} category={CATEGORY}
+					status={git.settings?.version ? 'ok' : 'off'} summary={gitSummary} />
+			{/if}
 			{#if showGithub}
 				<ListItem
 					id="github"
@@ -182,7 +192,9 @@
 		</div>
 	{/snippet}
 	{#snippet detail()}
-		{#if selected === 'github'}
+		{#if selected === 'git'}
+			<GitDetail flow={git} />
+		{:else if selected === 'github'}
 			<GitHubDetail flow={github} />
 		{:else if selected === 'gitlab'}
 			<GitLabDetail flow={gitlab} />
@@ -193,7 +205,7 @@
 		{:else if selected && selected !== DRAFT_ID && !model.loading}
 			<EmptyDetail icon={Plug} title="Not found" message="This API user was deleted." />
 		{:else}
-			<EmptyDetail icon={Plug} message="Select GitHub, GitLab or an API user." idle />
+			<EmptyDetail icon={Plug} message="Select Git, GitHub, GitLab or an API user." idle />
 		{/if}
 	{/snippet}
 </CollectionPage>

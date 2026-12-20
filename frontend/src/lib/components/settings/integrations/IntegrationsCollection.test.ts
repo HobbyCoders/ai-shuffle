@@ -22,7 +22,10 @@ vi.mock('$lib/api/client', () => ({
 }));
 const gh = vi.hoisted(() => ({ status: vi.fn(), web: vi.fn(), token: vi.fn(), cancel: vi.fn(), logout: vi.fn() }));
 const gl = vi.hoisted(() => ({ status: vi.fn(), token: vi.fn(), logout: vi.fn() }));
+const defaults = { version: 'git version 2.47', name: '', email: '', server: null, username: null, managed: false };
+const gitSettings = vi.hoisted(() => vi.fn());
 vi.mock('$lib/api/auth', () => ({
+	gitSettings,
 	getGithubAuthStatus: gh.status,
 	startGithubWebLogin: gh.web,
 	loginGithubWithToken: gh.token,
@@ -86,6 +89,7 @@ beforeEach(() => {
 				]
 			: [{ id: 'p1', name: 'Website', path: '/w' }]
 	);
+	gitSettings.mockResolvedValue(defaults);
 	gh.status.mockResolvedValue({ authenticated: true, user: 'octocat', config_dir: '/home/app/.config/gh' });
 	gh.logout.mockResolvedValue({ success: true });
 	gl.status.mockResolvedValue({ authenticated: false, user: null, host: null, error: null });
@@ -240,6 +244,41 @@ describe('one API user', () => {
 		expect(openChat).toHaveBeenCalledWith('sess-new-5678');
 		await fireEvent.click(screen.getByRole('button', { name: 'Refresh chats' }));
 		expect(loadApiUserSessions).toHaveBeenCalledOnce();
+	});
+});
+
+describe('Git', () => {
+	it('saves the worker identity and server separately and never replays the password', async () => {
+		await open('git');
+		const type = async (label: string, value: string) =>
+			fireEvent.input(await screen.findByLabelText(label), { target: { value } });
+		await type('Name', 'Test Author');
+		await type('Email', 'author@example.com');
+		gitSettings.mockResolvedValueOnce({ ...defaults, name: 'Test Author', email: 'author@example.com', managed: true });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save identity' }));
+		expect(gitSettings).toHaveBeenLastCalledWith({ action: 'identity', name: 'Test Author', email: 'author@example.com' });
+		await type('Git server', 'git.example.com');
+		await type('Username', 'tester');
+		await type('Access token or password', 'sample-token');
+		gitSettings.mockRejectedValueOnce(new Error('Check the address'));
+		await fireEvent.click(screen.getByRole('button', { name: 'Save credentials' }));
+		expect(gitSettings).toHaveBeenLastCalledWith({ action: 'connect', server: 'git.example.com', username: 'tester', token: 'sample-token' });
+		expect((await screen.findByRole('alert')).textContent).toBe('Check the address');
+		expect((screen.getByLabelText('Access token or password') as HTMLInputElement).value).toBe('');
+		await type('Access token or password', 'replacement');
+		gitSettings.mockResolvedValueOnce({ ...defaults, server: 'https://git.example.com', username: 'tester' });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save credentials' }));
+		expect(await screen.findByText('Credentials saved')).toBeTruthy();
+		expect(screen.queryByLabelText('Access token or password')).toBeNull();
+		expect(screen.getByRole('button', { name: 'Disconnect' })).toBeTruthy();
+	});
+
+	it('offers a new check instead of configuration if Git is missing', async () => {
+		gitSettings.mockResolvedValueOnce({ ...defaults, version: null });
+		await open('git');
+		expect(screen.queryByLabelText('Email')).toBeNull();
+		await fireEvent.click(await screen.findByRole('button', { name: 'Check again' }));
+		expect(await screen.findByLabelText('Email')).toBeTruthy();
 	});
 });
 

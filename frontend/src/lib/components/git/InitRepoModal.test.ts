@@ -97,6 +97,13 @@ describe('InitRepoModal init', () => {
 });
 
 describe('InitRepoModal clone', () => {
+	it('opens the Git integration for private HTTPS clones', async () => {
+		mount();
+		await fireEvent.click(modeButton('Clone'));
+		await fireEvent.click(screen.getByRole('button', { name: 'Set up Git access' }));
+		expect(layoutMock.openFeaturePage).toHaveBeenCalledWith('settings', 'category=integrations&item=git');
+	});
+
 	it('clones the trimmed URL and needs one first', async () => {
 		mount();
 		await fireEvent.click(modeButton('Clone'));

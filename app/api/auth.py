@@ -839,6 +839,41 @@ async def github_logout(token: str = Depends(require_admin)):
 
 
 # =========================================================================
+# Git (worker defaults and generic HTTPS credentials)
+# =========================================================================
+
+async def _git_settings(action: str = "status", data: dict | None = None):
+    from app.core.git_integration import GitSettingsError, git_integration
+    try:
+        return await run_sync(git_integration.settings, action, data)
+    except GitSettingsError as exc:
+        raise HTTPException(400, str(exc)) from None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise HTTPException(500, "Could not access Git settings on this worker.") from None
+
+
+@router.get("/git/status")
+async def git_settings_status(_: str = Depends(require_admin)):
+    return await _git_settings()
+
+
+@router.post("/git/{action}")
+async def change_git_settings(action: str, request: Request, _: str = Depends(require_admin)):
+    if action not in {"identity", "reset", "connect", "disconnect"}:
+        raise HTTPException(404, "Unknown Git settings action")
+    # Parse manually so a malformed request cannot echo a token in a validation error.
+    data = None
+    if action in {"identity", "connect"}:
+        try:
+            data = await request.json()
+        except ValueError:
+            pass
+        if not isinstance(data, dict):
+            raise HTTPException(400, "Invalid Git settings")
+    return await _git_settings(action, data)
+
+
+# =========================================================================
 # GitLab (personal access token; gitlab.com or a self-managed server)
 # =========================================================================
 

@@ -133,7 +133,7 @@
 	 */
 	let removalCheck = $state<{ installId: string; detail: ProjectWorkerDetail | null; error: string | null } | null>(null);
 	let removalAsk = 0;
-	let githubHelp = $state<string | null>(null);
+	let gitHelp = $state<string | null>(null);
 	let pollTimer: ReturnType<typeof setTimeout> | undefined;
 	let seq = 0;
 	let destroyed = false;
@@ -446,8 +446,8 @@
 		const action = errorAction(w.setup?.error_code, w.device_name);
 		if (!action) return;
 		if (action.kind === 'folder') return focusFolder(w.install_id);
-		if (w.is_self) layout.openFeaturePage('settings', 'category=integrations&item=github');
-		else githubHelp = githubHelp === w.install_id ? null : w.install_id;
+		if (w.is_self) layout.openFeaturePage('settings', `category=integrations&item=${action.target}`);
+		else gitHelp = gitHelp === w.install_id ? null : w.install_id;
 	}
 
 	/** A row's own action (Retry, Set up): it opens the details too, so the result shows there. */
@@ -473,7 +473,7 @@
 		}
 		if (kind === 'folder') return `Uses an existing ${data?.default_folder || projectName} folder there, or creates an empty one; files aren't copied.`;
 		const remote = data?.remote ? data.remote : 'the repository';
-		return `Clones ${remote} using ${w.device_name}'s own GitHub sign-in. Never overwrites an existing folder.`;
+		return `Clones ${remote} using ${w.device_name}'s own Git credentials. Never overwrites an existing folder.`;
 	}
 
 	/** Online, or offline and when it was last seen (the row's first line). */
@@ -559,7 +559,9 @@
 				</SettingRow>
 			{:else if !w.online}<SettingRow label="Worker offline" wrapHint hint={`Turn ${w.device_name} on to set it up — or queue it and it runs when ${w.device_name} comes back.`} />{/if}
 		{/if}
-		{#if githubHelp === w.install_id}<SettingRow label="GitHub sign-in" wrapHint hint={`On ${w.device_name}, open AI Shuffle, go to Settings → Integrations → GitHub and sign in. Then press Retry here.`} />{/if}
+		{#if gitHelp === w.install_id && action?.kind === 'access'}
+			<SettingRow label={`${action.name} access`} wrapHint hint={`On ${w.device_name}, open Settings → Integrations → ${action.name} and set up access. Then press Retry here.`} />
+		{/if}
 		{#if has || running}
 			<SettingRow label="Folder" hint={folderOf(w) || 'Not reported'} hintMono wrapHint>
 				{#if $isAdmin && has && editing?.installId !== w.install_id && (w.folder_revision || !w.online)}
@@ -654,7 +656,7 @@
 					{/each}
 				</div>
 			</RowGroup>
-			<p class="st-footnote">Open a worker to manage its copy. Each worker keeps its own copy{kind === 'folder' ? '' : ' and clones with its own GitHub sign-in'}; removing a project from a worker leaves its files on disk.</p>
+			<p class="st-footnote">Open a worker to manage its copy. Each worker keeps its own copy{kind === 'folder' ? '' : ' and clones with its own Git credentials'}; removing a project from a worker leaves its files on disk.</p>
 		{/if}
 	{/if}
 </div>
