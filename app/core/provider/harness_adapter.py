@@ -1396,7 +1396,7 @@ class HarnessAdapter:
                 return read_media(*args, include_audio=accepts_audio(), **kwargs)
 
             native_ctx.extra["read_media"] = read_clip
-            if kind == "openai_responses" and app_session_id:
+            if app_session_id:
                 from app.core.pc_surface import DesktopSurface
 
                 native_ctx.extra["primary_turn_surface"] = DesktopSurface(

@@ -2938,10 +2938,13 @@ async def _stream_to_websocket_turn(
                         apps = tool_input.get("apps") or []
                         reason = tool_input.get("reason") or ""
                         request_id = f"perm-{_sid}-{uuid.uuid4().hex[:8]}"
-                        desc = "Claude wants to control: " + (", ".join(apps) if apps else "your screen")
+                        from app.core import chat_control
+
+                        desc = "Requested apps: " + (", ".join(apps) if apps else "your screen")
                         if reason:
                             desc += f"\nReason: {reason}"
-                        result = await _request_permission(
+                        result = await chat_control.ask(
+                            _request_permission, first_use=first_use,
                             request_id=request_id,
                             session_id=_sid,
                             profile_id=_profile_id,

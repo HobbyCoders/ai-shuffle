@@ -174,7 +174,7 @@ def retry_key(request: Dict[str, Any]) -> Optional[tuple]:
     """
     tool = str(request.get("tool_name") or "")
     data = request.get("tool_input")
-    if not tool or not isinstance(data, dict) or tool == _WATCH_TOOL:
+    if not tool or not isinstance(data, dict) or tool in (_WATCH_TOOL, "mcp__computer-use__request_access"):
         # A watch is never approved by voice, so never as a retry either.
         return None
     for name in _TARGET_ARGS:
@@ -372,6 +372,11 @@ class SpokenApprovals:
                 return (f"The spoken answer could not reach the worker that runs this conversation: {exc} "
                         f"Tell the user to answer it on screen: {ask.summary}"), False
         else:
+            if decision == "allow" and not retry and ask.delivered:
+                from app.core import chat_control
+
+                if ask.summary == chat_control.SCOPE:
+                    chat_control.spoken(self, ask.request_id)
             result = await permission_handler.respond(
                 request_id=ask.request_id, session_id=self.session_id, decision=decision,
                 remember=None, broadcast_func=None,

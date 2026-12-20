@@ -2621,6 +2621,10 @@ class ChatWebSocketHandler:
             # answers it directly against the table, no cloud_relay. The owning
             # runner's awaiting callback wakes via NOTIFY (or in-process fast
             # path when we ARE the owner). Stamp the answering device.
+            if decision == "allow" and shown_scope and not self.api_user_id:
+                from app.core import chat_control
+
+                chat_control.acknowledge(self.websocket, response_session_id, request_id, shown_scope)
             result = await permission_handler.respond(
                 request_id=request_id,
                 session_id=response_session_id,

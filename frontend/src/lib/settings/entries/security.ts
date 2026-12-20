@@ -58,8 +58,8 @@ export const entries: SettingEntry[] = [
 		category: 'security',
 		section: 'Agent safety',
 		label: 'Control computer',
-		hint: 'Control apps by voice',
-		help: 'Start in a new or existing chat. Speak or type corrections during the call. The agent can use your mouse and keyboard. Talk alone does not grant PC control. With GPT 6.3 Astra selected through a ChatGPT subscription, microphone audio and desktop snapshots taken at regular intervals go directly to Astra. Replies appear as text in chat. Other models and providers use a voice assistant.',
+		hint: 'Control apps by text or voice',
+		help: 'Ask in a new or existing chat, by text or during a voice call. Starting a call does not share your desktop. Live control shares recent screen images with the chat model and allows keyboard and mouse input across apps for this task.',
 		keywords: ['desktop', 'computer use', 'voice', 'dictate', 'screen', 'Astra']
 	},
 	{

@@ -1148,10 +1148,16 @@ class VoiceStream:
             from app.core.voice_remote import command_id
             command = command_id(self.call_key, request_key or delegation_id)
             extra = {"uploads": uploads} if uploads else {}
-            # Typed sends (including text without files) never have a speech
-            # stamp. Grok's check_work conversion *does* have one, even though
-            # its request has no delegation_id.
-            if (self.lease is not None and uploads is None and not file_note
+            # A typed correction has its own task stamp, not a microphone
+            # transcript. Never apply it to a replacement call or desktop.
+            correction = entries[0].get("desktop_correction") if entries else None
+            if correction:
+                lease, revision = correction
+                if lease is not self.lease:
+                    raise ValueError("Desktop control ended before delivery.")
+                lease.require_current(revision)
+                extra["lease"] = lease
+            elif (self.lease is not None and uploads is None and not file_note
                     and not any(e.get("typed") for e in entries)):
                 revision = next((e["speech_revision"] for e in reversed(entries)
                                  if "speech_revision" in e), None)
@@ -1429,9 +1435,17 @@ class VoiceStream:
             return
         if oversized:
             raise ValueError("Voice text frame is too large.")
+        if (isinstance(event, dict) and set(event) == {"type", "enabled", "task"}
+                and event["type"] == "pc_audio" and isinstance(event["enabled"], bool)):
+            task = getattr(self.lease, "task", None)
+            if task and task.voice is self and task.audio_id and task.audio_id == event["task"]:
+                await task.set_pc_audio(event["enabled"])
+            else:
+                await self.emit({"type": "pc_audio_task", "task": None})
+            return
         if (isinstance(event, dict) and set(event) == {"type", "enabled"}
                 and event["type"] == "pc_audio" and isinstance(event["enabled"], bool)
-                and getattr(self.lease, "direct", False)):
+                and getattr(self.lease, "direct", False) and not getattr(self.lease, "task", None)):
             await self.set_pc_audio(event["enabled"])
             return
         if isinstance(event, dict) and set(event) == {"type", "stats"} and event["type"] == "client_stats":
@@ -1457,7 +1471,7 @@ class VoiceStream:
         if not text or len(event["text"].encode("utf-8")) > MAX_TEXT_BYTES:
             await reject("Voice messages must contain text and be at most 16,000 bytes. Your draft has been kept.")
             return
-        if getattr(self.lease, "direct", False):
+        if getattr(self.lease, "direct", False) and not getattr(self.lease, "task", None):
             if event.get("upload_paths") or event.get("upload_references"):
                 await reject("Send attachments after ending computer control. Your draft has been kept.")
                 return
@@ -1504,8 +1518,12 @@ class VoiceStream:
                 del self.typed_ids[next(iter(self.typed_ids))]
             # Its own command id: the owner of a chat on another worker dedupes
             # by it, so a resend of this message never runs twice (#1543).
+            entry = {"role": "user", "text": words}
+            if getattr(self.lease, "task", None) and uploads is None and not file_note:
+                self.lease.pause()
+                entry["desktop_correction"] = (self.lease, self.lease.revision)
             self.delegation_task = asyncio.create_task(self.run_delegation(
-                None, [{"role": "user", "text": words}], file_note=file_note, uploads=uploads, request_key=key))
+                None, [entry], file_note=file_note, uploads=uploads, request_key=key))
             _workers.add(self.delegation_task)
             self.delegation_task.add_done_callback(_workers.discard)
         await self.emit({"type": "text.accepted", "id": identity})
@@ -1728,6 +1746,16 @@ class VoiceStream:
     def quiet_for_renewal(self) -> bool:
         """Whether nobody is speaking, so the provider session can be swapped."""
         return time.monotonic() - self.last_caption_at >= RENEW_QUIET_S
+
+    def _provider_finished(self, reader, done, tasks):
+        if self.lease is not None:
+            # Never carry desktop authority over a reconnect. Only an original
+            # control call must end; a normal Talk task detaches on close.
+            dedicated = not getattr(self.lease, "task", None)
+            self.revoke_control()
+            if dedicated:
+                return None
+        return None if done & set(tasks) else self.reconnect_reason(reader, done)
 
     def reconnect_reason(self, reader: asyncio.Task, done: set) -> str | None:
         """Why the provider connection should be restored, or None to end the call."""
@@ -1975,12 +2003,7 @@ class VoiceStream:
                         # A session that stopped hearing the caller is replaced (#1824).
                         provider.append(asyncio.create_task(self.deaf.wait()))
                     done, _ = await asyncio.wait(tasks + provider, return_when=asyncio.FIRST_COMPLETED)
-                    if self.lease is not None:
-                        # No renewal, reconnect or replay of a control call.
-                        self.revoke_control()
-                        reason = None
-                    else:
-                        reason = None if done & set(tasks) else self.reconnect_reason(reader, done)
+                    reason = self._provider_finished(reader, done, tasks)
                     if reason:
                         # Hold work notes from now on: one sent to the old
                         # session while it is being closed would be lost.

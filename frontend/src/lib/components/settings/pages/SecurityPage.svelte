@@ -363,7 +363,7 @@
 		</SettingRow>
 		<SettingRow
 			id="security.live"
-			hint="Turn on Computer use and Voice calls. In a chat on this Windows PC, click the monitor icon and speak. The agent can see your screen and act across apps without asking at each step. End the call to stop."
+			hint="Turn on Computer use, then ask in chat or during a voice call. Approve live control on this Windows PC to share the screen and let the agent work across apps for the task. Press Esc or use Stop computer use to take back control."
 			wrapHint
 		>
 			<LinkValue label="Voice calls" target={{ category: 'voice', anchor: 'voice.calls' }} />

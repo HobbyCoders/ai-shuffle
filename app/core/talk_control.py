@@ -19,15 +19,22 @@ from app.mcp.computer_use import abort
 
 _lock = RLock()
 _call: Lease | None = None
-_context: ContextVar[tuple[str, Permit | None] | None] = ContextVar("talk_control", default=None)
 
 
-def _availability(request, row=None) -> str:
-    from app.api import computer_use
+class _Turn:
+    """Task-local callbacks share the turn's slot, never a subsequent turn's."""
+
+    def __init__(self, sid, permit):
+        self.sid = sid
+        self.permit = permit
+
+
+_context: ContextVar[_Turn | None] = ContextVar("talk_control", default=None)
+
+
+def _owner_error(request) -> str:
     from app.api.chat_query import _request_query_principal
-    from app.core import owner_auth, session_modes
-    from app.mcp.computer_use.scaling import computer_use_available
-    from app.network.control import owner_of
+    from app.core import owner_auth
 
     if sys.platform != "win32" or not owner_auth.loopback_request(request):
         return "Open AI Shuffle on this Windows PC."
@@ -35,6 +42,32 @@ def _availability(request, row=None) -> str:
                  if request.scope["type"] == "websocket" else _request_query_principal(request))
     if not principal or principal.get("kind") != "admin" or principal.get("principal_id") != "install":
         return "Start this call as the owner on this PC."
+    return ""
+
+
+def local_owner(request) -> bool:
+    """Caller identity only. Never starts capture or grants input."""
+    from app.core import owner_auth
+
+    if sys.platform != "win32":
+        return False
+    try:
+        owner_auth.same_origin(request)
+        return not _owner_error(request)
+    except HTTPException:
+        return False
+
+
+def _availability(request, row=None) -> str:
+    return _owner_error(request) or _desktop_error(row)
+
+
+def _desktop_error(row) -> str:
+    from app.api import computer_use
+    from app.core import session_modes
+    from app.mcp.computer_use.scaling import computer_use_available
+    from app.network.control import owner_of
+
     if not computer_use.get_computer_use_enabled():
         return "Turn on Computer use in Settings first."
     if row is not None and (
@@ -58,14 +91,23 @@ async def capability(request) -> dict:
 
 async def start(request, row: dict) -> Lease:
     from app.core import owner_auth
+
+    owner_auth.same_origin(request)
+    reason = _owner_error(request)
+    if reason:
+        raise HTTPException(403, reason)
+    return await start_approved(row)
+
+
+async def start_approved(row: dict) -> Lease:
+    """After local owner authorization, recheck the session and desktop now."""
     from app.db.async_database import run_sync
     from app.mcp.computer_use import overlay, safety
 
     global _call
-    owner_auth.same_origin(request)
     if not row:
         raise HTTPException(400, "Start a conversation first.")
-    reason = await run_sync(_availability, request, row)
+    reason = await run_sync(_desktop_error, row)
     if reason:
         raise HTTPException(403, reason)
     if not await run_sync(safety.ensure_started):
@@ -108,6 +150,7 @@ class Lease:
         self.pointer = None
         self.need_view = False
         self.feed = None
+        self.task = None
 
     def takeover(self, revision: int) -> None:
         """On the call loop, never on a Windows hook thread. Keep speech live."""
@@ -120,8 +163,9 @@ class Lease:
             self.mark = self.pointer = None
             self.hold_revision = revision
             self.need_view = True
-            self.checkpoint.update(state="paused", reason="User took over; await spoken directions.")
-            self.response = "Paused while you take over. Say what to do next."
+            self.checkpoint.update(state="paused", reason="User took over; await directions.")
+            self.response = ("Paused. Tell me what to do next in chat." if self.task else
+                             "Paused while you take over. Say what to do next.")
             self.response_at = time.monotonic()
         abort.cancel_inflight(self.session_id, reason="physical input")
 
@@ -163,6 +207,8 @@ class Lease:
         with _lock:
             if self is _call and self.running and revision == self.revision and not self.pending:
                 self.running.revision = revision
+                if self.task:
+                    self.running.heard(revision)
 
     def close(self) -> None:
         global _call
@@ -178,7 +224,9 @@ class Lease:
             self.pc_audio = False
             release = self.running is not None or self.owns_desktop
         if release:
-            abort.request_stop(self.session_id, reason="call_ended")
+            abort.request_stop(self.session_id, reason="completed" if self.task else "call_ended")
+        if self.task:
+            self.task.close()
 
 
 class Permit:
@@ -261,6 +309,8 @@ class Permit:
     @property
     def paused(self) -> bool:
         with _lock:
+            if self.call.task and self.call.task.surface.engine.model != self.call.task.model:
+                return True
             return self.awaiting_speech or (self.call.direct and (
                 self.heard_revision != self.revision or self.call.hold_revision == self.revision))
 
@@ -311,15 +361,35 @@ def bind(runtime):
             else:
                 _call.owns_desktop = False
         runtime.talk_permit = permit
-        return _context.set((sid, permit))
+        runtime.desktop_turn = _Turn(sid, permit)
+        return _context.set(runtime.desktop_turn)
+
+
+def attach_task(runtime, lease, task):
+    """Upgrade only this running chat turn, after a local card approval."""
+    with _lock:
+        bound = _context.get()
+        if (lease is not _call or lease.session_id != runtime.session_id or lease.last_stop >= 0
+                or runtime.talk_permit or (bound is not None and bound is not runtime.desktop_turn)):
+            raise ValueError("The desktop session changed.")
+        lease.task = task
+        lease.direct = lease.owns_desktop = True
+        permit = lease.running = Permit(lease, lease.revision)
+        permit.heard(lease.revision)  # The request is already in this chat turn.
+        runtime.talk_permit = runtime.desktop_turn.permit = permit
+        return permit
 
 
 def unbind(token) -> None:
-    _, permit = _context.get()
-    with _lock:
-        if permit and permit.call.running is permit:
-            permit.call.running = None
-    _context.reset(token)
+    permit = _context.get().permit
+    try:
+        if permit and permit.call.task:
+            permit.call.close()
+        with _lock:
+            if permit and permit.call.running is permit:
+                permit.call.running = None
+    finally:
+        _context.reset(token)
 
 
 def current(session_id: str | None) -> Permit | None:
@@ -327,31 +397,54 @@ def current(session_id: str | None) -> Permit | None:
         return None
     bound = _context.get()
     if bound is not None:
-        return bound[1] if bound[0] == session_id else None
+        return bound.permit if bound.sid == session_id else None
     # Provider callbacks may be dispatched by a long-lived reader task.
     from app.core.session_runtime import get_live_runtime
 
     return getattr(get_live_runtime(session_id), "talk_permit", None)
 
 
-def separate(runtime, row_id: str) -> bool:
-    """Do not fold ordinary input into a computer turn, or vice versa."""
+def _typed_correction(permit, row_id, row):
+    # Inspect the already-loaded queue row only for a live desktop task.
+    # Never let an unrelated row clear a voice handoff, speech pause or Stop.
+    if not (permit and _call and _call.task and _call.running is permit
+            and _call.last_stop < 0 and not permit.awaiting_speech):
+        return False
+    from app.db.turns import person_entered
+
+    return bool(row and row.get("id") == row_id and person_entered(row))
+
+
+def separate(runtime, row_id: str, *, row=None) -> bool:
+    """Only a user-entered correction can join a task without a call handoff."""
     with _lock:
         permit = getattr(runtime, "talk_permit", None)
         queued = _call if _call and row_id in _call.pending else None
+        if _typed_correction(permit, row_id, row):
+            return False
         if permit:
             return permit.call is not queued or permit.call.running is not permit
         return queued is not None
 
 
-def delivered(runtime, row_id: str) -> None:
+def delivered(runtime, row_id: str, *, row=None) -> None:
     with _lock:
         permit = getattr(runtime, "talk_permit", None)
         if not permit or not _call or _call.running is not permit:
             return
         revision = _call.pending.pop(row_id, None)
+        if revision is None and _typed_correction(permit, row_id, row):
+            _call.revision += 1
+            revision = _call.revision
+            _call.hold_revision = -1
+            _call.mark = _call.pointer = None
+            _call.need_view = True
+            _call.response = ""
+            _call.checkpoint.clear()
         if revision == _call.revision:
             permit.revision = revision
+            if _call.task:
+                permit.heard(revision)
 
 
 def continues(permit: Permit | None) -> bool:
@@ -410,3 +503,7 @@ def stop(reason: str) -> None:
         call.running = None
     if running and not abort.is_stopped(call.session_id):
         abort.request_stop(call.session_id, reason=reason)
+    if call.task:
+        # Escape can run on the native hook thread. Revoke above synchronously;
+        # detach the voice transport and cancel the sampler on their own loop.
+        call.task.loop.call_soon_threadsafe(call.close)

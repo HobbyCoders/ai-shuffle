@@ -56,6 +56,51 @@ def _capture(session_id, profile_id, valid, publish=None):
     return _jpeg(raw)
 
 
+class DesktopPlayback:
+    """PC sound stays off until an explicit opt-in on this control connection."""
+
+    playback = None
+    playback_epoch = None
+    playback_deadline = 0.0
+
+    def _stop_playback(self):
+        if self.lease is not None:
+            self.lease.pc_audio = False
+        if self.playback is not None:
+            old, self.playback = self.playback, None
+            old.close()
+
+    async def set_pc_audio(self, enabled):
+        """Opt-in is per call and independent of microphone mute. Never feed VAD."""
+        self._stop_playback()
+        epoch = self.lease.last_stop
+        if enabled and self.feed.active(epoch):
+            try:
+                from app.core.pc_audio import Playback
+
+                allowed = await asyncio.to_thread(_allowed, self.session_id, self.feed.profile_id)
+                if allowed and self.feed.active(epoch):
+                    self.playback_epoch = epoch
+                    self.playback_deadline = time.monotonic() + 1.5
+                    self.playback = Playback()
+                    self.playback.start(lambda: self.feed.active(epoch))
+                    return  # The sampler acknowledges only after the device opened.
+            except Exception:
+                self._stop_playback()
+        await self.emit({"type": "pc_audio", "enabled": False})
+
+    async def _check_playback(self):
+        if self.playback is None:
+            return
+        if (not self.feed.active(self.playback_epoch) or not self.feed.frames or self.playback.failed
+                or (not self.playback.ready and time.monotonic() >= self.playback_deadline)):
+            self._stop_playback()
+            await self.emit({"type": "pc_audio", "enabled": False})
+        elif self.playback.ready and not self.lease.pc_audio:
+            self.lease.pc_audio = True
+            await self.emit({"type": "pc_audio", "enabled": True})
+
+
 class DesktopFeed:
     """One producer per call. Keep changes between model steps, including A→B→A."""
 

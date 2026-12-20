@@ -859,7 +859,8 @@ def conversation_instructions(row, computer_control: bool = False):
     if computer_control:
         text += "\n" + CONTROL_WORK_RULES
     else:
-        text += " Hanging up leaves submitted work running; the user can stop it in chat."
+        text += (" Hand desktop requests to this chat. Starting a call never grants screen access. "
+                 "Hanging up stops live desktop control; other submitted work continues in chat.")
     text += "\n" + CONVERSATION_WORK_RULES
     prompt = _profile_prompt(row)
     if prompt:
@@ -868,7 +869,7 @@ def conversation_instructions(row, computer_control: bool = False):
 
 
 class _ControlSpeech:
-    """One VAD microphone item and its first response, never tool-supplied text."""
+    """One microphone or typed item and its first response, never tool-supplied text."""
 
     def __init__(self, item_id: str, revision: int) -> None:
         self.item_id = item_id
@@ -1565,6 +1566,15 @@ class VoiceBridge:
                     if not text.lstrip().startswith(CONTEXT_SEED_MARKER):
                         self._pending_notes.append(text)
                 else:
+                    # Typed Talk input already has its words. Bind it to the
+                    # first matching response just like a finished transcript.
+                    if (getattr(self.lease, "task", None) and isinstance(item_id, str)
+                            and item_id and not self._approval_waiting()):
+                        self.lease.pause()
+                        speech = _ControlSpeech(item_id, self.lease.revision)
+                        speech.committed = True
+                        speech.words.set_result(text)
+                        self._control_speech = speech
                     self._pending_user.append(await self._admit_typed_uploads(text))
             return
 
@@ -1866,8 +1876,8 @@ class VoiceBridge:
                         raise ValueError("No matching spoken request for this response.")
                     if speech is not None:
                         from app.core.voice_stream import is_noise
-                        # Use the actual spoken instruction, not the model's
-                        # summary (which may include a typed message or note).
+                        # Use the person's original words, not a model summary
+                        # that might include unrelated messages or notes.
                         request_text = await asyncio.wait_for(speech.words, timeout=5)
                         if is_noise(request_text) or len(request_text) > 8000:
                             raise ValueError("No usable spoken request. Please repeat it.")
