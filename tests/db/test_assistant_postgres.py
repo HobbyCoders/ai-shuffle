@@ -183,3 +183,60 @@ def test_each_attempts_source_survives_many_wakes_and_an_owner_resume_on_real_po
                                                    records[(first["id"], run)])
     assert spending_limits._attempt_person(resumed["source"], resumed["payload"],
                                            records[(first["id"], resumed["run_id"])])
+
+
+def test_a_delete_committing_mid_settlement_leaves_one_figure_on_real_postgres(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """A duty run's turn booked $0.60 and ended. While its settlement reads
+    the run's bookings and then what a delete kept, the run's session is
+    deleted on another connection and commits in between (a real delete:
+    its bookings unlinked, $0.60 kept). The settlement reads one snapshot:
+    $0.60, before and after the delete, never the booking and the kept copy
+    together ($1.20)."""
+    from app.core import spending_limits
+    from app.core.config import settings
+    from app.core.query_persistence import usage_settlement_key
+    from app.db import analytics, base, database, mobile_tool_identity, runs, turns
+    from app.db import watches as store
+
+    mobile_tool_identity.init_schema()  # As startup does; a delete reads it.
+    identity = "settle-pg-" + uuid4().hex
+    agent_id = live_agent(identity)
+    monkeypatch.setattr(settings, "instance_id", identity)
+    monkeypatch.setattr(spending_limits, "assistant_id", lambda: identity)
+    [(wid, eid), _] = _duties(identity, agent_id)
+    sid, profile = "duty-run-" + uuid4().hex, "profile-" + uuid4().hex
+    database.create_profile(profile, "Duty", None, {})
+    database.create_session(sid, profile, mode="chat", is_active=True, target_instance_id=identity)
+    assert store.reserve(wid, eid, 1.0)
+    with base.get_db() as conn:
+        conn.cursor().execute("UPDATE watch_events SET status='running',session_id=%s WHERE id=%s",
+                              (sid, eid))
+    turn = turns.enqueue_turn(sid, "watch", prompt="duty", profile_id=profile, command_id=eid)
+    turn = turns.start_turn(turn["id"], run_id=runs.claim_run(sid, "runner", 60)["id"])
+    assert analytics.settle_turn_usage(sid, usage_settlement_key(sid, turn), cost_usd=0.6,
+                                       turn_increment=1)
+    turns.settle_turn(turn["id"], "completed")
+    assert spending_limits.run_cost(sid, 1.0, ran=True) == 0.6
+
+    read_calls = spending_limits._in_flight
+    deleted = []
+
+    def delete_between(*args, **kwargs):
+        # The settlement has read the run's bookings; the delete commits now.
+        if not deleted:
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                deleted.append(executor.submit(database.delete_session, sid).result(timeout=20))
+        return read_calls(*args, **kwargs)
+
+    monkeypatch.setattr(spending_limits, "_in_flight", delete_between)
+    assert spending_limits.run_cost(sid, 1.0, ran=True) == 0.6
+    assert deleted and database.get_session(sid) is None
+    monkeypatch.setattr(spending_limits, "_in_flight", read_calls)
+    with base.get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT SUM(cost_usd) AS kept FROM assistant_limit_carry WHERE session_id=%s",
+                       (sid,))
+        assert float(cursor.fetchone()["kept"]) == 0.6
+    assert spending_limits.run_cost(sid, 1.0, ran=True) == 0.6

@@ -1386,6 +1386,88 @@ async def test_a_duty_run_deleted_mid_run_settles_at_what_it_kept(
     assert_one_figure(watch, global_before, observed)
 
 
+def kept_for(sid: str) -> float:
+    """What a clear or delete kept for ``sid`` (``assistant_limit_carry``)."""
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT cost_usd FROM assistant_limit_carry WHERE session_id=%s", (sid,))
+        return math.fsum(float(row["cost_usd"]) for row in c.fetchall())
+
+
+@pytest.mark.parametrize("distinct", [False, True])
+async def test_a_run_deleted_after_its_booking_before_its_end_counts_once(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, distinct: bool,
+) -> None:
+    """Calls of $0.30 + $0.30, then the attempt's own booking of $0.60, all
+    while its turn is still live; then its session is deleted before the turn
+    ends, and the settle finds no turn. The booking covers its own calls:
+    $0.60 live, kept and settled, not $1.20. A booking of an earlier attempt
+    under the same run id (``distinct``) covers none of them: $1.20."""
+    watch = await make_duty(chat)
+    global_before = spending_limits.status()["spent_today_usd"]
+    ev = await fire(watch, pending_event(watch))
+    sid = work_session_id(ev["id"])
+    turn, run = run_with_run_id(ev)
+    calls(sid, turn, run, 0.3, 0.3)
+    book(sid, dict(turn, started_at="2000-01-01 00:00:00+00:00") if distinct else turn, 0.6)
+    cost = 1.2 if distinct else 0.6
+    held = max(cost, duty_runs.WORK_RESERVE_USD)
+    assert_one_figure(watch, global_before, held)  # Live and booked: calls or hold.
+    database.delete_session(sid)
+    assert kept_for(sid) == pytest.approx(cost)
+    assert_one_figure(watch, global_before, held)  # Deleted, not settled.
+    await settle_pass(watch, ev)
+    assert event(ev["id"])["status"] == "delivered"
+    assert event(ev["id"])["cost_usd"] == pytest.approx(cost)
+    assert store.get(watch["id"])["cost_usd"] == pytest.approx(cost)
+    [post] = posts(agent_id())
+    assert post["cost_usd"] == pytest.approx(cost)
+    assert_one_figure(watch, global_before, cost)  # Settled.
+
+
+async def test_a_finish_cut_off_after_its_post_settles_at_the_posted_figure(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    """$1 reserved, $0.30 of calls, the turn ended with no booking: the finish
+    posts $1, then is cut off before it settles. The session is deleted, so
+    the retry finds no turn and the calls only in what the delete kept
+    ($0.30). It settles at the posted $1: the post, the event, the watch's
+    total, the owner's limit and the Agent's report give $1, once."""
+    watch = await make_duty(chat)
+    global_before = spending_limits.status()["spent_today_usd"]
+    ev = await fire(watch, pending_event(watch))
+    sid = work_session_id(ev["id"])
+    turn, run = run_with_run_id(ev)
+    calls(sid, turn, run, 0.3)
+    end(turn, "aborted", stop_reason="lease_expired")
+    later = watch_values.now() + timedelta(seconds=duty_runs.SETTLE_GRACE_SECONDS + 1)
+    monkeypatch.setattr(watch_values, "now", lambda: later)
+
+    def cut_off(*_args: Any, **_kwargs: Any) -> bool:
+        raise RuntimeError("the worker stopped between the post and the settle")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "finish_work", cut_off)
+        try:
+            await settle_pass(watch, ev)
+        except RuntimeError:
+            pass
+    [post] = posts(agent_id())
+    assert post["cost_usd"] == pytest.approx(duty_runs.WORK_RESERVE_USD)
+    assert event(ev["id"])["status"] == "running"
+    database.delete_session(sid)
+    assert kept_for(sid) == pytest.approx(0.3)
+    await settle_pass(watch, ev)  # The retry: no turn left.
+    assert event(ev["id"])["status"] == "delivered"
+    assert event(ev["id"])["cost_usd"] == pytest.approx(duty_runs.WORK_RESERVE_USD)
+    assert store.get(watch["id"])["cost_usd"] == pytest.approx(duty_runs.WORK_RESERVE_USD)
+    [post] = posts(agent_id())
+    assert post["cost_usd"] == pytest.approx(duty_runs.WORK_RESERVE_USD)
+    assert_one_figure(watch, global_before, duty_runs.WORK_RESERVE_USD)
+    await settle_pass(watch, ev)  # Settling again changes nothing.
+    assert store.get(watch["id"])["cost_usd"] == pytest.approx(duty_runs.WORK_RESERVE_USD)
+
+
 async def test_a_run_admitted_yesterday_counts_todays_calls_today(
     owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, monkeypatch: MonkeyPatch,
 ) -> None:

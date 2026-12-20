@@ -383,10 +383,21 @@ def _in_flight(cursor, tracked, live, roles=None):
 
 
 def _in_flight_items(cursor, tracked, live, roles=None):
-    """:func:`_in_flight`'s calls as ``(key, session, cost, at)``."""
+    """:func:`_in_flight`'s calls as ``(key, session, cost, at)``.
+
+    An attempt's booking covers its own calls (booking first): a live turn
+    whose current attempt already booked (its exact settlement key, which
+    the producer captured from this row) adds none of them, so the live
+    figure and what a delete keeps count that attempt once. An earlier
+    attempt's booking, even under the same run id, covers nothing here."""
+    from app.core.query_persistence import usage_settlement_key
     items = []
     for turn in live:
         if turn["session_id"] in (roles or {}) and _person_input(turn.get("source"), turn.get("payload")):
+            continue
+        cursor.execute("SELECT 1 FROM usage_log WHERE session_id=%s AND settlement_key=%s LIMIT 1",
+                       (turn["session_id"], usage_settlement_key(turn["session_id"], turn)))
+        if cursor.fetchone():
             continue
         since = max(filter(None, (_utc(turn.get("started_at")), tracked.get(turn["session_id"]))), default=None)
         cursor.execute("SELECT payload, created_at FROM session_events WHERE session_id=%s AND turn_id=%s "
@@ -482,6 +493,16 @@ def _unbooked(cursor, tracked, live, start, roles=None, watch_turns=None):
                                                                    watch_turns))
 
 
+def _snapshot(cursor):
+    """Read everything that follows from one snapshot. A clear or delete
+    moves a session's spend from its bookings and events to what it keeps in
+    one commit, and a booking takes over its attempt's calls in one commit;
+    statements reading them one by one could each see a different side of
+    such a commit and count the spend twice or not at all. The first
+    statement of the transaction (``get_db`` gives each block its own)."""
+    cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+
+
 def _carried(cursor, start):
     """What background sessions spent and a clear or a delete removed the
     records of (``carry_removed``), counted on the day it was spent."""
@@ -574,6 +595,7 @@ def turn_spend(session_id: str, turn_id: str) -> float:
     from app.db.analytics import _TURN_ID_LEN
     with get_db() as conn:
         cursor = conn.cursor()
+        _snapshot(cursor)
         cursor.execute(
             "SELECT cost_usd FROM usage_log WHERE session_id=%s AND settlement_key IS NOT NULL"
             f" AND substr(settlement_key, length(session_id)+6, {_TURN_ID_LEN})=%s",
@@ -629,6 +651,7 @@ def run_cost(session_id: str | None, reserved: float, *, ran: bool) -> float:
         return float(reserved) if ran else 0.0
     with get_db() as conn:
         cursor = conn.cursor()
+        _snapshot(cursor)
         counted = _run_counted(cursor, session_id, _EPOCH)
         if ran and not _booked_or_kept(cursor, session_id):
             return max(counted, float(reserved or 0))
@@ -644,6 +667,7 @@ def duty_spend_today(watch_ids, now=None):
     spent = {watch_id: 0.0 for watch_id in watch_ids}
     with get_db() as conn:
         cursor = conn.cursor()
+        _snapshot(cursor)
         rows = []
         for chunk in _chunks(list(spent)):
             marks = ", ".join(["%s"] * len(chunk))
@@ -735,6 +759,7 @@ def _measure(
     roles = tracked_roles(now) if on else {}
     with get_db() as conn:
         cursor = conn.cursor()
+        _snapshot(cursor)
         tracked = _tracked(cursor, roles)
         # A project chat is not background work merely because it received a watch.
         watch_turns = {sid: ids for sid, ids in _watch_turns(cursor).items() if sid not in tracked}

@@ -976,6 +976,28 @@ def skip_pending(eid: str) -> bool:
         return bool(c.rowcount)
 
 
+def decide_cost(eid: str, cost: float) -> float:
+    """The one figure a dispatched duty run settles at, decided once.
+
+    The first call records ``cost`` on the running event; every later call (a
+    retry after a finish was interrupted between its post and its settle,
+    whatever happened to the run's session meanwhile) gets that first figure
+    back, so the post, the task card, the event and the watch's total never
+    show two figures for one run. An event that is not running records
+    nothing: an admitted one made no call, so any retry computes $0 again.
+    """
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute(
+            "UPDATE watch_events SET cost_usd=%s WHERE id=%s AND status='running'"
+            " AND cost_usd IS NULL",
+            (cost, eid),
+        )
+        c.execute("SELECT cost_usd FROM watch_events WHERE id=%s", (eid,))
+        row = c.fetchone()
+    return float(row["cost_usd"]) if row and row["cost_usd"] is not None else cost
+
+
 def settle(eid: str, cost: float) -> None:
     with get_db() as conn:
         c = conn.cursor()
