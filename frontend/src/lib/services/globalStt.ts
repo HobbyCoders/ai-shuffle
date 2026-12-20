@@ -131,6 +131,10 @@ let recordingStartTime: number = 0;
 
 // Live session handle (null while on the batch path)
 let streamSession: SttStreamSession | null = null;
+/** The live session a stop is draining. `streamSession` is already null then
+ *  (so a closing socket cannot re-enter the stop), but a discard must still be
+ *  able to abort it. */
+let drainingSession: SttStreamSession | null = null;
 
 // Audio level monitoring (batch path only — the live path meters in sttStream)
 let audioContext: AudioContext | null = null;
@@ -448,26 +452,6 @@ async function startLiveRecording(myRun: number): Promise<boolean> {
 				// normal stop path cannot recurse through here.
 				if (streamSession) void stopLiveRecording('dropped');
 			},
-			onUnsupported: (message) => {
-				// Capture starts before the model answers, so a refusal can now
-				// arrive mid-recording: the cached probe was out of date (the
-				// model was changed on another device). A stop already in
-				// flight reports it; otherwise carry on with the batch recorder.
-				if (!isCurrentRun(myRun) || !streamSession) return;
-				streamSession = null;
-				clearAutoStop();
-				globalSttAudio.set({ level: 0, bands: emptyBands() });
-				sttAcceptsCompressed = false;
-				if (capability.realtime_only) {
-					settleSink();
-					globalSttState.update((s) => ({ ...s, mode: 'idle', isRecording: false,
-						speechActive: false, error: message || 'This model requires live transcription.' }));
-					return;
-				}
-				globalSttState.update((s) => ({ ...s, mode: 'batch', isRecording: false,
-					isPreparing: true, speechActive: false, partial: '', segments: [] }));
-				void startBatchRecording(myRun);
-			},
 			onTranscript: (text) => {
 				if (!isCurrentRun(myRun)) return;
 				globalSttState.update((s) => {
@@ -552,6 +536,9 @@ async function stopLiveRecording(reason: 'user' | 'dropped' = 'user'): Promise<v
 	globalSttAudio.set({ level: 0, bands: emptyBands() });
 
 	const myRun = runId;
+	// A stop made before the model was ready still holds everything said, and
+	// sends it once the model answers. Discard must be able to reach it.
+	drainingSession = session;
 
 	try {
 		const text = (await session.stop()).trim();
@@ -580,6 +567,7 @@ async function stopLiveRecording(reason: 'user' | 'dropped' = 'user'): Promise<v
 		}));
 		playEarcon('error');
 	} finally {
+		if (drainingSession === session) drainingSession = null;
 		if (isCurrentRun(myRun)) {
 			settleSink();
 			globalSttState.update((s) => ({
@@ -655,11 +643,7 @@ async function startRecording(source: GlobalSttState['source']): Promise<void> {
 	if (!isCurrentRun(myRun)) return;
 
 	globalSttState.update((s) => ({ ...s, mode: 'batch' }));
-	await startBatchRecording(myRun);
-}
 
-/** Record the whole clip for one upload: models that cannot stream. */
-async function startBatchRecording(myRun: number): Promise<void> {
 	try {
 		// Get microphone access - check for secure context (HTTPS or localhost)
 		if (!navigator.mediaDevices) {
@@ -1152,6 +1136,8 @@ function cleanup(): void {
 
 	streamSession?.abort();
 	streamSession = null;
+	drainingSession?.abort();
+	drainingSession = null;
 
 	if (mediaRecorder && mediaRecorder.state !== 'inactive') {
 		mediaRecorder.stop();
@@ -1206,6 +1192,10 @@ export function cancelVoiceInput({ discard = true }: { discard?: boolean } = {})
 
 	streamSession?.abort();
 	streamSession = null;
+	// Also a recording stopped before the model was ready: aborting it drops
+	// the held audio instead of sending it once the model answers.
+	drainingSession?.abort();
+	drainingSession = null;
 
 	stopAudioMonitoring();
 

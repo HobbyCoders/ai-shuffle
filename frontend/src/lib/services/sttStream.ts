@@ -58,10 +58,6 @@ export interface SttStreamHandlers {
 	 *  The model may still be connecting: what is said until then is sent once
 	 *  it is ready. */
 	onCapture?: () => void;
-	/** Capture had begun when the backend said this model cannot stream. The
-	 *  session is over; the caller should carry on with the batch upload path.
-	 *  Before capture the same refusal rejects `startSttStream` instead. */
-	onUnsupported?: (message: string) => void;
 	/** More text for the segment currently being spoken. */
 	onDelta?: (text: string) => void;
 	/** A segment finished; `text` is its settled transcript. */
@@ -121,6 +117,10 @@ const MAX_BACKLOG_BYTES = 30 * TARGET_SAMPLE_RATE * 2;
 
 /** Local speech threshold (RMS), for models without server VAD. */
 const SPEECH_RMS_THRESHOLD = 0.02;
+
+/** Shown when the model is refused after capture began: the probe this press
+ *  relied on was out of date, and the next press reads the current setting. */
+const SETTINGS_CHANGED_MESSAGE = 'Voice input settings changed. Press the microphone again.';
 
 const CLOSE_UNSUPPORTED = 4003;
 const CLOSE_NO_CREDENTIAL = 4004;
@@ -268,8 +268,10 @@ function websocketUrl(language?: string): string {
  *
  * A handshake that fails before capture rejects (with `SttUnsupportedError`
  * when the backend says this model can only do batch transcription). One that
- * fails after it is reported like any later failure: `onUnsupported`, or a
- * fatal `onError`, and then `onClosed`.
+ * fails after it is reported like any later failure: a fatal `onError`, then
+ * `onClosed`. A model refused at that point means the cached probe was out of
+ * date; the recording ends with a message to try again rather than moving to
+ * another recorder mid-sentence and losing the words already said.
  */
 export async function startSttStream(
 	handlers: SttStreamHandlers = {},
@@ -384,14 +386,10 @@ export async function startSttStream(
 			// The cached probe disagrees with the server: most likely the STT
 			// model was changed on another device. Re-probe next press.
 			if (error instanceof SttUnsupportedError) invalidateSttCapability();
-			if (capturing) {
-				const unsupported = error instanceof SttUnsupportedError && !!handlers.onUnsupported;
-				if (!fatalError) {
-					// Also what a stop already in flight reports.
-					fatalError = error.message;
-					if (!unsupported) handlers.onError?.(error.message, true);
-				}
-				if (unsupported) handlers.onUnsupported?.(error.message);
+			if (capturing && !fatalError) {
+				// Also what a stop already in flight reports.
+				fatalError = error instanceof SttUnsupportedError ? SETTINGS_CHANGED_MESSAGE : error.message;
+				handlers.onError?.(fatalError, true);
 			}
 			reject(error);
 		};
@@ -470,8 +468,8 @@ export async function startSttStream(
 					if (!settled && message.unsupported) {
 						const wasCapturing = capturing;
 						fail(new SttUnsupportedError(detail));
-						// The caller is already moving to the batch path; the
-						// close that follows this message has nothing left to say.
+						// Before capture the close that follows ends the start. After
+						// it the recording is over now.
 						if (wasCapturing) finish();
 						return;
 					}

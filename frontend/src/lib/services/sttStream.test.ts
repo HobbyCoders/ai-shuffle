@@ -181,16 +181,31 @@ describe('capture before the model is ready', () => {
 		expect(await stopped).toBe('Said early.');
 	});
 
-	it('hands a model refused after capture began to the batch path and releases the microphone', async () => {
+	it('ends a recording whose model is refused after capture began and says to press again', async () => {
 		const { stop } = setup();
-		const onUnsupported = vi.fn(); const onError = vi.fn(); const onClosed = vi.fn();
-		await startSttStream({ onUnsupported, onError, onClosed });
+		const onError = vi.fn(); const onClosed = vi.fn();
+		const session = await startSttStream({ onError, onClosed });
+		speak(0.1);
 		FakeSocket.last.emit({ type: 'error', fatal: true, unsupported: true, message: 'Batch-only model' });
 		FakeSocket.last.onclose?.({ code: 4003, reason: 'Streaming transcription unavailable' });
-		expect(onUnsupported).toHaveBeenCalledExactlyOnceWith('Batch-only model');
-		expect(onError).not.toHaveBeenCalled();
+		expect(onError).toHaveBeenCalledExactlyOnceWith('Voice input settings changed. Press the microphone again.', true);
 		expect(onClosed).toHaveBeenCalledOnce();
 		expect(stop).toHaveBeenCalledOnce();
+		await expect(session.stop()).rejects.toThrow('Voice input settings changed');
+	});
+
+	it('sends nothing when a recording stopped before ready is discarded', async () => {
+		setup();
+		const session = await startSttStream();
+		speak(0.1);
+		const stopped = session.stop();
+		await Promise.resolve();
+		const socket = FakeSocket.last;
+		session.abort();
+		socket.emit({ type: 'ready' });
+		await stopped;
+		expect(socket.send).not.toHaveBeenCalled();
+		expect(socket.close).toHaveBeenCalled();
 	});
 
 	it('reports a connection that fails after capture began as a fatal error', async () => {
