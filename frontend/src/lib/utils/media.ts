@@ -107,9 +107,12 @@ export function embedKind(type: 'image' | 'link', href: string): MediaKind | nul
 
 // What marked does to a link or definition href before `embedKind` reads it:
 // trims it, drops `<…>` brackets and removes backslash escapes (it decodes no
-// HTML entities). An autolink only prefixes `http://` or `mailto:`. So without
-// a backslash an href is a run of the raw text, and every hint below is
-// spelled in it. A backslash can split a hint (`generated\-videos`,
+// HTML entities). An autolink only prefixes `http://` or `mailto:`, and marked
+// expands tabs on indented list continuation lines. So without a backslash,
+// each hint below (the `data:` prefix, the generated-media route, the
+// extension) that an href contains is also spelled contiguously in the raw
+// text: trimming, `<…>` removal, the autolink scheme prefix and tab expansion
+// neither create nor split one. A backslash can split a hint (`generated\-videos`,
 // `data\:video`), so any backslash means "lex it". `%` covers the
 // percent-decoding `extOf` applies to a path or `?path=`.
 const LINK_MEDIA_HINT = new RegExp(
