@@ -143,13 +143,6 @@ describe('ConnectorManager list', () => {
 });
 
 describe('ConnectorManager create and edit', () => {
-	async function openTelegramSetup() {
-		await loaded();
-		await fireEvent.click(screen.getByRole('button', { name: 'Connect account' }));
-		await fireEvent.click(screen.getByRole('button', { name: /Telegram/ }));
-		expect(screen.getByText('Set Up Telegram')).toBeTruthy();
-	}
-
 	it('creates a chat connector with the chosen agent and returns to the list', async () => {
 		const onChanged = vi.fn();
 		render(ConnectorManager, { props: { onChanged } });

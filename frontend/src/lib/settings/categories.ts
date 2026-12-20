@@ -5,7 +5,6 @@ import {
 	BotMessageSquare,
 	SlidersHorizontal,
 	SlidersVertical,
-	Archive,
 	AudioLines,
 	KeyRound,
 	Sparkles,

@@ -317,7 +317,6 @@
 		display: flex;
 		flex-direction: column;
 		--st-page-top: 53px;
-		--st-dtop-height: 32px;
 	}
 	.st-loading {
 		flex: 1;

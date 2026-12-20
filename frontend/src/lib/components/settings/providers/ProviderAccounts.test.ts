@@ -68,18 +68,6 @@ describe('a failed action says so where it was taken (#1523)', () => {
 		expect((await group('OpenAI').findByRole('alert')).textContent).toContain('Database is busy');
 	});
 
-	/** Confirms Remove and returns the alert, which must sit in the Danger zone beside it. */
-	async function failedRemove(heading: string) {
-		await screen.findByRole('heading', { name: heading });
-		await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
-		await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
-		const alert = await screen.findByRole('alert');
-		expect(alert.closest('.st-grp.danger')).toBeTruthy();
-		expect(screen.getAllByRole('alert')).toHaveLength(1);
-		expect(screen.getByRole('heading', { name: heading })).toBeTruthy();
-		return alert;
-	}
-
 	it('shows the server\'s reason, not only the status, when removing the Anthropic key fails', async () => {
 		worker = fakeWorker({ rows: [chatgptRow()] }, {
 			'DELETE /settings/integrations/anthropic': () => { throw { status: 403, detail: 'Agent previews cannot change ownership, credentials or settings.' }; }
