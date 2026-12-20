@@ -15,7 +15,6 @@ headers again, read per response.
 from __future__ import annotations
 
 import os
-from pathlib import PurePosixPath
 
 from fastapi.staticfiles import StaticFiles
 
@@ -28,9 +27,14 @@ def asset_cache_enabled() -> bool:
 
 
 def is_hashed_asset(path: str) -> bool:
-    """Whether ``path`` (relative to an ``_app`` mount) names a content-hashed file."""
-    parts = PurePosixPath(path).parts
-    return len(parts) > 1 and parts[0] == "immutable"
+    """Whether ``path`` (relative to an ``_app`` mount) names a content-hashed file.
+
+    ``StaticFiles`` hands over an ``os.path.normpath`` result, so on Windows
+    the separator is a backslash: both separators split. A path with an empty,
+    ``.`` or ``..`` component is never treated as hashed.
+    """
+    parts = path.replace("\\", "/").split("/")
+    return len(parts) > 1 and parts[0] == "immutable" and all(part not in ("", ".", "..") for part in parts)
 
 
 class HashedAssetFiles(StaticFiles):

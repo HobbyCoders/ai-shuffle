@@ -1,7 +1,12 @@
 """Content-hashed UI assets are cacheable for a year; every other file keeps its headers."""
+import ntpath
+import posixpath
+from types import SimpleNamespace
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette import staticfiles
 
 from app import mobile_ui
 from app.static_assets import (
@@ -58,10 +63,36 @@ def test_kill_switch_restores_the_old_headers(client, monkeypatch, value):
 @pytest.mark.parametrize("path,hashed", [
     ("immutable/entry/start.js", True),
     ("immutable/assets/0.css", True),
+    # Windows: StaticFiles hands over os.path.normpath output, with backslashes.
+    ("immutable\\chunks\\a1b2.js", True),
+    ("immutable\\entry/start.js", True),
     ("immutable", False),
+    ("immutable\\", False),
     ("version.json", False),
     ("_app/immutable/x.js", False),
+    ("_app\\immutable\\x.js", False),
     ("env.js", False),
+    # Never hashed through a dot segment or an empty component.
+    ("immutable/../version.json", False),
+    ("immutable\\..\\version.json", False),
+    ("immutable/./x.js", False),
+    ("immutable//x.js", False),
+    ("immutable\\\\x.js", False),
+    ("/immutable/x.js", False),
+    ("\\immutable\\x.js", False),
+    ("../immutable/x.js", False),
 ])
 def test_only_paths_under_immutable_are_hashed(path, hashed):
     assert is_hashed_asset(path) is hashed
+
+
+@pytest.mark.parametrize("flavour", [posixpath, ntpath], ids=["posix", "windows"])
+def test_the_path_static_files_hands_over_is_recognised(tmp_path, monkeypatch, flavour):
+    # StaticFiles.get_path joins and normalises with os.path: run it with each
+    # platform's rules so the Windows form is checked on Linux CI too.
+    monkeypatch.setattr(staticfiles, "os", SimpleNamespace(path=flavour))
+    files = HashedAssetFiles(directory=str(tmp_path))
+    for url, hashed in (("/immutable/chunks/a1b2.js", True), ("/version.json", False),
+                        ("/immutable/../version.json", False), ("/immutable//x.js", True),
+                        ("/immutable/../../x.js", False)):
+        assert is_hashed_asset(files.get_path({"path": url, "root_path": ""})) is hashed, url
