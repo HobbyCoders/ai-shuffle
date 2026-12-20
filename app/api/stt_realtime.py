@@ -255,6 +255,16 @@ async def _send_client(websocket: WebSocket, payload: Dict[str, Any]) -> None:
         pass
 
 
+async def _close_client(websocket: WebSocket) -> None:
+    """Tell the browser the stream is over and close its socket. Safe to repeat."""
+    await _send_client(websocket, {"type": "closed"})
+    if websocket.client_state == WebSocketState.CONNECTED:
+        try:
+            await websocket.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 @stt_stream_router.websocket("/transcribe/stream")
 async def transcribe_stream(
     websocket: WebSocket,
@@ -633,12 +643,13 @@ async def transcribe_stream(
                         task.cancel()
                 await asyncio.gather(client_task, upstream_task, return_exceptions=True)
 
-    await _send_client(websocket, {"type": "closed"})
-    if websocket.client_state == WebSocketState.CONNECTED:
-        try:
-            await websocket.close()
-        except Exception:  # noqa: BLE001
-            pass
+        # Both pumps have stopped, so the browser has every word it will get.
+        # Say so before leaving this block: closing the upstream socket waits
+        # for OpenAI's half of the close handshake (about two seconds), and
+        # the composer keeps Send disabled until it hears ``closed``.
+        await _close_client(websocket)
+
+    await _close_client(websocket)
     logger.info(
         "STT stream: session closed after %.1fs (%d audio bytes)",
         time.monotonic() - started,

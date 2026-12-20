@@ -5,14 +5,15 @@ vi.mock('$app/env', () => ({ browser: true }));
 class FakeSocket {
 	static OPEN = 1;
 	static last: FakeSocket;
-	static ready: object = { type: 'ready' };
+	/** Sent as soon as the socket exists; null leaves the handshake to the test. */
+	static ready: object | null = { type: 'ready' };
 	readyState = 1;
 	bufferedAmount = 0;
 	onmessage?: (event: { data: string }) => void;
 	onclose?: (event: { code: number; reason: string }) => void;
 	send = vi.fn();
 	close = vi.fn();
-	constructor() { FakeSocket.last = this; queueMicrotask(() => this.emit(FakeSocket.ready)); }
+	constructor() { FakeSocket.last = this; queueMicrotask(() => { if (FakeSocket.ready) this.emit(FakeSocket.ready); }); }
 	emit(message: object) { this.onmessage?.({ data: JSON.stringify(message) }); }
 }
 const node = () => ({ connect: vi.fn(), disconnect: vi.fn(), gain: { value: 0 }, frequencyBinCount: 128 });
@@ -106,5 +107,101 @@ describe('stream session stop drain', () => {
 		socket.emit({ type: 'final', item_id: 'b', text: 'Last words.' });
 		socket.emit({ type: 'closed' });
 		expect(await stopped).toBe('First sentence. Last words.');
+	});
+});
+
+describe('capture before the model is ready', () => {
+	function setup() {
+		FakeSocket.ready = null;
+		const stop = vi.fn();
+		vi.stubGlobal('WebSocket', FakeSocket);
+		vi.stubGlobal('AudioContext', FakeAudioContext);
+		vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop }] }) } });
+		vi.stubGlobal('requestAnimationFrame', vi.fn()); vi.stubGlobal('cancelAnimationFrame', vi.fn());
+		return { stop };
+	}
+	const speak = (value: number) =>
+		FakeAudioContext.processor.onaudioprocess!({ inputBuffer: { getChannelData: () => new Float32Array(2048).fill(value) } });
+	/** The first sample of each PCM16 frame sent, which names the chunk it came from. */
+	const sentSamples = () => FakeSocket.last.send.mock.calls
+		.filter(([frame]) => frame instanceof ArrayBuffer)
+		.map(([frame]) => new Int16Array(frame as ArrayBuffer)[0]);
+
+	it('starts capture without the model and sends the held audio in order once it is ready', async () => {
+		setup();
+		const onCapture = vi.fn(); const onReady = vi.fn();
+		const session = await startSttStream({ onCapture, onReady });
+		expect(onCapture).toHaveBeenCalledOnce();
+		expect(onReady).not.toHaveBeenCalled();
+		speak(0.1); speak(0.2); speak(0.3);
+		expect(FakeSocket.last.send).not.toHaveBeenCalled();
+		FakeSocket.last.emit({ type: 'ready' });
+		expect(onReady).toHaveBeenCalledOnce();
+		expect(sentSamples()).toEqual([0.1, 0.2, 0.3].map(value => Math.trunc(value * 0x7fff)));
+		speak(0.4);
+		expect(sentSamples()).toHaveLength(4);
+		session.abort();
+	});
+
+	it('reports speech heard while connecting once a model without VAD is ready', async () => {
+		setup();
+		const onSpeech = vi.fn();
+		const session = await startSttStream({ onSpeech });
+		speak(0.1); speak(0);
+		expect(onSpeech).not.toHaveBeenCalled();
+		FakeSocket.last.emit({ type: 'ready', server_vad: false });
+		expect(onSpeech.mock.calls).toEqual([[true], [false]]);
+		session.abort();
+	});
+
+	it('leaves speech to server VAD when the model that became ready has it', async () => {
+		setup();
+		const onSpeech = vi.fn();
+		const session = await startSttStream({ onSpeech });
+		speak(0.1); speak(0);
+		FakeSocket.last.emit({ type: 'ready', server_vad: true });
+		speak(0.1);
+		expect(onSpeech).not.toHaveBeenCalled();
+		session.abort();
+	});
+
+	it('a stop before ready still sends what was said and waits for its transcript', async () => {
+		setup();
+		const session = await startSttStream();
+		speak(0.1);
+		const stopped = session.stop();
+		await Promise.resolve();
+		const socket = FakeSocket.last;
+		expect(socket.send).not.toHaveBeenCalled();
+		socket.emit({ type: 'ready' });
+		await vi.waitFor(() => expect(socket.send.mock.calls.map(([frame]) =>
+			typeof frame === 'string' ? JSON.parse(frame).type : 'audio')).toEqual(['audio', 'stop']));
+		socket.emit({ type: 'final', item_id: 'a', text: 'Said early.' });
+		socket.emit({ type: 'closed' });
+		expect(await stopped).toBe('Said early.');
+	});
+
+	it('hands a model refused after capture began to the batch path and releases the microphone', async () => {
+		const { stop } = setup();
+		const onUnsupported = vi.fn(); const onError = vi.fn(); const onClosed = vi.fn();
+		await startSttStream({ onUnsupported, onError, onClosed });
+		FakeSocket.last.emit({ type: 'error', fatal: true, unsupported: true, message: 'Batch-only model' });
+		FakeSocket.last.onclose?.({ code: 4003, reason: 'Streaming transcription unavailable' });
+		expect(onUnsupported).toHaveBeenCalledExactlyOnceWith('Batch-only model');
+		expect(onError).not.toHaveBeenCalled();
+		expect(onClosed).toHaveBeenCalledOnce();
+		expect(stop).toHaveBeenCalledOnce();
+	});
+
+	it('reports a connection that fails after capture began as a fatal error', async () => {
+		const { stop } = setup();
+		const onError = vi.fn(); const onClosed = vi.fn();
+		const session = await startSttStream({ onError, onClosed });
+		speak(0.1);
+		FakeSocket.last.onclose?.({ code: 4005, reason: 'Upstream unavailable' });
+		expect(onError).toHaveBeenCalledExactlyOnceWith('Upstream unavailable', true);
+		expect(onClosed).toHaveBeenCalledOnce();
+		expect(stop).toHaveBeenCalledOnce();
+		await expect(session.stop()).rejects.toThrow('Upstream unavailable');
 	});
 });

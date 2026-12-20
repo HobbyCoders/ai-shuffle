@@ -448,6 +448,26 @@ async function startLiveRecording(myRun: number): Promise<boolean> {
 				// normal stop path cannot recurse through here.
 				if (streamSession) void stopLiveRecording('dropped');
 			},
+			onUnsupported: (message) => {
+				// Capture starts before the model answers, so a refusal can now
+				// arrive mid-recording: the cached probe was out of date (the
+				// model was changed on another device). A stop already in
+				// flight reports it; otherwise carry on with the batch recorder.
+				if (!isCurrentRun(myRun) || !streamSession) return;
+				streamSession = null;
+				clearAutoStop();
+				globalSttAudio.set({ level: 0, bands: emptyBands() });
+				sttAcceptsCompressed = false;
+				if (capability.realtime_only) {
+					settleSink();
+					globalSttState.update((s) => ({ ...s, mode: 'idle', isRecording: false,
+						speechActive: false, error: message || 'This model requires live transcription.' }));
+					return;
+				}
+				globalSttState.update((s) => ({ ...s, mode: 'batch', isRecording: false,
+					isPreparing: true, speechActive: false, partial: '', segments: [] }));
+				void startBatchRecording(myRun);
+			},
 			onTranscript: (text) => {
 				if (!isCurrentRun(myRun)) return;
 				globalSttState.update((s) => {
@@ -607,6 +627,9 @@ async function startRecording(source: GlobalSttState['source']): Promise<void> {
 
 	inputMode = 'auto';
 	silenceStopMs = 5000;
+	// The probe does not depend on the settings read. Ask now, so a press with
+	// neither cached pays for one round trip, not two in a row.
+	void fetchSttCapability().catch(() => {});
 	if (source === 'composer') {
 		try {
 			const settings = await loadVoiceSettings();
@@ -632,7 +655,11 @@ async function startRecording(source: GlobalSttState['source']): Promise<void> {
 	if (!isCurrentRun(myRun)) return;
 
 	globalSttState.update((s) => ({ ...s, mode: 'batch' }));
+	await startBatchRecording(myRun);
+}
 
+/** Record the whole clip for one upload: models that cannot stream. */
+async function startBatchRecording(myRun: number): Promise<void> {
 	try {
 		// Get microphone access - check for secure context (HTTPS or localhost)
 		if (!navigator.mediaDevices) {
@@ -1084,8 +1111,7 @@ export function initGlobalStt(): () => void {
 
 	// Warm the capability probe so the first press does not pay for it. Failure
 	// is expected and ignorable here — this can run before auth has settled.
-	void fetchSttCapability().catch(() => {});
-	void loadVoiceSettings().catch(() => {});
+	warmVoiceInput();
 
 	// Subscribe to preference changes
 	const unsubscribe = hotkeyPreferences.subscribe((prefs) => {
@@ -1104,6 +1130,18 @@ export function initGlobalStt(): () => void {
 		unregisterGlobalSttShortcut();
 		cleanup();
 	};
+}
+
+/**
+ * Fetch what the next press reads (the capability probe and the voice
+ * settings) ahead of it. Both are cached, so this is free when they are fresh;
+ * after a settings change dropped them, calling it as the pointer reaches a
+ * microphone button takes the round trips off the press itself.
+ */
+export function warmVoiceInput(): void {
+	if (!browser) return;
+	void fetchSttCapability().catch(() => {});
+	void loadVoiceSettings().catch(() => {});
 }
 
 /**

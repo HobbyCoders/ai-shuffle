@@ -48,6 +48,40 @@ describe('composer live transcription delivery', () => {
 				isRecording: false, error: 'Add an OpenAI API key in Providers.' });
 		} finally { vi.unstubAllGlobals(); }
 	});
+	it('continues on the batch recorder when the model is refused after capture began', async () => {
+		const getUserMedia = vi.fn(() => new Promise(() => {}));
+		vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+		try {
+			const onCommit = vi.fn();
+			toggleVoiceInput(vi.fn(), { onText: vi.fn(), onCommit });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(get(globalSttState)).toMatchObject({ mode: 'live', isRecording: true });
+			handlers.onUnsupported?.('Whisper transcribes uploaded audio only.');
+			handlers.onClosed?.();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(getUserMedia).toHaveBeenCalledOnce();
+			expect(session.stop).not.toHaveBeenCalled();
+			expect(onCommit).not.toHaveBeenCalled();
+			expect(get(globalSttState)).toMatchObject({ mode: 'batch', isPreparing: true, isRecording: false, error: null });
+		} finally { vi.unstubAllGlobals(); }
+	});
+	it('shows the reason when a live-only model is refused after capture began', async () => {
+		mocks.capability.mockResolvedValue({ supported: true, realtime_only: true, model_name: 'GPT Live Transcribe', partials: true });
+		const getUserMedia = vi.fn();
+		vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+		try {
+			const onCommit = vi.fn();
+			toggleVoiceInput(vi.fn(), { onText: vi.fn(), onCommit });
+			await vi.advanceTimersByTimeAsync(0);
+			handlers.onUnsupported?.('Add an OpenAI API key in Providers.');
+			handlers.onClosed?.();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(getUserMedia).not.toHaveBeenCalled();
+			expect(onCommit).toHaveBeenCalledOnce();
+			expect(get(globalSttState)).toMatchObject({ mode: 'idle', isRecording: false, isPreparing: false,
+				error: 'Add an OpenAI API key in Providers.' });
+		} finally { vi.unstubAllGlobals(); }
+	});
 	it('toggle mode stays open through no speech and long pauses, then commits on a second press', async () => {
 		mocks.settings.mockResolvedValue({ voice_input_mode: 'toggle', voice_input_silence_seconds: 1 });
 		const onCommit = vi.fn();

@@ -12,6 +12,12 @@
  * requested rate. An AudioWorklet batches raw frames off the audio thread;
  * ScriptProcessorNode is the fallback where worklets are unavailable.
  *
+ * Capture does not wait for the model. The proxy needs a TLS connection to
+ * OpenAI and an accepted session before it says `ready` (0.5 to 1.5 seconds,
+ * measured), and the microphone is usually open long before that. Audio
+ * captured in the meantime is held here and sent the moment `ready` arrives, so
+ * the user can talk as soon as the microphone is live.
+ *
  * The service owns no UI state — it reports through handlers and lets the
  * caller decide what to render.
  */
@@ -44,12 +50,18 @@ export interface SttCapability {
 export interface SttStreamHandlers {
 	/** Full reconciled dictation, including all settled and in-flight turns. */
 	onTranscript?: (text: string) => void;
-	/** The upstream accepted the model configuration. Microphone acquisition
-	 *  runs concurrently; use `onCapture` for the recording-start signal. */
+	/** The upstream accepted the model configuration. Capture may already be
+	 *  running by then; use `onCapture` for the recording-start signal. */
 	onReady?: (info: { model: string; modelName: string; partials: boolean; serverVad?: boolean }) => void;
-	/** The audio graph is connected and samples are flowing. This is the only
-	 *  honest "you can talk now" signal, and the one the UI and earcon fire on. */
+	/** The audio graph is connected and samples are being kept. This is the only
+	 *  honest "you can talk now" signal, and the one the UI and earcon fire on.
+	 *  The model may still be connecting: what is said until then is sent once
+	 *  it is ready. */
 	onCapture?: () => void;
+	/** Capture had begun when the backend said this model cannot stream. The
+	 *  session is over; the caller should carry on with the batch upload path.
+	 *  Before capture the same refusal rejects `startSttStream` instead. */
+	onUnsupported?: (message: string) => void;
 	/** More text for the segment currently being spoken. */
 	onDelta?: (text: string) => void;
 	/** A segment finished; `text` is its settled transcript. */
@@ -102,6 +114,14 @@ const MAX_BUFFERED_BYTES = 1_000_000;
 /** How long `stop()` waits for the tail segment's transcript before giving up. */
 const DRAIN_TIMEOUT_MS = 7000;
 
+/** Most audio held while the model is still connecting: 30 seconds of 24 kHz
+ *  PCM16. The proxy gives up on a connection long before that; past the cap the
+ *  oldest audio goes first. */
+const MAX_BACKLOG_BYTES = 30 * TARGET_SAMPLE_RATE * 2;
+
+/** Local speech threshold (RMS), for models without server VAD. */
+const SPEECH_RMS_THRESHOLD = 0.02;
+
 const CLOSE_UNSUPPORTED = 4003;
 const CLOSE_NO_CREDENTIAL = 4004;
 
@@ -146,30 +166,44 @@ let capabilityCache: { at: number; value: SttCapability } | null = null;
 // only bought a round trip on the critical path of nearly every press.
 const CAPABILITY_TTL_MS = 5 * 60_000;
 let capabilityRevision = 0;
+// The probe in flight, shared: a warm-up started as the pointer reaches the
+// microphone button and the press that follows must not ask twice.
+let capabilityRequest: Promise<SttCapability> | null = null;
 
 /**
  * Ask the backend whether the configured STT model can stream. Cached briefly
  * so a push-to-talk hotkey doesn't re-probe on every press.
  */
-export async function fetchSttCapability(force = false): Promise<SttCapability> {
+export function fetchSttCapability(force = false): Promise<SttCapability> {
 	if (!force && capabilityCache && Date.now() - capabilityCache.at < CAPABILITY_TTL_MS) {
-		return capabilityCache.value;
+		return Promise.resolve(capabilityCache.value);
 	}
+	if (!force && capabilityRequest) return capabilityRequest;
 
 	const revision = capabilityRevision;
-	const response = await fetch(`${apiBase()}/settings/transcribe/stream/capability`, withAuth({ }));
-	if (!response.ok) {
-		throw new Error(`Capability check failed (${response.status})`);
-	}
-	const value = (await response.json()) as SttCapability;
-	if (revision === capabilityRevision) capabilityCache = { at: Date.now(), value };
-	return value;
+	const request = (async () => {
+		const response = await fetch(`${apiBase()}/settings/transcribe/stream/capability`, withAuth({ }));
+		if (!response.ok) {
+			throw new Error(`Capability check failed (${response.status})`);
+		}
+		const value = (await response.json()) as SttCapability;
+		if (revision === capabilityRevision) capabilityCache = { at: Date.now(), value };
+		return value;
+	})();
+	capabilityRequest = request;
+	const settle = () => {
+		if (capabilityRequest === request) capabilityRequest = null;
+	};
+	request.then(settle, settle);
+	return request;
 }
 
 /** Drop the cached probe — call after the STT model setting changes. */
 export function invalidateSttCapability(): void {
 	capabilityRevision++;
 	capabilityCache = null;
+	// An answer still on its way describes the old setting.
+	capabilityRequest = null;
 }
 
 // Apply local/remote settings and account changes to the next recording.
@@ -229,9 +263,13 @@ function websocketUrl(language?: string): string {
 // ============================================================================
 
 /**
- * Open a live transcription session. Resolves once the socket is ready and the
- * microphone is streaming; rejects with `SttUnsupportedError` when the backend
- * says this model can only do batch transcription.
+ * Open a live transcription session. Resolves once the microphone is being
+ * captured, which is normally before the model has accepted the session.
+ *
+ * A handshake that fails before capture rejects (with `SttUnsupportedError`
+ * when the backend says this model can only do batch transcription). One that
+ * fails after it is reported like any later failure: `onUnsupported`, or a
+ * fatal `onError`, and then `onClosed`.
  */
 export async function startSttStream(
 	handlers: SttStreamHandlers = {},
@@ -250,7 +288,17 @@ export async function startSttStream(
 	let fatalError: string | null = null;
 	let clientSpeechDetection = false;
 	let localSpeechActive = false;
-
+	// Speech heard before `ready` said whether this model detects it itself.
+	let speechBeforeReady = false;
+	/** The model accepted the session: audio may go out. */
+	let upstreamReady = false;
+	/** The caller holds the session, so a failed handshake can no longer reject. */
+	let capturing = false;
+	/** Why the handshake failed, for a start that is past waiting on it. */
+	let handshakeError: Error | null = null;
+	// PCM captured while the model was still connecting, oldest first.
+	let backlog: ArrayBuffer[] = [];
+	let backlogBytes = 0;
 
 	let stream: MediaStream | null = null;
 	let audioContext: AudioContext | null = null;
@@ -305,6 +353,8 @@ export async function startSttStream(
 			return;
 		}
 		closed = true;
+		backlog = [];
+		backlogBytes = 0;
 		teardownAudio();
 		try {
 			socket?.close();
@@ -323,6 +373,28 @@ export async function startSttStream(
 
 	const ready = new Promise<void>((resolve, reject) => {
 		let settled = false;
+
+		// Before capture a failed handshake rejects the start. Once the caller
+		// holds the session nobody is waiting on that promise, so the failure
+		// goes out through the handlers instead.
+		const fail = (error: Error) => {
+			if (settled) return;
+			settled = true;
+			handshakeError = error;
+			// The cached probe disagrees with the server: most likely the STT
+			// model was changed on another device. Re-probe next press.
+			if (error instanceof SttUnsupportedError) invalidateSttCapability();
+			if (capturing) {
+				const unsupported = error instanceof SttUnsupportedError && !!handlers.onUnsupported;
+				if (!fatalError) {
+					// Also what a stop already in flight reports.
+					fatalError = error.message;
+					if (!unsupported) handlers.onError?.(error.message, true);
+				}
+				if (unsupported) handlers.onUnsupported?.(error.message);
+			}
+			reject(error);
+		};
 
 		socket!.onmessage = (event) => {
 			if (closed || typeof event.data !== 'string') return;
@@ -344,6 +416,7 @@ export async function startSttStream(
 				case 'ready':
 					if (!settled) {
 						settled = true;
+						upstreamReady = true;
 						clientSpeechDetection = message.server_vad === false;
 						handlers.onReady?.({
 							model: String(message.model ?? ''),
@@ -351,6 +424,14 @@ export async function startSttStream(
 							partials: Boolean(message.partials),
 							serverVad: !clientSpeechDetection
 						});
+						flushBacklog();
+						// Words spoken while the model was connecting never reached
+						// onSpeech. Report them now, or a short phrase said in that
+						// window would never start the end-of-speech countdown.
+						if (clientSpeechDetection && speechBeforeReady) {
+							handlers.onSpeech?.(true);
+							if (!localSpeechActive) handlers.onSpeech?.(false);
+						}
 						resolve();
 					}
 					break;
@@ -387,64 +468,68 @@ export async function startSttStream(
 				case 'error': {
 					const detail = String(message.message ?? 'Live transcription failed.');
 					if (!settled && message.unsupported) {
-						settled = true;
-						reject(new SttUnsupportedError(detail));
+						const wasCapturing = capturing;
+						fail(new SttUnsupportedError(detail));
+						// The caller is already moving to the batch path; the
+						// close that follows this message has nothing left to say.
+						if (wasCapturing) finish();
 						return;
 					}
 					if (message.fatal) fatalError = detail;
 					handlers.onError?.(detail, Boolean(message.fatal));
-					if (!settled && message.fatal) {
-						settled = true;
-						reject(new Error(detail));
+					if (message.fatal) {
+						fail(new Error(detail));
+						finish();
 					}
-					if (message.fatal) finish();
 					break;
 				}
 
 				case 'closed':
-					if (!settled) {
-						settled = true;
-						reject(new Error(fatalError || 'Live transcription stream closed.'));
-					}
+					fail(new Error(fatalError || 'Live transcription stream closed.'));
 					finish();
 					break;
 			}
 		};
 
 		socket!.onerror = () => {
-			if (!settled) {
-				settled = true;
-				reject(new Error('Could not open the live transcription stream.'));
-			}
+			fail(new Error('Could not open the live transcription stream.'));
 		};
 
 		socket!.onclose = (event) => {
 			if (event.code === CLOSE_UNSUPPORTED || event.code === CLOSE_NO_CREDENTIAL) {
-				// The cached probe disagrees with the server — most likely the STT
-				// model was changed on another device. Re-probe next press.
+				// Also when the session was already accepted and then refused.
 				invalidateSttCapability();
 			}
-			if (!settled) {
-				settled = true;
-				const detail =
-					event.code === CLOSE_UNSUPPORTED || event.code === CLOSE_NO_CREDENTIAL
-						? new SttUnsupportedError(
-								event.reason || 'Live transcription is not available for this model.'
-							)
-						: new Error(event.reason || 'Live transcription stream closed.');
-				reject(detail);
-			}
+			fail(
+				event.code === CLOSE_UNSUPPORTED || event.code === CLOSE_NO_CREDENTIAL
+					? new SttUnsupportedError(
+							event.reason || 'Live transcription is not available for this model.'
+						)
+					: new Error(event.reason || 'Live transcription stream closed.')
+			);
 			finish();
 		};
 	});
+	// Once capture has begun nothing awaits this promise; `fail` has already
+	// told the caller, so a late rejection must not surface as unhandled.
+	ready.catch(() => {});
+
+	/** Send what was captured while the model was still connecting. */
+	function flushBacklog(): void {
+		const held = backlog;
+		backlog = [];
+		backlogBytes = 0;
+		if (closed || !socket || socket.readyState !== WebSocket.OPEN) return;
+		for (const chunk of held) socket.send(chunk);
+	}
 
 	// ── Microphone ────────────────────────────────────────────────────────
 
-	// Opened concurrently with the handshake, not after it. Nothing about
-	// getUserMedia depends on the socket, and serialising them meant the user
-	// waited out a capability check, a WebSocket accept and a full TLS connect
-	// to OpenAI before the microphone was even requested — dead time they
-	// routinely spent talking.
+	// Opened concurrently with the handshake, and capture starts as soon as
+	// the microphone is open. Nothing about either depends on the socket, and
+	// waiting for it meant the user sat through a WebSocket accept, a full TLS
+	// connect to OpenAI and a session round trip before being told to talk —
+	// dead time they routinely spent talking, and lost.
 	const micPromise = navigator.mediaDevices.getUserMedia({
 		audio: {
 			channelCount: 1,
@@ -461,11 +546,19 @@ export async function startSttStream(
 	});
 
 	try {
-		const [, opened] = await Promise.race([
-			Promise.all([ready, micPromise]),
+		const opened = await Promise.race([
+			micPromise,
+			// A handshake that fails first still fails the start: nothing has
+			// been captured, so the caller can fall back or report it cleanly.
+			new Promise<never>((_, reject) => ready.catch(reject)),
 			closedPromise.then(() => { throw new Error(fatalError || 'Live transcription stream closed.'); })
 		]);
-		if (closed) throw new Error(fatalError || 'Live transcription stopped before capture began.');
+		// The handshake can fail while the audio graph below is still being
+		// built. Checked after every await, so capture never begins on a
+		// session that is already over and an unsupported model keeps its type.
+		const stopped = () =>
+			handshakeError ?? new Error(fatalError || 'Live transcription stopped before capture began.');
+		if (closed || handshakeError) throw stopped();
 		stream = opened;
 		// Pinning the context to 24 kHz makes the browser resample in native
 		// code. Not every engine honours it, hence the rate check below.
@@ -477,7 +570,7 @@ export async function startSttStream(
 		if (audioContext.state === 'suspended') {
 			await audioContext.resume();
 		}
-		if (closed) throw new Error('Live transcription stopped before capture began.');
+		if (closed || handshakeError) throw stopped();
 
 		const contextRate = audioContext.sampleRate;
 		sourceNode = audioContext.createMediaStreamSource(stream);
@@ -491,15 +584,28 @@ export async function startSttStream(
 			if (closed || !audioContext) return;
 			// The capture callback keeps running when animation frames pause.
 			// GPT Live has no server VAD: detect speech from unsmoothed PCM so
-			// silence can end the recording and commit its final turn.
-			if (clientSpeechDetection && frames.length) {
+			// silence can end the recording and commit its final turn. Until
+			// `ready` says which kind of model this is, only remember it.
+			if ((clientSpeechDetection || !upstreamReady) && frames.length) {
 				let sumSquares = 0;
 				for (const sample of frames) sumSquares += sample * sample;
-				const active = Math.sqrt(sumSquares / frames.length) >= 0.02;
+				const active = Math.sqrt(sumSquares / frames.length) >= SPEECH_RMS_THRESHOLD;
 				if (active !== localSpeechActive) {
 					localSpeechActive = active;
-					handlers.onSpeech?.(active);
+					if (clientSpeechDetection) handlers.onSpeech?.(active);
 				}
+				if (active && !upstreamReady) speechBeforeReady = true;
+			}
+			if (!upstreamReady) {
+				// The model is still connecting. Keep the audio in order; it
+				// goes out in one burst when `ready` arrives.
+				const pcm = floatToPcm16(resample(frames, contextRate, TARGET_SAMPLE_RATE));
+				backlog.push(pcm);
+				backlogBytes += pcm.byteLength;
+				while (backlogBytes > MAX_BACKLOG_BYTES && backlog.length > 1) {
+					backlogBytes -= backlog.shift()!.byteLength;
+				}
+				return;
 			}
 			if (!socket || socket.readyState !== WebSocket.OPEN) return;
 			if (socket.bufferedAmount > MAX_BUFFERED_BYTES) return;
@@ -515,7 +621,7 @@ export async function startSttStream(
 				);
 				await audioContext.audioWorklet.addModule(blobUrl);
 				URL.revokeObjectURL(blobUrl);
-				if (closed) throw new Error('Live transcription stopped before capture began.');
+				if (closed || handshakeError) throw stopped();
 
 				workletNode = new AudioWorkletNode(audioContext, 'pcm-chunker', {
 					numberOfInputs: 1,
@@ -526,7 +632,7 @@ export async function startSttStream(
 				sourceNode.connect(workletNode);
 				usingWorklet = true;
 			} catch (workletError) {
-				if (closed) throw new Error(fatalError || 'Live transcription stopped before capture began.');
+				if (closed || handshakeError) throw stopped();
 				console.warn('[SttStream] AudioWorklet unavailable, falling back:', workletError);
 				workletNode = null;
 			}
@@ -574,8 +680,9 @@ export async function startSttStream(
 
 		// Capture is genuinely live now: the graph is connected on both the
 		// worklet and the ScriptProcessor branch, and the meter is running.
-		// Announced here rather than on the socket's `ready` — that arrives
-		// while getUserMedia or the audio worklet may still be starting.
+		// Announced here rather than on the socket's `ready`: whichever of
+		// the two comes later, nothing said from this point on is lost.
+		capturing = true;
 		handlers.onCapture?.();
 	} catch (error) {
 		finish();
@@ -601,7 +708,21 @@ export async function startSttStream(
 			// was spoken, then let the backend drain the last segment.
 			teardownAudio();
 
-			if (socket && socket.readyState === WebSocket.OPEN) {
+			if (!upstreamReady) {
+				// Stopped while the model was still connecting. Everything said
+				// is in the backlog: wait for `ready` to send it, then drain as
+				// usual. A handshake that fails ends the wait through `finish`.
+				await Promise.race([
+					ready.catch(() => {}),
+					closedPromise,
+					new Promise<void>((resolve) => setTimeout(resolve, DRAIN_TIMEOUT_MS))
+				]);
+				if (!closed && !upstreamReady) {
+					fatalError = fatalError || 'Live transcription did not connect in time.';
+				}
+			}
+
+			if (upstreamReady && socket && socket.readyState === WebSocket.OPEN) {
 				try {
 					socket.send(JSON.stringify({ type: 'stop' }));
 				} catch {
