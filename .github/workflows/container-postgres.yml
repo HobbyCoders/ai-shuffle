@@ -47,6 +47,10 @@ jobs:
           { echo "sequence=$sequence"; echo "tree=$tree"; } >> "$GITHUB_OUTPUT"
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
+        with:
+          # Removing the builder after the job took ~22 s of every lane; a
+          # hosted runner is discarded with everything on it.
+          cleanup: false
       - name: Build candidate image
         uses: docker/build-push-action@v6
         with:
