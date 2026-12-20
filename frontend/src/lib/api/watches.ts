@@ -23,12 +23,11 @@ export interface WatchRow {
 	what: string;
 	description?: string;
 	status: WatchStatus;
-	/** Why it paused itself (flood, failures, budget), or the last failure. */
+	/** Why it paused itself (flood, failures, end date), or the last failure. */
 	reason?: string | null;
 	last_fired_at: string | null;
 	/** Total spent since it was created, in USD. */
 	cost_usd: number;
-	daily_budget_usd?: number | null;
 	creating_session_id?: string | null;
 	/**
 	 * The executing worker's install id, or `transfer:<device id>` while a

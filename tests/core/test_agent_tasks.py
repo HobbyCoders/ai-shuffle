@@ -33,7 +33,7 @@ from tests.core.test_watches import owner as owner
 pytestmark = pytest.mark.asyncio
 
 TASK = {"title": "Research standing desks", "goal": "Compare five desks under $600 and keep me posted",
-        "every_minutes": 360, "model": "haiku", "per_run_cap_usd": 0.5, "daily_budget_usd": 1.0,
+        "every_minutes": 360, "model": "haiku",
         "steps": ["Find candidates", "Compare", "Write it up"]}
 
 
@@ -88,7 +88,7 @@ async def test_create_raises_the_owner_card_with_every_term_and_links_one_duty(
     assert kwargs["tool_name"] == watches.CONFIRM_TOOL and kwargs["skip_saved_rules"]
     title = kwargs["title"]
     assert title.startswith("Start a task: Every 6 hours, work on this task on ")
-    assert "up to $0.50 a run and $1.00 a day" in title
+    assert "a run" not in title and "a day" not in title and watches.SPEND_NOTE in title
     assert "It may not hand work to any project." in title
     assert '1. "Find candidates"' in kwargs["description"]
     row = store.get(task["task_id"])
@@ -100,29 +100,35 @@ async def test_create_raises_the_owner_card_with_every_term_and_links_one_duty(
     assert task["status"] == "active" and task["watch_id"] == watch["id"]
 
 
-async def test_the_card_names_the_projects_and_the_handoff_budget(
+async def test_the_card_names_the_projects_and_no_budget(
     owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
 ) -> None:
+    """A task has no money limit of its own: the money fields an earlier
+    build took are ignored, and the card names none."""
     web, api = project("web"), project("api")
-    task = await create(chat, projects=["web", api["id"]], handoff_budget_usd=5, max_handoffs=2)
+    task = await create(chat, projects=["web", api["id"]], max_handoffs=2, handoff_budget_usd=5,
+                        per_run_cap_usd=0.5, daily_budget_usd=1.0)
     title = allow.await_args.kwargs["title"]
-    assert ('It may hand work to the projects "api" and "web", in Ask mode, at most 2 times and up to'
-            " $5.00 in all for that work, apart from the daily limit.") in title
+    assert title.endswith('It may hand work to the projects "api" and "web", in Ask mode, at most 2 times.')
+    assert "$" not in title
     row = store.get(task["task_id"])
     assert {p["id"] for p in row["projects"]} == {web["id"], api["id"]}
-    assert (row["max_handoffs"], row["handoff_budget_usd"]) == (2, 5.0)
+    assert (row["max_handoffs"], row["handoff_budget_usd"]) == (2, 0.0)
+    [tool] = agent_tasks.tools(chat["id"])
+    schema = json.dumps(tool.input_schema)
+    assert '"max_handoffs"' in schema and "_usd" not in schema
+    listed = json.dumps((await call(chat["id"], action="list"))[1])
+    assert "budget" not in listed and "cap_usd" not in listed and "handoff_spent_usd" in listed
 
 
 @pytest.mark.parametrize(("changes", "message"), [
-    ({"projects": ["web"]}, "handoff_budget_usd is required"),
-    ({"handoff_budget_usd": 3}, "go with projects"),
-    ({"projects": ["nowhere"], "handoff_budget_usd": 3}, "Unknown project"),
+    ({"max_handoffs": 2}, "goes with projects"),
+    ({"projects": ["nowhere"]}, "Unknown project"),
     ({"every_minutes": 5}, "every_minutes must be"),
     ({"every_minutes": 20000}, "every_minutes must be"),
     ({"title": "two\nlines"}, None),
     ({"title": "x" * 81}, "title must be"),
     ({"steps": ["s"] * 13}, "steps must be"),
-    ({"per_run_cap_usd": 3}, "per_run_cap_usd"),
     ({"confirmed": True}, "AgentTask takes"),
 ])
 async def test_terms_are_validated_before_any_card(
@@ -154,8 +160,7 @@ async def test_only_a_card_that_showed_the_task_terms_can_approve_it(
     """The real permission handler: the hand-off terms are in the headline an
     Allow must echo, so a card drawn without them approves nothing."""
     project("web")
-    running = asyncio.create_task(call(chat["id"], action="create", projects=["web"],
-                                       handoff_budget_usd=4, **TASK))
+    running = asyncio.create_task(call(chat["id"], action="create", projects=["web"], **TASK))
     try:
         pending = None
         for _ in range(250):
@@ -167,10 +172,10 @@ async def test_only_a_card_that_showed_the_task_terms_can_approve_it(
         assert pending, "the card never asked"
         scope = pending["title"]
         terms = agent_tasks.handoff_sentence(store.TERMS and {
-            "projects": [{"name": "web"}], "max_handoffs": 3, "handoff_budget_usd": 4.0})
+            "projects": [{"name": "web"}], "max_handoffs": 3})
         assert scope.endswith(terms)
         without = scope[: -len(terms)].strip()
-        for shown in (None, "", without, scope.replace("$4.00", "$1.00")):
+        for shown in (None, "", without, scope.replace("at most 3 times", "at most 1 time")):
             result = await permission_handler.respond(pending["request_id"], chat["id"], "allow",
                                                       shown_scope=shown)
             assert result == {"error": WATCH_NEEDS_CARD, "needs_card": True}
@@ -183,7 +188,7 @@ async def test_only_a_card_that_showed_the_task_terms_can_approve_it(
         if not running.done():
             running.cancel()
     assert not failed, value
-    assert store.get(value["task"]["task_id"])["handoff_budget_usd"] == 4.0
+    assert store.get(value["task"]["task_id"])["max_handoffs"] == 3
 
 
 async def test_a_failure_between_the_duty_and_the_task_leaves_neither(
@@ -379,7 +384,7 @@ async def test_a_handoff_is_claimed_only_while_the_agent_is_live_and_the_duty_ac
     owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
 ) -> None:
     web = project("web")
-    task = await create(chat, projects=["web"], handoff_budget_usd=5, max_handoffs=3)
+    task = await create(chat, projects=["web"], max_handoffs=3)
     tid = task["task_id"]
     await call(chat["id"], action="pause", task_id=tid)
     with pytest.raises(ValueError, match="paused or not scheduled"):
@@ -665,7 +670,7 @@ async def test_the_run_side_reads_and_writes_the_task(
     owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
 ) -> None:
     web = project("web")
-    task = await create(chat, projects=["web"], handoff_budget_usd=2, max_handoffs=1)
+    task = await create(chat, projects=["web"], max_handoffs=1)
     tid = task["task_id"]
     run = agent_tasks.for_run(tid)
     assert (run["goal"], run["step"], run["watch_id"]) == (TASK["goal"], 0, task["watch_id"])
@@ -688,7 +693,7 @@ async def test_on_the_callers_connection_a_handoff_and_a_report_commit_or_roll_b
     owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
 ) -> None:
     web = project("web")
-    task = await create(chat, projects=["web"], handoff_budget_usd=5, max_handoffs=3)
+    task = await create(chat, projects=["web"], max_handoffs=3)
     tid, wid = task["task_id"], task["watch_id"]
 
     def kept() -> tuple[Any, ...]:
@@ -722,9 +727,12 @@ async def test_on_the_callers_connection_a_handoff_and_a_report_commit_or_roll_b
     with get_db() as conn:
         conn.cursor().execute("UPDATE agent_tasks SET handoffs=3 WHERE id=%s", (tid,))
     refused("all 3")
-    with get_db() as conn:
-        conn.cursor().execute("UPDATE agent_tasks SET handoffs=1,handoff_cost_usd=5 WHERE id=%s", (tid,))
-    refused("budget is spent")
+    with get_db() as conn:  # Past a budget an earlier build stored: no longer a refusal.
+        conn.cursor().execute("UPDATE agent_tasks SET handoffs=1,handoff_cost_usd=5,handoff_budget_usd=1"
+                              " WHERE id=%s", (tid,))
+    with pytest.raises(RuntimeError), get_db() as conn:
+        assert agent_tasks.claim_handoff(tid, web["id"], conn=conn)["handoffs"] == 2
+        raise RuntimeError("roll the claim back")
     await call(chat["id"], action="pause", task_id=tid)
     refused("paused or not scheduled")
     await call(chat["id"], action="cancel", task_id=tid)

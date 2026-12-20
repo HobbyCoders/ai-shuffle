@@ -1,5 +1,5 @@
 {
-  "description": "In the agent's conversation (#2261 T5), starts a task that may hand work to the Dev sandbox project (up to 3 hand-offs, $2 budget). The goal carries [script:task-handoff-run], so the task's run prepares a session.start card.",
+  "description": "In the agent's conversation (#2261 T5), starts a task that may hand work to the Dev sandbox project (up to 3 hand-offs). The goal carries [script:task-handoff-run], so the task's run prepares a session.start card.",
   "steps": [
     {
       "text": "I'll get the price column added in Dev sandbox; I'll ask before starting a chat there.",
@@ -13,8 +13,7 @@
             "steps": ["Hand the change to Dev sandbox", "Check the report"],
             "every_minutes": 60,
             "projects": ["Dev sandbox"],
-            "max_handoffs": 3,
-            "handoff_budget_usd": 2
+            "max_handoffs": 3
           }
         }
       ]

@@ -329,7 +329,8 @@ def test_mobile_retention_separately_commits_and_stops(pg, kind, stopping):
     assert len(queries) == before
 
 
-@pytest.mark.parametrize("step", ["remote_costs_deleted", "limit_stops_deleted"])
+@pytest.mark.parametrize("step", ["remote_costs_deleted", "limit_carry_deleted", "attempt_sources_deleted",
+                                  "limit_stops_deleted"])
 @pytest.mark.parametrize("stopping", [False, True])
 def test_assistant_retains_per_pass_budget_and_protected_rows(
     pg: Any, step: Any, stopping: bool
@@ -337,13 +338,19 @@ def test_assistant_retains_per_pass_budget_and_protected_rows(
     sql, queries, commits, stop, state, _ = pg
     sql("CREATE TABLE assistant_remote_costs(id TEXT PRIMARY KEY, assistant_id TEXT, booked_at TIMESTAMPTZ)")
     sql("CREATE TABLE assistant_limit_stops(turn_id TEXT PRIMARY KEY, assistant_id TEXT, created_at TIMESTAMPTZ)")
+    sql("CREATE TABLE assistant_limit_carry(key TEXT PRIMARY KEY, assistant_id TEXT, booked_at TIMESTAMPTZ)")
+    sql("CREATE TABLE turn_attempt_sources(turn_id TEXT, run_id TEXT, created_at TIMESTAMPTZ,"
+        " PRIMARY KEY (turn_id, run_id))")
     table = {
         "remote_costs_deleted": "assistant_remote_costs",
+        "limit_carry_deleted": "assistant_limit_carry",
+        "attempt_sources_deleted": "turn_attempt_sources",
         "limit_stops_deleted": "assistant_limit_stops",
     }[step]
     for i in range(6):
         age = "2999-01-01" if i == 5 else "2000-01-01"
-        sql(f"INSERT INTO {table} VALUES (%s,'a',%s)", (str(i), age))
+        middle = "'r'" if table == "turn_attempt_sources" else "'a'"
+        sql(f"INSERT INTO {table} VALUES (%s,{middle},%s)", (str(i), age))
     state["stop_after_commit"] = stopping
     assert assistant.retention_sweep("a", stop=stop)[step] == (2 if stopping else 5)
     assert max(commits) == 2
@@ -353,7 +360,8 @@ def test_assistant_retains_per_pass_budget_and_protected_rows(
     before = len(queries)
     assert not any(assistant.retention_sweep("a", stop=stop).values())
     assert len(queries) == before
-    key = "turn_id" if table == "assistant_limit_stops" else "id"
+    key = {"assistant_limit_stops": "turn_id", "assistant_limit_carry": "key",
+           "turn_attempt_sources": "turn_id"}.get(table, "id")
     assert sql(f"SELECT {key} FROM {table} WHERE {key}='5'")
 
 

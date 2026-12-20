@@ -13,13 +13,15 @@ Additional API endpoints for tags, analytics, git operations, settings, and more
 These shared services use the owner-only `/api/v1/owner` prefix:
 
 - `GET /api/v1/owner/limits` reads the daily spending cap, job time limit and today's spend.
+  These two limits are the only money and run-time limits for background work: the
+  agent, its duties and tasks, watches and the chats they start have none of their own.
 - `PATCH` or `PUT /api/v1/owner/limits` changes only supplied limit fields. Disabling
   the daily cap requires `confirm_spend_limit_off: true`; it is not a model-facing tool.
 - `GET /api/v1/owner/agents` lists the names of ordinary agents.
 - `PATCH /api/v1/owner/agents/{id}/identity` changes only the name, preserving
   the agent's prompts, tools, model and other configuration.
 - `GET /api/v1/owner/agent` returns the owner's always-on agent (name, conversation
-  session, quiet hours, models, daily cap, `status` and `waiting_count`), or `null`
+  session, quiet hours, models, `status` and `waiting_count`), or `null`
   when none has been created. On a worker other than the agent's own it returns the
   published copy with `remote: true`. If two workers that each created an agent are
   paired, every worker treats the one created first as the agent. The other is set
@@ -58,15 +60,12 @@ These shared services use the owner-only `/api/v1/owner` prefix:
   the whole prompt and the model, and the chat starts, in Ask mode, only after you approve
   it. The one exception is asking the agent yourself, in a message you type in its
   conversation, to start that chat for the task: your message is the approval. A coding
-  chat started for a task is the task's chat for good. Everything spent in it counts
-  toward the task's hand-off budget, including what you type there, and none of it counts
-  toward the agent's daily cap. The budget is checked before each hand-off starts and
-  before every turn in the task's chats, and every limit pass stops the task's running
-  chats once its spend, counting work still running and work an app restart cut off,
-  reaches the budget. A chat already
-  running can go over the budget by what it spends between two passes. At the budget the
-  chat stops and refuses further turns. Ending a task (cancelled or done) does not stop
-  its chat: it can finish what it is doing and be used afterwards, under the same budget.
+  chat started for a task is the task's chat for good. What it spends is shown on the
+  task's card, and it counts toward your daily spending limit like any background job:
+  when that limit, or the per-job time limit, is on and reached, the chat's unattended
+  turns stop and new ones are refused, while turns you type there are never counted or
+  refused. A task has no budget of its own. Ending a task (cancelled or done) does not
+  stop its chat: it can finish what it is doing and be used afterwards.
   The chat cannot be moved to another worker.
 - `DELETE /api/v1/owner/agent` retires the agent, from any worker (others pass it to the
   agent's own worker). The agent is set aside for good: its duties stop with the reason

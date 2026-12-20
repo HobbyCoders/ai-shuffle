@@ -2,9 +2,10 @@
 
 The owner says "work on X over the next few days and keep me posted"; the
 agent calls ``AgentTask`` (action ``create``) and the owner confirms one card
-naming what it will do, how often it checks in, its model, its per-run and
-daily limits, the projects it may hand work to (perhaps none) and the budget
-for those hand-offs. Creating or changing a task is recurring spend, so it
+naming what it will do, how often it checks in, its model and the projects it
+may hand work to (perhaps none). A task has no money or time limit of its
+own: the owner's spending limits (Settings > Usage) cover its runs and the
+chats it hands work to. Creating or changing a task is recurring spend, so it
 goes through the watch confirmation's own durable card
 (``watches.create_from_conversation``), even in bypass, and the task's terms
 are part of the card's headline, the text an Allow must echo
@@ -48,12 +49,9 @@ STEP_MAX = 120
 PROJECTS_MAX = 5
 #: Hand-offs to project sessions per task (owner decision, phase 5).
 HANDOFFS_MAX = 3
-HANDOFF_BUDGET_MAX = 50.0
 #: How often a task may check in: the bounds ``set_next_at`` clamps to.
 EVERY_MIN_MINUTES = 15
 EVERY_MAX_MINUTES = 7 * 24 * 60
-DEFAULT_PER_RUN_USD = 0.5
-DEFAULT_DAILY_USD = 1.0
 #: The Tasks section of the turn note: rows shown, and the bytes of each part.
 NOTE_ROWS = 5
 NOTE_TITLE_BYTES = 40
@@ -61,14 +59,12 @@ NOTE_PROGRESS_BYTES = 60
 #: The duty's watch status words, as a task's state (``state``).
 PAUSED_BY_OWNER = "Paused by the owner"
 _FIELDS = {"action", "task_id", "title", "goal", "steps", "every_minutes", "model", "provider_id",
-           "per_run_cap_usd", "daily_budget_usd", "capabilities", "projects", "max_handoffs",
-           "handoff_budget_usd"}
-_TERMS = ("title", "goal", "steps", "every_minutes", "model", "provider_id", "per_run_cap_usd",
-          "daily_budget_usd", "capabilities", "projects", "max_handoffs", "handoff_budget_usd")
-
-
-def _money(amount: float) -> str:
-    return f"${amount:,.2f}"
+           "capabilities", "projects", "max_handoffs"}
+#: Money fields earlier builds took. A task has no budget of its own (the
+#: owner's spending limit covers its runs and chats), so these are ignored.
+_RETIRED_FIELDS = {"per_run_cap_usd", "daily_budget_usd", "handoff_budget_usd"}
+_TERMS = ("title", "goal", "steps", "every_minutes", "model", "provider_id", "capabilities",
+          "projects", "max_handoffs")
 
 
 def _quote(value: Any) -> str:
@@ -90,13 +86,6 @@ def _text(field: str, value: Any, limit: int, *, newlines: bool = False) -> str:
     if not text or len(text) > limit or not printable(text, newlines=newlines):
         raise ValueError(f"{field} must be 1-{limit} printable characters")
     return text
-
-
-def _amount(field: str, value: Any, low: float, high: float) -> float:
-    if (isinstance(value, bool) or not isinstance(value, (int, float))
-            or not math.isfinite(value) or not low <= value <= high):
-        raise ValueError(f"{field} must be between {_money(low)} and {_money(high)}")
-    return float(value)
 
 
 def _whole(field: str, value: Any, low: int, high: int) -> int:
@@ -132,10 +121,11 @@ def clean(args: dict[str, Any], agent: dict[str, Any],
           current: dict[str, Any] | None = None) -> dict[str, Any]:
     """The task's whole terms: ``args`` over ``current`` (a change) or defaults.
 
-    Model, limits and capabilities are validated again by ``prepare_duty``
-    when the card is raised and when it is approved; here they get defaults
-    and the task's own bounds.
+    Model and capabilities are validated again by ``prepare_duty`` when the
+    card is raised and when it is approved; here they get defaults and the
+    task's own bounds.
     """
+    args = {key: value for key, value in args.items() if key not in _RETIRED_FIELDS}
     unknown = set(args) - _FIELDS
     if unknown:
         raise ValueError("AgentTask takes " + ", ".join(sorted(_FIELDS)))
@@ -158,9 +148,6 @@ def clean(args: dict[str, Any], agent: dict[str, Any],
     provider = args.get("provider_id", None if "model" in args else base.get("provider_id"))
     if provider:
         terms["provider_id"] = provider
-    terms["per_run_cap_usd"] = args.get("per_run_cap_usd", base.get("per_run_cap_usd", DEFAULT_PER_RUN_USD))
-    terms["daily_budget_usd"] = args.get("daily_budget_usd",
-                                         base.get("daily_budget_usd", DEFAULT_DAILY_USD))
     terms["capabilities"] = args.get("capabilities", base.get("capabilities", []))
     if "projects" in args:
         terms["projects"] = _projects(args["projects"])
@@ -170,14 +157,12 @@ def clean(args: dict[str, Any], agent: dict[str, Any],
         terms["max_handoffs"] = _whole(
             "max_handoffs", args.get("max_handoffs", base.get("max_handoffs") or HANDOFFS_MAX),
             1, HANDOFFS_MAX)
-        budget = args.get("handoff_budget_usd", base.get("handoff_budget_usd") or None)
-        if budget is None:
-            raise ValueError("handoff_budget_usd is required when the task may hand work to projects")
-        terms["handoff_budget_usd"] = _amount("handoff_budget_usd", budget, 0.25, HANDOFF_BUDGET_MAX)
     else:
-        if args.get("max_handoffs") or args.get("handoff_budget_usd"):
-            raise ValueError("max_handoffs and handoff_budget_usd go with projects; name the projects")
-        terms["max_handoffs"], terms["handoff_budget_usd"] = 0, 0.0
+        if args.get("max_handoffs"):
+            raise ValueError("max_handoffs goes with projects; name the projects")
+        terms["max_handoffs"] = 0
+    # The stored column is not read; kept at 0 for its NOT NULL.
+    terms["handoff_budget_usd"] = 0.0
     return terms
 
 
@@ -187,11 +172,10 @@ def watch_data(terms: dict[str, Any], *, starts_at: str | None = None) -> dict[s
     if starts_at:
         source["starts_at"] = starts_at
     duty = {"instruction": terms["goal"], "model": terms["model"],
-            "capabilities": terms["capabilities"], "per_run_cap_usd": terms["per_run_cap_usd"]}
+            "capabilities": terms["capabilities"]}
     if terms.get("provider_id"):
         duty["provider_id"] = terms["provider_id"]
-    return {"description": terms["title"], "source": source, "action": "work",
-            "daily_budget_usd": terms["daily_budget_usd"], "duty": duty}
+    return {"description": terms["title"], "source": source, "action": "work", "duty": duty}
 
 
 def handoff_sentence(terms: dict[str, Any]) -> str:
@@ -203,8 +187,7 @@ def handoff_sentence(terms: dict[str, Any]) -> str:
     listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
     count = terms["max_handoffs"]
     return (f"It may hand work to the project{'s' if len(names) > 1 else ''} {listed}, in Ask mode,"
-            f" at most {count} time{'s' if count != 1 else ''} and up to"
-            f" {_money(terms['handoff_budget_usd'])} in all for that work, apart from the daily limit.")
+            f" at most {count} time{'s' if count != 1 else ''}.")
 
 
 # ---------------------------------------------------------------------------
@@ -299,11 +282,8 @@ def _terms_of(task: dict[str, Any], watch: dict[str, Any], duty: dict[str, Any])
         "title": task["title"], "goal": task["goal"], "steps": task.get("steps") or [],
         "every_minutes": int((watch.get("source") or {}).get("interval_seconds") or 0) // 60,
         "model": duty.get("model"), "provider_id": duty.get("provider_id"),
-        "per_run_cap_usd": float(duty.get("per_run_cap_usd") or 0),
-        "daily_budget_usd": float(watch.get("daily_budget_usd") or 0),
         "capabilities": list((watch.get("permissions") or {}).get("capabilities") or []),
         "projects": task.get("projects") or [], "max_handoffs": int(task.get("max_handoffs") or 0),
-        "handoff_budget_usd": float(task.get("handoff_budget_usd") or 0),
     }
 
 
@@ -317,13 +297,11 @@ def view(task: dict[str, Any], found: tuple[dict[str, Any], dict[str, Any]] | No
         "next_run_at": due.isoformat() if due else None,
         "projects": [p.get("name") for p in task.get("projects") or []],
         "handoffs_used": task.get("handoffs") or 0, "max_handoffs": task.get("max_handoffs") or 0,
-        "handoff_budget_usd": task.get("handoff_budget_usd") or 0,
         "handoff_spent_usd": round(float(task.get("handoff_cost_usd") or 0), 4),
     }
     if watch:
         terms = _terms_of(task, watch, duty)
-        out.update({key: terms[key] for key in ("every_minutes", "model", "per_run_cap_usd",
-                                                "daily_budget_usd", "capabilities")},
+        out.update({key: terms[key] for key in ("every_minutes", "model", "capabilities")},
                    watch_id=watch["id"],
                    reason=watch.get("reason") if watch.get("status") != "active" else None)
     if task["status"] != store.OPEN:
@@ -526,7 +504,6 @@ def for_run(task_id: str) -> dict[str, Any] | None:
         "last_progress": task.get("progress"), "progress_at": _iso(task.get("progress_at")),
         "projects": task.get("projects") or [], "handoffs_used": task.get("handoffs") or 0,
         "max_handoffs": task.get("max_handoffs") or 0,
-        "handoff_budget_usd": float(task.get("handoff_budget_usd") or 0),
         "handoff_spent_usd": float(task.get("handoff_cost_usd") or 0),
         "watch_id": found[0]["id"] if found else None,
     }
@@ -593,8 +570,8 @@ def record_report(
     task_id: str, text: str, *, cost_usd: float = 0.0, conn: Any = None, own: bool = False,
 ) -> dict[str, Any] | None:
     """A handed-off session reported back (``own``: the app's own line about
-    the chat, shown without the chat-report prefix): its cost goes to the task's hand-off
-    budget (never the agent's daily cap), its text becomes the progress line,
+    the chat, shown without the chat-report prefix): its cost is added to the task's
+    hand-off spend (shown on its card), its text becomes the progress line,
     and the task runs again as soon as the clamp allows. None, recording
     nothing, when the task is not open.
 
@@ -621,7 +598,7 @@ def record_report(
 def claim_handoff(task_id: str, project_id: str, *, conn: Any = None) -> dict[str, Any]:
     """Count one hand-off. Raises ValueError, counting nothing, unless the
     agent is live, the task is open and its duty active, the project was named
-    at confirmation and the count and budget allow it. ``conn``: the caller's
+    at confirmation and the count allows it. ``conn``: the caller's
     transaction, neither committed nor rolled back here; the locks it takes and
     what a caller may already hold: ``store.claim_handoff``."""
     return store.claim_handoff(task_id, project_id, conn=conn)
@@ -665,11 +642,10 @@ def tools(session_id: str | None) -> list[Any]:
         " the next few days and keep me posted'. action create needs title (up to 80"
         " characters), goal (the owner's instruction) and every_minutes (how often it checks in,"
         f" {EVERY_MIN_MINUTES}-{EVERY_MAX_MINUTES}); optional steps (up to {STEPS_MAX} short"
-        " ones), model (default: your drafting model), provider_id, per_run_cap_usd"
-        f" (default {_money(DEFAULT_PER_RUN_USD)}), daily_budget_usd (default"
-        f" {_money(DEFAULT_DAILY_USD)}), capabilities (as a duty's), projects it may hand work to"
-        f" (names or ids; then handoff_budget_usd and max_handoffs, at most {HANDOFFS_MAX}). The"
-        " owner confirms a card with these terms, even in bypass mode, and the call waits for the"
+        " ones), model (default: your drafting model), provider_id, capabilities (as a duty's),"
+        f" projects it may hand work to (names or ids; then max_handoffs, at most {HANDOFFS_MAX})."
+        " A task has no budget of its own: its runs and chats count toward the owner's spending"
+        " limit in Settings > Usage, which only the owner sets. The owner confirms a card with these terms, even in bypass mode, and the call waits for the"
         " answer. action change takes task_id and only the terms that change, on a new card."
         " pause, resume and cancel take task_id. list shows every task. Restate the task in one"
         " sentence before creating it, and report the result in one sentence.",
@@ -684,12 +660,9 @@ def tools(session_id: str | None) -> list[Any]:
                 "every_minutes": {"type": "integer"},
                 "model": {"type": "string"},
                 "provider_id": {"type": "string"},
-                "per_run_cap_usd": {"type": "number"},
-                "daily_budget_usd": {"type": "number"},
                 "capabilities": {"type": "array", "items": {"type": "string"}},
                 "projects": {"type": "array", "items": {"type": "string"}},
                 "max_handoffs": {"type": "integer"},
-                "handoff_budget_usd": {"type": "number"},
             },
             "required": ["action"],
             "additionalProperties": False,

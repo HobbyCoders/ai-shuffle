@@ -30,7 +30,7 @@ from typing import Optional
 
 from app.core.config import settings
 from app.core import managed_credentials as custody
-from app.core.private_storage import owner_uid, service_files
+from app.core.private_storage import ProtectionDenied, owner_uid, service_files
 from app.network import crypto
 from app.network.membership import device_id_for
 
@@ -43,6 +43,32 @@ _cached: Optional["DeviceIdentity"] = None
 
 class IdentityError(RuntimeError):
     """The identity file is missing, unreadable or corrupt."""
+
+
+class IdentityUnreadable(OSError):
+    """Access to this worker's identity folder or file was denied while
+    reading it (a permission error, or Windows refusing to protect it).
+
+    Not an ``IdentityError``: network startup still treats it as non-fatal,
+    as it did the raw error. Each instance keeps the base class of the error
+    it replaces (``PermissionError``, or a plain ``OSError`` for a refused
+    ACL) for every other caller, and carries no path."""
+
+
+class _AccessDenied(IdentityUnreadable, PermissionError):
+    pass
+
+
+class _ProtectionDenied(IdentityUnreadable, ProtectionDenied):
+    pass
+
+
+_DENIED = (PermissionError, ProtectionDenied)
+
+
+def _unreadable(exc: OSError) -> IdentityUnreadable:
+    kind = _AccessDenied if isinstance(exc, PermissionError) else _ProtectionDenied
+    return kind("Access to this worker's device identity was denied")
 
 
 @dataclass(frozen=True)
@@ -188,9 +214,14 @@ def load(*, create: bool = True) -> DeviceIdentity:
     with _lock:
         if _cached is not None:
             return _cached
-        path = _path()
+        try:
+            path = _path()
+        except _DENIED as exc:
+            raise _unreadable(exc) from exc
         try:
             _cached = _read(path)
+        except _DENIED as exc:
+            raise _unreadable(exc) from exc
         except FileNotFoundError:
             if not create:
                 raise IdentityError("Device identity is missing. Restore this worker's .credential-keys backup; refusing to create a replacement device.") from None

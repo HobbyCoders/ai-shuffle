@@ -68,11 +68,10 @@ logger = logging.getLogger(__name__)
 
 SUBTYPE = "agent_post"
 #: How long held posts wait, after quiet hours end, for a morning brief that
-#: is due but has not finished. A brief admitted at the end of quiet hours is
-#: stopped at its 10-minute run deadline (``duty_runs.WORK_DEADLINE_SECONDS``)
-#: and settles within a minute of that (``SETTLE_GRACE_SECONDS``) on a pass
-#: that runs every few seconds, so 15 minutes covers every brief that will
-#: finish at all, with room for a slow start, and no longer.
+#: is due but has not finished. A brief has no run-time limit of its own (only
+#: the owner's job time limit, when on), so a slow one does not hold the
+#: owner's posts past this: they are released then, and the brief, when it
+#: ends, is a post like any other. Most briefs finish well within it.
 RELEASE_GRACE = timedelta(minutes=15)
 #: The explicit-attention id of a release's one phone alert.
 RELEASE_ALERT_PREFIX = "agent-release:"

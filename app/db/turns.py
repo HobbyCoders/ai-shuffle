@@ -1368,6 +1368,26 @@ def _execution_defaults(cursor: Any, turn: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _record_attempt(cursor: Any, turn_id: str, session_id: str, run_id: str | None, source: Any,
+                    origin: dict[str, Any] | None) -> None:
+    """Record who started attempt ``run_id`` of ``turn_id``, once, in the
+    claim's own transaction (``turn_attempt_sources``, one row per attempt).
+
+    Written when the attempt starts, so it outlives every later loss of the
+    binding: a restart clearing the row's run, any number of retries, or an
+    owner message resuming the parked row in place with its own source and
+    payload. The owner's spending limits read it to count each attempt's
+    spend as background work or not (``spending_limits._attempt_person``).
+    The first record of an attempt stands."""
+    if not run_id:
+        return
+    cursor.execute(
+        "INSERT INTO turn_attempt_sources (turn_id, run_id, session_id, source, human_input)"
+        " VALUES (%s,%s,%s,%s,%s) ON CONFLICT (turn_id, run_id) DO NOTHING",
+        (turn_id, run_id, session_id, source, (origin or {}).get("question_answer_human_input")),
+    )
+
+
 def start_turn(
     turn_id: str,
     run_id: Optional[str] = None,
@@ -1481,6 +1501,11 @@ def start_turn(
                         payload.setdefault("agent_message_reply_to", reply_to)
                     payload["continued_turn"] = True
                     payload["continuation_command_id"] = queued.get("command_id")
+                    # The row's source and payload become this attempt's: the
+                    # parked attempt keeps its own (``_record_attempt``; a no-op
+                    # when it recorded itself as it started).
+                    _record_attempt(cursor, previous["id"], previous["session_id"],
+                                    previous.get("run_id"), previous["source"], original_payload)
                     # This id is shared with the parked prompt, so an event under
                     # it does not prove this input was recorded. The recording
                     # carries this receipt (see _already_in_transcript).
@@ -1498,6 +1523,8 @@ def start_turn(
                     )
                     resumed = _row(cursor.fetchone())
                     if resumed is not None:
+                        _record_attempt(cursor, previous["id"], previous["session_id"], run_id,
+                                        queued["source"], queued.get("payload"))
                         cursor.execute(
                             "UPDATE turns SET state='completed', stop_reason='steered', "
                             "parent_turn_id=%s, ended_at=NOW() WHERE id=%s AND state='queued'",
@@ -1513,7 +1540,10 @@ def start_turn(
                 "RETURNING *",
                 (run_id, instance_id, json.dumps(queued["payload"]), turn_id),
             )
-            row = _row(cursor.fetchone()) or resumed
+            row = _row(cursor.fetchone())
+            if row is not None:
+                _record_attempt(cursor, row["id"], row["session_id"], run_id, row["source"], row["payload"])
+            row = row or resumed
             if row is not None:
                 # A pick may be acknowledged, or a folder removed, after this
                 # turn was queued (or before a crash recovery retries it).

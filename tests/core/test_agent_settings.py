@@ -2,14 +2,12 @@
 
 Real producing paths on the test database: ``owner_agent.ensure`` creates the
 agent and its conversation, and the ``AgentSettings`` tool the builtins
-server registers for that conversation changes it. A higher daily cap goes
-through the real permission handler: only the card that showed the
-host-written old and new amounts can approve it.
+server registers for that conversation changes it. The agent has no spending
+cap of its own: the owner's limits in Settings > Usage are the only ones.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
 import time
 import uuid
@@ -17,7 +15,7 @@ from collections.abc import Iterator
 from datetime import UTC
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from pytest import MonkeyPatch
@@ -29,9 +27,8 @@ from app.core import (
     owner_agent,
     watch_placement,
 )
-from app.core.agent_types import PermissionResultAllow, PermissionResultDeny
 from app.core.config import settings
-from app.core.permission_handler import WATCH_NEEDS_CARD, permission_handler
+from app.core.permission_handler import permission_handler
 from app.db import database, owner_agents
 from app.network import engine
 from app.services import attention_dispatcher
@@ -107,10 +104,6 @@ async def call(session_id: str, **args: Any) -> tuple[bool, Any]:
     return bool(result.get("is_error")), value
 
 
-def cap(agent: dict[str, Any]) -> float:
-    return owner_agents.get(agent["id"])["daily_cap_usd"]
-
-
 # ---------------------------------------------------------------------------
 # Where the tool exists
 # ---------------------------------------------------------------------------
@@ -161,9 +154,12 @@ async def test_read_reports_settings_and_spend_by_duty(made: dict[str, Any]) -> 
     error, value = await call(made["conversation_session_id"], action="read")
     assert not error
     assert value["settings"] == {"name": "Agent", "quiet_start": "22:00", "quiet_end": "07:00",
-                                 "triage_model": None, "draft_model": None, "daily_cap_usd": 5.0}
-    assert value["spend_today"]["total_usd"] == 0 and value["spend_today"]["daily_cap_usd"] == 5.0
+                                 "triage_model": None, "draft_model": None}
+    assert value["spend_today"]["total_usd"] == 0 and "daily_cap_usd" not in value["spend_today"]
     assert value["spend_today"]["by_duty"] == []
+    # The owner's limits, the only ones for background work.
+    assert value["spend_today"]["owner_limits"]["daily_limit_on"] in (True, False)
+    assert "Settings > Usage" in value["spend_today"]["note"]
 
 
 @pytest.mark.asyncio
@@ -187,11 +183,8 @@ async def test_set_quiet_hours_10_to_7(made: dict[str, Any]) -> None:
     ({"name": "   "}, "1-40 characters"),
     ({"quiet_start": "25:00"}, "24-hour time"),
     ({"quiet_end": "7pm"}, "24-hour time"),
-    ({"daily_cap_usd": 0.1}, "between $0.25 and $100.00"),
-    ({"daily_cap_usd": 1000}, "between $0.25 and $100.00"),
-    ({"daily_cap_usd": True}, "number of dollars"),
-    ({"daily_cap_usd": "4"}, "number of dollars"),
-    ({"daily_cap_usd": float("nan")}, "number of dollars"),
+    ({"daily_cap_usd": 0.1}, "no separate daily cap"),
+    ({"daily_cap_usd": True}, "no separate daily cap"),
     ({"triage_model": "not-a-model"}, "triage_model"),
     ({"draft_model": "gpt-5", "draft_provider_id": "no-such-provider"}, "draft_model"),
     # Starts with "claude" but no provider offers it. No Claude Code list is
@@ -217,14 +210,29 @@ async def test_every_value_is_validated_on_the_server(
 
 
 @pytest.mark.asyncio
-async def test_lowering_the_cap_and_a_model_take_effect_at_once(made: dict[str, Any]) -> None:
+async def test_a_daily_cap_is_refused_and_nothing_changes(made: dict[str, Any]) -> None:
+    """The agent has no cap of its own; asking for one, alone or with another
+    change, is refused with where the owner's one limit is, and asks nobody."""
+    request = AsyncMock()
+    with patch.object(permission_handler, "request_permission", request):
+        for args in ({"daily_cap_usd": 2.5}, {"daily_cap_usd": 12, "triage_model": "haiku"}):
+            error, value = await call(made["conversation_session_id"], action="update", **args)
+            assert error and value == agent_settings.NO_CAP
+    assert owner_agents.get(made["id"])["triage_model"] is None
+    request.assert_not_awaited()
+    schema = json.dumps(tool(made["conversation_session_id"]).input_schema)
+    assert '"action"' in schema and "daily_cap_usd" not in schema
+
+
+@pytest.mark.asyncio
+async def test_a_model_change_takes_effect_at_once(made: dict[str, Any]) -> None:
     request = AsyncMock()
     with patch.object(permission_handler, "request_permission", request):
         error, value = await call(made["conversation_session_id"], action="update",
-                                  daily_cap_usd=2.5, triage_model="haiku")
+                                  triage_model="haiku")
     assert not error
-    assert value["confirmation"] == "The triage model is haiku and the daily cap is $2.50."
-    assert cap(made) == 2.5 and owner_agents.get(made["id"])["triage_model"] == "haiku"
+    assert value["confirmation"] == "The triage model is haiku."
+    assert owner_agents.get(made["id"])["triage_model"] == "haiku"
     request.assert_not_awaited()
 
 
@@ -261,7 +269,7 @@ async def test_models_the_owner_really_has_are_accepted(
     for model in ("claude-opus-4-6", "claude-made-up-9-9"):
         error, value = await call(conversation, action="update", triage_model=model)
         assert error and f"'{model}' is not a model this install offers" in value
-    error, value = await call(conversation, action="update", daily_cap_usd=2)
+    error, value = await call(conversation, action="update", quiet_start="23:00")
     assert not error and owner_agents.get(made["id"])["triage_model"] == "claude-mythos-5-1"
 
 
@@ -304,115 +312,9 @@ async def test_settings_tool_refuses_outside_the_agent_conversation(made: dict[s
     other = database.create_session(str(uuid.uuid4()), "owner-agent-profile", mode="chat",
                                     is_active=True, target_instance_id=settings.effective_instance_id)
     with pytest.raises(PermissionError):
-        await agent_settings.change(other["id"], {"daily_cap_usd": 1.0})
+        await agent_settings.change(other["id"], {"quiet_start": "23:00"})
     with pytest.raises(PermissionError):
         agent_settings.read(other["id"])
-
-
-# ---------------------------------------------------------------------------
-# Raising the cap: only the owner, only on its card
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_raise_asks_on_the_watch_confirmation_card_and_a_no_keeps_the_cap(
-    made: dict[str, Any],
-) -> None:
-    request = AsyncMock(return_value=PermissionResultDeny(message="no"))
-    with patch.object(permission_handler, "request_permission", request):
-        error, value = await call(made["conversation_session_id"], action="update", daily_cap_usd=12)
-    assert error and value == "The daily cap stays at $5.00: the owner did not approve the raise"
-    assert cap(made) == 5.0
-    kwargs = request.await_args.kwargs
-    assert kwargs["tool_name"] == "ConfirmWatch"
-    assert kwargs["title"] == "Raise the daily cap for Agent's background runs from $5.00 to $12.00 a day."
-    assert kwargs["description"].startswith(kwargs["title"])
-    assert kwargs["skip_saved_rules"] and kwargs["safety_check"]
-    assert kwargs["tool_input"] == {"agent_setting": "daily_cap_usd", "from_usd": 5.0, "to_usd": 12.0}
-
-
-@pytest.mark.asyncio
-async def test_a_raise_lands_only_on_the_cap_the_owner_saw(made: dict[str, Any]) -> None:
-    async def moved_meanwhile(**_: Any) -> Any:
-        owner_agents.update_settings(made["id"], {"daily_cap_usd": 3.0})
-        return PermissionResultAllow()
-
-    with patch.object(permission_handler, "request_permission", side_effect=moved_meanwhile):
-        error, value = await call(made["conversation_session_id"], action="update", daily_cap_usd=12)
-    assert not error and "not raised because it changed to $3.00 meanwhile" in value["confirmation"]
-    assert cap(made) == 3.0
-
-
-async def _pending(session_id: str) -> dict[str, Any]:
-    for _ in range(200):
-        pending = permission_handler.get_pending_requests(session_id)
-        if pending:
-            return pending[0]
-        await asyncio.sleep(0.02)
-    raise AssertionError("the raise never asked")
-
-
-@pytest.mark.asyncio
-async def test_no_answer_path_but_its_card_can_raise_the_cap(
-    made: dict[str, Any], monkeypatch: MonkeyPatch,
-) -> None:
-    """The real permission handler: bulk allow, an older client, a voice yes,
-    a chat-app reply and a saved rule all leave the raise pending; the card
-    that showed the old and new amounts approves it."""
-    from app.core import connector_permissions
-    from app.core.permission_handler import PermissionDecision
-    from app.core.voice_approval import (
-        CAP_AFTER_CALL,
-        SpokenApprovals,
-        needs_screen,
-        retry_key,
-    )
-
-    conversation = made["conversation_session_id"]
-    # A saved "always allow" that matches every call does not answer it.
-    rule_checks = MagicMock(return_value=SimpleNamespace(decision=PermissionDecision.ALLOW))
-    monkeypatch.setattr(permission_handler, "_check_rules", rule_checks)
-    task = asyncio.create_task(agent_settings.change(conversation, {"daily_cap_usd": 20}))
-    try:
-        pending = await _pending(conversation)
-        scope = "Raise the daily cap for Agent's background runs from $5.00 to $20.00 a day."
-        assert pending["tool_name"] == "ConfirmWatch" and pending["title"] == scope
-        # Allow All / an older client: no scope sent back.
-        for shown in (None, "", "Raise the daily cap", scope + " more"):
-            result = await permission_handler.respond(pending["request_id"], conversation, "allow",
-                                                      shown_scope=shown)
-            assert result == {"error": WATCH_NEEDS_CARD, "needs_card": True}
-        # Voice: sent to its card after the call; a spoken yes answers nothing.
-        desk = SpokenApprovals(conversation, marker=lambda: 0)
-        monkeypatch.setattr(desk, "_refusal", lambda request_id: None)
-        assert desk.offer(pending) == CAP_AFTER_CALL
-        assert "old and new amounts" in needs_screen(pending)
-        assert retry_key(pending) is None
-        assert await desk.hear("Yes, raise it.") is None
-        # A linked chat app is told to review it in the app and gets no code.
-        instance = MagicMock(send_message=AsyncMock(return_value=True), config={})
-        with patch("app.core.connectors.manager.connector_manager") as manager, \
-                patch("app.db.database.get_connector_sessions_for_ai_session",
-                      return_value=[{"connector_id": "c1", "platform_chat_id": "chan-9"}]), \
-                patch.object(connector_permissions, "_question_text",
-                             side_effect=AssertionError("a cap raise gets no reply code")):
-            manager.get_running_instance.return_value = instance
-            await connector_permissions.deliver_permission_prompt(
-                conversation, pending["request_id"], "ConfirmWatch", pending["tool_input"],
-                pending["description"], interaction_id="i-1")
-        assert instance.send_message.await_args.args[0].text == connector_permissions._CAP_IN_THE_APP
-        await asyncio.sleep(0.05)
-        assert not task.done() and cap(made) == 5.0
-        # The card: it showed the whole headline and sends it back.
-        result = await permission_handler.respond(pending["request_id"], conversation, "allow",
-                                                  shown_scope=scope)
-        assert result.get("resolved")
-        value = await asyncio.wait_for(task, 10)
-    finally:
-        if not task.done():
-            task.cancel()
-    assert value["confirmation"] == "The daily cap is $20.00."
-    assert cap(made) == 20.0
 
 
 # ---------------------------------------------------------------------------
@@ -514,45 +416,3 @@ async def test_a_watch_turn_in_the_agent_conversation_never_gets_agent_settings(
     options, _ = query_options.build_options_from_profile(profile, session_id=conversation)
     names = {t.name for t in recorded_sdk_server_tools(options.mcp_servers["builtins"])}
     assert "AgentSettings" in names and "mcp__builtins__AgentSettings" in options.allowed_tools
-
-
-@pytest.mark.asyncio
-async def test_a_parked_raise_approved_later_rechecks_the_cap_it_showed(made: dict[str, Any]) -> None:
-    """A raise card parked "not run yet" (the owner sent another message) and
-    approved afterwards admits that exact call once. If the cap moved
-    meanwhile, the re-run's "from" amount differs: it asks anew and the old
-    yes raises nothing. The real permission handler and owner_confirm pass."""
-    from app.core import owner_confirm
-    from app.core.owner_confirm import NOT_RUN_YET, PASS_KEY
-
-    conversation = made["conversation_session_id"]
-    owner_confirm.reset()
-    try:
-        # Parked: the agent is told "not run yet", not that the owner said no.
-        with patch.object(permission_handler, "request_permission",
-                          AsyncMock(return_value=PermissionResultDeny(message=NOT_RUN_YET))):
-            error, value = await call(conversation, action="update", daily_cap_usd=12)
-        assert error and value == NOT_RUN_YET and cap(made) == 5.0
-        # The owner approves it later: the wake arms the pass for the card's input.
-        shown = {"agent_setting": "daily_cap_usd", "from_usd": 5.0, "to_usd": 12.0}
-        assert owner_confirm.arm_pass(conversation, {PASS_KEY: {
-            "tool_name": "ConfirmWatch", "tool_input": shown, "interaction_id": "card-1"}}, "turn-2")
-        # Meanwhile the cap moved: the re-run asks again, from the new amount.
-        owner_agents.update_settings(made["id"], {"daily_cap_usd": 3.0})
-        task = asyncio.create_task(agent_settings.change(conversation, {"daily_cap_usd": 12}))
-        pending = await _pending(conversation)
-        assert pending["title"] == "Raise the daily cap for Agent's background runs from $3.00 to $12.00 a day."
-        assert cap(made) == 3.0
-        await permission_handler.respond(pending["request_id"], conversation, "deny")
-        with pytest.raises(PermissionError, match="did not approve"):
-            await asyncio.wait_for(task, 10)
-        assert cap(made) == 3.0
-        assert owner_confirm.is_approved_call(conversation, "ConfirmWatch", shown)  # not spent
-        # With the cap at the amount the card showed, that yes admits the call
-        # once, with no second card.
-        owner_agents.update_settings(made["id"], {"daily_cap_usd": 5.0})
-        value = await asyncio.wait_for(agent_settings.change(conversation, {"daily_cap_usd": 12}), 10)
-        assert value["confirmation"] == "The daily cap is $12.00." and cap(made) == 12.0
-        assert not owner_confirm.is_approved_call(conversation, "ConfirmWatch", shown)
-    finally:
-        owner_confirm.reset()

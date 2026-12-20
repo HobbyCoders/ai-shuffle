@@ -8,17 +8,21 @@ call). The run ends by calling :data:`OUTCOME_TOOL`; the engine turns that into
 at most one post in the agent's conversation (``agent_poster.enqueue_post``),
 keyed by the event, so a retry or a restart never posts twice.
 
-Money, all enforced while the run is going:
+Money and run time: the owner's one spending policy (Settings > Usage,
+``app.core.spending_limits``) is the only control. A duty, its agent and its
+task have no budget, cap or time limit of their own (earlier builds had them;
+their stored columns are inert):
 
-* the duty's per-run cap (``agent_duties.per_run_cap_usd``) is reserved when
-  the event is admitted and :func:`enforce` stops the run when its spend
-  reaches it;
-* the duty's daily budget and flood limit are the watch row's (``reserve``);
-* the agent's daily cap (``owner_agents.daily_cap_usd``) is checked under one
-  lock per agent when the run reserves (``app.db.watches.reserve``);
-* the run's session is tracked by the owner's spending limits
-  (``spending_limits._tracked``, route ``work``), which also stop it;
-* the cost on the post is what ``usage_log`` booked for the run's turn.
+* admission asks the owner's daily limit first (``watch_manager``), then
+  :data:`WORK_RESERVE_USD` is held while the run is in flight, so runs firing
+  together see each other in that limit before any usage lands;
+* the run's session is tracked by the owner's limits (``spending_limits._tracked``,
+  route ``work``): the daily limit and the job time limit, when the owner has
+  them on, stop it there; with them off nothing stops it for money or time;
+* the flood limit and the end date are the watch row's (``reserve``);
+* the cost on the post, the settlement and the watch's total are the run's
+  effective cost (``spending_limits.run_cost``), the figure the owner's limit
+  and the Agent's own report count for it.
 
 A duty that schedules a task (``agent_duties.task_id``, #2261 T2) runs the
 same way, under the same money rules and the same three-failures pause. Its
@@ -30,8 +34,8 @@ ended meanwhile posts nothing.
 
 Watch manager calls: :func:`admit` for a pending event, :func:`deliver` for
 an admitted or running one (under its delivery lease), :func:`enforce` from
-the limit loop (which also holds hand-offs to their task's budget,
-``task_handoff.enforce_budgets``).
+the limit loop (which also charges hand-off spend to its task for the task's
+card, ``task_handoff.enforce_budgets``).
 """
 
 from __future__ import annotations
@@ -51,10 +55,15 @@ logger = logging.getLogger(__name__)
 #: threads or runs and drafts one reply fits in 10-20; the per-run cap bounds
 #: the money either way.
 WORK_MAX_TURNS = 30
-#: How long one run may take from admission, in seconds. Alert summaries get
-#: 180; real work makes many model calls and web or GitHub reads of up to a
-#: minute each on a slow provider. Past it the run is stopped and reported.
+#: How long an admitted run may wait to start before its admission is renewed,
+#: in seconds. Not a run-time limit: once its turn exists the run keeps its
+#: tools until it ends (``watches.assert_allowed``); only the owner's job time
+#: limit, when on, stops it for time.
 WORK_DEADLINE_SECONDS = 600
+#: What a run holds against the owner's daily limit while it is in flight,
+#: until its real cost is booked (the estimate an investigation holds too).
+#: An estimate, never a cap: a run that costs more counts what it cost.
+WORK_RESERVE_USD = 1.0
 #: How long a finished turn may wait for its ``usage_log`` booking before the
 #: run settles at its reservation instead (the booking normally lands first).
 SETTLE_GRACE_SECONDS = 60
@@ -79,10 +88,6 @@ NEXT_CHECK_MAX_MINUTES = 7 * 24 * 60
 def post_id(event_id: str) -> str:
     """The one post an event may produce (its outcome or its failure line)."""
     return "duty-" + event_id
-
-
-def _money(amount: float) -> str:
-    return f"${amount:,.2f}"
 
 
 def _post(duty: dict[str, Any], watch: dict[str, Any], event: dict[str, Any], text: str,
@@ -151,7 +156,6 @@ def task_data(task: dict[str, Any], earlier: list[dict[str, Any]] | None = None)
         "earlier_progress": reports,
         "projects": [{"id": p.get("id"), "name": p.get("name")} for p in task.get("projects") or []],
         "handoffs": {"used": task.get("handoffs_used") or 0, "max": task.get("max_handoffs") or 0,
-                     "budget_usd": task.get("handoff_budget_usd") or 0,
                      "spent_usd": round(float(task.get("handoff_spent_usd") or 0), 4)},
     }
 
@@ -485,7 +489,7 @@ def outcome_tools(session_id: str | None) -> list[Any]:
 
 
 # ---------------------------------------------------------------------------
-# Admission: the duty's budget and the agent's daily cap
+# Admission
 # ---------------------------------------------------------------------------
 
 def _agent_for(duty: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -495,35 +499,6 @@ def _agent_for(duty: dict[str, Any] | None) -> dict[str, Any] | None:
     if not agent or agent.get("set_aside_at") or not agent.get("conversation_session_id"):
         return None
     return agent
-
-
-def daily_cap(agent: dict[str, Any]) -> float:
-    from app.db.owner_agents import DEFAULT_DAILY_CAP_USD
-
-    cap = agent.get("daily_cap_usd")
-    return float(DEFAULT_DAILY_CAP_USD if cap is None else cap)
-
-
-def cap_notice(agent: dict[str, Any], day: str, start: Any) -> None:
-    """Post once per agent and day that its cap is holding events. Blocking.
-
-    The count is what ``reserve`` refuses now (``agent_cap_held``, which the
-    agent's state note also shows), from the day's ``start``."""
-    from app.core import agent_poster
-    from app.db import watches as store
-
-    held = store.agent_cap_held(agent["id"], daily_cap(agent), start)
-    count = f"{held} event" + ("" if held == 1 else "s")
-    try:
-        agent_poster.enqueue_post(
-            agent["id"],
-            f"I reached today's {_money(daily_cap(agent))} limit for background work, so"
-            f" {count} {'is' if held == 1 else 'are'} waiting until tomorrow.",
-            post_id=f"agent-cap:{agent['id']}:{day}",
-            trigger="Daily limit for background work",
-        )
-    except ValueError:
-        logger.info("Agent %s cap notice not posted: the agent is gone", agent["id"])
 
 
 #: What to tell the agent when a duty's model cannot run (the owner reads it).
@@ -566,8 +541,9 @@ def model_unavailable(watch: dict[str, Any], duty: dict[str, Any]) -> bool:
 
 
 async def admit(watch: dict[str, Any], event: dict[str, Any]) -> bool:
-    """Reserve the run's cap for pending ``event``; False stops this watch's pass."""
-    from app.core import spending_limits
+    """Admit pending ``event`` and hold its reservation; False stops this watch's pass.
+
+    The caller has already asked the owner's daily limit (``watch_manager``)."""
     from app.db import agent_duties
     from app.db import watches as store
 
@@ -585,15 +561,10 @@ async def admit(watch: dict[str, Any], event: dict[str, Any]) -> bool:
 
         watch_manager.notify()  # Deliver the notice on the next pass.
         return False
-    day, start, _, _ = await run_sync(spending_limits.day_window)
-    try:
-        return await run_sync(
-            store.reserve, watch["id"], event["id"], float(duty["per_run_cap_usd"]),
-            deadline_seconds=WORK_DEADLINE_SECONDS, agent=(agent["id"], daily_cap(agent), start),
-        )
-    except store.AgentCapReached:
-        await run_sync(cap_notice, agent, day, start)
-        return False
+    return await run_sync(
+        store.reserve, watch["id"], event["id"], WORK_RESERVE_USD,
+        deadline_seconds=WORK_DEADLINE_SECONDS,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -671,22 +642,16 @@ async def deliver(watch: dict[str, Any], event: dict[str, Any], token: str) -> N
         await run_sync(store.release_admission, event["id"], "pending")
         return
     if values.at(event["deadline_at"]) <= values.now():
-        # A renewal is a new admission for the agent's cap, on today's count.
+        # A renewal is a new admission, counted on today's spend.
         agent = await run_sync(_agent_for, duty)
         if agent is None:
             await run_sync(store.update_event, event["id"], status="cancelled")
             await run_sync(store.set_status, watch["id"], watch["owner"], "paused",
                            "Its agent no longer exists")
             return
-        day, start, _, _ = await run_sync(spending_limits.day_window)
-        try:
-            renewed = await run_sync(
-                store.renew_admission, event["id"], token, WORK_DEADLINE_SECONDS,
-                (agent["id"], daily_cap(agent), start),
-            )
-        except store.AgentCapReached:
-            await run_sync(cap_notice, agent, day, start)
-            return
+        renewed = await run_sync(
+            store.renew_admission, event["id"], token, WORK_DEADLINE_SECONDS, readmit=True,
+        )
         if renewed is None:
             current = await run_sync(store.get, watch["id"])
             if not current or current["status"] != "active":
@@ -812,10 +777,15 @@ def _turn_reason(turn: dict[str, Any] | None, model: str | None = None) -> str:
 
     if turn is None:
         return "it could not start"
+    # The owner's limits record their own stops: read before the turn's
+    # ``interrupted``, which a Stop and a restart both leave.
+    stop = limits_db.stop_reason(turn["id"])
+    if stop == "job_time":
+        return "it reached the job time limit you set for background work"
+    if stop:
+        return "today's spending limit was reached"
     if turn.get("stop_reason") in ("interrupted", "lease_expired"):
         return "the app restarted while it was running"
-    if limits_db.stopped(turn["id"]):
-        return "today's spending limit was reached"
     if turn.get("interrupt_mode") == "stop":
         return "it was stopped"
     if turn.get("error"):
@@ -908,6 +878,7 @@ async def finish(
     that counts the outcome happens once (``store.finish_work``)."""
     from app.core.session_modes import work_session_id
     from app.core.watch_manager import turn_cost
+    from app.db import spending_limits as limits_db
     from app.db import watches as store
 
     sid = work_session_id(event["id"])
@@ -919,6 +890,25 @@ async def finish(
             seconds=SETTLE_GRACE_SECONDS
         ):
             return  # Its usage_log booking may still be landing; next pass.
+    # The one figure for what this run cost (``spending_limits.run_cost``):
+    # its post, its settlement, its watch's total and the owner's limits all
+    # use it. Its booking when there is one (with any calls no booking
+    # covers); else what its calls cost, and for a run that ran never less
+    # than its reservation (a booking that never came is not guessed at $0).
+    # No turn (its session was deleted, or the submit record was lost): what
+    # was recorded or kept for its session, $0 when it made no call.
+    from app.core.spending_limits import run_cost
+
+    cost = await run_sync(
+        run_cost, sid, float(event["reserved_usd"] or 0), ran=turn is not None)
+    # Decided once, before anything shows it, in the step that also ends the
+    # event's dispatchability (``store.decide_cost``): a retry after this
+    # finish was interrupted (post written, settle not) finishes the same run
+    # at the same figure, never starts it, whatever changed meanwhile.
+    decided = await run_sync(store.decide_cost, event["id"], cost)
+    if decided is None:
+        return  # Released, cancelled or settled first: not this run's to post.
+    cost = decided
     outcome = await run_sync(store.outcome, event["id"])
     current = await run_sync(store.get, watch["id"]) or watch
     task_out = None
@@ -945,9 +935,16 @@ async def finish(
             reason = outcome["text"]
         elif not outcome:
             reason = await run_sync(_turn_reason, turn, (duty or {}).get("model"))
+    # A stop by the owner's own spending or job time limit is the owner's
+    # policy at work, not a failing duty: it never counts toward the
+    # three-failures pause, so the limit can never leave a duty paused.
+    limit_stop = turn is not None and await run_sync(limits_db.stopped, turn["id"])
+    counted = not cancelled and not limit_stop
     if reason:
         text = f"I couldn't finish {values.encode(watch['description'])}: {reason}."
-        if current.get("status") == "active" and int(current.get("failures") or 0) + 1 >= 3:
+        # Said only when this settle really pauses it (``finish_work``'s rule).
+        if (counted and current.get("status") == "active"
+                and int(current.get("failures") or 0) + 1 >= 3):
             text += " That is three runs in a row, so I paused this duty."
     posted = False
     if text and duty is not None:
@@ -964,11 +961,7 @@ async def finish(
     if (task_out is not None and not cancelled and not reason and outcome
             and outcome["kind"] in (store.OUTCOME_POST, store.OUTCOME_NOTHING)):
         await run_sync(_apply_task, duty, watch, event, turn, cost, task_out)
-    # No turn: no model call was made. A turn whose booking never arrived
-    # keeps its whole reservation as spend (never guessed at $0).
-    settled = cost if cost is not None else float(event["reserved_usd"]) if turn else 0.0
-    paused = await run_sync(store.finish_work, event["id"], settled, reason,
-                            counted=not cancelled)
+    paused = await run_sync(store.finish_work, event["id"], cost, reason, counted=counted)
     if paused:
         from app.core.watch_manager import watch_manager
 
@@ -998,7 +991,7 @@ def _owner_stopped(watch: dict[str, Any]) -> bool:
 
 def _why_stop(run: dict[str, Any], now: Any) -> tuple[str, str] | None:
     """``(outcome kind, reason)`` when live run ``run`` must stop now. Blocking."""
-    from app.core import spending_limits, watches
+    from app.core import watches
     from app.db import watches as store
 
     if not (run["event_row"] and run["watch_row"] and run["per_run_cap_usd"] is not None):
@@ -1016,13 +1009,7 @@ def _why_stop(run: dict[str, Any], now: Any) -> tuple[str, str] | None:
         return store.OUTCOME_CANCELLED, f"its duty was {watch['status']}"
     if watch["status"] != "active":  # The app paused it, and said why.
         return store.OUTCOME_STOPPED, _plain(Exception(watch["reason"]))
-    # The cap and the deadline before assert_allowed, which also refuses a
-    # passed deadline but in the ceiling's words, not the owner's.
-    cap = float(run["per_run_cap_usd"])
-    if spending_limits.turn_spend(run["session_id"], run["turn_id"]) >= cap:
-        return store.OUTCOME_STOPPED, f"it reached its {_money(cap)} limit for one run"
-    if event.get("deadline_at") and values.at(event["deadline_at"]) <= now:
-        return store.OUTCOME_STOPPED, f"it ran out of time ({WORK_DEADLINE_SECONDS // 60} minutes)"
+    # Money and run time are the owner's limits' (``spending_limits.plan``), not this pass's.
     try:
         watches.assert_allowed(watches.metadata(watch, event), run["session_id"])
     except (ValueError, PermissionError) as exc:
@@ -1033,9 +1020,8 @@ def _why_stop(run: dict[str, Any], now: Any) -> tuple[str, str] | None:
 def _stops(now: Any = None) -> list[tuple[str, str, str]]:
     """``(session_id, turn_id, reason)`` for live work runs to stop now. Blocking.
 
-    A run stops at its per-run cap or deadline, when the owner pauses, stops,
-    replaces or removes its duty, and when it is no longer allowed for any
-    other reason (``watches.assert_allowed``, a revoked connector grant
+    A run stops when the owner pauses, stops, replaces or removes its duty,
+    and when it is no longer allowed for any other reason (``watches.assert_allowed``, a revoked connector grant
     included). The first recorded outcome wins (``store.record_outcome``).
     """
     from app.db import watches as store
@@ -1058,7 +1044,8 @@ def _stops(now: Any = None) -> list[tuple[str, str, str]]:
 
 
 async def enforce(now: Any = None) -> None:
-    """Stop work runs past their per-run cap or deadline. Never raises."""
+    """Stop work runs whose duty was paused, stopped, removed or is no longer
+    allowed, and charge hand-off spend to its tasks. Never raises."""
     from app.core import task_handoff, turn_manager
 
     task_handoff.register()

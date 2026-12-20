@@ -2029,6 +2029,11 @@ def _delete_session_rows(session_id: str, matches: Optional[Callable[[dict], boo
             # Re-checked under the session lock: a chat moved to another
             # project after the caller listed it keeps its data (review S10).
             return None, False
+        # Before this delete changes anything they are resolved from: chats
+        # this one started stay jobs of the owner's spending limits (their role
+        # came from it, and they are detached below).
+        from app.core.spending_limits import keep_descendant_jobs
+        keep_descendant_jobs(conn, session_id)
         # Under this chat's counter: a mirror op that arrives after this
         # delete commits must store nothing (#1222).
         mark_sessions_deleted([session_id])
@@ -2041,6 +2046,12 @@ def _delete_session_rows(session_id: str, matches: Optional[Callable[[dict], boo
         # rows stop being the chat's, so the task's budget figure never drops.
         from app.db import task_runs
         task_runs.charge_deleted(conn, session_id)
+        # Background work: what the owner's spending limits count for it today
+        # is kept before its usage rows stop being its own and its events go.
+        from app.core.spending_limits import carry_removed
+        carry_removed(conn, session_id, deleting=True)
+        from app.core.spending_limits import forget_job_mark
+        forget_job_mark(conn, session_id)  # Only now: its role was read from it.
         cursor.execute(
             "UPDATE usage_log SET session_id = NULL WHERE session_id = %s",
             (session_id,),
@@ -2657,6 +2668,10 @@ def clear_session_conversation(session_id: str) -> Optional[str]:
         # A task's chat: its unbooked earlier attempts live only in the events.
         from app.db import task_runs
         task_runs.charge_cleared(conn, session_id)
+        # Background work: unbooked attempts the owner's limits count live
+        # only in the events this clears.
+        from app.core.spending_limits import carry_removed
+        carry_removed(conn, session_id, deleting=False)
 
         if prev_sdk_sid:
             # Wipe the SDK transcript mirror so postgres_only reads return nothing.

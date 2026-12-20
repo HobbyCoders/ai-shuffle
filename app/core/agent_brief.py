@@ -159,23 +159,19 @@ def _duties(agent: dict[str, Any]) -> list[dict]:
 def context(agent: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
     """The brief's data, already within :data:`BRIEF_DATA_BYTES` once encoded. Blocking."""
     from app.core.agent_settings import spend_report
-    from app.core.duty_runs import daily_cap
-    from app.core.spending_limits import day_window
     from app.db import watches as watch_store
 
     now = now or datetime.now(UTC)
     titles = {row["id"]: row.get("description") or "" for row in watch_store.list_watches()}
     held, recent, held_total, recent_total = _posts(agent["id"], now, titles)
     spend = spend_report(agent, now)
-    _day, start, _resets, _zone = day_window(now)
     data: dict[str, Any] = {
         "now": now.isoformat(timespec="minutes"),
         "held_posts": {"items": held, "left_out": max(0, held_total - len(held))},
         "posts_last_24h": {"items": recent, "left_out": max(0, recent_total - len(recent))},
         "chats_waiting_on_owner": {"items": _waiting_chats(agent, now), "left_out": 0},
         "spend_today": {
-            "total_usd": spend["total_usd"], "daily_cap_usd": daily_cap(agent),
-            "runs_held_by_cap": watch_store.agent_cap_held(agent["id"], daily_cap(agent), start),
+            "total_usd": spend["total_usd"], "owner_limits": spend["owner_limits"],
         },
         "duties": {"items": _duties(agent), "left_out": 0},
     }

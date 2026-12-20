@@ -168,17 +168,15 @@ def retire(agent_id: str, reason: str) -> dict[str, Any] | None:
 
 
 #: Columns the owner changes by talking (``app.core.agent_settings`` validates them).
-SETTINGS = ("name", "quiet_start", "quiet_end", "triage_model", "draft_model", "daily_cap_usd")
+#: ``daily_cap_usd`` is not one: the agent has no cap of its own (the owner's
+#: spending limits cover its work), and the column is no longer read.
+SETTINGS = ("name", "quiet_start", "quiet_end", "triage_model", "draft_model")
 
 
-def update_settings(
-    agent_id: str, values: dict[str, Any], *, expect_cap: float | None = None,
-) -> dict[str, Any] | None:
+def update_settings(agent_id: str, values: dict[str, Any]) -> dict[str, Any] | None:
     """Write already-validated settings to the live agent; the updated row, or None.
 
-    None when the agent is gone, set aside or still a claim, or, with
-    ``expect_cap``, when its daily cap is no longer that amount (a raise the
-    owner approved from one amount never lands on a cap that moved meanwhile).
+    None when the agent is gone, set aside or still a claim.
     """
     if not values or not set(values) <= set(SETTINGS):
         raise ValueError("Unknown agent setting")
@@ -187,9 +185,6 @@ def update_settings(
            + ",updated_at=NOW() WHERE id=%s AND set_aside_at IS NULL"
            " AND conversation_session_id IS NOT NULL")
     params: list[Any] = [values[key] for key in columns] + [agent_id]
-    if expect_cap is not None:
-        sql += " AND daily_cap_usd=%s"
-        params.append(expect_cap)
     with get_db() as conn:
         c = conn.cursor()
         c.execute(sql, tuple(params))

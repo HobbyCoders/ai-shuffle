@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 log = logging.getLogger(__name__)
 
 
-def _retired_homes():
+def _retired_homes(strict=False):
     """Ids of the retired assistant homes the #371 migration deleted.
 
     Chats a home started with StartSession survive it, but their starter row
@@ -22,12 +22,14 @@ def _retired_homes():
         raw = get_system_setting(RETIRED_ASSISTANT_HOMES_MARKER)
         return frozenset(json.loads(raw)) if raw else frozenset()
     except Exception:  # noqa: BLE001 — an unreadable marker leaves the ordinary rule
+        if strict:
+            raise
         log.warning("Coordination roles: could not read the retired assistant homes", exc_info=True)
         return frozenset()
 
 
 def tracked_roles(now=None):
-    """Coordinators and jobs among today's booked or currently running rows.
+    """Coordinators and jobs among today's booked, running or leased rows.
 
     Only those rows can affect today's limits. Their rows, start markers,
     principals and ancestry are read in bounded batches (one pass per
@@ -38,9 +40,13 @@ def tracked_roles(now=None):
     start = accounting.day_window(now)[1]
     with get_db() as conn:
         cursor = conn.cursor()
+        # A session whose attempt a restart cut off has neither a booking nor
+        # a live turn, but its run lease was active today: its unbooked calls
+        # still count (``spending_limits._unbooked_items``).
         cursor.execute("SELECT session_id FROM usage_log WHERE created_at >= %s "
-                       "UNION SELECT session_id FROM turns WHERE state IN ('running','interrupting','draining')",
-                       (start,))
+                       "UNION SELECT session_id FROM turns WHERE state IN ('running','interrupting','draining') "
+                       "UNION SELECT session_id FROM runs WHERE updated_at >= %s OR heartbeat_at >= %s",
+                       (start, start, start))
         ids = [row["session_id"] for row in cursor.fetchall() if row["session_id"]]
     if not ids:
         return {}
@@ -50,7 +56,35 @@ def tracked_roles(now=None):
 
 
 class _Reads:
-    """One session's role inputs, read on demand (``role``)."""
+    """One session's role inputs, read on demand (``role``).
+
+    ``strict``: a read that fails raises rather than read as absent, so a
+    destructive path can roll back instead of losing what the role decides.
+    ``defer_device``: this worker's device id cannot be read; each ownership
+    check that needs it is assumed to pass and records the device it named
+    (``assumed``), for :func:`role_deferred`. Nothing else is assumed."""
+
+    def __init__(self, strict=False, defer_device=False):
+        self.strict = strict
+        self.defer_device = defer_device
+        self.assumed = set()
+
+    def device_is_ours(self, device):
+        """Whether ``device`` is this worker's (deferred: recorded, assumed)."""
+        if self.defer_device:
+            self.assumed.add(device)
+            return True
+        from app.network import runners
+        return device == runners.self_device_id()
+
+    def ours(self, row):
+        """Whether ``row`` is this worker's own chat: its owner device, or for
+        a legacy row without one, its install."""
+        from app.core.config import settings
+        owner = row.get("owner_device_id")
+        if owner:
+            return self.device_is_ours(owner)
+        return row.get("instance_id") == settings.effective_instance_id
 
     def row(self, session_id):
         from app.db import sessions
@@ -58,7 +92,7 @@ class _Reads:
 
     def owner(self, row):
         from app.core.session_orchestration import is_owner_session
-        return is_owner_session(row)
+        return is_owner_session(row, strict=self.strict)
 
     def start_payload(self, session_id):
         from app.core.session_orchestration import _start_turn
@@ -66,8 +100,27 @@ class _Reads:
 
     def retired_home(self, session_id):
         if not hasattr(self, "_retired"):
-            self._retired = _retired_homes()
+            self._retired = _retired_homes(self.strict)
         return session_id in self._retired
+
+    def handoff(self, session_id):
+        """Whether ``session_id`` is a project chat a task handed work to, or
+        a chat a deleted coordinator or job started (``assistant_job_marks``)."""
+        from app.db.base import get_db
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT 1 FROM task_handoffs WHERE session_id=%s", (session_id,))
+            if cursor.fetchone():
+                return True
+            cursor.execute("SELECT pending_owner_device FROM assistant_job_marks WHERE session_id=%s",
+                           (session_id,))
+            mark = cursor.fetchone()
+        return mark is not None and self._mark_counts(mark["pending_owner_device"])
+
+    def _mark_counts(self, pending):
+        """A job mark made while this worker's identity was unreadable names
+        the device it holds for; it makes a job only on that device."""
+        return pending is None or self.device_is_ours(pending)
 
 
 class _Batch(_Reads):
@@ -75,7 +128,12 @@ class _Batch(_Reads):
 
     def __init__(self, ids):
         from app.core import spending_limits as accounting
+        self.strict = False
+        self.defer_device = False
+        self.assumed = set()
         self.rows, self.starts, self.principals, self.memo = {}, {}, {}, {}
+        self.handoffs = set()
+        self.marks = {}
         self.principals_ok = True
         self._retired = _retired_homes()
         wanted, asked = set(ids), set()
@@ -107,6 +165,13 @@ class _Batch(_Reads):
                 earlier = self.starts.get(row["id"])
                 if payload is not None and (earlier is None or (at is not None and at < earlier[0])):
                     self.starts[row["id"]] = (at, _parse_json(payload) or {})
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f"SELECT session_id FROM task_handoffs WHERE session_id IN ({marks})", tuple(chunk))
+            self.handoffs.update(row["session_id"] for row in cursor.fetchall())
+            cursor.execute(f"SELECT session_id, pending_owner_device FROM assistant_job_marks"
+                           f" WHERE session_id IN ({marks})", tuple(chunk))
+            self.marks.update((row["session_id"], row["pending_owner_device"]) for row in cursor.fetchall())
         try:
             with get_db() as conn:
                 cursor = conn.cursor()
@@ -128,6 +193,11 @@ class _Batch(_Reads):
     def row(self, session_id):
         return self.rows.get(session_id)
 
+    def handoff(self, session_id):
+        if session_id in self.handoffs:
+            return True
+        return session_id in self.marks and self._mark_counts(self.marks[session_id])
+
     def owner(self, row):
         if not self.principals_ok:
             return False
@@ -144,8 +214,6 @@ _MAX_DEPTH = 12
 
 def _role(session_id, memo, depth=0, *, view=None):
     from app.core.session_modes import session_mode_of
-    from app.core.config import settings
-    from app.network.runners import self_device_id
     view = view or _Reads()
     if not session_id or session_id in memo or depth >= _MAX_DEPTH:
         return memo.get(session_id)
@@ -153,10 +221,15 @@ def _role(session_id, memo, depth=0, *, view=None):
     row = view.row(session_id)
     if not row or row.get("api_user_id") or row.get("automation_id"):
         return None
-    if (row.get("owner_device_id") != self_device_id() if row.get("owner_device_id")
-            else row.get("instance_id") != settings.effective_instance_id):
+    if not view.ours(row):
         return None
-    if row.get("is_worker"):
+    if view.handoff(session_id):
+        # A project chat a task handed work to (``task_handoff.bind``), or a
+        # chat a deleted coordinator or job started (its worker or StartSession
+        # chat, detached by that delete): background work, under the owner's
+        # one limit like any job.
+        kind = "job"
+    elif row.get("is_worker"):
         kind = "job" if _role(row.get("parent_session_id"), memo, depth + 1, view=view) else None
     elif view.owner(row):
         payload = view.start_payload(session_id)
@@ -177,9 +250,21 @@ def _role(session_id, memo, depth=0, *, view=None):
     return kind
 
 
-def role(session_id):
-    """Resolve just this row and its durable starter/worker ancestry, never a scan."""
-    return _role(session_id, {})
+def role(session_id, *, strict=False):
+    """Resolve just this row and its durable starter/worker ancestry, never a scan.
+
+    ``strict``: a failed read raises (``_Reads``) instead of reading as "no role"."""
+    return _role(session_id, {}, view=_Reads(strict))
+
+
+def role_deferred(session_id):
+    """``(role, devices)`` for a clear or delete while this worker's device id
+    cannot be read: the role ``session_id`` has if every owner device its
+    ancestry names is this worker's, and those devices. Reads are strict.
+    The role holds only if all of them are this worker's device: two different
+    ones can never all be, so the caller treats that as no role."""
+    view = _Reads(strict=True, defer_device=True)
+    return _role(session_id, {}, view=view), set(view.assumed)
 
 
 def start_refusal(session_id):

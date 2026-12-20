@@ -58,9 +58,9 @@ describe('buildWatchRows', () => {
 
 	it('falls back to the description, and reads cost, budget and the reporting chat', () => {
 		const [row] = buildWatchRows([
-			{ id: 'a', status: 'active', what: '  ', description: 'GitHub CI on main', last_fired_at: '2026-10-01T00:00:00Z', cost_usd: 1.5, daily_budget_usd: 2, creating_session_id: 's1' }
+			{ id: 'a', status: 'active', what: '  ', description: 'GitHub CI on main', last_fired_at: '2026-10-01T00:00:00Z', cost_usd: 1.5, creating_session_id: 's1' }
 		]);
-		expect(row).toMatchObject({ name: 'GitHub CI on main', costUsd: 1.5, dailyBudgetUsd: 2, sessionId: 's1', lastFiredAt: Date.parse('2026-10-01T00:00:00Z') });
+		expect(row).toMatchObject({ name: 'GitHub CI on main', costUsd: 1.5, sessionId: 's1', lastFiredAt: Date.parse('2026-10-01T00:00:00Z') });
 	});
 });
 

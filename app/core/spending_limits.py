@@ -1,16 +1,25 @@
-"""The owner's spending and run-time limits for coordination work.
+"""The owner's spending and run-time limits: the one policy for background work.
 
 The app enforces these, never the model. Only the owner-only limits API changes
 them (``/api/v1/owner/limits``, shown in Settings > Usage); no
 model-facing tool can raise, switch off or reset them. Historical SQL and peer
 accounting identifiers are compatibility, not a dedicated assistant runner.
 
+They are the only money and run-time control for background work. The
+owner's agent, its duties and tasks, watches and the chats a task hands work
+to have no budget, cap or time limit of their own; columns older builds kept
+for those are not read. With a limit off, nothing stops that work for money
+or time; with it on, everything below is counted together and stopped here.
+
 What counts
 -----------
 Owner coordination chats (``orchestration_limits.role``: a no-project owner
 chat) and every job they start: Task workers and the chats they start with
-StartSession, nested or not. Watch alert generation is charged from admission;
-watch investigation chats and live watch turns are charged through usage_log.
+StartSession, nested or not, and the project chats a task hands work to
+(``task_handoffs``). Watch alert generation is charged from admission; a
+duty's run holds its reservation while in flight (``_work_held``); watch
+investigation chats, duty runs and live watch turns are charged through
+usage_log. Investigation chats and duty runs are jobs for the job time limit.
 
 Task workers and chats a coordination chat started on another worker count too
 (``assistant_remote_jobs``). That worker books their turns in its own
@@ -224,8 +233,13 @@ def _chunks(ids):
         yield ids[index:index + _CHUNK]
 
 
-def _watch_turns(cursor: Any) -> dict[str, set[str]]:
-    """Live deliveries count only their own turns, even after a watch stops."""
+def _watch_turns(cursor: Any, owned: Any = None) -> dict[str, set[str]]:
+    """Live deliveries count only their own turns, even after a watch stops.
+
+    ``owned`` decides whether a remote delivery's receipt is this worker's
+    (default ``owner_services._owned_here``); a removal that cannot read this
+    worker's device id passes each device assumption explicitly instead
+    (:func:`_removal_rows`)."""
     cursor.execute(
         "SELECT e.session_id, COALESCE(e.turn_id,t.id) AS turn_id "
         "FROM watch_events e JOIN watches w ON w.id=e.watch_id "
@@ -245,12 +259,87 @@ def _watch_turns(cursor: Any) -> dict[str, set[str]]:
     )
     # Reuse admission's device-first predicate, including its standalone fallback.
     # A matching legacy instance must not override another device's ownership.
-    rows.extend(row for row in cursor.fetchall() if service._owned_here(row))
+    rows.extend(row for row in cursor.fetchall() if (owned or service._owned_here)(row))
     tracked: dict[str, set[str]] = {}
     for row in rows:
         if row["turn_id"]:
             tracked.setdefault(row["session_id"], set()).add(row["turn_id"])
     return tracked
+
+
+def _attempt_of(key: Any) -> tuple[str | None, str | None]:
+    """``(run, start)`` of the attempt a turn's settlement key names, else Nones."""
+    try:
+        value = json.loads(key) if isinstance(key, str) else None
+    except ValueError:
+        return None, None
+    if isinstance(value, list) and len(value) == 4 and isinstance(value[2], str) and value[2]:
+        return value[2], str(value[3])
+    return None, None
+
+
+def _attempt_records(cursor: Any, turn_ids: Any) -> dict[tuple[str, str], dict[str, Any]]:
+    """``{(turn, run): record}`` of who started each attempt of ``turn_ids``
+    (``turn_attempt_sources``, written as each attempt starts)."""
+    records: dict[tuple[str, str], dict[str, Any]] = {}
+    for ids in _chunks(sorted({turn for turn in turn_ids if turn})):
+        cursor.execute("SELECT turn_id, run_id, source, human_input FROM turn_attempt_sources"
+                       f" WHERE turn_id IN ({', '.join(['%s'] * len(ids))})", tuple(ids))
+        for row in cursor.fetchall():
+            records[(row["turn_id"], row["run_id"])] = row_to_dict(row)
+    return records
+
+
+def _attempt_person(source: Any, payload: Any, record: dict[str, Any] | None) -> bool:
+    """Whether an attempt was a person's input: its own record (``record``,
+    from :func:`_attempt_records`), which no later change to the turn's row
+    alters, else the row's (an attempt with no run, or started by an earlier
+    build)."""
+    if record is not None:
+        return _person_input(record.get("source"),
+                             {"question_answer_human_input": record.get("human_input")})
+    return _person_input(source, payload)
+
+
+def _booked_items(
+    cursor: Any,
+    tracked: dict[str, Any],
+    start: datetime,
+    roles: dict[str, Any] | None = None,
+    watch_turns: Any = None,
+) -> list[tuple[str, str, float, Any]]:
+    """``(settlement key, session, cost, booked at)`` of each counted booking."""
+    from app.db.analytics import _TURN_ID_LEN
+    roles = roles or {}
+    items = []
+    for chunk in _chunks(tracked):
+        marks = ", ".join(["%s"] * len(chunk))
+        # Same primary-key settlement join as analytics: [session, turn, attempt].
+        cursor.execute(
+            "SELECT ul.id, ul.settlement_key, ul.session_id, ul.cost_usd, ul.created_at, t.source,"
+            " t.payload, t.id AS turn_id FROM usage_log ul LEFT JOIN turns t ON"
+            " t.session_id=ul.session_id AND"
+            f" t.id=substr(ul.settlement_key, length(ul.session_id)+6, {_TURN_ID_LEN}) WHERE"
+            f" ul.session_id IN ({marks}) AND ul.created_at >= %s",
+            (*chunk, start),
+        )
+        rows = cursor.fetchall()
+        records = _attempt_records(cursor, [row["turn_id"] for row in rows if roles.get(row["session_id"])])
+        for row in rows:
+            allowed = (watch_turns or {}).get(row["session_id"])
+            if allowed is not None and row["turn_id"] not in allowed:
+                continue
+            kind = roles.get(row["session_id"])
+            record = records.get((row["turn_id"], _attempt_of(row["settlement_key"])[0]))
+            if kind and _attempt_person(row["source"], row["payload"], record):
+                continue
+            since = tracked.get(row["session_id"])
+            booked_at = _utc(row["created_at"])
+            if since is not None and booked_at is not None and booked_at < since:
+                continue
+            items.append((row["settlement_key"] or f"usage:{row['id']}", row["session_id"],
+                          max(0.0, float(row["cost_usd"] or 0)), row["created_at"]))
+    return items
 
 
 def _booked(
@@ -260,32 +349,7 @@ def _booked(
     roles: dict[str, Any] | None = None,
     watch_turns: Any = None,
 ) -> float:
-    from app.db.analytics import _TURN_ID_LEN
-    roles = roles or {}
-    total = 0.0
-    for chunk in _chunks(tracked):
-        marks = ", ".join(["%s"] * len(chunk))
-        # Same primary-key settlement join as analytics: [session, turn, attempt].
-        cursor.execute(
-            "SELECT ul.session_id, ul.cost_usd, ul.created_at, t.source, t.payload, t.id AS"
-            " turn_id FROM usage_log ul LEFT JOIN turns t ON t.session_id=ul.session_id AND"
-            f" t.id=substr(ul.settlement_key, length(ul.session_id)+6, {_TURN_ID_LEN}) WHERE"
-            f" ul.session_id IN ({marks}) AND ul.created_at >= %s",
-            (*chunk, start),
-        )
-        for row in cursor.fetchall():
-            allowed = (watch_turns or {}).get(row["session_id"])
-            if allowed is not None and row["turn_id"] not in allowed:
-                continue
-            kind = roles.get(row["session_id"])
-            if kind and _person_input(row["source"], row["payload"]):
-                continue
-            since = tracked.get(row["session_id"])
-            booked_at = _utc(row["created_at"])
-            if since is not None and booked_at is not None and booked_at < since:
-                continue
-            total += max(0.0, float(row["cost_usd"] or 0))
-    return total
+    return math.fsum(cost for _k, _s, cost, _at in _booked_items(cursor, tracked, start, roles, watch_turns))
 
 
 def has_live_turns() -> bool:
@@ -329,9 +393,25 @@ def _in_flight(cursor, tracked, live, roles=None):
     count a call several times; they wait for the turn's booking instead.
     Each call counts once, by :func:`_call_cost`.
     """
-    total = 0.0
+    return math.fsum(cost for _k, _s, cost, _at in _in_flight_items(cursor, tracked, live, roles))
+
+
+def _in_flight_items(cursor, tracked, live, roles=None):
+    """:func:`_in_flight`'s calls as ``(key, session, cost, at)``.
+
+    An attempt's booking covers its own calls (booking first): a live turn
+    whose current attempt already booked (its exact settlement key, which
+    the producer captured from this row) adds none of them, so the live
+    figure and what a delete keeps count that attempt once. An earlier
+    attempt's booking, even under the same run id, covers nothing here."""
+    from app.core.query_persistence import usage_settlement_key
+    items = []
     for turn in live:
         if turn["session_id"] in (roles or {}) and _person_input(turn.get("source"), turn.get("payload")):
+            continue
+        cursor.execute("SELECT 1 FROM usage_log WHERE session_id=%s AND settlement_key=%s LIMIT 1",
+                       (turn["session_id"], usage_settlement_key(turn["session_id"], turn)))
+        if cursor.fetchone():
             continue
         since = max(filter(None, (_utc(turn.get("started_at")), tracked.get(turn["session_id"]))), default=None)
         cursor.execute("SELECT payload, created_at FROM session_events WHERE session_id=%s AND turn_id=%s "
@@ -349,8 +429,341 @@ def _in_flight(cursor, tracked, live, roles=None):
             if cost is None or usage["model_call_index"] in seen:
                 continue
             seen.add(usage["model_call_index"])
-            total += cost
-    return total
+            run = turn.get("run_id") or turn["id"]
+            items.append((f"call:{turn['session_id']}:{run}:{usage['model_call_index']}",
+                          turn["session_id"], cost, row["created_at"]))
+    return items
+
+
+def _unbooked_items(
+    cursor: Any, tracked: dict[str, Any], live: list[dict[str, Any]], start: datetime,
+    roles: dict[str, Any] | None = None, watch_turns: Any = None,
+) -> list[tuple[str, str, float, Any]]:
+    """``(key, session, cost, at)`` of each paid call an attempt reported and
+    never booked: an attempt an app restart cut off, or one whose booking
+    never came, once it is no longer the live attempt :func:`_in_flight`
+    counts. Each call counts once (its run and call index), on the day it was
+    made; an attempt a booking names (its settlement key's run) is counted by
+    that booking instead. A duty run settled without a booking adds only what
+    its settlement exceeds these calls by (``_work_held``). Records without a
+    run id are left to :func:`_in_flight`."""
+    roles = roles or {}
+    live_runs = {turn["run_id"] for turn in live if turn.get("run_id")}
+    items = []
+    for chunk in _chunks(tracked):
+        marks = ", ".join(["%s"] * len(chunk))
+        # Only a session whose run lease was active in the window can hold
+        # calls from it: most tracked sessions are long-finished runs.
+        cursor.execute(
+            f"SELECT DISTINCT session_id FROM runs WHERE session_id IN ({marks})"
+            " AND (updated_at >= %s OR heartbeat_at >= %s)", (*chunk, start, start))
+        chunk = [row["session_id"] for row in cursor.fetchall()]
+        if not chunk:
+            continue
+        marks = ", ".join(["%s"] * len(chunk))
+        # A booking comes after its attempt's calls, so today's are enough.
+        cursor.execute(
+            f"SELECT session_id, settlement_key FROM usage_log WHERE session_id IN ({marks})"
+            " AND settlement_key IS NOT NULL AND created_at >= %s", (*chunk, start))
+        booked = {(row["session_id"], _attempt_of(row["settlement_key"])[0]) for row in cursor.fetchall()}
+        cursor.execute(
+            "SELECT session_id, run_id, turn_id, payload, created_at FROM session_events WHERE"
+            f" session_id IN ({marks}) AND event_type='turn.usage' AND run_id IS NOT NULL"
+            " AND created_at >= %s", (*chunk, start))
+        events = [row_to_dict(row) for row in cursor.fetchall()
+                  if row["run_id"] not in live_runs and (row["session_id"], row["run_id"]) not in booked]
+        turn_ids = sorted({event["turn_id"] for event in events if event.get("turn_id")})
+        records = _attempt_records(cursor, turn_ids)
+        turns = {}
+        for ids in _chunks(turn_ids):
+            cursor.execute(f"SELECT id, source, payload FROM turns WHERE id IN ({', '.join(['%s'] * len(ids))})",
+                           tuple(ids))
+            turns.update({row["id"]: row_to_dict(row) for row in cursor.fetchall()})
+        seen = set()
+        for event in events:
+            sid, run = event["session_id"], event["run_id"]
+            allowed = (watch_turns or {}).get(sid)
+            if allowed is not None and event.get("turn_id") not in allowed:
+                continue
+            since = tracked.get(sid)
+            at = _utc(event["created_at"])
+            if since is not None and at is not None and at < since:
+                continue
+            usage = (_payload(event["payload"]) or {}).get("usage")
+            cost = _call_cost(usage)
+            if cost is None or (sid, run, usage["model_call_index"]) in seen:
+                continue
+            seen.add((sid, run, usage["model_call_index"]))
+            turn = turns.get(event.get("turn_id")) or {}
+            if roles.get(sid) and _attempt_person(turn.get("source"), turn.get("payload"),
+                                                  records.get((event.get("turn_id"), run))):
+                continue
+            items.append((f"call:{sid}:{run}:{usage['model_call_index']}", sid, cost, event["created_at"]))
+    return items
+
+
+def _unbooked(cursor, tracked, live, start, roles=None, watch_turns=None):
+    return math.fsum(cost for _k, _s, cost, _at in _unbooked_items(cursor, tracked, live, start, roles,
+                                                                   watch_turns))
+
+
+def _snapshot(cursor):
+    """Read everything that follows from one snapshot. A clear or delete
+    moves a session's spend from its bookings and events to what it keeps in
+    one commit, and a booking takes over its attempt's calls in one commit;
+    statements reading them one by one could each see a different side of
+    such a commit and count the spend twice or not at all. The first
+    statement of the transaction (``get_db`` gives each block its own)."""
+    cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+
+
+class _DeviceUnreadable(Exception):
+    """This worker's device id cannot be read right now."""
+
+
+def _device_id_or_unreadable():
+    """This worker's device id (None off a network), for the two spending
+    reads that can wait on it (a removal, :func:`_role_for_removal`, and the
+    kept rows that wait on it, :func:`_carry_counts`).
+
+    Raises :class:`_DeviceUnreadable` when the identity is missing or invalid
+    (``IdentityError``) or the identity read itself was denied access to its
+    folder or file (``IdentityUnreadable``, typed where the denial happens).
+    Every other failure raises as it is: a database error, a timeout, another
+    protection failure, an error about another file. Nothing is read again to
+    classify the error, the identity is never replaced, and network startup
+    is untouched."""
+    from app.network import identity, runners
+
+    try:
+        return runners.self_device_id()
+    except (identity.IdentityError, identity.IdentityUnreadable) as exc:
+        raise _DeviceUnreadable(exc) from exc
+
+
+def _carry_counts(rows):
+    """The rows of ``assistant_limit_carry`` that count, of ``rows`` (each
+    with ``pending_owner_device`` and ``pending_if_ours``). Job marks settle
+    the same way, strictly, where a role is resolved
+    (``orchestration_limits._Reads.handoff``).
+
+    A row kept while this worker's device id could not be read names the owner
+    device its attribution waits on (:func:`carry_removed`): it counts if that
+    device is this worker's (``pending_if_ours``), or, for an owner-typed turn
+    of a watch-tracked chat, if it is not. With the device id still
+    unreadable, every such row counts: the total may be high until it is read
+    again, never low, so it can never let more work start."""
+    rows = list(rows)
+    if not any(row.get("pending_owner_device") for row in rows):
+        return rows
+    try:
+        device = _device_id_or_unreadable()
+    except _DeviceUnreadable:
+        return rows
+    return [row for row in rows if not row.get("pending_owner_device")
+            or (row["pending_owner_device"] == device) == bool(row.get("pending_if_ours", True))]
+
+
+def _carried(cursor, start):
+    """What background sessions spent and a clear or a delete removed the
+    records of (``carry_removed``), counted on the day it was spent."""
+    cursor.execute("SELECT cost_usd, pending_owner_device, pending_if_ours FROM assistant_limit_carry"
+                   " WHERE assistant_id=%s AND booked_at >= %s", (assistant_id(), start))
+    return math.fsum(max(0.0, float(row["cost_usd"] or 0)) for row in _carry_counts(cursor.fetchall()))
+
+
+def _removal_items(cursor, session_id, roles, deleting, owned=None):
+    """``(key, session, cost, at)`` of what the limits count for
+    ``session_id`` under ``roles`` (and ``owned``, :func:`_watch_turns`),
+    from the records a clear (``deleting`` False: unbooked attempts) or a
+    delete (also bookings and live calls) removes, exactly as the limits'
+    own readers select them."""
+    tracked = {sid: since for sid, since in _tracked(cursor, roles).items() if sid == session_id}
+    watch_turns = {}
+    if session_id not in tracked:
+        turns_here = _watch_turns(cursor, owned).get(session_id)
+        if not turns_here:
+            return []
+        watch_turns = {session_id: turns_here}
+        tracked = {session_id: None}
+    live = [turn for turn in _live_turns(cursor, [session_id])
+            if session_id not in watch_turns or turn["id"] in watch_turns[session_id]]
+    items = _unbooked_items(cursor, tracked, live, _EPOCH, roles, watch_turns)
+    if deleting:
+        items += _booked_items(cursor, tracked, _EPOCH, roles, watch_turns)
+        items += _in_flight_items(cursor, tracked, live, roles)
+    return items
+
+
+def _removal_rows(cursor, session_id, kind, pending, deleting):
+    """``(item, pending owner device, counts if ours)`` to keep for
+    ``session_id``. With the role known (``pending`` None), every counted
+    item counts. With only the device comparison left open, the limits'
+    selection is taken both ways, the chat this worker's (``kind``) and not
+    (no role): what both select, with the same amount, counts either way and
+    is kept once unconditionally; what only the first selects counts if the
+    chat is this worker's; what only the second selects (owner-typed turns
+    a watch-tracked chat counts when it is no coordinator here) counts if it
+    is not."""
+    roles = {session_id: kind} if kind in ("coordinator", "job") else {}
+    if pending is None:
+        return [(item, None, True) for item in _removal_items(cursor, session_id, roles, deleting)]
+
+    def owned_if(ours_device):
+        # A remote receipt's chat naming the pending device is this worker's
+        # exactly when that device is (device first, as ``_owned_here`` with
+        # a context); a legacy chat without one keeps the install rule.
+        def owned(row):
+            if not row or row.get("api_user_id") is not None:
+                return False
+            if row.get("owner_device_id"):
+                return (row["owner_device_id"] == pending) == ours_device
+            return row.get("instance_id") == assistant_id()
+        return owned
+
+    ours = _removal_items(cursor, session_id, roles, deleting, owned_if(True))
+    theirs = _removal_items(cursor, session_id, {}, deleting, owned_if(False))
+    common = set(ours) & set(theirs)
+    rows = [(item, None, True) for item in ours if item in common]
+    rows += [(item, pending, True) for item in ours if item not in common]
+    rows += [(item, pending, False) for item in theirs if item not in common]
+    keys = [item[0] for item, _device, _if in rows]
+    if len(keys) != len(set(keys)):
+        # One record selected both ways with different amounts: no split of it
+        # is exact, so the removal rolls back rather than keep a wrong figure.
+        raise ValueError(f"Session {session_id}: a record's amount differs by owner; nothing removed")
+    return rows
+
+
+def carry_removed(conn: Any, session_id: str, *, deleting: bool) -> int:
+    """Keep a background session's spend before its records go; rows kept.
+
+    Called in the transaction of a clear (``deleting=False``: its per-call
+    usage events go, so what attempts reported and never booked is kept) or a
+    delete (``deleting=True``: its ``usage_log`` rows are unlinked and its
+    events go, so every counted booking, every unbooked attempt and the live
+    attempt's calls are kept). Only what the limits count for this session
+    is kept, each on the day it was spent and once per key, so it is never
+    counted twice and never lost. A session the limits do not track keeps
+    nothing. A failed read raises, so the clear or delete rolls back with it
+    rather than lose spend the limits count.
+
+    With this worker's device id unreadable, only the device comparison is
+    left open (:func:`_role_for_removal`): what counts either way is kept as
+    usual, once; what counts only if the chat is (or is not) this worker's is
+    kept waiting on its owner device (:func:`_removal_rows`). :func:`_carry_counts` settles them once the
+    device id is read again. A later keep of the same record with the device
+    id readable replaces the waiting one.
+    """
+    cursor = conn.cursor()
+    if not _has_spend_records(cursor, session_id):
+        return 0  # Nothing a limit could count: no role or identity is read.
+    kind, pending = _role_for_removal(session_id)
+    rows = _removal_rows(cursor, session_id, kind, pending, deleting)
+    aid = assistant_id()
+    kept = 0
+    for (key, sid, cost, at), device, if_ours in rows:
+        if cost <= 0:
+            continue
+        cursor.execute(
+            "INSERT INTO assistant_limit_carry (key, assistant_id, session_id, cost_usd, booked_at,"
+            " pending_owner_device, pending_if_ours) VALUES (%s,%s,%s,%s,%s,%s,%s)"
+            " ON CONFLICT (key) DO UPDATE SET pending_owner_device=NULL, pending_if_ours=TRUE"
+            " WHERE EXCLUDED.pending_owner_device IS NULL"
+            " AND assistant_limit_carry.pending_owner_device IS NOT NULL",
+            (key, aid, sid, cost, at or datetime.now(timezone.utc), device, if_ours))  # noqa: UP017 - the module's style
+        kept += cursor.rowcount or 0
+    return kept
+
+
+def _has_spend_records(cursor: Any, session_id: str) -> bool:
+    """Whether ``session_id`` has any record :func:`carry_removed` could keep:
+    a booking, or a per-call usage event (an unbooked or live attempt's).
+    Without one the carry keeps nothing whatever the session's role is."""
+    cursor.execute("SELECT 1 FROM usage_log WHERE session_id=%s LIMIT 1", (session_id,))
+    if cursor.fetchone():
+        return True
+    cursor.execute("SELECT 1 FROM session_events WHERE session_id=%s AND event_type='turn.usage' LIMIT 1",
+                   (session_id,))
+    return cursor.fetchone() is not None
+
+
+def _role_for_removal(session_id: str) -> tuple[str | None, str | None]:
+    """``(role, pending owner device)`` of ``session_id`` for a clear or
+    delete about to remove its records.
+
+    Whether this worker's device id can be read is asked directly, not
+    inferred from role lookup (which returns early for automation and API
+    chats, legacy rows and more without ever reading it): what the limits
+    count can hang on the device even then, through a remote watch receipt.
+    Readable: the role, nothing pending. Unreadable: the device left open is
+    the chat's own owner device, else the one its ancestry names; the role
+    (``orchestration_limits.role_deferred``) holds only if every device it
+    named is that one, and :func:`_removal_rows` settles receipts and role
+    under the same assumption. No device to leave open (a legacy chat whose
+    ancestry names none): the role as resolved, nothing pending. A failed
+    database read raises (the clear or delete rolls back, nothing is lost);
+    the removal is never refused for the device id."""
+    from app.core.orchestration_limits import role, role_deferred
+    from app.db import sessions
+
+    try:
+        _device_id_or_unreadable()
+    except _DeviceUnreadable as exc:
+        missing = exc.__cause__
+    else:
+        return role(session_id, strict=True), None
+    kind, devices = role_deferred(session_id)
+    device = (sessions.get_session(session_id) or {}).get("owner_device_id")
+    if device is None and len(devices) == 1:
+        device = next(iter(devices))
+    if device is None:
+        return (None, None) if devices else (kind, None)
+    if kind in ("coordinator", "job") and devices - {device}:
+        kind = None
+    logger.warning("Session %s: its spend is kept waiting on its owner device: this worker's "
+                   "identity could not be read (%s)", session_id, missing)
+    return kind, device
+
+
+def keep_descendant_jobs(conn: Any, session_id: str) -> int:
+    """Before ``session_id`` is deleted, mark the chats it started that are
+    jobs of the owner's limits (Task workers it is the parent of, chats it
+    started with StartSession) as jobs for good; how many were marked.
+
+    Their role comes from this session (``orchestration_limits._role``), and
+    the delete detaches them from it; without the mark their spend from then
+    on would stop counting. Their own descendants resolve through them. Runs
+    in the delete's transaction; a failed read raises and the delete rolls
+    back. With this worker's device id unreadable a mark waits on the one
+    owner device its ancestry names (:func:`_role_for_removal`): it makes a
+    job only there, and a later mark with the device id readable replaces it.
+    """
+    cursor = conn.cursor()
+    cursor.execute("SELECT id FROM sessions WHERE parent_session_id=%s", (session_id,))
+    children = {row["id"] for row in cursor.fetchall()}
+    cursor.execute(
+        "SELECT session_id, payload FROM turns WHERE command_id LIKE 'orchestration:start:%%'"
+        " AND CAST(payload AS TEXT) LIKE %s", ("%" + session_id + "%",))
+    children |= {row["session_id"] for row in cursor.fetchall()
+                 if (_payload(row["payload"]) or {}).get("orchestration_sender") == session_id}
+    marked = 0
+    for child in sorted(children - {session_id}):
+        kind, pending = _role_for_removal(child)
+        if kind == "job":
+            cursor.execute(
+                "INSERT INTO assistant_job_marks (session_id, assistant_id, pending_owner_device)"
+                " VALUES (%s,%s,%s) ON CONFLICT (session_id) DO UPDATE SET pending_owner_device=NULL"
+                " WHERE EXCLUDED.pending_owner_device IS NULL"
+                " AND assistant_job_marks.pending_owner_device IS NOT NULL", (child, assistant_id(), pending))
+            marked += cursor.rowcount or 0
+    return marked
+
+
+def forget_job_mark(conn: Any, session_id: str) -> None:
+    """Drop ``session_id``'s own job mark as it is deleted, after
+    :func:`carry_removed` kept its spend (the mark is what made it a job)."""
+    conn.cursor().execute("DELETE FROM assistant_job_marks WHERE session_id=%s", (session_id,))
 
 
 def turn_spend(session_id: str, turn_id: str) -> float:
@@ -363,6 +776,7 @@ def turn_spend(session_id: str, turn_id: str) -> float:
     from app.db.analytics import _TURN_ID_LEN
     with get_db() as conn:
         cursor = conn.cursor()
+        _snapshot(cursor)
         cursor.execute(
             "SELECT cost_usd FROM usage_log WHERE session_id=%s AND settlement_key IS NOT NULL"
             f" AND substr(settlement_key, length(session_id)+6, {_TURN_ID_LEN})=%s",
@@ -376,52 +790,126 @@ def turn_spend(session_id: str, turn_id: str) -> float:
         return _in_flight(cursor, {session_id: None}, [turn]) if turn else 0.0
 
 
-def _work_held(cursor, tracked, live, start, roles, exclude=None):
-    """What duty runs add on top of their sessions' booked and in-flight cost.
+def _run_counted(cursor, session_id, start, live=(), since=None, roles=None):
+    """What the limits count for duty run session ``session_id`` from its own
+    records since ``start``: its bookings, its live and unbooked calls and
+    what was kept for it at a clear or delete, each on the day it happened."""
+    one = {session_id: since}
+    own = [turn for turn in live if turn["session_id"] == session_id]
+    return (_booked(cursor, one, start, roles) + _in_flight(cursor, one, own, roles)
+            + _unbooked(cursor, one, own, start, roles) + _kept_for(cursor, session_id, start))
 
-    A run admitted or running holds its reservation (the run's cap) from the
-    moment it is admitted, whatever day that was, so runs firing together
-    see each other before any usage lands: it counts at its reservation, or
-    at what its session already counts if that is higher. A delivered run
-    whose usage was never booked counts at the cost it settled at. Never the
-    same dollars twice: only the part above what ``_booked`` and
-    ``_in_flight`` already counted for the run's own session is added.
+
+def _run_extra(cursor, row, start, live=(), since=None, roles=None):
+    """What one duty run (a ``watch_events`` row) adds today on top of
+    :func:`_run_counted`, by the one rule for a run's cost (:func:`run_cost`).
+
+    In flight: what is left of its reservation after everything counted for
+    it on any day, so runs firing together see each other before usage lands.
+    Settled without a booking: what its effective cost exceeds its calls by,
+    on the day it was admitted. Booked: nothing, the booking is the cost."""
+    sid = row["session_id"]
+    if row["status"] == "delivered":
+        if row["cost_usd"] is None or (sid and _booked_or_kept(cursor, sid)):
+            return 0.0
+        admitted = _utc(row.get("admitted_at") or row.get("created_at"))
+        if admitted is not None and admitted < start:
+            return 0.0
+        counted = _run_counted(cursor, sid, _EPOCH, live, since, roles) if sid else 0.0
+        return max(0.0, float(row["cost_usd"]) - counted)
+    counted = _run_counted(cursor, sid, _EPOCH, live, since, roles) if sid else 0.0
+    return max(0.0, float(row["reserved_usd"] or 0) - counted)
+
+
+def run_cost(session_id: str | None, reserved: float, *, ran: bool) -> float:
+    """A duty run's effective cost: the one figure its event settles at, its
+    post shows, its watch's total adds and the owner's limits count for it.
+
+    Everything counted for its session on any day (bookings first; calls no
+    booking covers; spend kept at a clear or delete). A run that ran and was
+    never booked costs at least its reservation (never guessed at $0)."""
+    if not session_id:
+        return float(reserved) if ran else 0.0
+    with get_db() as conn:
+        cursor = conn.cursor()
+        _snapshot(cursor)
+        counted = _run_counted(cursor, session_id, _EPOCH)
+        if ran and not _booked_or_kept(cursor, session_id):
+            return max(counted, float(reserved or 0))
+        return counted
+
+
+def duty_spend_today(watch_ids, now=None):
+    """``{watch_id: today's spend}`` of duties, by the rule the owner's daily
+    limit counts each of their runs (:func:`_run_counted` + :func:`_run_extra`):
+    the Agent's own report is a subset of the limit's figure, never a
+    different figure for the same run."""
+    _, start, _, _ = day_window(now)
+    spent = {watch_id: 0.0 for watch_id in watch_ids}
+    with get_db() as conn:
+        cursor = conn.cursor()
+        _snapshot(cursor)
+        rows = []
+        for chunk in _chunks(list(spent)):
+            marks = ", ".join(["%s"] * len(chunk))
+            cursor.execute(
+                f"SELECT e.* FROM watch_events e WHERE e.watch_id IN ({marks}) AND (e.status IN"
+                " ('admitted','running') OR (e.status='delivered' AND (COALESCE(e.admitted_at,e.created_at)>=%s"
+                " OR EXISTS (SELECT 1 FROM runs r WHERE r.session_id=e.session_id"
+                " AND (r.updated_at>=%s OR r.heartbeat_at>=%s))"
+                " OR EXISTS (SELECT 1 FROM assistant_limit_carry k WHERE k.session_id=e.session_id"
+                " AND k.booked_at>=%s))))",
+                (*chunk, start, start, start, start))
+            rows += [row_to_dict(row) for row in cursor.fetchall()]
+        live = _live_turns(cursor, sorted({row["session_id"] for row in rows if row.get("session_id")}))
+        for row in rows:
+            sid = row.get("session_id")
+            today = _run_counted(cursor, sid, start, live) if sid else 0.0
+            spent[row["watch_id"]] += today + _run_extra(cursor, row, start, live)
+    return spent
+
+
+def _work_held(cursor, tracked, live, start, roles, exclude=None):
+    """What duty runs add on top of their sessions' own records today
+    (:func:`_run_extra`, the one rule for a run's cost, :func:`run_cost`).
 
     ``(held, settled)``: the reservations still held by runs in flight, and
-    the settled cost of delivered runs that has no booking, each summed
-    exactly (``math.fsum``) so the answer does not depend on row order.
+    what settled runs without a booking add, each summed exactly
+    (``math.fsum``) so the answer does not depend on row order.
     ``exclude``: one event left out, as if it were not admitted.
     """
     cursor.execute(
-        "SELECT e.id,e.status,e.session_id,e.reserved_usd,e.cost_usd FROM watch_events e"
-        " JOIN watches w ON w.id=e.watch_id WHERE w.worker_id=%s AND w.action='work'"
-        " AND (e.status IN ('admitted','running') OR (e.status='delivered'"
+        "SELECT e.id,e.status,e.session_id,e.reserved_usd,e.cost_usd,e.admitted_at,e.created_at"
+        " FROM watch_events e JOIN watches w ON w.id=e.watch_id WHERE w.worker_id=%s"
+        " AND w.action='work' AND (e.status IN ('admitted','running') OR (e.status='delivered'"
         " AND COALESCE(e.admitted_at,e.created_at)>=%s))",
         (assistant_id(), start),
     )
     held: list[float] = []
     settled: list[float] = []
     for row in list(cursor.fetchall()):
-        sid = row["session_id"]
         if exclude is not None and row["id"] == exclude:
             continue
-        if row["status"] == "delivered":
-            if row["cost_usd"] is None:
-                continue
-            if sid:
-                cursor.execute("SELECT 1 FROM usage_log WHERE session_id=%s LIMIT 1", (sid,))
-                if cursor.fetchone():
-                    continue  # Booked: counted by ``_booked``.
-            settled.append(max(0.0, float(row["cost_usd"])))
-            continue
-        counted = 0.0
-        if sid in tracked:
-            one = {sid: tracked[sid]}
-            counted = _booked(cursor, one, start, roles) + _in_flight(
-                cursor, one, [turn for turn in live if turn["session_id"] == sid], roles
-            )
-        held.append(max(0.0, float(row["reserved_usd"] or 0) - counted))
+        extra = _run_extra(cursor, row_to_dict(row), start, live, tracked.get(row["session_id"]), roles)
+        (settled if row["status"] == "delivered" else held).append(extra)
     return math.fsum(held), math.fsum(settled)
+
+
+def _booked_or_kept(cursor, session_id):
+    """Whether ``session_id`` has a booking, linked or kept at its delete."""
+    cursor.execute("SELECT 1 FROM usage_log WHERE session_id=%s LIMIT 1", (session_id,))
+    if cursor.fetchone():
+        return True
+    cursor.execute("SELECT pending_owner_device, pending_if_ours FROM assistant_limit_carry"
+                   " WHERE session_id=%s AND key NOT LIKE 'call:%%'", (session_id,))
+    return bool(_carry_counts(cursor.fetchall()))
+
+
+def _kept_for(cursor, session_id, start):
+    """What was kept for ``session_id`` at a clear or delete, since ``start``."""
+    cursor.execute("SELECT cost_usd, pending_owner_device, pending_if_ours FROM assistant_limit_carry"
+                   " WHERE session_id=%s AND booked_at >= %s", (session_id, start))
+    return math.fsum(max(0.0, float(row["cost_usd"] or 0)) for row in _carry_counts(cursor.fetchall()))
 
 
 def _remote_booked(cursor, start):
@@ -452,6 +940,7 @@ def _measure(
     roles = tracked_roles(now) if on else {}
     with get_db() as conn:
         cursor = conn.cursor()
+        _snapshot(cursor)
         tracked = _tracked(cursor, roles)
         # A project chat is not background work merely because it received a watch.
         watch_turns = {sid: ids for sid, ids in _watch_turns(cursor).items() if sid not in tracked}
@@ -466,8 +955,10 @@ def _measure(
         parts = [
             _booked(cursor, tracked, start, roles, watch_turns),
             _in_flight(cursor, tracked, live, roles),
+            _unbooked(cursor, tracked, live, start, roles, watch_turns),
         ] if tracked else []
         parts.append(_remote_booked(cursor, start))
+        parts.append(_carried(cursor, start))
         # Duty runs' reservations gate new work; stopping running work
         # (``plan``) waits for real spend, so a run is never stopped by its own.
         held, settled = _work_held(cursor, tracked, live, start, roles, exclude_work_event)
@@ -552,10 +1043,11 @@ def _job_minutes(session, now):
 
 
 def _created_by_assistant(cursor: Any, session: dict[str, Any]) -> bool:
-    """Whether the research loop created ``session`` for its run."""
+    """Whether a watch created ``session`` for its run: an investigation chat,
+    or a duty's own work session. Its whole working time is then the job's."""
     cursor.execute(
         "SELECT MIN(e.created_at) AS linked FROM watch_events e JOIN watches w ON w.id=e.watch_id "
-        "WHERE w.worker_id=%s AND e.session_id=%s AND e.route='investigate'",
+        "WHERE w.worker_id=%s AND e.session_id=%s AND e.route IN ('investigate','work')",
         (assistant_id(), session["id"]),
     )
     linked = _utc((row_to_dict(cursor.fetchone()) or {}).get("linked"))
@@ -618,6 +1110,32 @@ def role_context(session_id):
     except Exception:  # noqa: BLE001
         logger.debug("Assistant limits: role context unavailable", exc_info=True)
         return ""
+
+
+def policy():
+    """The owner's limits as configured, without measuring spend (cheap).
+
+    What an agent is told about money: ``daily_limit_usd`` / ``max_job_minutes``
+    are None when that limit is off. There is no other limit to report.
+    """
+    limits = limits_db.get(assistant_id())
+    return {
+        "daily_limit_on": limits["spend_limit_enabled"],
+        "daily_limit_usd": limits["daily_spend_limit_usd"] if limits["spend_limit_enabled"] else None,
+        "job_limit_on": limits["job_limit_enabled"],
+        "max_job_minutes": limits["max_job_minutes"] if limits["job_limit_enabled"] else None,
+    }
+
+
+def policy_sentence(state=None):
+    """One sentence on the owner's limits for an agent's context."""
+    state = state or policy()
+    daily = (f"a {_money(state['daily_limit_usd'])} daily spending limit" if state["daily_limit_on"]
+             else "no daily spending limit")
+    job = (f"a {_duration(state['max_job_minutes'])} time limit per background job"
+           if state["job_limit_on"] else "no time limit per background job")
+    return (f"The owner's limits in Settings > Usage are the only ones for background work: {daily} and "
+            f"{job}; {WHERE_TO_CHANGE}.")
 
 
 def session_usage(session_id):
@@ -737,7 +1255,8 @@ def _job_usage(cursor, session_id, from_device, now):
     ids = [session_id] + [row["id"] for row in cursor.fetchall()]
     tracked = {sid: None for sid in ids}
     live = _live_turns(cursor, ids)
-    cost = _booked(cursor, tracked, _EPOCH) + _in_flight(cursor, tracked, live)
+    cost = (_booked(cursor, tracked, _EPOCH) + _in_flight(cursor, tracked, live)
+            + _unbooked(cursor, tracked, live, _EPOCH))
     own = [turn for turn in live if turn["session_id"] == session_id][:MAX_REMOTE_TURNS]
     return {
         "known": True,

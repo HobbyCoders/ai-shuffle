@@ -72,7 +72,7 @@ async def test_events_waiting_or_admitted_at_a_retire_never_run_or_hold_money(
     admitted = pending_event(watch)
     assert await duty_runs.admit(watch, event(admitted["id"]))
     waiting = pending_event(watch)
-    assert _spent(agent["id"]) == pytest.approx(0.5)  # The admitted run's reservation.
+    assert _spent(agent["id"]) == pytest.approx(duty_runs.WORK_RESERVE_USD)  # The admitted run's reservation.
 
     assert await owner_agent.retire_here() == {"retired": True}
     assert event(waiting["id"])["status"] == "cancelled"

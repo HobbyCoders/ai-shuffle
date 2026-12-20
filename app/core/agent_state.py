@@ -164,9 +164,8 @@ def _cost(event: dict[str, Any]) -> float:
 
 
 def _spent(watch_ids: list[str], events: list[dict[str, Any]], start: datetime) -> dict[str, float]:
-    """Per watch, as the agent's daily cap counts it (``watches._agent_spent``):
-    a run in flight whatever day it was admitted (it is still spending), a
-    finished one if it was admitted today."""
+    """Per watch: a run in flight whatever day it was admitted (it is still
+    spending), a finished one if it was admitted today."""
     costs: dict[str, list[float]] = {watch_id: [] for watch_id in watch_ids}
     for event in events:
         admitted = _at(event.get("admitted_at") or event.get("created_at"))
@@ -179,14 +178,34 @@ def _spent(watch_ids: list[str], events: list[dict[str, Any]], start: datetime) 
 def spend_today(watch_ids: list[str], now: datetime | None = None) -> dict[str, float]:
     """Today's spend per watch in the owner's day (``spending_limits.day_window``).
 
-    A run counts from when it was admitted: its settled cost, or while it is
-    still in flight the reservation it holds. Read-only; enforcing the
-    agent's daily cap belongs to the run engine.
+    A duty's runs count by the rule the owner's daily limit counts them
+    (``spending_limits.duty_spend_today``): the same figure for the same run,
+    each part on its own day. An alert counts from when it was admitted: its
+    settled cost, or while in flight the reservation it holds (as the limit
+    counts alerts). Read-only.
     """
     from app.core.spending_limits import day_window
 
     _day, start, _resets, _zone = day_window(now)
-    return _spent(watch_ids, _events(watch_ids, start), start)
+    return _today(watch_ids, _events(watch_ids, start), start, now)
+
+
+def _today(watch_ids: list[str], events: list[dict[str, Any]], start: datetime,
+           now: datetime | None) -> dict[str, float]:
+    """:func:`spend_today` from already-read ``events`` (the alerts' part)."""
+    from app.core.spending_limits import duty_spend_today
+    from app.db.base import get_db
+
+    duties: set[str] = set()
+    if watch_ids:
+        marks = ",".join(["%s"] * len(watch_ids))
+        with get_db() as conn:
+            c = conn.cursor()
+            c.execute(f"SELECT id FROM watches WHERE id IN ({marks}) AND action='work'", tuple(watch_ids))
+            duties = {row["id"] for row in c.fetchall()}
+    spent = _spent([w for w in watch_ids if w not in duties], events, start)
+    spent.update(duty_spend_today(sorted(duties), now))
+    return {watch_id: spent.get(watch_id, 0.0) for watch_id in watch_ids}
 
 
 # ---------------------------------------------------------------------------
@@ -412,7 +431,7 @@ def render(agent: dict[str, Any], now: datetime | None = None) -> str:
     """The note's text (without the reminder wrapper), within ``NOTE_BYTES``."""
     from app.core.agent_tasks import note_section as task_section
     from app.core.owner_agent import in_quiet_hours
-    from app.core.spending_limits import day_window, owner_timezone
+    from app.core.spending_limits import day_window, owner_timezone, policy_sentence
     from app.db import watches as watch_store
 
     moment = now or datetime.now(UTC)
@@ -424,7 +443,7 @@ def render(agent: dict[str, Any], now: datetime | None = None) -> str:
     watches = agent_watches(agent, include_stopped_since=start, rows=all_rows)
     ids = [row["id"] for row, _duty in watches]
     events = _events(ids, start)
-    spent = _spent(ids, events, start)
+    spent = _today(ids, events, start, moment)
     duty_total = math.fsum(spent[row["id"]] for row, duty in watches if duty)
     quiet_on = in_quiet_hours(agent, moment)
     quiet = (f"Quiet hours {agent.get('quiet_start')}-{agent.get('quiet_end')}, "
@@ -456,16 +475,9 @@ def render(agent: dict[str, Any], now: datetime | None = None) -> str:
         _Section("Runs in progress", runs, "none", lambda n: f"- ...and {n} more."),
         task_section(agent, moment, tz, today),
     ]
-    from app.core.duty_runs import daily_cap
-
-    cap = daily_cap(agent)
-    # The runs ``reserve`` would refuse right now: today's spend plus the
-    # duty's per-run cap passes the cap, even with spend still below it.
-    held = watch_store.agent_cap_held(agent["id"], cap, start)
-    tail = [(f"Background spend today: {_money(duty_total)} of the {_money(cap)} daily cap for duty runs "
-             f"(resets {_when(resets, tz, today)})."
-             + (f" The cap is holding {held} run{'s' if held != 1 else ''} until then." if held else "")
-             + " Messages the owner types here are not counted.")]
+    tail = [(f"Background spend today: {_money(duty_total)} for duty runs "
+             f"(the day resets {_when(resets, tz, today)}). Messages the owner types here are not"
+             f" counted. {policy_sentence()}")]
     return "\n".join(_fit(head, sections, tail, NOTE_BYTES))
 
 

@@ -21,12 +21,10 @@
             "description": "the nightly build",
             "source": {"kind": "schedule", "interval_seconds": 3600, "starts_at": "2099-01-01T00:00:00+00:00"},
             "action": "work",
-            "daily_budget_usd": 1,
             "duty": {
               "instruction": "Check the nightly build and tell me if it failed",
               "model": "claude-sonnet-4-5",
-              "capabilities": [],
-              "per_run_cap_usd": 0.25
+              "capabilities": []
             }
           }
         }
@@ -41,12 +39,10 @@
             "description": "the nightly build",
             "source": {"kind": "schedule", "interval_seconds": 3600, "starts_at": "2099-01-01T00:00:00+00:00"},
             "action": "work",
-            "daily_budget_usd": 1,
             "duty": {
               "instruction": "Check the nightly build and tell me if it failed",
               "model": "sonnet",
-              "capabilities": [],
-              "per_run_cap_usd": 0.25
+              "capabilities": []
             }
           }
         }

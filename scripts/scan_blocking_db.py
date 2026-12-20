@@ -85,6 +85,9 @@ PURE_DB_CALLS = frozenset({
     "app.db.turns.person_entered",
     "app.db.turns.entry_provenance",
     "app.db.turns.entry_state",
+    # Whether a watch row already in hand is paused by a retired per-watch
+    # limit: reads two keys and matches a regex, no I/O.
+    "app.db.watches.budget_paused",
 })
 
 # Prefix-matched allowlist entries (pure functions, no I/O).

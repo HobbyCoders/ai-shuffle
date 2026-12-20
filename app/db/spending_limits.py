@@ -7,6 +7,11 @@ it (``/api/v1/owner/limits``); no model-facing tool does.
 
 ``assistant_limit_stops`` remembers each turn the limits stopped, so a turn is
 stopped once.
+
+``assistant_limit_carry`` keeps what a background session spent when a clear
+or a delete removes the records the limits count it from (its per-call usage
+events, or its ``usage_log`` link), on the day it was spent, once per key
+(``spending_limits.carry_removed``).
 """
 from __future__ import annotations
 
@@ -31,6 +36,39 @@ def create_schema(cursor):
         max_job_minutes INTEGER NOT NULL DEFAULT 120,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS assistant_limit_carry (
+        key TEXT PRIMARY KEY, assistant_id TEXT NOT NULL, session_id TEXT NOT NULL,
+        cost_usd DOUBLE PRECISION NOT NULL, booked_at TIMESTAMPTZ NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )""")
+    # Kept while this worker's device id could not be read (``carry_removed``):
+    # the owner device the row's attribution waits on; it counts only if that
+    # device is (``pending_if_ours``) or is not this worker's. NULL: counts.
+    cursor.execute("ALTER TABLE assistant_limit_carry ADD COLUMN IF NOT EXISTS pending_owner_device TEXT")
+    cursor.execute("ALTER TABLE assistant_limit_carry ADD COLUMN IF NOT EXISTS pending_if_ours BOOLEAN NOT NULL"
+                   " DEFAULT TRUE")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_assistant_limit_carry_booked"
+                   " ON assistant_limit_carry(assistant_id, booked_at)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_assistant_limit_carry_session"
+                   " ON assistant_limit_carry(session_id)")
+    # Who started each attempt of a turn (``turns.start_turn``): one row per
+    # attempt, so the limits count each attempt's spend as background work or
+    # not, whatever later happens to the turn's row (``spending_limits._attempt_person``).
+    cursor.execute("""CREATE TABLE IF NOT EXISTS turn_attempt_sources (
+        turn_id TEXT NOT NULL, run_id TEXT NOT NULL, session_id TEXT NOT NULL,
+        source TEXT, human_input BOOLEAN,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (turn_id, run_id)
+    )""")
+    # Chats a deleted coordinator or job started: jobs of the limits for good
+    # (``spending_limits.keep_descendant_jobs``).
+    cursor.execute("""CREATE TABLE IF NOT EXISTS assistant_job_marks (
+        session_id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )""")
+    # A mark made while this worker's device id could not be read makes a job
+    # only on the device it names (``orchestration_limits._Reads.handoff``).
+    cursor.execute("ALTER TABLE assistant_job_marks ADD COLUMN IF NOT EXISTS pending_owner_device TEXT")
     cursor.execute("""CREATE TABLE IF NOT EXISTS assistant_limit_stops (
         turn_id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL,
         session_id TEXT NOT NULL, reason TEXT NOT NULL, label TEXT,
@@ -84,6 +122,15 @@ def stopped(turn_id):
         cursor = conn.cursor()
         cursor.execute("SELECT 1 FROM assistant_limit_stops WHERE turn_id=%s", (turn_id,))
         return cursor.fetchone() is not None
+
+
+def stop_reason(turn_id):
+    """Why the limits stopped ``turn_id`` (``daily_limit`` or ``job_time``), or None."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT reason FROM assistant_limit_stops WHERE turn_id=%s", (turn_id,))
+        row = cursor.fetchone()
+        return row["reason"] if row else None
 
 
 def record_stop(assistant_id, session_id, turn_id, reason, label):

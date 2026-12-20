@@ -23,11 +23,9 @@
               "kind": "schedule"
             },
             "action": "work",
-            "daily_budget_usd": 1,
             "duty": {
               "instruction": "Brief me on the night. [script:brief-run]",
               "capabilities": [],
-              "per_run_cap_usd": 0.25,
               "kind": "brief"
             }
           }

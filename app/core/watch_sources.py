@@ -473,14 +473,18 @@ async def poll(watch: dict[str, Any]) -> tuple[list[tuple[str, dict[str, Any]]],
             due = following
         event = dict(event_type="schedule", scheduled_at=due.isoformat())
         return [(due.isoformat(), event)], dict(next_at=following.isoformat())
+    # An interval fires once for its latest missed slot too, however many were
+    # missed (a worker that was off, or held by the owner's spending limit):
+    # the slots in between are not separate work. The next tick stays on the
+    # schedule's own grid.
     due = values.at(cursor.get("next_at") or source.get("starts_at") or watch["created_at"])
-    events = []
-    for _ in range(100):
-        if due > values.now():
-            break
-        events.append((due.isoformat(), dict(event_type="schedule", scheduled_at=due.isoformat())))
-        due += timedelta(seconds=source["interval_seconds"])
-    return events, dict(next_at=due.isoformat())
+    stamp = values.now()
+    if due > stamp:
+        return [], dict(next_at=due.isoformat())
+    step = int(source["interval_seconds"])
+    due += timedelta(seconds=step * int((stamp - due).total_seconds() // step))
+    event = {"event_type": "schedule", "scheduled_at": due.isoformat()}
+    return [(due.isoformat(), event)], {"next_at": (due + timedelta(seconds=step)).isoformat()}
 
 
 def record_connector(connector_id: str, event_type: str, payload: dict[str, Any]) -> None:

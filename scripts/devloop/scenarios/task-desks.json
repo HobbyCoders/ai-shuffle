@@ -12,9 +12,7 @@
             "goal": "Shortlist three standing desks under $600 and write the comparison to a file. [script:task-desks-run]",
             "steps": ["Find candidates", "Compare them", "Write it up"],
             "every_minutes": 60,
-            "capabilities": ["files"],
-            "per_run_cap_usd": 0.25,
-            "daily_budget_usd": 1
+            "capabilities": ["files"]
           }
         }
       ]

@@ -3,17 +3,14 @@
 One tool, ``AgentSettings``, registered only for the agent's own conversation
 (``tools``) and allowed there past the chat lane's ceiling
 (``widen_access``). It reads the settings and today's spend by duty, and
-changes the name, quiet hours, the triage and drafting models and the daily
-cap. Every value is validated here, on the server, whatever the model sends.
+changes the name, quiet hours and the triage and drafting models. Every value
+is validated here, on the server, whatever the model sends. Changes take
+effect at once.
 
-A lower cap and every other change take effect at once. A higher cap waits
-for the owner himself: the raise goes through the watch confirmation's own
-path (``watches.CONFIRM_TOOL``), so its card shows the host-written old and
-new amounts as its headline, an Allow is accepted only from a surface that
-showed that headline (``permission_handler.scope_was_shown``), and no bulk
-allow, saved rule, voice answer or chat-app reply can answer it. The raise
-lands only on the cap the owner saw (``owner_agents.update_settings``'s
-``expect_cap``).
+The agent has no spending cap of its own: the owner's limits in Settings >
+Usage (``app.core.spending_limits``) are the one policy for its background
+work, and no model-facing tool changes them. A ``daily_cap_usd`` an earlier
+build's habit still sends is refused with that explanation.
 """
 
 from __future__ import annotations
@@ -22,7 +19,6 @@ import logging
 import math
 import re
 import threading
-import uuid
 from datetime import datetime
 from typing import Any
 
@@ -33,20 +29,14 @@ logger = logging.getLogger(__name__)
 
 TOOL = "AgentSettings"
 TOOL_NAMES = (TOOL, f"mcp__builtins__{TOOL}")
-#: ``tool_input["agent_setting"]`` on a cap raise's confirmation, so the
-#: voice and chat-app surfaces can say what is waiting.
-CAP_SETTING = "daily_cap_usd"
-#: The daily cap's bounds: one cheap run at the bottom, ~$3,000 a month at the top.
-MIN_CAP_USD = 0.25
-MAX_CAP_USD = 100.0
+#: What an earlier build's ``daily_cap_usd`` gets: there is no such cap now.
+NO_CAP = ("There is no separate daily cap for you: the owner's spending limits in Settings > Usage"
+          " are the only limits for all background work, and only the owner can change them."
+          " Nothing was changed.")
 NAME_MAX = 40
 # Letters, digits, spaces and a little punctuation: no markup, quotes or brackets.
 _NAME = re.compile(r"[^\W_]+(?:[ .'&-][^\W_]+)*\.?", re.UNICODE)
 _CLOCK = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)", re.ASCII)
-
-
-def _money(amount: float) -> str:
-    return f"${amount:,.2f}"
 
 
 # ---------------------------------------------------------------------------
@@ -67,15 +57,6 @@ def clean_clock(field: str, value: Any) -> str:
     if not match:
         raise ValueError(f"{field} must be a 24-hour time such as 22:00")
     return f"{int(match[1]):02d}:{match[2]}"
-
-
-def clean_cap(value: Any) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise ValueError("daily_cap_usd must be a number of dollars")
-    cap = round(float(value), 2)
-    if not MIN_CAP_USD <= cap <= MAX_CAP_USD:
-        raise ValueError(f"daily_cap_usd must be between {_money(MIN_CAP_USD)} and {_money(MAX_CAP_USD)}")
-    return cap
 
 
 def _plain_id(value: str) -> bool:
@@ -263,11 +244,13 @@ def model_problem(selection: str) -> str | None:
 
 
 _FIELDS = {"action", "name", "quiet_start", "quiet_end", "triage_model", "triage_provider_id",
-           "draft_model", "draft_provider_id", "daily_cap_usd"}
+           "draft_model", "draft_provider_id"}
 
 
 def validate(args: dict[str, Any]) -> dict[str, Any]:
     """The requested changes, validated, as ``owner_agents`` column values."""
+    if "daily_cap_usd" in args:
+        raise ValueError(NO_CAP)
     unknown = set(args) - _FIELDS
     if unknown:
         raise ValueError("AgentSettings takes " + ", ".join(sorted(_FIELDS - {"action"})))
@@ -284,8 +267,6 @@ def validate(args: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"{provider} goes with {model}: name the model too")
         if model in args:
             out[model] = clean_model(model, args.get(model), args.get(provider))
-    if "daily_cap_usd" in args:
-        out["daily_cap_usd"] = clean_cap(args["daily_cap_usd"])
     if not out:
         raise ValueError("Name at least one setting to change")
     return out
@@ -309,14 +290,13 @@ def _agent_for(session_id: str) -> dict[str, Any]:
 
 def settings_view(agent: dict[str, Any]) -> dict[str, Any]:
     return {key: agent.get(key) for key in (
-        "name", "quiet_start", "quiet_end", "triage_model", "draft_model", "daily_cap_usd")}
+        "name", "quiet_start", "quiet_end", "triage_model", "draft_model")}
 
 
 def spend_report(agent: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
-    """Today's background spend by duty against the daily cap (read-only)."""
+    """Today's background spend by duty, and the owner's limits (read-only)."""
     from app.core.agent_state import agent_watches, spend_today
-    from app.core.duty_runs import daily_cap
-    from app.core.spending_limits import day_window
+    from app.core.spending_limits import day_window, policy
 
     _day, start, resets, zone = day_window(now)
     watches = agent_watches(agent, include_stopped_since=start)
@@ -327,11 +307,13 @@ def spend_report(agent: dict[str, Any], now: datetime | None = None) -> dict[str
     total = math.fsum(spent.values())
     return {
         "total_usd": round(total, 4),
-        "daily_cap_usd": daily_cap(agent),
         "by_duty": by_duty,
+        "owner_limits": policy(),
         "resets_at": resets.isoformat() if isinstance(resets, datetime) else resets,
         "time_zone": zone,
-        "note": "Duty runs only; messages the owner types in the conversation are not counted.",
+        "note": ("Duty runs only; messages the owner types in the conversation are not counted."
+                 " owner_limits are the owner's limits in Settings > Usage, the only ones for all"
+                 " background work (null: that limit is off); only the owner can change them."),
     }
 
 
@@ -344,13 +326,12 @@ def read(session_id: str) -> dict[str, Any]:
 # Changes
 # ---------------------------------------------------------------------------
 
-def _apply(session_id: str, values: dict[str, Any], expect_cap: float | None = None,
-           ) -> dict[str, Any] | None:
+def _apply(session_id: str, values: dict[str, Any]) -> dict[str, Any] | None:
     """Write ``values`` to the agent of ``session_id`` (re-checked); the new row or None."""
     from app.core import owner_agent
 
     agent = _agent_for(session_id)
-    row = store.update_settings(agent["id"], values, expect_cap=expect_cap)
+    row = store.update_settings(agent["id"], values)
     if row is not None and "name" in values:
         # Other workers show the agent from its published display copy.
         owner_agent.publish()
@@ -387,8 +368,6 @@ def _sentence(values: dict[str, Any], row: dict[str, Any]) -> list[str]:
         if f"{kind}_model" in values:
             model = row.get(f"{kind}_model")
             parts.append(f"the {label} model is {model}" if model else f"the {label} model is the default")
-    if "daily_cap_usd" in values:
-        parts.append(f"the daily cap is {_money(float(row['daily_cap_usd']))}")
     return parts
 
 
@@ -399,100 +378,22 @@ def _join(parts: list[str]) -> str:
     return text[0].upper() + text[1:] + "."
 
 
-async def _owner_confirms_raise(session_id: str, agent: dict[str, Any],
-                                new_cap: float) -> tuple[bool, str | None]:
-    """Ask the owner, on the watch confirmation's card, to raise the cap.
-
-    ``(approved, waiting)``: ``waiting`` is the "not run yet" answer of a card
-    parked because the owner sent another message; it stays open, and once
-    the owner approves it the agent is told to run this exact call again,
-    which the card's one-time pass admits only while the cap is still the
-    "from" amount the owner saw (the input differs once the cap moved).
-    """
-    from app.core.agent_types import PermissionResultAllow
-    from app.core.owner_confirm import NOT_RUN_YET
-    from app.core.permission_handler import permission_handler
-    from app.core.watches import CONFIRM_TOOL
-
-    old_cap = float(agent["daily_cap_usd"])
-    scope = (f"Raise the daily cap for {agent['name']}'s background runs from {_money(old_cap)}"
-             f" to {_money(new_cap)} a day.")
-    sentence = f"{scope} Duty runs stop for the day when they reach it."
-
-    async def broadcast(event: dict[str, Any]) -> None:
-        pass  # permission_handler also broadcasts to the authenticated owner.
-
-    decision = await permission_handler.request_permission(
-        request_id="agent-cap-" + str(uuid.uuid4()),
-        session_id=session_id,
-        profile_id=agent["profile_id"],
-        # The host's own confirmation id (no model tool has it): the card shows
-        # this host-written title as its headline and every Allow must echo it.
-        tool_name=CONFIRM_TOOL,
-        tool_input={"agent_setting": CAP_SETTING, "from_usd": old_cap, "to_usd": new_cap},
-        broadcast_func=broadcast,
-        title=scope,
-        display_name="Agent settings",
-        description=sentence,
-        skip_saved_rules=True,
-        safety_check=True,
-        assistant_confirm={"question": sentence, "action": sentence},
-    )
-    if isinstance(decision, PermissionResultAllow):
-        return True, None
-    message = getattr(decision, "message", None)
-    return False, (message if message == NOT_RUN_YET else None)
-
-
 async def change(session_id: str, args: dict[str, Any]) -> dict[str, Any]:
-    """Apply the requested changes; a cap raise only once the owner approves it."""
-    agent = await run_sync(_agent_for, session_id)
+    """Apply the requested changes."""
+    await run_sync(_agent_for, session_id)
     values = await run_sync(validate, args)
-    old_cap = float(agent["daily_cap_usd"])
-    raise_to = None
-    if "daily_cap_usd" in values and values["daily_cap_usd"] > old_cap:
-        raise_to = values.pop("daily_cap_usd")
-    elif values.get("daily_cap_usd") == old_cap:
-        values.pop("daily_cap_usd")
-    parts: list[str] = []
-    row = agent
-    if values:
-        row = await run_sync(_apply, session_id, values)
-        if row is None:
-            raise ValueError("The agent changed while saving; nothing was changed")
-        if "name" in values:
-            await _retitle_conversation(session_id, row["name"])
-        if "quiet_start" in values or "quiet_end" in values:
-            from app.core.watch_manager import watch_manager
+    row = await run_sync(_apply, session_id, values)
+    if row is None:
+        raise ValueError("The agent changed while saving; nothing was changed")
+    if "name" in values:
+        await _retitle_conversation(session_id, row["name"])
+    if "quiet_start" in values or "quiet_end" in values:
+        from app.core.watch_manager import watch_manager
 
-            # The poster pass applies the new window now: posts it no longer
-            # covers are released once (agent_poster.release_due), not in 15 s.
-            watch_manager.notify()
-        parts = _sentence(values, row)
-    elif raise_to is None:
-        return {"confirmation": "Nothing changed: those are already the settings.",
-                "settings": settings_view(agent)}
-    if raise_to is not None:
-        approved, waiting = await _owner_confirms_raise(session_id, row, raise_to)
-        if waiting:
-            if not parts:
-                raise PermissionError(waiting)
-            parts.append("the higher daily cap waits for the owner's answer on its card")
-        elif not approved:
-            if not parts:
-                raise PermissionError(f"The daily cap stays at {_money(old_cap)}: the owner did not"
-                                      " approve the raise")
-            parts.append(f"the daily cap stays at {_money(old_cap)} (the owner did not approve the raise)")
-        else:
-            raised = await run_sync(_apply, session_id, {"daily_cap_usd": raise_to}, old_cap)
-            if raised is None:
-                current = await run_sync(_agent_for, session_id)
-                parts.append(f"the cap was not raised because it changed to"
-                             f" {_money(float(current['daily_cap_usd']))} meanwhile")
-            else:
-                row = raised
-                parts.append(f"the daily cap is {_money(raise_to)}")
-    return {"confirmation": _join(parts), "settings": settings_view(row)}
+        # The poster pass applies the new window now: posts it no longer
+        # covers are released once (agent_poster.release_due), not in 15 s.
+        watch_manager.notify()
+    return {"confirmation": _join(_sentence(values, row)), "settings": settings_view(row)}
 
 
 # ---------------------------------------------------------------------------
@@ -588,12 +489,12 @@ def tools(session_id: str | None) -> list[Any]:
 
     @tool(
         TOOL,
-        "Read or change your own settings. action read returns the settings and today's"
-        " background spend by duty against the daily cap. action update changes any of: name,"
-        " quiet_start/quiet_end (equal times turn quiet hours off), triage_model and draft_model"
-        f" (each with an optional *_provider_id), daily_cap_usd ({_money(MIN_CAP_USD)}-"
-        f"{_money(MAX_CAP_USD)}). Changes apply at once, except a higher cap: the owner approves"
-        " it on a card and the call waits for the answer. Report the result in one sentence.",
+        "Read or change your own settings. action read returns the settings, today's"
+        " background spend by duty and the owner's spending limits (Settings > Usage, the only"
+        " limits for background work; only the owner can change them). action update changes any"
+        " of: name, quiet_start/quiet_end (equal times turn quiet hours off), triage_model and"
+        " draft_model (each with an optional *_provider_id). Changes apply at once. Report the"
+        " result in one sentence.",
         {
             "type": "object",
             "properties": {
@@ -605,7 +506,6 @@ def tools(session_id: str | None) -> list[Any]:
                 "triage_provider_id": {"type": "string"},
                 "draft_model": model,
                 "draft_provider_id": {"type": "string"},
-                "daily_cap_usd": {"type": "number"},
             },
             "required": ["action"],
             "additionalProperties": False,

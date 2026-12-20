@@ -43,6 +43,11 @@ def pg_schema():
             create_postgres_schema(cursor)
             cursor.execute("DELETE FROM system_settings WHERE key = %s",
                            (MIGRATIONS_FINGERPRINT_KEY,))
+        # Startup-owned extension schemas are not part of create_postgres_schema
+        # (the shim's conftest makes the same one): every owner check reads it,
+        # including a clear's or delete's spend kept for the owner's limits.
+        from app.db import mobile_tool_identity
+        mobile_tool_identity.init_schema()
         yield
     finally:
         history_indexing._volumes = measure_volumes

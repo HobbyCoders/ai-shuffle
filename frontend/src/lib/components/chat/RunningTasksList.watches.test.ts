@@ -100,7 +100,6 @@ function watch(id: string, over: Partial<WatchRow> = {}): WatchRow {
 		reason: null,
 		last_fired_at: new Date(Date.now() - 5 * 60_000).toISOString(),
 		cost_usd: 0.42,
-		daily_budget_usd: 1,
 		creating_session_id: 's1',
 		placement_device_id: 'dev_desktop',
 		worker_id: 'DesktopWorker',
@@ -226,7 +225,7 @@ describe('RunningTasksList watches', () => {
 		const row = rowOf('New mail from the bank');
 		// "Fired" is its own span so narrow phones can hide it visually.
 		expect(row.querySelector('.meta-time')?.textContent).toBe('Fired 5m ago');
-		expect(within(row).getByText('$0.42').getAttribute('title')).toBe('$0.42 spent in total · daily cap $1.00');
+		expect(within(row).getByText('$0.42').getAttribute('title')).toBe('$0.42 spent in total');
 		expect(within(row).getByRole('button', { name: 'Pause watch: New mail from the bank' })).toBeTruthy();
 		expect(within(row).getByRole('button', { name: 'Stop watch: New mail from the bank' })).toBeTruthy();
 		expect(screen.getByRole('heading', { name: 'Watches 1' })).toBeTruthy();

@@ -447,7 +447,7 @@ def view(agent: dict[str, Any]) -> dict[str, Any]:
     entry = directory_entry(agent)
     out = {key: agent.get(key) for key in (
         "id", "name", "profile_id", "conversation_session_id", "home_device_id",
-        "quiet_start", "quiet_end", "triage_model", "draft_model", "daily_cap_usd",
+        "quiet_start", "quiet_end", "triage_model", "draft_model",
     )}
     out["created_at"] = entry["created_at"]
     updated = agent.get("updated_at")

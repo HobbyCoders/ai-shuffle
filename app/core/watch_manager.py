@@ -244,6 +244,7 @@ class WatchManager:
         from app.core.watch_placement import publish
 
         async with self._lock:
+            await self._resume_budget_paused()
             rows = await run_sync(store.list_watches, worker_id=owner_services.assistant_id())
             for watch in rows:
                 try:
@@ -272,6 +273,31 @@ class WatchManager:
         from app.core.watch_delivery import flush
 
         await flush()
+
+    async def _resume_budget_paused(self) -> None:
+        """Lift pauses only a retired per-watch limit made (``store.budget_paused``).
+
+        A watch, duty or task has no budget of its own any more; the owner's
+        spending limits are the one policy. While that daily limit is reached
+        nothing is resumed (its events would only wait); once it allows work,
+        such a watch runs again without the owner having to find and resume
+        it. Owner pauses and every other reason are left alone. Never raises.
+        """
+        from app.core import spending_limits
+
+        try:
+            here = await run_sync(store.list_watches, worker_id=owner_services.assistant_id())
+            if not any(store.budget_paused(row) for row in here):
+                return  # The usual case: nothing to measure today's spend for.
+            if (await run_sync(spending_limits.status))["limit_reached"]:
+                return
+            resumed = await run_sync(store.resume_budget_paused, owner_services.assistant_id())
+        except Exception:
+            logger.exception("Watches: could not resume budget-paused watches")
+            return
+        for watch in resumed:
+            logger.info("Watch %s resumed: its own budget no longer applies (was: %s)",
+                        watch["id"], watch.get("reason"))
 
     async def _status_notice(self, watch: dict[str, Any]) -> None:
         await run_sync(
@@ -339,6 +365,8 @@ class WatchManager:
             )
         matched = [(k, v) for k, v in observed if watch_sources.matches(watch["filter"], v)]
         await run_sync(store.checkpoint, watch, matched, cursor)
+        # Overdue schedule slots fire once, not one by one (``coalesce_schedule_backlog``).
+        await run_sync(store.coalesce_schedule_backlog, watch)
         for event in await run_sync(store.events, watch["id"], ("pending",)):
             amount = (
                 0.25
@@ -350,7 +378,7 @@ class WatchManager:
             if (await run_sync(spending_limits.status))["limit_reached"]:
                 break
             if watch["action"] == watches.ACTION_WORK:
-                # The duty's per-run cap, held against its budget and its agent's cap.
+                # The run's reservation, held against the owner's daily limit.
                 admitted_ok = await duty_runs.admit(watch, event)
             else:
                 admitted_ok = await run_sync(store.reserve, watch["id"], event["id"], amount)
