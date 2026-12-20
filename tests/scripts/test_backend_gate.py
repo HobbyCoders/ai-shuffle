@@ -1,7 +1,7 @@
 """Every backend dependency and every chosen shard's receipt is mandatory; only a PR may choose fewer."""
 
 import pytest
-from scripts.ci.backend_gate import SHARD_WORKERS, check_gate
+from scripts.ci.backend_gate import SHARD_WORKERS, check_gate, digest
 
 
 JOBS = ("backend-select", "backend-shard", "backend-contracts", "backend-security", "backend-postgres")
@@ -10,8 +10,11 @@ SELECTED = "files-0123456789abcdef"
 
 def healthy_gate(shards=8, selection="all"):
     needs = {name: {"result": "success"} for name in JOBS}
-    receipts = [{"shard": i, "head": "head", "count": 2, "total": 2 * shards, "shards": shards,
-                 "selection": selection, "collection": "collection", "partition": "partition", "workers": SHARD_WORKERS}
+    files = {i: [f"tests/test_{i}a.py", f"tests/test_{i}b.py"] for i in range(1, shards + 1)}
+    universe = sorted(file for part in files.values() for file in part)
+    receipts = [{"shard": i, "head": "head", "count": 2, "total": len(universe), "shards": shards,
+                 "selection": selection, "universe": digest(universe), "partition": "partition",
+                 "files": files[i], "modules": digest(files[i]), "workers": SHARD_WORKERS}
                 for i in range(1, shards + 1)]
     return needs, receipts
 
@@ -25,7 +28,8 @@ def test_fault_injected_gate_blocks_unsuccessful_jobs(job, result):
         check_gate(needs, receipts, "head")
 
 
-@pytest.mark.parametrize("fault", ["missing-job", "missing-shard", "duplicate-shard", "empty-shard", "wrong-head", "wrong-total", "wrong-collection", "wrong-partition", "missing-worker", "old-two-workers", "extra-job", "wrong-shard-count", "no-shard-count", "wrong-selection", "no-selection"])
+@pytest.mark.parametrize("fault", ["missing-job", "missing-shard", "duplicate-shard", "no-tests-anywhere", "negative-count", "wrong-head", "wrong-total", "wrong-universe", "wrong-partition",
+                                   "no-files", "file-twice", "file-left-out", "file-not-collected", "unsorted-files", "missing-worker", "old-two-workers", "extra-job", "wrong-shard-count", "no-shard-count", "wrong-selection", "no-selection"])
 def test_fault_injected_gate_blocks_incomplete_evidence(fault):
     needs, receipts = healthy_gate()
     if fault == "missing-job":
@@ -34,17 +38,39 @@ def test_fault_injected_gate_blocks_incomplete_evidence(fault):
         receipts.pop()
     elif fault == "duplicate-shard":
         receipts[0]["shard"] = 2
+    elif fault == "no-tests-anywhere":
+        for receipt in receipts:
+            receipt["count"] = 0
+    elif fault == "file-twice":
+        # Shard 2 also ran shard 1's file instead of one of its own.
+        receipts[1]["files"] = sorted([receipts[0]["files"][0], receipts[1]["files"][1]])
+        receipts[1]["modules"] = digest(receipts[1]["files"])
+    elif fault == "file-left-out":
+        receipts[0]["files"] = receipts[0]["files"][:1]
+        receipts[0]["modules"] = digest(receipts[0]["files"])
+    elif fault == "file-not-collected":
+        receipts[0]["modules"] = digest(receipts[0]["files"][:1])
+    elif fault == "unsorted-files":
+        receipts[0]["files"] = receipts[0]["files"][::-1]
+        receipts[0]["modules"] = digest(receipts[0]["files"])
     elif fault == "extra-job":
         needs["changes"] = {"result": "success", "outputs": {"full_backend": "false"}}
     else:
-        key, value = {"empty-shard": ("count", 0), "wrong-head": ("head", "other"),
-                      "wrong-total": ("total", 9), "wrong-collection": ("collection", "other"),
+        key, value = {"negative-count": ("count", -1), "wrong-head": ("head", "other"), "no-files": ("files", []),
+                      "wrong-total": ("total", 9), "wrong-universe": ("universe", "other"),
                       "wrong-partition": ("partition", "other"), "missing-worker": ("workers", SHARD_WORKERS - 1), "old-two-workers": ("workers", 2),
                       "wrong-shard-count": ("shards", 4), "no-shard-count": ("shards", None),
                       "wrong-selection": ("selection", SELECTED), "no-selection": ("selection", None)}[fault]
         receipts[0][key] = value
     with pytest.raises(ValueError):
         check_gate(needs, receipts, "head")
+
+
+def test_a_shard_whose_files_hold_no_test_passes_when_the_others_ran_tests():
+    # A pull request's few files can leave a shard only module-level skips.
+    needs, receipts = healthy_gate()
+    receipts[0]["count"] = 0
+    assert check_gate(needs, receipts, "head") is True
 
 
 CRASH = {"failed": ["t.py::a", "t.py::b"], "rerun_passed": ["t.py::b", "t.py::a"],

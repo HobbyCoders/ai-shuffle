@@ -620,11 +620,21 @@ classifier, skip approval, or reduced-coverage lane.
 Full coverage runs eight `ubuntu-24.04` shards with four xdist workers apiece (one
 per vCPU) and
 `fail-fast: false`, plus serial real boot/schema, checkpoint/crash recovery, Mobile
-PostgreSQL and network migration contracts on a separate runner. Each worker
-partitions the actual unsharded collection using `scripts/ci/backend_shards.py` and
-proves exact union, no duplicates and no empty shard. Workers must agree on the
-collection and assignment. Controllers also verify executed node IDs, then upload
-per-shard receipts, timings and JUnit. The unchanged hermetic exclusions
+PostgreSQL and network migration contracts on a separate runner. A shard collects
+only its own test files (`scripts/ci/backend_shards.py`). Before collection, the
+controller and each worker expand the step's targets into the complete list of
+test files the unsharded run would collect, with its `--ignore` and whole-file
+`--deselect` options applied the way pytest applies them, split that list by
+recorded seconds per file and narrow pytest's arguments to their own part. Each
+worker proves it collected exactly those files, every one without error (a file
+with no test counts), and workers must agree on the list and the split.
+Controllers also verify executed node IDs, then upload per-shard receipts (with
+the shard's file list), timings and JUnit; the gate proves the receipts' files
+are the complete list, each file in exactly one shard. Before this, every
+process of every shard collected the whole suite (80-117 s before a hosted
+shard's first test) and then deselected seven eighths of it; collecting only
+its own files about halved a shard's time to its first test in a local
+four-core measurement. The unchanged hermetic exclusions
 still run with their stronger real-environment prerequisites. The legacy dispatch
 input remains accepted; shard parallelism is fixed at four workers, and the
 backend gate refuses a receipt from any other count.
@@ -706,13 +716,14 @@ fail closed. No classifier output can approve
 a skipped job.
 
 `tests/backend-durations.json` is versioned scheduling data, never execution
-authority. Its keys are SHA-256 hashes of node IDs: parametrized IDs can contain
-synthetic credential-scanner fixtures, which must not be republished in the
-manifest. Refresh validates the exact union of raw executed IDs before hashing;
-collection always starts from the actual tests, not the manifest. Unknown/new
-tests receive at least ten seconds or the maximum observed duration, and are
-never dropped. The initial seed is taken once from a complete
-successful PR CI run; subsequent refreshes accept only successful full runs on
+authority: the recorded seconds of each test file, summed from a full run's
+executed node IDs (file names only; parametrized IDs can contain synthetic
+credential-scanner fixtures and are not republished). Refresh validates each
+shard's executed IDs against its receipt and the receipts against the gate
+before summing; the file list always comes from the checkout, not the
+manifest. A new or renamed file the manifest does not know is scheduled as ten
+seconds and is never dropped. The file-level seed (December 2026) came from the
+daily main run 50494792446; subsequent refreshes accept only successful full runs on
 main (a push, the daily schedule or a manual run of `CI`, which calls CI
 Backend), downloading fresh artifacts rather than trusting a PR-controlled cache.
 Refresh when the shards' wall times drift apart: the seed was months old by

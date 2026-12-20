@@ -16,6 +16,7 @@ Prints ``full=true`` when the run tested everything (the only run whose pass
 can be recorded for later runs to skip backend on), else ``full=false``.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -27,6 +28,10 @@ SHARD_WORKERS = 4
 FULL = list(range(1, SHARD_COUNT + 1))
 REQUIRED_JOBS = frozenset({"backend-select", "backend-shard", "backend-contracts", "backend-security",
                            "backend-postgres"})
+
+
+def digest(items):
+    return hashlib.sha256(json.dumps(items, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def check_gate(needs, receipts, head, shards=None, event="push", selection="all"):
@@ -59,12 +64,21 @@ def check_gate(needs, receipts, head, shards=None, event="push", selection="all"
         raise ValueError("required backend job failed, cancelled, missing or skipped")
     if len(receipts) != len(shards) or {r.get("shard") for r in receipts} != set(shards):
         raise ValueError("missing/duplicate shard receipt")
-    if (any(r["head"] != head or r["count"] <= 0 or r["workers"] != SHARD_WORKERS for r in receipts)
+    # Each shard collected only its own test files (scripts/ci/backend_shards.py).
+    # Together they must be the run's complete file list, each file once, and
+    # every shard must have collected all of its files.
+    files = [file for r in receipts for file in (r.get("files") if isinstance(r.get("files"), list) else [None])]
+    if (any(r["head"] != head or type(r.get("count")) is not int or r["count"] < 0
+            or r["workers"] != SHARD_WORKERS for r in receipts)
             or any(r.get("shards") != len(shards) or r.get("selection") != selection for r in receipts)
-            or len({r["collection"] for r in receipts}) != 1
+            or len({r["universe"] for r in receipts}) != 1
             or len({r["partition"] for r in receipts}) != 1
             or len({r["total"] for r in receipts}) != 1
-            or sum(r["count"] for r in receipts) != receipts[0]["total"]):
+            or any(not r["files"] or r["files"] != sorted(r["files"]) or r["modules"] != digest(r["files"])
+                   for r in receipts)
+            or not all(isinstance(file, str) for file in files) or len(set(files)) != len(files)
+            or len(files) != receipts[0]["total"] or digest(sorted(files)) != receipts[0]["universe"]
+            or sum(r["count"] for r in receipts) <= 0):
         raise ValueError("inconsistent partition receipts")
     # A shard whose tests failed counts only when exactly those tests passed
     # their one rerun (scripts/ci/backend_shard_run.py marks the receipt).
