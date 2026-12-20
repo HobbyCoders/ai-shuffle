@@ -241,7 +241,7 @@ function summarise(request: ApprovalSummaryInput): Summary {
 	const allArgs = JSON.stringify(input, null, 2);
 	if (liveControl(request)) {
 		return { ...base, headline: LIVE_CONTROL, body: allArgs, bodyLabel: 'Requested access', bodyOpen: true,
-			note: 'Press Esc on this PC or use Stop computer use to take back control.' };
+			note: 'Approve individually on this PC or in its call. Press Esc or use Stop computer use to take back control.' };
 	}
 
 	if (!server) {

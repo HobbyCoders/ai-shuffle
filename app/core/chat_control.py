@@ -90,8 +90,12 @@ async def ask(prompt, *, first_use, **kwargs):
         result = await prompt(**{**kwargs, "title": SCOPE, "display_name": SCOPE})
     finally:
         runtime.desktop_offer = None
-    if (offer.approved and getattr(result, "behavior", None) == "allow"
-            and runtime is _runtime(sid)):
+    if getattr(result, "behavior", None) == "allow":
+        if not offer.approved or runtime is not _runtime(sid):
+            # A scoped card must never become a session-wide fallback grant.
+            from app.core.agent_types import PermissionResultDeny
+
+            return PermissionResultDeny(message="Approve this request individually on this PC or in its call.")
         runtime.desktop_approval = (offer, dict(args))
     return result
 
@@ -166,6 +170,9 @@ class DesktopTask(DesktopPlayback):
         if self.voice:
             if not self.voice.connected or self.voice.lease is not None:
                 raise ValueError("The voice call changed. Request access again.")
+            video = getattr(self.voice, "video", None)
+            if video and video.state != "idle":
+                raise ValueError("Stop camera or screen sharing before starting desktop control.")
             self.voice.lease = self.lease
         self.watcher.start()
         self.lease.feed = self.feed

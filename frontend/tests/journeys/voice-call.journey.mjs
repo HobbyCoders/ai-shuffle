@@ -141,9 +141,29 @@ const computerControl = {
 		});
 		await page.context().route('**/api/v1/voice/computer-control', route =>
 			route.fulfill({ json: { local_windows: true, available: true } }));
+		// Keep the ordinary call on the dev provider. Simulate only the Windows
+		// recorder's optional audio offer and input acknowledgements.
+		ctx.frames = [];
+		let audio;
+		ctx.offer = task => audio.send(JSON.stringify({ type: 'pc_audio_task', task }));
+		await page.routeWebSocket(/\/api\/v1\/voice\/sessions\/[^/]+\/audio/, socket => {
+			const server = socket.connectToServer();
+			audio = socket;
+			socket.onMessage(data => {
+				const frame = typeof data === 'string' && JSON.parse(data);
+				if (frame.type === 'pc_audio') {
+					ctx.frames.push(frame);
+					socket.send(data);
+				} else {
+					if (frame.type === 'input_text') ctx.frames.push(frame);
+					server.send(data);
+				}
+			});
+		});
 		await chatWithScenario(ctx, 'default');
 	},
-	async act({ page, mark, control, starts }) {
+	async act(ctx) {
+		const { page, mark, control, starts } = ctx;
 		await mark('regular Talk starts without computer access');
 		expect(!await controlButton(page).count(), 'no separate PC button even when available');
 		await startCall(page);
@@ -152,6 +172,20 @@ const computerControl = {
 		expect(!await banner.count(), 'call alone does not start control');
 		await mark('a desktop task starts later and can stop independently');
 		Object.assign(control, { active: true, voice_control: true });
+		await banner.waitFor();
+		const sound = banner.getByRole('button', { name: 'Share PC sound with Astra' });
+		expect(!await sound.count(), 'no sound without task capability');
+		ctx.offer('current-task');
+		expect(await sound.getAttribute('aria-pressed') === 'false', 'sharing starts off');
+		await sound.click();
+		await banner.locator('button[aria-pressed="true"]').waitFor();
+		expect(ctx.frames[0]?.task === 'current-task' && ctx.frames[0]?.enabled, 'opt-in names this task');
+		const correction = 'Use the second tab instead';
+		await typeAndSend(page, correction);
+		await composer(page).filter({ hasText: correction }).waitFor({ state: 'hidden', timeout: 5000 });
+		expect(ctx.frames.filter(f => f.text === correction).length === 1, 'one correction on the Talk socket');
+		ctx.offer(null);
+		await sound.waitFor({ state: 'detached' });
 		await banner.getByRole('button', { name: 'Stop computer use' }).click();
 		await banner.waitFor({ state: 'detached' });
 		expect(!control.active, 'Stop released the desktop');

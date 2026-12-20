@@ -163,8 +163,9 @@ class Lease:
             self.mark = self.pointer = None
             self.hold_revision = revision
             self.need_view = True
-            self.checkpoint.update(state="paused", reason="User took over; await spoken directions.")
-            self.response = "Paused while you take over. Say what to do next."
+            self.checkpoint.update(state="paused", reason="User took over; await directions.")
+            self.response = ("Paused. Tell me what to do next in chat." if self.task else
+                             "Paused while you take over. Say what to do next.")
             self.response_at = time.monotonic()
         abort.cancel_inflight(self.session_id, reason="physical input")
 
@@ -403,22 +404,38 @@ def current(session_id: str | None) -> Permit | None:
     return getattr(get_live_runtime(session_id), "talk_permit", None)
 
 
-def separate(runtime, row_id: str) -> bool:
-    """Do not fold ordinary input into a computer turn, or vice versa."""
+def _typed_correction(permit):
+    # Never let an unrelated row clear a voice handoff, speech pause or Stop.
+    return bool(permit and _call and _call.task and _call.running is permit
+                and _call.last_stop < 0 and not permit.awaiting_speech)
+
+
+def separate(runtime, row_id: str, *, typed=False) -> bool:
+    """Only a user-entered correction can join a task without a call handoff."""
     with _lock:
         permit = getattr(runtime, "talk_permit", None)
         queued = _call if _call and row_id in _call.pending else None
+        if typed and _typed_correction(permit):
+            return False
         if permit:
             return permit.call is not queued or permit.call.running is not permit
         return queued is not None
 
 
-def delivered(runtime, row_id: str) -> None:
+def delivered(runtime, row_id: str, *, typed=False) -> None:
     with _lock:
         permit = getattr(runtime, "talk_permit", None)
         if not permit or not _call or _call.running is not permit:
             return
         revision = _call.pending.pop(row_id, None)
+        if revision is None and typed and _typed_correction(permit):
+            _call.revision += 1
+            revision = _call.revision
+            _call.hold_revision = -1
+            _call.mark = _call.pointer = None
+            _call.need_view = True
+            _call.response = ""
+            _call.checkpoint.clear()
         if revision == _call.revision:
             permit.revision = revision
             if _call.task:

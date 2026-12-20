@@ -36,7 +36,7 @@ BATCH_HELP = (
     "scroll (+scroll_direction, scroll_amount). "
     "Final screenshot/UI tree follows input; effects may lag. "
     "Reobserve after speech or takeover before input. Check completed_actions; never replay uncertain input. "
-    "Only with actions=[] and no app: question asks in pill and waits for speech; state pauses or "
+    "Only with actions=[] and no app: question asks in pill and waits for an answer; state pauses or "
     "records completion. queued=[] keeps remaining tasks. Replace list or clear on cancellation/completion "
     "with state=done and queued=[]. Temporary on-screen mark alone (no input): screenshot_id and pixel "
     "points, kind=text (1 anchor + text, max 80 chars), ring (1 center), oval (2 opposite corners), "

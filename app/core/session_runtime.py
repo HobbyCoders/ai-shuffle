@@ -2655,7 +2655,7 @@ class SessionRuntime:
         The answer names the rule (and for a binding, the key) and never any
         prompt text, so it is safe to log.
         """
-        if talk_control.separate(self, row.get("id")):
+        if talk_control.separate(self, row.get("id"), typed=turns_db.person_entered(row)):
             return "computer calls and ordinary turns run separately"
         payload = row.get("payload") or {}
         if payload.get("compact_before_turn_id"):
@@ -2840,7 +2840,7 @@ class SessionRuntime:
                     row_id, row.get("state"), self.session_id,
                 )
                 continue
-            talk_control.delivered(self, row_id)
+            talk_control.delivered(self, row_id, typed=turns_db.person_entered(row))
             # Attachments written into this turn's folder are named by the
             # paths the model was given (``_prepare_steer_uploads``).
             prepared = self._steer_prepared.get(row_id) or {}

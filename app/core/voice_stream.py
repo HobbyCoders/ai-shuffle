@@ -1694,6 +1694,16 @@ class VoiceStream:
         """Whether nobody is speaking, so the provider session can be swapped."""
         return time.monotonic() - self.last_caption_at >= RENEW_QUIET_S
 
+    def _provider_finished(self, reader, done, tasks):
+        if self.lease is not None:
+            # Never carry desktop authority over a reconnect. Only an original
+            # control call must end; a normal Talk task detaches on close.
+            dedicated = not getattr(self.lease, "task", None)
+            self.revoke_control()
+            if dedicated:
+                return None
+        return None if done & set(tasks) else self.reconnect_reason(reader, done)
+
     def reconnect_reason(self, reader: asyncio.Task, done: set) -> str | None:
         """Why the provider connection should be restored, or None to end the call."""
         if self.closed or not self.is_live:
@@ -1933,12 +1943,7 @@ class VoiceStream:
                         # A session that stopped hearing the caller is replaced (#1824).
                         provider.append(asyncio.create_task(self.deaf.wait()))
                     done, _ = await asyncio.wait(tasks + provider, return_when=asyncio.FIRST_COMPLETED)
-                    if self.lease is not None:
-                        # No renewal, reconnect or replay of a control call.
-                        self.revoke_control()
-                        reason = None
-                    else:
-                        reason = None if done & set(tasks) else self.reconnect_reason(reader, done)
+                    reason = self._provider_finished(reader, done, tasks)
                     if reason:
                         # Hold work notes from now on: one sent to the old
                         # session while it is being closed would be lost.

@@ -1,4 +1,5 @@
 """Run chat's real approval callback, SDK, recorder and overlay with fake native devices."""
+import json
 import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -13,6 +14,7 @@ from app.core import (
     owner_auth,
     session_runtime,
     talk_control,
+    voice_models,
     voice_stream,
 )
 from app.core.agent_types import PermissionResultAllow, PermissionResultDeny
@@ -102,8 +104,9 @@ async def approve(chat, tmp_path, monkeypatch, *, voice=False, scope=True, deny=
 
     monkeypatch.setattr("app.core.provider_agent_approvals.route_permission", route)
     result = await callback(permissions.TOOL, ARGS, SimpleNamespace(tool_use_id="one", agent_id=None))
-    assert result.behavior == ("deny" if deny else "allow")
-    if not deny:
+    allowed = not deny and scope and bool(chat.handler.websocket.state.mobile_tool_principal)
+    assert result.behavior == ("allow" if allowed else "deny")
+    if allowed:
         access.approve_request(SID)
 
 
@@ -133,6 +136,78 @@ async def test_chat_task(chat, tmp_path, monkeypatch, voice):
     assert not access.is_granted(SID)
 
 
+async def test_takeover_needs_person_entered_correction(chat, tmp_path, monkeypatch):
+    await approve(chat, tmp_path, monkeypatch)
+    await chat.tools["request_access"](ARGS)
+    permit = chat.surface.active()
+    permit.call.takeover(permit.revision)
+    assert permit.paused and "chat" in talk_control.overlay_state()["response"]
+    row = {"source": "user", "id": "correct", "prompt": "Use red instead"}
+    assert chat.runtime._steer_refusal(row, guarded_now=False)
+    talk_control.delivered(chat.runtime, row["id"])
+    assert permit.paused
+    row["payload"] = {"person_entered": True}
+    assert not chat.runtime._steer_refusal(row, guarded_now=False)
+    talk_control.delivered(chat.runtime, row["id"], typed=True)
+    assert not permit.paused and permit.call.need_view
+    result = await chat.tools["computer_batch"]({"app": "Notepad", "actions": []})
+    assert not result.get("isError"), result
+    abort.stop_active()
+    talk_control.delivered(chat.runtime, "late", typed=True)
+    assert permit.paused
+
+
+async def test_video_share_excludes_control(chat, tmp_path, monkeypatch):
+    await approve(chat, tmp_path, monkeypatch, voice=True)
+    call = voice_stream.calls[SID]
+    call.video = SimpleNamespace(state="sharing")
+    assert (await chat.tools["request_access"](ARGS))["isError"]
+    assert call.lease is None and not activity.active_sessions()
+    assert talk_control.overlay_state() is None
+
+
+async def test_task_sound_requires_current_opt_in(chat, tmp_path, monkeypatch):
+    await approve(chat, tmp_path, monkeypatch, voice=True)
+    call = voice_stream.calls[SID]
+    receive_text = voice_stream.VoiceStream.receive_text
+    monkeypatch.setattr(voice_stream, "VoiceStream", SimpleNamespace)
+    call.emit = AsyncMock()
+    chat.engine.model = voice_models.DIRECT_MODEL
+    chat.engine.provider = SimpleNamespace(supports_input_audio=lambda model: True)
+    monkeypatch.setattr(astra_control, "binding", AsyncMock(return_value={"provider_id": "matching"}))
+    player = SimpleNamespace(start=lambda active: None, close=lambda: None, ready=True, failed=False,
+                             take=lambda: b"sound")
+    monkeypatch.setitem(sys.modules, "app.core.pc_audio", SimpleNamespace(Playback=lambda: player))
+    await chat.tools["request_access"](ARGS)
+    task = call.lease.task
+    call.emit.assert_awaited_with({"type": "pc_audio_task", "task": task.audio_id})
+    assert task.audio_id and task.playback is None
+    await task.feed.sample()
+    await receive_text(call, json.dumps({"type": "pc_audio", "enabled": True, "task": "old"}))
+    assert task.playback is None
+    await receive_text(call, json.dumps({"type": "pc_audio", "enabled": True, "task": task.audio_id}))
+    await task._check_playback()
+    assert call.lease.pc_audio
+    call.emit.assert_awaited_with({"type": "pc_audio", "enabled": True, "task": task.audio_id})
+    call.lease.close()
+    assert not task.playback and call.lease is None
+
+
+async def test_provider_renewal_detaches_task_but_keeps_talk(chat, tmp_path, monkeypatch):
+    await approve(chat, tmp_path, monkeypatch, voice=True)
+    await chat.tools["request_access"](ARGS)
+    call = voice_stream.calls[SID]
+    call.closed = False
+    call.is_live = True
+    call.deaf = SimpleNamespace(is_set=lambda: False)
+    call._control_timer = None
+    call.revoke_control = lambda: voice_stream.VoiceStream.revoke_control(call)
+    call.reconnect_reason = lambda *args: voice_stream.VoiceStream.reconnect_reason(call, *args)
+    reason = voice_stream.VoiceStream._provider_finished(call, object(), {object()}, [])
+    assert reason == "renew" and call.lease is None
+    assert chat.surface.active().paused and talk_control.overlay_state() is None
+
+
 @pytest.mark.parametrize("case", ["deny", "bulk", "not-owner", "stopped", "other-engine"])
 async def test_no_silent_live_grant(chat, tmp_path, monkeypatch, case):
     if case == "not-owner":
@@ -142,11 +217,8 @@ async def test_no_silent_live_grant(chat, tmp_path, monkeypatch, case):
         abort.request_stop(SID)
     if case == "other-engine":
         monkeypatch.setattr(chat_control, "_surface", lambda sid: None)
-    if case != "deny":
-        result = await chat.tools["request_access"](ARGS)
-        if case in ("stopped", "other-engine"):
-            assert result["isError"]
-        else:
-            assert payload(result)["granted_apps"] == ["Notepad"]
+    if case in ("stopped", "other-engine"):
+        assert (await chat.tools["request_access"](ARGS))["isError"]
+    assert not access.is_granted(SID)
     assert talk_control.current(SID) is None and talk_control.overlay_state() is None
     assert not activity.active_sessions()
