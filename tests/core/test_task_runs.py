@@ -22,7 +22,8 @@ import pytest
 from fluid.tools.registry import ToolCtx
 from pytest import MonkeyPatch
 
-from app.core import agent_actions, agent_poster, duty_runs, owner_services, task_handoff, turn_scheduler
+from app.core import agent_actions, agent_poster, duty_runs, owner_services, spending_limits, task_handoff
+from app.core import turn_scheduler
 from app.core import session_orchestration as orch
 from app.core.session_modes import work_scratch_dir, work_session_id
 from app.db import agent_posts, database, task_runs, turns
@@ -1336,3 +1337,238 @@ async def test_every_attempt_keeps_its_source_past_twenty_wakes_and_an_owner_res
         c = conn.cursor()
         c.execute("SELECT COUNT(*) AS n FROM turn_attempt_sources WHERE turn_id=%s", (row["start_turn_id"],))
         assert c.fetchone()["n"] == 22
+
+
+# ---------------------------------------------------------------------------
+# A clear or delete while this worker's device id cannot be read: what the
+# limits count is kept waiting on the chat's owner device, never dropped,
+# and settles once the device id is read again.
+# ---------------------------------------------------------------------------
+
+OWN_DEVICE = "dev-owner"
+
+
+def device_id_state(monkeypatch: MonkeyPatch) -> dict[str, Any]:
+    """This worker's device id: ``state["device"]``, or unreadable while
+    ``state["readable"]`` is False (as ``engine.context`` with no identity)."""
+    from app.network import identity, runners
+
+    state = {"readable": True, "device": OWN_DEVICE}
+
+    def self_device_id() -> Any:
+        if not state["readable"]:
+            raise identity.IdentityError("Device identity is missing.")
+        return state["device"]
+
+    monkeypatch.setattr(runners, "self_device_id", self_device_id)
+    return state
+
+
+def owned_by(device: str, *sids: str) -> None:
+    with get_db() as conn:
+        for sid in sids:
+            conn.cursor().execute("UPDATE sessions SET owner_device_id=%s WHERE id=%s", (device, sid))
+
+
+def booked_turn(sid: str, profile: str, cost: float, source: str = "agent_message") -> dict[str, Any]:
+    turn = turns.start_turn(turns.enqueue_turn(sid, source, prompt=source, profile_id=profile,
+                                               person_entered=source == "user")["id"])
+    book(sid, turn, cost)
+    end(turn)
+    return turn
+
+
+def carry_rows(sid: str) -> list[dict[str, Any]]:
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT key, cost_usd, pending_owner_device, pending_if_ours FROM assistant_limit_carry"
+                  " WHERE session_id=%s ORDER BY key", (sid,))
+        return [dict(row) for row in c.fetchall()]
+
+
+def coordinator_with_job(owner: dict[str, Any], *, unbooked: bool) -> tuple[str, str]:
+    """The owner's coordinator chat and its Task worker, this device's: an
+    automated $0.60, an owner-typed $0.50 (exempt), the worker's $0.80, and
+    (``unbooked``) an attempt a restart cut off at $0.60."""
+    from app.core import orchestration_limits
+
+    sid = owner["id"]
+    worker = "worker-of-" + sid
+    database.create_session(worker, owner["profile_id"], title="Worker", parent_session_id=sid,
+                            is_worker=True, hidden=True, target_instance_id=owner_services.assistant_id())
+    owned_by(OWN_DEVICE, sid, worker)
+    assert orchestration_limits.role(sid) == "coordinator" and orchestration_limits.role(worker) == "job"
+    booked_turn(sid, owner["profile_id"], 0.6)
+    booked_turn(sid, owner["profile_id"], 0.5, "user")
+    if unbooked:
+        cut = turns.enqueue_turn(sid, "agent_message", prompt="cut", profile_id=owner["profile_id"])
+        _turn, run = attempt(sid, cut["id"], "runner-cut", call(0.6))
+        restart(run)
+    booked_turn(worker, owner["profile_id"], 0.8)
+    return sid, worker
+
+
+def carried_now() -> float:
+    with get_db() as conn:
+        return spending_limits._carried(conn.cursor(), spending_limits._EPOCH)
+
+
+@pytest.mark.parametrize("action", ["delete", "clear"])
+async def test_coordinated_spend_kept_while_the_device_id_is_unreadable_counts_once_it_is_back(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch, action: str,
+) -> None:
+    """The probe of R8 S1/S2. The device id is unreadable only during the
+    delete or clear. Before the fix the total fell from $1.40 to $0 (delete:
+    the coordinator's $0.60 and its detached worker's $0.80, and the worker's
+    later spend) or from $2.00 to $1.40 (clear: the cut-off $0.60). Now the
+    removal goes through, keeps that spend waiting on the chat's device, and
+    once the id is back every cent counts once, the worker is still a job of
+    the limits, its later spend counts, and the limits stop and refuse it."""
+    from app.core import orchestration_limits
+    from app.db import spending_limits as limits_db
+
+    device = device_id_state(monkeypatch)
+    base = spent_today()
+    sid, worker = coordinator_with_job(owner, unbooked=action == "clear")
+    counted = 1.4 if action == "delete" else 2.0
+    assert spent_today() == pytest.approx(base + counted)
+    device["readable"] = False
+    if action == "delete":
+        assert database.delete_session(sid)
+        assert database.get_session(sid) is None
+    else:
+        database.clear_session_conversation(sid)
+    assert {row["pending_owner_device"] for row in carry_rows(sid)} == {OWN_DEVICE}
+    device["readable"] = True
+    assert spent_today() == pytest.approx(base + counted)
+    assert orchestration_limits.role(worker) == "job"
+    booked_turn(worker, owner["profile_id"], 0.2)
+    assert spent_today() == pytest.approx(base + counted + 0.2)
+    # Runtime enforcement of the detached worker, after the id is back.
+    limits_db.update(spending_limits.assistant_id(),
+                     {"spend_limit_enabled": True, "daily_spend_limit_usd": base + counted + 0.1})
+    try:
+        assert spending_limits.status()["limit_reached"]
+        assert orchestration_limits.turn_refusal(worker, "agent_message")
+        assert orchestration_limits.turn_refusal(worker, "user") is None  # Owner-typed: never.
+        live = turns.start_turn(turns.enqueue_turn(worker, "agent_message", prompt="more",
+                                                   profile_id=owner["profile_id"])["id"])
+        _, planned = spending_limits.plan()
+        assert (worker, live["id"], "daily_limit") in [(s, t, why) for s, t, why, _ in planned]
+    finally:
+        limits_db.update(spending_limits.assistant_id(), {"spend_limit_enabled": False})
+
+
+async def test_removals_while_still_unreadable_and_a_child_deleted_before_recovery_count_once(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch,
+) -> None:
+    """Clear, clear again, then delete, all with the device id unreadable;
+    then the detached worker is deleted too, still unreadable. Once the id is
+    back: every counted record once ($2.00 + the worker's $0.80 kept at its
+    own delete), the owner-typed $0.50 never."""
+    device = device_id_state(monkeypatch)
+    base = spent_today()
+    sid, worker = coordinator_with_job(owner, unbooked=True)
+    assert spent_today() == pytest.approx(base + 2.0)
+    device["readable"] = False
+    database.clear_session_conversation(sid)
+    database.clear_session_conversation(sid)
+    assert database.delete_session(sid)
+    assert database.delete_session(worker)
+    assert carried_now() == pytest.approx(2.0)  # Unreadable: the upper bound, never less.
+    device["readable"] = True
+    assert spent_today() == pytest.approx(base + 2.0)
+    assert sum(row["cost_usd"] for row in carry_rows(sid)) == pytest.approx(1.2)
+    assert sum(row["cost_usd"] for row in carry_rows(worker)) == pytest.approx(0.8)
+
+
+@pytest.mark.parametrize("case", ["another device restored", "a mirror", "conflicting owners"])
+async def test_a_chat_that_is_not_this_workers_never_gains_attribution(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch, case: str,
+) -> None:
+    """Deleted with the device id unreadable. Another device id read back,
+    a chat another device owns (a mirror), or a worker and parent naming
+    different devices: none of it counts as this worker's coordinated work,
+    and no worker becomes a job, exactly as with the id readable."""
+    from app.core import orchestration_limits
+
+    device = device_id_state(monkeypatch)
+    sid, worker = coordinator_with_job(owner, unbooked=False)
+    if case == "a mirror":
+        owned_by("dev-other", sid, worker)
+    elif case == "conflicting owners":
+        owned_by("dev-other", worker)
+    base = spent_today()
+    device["readable"] = False
+    assert database.delete_session(sid)
+    if case == "another device restored":
+        device["device"] = "dev-new"
+    device["readable"] = True
+    assert orchestration_limits.role(worker) is None
+    # Read back as another device, neither chat is this worker's any more.
+    assert spent_today() == pytest.approx(base - (1.4 if case == "another device restored" else 0.0))
+    if case == "conflicting owners":
+        with get_db() as conn:
+            c = conn.cursor()
+            c.execute("SELECT COUNT(*) AS n FROM assistant_job_marks WHERE session_id=%s", (worker,))
+            assert c.fetchone()["n"] == 0
+
+
+async def test_a_kept_record_seen_again_with_the_device_id_readable_stops_waiting(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch,
+) -> None:
+    """The same records kept twice, first with the device id unreadable and
+    then readable (and the other way round): one row per record, counted
+    once, settled by the readable keep."""
+    device = device_id_state(monkeypatch)
+    sid, _worker = coordinator_with_job(owner, unbooked=True)
+    for first, second in ((False, True), (True, False)):
+        with get_db() as conn:
+            conn.cursor().execute("DELETE FROM assistant_limit_carry WHERE session_id=%s", (sid,))
+        for readable in (first, second):
+            device["readable"] = readable
+            with get_db() as conn:
+                spending_limits.carry_removed(conn, sid, deleting=True)
+        device["readable"] = True
+        rows = carry_rows(sid)
+        assert len(rows) == len({row["key"] for row in rows})
+        assert {row["pending_owner_device"] for row in rows} == {None}
+        assert sum(row["cost_usd"] for row in rows) == pytest.approx(1.2)
+
+
+@pytest.mark.parametrize("restored", ["this device", "another device"])
+async def test_owner_typed_spend_of_a_watch_investigation_chat_stays_exempt_without_the_device_id(
+    owner: dict[str, Any], monkeypatch: MonkeyPatch, restored: str,
+) -> None:
+    """R8 S3. A visible no-project chat a watch investigation runs in: watch
+    work booked $0.40 and cut off at $0.10; the owner's follow-ups booked $0.90
+    and cut off at $0.20. Live, as the owner's coordinator, it counts $0.50.
+    Deleted with the device id unreadable it must not keep $1.60: once the id
+    is back as this device it counts $0.50; read back as another device the
+    chat is no coordinator here, so (as live) all $1.60 counts."""
+    from tests.core.test_watches import make_watch
+
+    device = device_id_state(monkeypatch)
+    sid = owner["id"]
+    owned_by(OWN_DEVICE, sid)
+    watch = make_watch(owner)
+    ev = pending_event(watch)
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE watch_events SET route='investigate', session_id=%s, status='delivered'"
+                              " WHERE id=%s", (sid, ev["id"]))
+    base = spent_today()
+    booked_turn(sid, owner["profile_id"], 0.4, "watch")
+    booked_turn(sid, owner["profile_id"], 0.9, "user")
+    for source, cost in (("watch", 0.1), ("user", 0.2)):
+        cut = turns.enqueue_turn(sid, source, prompt="cut", profile_id=owner["profile_id"],
+                                 person_entered=source == "user")
+        _turn, run = attempt(sid, cut["id"], "runner-" + source, call(cost))
+        restart(run)
+    assert spent_today() == pytest.approx(base + 0.5)
+    device["readable"] = False
+    assert database.delete_session(sid)
+    assert carried_now() == pytest.approx(1.6)  # Unreadable: the upper bound.
+    if restored == "another device":
+        device["device"] = "dev-new"
+    device["readable"] = True
+    assert carried_now() == pytest.approx(0.5 if restored == "this device" else 1.6)

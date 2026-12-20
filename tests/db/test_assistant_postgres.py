@@ -297,3 +297,102 @@ def test_a_finish_closing_a_run_and_its_release_or_renewal_never_both_win_on_rea
             assert not store.release_admission(eid, "pending")
             assert store.finish_work(eid, 0.6, None) is False
     assert released_wins + closed_wins == 12
+
+
+def test_coordinated_spend_kept_without_the_device_id_counts_once_it_is_back_on_real_postgres(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """R8 S1/S2 on real PostgreSQL: a coordinator chat ($0.60 booked) and its
+    Task worker ($0.80 booked), both this device's, deleted while the device
+    id cannot be read. The delete commits; once the id is back the owner's
+    limit counts both, once, the worker is still a job, and its later spend
+    counts. A different device id read back counts neither."""
+    from app.core import orchestration_limits, spending_limits
+    from app.core.config import settings
+    from app.core.query_persistence import usage_settlement_key
+    from app.db import analytics, base, database, mobile_tool_identity, runs, turns
+    from app.network import identity, runners
+
+    mobile_tool_identity.init_schema()
+    identity_id = "deferred-pg-" + uuid4().hex
+    monkeypatch.setattr(settings, "instance_id", identity_id)
+    monkeypatch.setattr(spending_limits, "assistant_id", lambda: identity_id)
+    state = {"readable": True, "device": "dev-owner"}
+
+    def self_device_id():
+        if not state["readable"]:
+            raise identity.IdentityError("Device identity is missing.")
+        return state["device"]
+
+    monkeypatch.setattr(runners, "self_device_id", self_device_id)
+    profile = "profile-" + uuid4().hex
+    database.create_profile(profile, "Coordinator", None, {})
+    sid, worker = "chat-" + uuid4().hex, "worker-" + uuid4().hex
+    database.create_session(sid, profile, mode="chat", is_active=True, target_instance_id=identity_id)
+    database.create_session(worker, profile, title="Worker", parent_session_id=sid, is_worker=True,
+                            hidden=True, target_instance_id=identity_id)
+    with base.get_db() as conn:
+        conn.cursor().execute("UPDATE sessions SET owner_device_id='dev-owner' WHERE id IN (%s,%s)",
+                              (sid, worker))
+    assert orchestration_limits.role(sid) == "coordinator" and orchestration_limits.role(worker) == "job"
+
+    def booked(session_id, cost):
+        with base.get_db() as conn:  # The previous run's lease has lapsed, as on a later pass.
+            conn.cursor().execute("UPDATE runs SET lease_expires_at=NOW() - INTERVAL '5 minutes'"
+                                  " WHERE session_id=%s AND state='active'", (session_id,))
+        turn = turns.enqueue_turn(session_id, "agent_message", prompt="work", profile_id=profile)
+        turn = turns.start_turn(turn["id"], run_id=runs.claim_run(session_id, "runner-" + uuid4().hex, 60)["id"])
+        assert analytics.settle_turn_usage(session_id, usage_settlement_key(session_id, turn), cost_usd=cost,
+                                           turn_increment=1)
+        turns.settle_turn(turn["id"], "completed")
+
+    booked(sid, 0.6)
+    booked(worker, 0.8)
+    assert spending_limits.status()["spent_today_usd"] == 1.4
+    state["readable"] = False
+    assert database.delete_session(sid)
+    state["readable"] = True
+    assert database.get_session(sid) is None
+    assert spending_limits.status()["spent_today_usd"] == 1.4
+    assert orchestration_limits.role(worker) == "job"
+    booked(worker, 0.2)
+    assert spending_limits.status()["spent_today_usd"] == 1.6
+    state["device"] = "dev-new"
+    assert spending_limits.status()["spent_today_usd"] == 0.0
+
+
+def test_the_pending_attribution_columns_upgrade_an_old_schema_in_place_on_real_postgres() -> None:
+    """An install from before the deferred attribution: its kept rows and job
+    marks have no pending columns. The schema pass adds them (twice is the
+    same as once), keeps every row, and every old row still counts."""
+    from app.core import spending_limits
+    from app.db import base
+    from app.db.spending_limits import create_schema
+
+    namespace = "old_" + uuid4().hex[:12]
+    with base.get_db() as conn:
+        cursor = conn.cursor()
+        try:
+            cursor.execute(f"CREATE SCHEMA {namespace}")
+            cursor.execute(f"SET LOCAL search_path TO {namespace}")
+            cursor.execute("""CREATE TABLE assistant_limit_carry (
+                key TEXT PRIMARY KEY, assistant_id TEXT NOT NULL, session_id TEXT NOT NULL,
+                cost_usd DOUBLE PRECISION NOT NULL, booked_at TIMESTAMPTZ NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())""")
+            cursor.execute("""CREATE TABLE assistant_job_marks (
+                session_id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())""")
+            cursor.execute("INSERT INTO assistant_limit_carry (key, assistant_id, session_id, cost_usd, booked_at)"
+                           " VALUES ('old-1','me','s-old',0.7,NOW())")
+            cursor.execute("INSERT INTO assistant_job_marks (session_id, assistant_id) VALUES ('child-old','me')")
+            create_schema(cursor)
+            create_schema(cursor)
+            cursor.execute("SELECT key, cost_usd, pending_owner_device, pending_if_ours FROM assistant_limit_carry")
+            rows = cursor.fetchall()
+            assert [(r["key"], r["cost_usd"], r["pending_owner_device"], r["pending_if_ours"]) for r in rows] == [
+                ("old-1", 0.7, None, True)]
+            assert spending_limits._carry_counts(rows) == rows
+            cursor.execute("SELECT session_id, pending_owner_device FROM assistant_job_marks")
+            assert [(r["session_id"], r["pending_owner_device"]) for r in cursor.fetchall()] == [("child-old", None)]
+        finally:
+            conn.rollback()

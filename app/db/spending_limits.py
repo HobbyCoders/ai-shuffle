@@ -41,6 +41,12 @@ def create_schema(cursor):
         cost_usd DOUBLE PRECISION NOT NULL, booked_at TIMESTAMPTZ NOT NULL,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )""")
+    # Kept while this worker's device id could not be read (``carry_removed``):
+    # the owner device the row's attribution waits on; it counts only if that
+    # device is (``pending_if_ours``) or is not this worker's. NULL: counts.
+    cursor.execute("ALTER TABLE assistant_limit_carry ADD COLUMN IF NOT EXISTS pending_owner_device TEXT")
+    cursor.execute("ALTER TABLE assistant_limit_carry ADD COLUMN IF NOT EXISTS pending_if_ours BOOLEAN NOT NULL"
+                   " DEFAULT TRUE")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_assistant_limit_carry_booked"
                    " ON assistant_limit_carry(assistant_id, booked_at)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_assistant_limit_carry_session"
@@ -60,6 +66,9 @@ def create_schema(cursor):
         session_id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )""")
+    # A mark made while this worker's device id could not be read makes a job
+    # only on the device it names (``orchestration_limits._Reads.handoff``).
+    cursor.execute("ALTER TABLE assistant_job_marks ADD COLUMN IF NOT EXISTS pending_owner_device TEXT")
     cursor.execute("""CREATE TABLE IF NOT EXISTS assistant_limit_stops (
         turn_id TEXT PRIMARY KEY, assistant_id TEXT NOT NULL,
         session_id TEXT NOT NULL, reason TEXT NOT NULL, label TEXT,

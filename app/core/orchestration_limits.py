@@ -59,10 +59,32 @@ class _Reads:
     """One session's role inputs, read on demand (``role``).
 
     ``strict``: a read that fails raises rather than read as absent, so a
-    destructive path can roll back instead of losing what the role decides."""
+    destructive path can roll back instead of losing what the role decides.
+    ``defer_device``: this worker's device id cannot be read; each ownership
+    check that needs it is assumed to pass and records the device it named
+    (``assumed``), for :func:`role_deferred`. Nothing else is assumed."""
 
-    def __init__(self, strict=False):
+    def __init__(self, strict=False, defer_device=False):
         self.strict = strict
+        self.defer_device = defer_device
+        self.assumed = set()
+
+    def device_is_ours(self, device):
+        """Whether ``device`` is this worker's (deferred: recorded, assumed)."""
+        if self.defer_device:
+            self.assumed.add(device)
+            return True
+        from app.network import runners
+        return device == runners.self_device_id()
+
+    def ours(self, row):
+        """Whether ``row`` is this worker's own chat: its owner device, or for
+        a legacy row without one, its install."""
+        from app.core.config import settings
+        owner = row.get("owner_device_id")
+        if owner:
+            return self.device_is_ours(owner)
+        return row.get("instance_id") == settings.effective_instance_id
 
     def row(self, session_id):
         from app.db import sessions
@@ -87,10 +109,18 @@ class _Reads:
         from app.db.base import get_db
         with get_db() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT 1 FROM task_handoffs WHERE session_id=%s"
-                           " UNION SELECT 1 FROM assistant_job_marks WHERE session_id=%s",
-                           (session_id, session_id))
-            return cursor.fetchone() is not None
+            cursor.execute("SELECT 1 FROM task_handoffs WHERE session_id=%s", (session_id,))
+            if cursor.fetchone():
+                return True
+            cursor.execute("SELECT pending_owner_device FROM assistant_job_marks WHERE session_id=%s",
+                           (session_id,))
+            mark = cursor.fetchone()
+        return mark is not None and self._mark_counts(mark["pending_owner_device"])
+
+    def _mark_counts(self, pending):
+        """A job mark made while this worker's identity was unreadable names
+        the device it holds for; it makes a job only on that device."""
+        return pending is None or self.device_is_ours(pending)
 
 
 class _Batch(_Reads):
@@ -99,8 +129,11 @@ class _Batch(_Reads):
     def __init__(self, ids):
         from app.core import spending_limits as accounting
         self.strict = False
+        self.defer_device = False
+        self.assumed = set()
         self.rows, self.starts, self.principals, self.memo = {}, {}, {}, {}
         self.handoffs = set()
+        self.marks = {}
         self.principals_ok = True
         self._retired = _retired_homes()
         wanted, asked = set(ids), set()
@@ -134,10 +167,11 @@ class _Batch(_Reads):
                     self.starts[row["id"]] = (at, _parse_json(payload) or {})
         with get_db() as conn:
             cursor = conn.cursor()
-            cursor.execute(f"SELECT session_id FROM task_handoffs WHERE session_id IN ({marks})"
-                           f" UNION SELECT session_id FROM assistant_job_marks WHERE session_id IN ({marks})",
-                           (*chunk, *chunk))
+            cursor.execute(f"SELECT session_id FROM task_handoffs WHERE session_id IN ({marks})", tuple(chunk))
             self.handoffs.update(row["session_id"] for row in cursor.fetchall())
+            cursor.execute(f"SELECT session_id, pending_owner_device FROM assistant_job_marks"
+                           f" WHERE session_id IN ({marks})", tuple(chunk))
+            self.marks.update((row["session_id"], row["pending_owner_device"]) for row in cursor.fetchall())
         try:
             with get_db() as conn:
                 cursor = conn.cursor()
@@ -160,7 +194,9 @@ class _Batch(_Reads):
         return self.rows.get(session_id)
 
     def handoff(self, session_id):
-        return session_id in self.handoffs
+        if session_id in self.handoffs:
+            return True
+        return session_id in self.marks and self._mark_counts(self.marks[session_id])
 
     def owner(self, row):
         if not self.principals_ok:
@@ -178,8 +214,6 @@ _MAX_DEPTH = 12
 
 def _role(session_id, memo, depth=0, *, view=None):
     from app.core.session_modes import session_mode_of
-    from app.core.config import settings
-    from app.network.runners import self_device_id
     view = view or _Reads()
     if not session_id or session_id in memo or depth >= _MAX_DEPTH:
         return memo.get(session_id)
@@ -187,8 +221,7 @@ def _role(session_id, memo, depth=0, *, view=None):
     row = view.row(session_id)
     if not row or row.get("api_user_id") or row.get("automation_id"):
         return None
-    if (row.get("owner_device_id") != self_device_id() if row.get("owner_device_id")
-            else row.get("instance_id") != settings.effective_instance_id):
+    if not view.ours(row):
         return None
     if view.handoff(session_id):
         # A project chat a task handed work to (``task_handoff.bind``), or a
@@ -222,6 +255,16 @@ def role(session_id, *, strict=False):
 
     ``strict``: a failed read raises (``_Reads``) instead of reading as "no role"."""
     return _role(session_id, {}, view=_Reads(strict))
+
+
+def role_deferred(session_id):
+    """``(role, devices)`` for a clear or delete while this worker's device id
+    cannot be read: the role ``session_id`` has if every owner device its
+    ancestry names is this worker's, and those devices. Reads are strict.
+    The role holds only if all of them are this worker's device: two different
+    ones can never all be, so the caller treats that as no role."""
+    view = _Reads(strict=True, defer_device=True)
+    return _role(session_id, {}, view=view), set(view.assumed)
 
 
 def start_refusal(session_id):

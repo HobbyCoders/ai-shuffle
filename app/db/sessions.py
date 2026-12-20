@@ -2050,6 +2050,8 @@ def _delete_session_rows(session_id: str, matches: Optional[Callable[[dict], boo
         # is kept before its usage rows stop being its own and its events go.
         from app.core.spending_limits import carry_removed
         carry_removed(conn, session_id, deleting=True)
+        from app.core.spending_limits import forget_job_mark
+        forget_job_mark(conn, session_id)  # Only now: its role was read from it.
         cursor.execute(
             "UPDATE usage_log SET session_id = NULL WHERE session_id = %s",
             (session_id,),

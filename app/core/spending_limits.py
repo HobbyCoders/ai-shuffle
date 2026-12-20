@@ -512,12 +512,62 @@ def _snapshot(cursor):
     cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
 
 
+def _carry_counts(rows):
+    """The rows of ``assistant_limit_carry`` that count, of ``rows`` (each
+    with ``pending_owner_device`` and ``pending_if_ours``). Job marks settle
+    the same way, strictly, where a role is resolved
+    (``orchestration_limits._Reads.handoff``).
+
+    A row kept while this worker's device id could not be read names the owner
+    device its attribution waits on (:func:`carry_removed`): it counts if that
+    device is this worker's (``pending_if_ours``), or, for an owner-typed turn
+    of a watch-tracked chat, if it is not. With the device id still
+    unreadable, every such row counts: the total may be high until it is read
+    again, never low, so it can never let more work start."""
+    rows = list(rows)
+    if not any(row.get("pending_owner_device") for row in rows):
+        return rows
+    from app.network import runners
+    from app.network.identity import IdentityError
+
+    try:
+        device = runners.self_device_id()
+    except IdentityError:
+        return rows
+    return [row for row in rows if not row.get("pending_owner_device")
+            or (row["pending_owner_device"] == device) == bool(row.get("pending_if_ours", True))]
+
+
 def _carried(cursor, start):
     """What background sessions spent and a clear or a delete removed the
     records of (``carry_removed``), counted on the day it was spent."""
-    cursor.execute("SELECT cost_usd FROM assistant_limit_carry WHERE assistant_id=%s AND booked_at >= %s",
-                   (assistant_id(), start))
-    return math.fsum(max(0.0, float(row["cost_usd"] or 0)) for row in cursor.fetchall())
+    cursor.execute("SELECT cost_usd, pending_owner_device, pending_if_ours FROM assistant_limit_carry"
+                   " WHERE assistant_id=%s AND booked_at >= %s", (assistant_id(), start))
+    return math.fsum(max(0.0, float(row["cost_usd"] or 0)) for row in _carry_counts(cursor.fetchall()))
+
+
+def _removal_items(cursor, session_id, roles, deleting):
+    """``(key, session, cost, at)`` of what the limits count for
+    ``session_id`` under ``roles``, from the records a clear (``deleting``
+    False: unbooked attempts) or a delete (also bookings and live calls)
+    removes; and whether the session is tracked by a duty or watch run."""
+    watched = session_id in _tracked(cursor, {})
+    tracked = {sid: since for sid, since in _tracked(cursor, roles).items() if sid == session_id}
+    watch_turns = {}
+    if session_id not in tracked:
+        turns_here = _watch_turns(cursor).get(session_id)
+        if not turns_here:
+            return [], False
+        watch_turns = {session_id: turns_here}
+        tracked = {session_id: None}
+        watched = True
+    live = [turn for turn in _live_turns(cursor, [session_id])
+            if session_id not in watch_turns or turn["id"] in watch_turns[session_id]]
+    items = _unbooked_items(cursor, tracked, live, _EPOCH, roles, watch_turns)
+    if deleting:
+        items += _booked_items(cursor, tracked, _EPOCH, roles, watch_turns)
+        items += _in_flight_items(cursor, tracked, live, roles)
+    return items, watched
 
 
 def carry_removed(conn: Any, session_id: str, *, deleting: bool) -> int:
@@ -530,37 +580,45 @@ def carry_removed(conn: Any, session_id: str, *, deleting: bool) -> int:
     attempt's calls are kept). Only what the limits count for this session
     is kept, each on the day it was spent and once per key, so it is never
     counted twice and never lost. A session the limits do not track keeps
-    nothing. A failure raises, so the clear or delete rolls back with it
+    nothing. A failed read raises, so the clear or delete rolls back with it
     rather than lose spend the limits count.
+
+    With this worker's device id unreadable, only the device comparison is
+    left open (:func:`_role_for_removal`): what counts only if the chat is
+    this worker's is kept waiting on its owner device, as are owner-typed
+    turns of a watch-tracked chat (they count only if it is not); what counts
+    either way is kept as usual. :func:`_carry_counts` settles them once the
+    device id is read again. A later keep of the same record with the device
+    id readable replaces the waiting one.
     """
     cursor = conn.cursor()
     if not _has_spend_records(cursor, session_id):
         return 0  # Nothing a limit could count: no role or identity is read.
-    kind = _role_for_removal(session_id)
+    kind, pending = _role_for_removal(session_id)
     roles = {session_id: kind} if kind in ("coordinator", "job") else {}
-    tracked = {sid: since for sid, since in _tracked(cursor, roles).items() if sid == session_id}
-    watch_turns = {}
-    if session_id not in tracked:
-        turns_here = _watch_turns(cursor).get(session_id)
-        if not turns_here:
-            return 0
-        watch_turns = {session_id: turns_here}
-        tracked = {session_id: None}
-    live = [turn for turn in _live_turns(cursor, [session_id])
-            if session_id not in watch_turns or turn["id"] in watch_turns[session_id]]
-    items = _unbooked_items(cursor, tracked, live, _EPOCH, roles, watch_turns)
-    if deleting:
-        items += _booked_items(cursor, tracked, _EPOCH, roles, watch_turns)
-        items += _in_flight_items(cursor, tracked, live, roles)
+    items, watched = _removal_items(cursor, session_id, roles, deleting)
+    rows = [(item, None, True) for item in items]
+    if pending is not None:
+        if watched:
+            # Counted either way, except owner-typed turns: those count only
+            # if the chat is not this worker's (then it is no coordinator).
+            counted = {item[0] for item in items}
+            every, _ = _removal_items(cursor, session_id, {}, deleting)
+            rows += [(item, pending, False) for item in every if item[0] not in counted]
+        else:
+            rows = [(item, pending, True) for item in items]
     aid = assistant_id()
     kept = 0
-    for key, sid, cost, at in items:
+    for (key, sid, cost, at), device, if_ours in rows:
         if cost <= 0:
             continue
         cursor.execute(
-            "INSERT INTO assistant_limit_carry (key, assistant_id, session_id, cost_usd, booked_at)"
-            " VALUES (%s,%s,%s,%s,%s) ON CONFLICT (key) DO NOTHING",
-            (key, aid, sid, cost, at or datetime.now(timezone.utc)))  # noqa: UP017 - the module's style
+            "INSERT INTO assistant_limit_carry (key, assistant_id, session_id, cost_usd, booked_at,"
+            " pending_owner_device, pending_if_ours) VALUES (%s,%s,%s,%s,%s,%s,%s)"
+            " ON CONFLICT (key) DO UPDATE SET pending_owner_device=NULL, pending_if_ours=TRUE"
+            " WHERE EXCLUDED.pending_owner_device IS NULL"
+            " AND assistant_limit_carry.pending_owner_device IS NOT NULL",
+            (key, aid, sid, cost, at or datetime.now(timezone.utc), device, if_ours))  # noqa: UP017 - the module's style
         kept += cursor.rowcount or 0
     return kept
 
@@ -577,24 +635,32 @@ def _has_spend_records(cursor: Any, session_id: str) -> bool:
     return cursor.fetchone() is not None
 
 
-def _role_for_removal(session_id: str) -> str | None:
-    """``session_id``'s role for a clear or delete about to remove its records.
+def _role_for_removal(session_id: str) -> tuple[str | None, str | None]:
+    """``(role, pending owner device)`` of ``session_id`` for a clear or
+    delete about to remove its records.
 
     A failed database read raises (the clear or delete rolls back, nothing is
-    lost). A worker that cannot read its own device identity cannot tell
-    whether it owns the chat, the same rule its delete follows
-    (``sessions._remember_owner_deletion``): it guesses no role, warns, and
-    the removal goes on; a duty or watch run's spend is kept regardless, as it
-    needs no identity."""
-    from app.core.orchestration_limits import role
+    lost). If this worker's device id cannot be read, the role is resolved with
+    only that comparison left open (``orchestration_limits.role_deferred``):
+    nothing else is assumed. A role that would need two different devices to
+    be this worker's cannot hold, so it is no role. Otherwise the role is the
+    one the chat has if its one owner device is this worker's, returned with
+    that device for :func:`carry_removed` and :func:`keep_descendant_jobs` to
+    keep waiting on it. The removal is never refused for it."""
+    from app.core.orchestration_limits import role, role_deferred
     from app.network.identity import IdentityError
 
     try:
-        return role(session_id, strict=True)
+        return role(session_id, strict=True), None
     except IdentityError as exc:
-        logger.warning("Session %s: its spend is not kept for the owner's limits as coordinated work: "
-                       "this worker's identity could not be read (%s)", session_id, exc)
-        return None
+        kind, devices = role_deferred(session_id)
+        if kind not in ("coordinator", "job"):
+            return kind, None
+        if len(devices) != 1:
+            return (None, None) if devices else (kind, None)
+        logger.warning("Session %s: its spend is kept waiting on its owner device: this worker's "
+                       "identity could not be read (%s)", session_id, exc)
+        return kind, next(iter(devices))
 
 
 def keep_descendant_jobs(conn: Any, session_id: str) -> int:
@@ -606,7 +672,9 @@ def keep_descendant_jobs(conn: Any, session_id: str) -> int:
     the delete detaches them from it; without the mark their spend from then
     on would stop counting. Their own descendants resolve through them. Runs
     in the delete's transaction; a failed read raises and the delete rolls
-    back (an unreadable device identity is :func:`_role_for_removal`'s rule).
+    back. With this worker's device id unreadable a mark waits on the one
+    owner device its ancestry names (:func:`_role_for_removal`): it makes a
+    job only there, and a later mark with the device id readable replaces it.
     """
     cursor = conn.cursor()
     cursor.execute("SELECT id FROM sessions WHERE parent_session_id=%s", (session_id,))
@@ -618,13 +686,21 @@ def keep_descendant_jobs(conn: Any, session_id: str) -> int:
                  if (_payload(row["payload"]) or {}).get("orchestration_sender") == session_id}
     marked = 0
     for child in sorted(children - {session_id}):
-        if _role_for_removal(child) == "job":
+        kind, pending = _role_for_removal(child)
+        if kind == "job":
             cursor.execute(
-                "INSERT INTO assistant_job_marks (session_id, assistant_id) VALUES (%s,%s)"
-                " ON CONFLICT (session_id) DO NOTHING", (child, assistant_id()))
+                "INSERT INTO assistant_job_marks (session_id, assistant_id, pending_owner_device)"
+                " VALUES (%s,%s,%s) ON CONFLICT (session_id) DO UPDATE SET pending_owner_device=NULL"
+                " WHERE EXCLUDED.pending_owner_device IS NULL"
+                " AND assistant_job_marks.pending_owner_device IS NOT NULL", (child, assistant_id(), pending))
             marked += cursor.rowcount or 0
-    cursor.execute("DELETE FROM assistant_job_marks WHERE session_id=%s", (session_id,))
     return marked
+
+
+def forget_job_mark(conn: Any, session_id: str) -> None:
+    """Drop ``session_id``'s own job mark as it is deleted, after
+    :func:`carry_removed` kept its spend (the mark is what made it a job)."""
+    conn.cursor().execute("DELETE FROM assistant_job_marks WHERE session_id=%s", (session_id,))
 
 
 def turn_spend(session_id: str, turn_id: str) -> float:
@@ -761,16 +837,16 @@ def _booked_or_kept(cursor, session_id):
     cursor.execute("SELECT 1 FROM usage_log WHERE session_id=%s LIMIT 1", (session_id,))
     if cursor.fetchone():
         return True
-    cursor.execute("SELECT 1 FROM assistant_limit_carry WHERE session_id=%s AND key NOT LIKE 'call:%%'"
-                   " LIMIT 1", (session_id,))
-    return cursor.fetchone() is not None
+    cursor.execute("SELECT pending_owner_device, pending_if_ours FROM assistant_limit_carry"
+                   " WHERE session_id=%s AND key NOT LIKE 'call:%%'", (session_id,))
+    return bool(_carry_counts(cursor.fetchall()))
 
 
 def _kept_for(cursor, session_id, start):
     """What was kept for ``session_id`` at a clear or delete, since ``start``."""
-    cursor.execute("SELECT cost_usd FROM assistant_limit_carry WHERE session_id=%s AND booked_at >= %s",
-                   (session_id, start))
-    return math.fsum(max(0.0, float(row["cost_usd"] or 0)) for row in cursor.fetchall())
+    cursor.execute("SELECT cost_usd, pending_owner_device, pending_if_ours FROM assistant_limit_carry"
+                   " WHERE session_id=%s AND booked_at >= %s", (session_id, start))
+    return math.fsum(max(0.0, float(row["cost_usd"] or 0)) for row in _carry_counts(cursor.fetchall()))
 
 
 def _remote_booked(cursor, start):

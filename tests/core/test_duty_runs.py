@@ -1540,13 +1540,11 @@ def closed_post_event(ev: dict[str, Any]) -> str:
 
 async def test_an_unreadable_device_identity_never_blocks_a_delete_or_loses_a_duty_runs_spend(
     owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, monkeypatch: MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A duty run booked $0.60; its chat names an owner device and this
     worker cannot read its own device identity. The delete still goes
-    through (as delete does without identity), says why the chat's
-    coordinated-work role was not read, and keeps the run's $0.60 once: a
-    duty run counts without any identity."""
+    through (as delete does without identity) and keeps the run's $0.60
+    once, not waiting on any device: a duty run counts without identity."""
     from app.network import identity, runners
 
     watch = await make_duty(chat)
@@ -1565,12 +1563,17 @@ async def test_an_unreadable_device_identity_never_blocks_a_delete_or_loses_a_du
     def missing() -> Any:
         raise identity.IdentityError("Device identity is missing.")
 
-    with monkeypatch.context() as patched, caplog.at_level("WARNING", logger=spending_limits.logger.name):
+    with monkeypatch.context() as patched:
         patched.setattr(runners, "self_device_id", missing)
         assert database.delete_session(sid)
+        assert_one_figure(watch, global_before, 0.6)  # Even before the device id is back.
     assert database.get_session(sid) is None
-    assert "identity could not be read" in caplog.text
     assert kept_for(sid) == pytest.approx(0.6)
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT COUNT(*) AS n FROM assistant_limit_carry WHERE session_id=%s"
+                  " AND pending_owner_device IS NOT NULL", (sid,))
+        assert c.fetchone()["n"] == 0
     assert_one_figure(watch, global_before, 0.6)
 
 
