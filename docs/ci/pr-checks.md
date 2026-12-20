@@ -49,7 +49,8 @@ draft skips. Which of them a run starts depends on the files the change touches
 - `ci-frontend.yml`: four full frontend Vitest shards, production build (including
   mobile postbuild), frontend/mobile typechecks, mobile tests, contracts/docs/audit,
   tools/WebCrypto vectors, Browser MCP, `Select UI journeys` with the
-  `UI journeys (N/4)` shards it starts, and `Visual regression (4 viewports)`
+  `UI journeys (N/8)` shards it starts, the `Phone app journeys (N)` shards,
+  and `Visual regression (4 viewports)`
   run in parallel. The stable `JavaScript package checks` aggregate requires
   every branch to succeed (the journeys may be skipped only when the selection
   succeeded and chose none), so the selected journeys and the visual comparison
@@ -1370,7 +1371,7 @@ and shell overrides on this check, and keeps `contracts` in both the aggregate's
 `needs` and its expected-results list.
 This validates the selection metadata the pull request selection below relies on.
 
-`Select UI journeys` (`python3 -m scripts.devloop.ci matrix --shards 4`) decides
+`Select UI journeys` (`python3 -m scripts.devloop.ci matrix --shards 8`) decides
 what a run needs and prints three outputs: `only` (`*` for every journey, else
 the journey names), `shards` (the shard numbers that got a file) and `key`
 (`all`, or a hash of the selected names, which names the selection in a pass
@@ -1418,18 +1419,18 @@ each repeats the same split with `--only`. With an empty selection the
 success in every other case. A regression in a journey the pull request did
 not select is caught by the run on main before the nightly is published.
 
-`UI journeys (N/4)`: each shard installs the Python and JavaScript
+`UI journeys (N/8)`: each shard installs the Python and JavaScript
 dependencies (pip/npm caches) and Chromium (browser-mcp's pinned
 playwright-core build and its OS packages, both cached), builds and stamps the
 desktop UI, then runs
-`python -m scripts.devloop.ci journeys --shard N/4 --only <selection> --retry-failures`. That starts a fresh dev
+`python -m scripts.devloop.ci journeys --shard N/8 --only <selection> --retry-failures`. That starts a fresh dev
 instance (`python -m scripts.devloop up --ci`: real app, its own throwaway
 PostgreSQL 16 from the runner's `/usr/lib/postgresql/16/bin`, seed data, the
 scripted fake AI, loopback only), waits for its ready line and `status`, runs
 the shard's `frontend/tests/journeys/*.journey.mjs` files in Chromium, then
-`down`. The plan step splits the selected journey files across the four shards by
+`down`. The plan step splits the selected journey files across the eight shards by
 measured hosted runtime, longest first, each file exactly once
-(`python -m scripts.devloop.ci plan --shards 4 --only <selection>`). On a pull
+(`python -m scripts.devloop.ci plan --shards 8 --only <selection>`). On a pull
 request only, the plan job also splits a heavy file into parts of about 2.5
 minutes (`name.journey.mjs#k/n`, every n-th case from k) while that shortens the
 longest shard and no shard holds two parts of one file. It lists each split
@@ -1452,20 +1453,30 @@ job log and step summary (excluding instance setup/teardown); stdout remains
 the JSON partition consumed by the workflow. A shard with no file stops after
 the plan, and a plan with no journey file at all fails.
 
-Four free standard-runner shards run the whole suite: 69 journey files, 115
-cases and 123 case runs (most cases run once, on desktop at full speed; a case
-adds a phone or throttled run only when the bug it guards needs one). The
+Eight free standard-runner shards run the whole suite: 75 journey files
+(most cases run once, on desktop at full speed; a case adds a phone or
+throttled run only when the bug it guards needs one). The
 planner keeps its bounds: 30 seconds of setup, the full 180-second retry phase
 and 180 seconds of teardown inside the unchanged 1500-second step, plus the
 120-second prediction error allowed by the hosted calibration. The Dec 5 cut
 removed 42 journey files and 454 cases that repeated a unit test, measured
 layout geometry or frame timing, or ran one flow at every viewport and
 throttle. The suite had been 111 files and 1,659 case runs over nineteen shards
-of about 20 minutes each. The weights of the journeys that stayed were scaled
-by their remaining case runs, so they are estimates until the next refresh from
-a green main run: about 1,150 seconds of journeys in total, about 6 step
-minutes on the fullest shard. No file is split any more; a regression test
-still refuses any file estimated above 600 seconds.
+of about 20 minutes each. The weights were refreshed from main's run
+49982794359 (Dec 17, every journey on four shards of 339–417 seconds): about
+1,480 seconds of journeys in total, about 185 seconds on each of the eight
+shards, and the longest file (`watch-confirm`) 163 seconds. A shard also pays
+about two minutes of setup (dependencies, Chromium, the desktop UI build, the
+dev instance), so a run of every journey takes about five minutes per shard.
+Main's runs never split a file; a regression test still refuses any file
+estimated above 600 seconds.
+
+The `Phone app journeys (N)` shards run the phone- and fold-width cases in the
+built phone app. The plan cuts those cases into shards of about 90 estimated
+seconds (each file's measured desktop seconds per case; phone cases run about
+a third slower than that), at most eight: every phone-width case, about 230
+estimated and 300 hosted seconds, makes three shards. Each phone shard builds
+both UIs (about two minutes) before its cases run.
 
 Refresh after journey runtime changes, using one or more recent green
 `ci.yml` run IDs of pushes to main with authenticated `gh`, in a checkout of the runs'

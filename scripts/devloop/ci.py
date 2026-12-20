@@ -71,7 +71,11 @@ FRONTEND = ROOT / "frontend"
 JOURNEYS = FRONTEND / "tests" / "journeys"
 RUN_ALL = "run-all.mjs"
 WEIGHTS = Path(__file__).with_name("journey_weights.json")
-HOSTED_SHARDS = 4
+# Every journey is about 1,480 hosted seconds (Dec 2026) and a shard pays about
+# 120 seconds of fixed setup (dependencies, Chromium, the UI build, the
+# instance). Eight shards keep a run of every journey near five minutes; a
+# pull request starts only the shards its selection gives a file.
+HOSTED_SHARDS = 8
 EVERY_JOURNEY = "*"
 SELECTOR = JOURNEYS / "select.mjs"
 SUFFIX = ".journey.mjs"
@@ -104,12 +108,16 @@ PART = re.compile(r"(?P<name>[^#]+\.journey\.mjs)#(?P<index>[1-9][0-9]*)/(?P<par
 # shards of about PHONE_SHARD_SECONDS (at most PHONE_MAX_SHARDS), so a pull
 # request that runs them all still finishes about when its other checks do.
 # Any change under mobile/ runs every one of them; otherwise they follow the
-# desktop selection.
+# desktop selection. PHONE_SHARD_SECONDS is in the plan's estimate units (each
+# file's measured desktop seconds per case): every phone-width case is about
+# 230 of those, and ran 304 hosted seconds on one shard (Dec 2026). A phone
+# shard pays about 185 seconds of setup, most of it building both UIs, so 90
+# gives every case three shards of about 100 real seconds each.
 MOBILE_SHELL = "--mobile-shell"
 READS_MOBILE_SHELL = "process.argv.includes('--mobile-shell')"
 PHONE_VARIANTS = ("@phone-", "@fold-")
 PHONE_UI = "mobile/"
-PHONE_SHARD_SECONDS = 450
+PHONE_SHARD_SECONDS = 90
 PHONE_MAX_SHARDS = 8
 # A phone plan entry whose cases the plan could not list: its shard lists them.
 LIST_WHEN_RUN: list[str] = []

@@ -328,3 +328,36 @@ describe('browser control handoff', () => {
   expect(view.getByText('Agent control')).toBeTruthy();
  });
 });
+
+describe('idle control release', () => {
+ afterEach(() => vi.useRealTimers());
+ async function idleAfterRotate(props: { idleReleaseMs?: number }) {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const view = render(BrowserPanel, { sessionId: 'session', ...props });
+  await tick();
+  mocks.config!.onOpen?.();
+  mocks.config!.onHello?.('viewer');
+  mocks.config!.onWorkspace?.(state('human'));
+  await tick();
+  await fireEvent.click(view.getByLabelText('Browser settings'));
+  await fireEvent.click(view.getByRole('button', { name: 'Rotate viewport' }));
+  await vi.advanceTimersByTimeAsync(0);
+  const ops = () => mocks.send.mock.calls.map(([payload]) => (payload as { op?: string }).op);
+  expect(ops()).not.toContain('release');
+  return ops;
+ }
+ it('hands control back after 15 s without interaction', async () => {
+  const ops = await idleAfterRotate({});
+  await vi.advanceTimersByTimeAsync(14_999);
+  expect(ops()).not.toContain('release');
+  await vi.advanceTimersByTimeAsync(1);
+  expect(ops()).toContain('release');
+ });
+ it('uses the idle time it is given', async () => {
+  const ops = await idleAfterRotate({ idleReleaseMs: 5000 });
+  await vi.advanceTimersByTimeAsync(4_999);
+  expect(ops()).not.toContain('release');
+  await vi.advanceTimersByTimeAsync(1);
+  expect(ops()).toContain('release');
+ });
+});

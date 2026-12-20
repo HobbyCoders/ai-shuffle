@@ -152,9 +152,11 @@ while True:
 		let cleanup, fixture, pausedGuardian = false, retainedWhileGuardianWasLive;
 		const messages = [];
 		try {
+			// The fixture ignores SIGTERM, so a forced stop always waits out the
+			// grace; a short one takes the same SIGTERM-then-SIGKILL path.
 			const startup = startClaudeAuthWorker({
 				deferCleanup: (fn) => { cleanup = fn; }, log: (line) => messages.push(line)
-			});
+			}, { stopMs: 1_500 });
 			if (stage === 'clean') {
 				assert.ok((await startup).pid > 0);
 			} else {
