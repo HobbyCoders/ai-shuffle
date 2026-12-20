@@ -16,15 +16,14 @@ xdist names fails that test (also listed under ``crashed``, with the
 ``worker_crashes`` count); a crash without a named test leaves no receipt.
 Such a receipt counts only once scripts/ci/backend_shard_run.py has rerun
 exactly those tests and they passed (``rerun_passed``, checked by
-backend_gate.py). backend_gate.py proves the receipts' files are the complete
-list exactly once. No PR cache is read. The versioned manifest of seconds per
+backend_gate.py). backend_gate.py lists the tested commit's test files itself
+and proves the receipts' files are that list exactly once. No PR cache is read. The versioned manifest of seconds per
 file is a scheduling hint only; a file it does not know costs ten seconds.
 """
 from __future__ import annotations
 
 import argparse
 from collections import defaultdict
-from fnmatch import fnmatch
 import json
 import math
 import os
@@ -33,18 +32,12 @@ import subprocess
 
 import pytest
 
-from scripts.ci.backend_gate import REQUIRED_JOBS, SHARD_COUNT, check_gate, digest
+from scripts.ci.backend_gate import SHARD_COUNT, check_receipts, digest, relative_names, test_files
 
 MANIFEST = Path(__file__).resolve().parents[2] / "tests/backend-durations.json"
 MANIFEST_FORMAT = "test-file-seconds-v1"
 # What a file the manifest does not know (new, renamed) is scheduled as.
 UNKNOWN_FILE_SECONDS = 10.0
-# pytest's own defaults for python_files and norecursedirs; pytest.ini sets
-# neither norecursedirs nor any other collection rule, and
-# tests/scripts/test_backend_shards.py fails if that changes.
-PYTHON_FILES = "test_*.py"
-NORECURSE = ("*.egg", ".*", "_darcs", "build", "CVS", "dist", "node_modules", "venv", "{arch}", "__pycache__")
-
 
 def validate_durations(durations):
     if any(not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) or v < 0
@@ -61,36 +54,6 @@ def manifest_weights(files, manifest):
         raise ValueError("invalid duration manifest file name")
     validate_durations(seconds)
     return {file: seconds.get(file, UNKNOWN_FILE_SECONDS) for file in files}
-
-
-def test_files(targets, ignored=(), deselected=()):
-    """The test files pytest collects for ``targets`` (absolute paths), in order.
-
-    As pytest does: a directory contributes every ``test_*.py`` below it,
-    skipping the default ``norecursedirs``; a file given by name is collected
-    whatever its name. ``--ignore`` drops a file or prunes a directory met
-    while walking whose path equals an ignored path, but never a target or a
-    directory above one. ``deselected`` files are left out whole.
-    """
-    targets = [Path(target) for target in targets]
-    ignored = {Path(path) for path in ignored}
-    deselected = {Path(path) for path in deselected}
-    above = {parent for target in targets for parent in target.parents}
-    found = []
-    for target in targets:
-        if not target.is_dir():
-            # A missing file stays in: pytest then fails on it, never skips it.
-            found.append(target)
-            continue
-        for directory, subdirectories, names in os.walk(target):
-            here = Path(directory)
-            subdirectories[:] = sorted(
-                name for name in subdirectories
-                if here / name in targets or here / name in above
-                or (here / name not in ignored and not any(fnmatch(name, pattern) for pattern in NORECURSE)))
-            found.extend(here / name for name in sorted(names)
-                         if fnmatch(name, PYTHON_FILES) and (here / name not in ignored or here / name in targets))
-    return [path for path in dict.fromkeys(found) if path not in deselected]
 
 
 def partition(files, weights, count=SHARD_COUNT):
@@ -138,14 +101,11 @@ def plan(config):
     ignored = [(here / path).resolve() for path in config.getoption("ignore") or ()]
     # --deselect takes rootdir-relative test IDs; a whole file's ID leaves the file out.
     deselected = [(root / item).resolve() for item in config.getoption("deselect") or () if "::" not in item]
-    files = test_files([(here / arg).resolve() for arg in config.args], ignored, deselected)
-    names = []
-    for file in files:
-        try:
-            names.append(file.relative_to(root).as_posix())
-        except ValueError:
-            raise pytest.UsageError(f"{file} is outside the rootdir") from None
-    names = sorted(names)
+    try:
+        names = relative_names(test_files([(here / arg).resolve() for arg in config.args], ignored, deselected),
+                               root)
+    except ValueError as error:
+        raise pytest.UsageError(str(error)) from None
     manifest = json.loads(Path(config.getoption("backend_durations")).read_text())
     count = config.getoption("backend_shard_count")
     try:
@@ -223,7 +183,7 @@ class ShardRun:
         if report.failed:
             self.collection_failed = True
         elif ("::" not in report.nodeid and report.nodeid.endswith(".py")
-              and not report.nodeid.endswith("__init__.py")):
+              and report.nodeid.rsplit("/", 1)[-1] != "__init__.py"):
             self.modules.add(report.nodeid)
 
     def pytest_runtest_logreport(self, report):
@@ -322,9 +282,10 @@ def refresh(run_id, directory, output):
         if durations.keys() & timings.keys():
             raise ValueError("duplicate timing nodes")
         durations.update(timings)
-    needs = {name: {"result": "success"} for name in REQUIRED_JOBS}
-    # Proves the receipts' files are the run's complete file list, exactly once.
-    check_gate(needs, receipts, run["headSha"])
+    # The receipts must agree with each other, each file once. Whether they are
+    # the commit's complete file list is the gate's proof; the manifest only
+    # schedules, and a file it misses still runs at the default weight.
+    check_receipts(receipts, run["headSha"], list(range(1, SHARD_COUNT + 1)), "all", None)
     validate_durations(durations)
     files = sorted(file for receipt in receipts for file in receipt["files"])
     seconds = file_seconds(durations, files)

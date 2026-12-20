@@ -73,7 +73,8 @@ def gate(receipt, shards):
     others = [{**receipt, "shard": i, "files": files, "modules": bs.digest(files), "count": len(files),
                "failed": [], "rerun_passed": [], "crashed": [], "worker_crashes": 0}
               for i, files in enumerate(shards, 1) if i != receipt["shard"]]
-    return check_gate({job: {"result": "success"} for job in REQUIRED_JOBS}, [receipt, *others], "integration-head")
+    return check_gate({job: {"result": "success"} for job in REQUIRED_JOBS}, [receipt, *others], "integration-head",
+                      expected=sorted(file for files in shards for file in files))
 
 
 @pytest.mark.timeout(NESTED_XDIST_TIMEOUT)

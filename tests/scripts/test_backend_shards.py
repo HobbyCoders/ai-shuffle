@@ -10,7 +10,8 @@ import pytest
 import yaml
 
 from scripts.ci import backend_shards as bs
-from scripts.ci.backend_gate import SHARD_WORKERS, check_gate
+from scripts.ci import backend_gate as gate
+from scripts.ci.backend_gate import REQUIRED_JOBS, SHARD_WORKERS, check_gate
 
 ROOT = Path(__file__).resolve().parents[2]
 # Tests that start nested two-worker pytest runs. The policy step runs
@@ -46,21 +47,28 @@ def run_shard(tmp_path, manifest, index, output, *targets, workers=2):
 def test_failed_tests_leave_a_receipt_naming_them_and_other_faults_leave_none(tmp_path):
     # A complete run whose only fault is failed tests keeps its evidence, for
     # scripts/ci/backend_shard_run.py's one rerun; a collection error does not.
-    manifest, shards = shard_fixture(tmp_path)
+    # Sixteen equal files make two per shard, so test_f3.py has a partner.
+    manifest, shards = shard_fixture(tmp_path, files=16)
     index = next(i for i, shard in enumerate(shards, 1) if "test_f3.py" in shard)
+    partner = next(file for file in shards[index - 1] if file != "test_f3.py")
     result = run_shard(tmp_path, manifest, index, tmp_path / "failed")
     assert result.returncode == 1, result.stdout + result.stderr
     receipt = json.loads((tmp_path / "failed" / "receipt.json").read_text())
     assert receipt["failed"] == ["test_f3.py::test_value[1]"]
     # Only this shard's files were collected, and the receipt says which.
-    assert receipt["files"] == shards[index - 1] and receipt["count"] == 2 * len(shards[index - 1])
-    assert receipt["workers"] == 2 and receipt["total"] == 10 and receipt["modules"] == bs.digest(receipt["files"])
-    assert "rerun_passed" not in receipt
-    # A collection error in this shard's own file leaves no receipt.
-    (tmp_path / "test_f3.py").write_text("import not_a_module_anywhere\n\ndef test_x():\n    pass\n")
+    assert receipt["files"] == shards[index - 1] == sorted(["test_f3.py", partner])
+    assert receipt["count"] == 4 and receipt["workers"] == 2 and receipt["total"] == 16
+    assert receipt["modules"] == bs.digest(receipt["files"]) and "rerun_passed" not in receipt
+    # A collection error in the other file of this shard: test_f3.py still
+    # collects and runs, both workers agree on the smaller collection and
+    # pytest still exits TESTS_FAILED, but there is no receipt.
+    (tmp_path / partner).write_text("import not_a_module_anywhere\n\ndef test_x():\n    pass\n")
     result = run_shard(tmp_path, manifest, index, tmp_path / "partial")
-    assert result.returncode != 0, result.stdout + result.stderr
+    assert result.returncode == 1, result.stdout + result.stderr
     assert not (tmp_path / "partial" / "receipt.json").exists()
+    # Nothing collects: each worker fails inside the shard plugin. xdist can
+    # end that run as an internal error or as a failed run (both were seen):
+    # it is never a pass, and it never leaves a receipt.
     (tmp_path / "test_f3.py").write_text("def test_x(:\n")
     result = run_shard(tmp_path, manifest, index, tmp_path / "broken")
     assert result.returncode != 0, result.stdout + result.stderr
@@ -86,16 +94,21 @@ def test_every_file_runs_in_exactly_one_shard_and_the_gate_proves_it(tmp_path):
     assert files == sorted(["test_new.py", "test_nothing.py", *(f"test_f{i}.py" for i in range(9))])
     assert sorted(ran) == sorted({*(f"test_f{i}.py::test_value[{v}]" for i in range(9) if i != 3 for v in (0, 1)),
                                   "test_f3.py::test_value", "test_new.py::test_new"})
-    # The gate takes these receipts (with CI's worker count) and refuses any
-    # set that leaves a file out.
-    needs = {name: {"result": "success"} for name in bs.REQUIRED_JOBS}
+    # The gate takes these receipts (with CI's worker count) against the
+    # tree's own file list and refuses any set that leaves a file out.
+    needs = {name: {"result": "success"} for name in REQUIRED_JOBS}
     full = [{**receipt, "workers": SHARD_WORKERS} for receipt in receipts]
-    assert check_gate(needs, full, "integration-head") is True
+    tree = gate.relative_names(gate.test_files([tmp_path]), tmp_path)
+    assert tree == files and check_gate(needs, full, "integration-head", expected=tree) is True
     gap = [dict(receipt) for receipt in full]
     gap[0]["files"] = gap[0]["files"][1:]
     gap[0]["modules"] = bs.digest(gap[0]["files"])
     with pytest.raises(ValueError):
-        check_gate(needs, gap, "integration-head")
+        check_gate(needs, gap, "integration-head", expected=tree)
+    # Shards that all agreed on a smaller universe (every one of them missed
+    # the same file) are still short of what the commit holds.
+    with pytest.raises(ValueError, match="did not run the tested commit's test files"):
+        check_gate(needs, full, "integration-head", expected=sorted([*tree, "test_unseen.py"]))
 
 
 @pytest.mark.timeout(NESTED_XDIST_TIMEOUT)
@@ -168,13 +181,13 @@ def test_ignore_never_drops_a_target_as_pytest_never_does(tmp_path):
 
 
 def test_no_collection_rule_the_shards_do_not_mirror():
-    # backend_shards.test_files mirrors pytest's defaults; a new rule would
+    # backend_gate.test_files mirrors pytest's defaults; a new rule would
     # make it disagree with pytest about which files a target holds.
     import configparser
     ini = configparser.ConfigParser()
     ini.read(ROOT / "pytest.ini")
     options = dict(ini["pytest"])
-    assert options.get("python_files") == bs.PYTHON_FILES
+    assert options.get("python_files") == gate.PYTHON_FILES
     assert not {"norecursedirs", "collect_imported_tests"} & options.keys()
     for conftest in (ROOT / "tests").rglob("conftest.py"):
         text = conftest.read_text(encoding="utf-8")

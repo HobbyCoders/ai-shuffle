@@ -213,7 +213,10 @@ PostgreSQL safety always run in full.
   or writes one, even when it runs every test. Losing a map only makes pull
   requests run every test, so nothing about saving it can fail a run:
   `backend-map` and the shards' upload of their records may fail
-  (`continue-on-error`); the test receipts may not.
+  (`continue-on-error`); the test receipts may not. `backend-map` does not wait
+  for the gate, so before it merges it runs the gate's own file check
+  (`backend_gate.py --files-only`): the shards must have run every test file of
+  the commit, each once, or no map is published.
 - A pull request diffs from the commit the map was recorded on to its own merge
   commit, so what main changed since the map is chosen too, and picks the test
   files that ran a changed function (the rules are in the script's docstring).
@@ -249,7 +252,9 @@ PostgreSQL safety always run in full.
 - When no shard test can reach the change, no shard runs (`none`).
 - `scripts/ci/backend_gate.py` checks one receipt from each chosen shard, each
   naming the same selection and shard count; only a pull request may choose
-  fewer than every test. Main runs every test after the merge and gates the
+  fewer than every test. For a selection it recomputes the chooser's `files-`
+  digest over the files the receipts ran, so shards started with fewer files
+  than were chosen fail the gate even when they agree with each other. Main runs every test after the merge and gates the
   nightly, so a test the map missed fails there, before anything ships.
 
 The file lists are what makes a skip safe, and they have limits:
@@ -503,7 +508,7 @@ four desktop shards, not the separate stable-release portability matrix.
 | full preflight security | `supply-chain` → offline secret scan and identical report-only dependency audit, including source-publisher |
 | android-app (SDK optional) | Explicitly not covered by the reference Linux attestation; remains separate `android.yml` Gradle/native checks |
 
-Additional existing gates are required too: Windows desktop (three shards),
+Additional existing gates are required too: Windows desktop (four shards),
 real browser workspace (three cases + smoke), container lifecycle/buyer install,
 Windows identity, desktop-source protocol checks and, when their files changed,
 the two Android emulator suites. `CI` runs unless
@@ -631,8 +636,15 @@ recorded seconds per file and narrow pytest's arguments to their own part. Each
 worker proves it collected exactly those files, every one without error (a file
 with no test counts), and workers must agree on the list and the split.
 Controllers also verify executed node IDs, then upload per-shard receipts (with
-the shard's file list), timings and JUnit; the gate proves the receipts' files
-are the complete list, each file in exactly one shard. Before this, every
+the shard's file list), timings and JUnit. The gate never takes the shards'
+word for what the complete list is: for a full run it lists the test files
+itself, from its own checkout, which must be the tested commit with `tests/`
+unmodified, using the shard step's own targets, `--ignore` and `--deselect`
+(`FULL_TARGETS`, `IGNORED` and `DESELECTED` in `backend_gate.py`;
+`tests/scripts/test_backend_gate.py` fails if the step says otherwise), and the
+receipts' files must be exactly that list, each file in exactly one shard. A
+directory it cannot read, a directory symlink (pytest would follow one) or a
+test file that is not a regular file fails the list instead of shortening it. Before this, every
 process of every shard collected the whole suite (80-117 s before a hosted
 shard's first test) and then deselected seven eighths of it; collecting only
 its own files about halved a shard's time to its first test in a local
@@ -713,7 +725,8 @@ The stable `Backend tests` gate uses `if: always()` and depends on all shards,
 contracts, security and PostgreSQL. `scripts/ci/backend_gate.py` requires every
 dependency to succeed and all eight successful shard receipts. Failed, cancelled, missing or
 skipped jobs, missing/duplicate receipts, inconsistent collection/partition
-digests, incomplete counts and failed tests without a recorded passing rerun all
+digests, receipts whose files are not the tested commit's test files (or, for a
+pull request's selection, not the chosen files), incomplete counts and failed tests without a recorded passing rerun all
 fail closed. No classifier output can approve
 a skipped job.
 
