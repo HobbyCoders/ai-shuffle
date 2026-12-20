@@ -150,7 +150,7 @@ async def rows(timeout: float | None = None, *, fresh: bool = False) -> list[dic
             synced = [row for row in result if row["placement_device_id"] == peer_id]
             return await control.panel_read("watches", peer_id, fetch, revision=synced,
                                             max_age=PEER_LIST_MAX_AGE_SECONDS)
-        except control.RunnerUnreachable:
+        except control.RunnerUnreachable:  # maybe-applied: a read
             return None  # keep this peer's synced rows
 
     # Ask the peers at once; apply their answers in directory order. Any other
