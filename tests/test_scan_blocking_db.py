@@ -209,3 +209,31 @@ def test_rebound_decoder_reports_the_actual_sync_query_call():
     )
     assert findings == [{"file": "rebinding.py", "line": 5,
                          "call": "parse_jsonb()", "handler": "handler"}]
+
+
+@pytest.mark.parametrize(("imports", "call", "expected"), [
+    ("from app.db import watches as store", "any(store.budget_paused(r) for r in rows)", []),
+    ("from app.db.watches import budget_paused", "budget_paused(row)", []),
+    ("from app.db import watches as store", "store.resume_budget_paused('w')", ["store.resume_budget_paused"]),
+    ("from app.db import watches as store", "store.list_watches()", ["store.list_watches"]),
+    ("from app.db.turns import get_turn as budget_paused", "budget_paused('t')", ["budget_paused()"]),
+])
+def test_only_the_pure_budget_pause_check_is_exempt(imports, call, expected):
+    source = f"{imports}\n\nasync def handler(rows, row):\n    {call}\n"
+    assert _calls(source) == expected
+
+
+@pytest.mark.parametrize(("row", "expected"), [
+    ({"status": "paused", "reason": "Daily budget reached (including reserved in-flight cost)"}, True),
+    ({"status": "active", "reason": "Daily budget reached (including reserved in-flight cost)"}, False),
+    ({"status": "paused", "reason": "Paused by you"}, False),
+    ({"status": "paused"}, False),
+])
+def test_actual_budget_pause_check_is_pure(row, expected, monkeypatch):
+    from app.db import base, watches
+
+    def no_db(*args, **kwargs):
+        pytest.fail("the exempt budget pause check must not access the database")
+    monkeypatch.setattr(base, "get_db", no_db)
+    monkeypatch.setattr(watches, "get_db", no_db)
+    assert watches.budget_paused(row) is expected
