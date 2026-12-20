@@ -15,7 +15,8 @@
  *   latency, so it is kept and played in full, in order, at normal speed. The
  *   ring holds about 87 s for this.
  *
- * Only a late backlog is cut: audio held up by a main-thread stall, a network
+ * Continuous streams may shed surplus digital silence during long pauses.
+ * Only a late speech backlog is cut: audio held up by a main-thread stall, a network
  * hiccup or a suspended page and then released at once. The player tells the
  * two apart by comparing the audio received since the reply started (or last
  * ran dry) with the time since then. Audio ahead of that clock arrived early
@@ -48,6 +49,7 @@ class VoicePlayback extends AudioWorkletProcessor {
   this.ring = new Float32Array(CAPACITY);
   this.written = 0; // input samples ever written
   this.read = 0; // fractional read position, in input samples
+  this.quietFrom = 0; // start of the uninterrupted run of exact zeros
   this.state = 'idle'; // idle | buffering | playing | starved
   this.waited = 0; // output frames spent buffering
   this.starved = 0; // output frames since the buffer ran dry
@@ -61,7 +63,7 @@ class VoicePlayback extends AudioWorkletProcessor {
   this.port.onmessage = event => {
    if (event.data?.type === 'pcm') this.push(new Int16Array(event.data.pcm));
    else if (event.data?.type === 'clear') {
-    this.read = this.written; this.state = 'idle'; this.waited = 0; this.starved = 0;
+    this.quietFrom = this.read = this.written; this.state = 'idle'; this.waited = 0; this.starved = 0;
     this.speaking = false; this.port.postMessage({ type: 'speaking', active: false });
    }
   };
@@ -77,7 +79,9 @@ class VoicePlayback extends AudioWorkletProcessor {
   if (pcm.length > MAX_DEPTH) pcm = pcm.subarray(pcm.length - MAX_DEPTH);
   // The clock restarts with each reply and each time playback ran dry: a
   // clump that arrives after a gap is judged on its own pace.
-  if (this.state === 'idle' || this.state === 'starved') { this.replyAt = this.clock; this.replyReceived = 0; }
+  if (this.state === 'idle' || this.state === 'starved') {
+   this.replyAt = this.clock; this.replyReceived = 0; this.quietFrom = this.written;
+  }
   this.replyReceived += pcm.length;
   const lead = this.lead();
   this.maxLead = Math.max(this.maxLead, lead);
@@ -88,7 +92,19 @@ class VoicePlayback extends AudioWorkletProcessor {
    const drop = Math.max(0, this.depth() - keep);
    this.read += drop; this.droppedMs += drop * 1000 / INPUT_RATE;
   }
-  for (let i = 0; i < pcm.length; i++) this.ring[(this.written + i) & MASK] = pcm[i] / 32768;
+  // WebRTC keeps sending silence between replies. After a stall the queue
+  // can stay above target for the rest of the call. Catch up only after a
+  // long pause has played AND the entire remaining queue is digital silence.
+  // Keep the jitter reserve and leave large provider bursts alone.
+  if (this.state === 'playing' && this.read - this.quietFrom >= ms(UNDERRUN_GAP_MS)
+      && this.depth() > this.target + ms(40) && this.depth() <= ms(1000)) {
+   this.read += Math.floor(this.depth() - this.target);
+   this.quietFrom = this.read;
+  }
+  for (let i = 0; i < pcm.length; i++) {
+   if (pcm[i] !== 0) this.quietFrom = this.written + i + 1;
+   this.ring[(this.written + i) & MASK] = pcm[i] / 32768;
+  }
   this.written += pcm.length;
   this.maxDepth = Math.max(this.maxDepth, this.depth());
   if (this.state === 'idle') { this.state = 'buffering'; this.waited = 0; }

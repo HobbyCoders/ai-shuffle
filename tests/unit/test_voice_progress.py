@@ -488,6 +488,22 @@ def _long_reply():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("end", ["turn.completed", "turn.parked"])
+async def test_short_live_reply_and_closing_question_share_one_append(end):
+    send = AsyncMock()
+    progress = voice_progress.VoiceProgress("s", send)
+    reply = "The repair passed the checks, but the update isn’t installed yet. Should I install it on the second device too?"
+    for row in recorded({"type": "chunk", "content": reply}):
+        progress.consume(row)
+    progress.consume(event(end))
+    await progress.flush(force=True)
+    (note,) = _spoken(send)
+    assert note["content"].startswith(voice_progress.SPOKEN_NOTE_PREFIX)
+    assert note["content"].endswith(reply)
+    assert len(note["content"].encode()) <= voice_progress.MAX_NOTE_BYTES
+
+
+@pytest.mark.asyncio
 async def test_a_long_result_reaches_gpt_live_in_appends_it_accepts():
     send = AsyncMock()
     p = voice_progress.VoiceProgress("s", send)

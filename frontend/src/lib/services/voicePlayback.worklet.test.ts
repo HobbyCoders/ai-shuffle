@@ -63,6 +63,27 @@ describe('voice playback worklet', () => {
   expect(p.messages('speaking')).toEqual([{ type: 'speaking', active: true }, { type: 'speaking', active: false }]);
  });
 
+ it('sheds excess queued silence after a stall, never the end of the previous reply', () => {
+  const p = player(96000);
+  // A continuous WebRTC track keeps sending 20 ms frames between replies.
+  const frames = Array.from({ length: 160 }, (_, k) => frame(
+   k < 20 ? 8000 : k === 22 || k === 62 ? 1 : k >= 120 ? 4000 : 0, 20));
+  // A 400 ms stall: the end of the first reply lands in the catch-up burst.
+  const arrivals = frames.map((_, k) => k < 16 ? k * 20 : Math.max(720, k * 20));
+  const { out } = deliver(p, frames, arrivals, 3800);
+  const played = out.filter((_, i) => i % 4 === 0).map(v => v * 32768);
+  expect(played.filter(v => v === 8000)).toHaveLength(400 * 24);
+  // Even a one-bit sound queued beyond 600 ms of zeros blocks the trim.
+  const quietSounds = played.flatMap((v, i) => v === 1 ? [i] : []);
+  expect(quietSounds).toHaveLength(40 * 24);
+  expect(quietSounds[20 * 24] - quietSounds[0]).toBe(800 * 24);
+  expect(played.filter(v => v === 4000)).toHaveLength(800 * 24);
+  const lag = played.indexOf(4000) - 120 * 480;
+  expect(p.node.underruns).toBe(1);
+  expect(lag).toBeGreaterThanOrEqual(p.node.target - 480);
+  expect(lag).toBeLessThanOrEqual(p.node.target);
+ });
+
  it.each([48000, 44100, 16000])('plays 24 kHz speech at the right speed on a %i Hz device', rate => {
   const p = player(rate);
   p.push(frame(8000, 500));

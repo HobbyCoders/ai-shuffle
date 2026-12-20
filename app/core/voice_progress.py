@@ -58,13 +58,12 @@ ROW_CHECK_INTERVAL = 5.0
 # The caller has not heard the reply, even when the voice already acknowledged
 # the request: an acknowledgement ("Added.") must never stand in for it, and the
 # voice must not add claims of its own ("It'll ship with the next batch", #768).
-RESULT_NOTE = ("Done, and the caller has not heard this reply. Tell every point now in the first person: "
-               "the outcome, what changed, what they must do, any question or next step. Never shorten it to "
-               "an acknowledgement; add nothing it does not say. Your reply: ")
-MILESTONE_NOTE = ("A milestone; you now wait on background work (a review, CI or a job), and the caller has not "
-                  "heard this reply. Tell every point now in the first person, with any question or next step "
-                  "and what you wait on. Never shorten it to an acknowledgement; add nothing it does not say. "
-                  "Your reply so far: ")
+# Keep the framing short so a conversational reply and its closing question
+# fit together in a single Live append, including the quoted-data label.
+RESULT_NOTE = ("Tell the caller the result briefly in first person, not just an acknowledgement. "
+               "Keep any caveat, required action or question. Add nothing. Your reply: ")
+MILESTONE_NOTE = ("Briefly say in first person what changed and what you are waiting for. "
+                  "Keep any caveat, required action or question. Add nothing. Your reply so far: ")
 # Interim text from a turn that is still running. Framed as unfinished, so the
 # voice never tells the caller a passing remark as the conclusion (#732).
 PROGRESS_NOTE = ("What you are doing now, still unfinished and not a result. If the caller asks, say in your "
@@ -114,7 +113,7 @@ def note_kind(content: str) -> str:
     return "other"
 
 
-# A chat turn's final reply is read to the caller in full, up to this many
+# The voice gets the full reply to draw on, up to this many
 # UTF-8 bytes of speakable text: several short paragraphs. Longer replies keep
 # their opening and their closing question, and point to the chat for the rest.
 SPEECH_MAX_BYTES = 1600
