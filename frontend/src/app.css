@@ -770,7 +770,12 @@ select option {
 	box-shadow: var(--shadow-m);
 }
 
-/* Markdown prose styling (Studio Noir body metrics) */
+/* Markdown prose styling (Studio Noir body metrics)
+   The opt-out guard below is written `.not-prose *`, never
+   `[class~="not-prose"] *`. Both match the same elements, but Chromium keys a
+   class-attribute selector to every class change: toggling any class on any
+   element then restyles that element's whole subtree (a 1,480-turn rail cost a
+   full restyle per scroll). css-style-invalidation.test.ts pins this. */
 .prose {
 	color: var(--foreground);
 	max-width: 100%;
@@ -781,17 +786,17 @@ select option {
 	word-wrap: break-word;
 }
 
-.prose :where(p):not(:where([class~="not-prose"] *)) {
+.prose :where(p):not(:where(.not-prose *)) {
 	margin-top: 0;
 	margin-bottom: 12px;
 }
 
-.prose :where(p):last-child:not(:where([class~="not-prose"] *)) {
+.prose :where(p):last-child:not(:where(.not-prose *)) {
 	margin-bottom: 0;
 }
 
 /* Inline code pill — never applies inside <pre> */
-.prose :where(:not(pre) > code):not(:where([class~="not-prose"] *)) {
+.prose :where(:not(pre) > code):not(:where(.not-prose *)) {
 	font-family: var(--font-mono);
 	font-weight: 400;
 	font-size: 0.9em;
@@ -813,7 +818,7 @@ select option {
    only when it is wider than the whole column wraps inside the same chip. It
    never clips under an overflow-hidden ancestor. The tighter line-height keeps
    the box (with its padding) inside the paragraph's line, as an inline chip. */
-.prose :where(:not(pre) > code.code-short):not(:where([class~="not-prose"] *)) {
+.prose :where(:not(pre) > code.code-short):not(:where(.not-prose *)) {
 	display: inline-block;
 	max-width: 100%;
 	line-height: 1.4;
@@ -821,7 +826,7 @@ select option {
 	overflow-wrap: anywhere;
 }
 
-.prose :where(pre code):not(:where([class~="not-prose"] *)) {
+.prose :where(pre code):not(:where(.not-prose *)) {
 	font-family: var(--font-mono);
 	font-size: inherit;
 	padding: 0;
@@ -829,7 +834,7 @@ select option {
 	border: none;
 }
 
-.prose :where(a):not(:where([class~="not-prose"] *)) {
+.prose :where(a):not(:where(.not-prose *)) {
 	color: var(--primary);
 	font-weight: 500;
 	text-decoration: underline;
@@ -837,11 +842,11 @@ select option {
 	text-underline-offset: 2px;
 }
 
-.prose :where(a):not(:where([class~="not-prose"] *)):hover {
+.prose :where(a):not(:where(.not-prose *)):hover {
 	opacity: 0.8;
 }
 
-.prose :where(ul):not(:where([class~="not-prose"] *)) {
+.prose :where(ul):not(:where(.not-prose *)) {
 	margin-top: 0;
 	margin-bottom: 12px;
 	padding-left: 18px;
@@ -849,7 +854,7 @@ select option {
 	list-style-position: outside;
 }
 
-.prose :where(ol):not(:where([class~="not-prose"] *)) {
+.prose :where(ol):not(:where(.not-prose *)) {
 	margin-top: 0;
 	margin-bottom: 12px;
 	padding-left: 18px;
@@ -857,51 +862,51 @@ select option {
 	list-style-position: outside;
 }
 
-.prose :where(li):not(:where([class~="not-prose"] *)) {
+.prose :where(li):not(:where(.not-prose *)) {
 	margin-top: 0;
 	margin-bottom: 5px;
 	display: list-item;
 }
 
-.prose :where(li):not(:where([class~="not-prose"] *))::marker {
+.prose :where(li):not(:where(.not-prose *))::marker {
 	color: var(--subtle-foreground);
 }
 
-.prose :where(li > p):not(:where([class~="not-prose"] *)) {
+.prose :where(li > p):not(:where(.not-prose *)) {
 	margin-top: 0;
 	margin-bottom: 0;
 	display: inline;
 }
 
-.prose :where(h1):not(:where([class~="not-prose"] *)) {
+.prose :where(h1):not(:where(.not-prose *)) {
 	font-size: 1.5rem;
 	font-weight: 700;
 	margin-top: 1.5rem;
 	margin-bottom: 1rem;
 }
 
-.prose :where(h2):not(:where([class~="not-prose"] *)) {
+.prose :where(h2):not(:where(.not-prose *)) {
 	font-size: 1.25rem;
 	font-weight: 700;
 	margin-top: 1.25rem;
 	margin-bottom: 0.75rem;
 }
 
-.prose :where(h3):not(:where([class~="not-prose"] *)) {
+.prose :where(h3):not(:where(.not-prose *)) {
 	font-size: 1.125rem;
 	font-weight: 700;
 	margin-top: 1rem;
 	margin-bottom: 0.5rem;
 }
 
-.prose :where(h4):not(:where([class~="not-prose"] *)) {
+.prose :where(h4):not(:where(.not-prose *)) {
 	font-size: 1rem;
 	font-weight: 700;
 	margin-top: 0.75rem;
 	margin-bottom: 0.5rem;
 }
 
-.prose :where(blockquote):not(:where([class~="not-prose"] *)) {
+.prose :where(blockquote):not(:where(.not-prose *)) {
 	border-left: 4px solid var(--primary);
 	padding-left: 1rem;
 	font-style: italic;
@@ -913,7 +918,7 @@ select option {
 }
 
 /* Table wrapper for horizontal scrolling on mobile */
-.prose :where(table):not(:where([class~="not-prose"] *)) {
+.prose :where(table):not(:where(.not-prose *)) {
 	display: block;
 	width: 100%;
 	overflow-x: auto;
@@ -922,14 +927,14 @@ select option {
 	margin-bottom: 1rem;
 }
 
-.prose :where(table):not(:where([class~="not-prose"] *)) tbody,
-.prose :where(table):not(:where([class~="not-prose"] *)) thead {
+.prose :where(table):not(:where(.not-prose *)) tbody,
+.prose :where(table):not(:where(.not-prose *)) thead {
 	display: table;
 	width: 100%;
 	border-collapse: collapse;
 }
 
-.prose :where(th):not(:where([class~="not-prose"] *)) {
+.prose :where(th):not(:where(.not-prose *)) {
 	border: 1px solid var(--border);
 	padding: 0.5rem 0.75rem;
 	background-color: var(--muted);
@@ -938,20 +943,20 @@ select option {
 	white-space: nowrap;
 }
 
-.prose :where(td):not(:where([class~="not-prose"] *)) {
+.prose :where(td):not(:where(.not-prose *)) {
 	border: 1px solid var(--border);
 	padding: 0.5rem 0.75rem;
 }
 
-.prose :where(tr):not(:where([class~="not-prose"] *)):hover {
+.prose :where(tr):not(:where(.not-prose *)):hover {
 	background-color: color-mix(in oklch, var(--muted) 30%, transparent);
 }
 
-.prose :where(strong):not(:where([class~="not-prose"] *)) {
+.prose :where(strong):not(:where(.not-prose *)) {
 	font-weight: 600;
 }
 
-.prose :where(em):not(:where([class~="not-prose"] *)) {
+.prose :where(em):not(:where(.not-prose *)) {
 	font-style: italic;
 }
 

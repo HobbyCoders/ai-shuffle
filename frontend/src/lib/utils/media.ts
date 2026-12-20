@@ -105,6 +105,30 @@ export function embedKind(type: 'image' | 'link', href: string): MediaKind | nul
 	return kind === 'video' || kind === 'audio' ? kind : null;
 }
 
+// What marked does to a link or definition href before `embedKind` reads it:
+// trims it, drops `<…>` brackets and removes backslash escapes (it decodes no
+// HTML entities). An autolink only prefixes `http://` or `mailto:`, and marked
+// expands tabs on indented list continuation lines. So without a backslash,
+// each hint below (the `data:` prefix, the generated-media route, the
+// extension) that an href contains is also spelled contiguously in the raw
+// text: trimming, `<…>` removal, the autolink scheme prefix and tab expansion
+// neither create nor split one. A backslash can split a hint (`generated\-videos`,
+// `data\:video`), so any backslash means "lex it". `%` covers the
+// percent-decoding `extOf` applies to a path or `?path=`.
+const LINK_MEDIA_HINT = new RegExp(
+	String.raw`\\|%|data:(?:video|audio)/|/api/generated-(?:videos|audio)/|\.(?:${[...VIDEO_EXTS, ...AUDIO_EXTS].join('|')})`,
+	'i'
+);
+
+/**
+ * Whether markdown `text` can hold a token `embedKind` classifies: any image
+ * (`![`), or a link whose href could name video or audio. A cheap superset that
+ * lets callers skip lexing prose that embeds nothing; true only means "lex it".
+ */
+export function mayHoldMediaEmbed(text: string): boolean {
+	return text.includes('![') || LINK_MEDIA_HINT.test(text);
+}
+
 /**
  * The file name a media URL points at, or null when it names none:
  * `/api/.../by-path?path=.../name.ext` or `/api/.../name.ext`.

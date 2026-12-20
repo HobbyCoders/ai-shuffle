@@ -738,10 +738,13 @@ function insertAgentPost(state, msg, seq) {
   return next;
 }
 function withoutMessages(state, drop) {
-  const messages = [];
+  const first = state.messages.findIndex(drop);
+  if (first < 0) return state;
+  const messages = state.messages.slice(0, first);
   let messageOriginSeq = state.messageOriginSeq;
-  for (const m of state.messages) {
-    if (!drop(m)) {
+  for (let i = first; i < state.messages.length; i++) {
+    const m = state.messages[i];
+    if (i !== first && !drop(m)) {
       messages.push(m);
       continue;
     }
@@ -1629,7 +1632,7 @@ function reduceInternal(state, event, observe) {
       const absorbedCard = launchToolUseId ? next.messages.find((m) => m.type === "subagent" && m.toolId === launchToolUseId) : void 0;
       next = withoutMessages(
         next,
-        (m) => m.type === "tool_use" && !isSwarmTool(m.toolName ?? "") && (m.toolId === taskId || !!launchToolUseId && m.toolId === launchToolUseId) || !!absorbedCard && m.id === absorbedCard.id
+        (m) => m.type === "tool_use" && (m.toolId === taskId || !!launchToolUseId && m.toolId === launchToolUseId) && !isSwarmTool(m.toolName ?? "") || !!absorbedCard && m.id === absorbedCard.id
       );
       if (absorbedCard && next.speculativelySettledCardIds.includes(absorbedCard.id)) {
         next = {
@@ -2455,7 +2458,7 @@ function materializeProjection(body, records, epoch, runtime) {
 }
 
 // scripts/transcript-reducer-node.ts
-var REDUCER_FINGERPRINT = "9b53da494948415e2e33b1ee8077624c009dabd72fbf7b99ff5a044c09d73a23";
+var REDUCER_FINGERPRINT = "40d223f04d0346da0f462ed4821572d961be0b15b33f87afafd4b1fc463d8670";
 var RPC_VERSION = 1;
 var MAX_PACKET_BYTES = 24 * 1024 * 1024;
 function dispatch(method, params) {
