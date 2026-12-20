@@ -225,6 +225,7 @@ def _translate_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
         out.append(
             {
                 "type": "function",
+                **({"strict": False} if tool.get("strict") is False else {}),
                 "name": tool.get("name"),
                 "description": tool.get("description", ""),
                 "parameters": tool.get(

@@ -106,6 +106,7 @@ class Lease:
         self.checkpoint = {}
         self.mark = None
         self.need_view = False
+        self.feed = None
 
     def takeover(self, revision: int) -> None:
         """On the call loop, never on a Windows hook thread. Keep speech live."""
@@ -186,6 +187,7 @@ class Permit:
         self.call = call
         self.revision = revision
         self.heard_revision = None
+        self.observed_revision = None
         self._caption_block = None
 
     def guide(self, args: dict, mark=None) -> None:
@@ -229,6 +231,7 @@ class Permit:
     def observed(self) -> None:
         with _lock:
             if not self.paused:
+                self.observed_revision = self.revision
                 self.call.need_view = False
 
     def caption(self, index: int | None, delta: str) -> None:
