@@ -506,6 +506,7 @@ def create_session(
     is_worker: bool = False,
     target_instance_id: Optional[str] = None,
     project_v2_id: Optional[str] = None,
+    branch: Optional[str] = None,
     voice_config: Optional[Dict[str, Any]] = None,
     work_session: Optional[Mapping[str, str]] = None,
     _conn=None,
@@ -531,6 +532,8 @@ def create_session(
         automation_id: Automation that created this session (NULL = user/API session)
         project_v2_id: Optional origin-keyed project. Stamped at create so a
             remote-only compose is a DIRECT resolver hit on the first send.
+        branch: Logical V2 branch. Bind at insert so even the first post-commit
+            publication sees the checkout, never a session in the base folder.
         is_active: Whether the session starts in the Active group (user-initiated
             sessions are created active; imported/background ones are not)
         provider_id: Explicit model_providers binding for this session. When
@@ -679,6 +682,9 @@ def create_session(
         owner_device_id = None
     columns = ["id", "profile_id", "project_id", "project_v2_id", "title", "api_user_id", "parent_session_id", "fork_point_message_index", "worktree_id", "worktree_branch", "worktree_path", "automation_id", "instance_id", "owner_device_id", "is_active", "v2_stream", "created_at", "updated_at", "provider_id", "model", "effort", "permission_mode", "permission_ceiling", "context_window", "fast", "speed", "mode", "hidden", "is_worker"]
     params = [session_id, profile_id, project_id, project_v2_id, title, api_user_id, parent_session_id, fork_point_message_index, worktree_id, worktree_branch, worktree_path, automation_id, instance_id, owner_device_id, is_active, True, now, now, resolved_provider_id, selected_model, selected_effort, selected_permission_mode, selected_permission_ceiling, selected_context_window, selected_fast, selected_speed, resolved_mode, hidden, bool(is_worker)]
+    if branch is not None:
+        columns.append("branch")
+        params.append(branch)
     if voice_config is not None:
         columns.append("voice_config")
         params.append(json.dumps(voice_config))

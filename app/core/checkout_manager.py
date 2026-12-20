@@ -1007,10 +1007,10 @@ def _ensure_branch_checkout(
                 if latest and latest.get("status") == "active":
                     checkouts_db.set_checkout_status(latest["id"], "incomplete")
             else:
-                # Finish post-add validation before another resolver can adopt
-                # this path and intentionally edit its now-published checkout.
+                # add_worktree already validated the index and files under this
+                # lock. Check branch identity now, then revalidate on publication
+                # after provisioning (which runs outside the lock).
                 _require_branch_binding(dest_str, branch)
-                _require_complete_checkout(dest_str)
     if not success:
         # Keep write-ahead evidence, including the recorded row's incomplete
         # status. New failures have no row and also require validation on reuse.
