@@ -608,6 +608,19 @@ def _github_auth_fresh(cached: Optional[tuple], now: float) -> bool:
     return (now - cached[1]) < ttl
 
 
+def _publish_github_auth(value: bool, generation: int) -> bool:
+    """Store a probe's answer unless a newer one landed since the probe began
+    (``generation`` is the one read before it ran). Publishing advances the
+    generation, so a probe that started earlier and finishes later is dropped."""
+    global _github_auth_cache, _github_auth_generation
+    with _github_auth_lock:
+        if _github_auth_generation != generation:
+            return False
+        _github_auth_generation += 1
+        _github_auth_cache = (bool(value), time.monotonic())
+        return True
+
+
 def _start_github_auth_refresh(probe: Optional[Callable[[], bool]]) -> threading.Event:
     """Run one ``gh auth status`` in a daemon thread; joins a refresh in flight."""
     global _github_auth_refresh
@@ -619,16 +632,15 @@ def _start_github_auth_refresh(probe: Optional[Callable[[], bool]]) -> threading
         generation = _github_auth_generation
 
     def run() -> None:
-        global _github_auth_cache, _github_auth_refresh
+        global _github_auth_refresh
 
         try:
             value = bool((probe or auth_service.is_github_authenticated)())
         except Exception:  # noqa: BLE001 — the probe already maps failure to False
             logger.debug("gh auth refresh failed", exc_info=True)
             value = False
+        _publish_github_auth(value, generation)
         with _github_auth_lock:
-            if _github_auth_generation == generation:
-                _github_auth_cache = (value, time.monotonic())
             _github_auth_refresh = None
         done.set()
 
@@ -668,29 +680,31 @@ def is_github_authenticated_cached(
     This is a **blocking** call on a miss (``gh auth status``, 10s timeout) —
     async callers must run it in a thread.
 
-    ``stale_ok`` (the per-turn prompt builder) answers an expired entry with
-    its last value and refreshes it in the background, so a turn never waits
-    for gh once anything is cached; the turn after the refresh sees the new
-    answer. With nothing cached it waits for one refresh, joining any
-    prefetch already running. A first-hand answer from the login, logout or
-    status endpoints still lands at once. Not for decisions that need the
-    current state: only the prompt's "# GitHub" section reads it.
+    ``stale_ok`` (the per-turn prompt builder) answers an expired *True* with
+    that value and refreshes it in the background: signed in is the slow
+    probe (``gh auth status`` validates the token, about 0.3 s), and the turn
+    after the refresh sees the new answer. An expired False, like an empty
+    cache, waits for one refresh as before, joining any prefetch already
+    running: that probe is cheap (tens of ms signed out, no process at all
+    without gh), and a new chat must not freeze a stale "not connected" into
+    its prompt after a sign-in outside the app. A first-hand answer from the
+    login, logout or status endpoints still lands at once. Not for decisions
+    that need the current state: only the prompt's "# GitHub" section reads it.
     """
-    global _github_auth_cache
-
-    now = time.monotonic()
     cached = _github_auth_cache
-    if _github_auth_fresh(cached, now):
+    if _github_auth_fresh(cached, time.monotonic()):
         return cached[0]
     if stale_ok and _github_auth_background():
         pending = _start_github_auth_refresh(probe)
-        if cached is not None:
-            return cached[0]
+        if cached is not None and cached[0]:
+            return True
         pending.wait(12.0)  # gh's own timeout is 10 s
         cached = _github_auth_cache
         return bool(cached and cached[0])
-    value = (probe or auth_service.is_github_authenticated)()
-    _github_auth_cache = (value, now)
+    with _github_auth_lock:
+        generation = _github_auth_generation
+    value = bool((probe or auth_service.is_github_authenticated)())
+    _publish_github_auth(value, generation)
     return value
 
 

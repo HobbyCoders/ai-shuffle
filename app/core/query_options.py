@@ -2545,10 +2545,15 @@ def build_options_from_profile(
     # raw git plumbing or asks the user for something gh would just answer.
     # Cached behind a TTL: the underlying check runs `gh auth status`, and a
     # subprocess per turn is not a price the prompt builder should pay. An
-    # expired answer is used while it refreshes in the background (turn entry
+    # expired True is used while it refreshes in the background (turn entry
     # starts that refresh): watch turns arrive past the TTL and each waited
-    # 0.7-1.4 s here for gh. Inert on the delegated leg, whose CLI already
-    # knows its own environment.
+    # 0.7-1.4 s here for gh. An expired False waits for the (cheap) probe, so a
+    # sign-in outside the app is not frozen out of a new chat's prompt; the
+    # pooled adapter keeps its first prompt for the session. The reverse case
+    # (signed out of gh outside the app while a stale True is served) is
+    # accepted: the 300 s positive TTL already allows it, the in-app sign-out
+    # updates the cache at once, and the section grants no permission. Inert
+    # on the delegated leg, whose CLI already knows its own environment.
     try:
         from app.core.auth import is_github_authenticated_cached
 
