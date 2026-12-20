@@ -1399,7 +1399,9 @@ class HarnessAdapter:
             if kind == "openai_responses" and app_session_id:
                 from app.core.pc_surface import DesktopSurface
 
-                native_ctx.extra["primary_turn_surface"] = DesktopSurface(app_session_id, self._engine)
+                native_ctx.extra["primary_turn_surface"] = DesktopSurface(
+                    app_session_id, self._engine, instructions=options.extra.get("pc_instructions"),
+                )
                 self._engine.media_context = media_source(
                     self._engine, app_session_id, options.extra.get("profile_id"),
                     options.extra.get("provider_id"),
@@ -1597,6 +1599,9 @@ class HarnessAdapter:
             opts.extra["one_shot"] = True
         if getattr(sdk_options, "aih_automatic_workflows", False):
             opts.extra["automatic_workflows"] = True
+        pc_instructions = getattr(sdk_options, "aih_pc_instructions", None)
+        if isinstance(pc_instructions, str):
+            opts.extra["pc_instructions"] = pc_instructions
         profile_id = getattr(sdk_options, "aih_profile_id", None)
         if profile_id:
             opts.extra["profile_id"] = profile_id

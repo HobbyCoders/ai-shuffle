@@ -109,6 +109,8 @@ class ComputerStream(voice_stream.VoiceStream):
     def revoke_control(self):
         super().revoke_control()
         self.feed.close()
+        if self.lease is not None:
+            self.lease.feed = None
         self._stop_playback()
         self.clips.clear()
         self.anchor = None
@@ -215,6 +217,7 @@ class ComputerStream(voice_stream.VoiceStream):
         watcher = safety.Takeover(self.lease, asyncio.get_running_loop())
         try:
             watcher.start()
+            self.lease.feed = self.feed
             async with asyncio.timeout(self.max_seconds):
                 self.connected = True
                 await self.emit({"type": "ready", "model": DIRECT_MODEL, "sample_rate": 24000})
@@ -277,11 +280,19 @@ def media_source(engine, session_id, profile_id, provider_id):
             call.failed.set()
             return []
         from fluid.audio import MAX_CLIPS
-        from fluid.messages import Audio, Text
+        from fluid.messages import Audio, Image, Text, ToolResultBlock
 
         frames = []
         if engine.registry.get(_SCREENSHOT) and engine._tool_wired(_SCREENSHOT):
-            frames = await call.feed.take()
+            # The action result already contains a mapped frame. Don't replay
+            # the preceding seconds of the same screen after it. Keep sampling
+            # during inference and keep audio gated by the same fresh feed.
+            history = getattr(request, "messages", None)
+            mapped = (permit.observed_revision == revision and history and any(
+                isinstance(b, ToolResultBlock) and any(isinstance(x, Image) for x in b.content)
+                for b in history[-1].content
+            ))
+            frames = await call.feed.take(mapped=mapped)
         if not valid():
             return []
         # Reserve space for the current request and the task that started

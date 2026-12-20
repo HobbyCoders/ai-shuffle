@@ -1506,6 +1506,12 @@ def build_options_from_profile(
         if override_append:
             final_system_prompt += "\n\n" + override_append
 
+    # Keep the exact boundary between the selected chat persona and the
+    # app-owned blocks appended below. A desktop turn can use its own persona
+    # on a pooled session without losing the owner's or host's restrictions.
+    profile_prefix = (final_system_prompt.get("append", "") if isinstance(final_system_prompt, dict)
+                      else final_system_prompt).strip()
+
     # SDK AgentDefinitions are retired: the CLI's native Task/Agent/Workflow
     # tools are banned on the delegated leg (harness_adapter passes
     # --disallowed-tools), so ``agents_dict`` is permanently None.
@@ -2526,6 +2532,12 @@ def build_options_from_profile(
     options.aih_worker_run = _is_worker_run(session_id)
     _build_part("worker_run")
     options.aih_profile_id = profile.get("id")
+    if computer_use_enabled and "computer-use" in mcp_servers_dict:
+        from app.core.pc_surface import host_instructions
+
+        options.aih_pc_instructions = host_instructions(
+            final_system_prompt, profile_prefix, security_instructions, override_append,
+        )
     options.aih_assistant_proactive = assistant_proactive
     options.aih_assistant_scope = assistant_scope
     # Durable turn provenance must also survive SDK option rebuilding.

@@ -218,6 +218,98 @@ async def test_guidance_follows_crop_and_clears_on_action_or_stop(pc, direct, ca
     assert not pc.mouse.press.called
 
 
+async def test_direct_automatic_view_uses_next_recorded_frame(pc, direct, call, monkeypatch):
+    import asyncio
+    import base64
+    import io
+    import sys
+    import time
+
+    from PIL import Image
+    from app.core import desktop_feed as video
+
+    stream = SimpleNamespace(lease=call.lease.call, session_id="test", connected=True,
+                             started=time.monotonic(), buffer=b"")
+    source = stream.lease.feed = video.DesktopFeed(stream, None)
+    monkeypatch.setattr(video, "_allowed", lambda *args: True)
+    device = sys.modules["mss"].mss
+    original = device.grab
+
+    def grab(self, region):
+        raw = original(self, region)
+        raw.raw = bytes([0, 0, len(pc.captures) % 256, 255]) * raw.width * raw.height
+        return raw
+
+    monkeypatch.setattr(device, "grab", grab)
+    await source.sample()
+    sampler = asyncio.create_task(source.run())
+    try:
+        response = await direct({"app": "Notepad", "actions": []})
+        shot = last_result(response)
+        assert shot["source"] == "desktop_feed" and shot["window_id"] == 101
+        image = next(item for item in response["content"] if item["type"] == "image")
+        with Image.open(io.BytesIO(base64.b64decode(image["data"]))) as pixels:
+            assert pixels.getpixel((2, 2))[0] > 1  # not the pre-action sample
+            assert pixels.width == shot["virtual_width"]
+        click = {"action": "left_click", "coordinate": [20, 20], "screenshot_id": shot["screenshot_id"]}
+        assert last_result(await direct({"actions": [click]}))["source"] == "desktop_feed"
+        assert all(c["width"] == 200 for c in pc.captures)  # no extra window grabs
+        secondary = last_result(await direct({"app": "Microsoft Edge", "actions": []}))
+        assert secondary["display"] == 2 and "source" not in secondary
+    finally:
+        source.close()
+        await asyncio.wait_for(sampler, 2)
+
+
+async def test_slow_recording_falls_back_to_one_checked_window_grab(pc, direct, call, monkeypatch):
+    from app.core import desktop_feed as video
+
+    # The recorder is open but busy: no producer can answer this ticket.
+    stream = SimpleNamespace(lease=call.lease.call, session_id="test", connected=True)
+    source = stream.lease.feed = video.DesktopFeed(stream, None)
+    monkeypatch.setattr(video, "PERIOD", 0.01)
+    monkeypatch.setattr(video, "_allowed", lambda *args: True)
+    step = {"action": "type", "text": "x"}
+    result = await direct({"app": "Notepad", "actions": [step]})
+    assert not result.get("isError")
+    shot = last_result(result)
+    assert shot["window_id"] == 101 and "source" not in shot
+    assert len(pc.captures) == 1 and pc.captures[0]["width"] == 100
+    assert source._pending is None
+    pc.keyboard.type.assert_called_once_with("x")
+
+    monkeypatch.setattr(video, "_allowed", lambda *args: False)
+    assert (await direct({"actions": []}))["isError"]
+
+    def ended(*args):
+        source.close()
+        return True
+
+    monkeypatch.setattr(video, "_allowed", ended)
+    assert (await direct({"actions": []}))["isError"]
+    assert len(pc.captures) == 1
+
+
+async def test_direct_does_not_reuse_a_stopped_recording(pc, direct, call):
+    from app.core.desktop_feed import DesktopFeed
+
+    source = call.lease.call.feed = DesktopFeed(SimpleNamespace(), None)
+    source.close()
+    result = await direct({"app": "Notepad", "actions": []})
+    assert result["isError"] and "STALE_OBSERVATION" in str(result)
+    assert not pc.captures
+
+
+async def test_direct_zoom_redundant_window_must_match_shot(pc, direct, call):
+    shot = last_result(await direct({"app": "Notepad", "actions": []}))
+    args = {"region": [10, 8, 25, 20], "screenshot_id": shot["screenshot_id"]}
+    zoom = pc.tools["zoom"]
+    for window in (101, 0):
+        assert not (await zoom(args | {"window_id": window})).get("isError")
+    assert (await zoom(args | {"window_id": 202}))["isError"]
+    assert (await zoom(args | {"window_id": 101, "screenshot_id": "expired"}))["isError"]
+
+
 async def test_stop_before_enter_or_click_then_type(pc, direct, call):
     shot = last_result(await direct({"app": "Notepad", "actions": []}))
     write = {"action": "type", "text": "hello"}

@@ -959,8 +959,9 @@ def create_computer_use_server(
             return [_text_item({"success": True, "action": action})]
 
         if action == "screenshot":
+            feed = action_lease.call.feed if _direct_call(action_lease) else None
             if p.get("window_id") is None:
-                png, info = mgr.capture()
+                png, info = mgr.capture(feed=feed)
                 pinned["window"] = None
                 _record(action)
                 inputs.check()
@@ -973,7 +974,7 @@ def create_computer_use_server(
             crop = window_crop(geo, win.bounds)
             if crop is None:
                 raise ActionError("INVALID_ARGUMENT", "that window is not on any display")
-            png, info = mgr.capture(crop, window=win)
+            png, info = mgr.capture(crop, window=win, feed=feed)
             info["occluded_by"] = windows.occluders(win, windows.list_windows(action_displays))
             _pin(win, action)
             inputs.check()
@@ -982,6 +983,11 @@ def create_computer_use_server(
                                 "cursor": _cursor_payload()}), _img_item(png)]
         if action == "zoom":
             has_region, has_window = p.get("region") is not None, p.get("window_id") is not None
+            if has_region and has_window and _direct_call(action_lease) and p.get("screenshot_id"):
+                # A padded window slot must not retarget a frame-relative zoom.
+                mapped = mgr.mapped_geometry(p["screenshot_id"])
+                if p["window_id"] in (0, mapped.get("window_id")):
+                    has_window = False
             if has_region == has_window:
                 raise ActionError("INVALID_ARGUMENT", "zoom takes either region or window_id")
             if has_region:
