@@ -218,22 +218,19 @@
 	const workMs = $derived(sessionWorkMs(session, now, counting, lastActivity));
 	// The clock answers the question the row's state raises. A chat that is
 	// running says how long this stretch of work (or this park on background
-	// work) has run. A chat blocked on a prompt has no stretch open, so it says
-	// how long it has waited, and never the lifetime total in a turn's place. A
-	// chat at rest says how long ago it last did anything, with "ago", so no
-	// one reads a duration as an age. A chat that asked in prose has ended its
-	// turn, so it is at rest too.
+	// work) has run. Every other chat says how long ago it last did anything,
+	// with "ago", so no one reads a duration as an age: a chat at rest, one
+	// that asked in prose and so ended its turn, and one blocked on a prompt,
+	// which has no stretch open and no recorded start for its wait. The
+	// lifetime total never stands in a turn's place.
 	const clockRuns = $derived(counting && status !== 'await');
 	const segmentMs = $derived(clockRuns ? sessionSegmentMs(session, now) : null);
 	const restMs = $derived(Math.max(0, now - lastActivity));
-	const timer = $derived(
-		!clockRuns ? formatAgo(restMs) : segmentMs === null ? formatRowTime(restMs, false) : formatRowTime(segmentMs, ticking)
-	);
+	const timer = $derived(segmentMs === null ? formatAgo(restMs) : formatRowTime(segmentMs, ticking));
 	const timerTitle = $derived.by(() => {
 		const total = `total working time ${formatExactElapsed(workMs)}`;
 		if (segmentMs !== null) return `Running for ${formatExactElapsed(segmentMs)} · ${total}`;
 		const age = formatAge(restMs);
-		if (clockRuns) return `${attention ? 'Waiting' : 'No activity'} for ${age === 'now' ? 'a moment' : age} · ${total}`;
 		return `Last activity ${age === 'now' ? 'just now' : `${age} ago`} · ${total}`;
 	});
 	const title = $derived(session.title?.trim() || 'Untitled');

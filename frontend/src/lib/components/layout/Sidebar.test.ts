@@ -1215,6 +1215,22 @@ describe('Sidebar background work', () => {
 		expect(localStorage.getItem('aihub_sidebarUnreadResults')).toBeNull();
 	});
 
+	it('does not mark a result that arrived while the list was closed and unmounted', async () => {
+		// A narrow window: the list is unmounted while the user watches the chat.
+		const parked = session('parked', 'Parked chat', 'visible-project', true, false, { parked_task_kind: 'agent' });
+		mocks.sessions.set([parked]);
+		const first = render(Sidebar, { props: sidebarProps });
+		expect(said('Parked chat')).toBe('Agents running');
+		first.unmount();
+
+		// It finishes in front of them, then they go back to another chat and reopen the list.
+		mocks.sessions.set([{ ...parked, parked_task_kind: null }]);
+		render(Sidebar, { props: sidebarProps });
+		await tick();
+		expect(said('Parked chat')).not.toBe('New reply');
+		expect(localStorage.getItem('aihub_sidebarUnreadResults')).toBeNull();
+	});
+
 	it.each(['permission', 'question'] as const)('prioritizes %s attention over durable Monitor work', async (kind) => {
 		mocks.sessions.set([session('monitor', 'Monitor chat', 'visible-project', true, false, { has_running_tasks: true, parked_task_kind: null })]);
 		mocks.backgroundPermissions.set(new Map([['monitor', { count: 1, kind }]]));

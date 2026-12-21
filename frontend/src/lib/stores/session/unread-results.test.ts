@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { SessionCardStatus } from '$lib/components/layout/session-card-data';
-import { observeResults, resetUnreadResultsForTest, seeResult, unreadResults } from './unread-results';
+import { observeResults, resetUnreadResultsForTest, seeResult, stopObservingResults, unreadResults } from './unread-results';
 
 const KEY = 'aihub_sidebarUnreadResults';
 const row = (id: string, status: SessionCardStatus, active = true) => ({ id, status, active });
@@ -171,5 +171,14 @@ describe('unread results', () => {
 		const before = unreadResults.current;
 		seeResult('a');
 		expect(unreadResults.current).toBe(before);
+	});
+
+	it('forgets what was running when the list stops watching, and keeps its marks', () => {
+		observeResults([row('a', 'working'), row('b', 'working')], null, 1);
+		observeResults([row('a', 'done'), row('b', 'working')], null, 2);
+		stopObservingResults();
+		// b finished unwatched, perhaps in front of the user: no mark for it.
+		observeResults([row('a', 'done'), row('b', 'done')], null, 3);
+		expect(marked()).toEqual(['a']);
 	});
 });

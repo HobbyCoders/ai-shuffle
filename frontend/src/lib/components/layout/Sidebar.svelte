@@ -159,7 +159,7 @@
 		WORKLOAD_KEYS,
 		type SessionCardStatus
 	} from './session-card-data';
-	import { observeResults, seeResult, unreadResults } from '$lib/stores/session/unread-results';
+	import { observeResults, seeResult, stopObservingResults, unreadResults } from '$lib/stores/session/unread-results';
 
 	interface Props {
 		isAdmin?: boolean;
@@ -267,6 +267,7 @@
 		if (tickTimer) clearInterval(tickTimer);
 		if (prRefreshTimer) clearTimeout(prRefreshTimer);
 		keepOnly(openChatId);
+		stopObservingResults();
 	});
 
 	// ---------------------------------------------------------------- data

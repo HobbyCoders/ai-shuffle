@@ -20,6 +20,8 @@
 	import type { ViewType } from '$lib/stores/layout.svelte';
 	import { PanelLeft } from 'lucide-svelte';
 	import { backToChats } from '$lib/services/session-navigation';
+	import { activeSession } from '$lib/stores/active-session';
+	import { seeResult } from '$lib/stores/session/unread-results';
 	import MainPanel from './MainPanel.svelte';
 	import Sidebar from './Sidebar.svelte';
 	import { broadcastDialog } from '$lib/stores/broadcast-dialog.svelte';
@@ -110,6 +112,15 @@
 		}
 	});
 
+	// A chat on screen is read, however the user got to it (Back, the palette)
+	// and whether or not the list is mounted to notice: a narrow window
+	// unmounts the list when it closes.
+	let docVisible = $state(typeof document === 'undefined' || document.visibilityState === 'visible');
+	$effect(() => {
+		const id = $activeSession.sessionId;
+		if (id && docVisible && !viewOwnsPanel($activeView?.type)) seeResult(id);
+	});
+
 	/** Every rail destination owns the same resizable column; Chats is preserved behind it. */
 	const panelOwned = $derived(rail && viewOwnsPanel($activeView?.type));
 	/** Names the hidden list on its reopen control, so a narrow window that
@@ -159,6 +170,8 @@
 		onOpenSpotlight: onOpenSpotlight ? () => { onOpenSpotlight?.(); closeFloatingSidebar(); } : undefined
 	});
 </script>
+
+<svelte:document onvisibilitychange={() => (docVisible = document.visibilityState === 'visible')} />
 
 <div class="app-shell" class:narrow class:with-rail={rail}>
 	<a class="skip-link" href="#main-content" onclick={skipToMain}>Skip to main content</a>

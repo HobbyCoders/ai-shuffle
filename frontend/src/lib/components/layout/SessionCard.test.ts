@@ -353,20 +353,21 @@ describe('SessionCard actions', () => {
 		expect(timerOf(container)?.getAttribute('title')).toBe('Running for 2m 00s · total working time 1h 02m 00s');
 	});
 
-	it('says how long a chat blocked on a prompt has waited, never the lifetime total', async () => {
+	it('says when a chat blocked on a prompt last did anything, never the lifetime total', async () => {
 		// An hour banked earlier. The server banks the turn and clears its start
-		// while the user decides; the prompt went up at 12:05, a minute ago.
+		// while the user decides; nothing records when the prompt went up, so
+		// the row gives its last activity (12:05, a minute ago) and calls it that.
 		const { container, rerender } = renderCard(
 			{ work_ms: 3_720_000, work_started_at: null },
 			{ status: 'needs_permission' }
 		);
-		expect(timerOf(container)?.textContent).toBe('1m');
-		expect(timerOf(container)?.getAttribute('title')).toBe('Waiting for 1m · total working time 1h 02m 00s');
+		expect(timerOf(container)?.textContent).toBe('1m ago');
+		expect(timerOf(container)?.getAttribute('title')).toBe('Last activity 1m ago · total working time 1h 02m 00s');
 
-		// A running row with no start says how long since it last did anything.
+		// So does a running row that carries no start.
 		await rerender({ status: 'parked' } as never);
-		expect(timerOf(container)?.textContent).toBe('1m');
-		expect(timerOf(container)?.getAttribute('title')).toBe('No activity for 1m · total working time 1h 02m 00s');
+		expect(timerOf(container)?.textContent).toBe('1m ago');
+		expect(timerOf(container)?.getAttribute('title')).toBe('Last activity 1m ago · total working time 1h 02m 00s');
 
 		// A wake turn starts: the clock follows that turn.
 		await rerender({

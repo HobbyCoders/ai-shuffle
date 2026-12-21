@@ -120,7 +120,16 @@ export function observeResults(rows: Iterable<ResultObservation>, seenId: string
 	save(next);
 }
 
-/** The user opened this chat: its result is read, whatever the list shows. */
+/**
+ * The list stopped watching (a narrow window closed it). What it last saw
+ * running may finish in front of the user before it looks again, so nothing
+ * it remembered may turn into a mark: forget the phases, keep the marks.
+ */
+export function stopObservingResults(): void {
+	_phases.clear();
+}
+
+/** This chat is on screen: its result is read, whatever the list shows. */
 export function seeResult(id: string): void {
 	if (!_store.current.has(id)) return;
 	const next = new Map(_store.current);
