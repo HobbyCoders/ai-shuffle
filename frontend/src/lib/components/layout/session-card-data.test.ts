@@ -44,6 +44,15 @@ import {
 	RUNTIME_STATUS_WORDS,
 	runtimeStatusWord,
 	STATUS_LABELS,
+	formatAgo,
+	parkedWord,
+	rowState,
+	sessionSegmentMs,
+	shortBranch,
+	workloadCounts,
+	workloadKey,
+	workloadSummary,
+	type SessionCardStatus,
 } from './session-card-data';
 import { needsYouTurnIds } from '$lib/utils/transcript-navigation';
 
@@ -497,6 +506,131 @@ describe('runtime status words', () => {
 		expect(sidebarGroup('has_question', false)).toBe('settled');
 		expect(sidebarGroup('await', false)).toBe('settled');
 		expect(sidebarGroup('idle', false)).toBe('settled');
+	});
+});
+
+describe('the state word a row prints', () => {
+	it('names what a parked chat is running, and only what the row says', () => {
+		expect(parkedWord('agent')).toBe('Agents running');
+		expect(parkedWord('shell')).toBe('Command running');
+		// An older worker or a mirror sends no kind, or one this build does not know.
+		expect(parkedWord(null)).toBe('Background work');
+		expect(parkedWord(undefined)).toBe('Background work');
+		expect(parkedWord('watch')).toBe('Background work');
+	});
+
+	it('gives every state in force a word and a tone', () => {
+		expect(rowState('working')).toEqual({ word: 'Working', tone: 'live' });
+		expect(rowState('working', { compacting: true })).toEqual({ word: 'Compacting', tone: 'live' });
+		expect(rowState('queued')).toEqual({ word: 'Queued', tone: 'live' });
+		expect(rowState('parked', { parkedKind: 'shell' })).toEqual({ word: 'Command running', tone: 'live' });
+		expect(rowState('needs_permission')).toEqual({ word: 'Needs permission', tone: 'warn' });
+		expect(rowState('has_question')).toEqual({ word: 'Question', tone: 'warn' });
+		expect(rowState('await')).toEqual({ word: 'Awaiting reply', tone: 'warn' });
+		expect(rowState('failed')).toEqual({ word: 'Failed', tone: 'danger' });
+		expect(rowState('offline')).toEqual({ word: 'Offline', tone: 'muted' });
+		expect(rowState('stopped')).toEqual({ word: 'Stopped', tone: 'muted' });
+		expect(rowState('unknown')).toEqual({ word: 'Status unknown', tone: 'muted' });
+	});
+
+	it('says Done only for a chat that worked, and New reply only for a finished one', () => {
+		for (const status of ['done', 'pr', 'pr_merged'] as const) {
+			expect(rowState(status)).toBeNull();
+			expect(rowState(status, { worked: true })).toEqual({ word: 'Done', tone: 'muted' });
+			expect(rowState(status, { worked: true, unread: true })).toEqual({ word: 'New reply', tone: 'fresh' });
+		}
+		// A stale mark never overrides a state still in force.
+		expect(rowState('working', { unread: true })?.word).toBe('Working');
+		expect(rowState('failed', { unread: true })?.word).toBe('Failed');
+		expect(rowState('idle', { unread: true, worked: true })).toBeNull();
+	});
+
+	it('keeps a settled row quiet about how it ended, not about a state in force', () => {
+		const settled = { settled: true, worked: true, unread: true };
+		for (const status of ['done', 'pr', 'pr_merged', 'stopped', 'unknown', 'idle'] as const) {
+			expect(rowState(status, settled)).toBeNull();
+		}
+		expect(rowState('working', settled)?.word).toBe('Working');
+		expect(rowState('failed', settled)?.word).toBe('Failed');
+		expect(rowState('offline', settled)?.word).toBe('Offline');
+	});
+});
+
+describe('the workload summary', () => {
+	const row = (id: string, status: SessionCardStatus) => ({ session: { id }, status });
+
+	it('puts each chat under the count its own status names', () => {
+		expect(workloadKey('needs_permission')).toBe('needs');
+		expect(workloadKey('has_question')).toBe('needs');
+		expect(workloadKey('await')).toBe('needs');
+		// A failed chat waits on the user, as in the Needs you lane.
+		expect(workloadKey('failed')).toBe('needs');
+		expect(workloadKey('working')).toBe('working');
+		expect(workloadKey('parked')).toBe('background');
+		expect(workloadKey('queued')).toBe('background');
+		expect(workloadKey('done', true)).toBe('fresh');
+		expect(workloadKey('pr', true)).toBe('fresh');
+		expect(workloadKey('pr_merged', true)).toBe('fresh');
+		// At rest and read, or not finished: no count.
+		expect(workloadKey('done')).toBeNull();
+		expect(workloadKey('stopped', true)).toBeNull();
+		expect(workloadKey('offline', true)).toBeNull();
+		expect(workloadKey('idle', true)).toBeNull();
+		// A running chat with a stale mark counts once, as running.
+		expect(workloadKey('working', true)).toBe('working');
+	});
+
+	it('counts chats, and reads the marks from a set or a map', () => {
+		const rows = [
+			row('a', 'needs_permission'),
+			row('b', 'failed'),
+			row('c', 'working'),
+			row('d', 'parked'),
+			row('e', 'queued'),
+			row('f', 'done'),
+			row('g', 'pr'),
+			row('h', 'idle'),
+		];
+		const expected = { needs: 2, working: 1, background: 2, fresh: 1 };
+		expect(workloadCounts(rows, new Set(['g', 'h', 'c']))).toEqual(expected);
+		expect(workloadCounts(rows, new Map([['g', 1], ['h', 2], ['c', 3]]))).toEqual(expected);
+		expect(workloadCounts([], new Set())).toEqual({ needs: 0, working: 0, background: 0, fresh: 0 });
+	});
+
+	it('reads the counts as one sentence, skipping the zeroes', () => {
+		expect(workloadSummary({ needs: 2, working: 3, background: 0, fresh: 1 })).toBe('2 need you, 3 working, 1 new');
+		expect(workloadSummary({ needs: 1, working: 0, background: 1, fresh: 0 })).toBe('1 needs you, 1 waiting');
+		// A queued chat runs nothing in the background: the word is true of it too.
+		expect(workloadSummary(workloadCounts([row('q', 'queued')], new Set()))).toBe('1 waiting');
+		expect(workloadSummary({ needs: 0, working: 0, background: 0, fresh: 0 })).toBeNull();
+	});
+});
+
+describe('the row clock and branch', () => {
+	const now = Date.parse('2026-10-01T12:10:00Z');
+
+	it('measures the open segment from its start, and has none without a start', () => {
+		expect(sessionSegmentMs(session({ work_ms: 600_000, work_started_at: '2026-10-01T12:08:00Z' }), now)).toBe(120_000);
+		expect(sessionSegmentMs(session({ work_ms: 600_000, work_started_at: null }), now)).toBeNull();
+		expect(sessionSegmentMs(session({ work_ms: 600_000 }), now)).toBeNull();
+		// A start ahead of this clock reads as zero, never negative.
+		expect(sessionSegmentMs(session({ work_started_at: '2026-10-01T12:11:00Z' }), now)).toBe(0);
+	});
+
+	it('says how long ago, so an age is never read as a duration', () => {
+		expect(formatAgo(5_000)).toBe('now');
+		expect(formatAgo(12 * 60_000)).toBe('12m ago');
+		expect(formatAgo(3 * 3_600_000)).toBe('3h ago');
+	});
+
+	it('drops only the prefix every branch carries', () => {
+		expect(shortBranch('feat/side-panel-states')).toBe('side-panel-states');
+		expect(shortBranch('fix/row-clock')).toBe('row-clock');
+		expect(shortBranch('chore/nightly')).toBe('nightly');
+		expect(shortBranch('main')).toBe('main');
+		expect(shortBranch('release/public-1')).toBe('release/public-1');
+		expect(shortBranch('feat/')).toBe('feat/');
+		expect(shortBranch('wip/feat/x')).toBe('wip/feat/x');
 	});
 });
 

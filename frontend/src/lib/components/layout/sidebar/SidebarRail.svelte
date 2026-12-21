@@ -41,6 +41,10 @@
 		chatsOn?: boolean;
 		/** Always there, so the icons below it never jump between screens. */
 		onChats?: () => void;
+		/** What the chats are doing, for when the list is out of sight: how many
+		 *  need the user, whether any is running, whether a result is unopened.
+		 *  `summary` says it in words ("2 need you, 3 working"), null when quiet. */
+		chatsBadge?: { needs: number; live: boolean; fresh: boolean; summary: string | null } | null;
 		/** Global desktop controls, above More and outside the page/Chats column. */
 		controls?: Snippet<[rail: boolean]>;
 	}
@@ -59,10 +63,12 @@
 		onCustomize,
 		chatsOn = false,
 		onChats,
+		chatsBadge = null,
 		controls
 	}: Props = $props();
 
 	const iconSize = $derived(phone ? 20 : 18);
+	const chatsLabel = $derived(chatsBadge?.summary ? `Chats: ${chatsBadge.summary}` : 'Chats');
 
 	const LONG_PRESS_MS = 520;
 	let pressing = $state<string | null>(null);
@@ -118,12 +124,25 @@
 			class:on={chatsOn}
 			type="button"
 			aria-label="Chats"
+			aria-describedby={chatsBadge?.summary ? 'rail-chats-workload' : undefined}
 			aria-current={chatsOn ? 'page' : undefined}
 			onclick={onChats}
 		>
-			<span class="r-ic"><MessagesSquare size={iconSize} strokeWidth={1.75} /></span>
+			<span class="r-ic">
+				<MessagesSquare size={iconSize} strokeWidth={1.75} />
+				<!-- One mark, the most pressing: a count that needs the user, else a
+				     dot while chats run, else a bar for a result nobody has opened. -->
+				{#if chatsBadge && chatsBadge.needs > 0}
+					<span class="r-badge needs" aria-hidden="true">{chatsBadge.needs > 9 ? '9+' : chatsBadge.needs}</span>
+				{:else if chatsBadge?.live}
+					<span class="r-badge live" aria-hidden="true"></span>
+				{:else if chatsBadge?.fresh}
+					<span class="r-badge fresh" aria-hidden="true"></span>
+				{/if}
+			</span>
 			{#if phone}<span class="r-lbl" aria-hidden="true">Chats</span>{/if}
-			<span class="tip" aria-hidden="true">Chats</span>
+			<span class="tip" aria-hidden="true">{chatsLabel}</span>
+			{#if chatsBadge?.summary}<span id="rail-chats-workload" class="sr-only">{chatsBadge.summary}</span>{/if}
 		</button>
 	{/if}
 	<span class="r-sep" aria-hidden="true"></span>
@@ -248,7 +267,55 @@
 		-webkit-touch-callout: none;
 		user-select: none;
 	}
-	.r-ic { display: grid; place-items: center; }
+	.r-ic { position: relative; display: grid; place-items: center; }
+	/* The Chats mark sits on the icon's corner, ringed in the rail's own colour
+	   so it reads over the icon. Shapes match the list: a count in amber needs
+	   the user, a dot is running, a bar is a new result. */
+	.r-badge {
+		position: absolute;
+		top: -5px;
+		right: -7px;
+		box-shadow: 0 0 0 2px var(--sidebar);
+		forced-color-adjust: none;
+	}
+	.r-badge.needs {
+		min-width: 15px;
+		height: 15px;
+		padding: 0 4px;
+		border-radius: 8px;
+		background: var(--warning);
+		color: var(--warning-foreground);
+		font-size: 10px;
+		font-weight: 700;
+		line-height: 15px;
+		font-variant-numeric: tabular-nums;
+		text-align: center;
+	}
+	.r-badge.live {
+		top: -2px;
+		right: -3px;
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		background: var(--primary);
+		animation: rail-ping 1.8s ease-in-out infinite;
+	}
+	.r-badge.fresh {
+		top: -3px;
+		right: -2px;
+		width: 3px;
+		height: 10px;
+		border-radius: 1.5px;
+		background: var(--primary);
+	}
+	.phone .r-badge { right: 4px; top: 0; }
+	@keyframes rail-ping {
+		0%, 100% { transform: scale(1); }
+		50% { transform: scale(0.72); }
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.r-badge.live { animation: none; }
+	}
 	.r-btn:hover { background: var(--row-hover); color: var(--sidebar-foreground); }
 	.r-btn.on,
 	.r-btn.open { background: var(--rail-selected); color: var(--foreground); }

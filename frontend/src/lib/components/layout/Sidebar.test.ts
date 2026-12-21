@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { vaultPending } from '$lib/stores/vault';
 import { _resetProseQuestions, observeLastUserMessage, rememberLeavingProseQuestion } from '$lib/stores/session/prose-questions';
+import { resetUnreadResultsForTest } from '$lib/stores/session/unread-results';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import type { PreferenceAdapter } from '$lib/services/preference-sync';
 import { sidebarGroups } from '$lib/stores/expansion-preferences';
@@ -384,6 +385,7 @@ beforeEach(() => {
 	layout.setSidebarOverlay(false);
 	mocks.activeView.set(null);
 	localStorage.clear();
+	resetUnreadResultsForTest();
 	mocks.adapters.get('sidebar_collapsed_groups')!.apply({ settled: false });
 	mocks.save.mockClear();
 	appMode.set('code');
@@ -772,18 +774,18 @@ describe('Sidebar Needs you lane', () => {
 		await tick();
 		expect(labels()).toEqual(['Active 1', 'Settled 1']);
 		expect(cardFrame('Active chat').textContent).toContain('Working');
-		expect(cardFrame('Active chat').textContent).not.toContain('Awaiting input');
+		expect(cardFrame('Active chat').textContent).not.toContain('Awaiting reply');
 
 		set({ messages: asked, pendingPermissions: [], pendingQuestions: [], isStreaming: false, optimisticStreaming: false });
 		await tick();
 		// The open chat says it is waiting, but does not change section under
 		// the user: it moves to Needs you once they leave it.
 		expect(labels()).toEqual(['Active 1', 'Settled 1']);
-		expect(cardFrame('Active chat').textContent).toContain('Awaiting input');
+		expect(cardFrame('Active chat').textContent).toContain('Awaiting reply');
 
 		set({ messages: asked, pendingPermissions: [], pendingQuestions: [{ request_id: 'q1' }] });
 		await tick();
-		expect(cardFrame('Active chat').textContent).toContain('Has question');
+		expect(cardFrame('Active chat').querySelector('.st.state')?.textContent).toBe('Question');
 
 		set({ messages: [...asked, { id: 'u2', role: 'user', content: 'Prod only' }], pendingPermissions: [], pendingQuestions: [] });
 		await tick();
@@ -802,7 +804,7 @@ describe('Sidebar Needs you lane', () => {
 		onTestFinished(_resetProseQuestions);
 		render(Sidebar, { props: sidebarProps });
 		expect(labels()).toEqual(['Needs you 1', 'Active 0', 'Settled 1']);
-		expect(cardFrame('Active chat').textContent).toContain('Awaiting input');
+		expect(cardFrame('Active chat').textContent).toContain('Awaiting reply');
 
 		mocks.sessions.set([
 			session('active', 'Active chat', 'visible-project', true, false, { work_started_at: '2026-10-11T00:00:00Z' }),
@@ -1172,47 +1174,109 @@ describe('A row the user is on keeps its section', () => {
 });
 
 describe('Sidebar background work', () => {
-	it('tracks concurrent Monitor sessions independently as Parked and shows Done when each completes', async () => {
+	// The row's state word, as printed at the start of line two.
+	const said = (title: string) => cardFrame(title).querySelector('.st.state')?.textContent ?? null;
+
+	it('tracks concurrent Monitor sessions independently and marks each result new when it completes', async () => {
 		const first = session('first', 'First monitor', 'visible-project', true, false, { has_running_tasks: true, parked_task_kind: null });
 		const second = session('second', 'Second monitor', 'visible-project', true, false, { has_running_tasks: true, parked_task_kind: null });
 		mocks.sessions.set([first, second]);
 		render(Sidebar, { props: sidebarProps });
-		expect(cardFrame('First monitor').textContent).toContain('Parked');
-		expect(cardFrame('Second monitor').textContent).toContain('Parked');
+		// No kind on the row: it says work runs, without guessing what.
+		expect(said('First monitor')).toBe('Background work');
+		expect(said('Second monitor')).toBe('Background work');
 		mocks.sessions.set([{ ...first, has_running_tasks: false }, second]);
 		await tick();
-		expect(cardFrame('First monitor').textContent).toContain('Done');
-		expect(cardFrame('Second monitor').textContent).toContain('Parked');
+		// Neither chat is open, so a result that lands is one nobody has seen.
+		expect(said('First monitor')).toBe('New reply');
+		expect(said('Second monitor')).toBe('Background work');
 		mocks.sessions.set([{ ...first, has_running_tasks: false }, { ...second, has_running_tasks: false }]);
 		await tick();
-		expect(cardFrame('Second monitor').textContent).toContain('Done');
-		expect(screen.queryByText('Parked')).toBeNull();
-		expect(screen.queryByText('Working')).toBeNull();
+		expect(said('Second monitor')).toBe('New reply');
+		expect(screen.queryByText('Background work')).toBeNull();
+	});
+
+	it('clears a new result when its chat is opened, and never marks the chat on screen', async () => {
+		const parked = session('parked', 'Parked chat', 'visible-project', true, false, { parked_task_kind: 'agent' });
+		const open = session('open', 'Open chat', 'visible-project', true, false, { parked_task_kind: 'agent' });
+		mocks.sessions.set([parked, open]);
+		mocks.activeSession.set({ sessionId: 'open', isStreaming: false, activeTasks: [] });
+		render(Sidebar, { props: sidebarProps });
+		mocks.sessions.set([{ ...parked, parked_task_kind: null }, { ...open, parked_task_kind: null }]);
+		await tick();
+		expect(said('Parked chat')).toBe('New reply');
+		expect(cardFrame('Parked chat').querySelector('.scard')?.classList.contains('fresh')).toBe(true);
+		expect(said('Open chat')).not.toBe('New reply');
+		expect(JSON.parse(localStorage.getItem('aihub_sidebarUnreadResults') ?? '{}')).toHaveProperty('parked');
+
+		mocks.activeSession.set({ sessionId: 'parked', isStreaming: false, activeTasks: [] });
+		await tick();
+		expect(said('Parked chat')).not.toBe('New reply');
+		expect(localStorage.getItem('aihub_sidebarUnreadResults')).toBeNull();
+	});
+
+	it('does not mark a result that arrived while the list was closed and unmounted', async () => {
+		// A narrow window: the list is unmounted while the user watches the chat.
+		const parked = session('parked', 'Parked chat', 'visible-project', true, false, { parked_task_kind: 'agent' });
+		mocks.sessions.set([parked]);
+		const first = render(Sidebar, { props: sidebarProps });
+		expect(said('Parked chat')).toBe('Agents running');
+		first.unmount();
+
+		// It finishes in front of them, then they go back to another chat and reopen the list.
+		mocks.sessions.set([{ ...parked, parked_task_kind: null }]);
+		render(Sidebar, { props: sidebarProps });
+		await tick();
+		expect(said('Parked chat')).not.toBe('New reply');
+		expect(localStorage.getItem('aihub_sidebarUnreadResults')).toBeNull();
 	});
 
 	it.each(['permission', 'question'] as const)('prioritizes %s attention over durable Monitor work', async (kind) => {
 		mocks.sessions.set([session('monitor', 'Monitor chat', 'visible-project', true, false, { has_running_tasks: true, parked_task_kind: null })]);
 		mocks.backgroundPermissions.set(new Map([['monitor', { count: 1, kind }]]));
 		render(Sidebar, { props: sidebarProps });
-		expect(cardFrame('Monitor chat').textContent).not.toContain('Parked');
-		expect(cardFrame('Monitor chat').textContent).not.toContain('Working');
-		expect(cardFrame('Monitor chat').textContent).toContain(kind === 'permission' ? 'Needs permission' : 'Has question');
+		expect(said('Monitor chat')).toBe(kind === 'permission' ? 'Needs permission' : 'Question');
 		mocks.backgroundPermissions.set(new Map());
 		await tick();
-		expect(cardFrame('Monitor chat').textContent).toContain('Parked');
+		expect(said('Monitor chat')).toBe('Background work');
 	});
 
-	it.each(['agent', 'shell'])('keeps an unopened parked %s session Parked until its marker clears', async (kind) => {
+	it.each([
+		['agent', 'Agents running'],
+		['shell', 'Command running'],
+	])('keeps an unopened parked %s session parked until its marker clears', async (kind, word) => {
 		const parked = session('parked', 'Parked chat', 'visible-project', true, false, { parked_task_kind: kind });
 		mocks.sessions.set([parked]);
 		render(Sidebar, { props: sidebarProps });
-		expect(cardFrame('Parked chat').textContent).toContain('Parked');
-		expect(cardFrame('Parked chat').textContent).not.toContain('Done');
+		expect(said('Parked chat')).toBe(word);
 
 		mocks.sessions.set([{ ...parked, parked_task_kind: null }]);
 		await tick();
-		expect(cardFrame('Parked chat').textContent).toContain('Done');
-		expect(cardFrame('Parked chat').textContent).not.toContain('Working');
+		expect(said('Parked chat')).toBe('New reply');
+	});
+
+	it('says what a folded project\'s chats are doing, and on the Chats icon', async () => {
+		const named = { project_name: 'Visible Project' };
+		mocks.sessions.set([
+			session('parked', 'Parked chat', 'visible-project', true, false, { ...named, parked_task_kind: 'agent' }),
+			session('asking', 'Asking chat', 'visible-project', true, false, named),
+			// A second project, so the lane draws project headers.
+			session('other', 'Other chat', 'hidden-project', true, false, { project_name: 'Hidden Project' }),
+		]);
+		mocks.backgroundPermissions.set(new Map([['asking', { count: 2, kind: 'permission' }]]));
+		render(Sidebar, { props: sidebarProps });
+		await tick();
+		// No summary strip above the list: the rows and lanes say it.
+		expect(document.querySelector('.workload')).toBeNull();
+		// Chats, not prompts: two prompts on one chat are one chat that needs you.
+		// The icon keeps its name; the counts are its description.
+		const chats = screen.getByRole('button', { name: 'Chats' });
+		expect(document.getElementById(chats.getAttribute('aria-describedby')!)?.textContent).toBe('1 needs you, 1 waiting');
+		const head = [...document.querySelectorAll<HTMLButtonElement>('[data-group="active"] .proj-head')]
+			.find((el) => el.textContent?.includes('Visible Project'))!;
+		expect(screen.queryByRole('img', { name: '1 waiting' })).toBeNull();
+		await fireEvent.click(head);
+		expect(screen.getByRole('img', { name: '1 waiting' })).toBeTruthy();
 	});
 
 	it('does not revive completed work from cached transcript or task state on selection', async () => {

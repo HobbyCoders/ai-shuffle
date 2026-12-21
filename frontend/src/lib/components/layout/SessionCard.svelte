@@ -5,22 +5,26 @@
 	 * Every row reads at a glance, without hovering, and every row is two lines,
 	 * so a row never changes height when it starts or stops working.
 	 *
-	 * A fixed state column runs down the left of every row in every lane, and it
-	 * alone says what the row is doing: no status word is printed anywhere. Runtime
+	 * A fixed state column runs down the left of every row in every lane. Runtime
 	 * state wins the column, and each state has its own shape, so none of them
 	 * leans on hue or on motion alone: a pulsing dot while working, a flat bar
 	 * squeezing slowly while compacting, a hollow ring while parked on background
-	 * work, an amber diamond when it waits on someone, a red cross when it failed,
-	 * an unplugged glyph when its worker is offline. Otherwise it shows where the
-	 * branch sits between edit and merge (see `deriveGitStage`), and an idle row
-	 * leaves it empty but keeps its width. The exact word is the mark's hover title.
+	 * work, a clock while queued, an amber diamond when it waits on someone, a red
+	 * cross when it failed, a small square when it was stopped, an unplugged glyph
+	 * when its worker is offline. Otherwise it shows where the branch sits between
+	 * edit and merge (see `deriveGitStage`), and an idle row leaves it empty but
+	 * keeps its width.
 	 *
-	 * Line one is the title and the total working time, always in one neutral tone.
-	 * Only a row that is working right now ticks seconds; every other row shows
-	 * whole minutes and keeps the exact value in the hover title, so titles get the
-	 * room. Line two is one calm line of facts: PR state, diffstat, then branch, the
-	 * only segment that gives way. A row with no facts shows its age, so the line is
-	 * never blank. The Settled lane is the same row, quieter: colour only on the PR.
+	 * Line one is the title and a clock in one neutral tone. A chat that is
+	 * running shows how long this turn has run (only a row working right now ticks
+	 * seconds); a chat at rest shows how long ago it last did anything. The total
+	 * working time is in the clock's hover title. Line two starts with the state in
+	 * words (see `rowState`), so no state needs a hover, then one calm line of
+	 * facts: PR state, diffstat, then branch, the only segment that gives way. A
+	 * result that arrived while the chat was not on screen reads "New reply", with
+	 * a bar down the row's left edge and a heavier title, until the chat is opened.
+	 * The Settled lane is the same row, quieter: no word for how it ended, and
+	 * colour only on the PR.
 	 *
 	 * The state word and line two are hidden from screen readers; `.details` says
 	 * them once, in order, with the several-PR chip speaking for itself. The row's
@@ -52,12 +56,12 @@
 		AlarmClockOff,
 		ArrowUpFromLine,
 		Check,
+		Clock,
 		Diff,
 		GitCommitHorizontal,
 		GitMerge,
 		GitPullRequest,
 		GitPullRequestClosed,
-		Server,
 		Undo2,
 		Unplug
 	} from 'lucide-svelte';
@@ -80,18 +84,21 @@
 		GIT_STAGE_TONES,
 		GIT_STAGE_TIPS,
 		runtimeStatusWord,
+		rowState,
 		deriveGitStage,
 		diffCounts,
 		isAttentionStatus,
-		isLiveStatus,
 		isWorkCountingStatus,
 		gitProgressWord,
 		sessionWorkMs,
+		sessionSegmentMs,
 		formatExactElapsed,
 		formatRowTime,
 		formatAge,
+		formatAgo,
 		deviceLabel,
 		branchLabel,
+		shortBranch,
 		sessionModeOf,
 		sessionPullRequests,
 		summarizePullRequests,
@@ -119,6 +126,10 @@
 		/** Its conversation is being compacted right now (known for the open
 		 *  session only): the state mark and its word say so. */
 		compacting?: boolean;
+		/** Its result arrived while the chat was not on screen (see
+		 *  stores/session/unread-results): the row says "New reply" and stands out
+		 *  until the chat is opened. */
+		unread?: boolean;
 		/** Current clock (ms) supplied by the sidebar's shared ticker. */
 		now: number;
 		/** Last-activity time (ms) precomputed by the sidebar's row builder, so a
@@ -162,6 +173,7 @@
 		projectLabel,
 		active = false,
 		compacting = false,
+		unread = false,
 		now,
 		timestamp,
 		compact = false,
@@ -193,7 +205,6 @@
 		}
 	});
 
-	const live = $derived(isLiveStatus(status));
 	// Seconds tick only while the agent is working right now. A row waiting on
 	// someone or parked keeps counting toward its total, but nothing on it is
 	// happening by the second, and the title needs the room more.
@@ -202,16 +213,25 @@
 	// turn still holds the live slot, so both totals keep counting.
 	const counting = $derived(isWorkCountingStatus(status));
 	const lastActivity = $derived(timestamp ?? sessionTimestamp(session));
-	// Every row shows the session's total working time, which survives Done
-	// and settling. A settled row that is idle keeps its age in the hover
-	// title, where it used to be the visible value.
+	// The session's total working time survives Done and settling. It is the
+	// hover title's, and line two's on a row with nothing else to say.
 	const workMs = $derived(sessionWorkMs(session, now, counting, lastActivity));
-	const timer = $derived(formatRowTime(workMs, ticking));
+	// The clock answers the question the row's state raises. A chat that is
+	// running says how long this stretch of work (or this park on background
+	// work) has run. Every other chat says how long ago it last did anything,
+	// with "ago", so no one reads a duration as an age: a chat at rest, one
+	// that asked in prose and so ended its turn, and one blocked on a prompt,
+	// which has no stretch open and no recorded start for its wait. The
+	// lifetime total never stands in a turn's place.
+	const clockRuns = $derived(counting && status !== 'await');
+	const segmentMs = $derived(clockRuns ? sessionSegmentMs(session, now) : null);
+	const restMs = $derived(Math.max(0, now - lastActivity));
+	const timer = $derived(segmentMs === null ? formatAgo(restMs) : formatRowTime(segmentMs, ticking));
 	const timerTitle = $derived.by(() => {
-		const total = `Total working time ${formatExactElapsed(workMs)}`;
-		if (!compact || live) return total;
-		const age = formatAge(Math.max(0, now - lastActivity));
-		return `${total} · last activity ${age === 'now' ? 'just now' : `${age} ago`}`;
+		const total = `total working time ${formatExactElapsed(workMs)}`;
+		if (segmentMs !== null) return `Running for ${formatExactElapsed(segmentMs)} · ${total}`;
+		const age = formatAge(restMs);
+		return `Last activity ${age === 'now' ? 'just now' : `${age} ago`} · ${total}`;
 	});
 	const title = $derived(session.title?.trim() || 'Untitled');
 	const device = $derived(deviceLabel(session));
@@ -231,15 +251,30 @@
 	});
 	const branch = $derived(branchLabel(session));
 	const statusWord = $derived(runtimeStatusWord(status, compacting));
+	// The word line two starts with. A settled or snoozed row is history: it
+	// speaks only for a state still in force.
+	const said = $derived(
+		rowState(status, {
+			compacting,
+			parkedKind: session.parked_task_kind,
+			unread,
+			worked: (session.turn_count ?? 0) > 0 || workMs >= 1000,
+			settled: compact
+		})
+	);
+	const fresh = $derived(said?.tone === 'fresh');
 	const attention = $derived(isAttentionStatus(status));
 	const failed = $derived(status === 'failed');
 	const parked = $derived(status === 'parked');
 	const queued = $derived(status === 'queued');
 	const offline = $derived(status === 'offline');
+	// A stop is how the last turn ended, so the column says so until the next
+	// one; a settled row keeps its branch's glyph instead.
+	const stopped = $derived(status === 'stopped' && !compact);
 	// Only these rows speak up: the open one, and any that is running or waiting
 	// on someone.
 	const running = $derived(status === 'working' || parked || queued);
-	const emphasized = $derived(active || running || attention || failed);
+	const emphasized = $derived(active || running || attention || failed || fresh);
 
 	// ── Git state ───────────────────────────────────────────────────────
 	// The session open in the main panel already has its checkout loaded by the
@@ -375,34 +410,31 @@
 		return until === null || until <= now ? null : snoozeLabel(until, now);
 	});
 	const remote = $derived(!!session.is_remote);
-	const whereText = $derived([showProject ? projectLabel : null, branch].filter(Boolean).join(' · ') || null);
-	// Nothing to report: the line holds the row's age so its rhythm stays and it
-	// never goes blank.
-	const factless = $derived(!showPr && !diff && !progressWord && !whereText && !snoozeText);
-	const ageText = $derived.by(() => {
-		if (!factless) return null;
-		const age = formatAge(Math.max(0, now - lastActivity));
-		return age === 'now' ? 'Just now' : `${age} ago`;
-	});
+	// The branch drops the prefix every branch carries; the hover tip keeps it whole.
+	const whereText = $derived(
+		[showProject ? projectLabel : null, branch ? shortBranch(branch) : null].filter(Boolean).join(' · ') || null
+	);
+	// Nothing to report, not even a state: the line holds the chat's working
+	// total, which the clock no longer shows. A chat that never worked has none.
+	const factless = $derived(!said && !showPr && !diff && !progressWord && !whereText && !snoozeText);
+	const workedText = $derived(factless && workMs >= 60_000 ? `Worked ${formatRowTime(workMs, false)}` : null);
 
-	// The row's whole story, for the hover tip.
-	const rowFacts = $derived([statusWord, prText, progressWord, diffText, device, projectLabel, branch, ageText, snoozeText ? `Snoozed ${snoozeText}` : null]);
+	// The row's whole story, for the hover tip. The clock speaks for itself.
+	const rowFacts = $derived([said?.word ?? statusWord, prText, progressWord, diffText, device, projectLabel, branch, workedText, snoozeText ? `Snoozed ${snoozeText}` : null]);
 	const rowDetails = $derived(rowFacts.filter(Boolean).join(' · '));
 	const rowTip = $derived(`${title}\n${rowDetails}`);
-	// The same for a screen reader, which already hears the several-PR chip by
-	// name, and another worker's name from the row's server icon.
-	const rowSpeech = $derived(
-		rowFacts.filter((fact, i) => fact && !(multiPr && i === 1) && !(remote && i === 4)).join(' · ')
-	);
+	// The same for a screen reader, which already hears the several-PR chip by name.
+	const rowSpeech = $derived(rowFacts.filter((fact, i) => fact && !(multiPr && i === 1)).join(' · '));
 	// What the state column is showing, for whoever hovers it.
-	const runtimeMark = $derived(running || attention || failed || offline);
+	const runtimeMark = $derived(running || attention || failed || offline || stopped);
 	// A row whose checkout was never read has an empty column, not a clean tree:
 	// "no data" must not hover as "No changes".
-	const leadTip = $derived(runtimeMark ? statusWord : stage === 'clean' && !gitFacts ? null : stageTip);
-	// An offline worker's mark says nothing about the branch, so it takes no git colour.
-	const leadTone = $derived(offline ? 'muted' : stageTone);
-	// A row with no recorded work has no time worth a column.
-	const showTimer = $derived(counting || workMs >= 1000);
+	const leadTip = $derived(runtimeMark ? (said?.word ?? statusWord) : stage === 'clean' && !gitFacts ? null : stageTip);
+	// A runtime mark says nothing about the branch, so it takes no git colour.
+	const leadTone = $derived(queued ? 'live' : offline || stopped ? 'muted' : stageTone);
+	// A running chat always has a clock. One at rest has an age once the row
+	// carries a time at all.
+	const showTimer = $derived(clockRuns || lastActivity > 0);
 
 	// Read with the sidebar's clock, so a row whose snooze has run out already
 	// offers the Active actions.
@@ -771,6 +803,7 @@
 		class:active
 		class:emphasized
 		class:compact
+		class:fresh
 		role="button"
 		tabindex={tabStop === false || (roving && focusedControl) ? -1 : 0}
 		aria-current={active ? 'true' : undefined}
@@ -807,14 +840,18 @@
 			<span class="lead {leadTone}" aria-hidden="true" title={leadTip}>
 				{#if status === 'working'}
 					<span class="pip" class:compacting></span>
-				{:else if parked || queued}
+				{:else if parked}
 					<span class="pip held"></span>
+				{:else if queued}
+					<Clock size={MARK_SIZE} strokeWidth={MARK_STROKE} />
 				{:else if failed}
 					<span class="pip warn failed"></span>
 				{:else if attention}
 					<span class="pip warn"></span>
 				{:else if offline}
 					<Unplug size={MARK_SIZE} strokeWidth={MARK_STROKE} />
+				{:else if stopped}
+					<span class="pip stop"></span>
 				{:else if stage === 'pr'}
 					<GitPullRequest size={MARK_SIZE} strokeWidth={MARK_STROKE} />
 				{:else if stage === 'merged'}
@@ -840,6 +877,10 @@
 
 			<!-- Always here, so a row keeps its height through every state. -->
 			<span class="l2">
+				<!-- First, and never dropped: what the chat is doing or how it ended. -->
+				{#if said}
+					<span class="st state {said.tone}" aria-hidden="true">{said.word}</span>
+				{/if}
 				{#if showPr}
 					{#if multiPr}
 						{@render multiPrChip()}
@@ -859,17 +900,19 @@
 					{/if}
 					{#if whereText}
 						<span class="where" aria-hidden="true">{whereText}</span>
-					{:else if ageText}
-						<span class="where" aria-hidden="true">{ageText}</span>
+					{:else if workedText}
+						<span class="where" aria-hidden="true">{workedText}</span>
 					{/if}
 				</span>
 				{#if providerBadge || remote}
 					<span class="row-marks">
+						<!-- Another worker's chat names it: with several machines, which
+						     one is half of what is going on. `.details` reads it out. -->
+						{#if remote}
+							<span class="worker" aria-hidden="true" title={`On ${device}`}>{device}</span>
+						{/if}
 						{#if providerBadge}
 							<span role="img" aria-label={`Provider: ${providerBadge.name}`} title={providerBadge.name}><ProviderGlyph kind={providerBadge.kind} size={12} /></span>
-						{/if}
-						{#if remote}
-							<span class="worker" role="img" aria-label={`On ${device}`} title={`On ${device}`}><Server size={12} strokeWidth={MARK_STROKE} aria-hidden="true" /></span>
 						{/if}
 					</span>
 				{/if}
@@ -1031,6 +1074,7 @@
 	.lead.purple { color: var(--status-merged); }
 	.lead.amber { color: var(--warning); }
 	.lead.muted { color: var(--subtle-foreground); }
+	.lead.live { color: var(--primary); }
 	/* A settled row's glyph steps back, leaving the colour to the PR word. Runtime
 	   marks do not: a settled row that is somehow running still has to be seen. */
 	.scard.compact .lead :global(svg) { opacity: 0.7; }
@@ -1083,6 +1127,16 @@
 		animation: none;
 	}
 
+	/* Stopped: how the last turn ended, with nothing running and nothing asked.
+	   A small still square, in the quiet tone. */
+	.pip.stop {
+		width: 7px;
+		height: 7px;
+		border-radius: 1.5px;
+		background: var(--subtle-foreground);
+		animation: none;
+	}
+
 	@keyframes card-ping {
 		0%, 100% { opacity: 1; transform: scale(1); }
 		50% { opacity: 0.8; transform: scale(0.72); }
@@ -1117,6 +1171,20 @@
 		color: var(--sidebar-foreground);
 	}
 	.scard.emphasized .title { font-weight: 500; }
+	/* A result nobody has opened yet: a bar down the row's left edge, a heavier
+	   title and the "New reply" word, so it never rests on colour alone. */
+	.scard.fresh .title { font-weight: 600; }
+	.scard.fresh::before {
+		content: '';
+		position: absolute;
+		top: 7px;
+		bottom: 7px;
+		left: 0;
+		width: 2px;
+		border-radius: 1px;
+		background: var(--primary);
+		forced-color-adjust: none;
+	}
 	/* Settled answers "how did this end", in secondary text. */
 	.scard.compact .title {
 		font-size: 13px;
@@ -1183,6 +1251,12 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
+	/* The state word takes its state's tone; a finished or stopped one stays in
+	   the line's own quiet tone. */
+	.st.state.live { color: var(--primary); }
+	.st.state.warn { color: var(--warning); }
+	.st.state.danger { color: var(--destructive); }
+	.st.state.fresh { color: var(--primary); font-weight: 600; }
 	.st.pr.green { color: var(--success); }
 	.st.pr.purple { color: var(--status-merged); }
 	.st.pr.muted { color: var(--subtle-foreground); }
@@ -1215,6 +1289,12 @@
 		gap: 4px;
 	}
 	.row-marks > span { display: inline-flex; }
+	.row-marks > .worker {
+		display: block;
+		max-width: 76px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
 
 	/* Several PRs: each count keeps its state's tone; the chip opens the list.
 	   A button that reads as inline text: no box, no font or line-height of its

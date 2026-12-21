@@ -153,9 +153,13 @@
 		openSessionNeeds,
 		sessionNeedsInput,
 		liveProjectKeys,
+		workloadCounts,
+		workloadSummary,
 		UNGROUPED_PROJECT,
+		WORKLOAD_KEYS,
 		type SessionCardStatus
 	} from './session-card-data';
+	import { observeResults, seeResult, stopObservingResults, unreadResults } from '$lib/stores/session/unread-results';
 
 	interface Props {
 		isAdmin?: boolean;
@@ -263,6 +267,7 @@
 		if (tickTimer) clearInterval(tickTimer);
 		if (prRefreshTimer) clearTimeout(prRefreshTimer);
 		keepOnly(openChatId);
+		stopObservingResults();
 	});
 
 	// ---------------------------------------------------------------- data
@@ -765,6 +770,36 @@
 	const snoozedRows = $derived(placed.snoozed);
 	const settledRows = $derived(placed.settled);
 
+	// --- workload --------------------------------------------------------------
+	// What the chats are doing, counted by the same status each row shows, so
+	// the two cannot disagree: on a folded project's header, and on the Chats
+	// icon when the list is out of sight. The pinned agent has its own row.
+	let docVisible = $state(typeof document === 'undefined' || document.visibilityState === 'visible');
+	const unread = $derived($unreadResults);
+	// A result is seen while its chat is the one on screen in a visible window.
+	// The marks are read here so a mark another tab set for the chat this one
+	// is showing is cleared at once.
+	$effect(() => {
+		void unread;
+		const seen = docVisible ? openChatId : null;
+		const observed = everyRow.map((r) => ({ id: r.session.id, status: r.status, active: rowActive(r.session) }));
+		untrack(() => observeResults(observed, seen, Date.now()));
+	});
+	// The collapsed rail and the phone's tab keep the same signal with the list
+	// out of sight: every chat counts there, whatever the filters hide, and so
+	// does the agent when it waits on the owner.
+	const railWorkload = $derived.by(() => {
+		const counts = workloadCounts(allRows.filter((r) => rowActive(r.session)), unread);
+		if (agentRow?.kind === 'needs') counts.needs += 1;
+		return counts;
+	});
+	const chatsBadge = $derived({
+		needs: railWorkload.needs,
+		live: railWorkload.working + railWorkload.background > 0,
+		fresh: railWorkload.fresh > 0,
+		summary: workloadSummary(railWorkload)
+	});
+
 	/** The row an event happened in, if any. */
 	const rowIdOf = (target: EventTarget | null) =>
 		(target instanceof Element ? target.closest<HTMLElement>('[data-session-card]')?.dataset.sessionCard : undefined) ?? null;
@@ -968,8 +1003,13 @@
 		if (ts >= today) return 'Today';
 		if (ts >= today - DAY) return 'Yesterday';
 		if (ts >= today - 6 * DAY) return 'Earlier this week';
-		return 'Older';
+		// Older history is named by its month, so a long Settled lane has
+		// landmarks instead of one pile. Another year's month says which year.
+		const then = new Date(ts);
+		const month = MONTHS[then.getMonth()];
+		return then.getFullYear() === start.getFullYear() ? month : `${month} ${then.getFullYear()}`;
 	}
+	const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 	// Inside a lane, rows sit under their project when the lane spans more than
 	// one, so no row has to repeat it. Rows keep the lane's order inside it.
 	// Projects go in alphabetical order by name, with chats that have no project
@@ -1330,6 +1370,7 @@
 </script>
 
 <svelte:window onkeydown={handleWindowKeydown} />
+<svelte:document onvisibilitychange={() => (docVisible = document.visibilityState === 'visible')} />
 
 {#snippet card(row: CardRow, compact = false, showProject = false)}
 	<SessionCard
@@ -1339,6 +1380,7 @@
 		projectLabel={projectLabel(row.session)}
 		active={row.session.id === activeId}
 		compacting={isCompacting(row.session.id)}
+		unread={unread.has(row.session.id)}
 		{now}
 		timestamp={row.ts}
 		{compact}
@@ -1347,7 +1389,7 @@
 		selected={selected.has(row.session.id)}
 		onSelectToggle={toggleSelected}
 		onLongPress={startSelecting}
-		onOpen={onOpenSession}
+		onOpen={(id: string) => { seeResult(id); onOpenSession(id); }}
 		onSettled={leaveSettledRow}
 		onSnooze={(id) => openSnooze([id], true)}
 		onContextMenu={openRowMenu}
@@ -1370,7 +1412,11 @@
 				>
 					<span class="chev"><ChevronDown size={12} strokeWidth={2} /></span>
 					<span class="name">{group.label}</span>
-					{#if folded}<span class="n">{group.rows.length}</span>{/if}
+					{#if folded}
+						<span class="n">{group.rows.length}</span>
+						<!-- A folded project still says what its chats are doing. -->
+						{#if lane !== 'settled'}{@render rollup(group.rows)}{/if}
+					{/if}
 				</button>
 			{/if}
 			{#if !folded}
@@ -1380,6 +1426,20 @@
 			{/if}
 		</div>
 	{/each}
+{/snippet}
+
+{#snippet rollup(groupRows: CardRow[])}
+	{@const counts = workloadCounts(groupRows, unread)}
+	{@const summary = workloadSummary(counts)}
+	{#if summary}
+		<span class="rollup" role="img" aria-label={summary} title={summary}>
+			{#each WORKLOAD_KEYS as key (key)}
+				{#if counts[key] > 0}
+					<span class="roll" aria-hidden="true"><span class="wmark {key}"></span>{counts[key]}</span>
+				{/if}
+			{/each}
+		</span>
+	{/if}
 {/snippet}
 
 {#snippet sect(key: 'needs' | 'active' | 'snoozed' | 'settled', label: string, count: number)}
@@ -1436,6 +1496,7 @@
 		onMore={() => toggleSheet('more')}
 		onCustomize={openCustomize}
 		{chatsOn}
+		{chatsBadge}
 		onChats={openChats}
 		controls={globalControls}
 	/>
@@ -1866,6 +1927,20 @@
 	}
 
 	.chipline { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 8px; }
+
+	/* The marks are the rows' own shapes, small: a diamond that needs you, a dot
+	   that works, a ring with work in the background, a bar for a new result. */
+	.wmark {
+		flex: none;
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		background: var(--primary);
+		forced-color-adjust: none;
+	}
+	.wmark.needs { border-radius: 1.5px; background: var(--warning); transform: rotate(45deg); }
+	.wmark.background { background: transparent; box-shadow: inset 0 0 0 1.5px var(--primary); }
+	.wmark.fresh { width: 2px; height: 10px; border-radius: 1px; }
 	.chip {
 		max-width: 100%;
 		display: inline-flex;
@@ -1940,6 +2015,10 @@
 	}
 	.proj-head .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.proj-head .n { flex: none; font-weight: 400; font-variant-numeric: tabular-nums; }
+	.rollup { flex: none; display: inline-flex; align-items: center; gap: 8px; margin-left: auto; padding-right: 4px; }
+	.roll { display: inline-flex; align-items: center; gap: 3px; font-weight: 400; font-variant-numeric: tabular-nums; }
+	.roll .wmark { width: 6px; height: 6px; }
+	.roll .wmark.fresh { width: 2px; height: 9px; }
 	.proj-head .chev { flex: none; display: inline-flex; transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1); }
 	.proj-head.closed .chev { transform: rotate(-90deg); }
 	.proj-head:hover { color: var(--muted-foreground); }

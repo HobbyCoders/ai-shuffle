@@ -77,6 +77,115 @@ export function runtimeStatusWord(status: SessionCardStatus, compacting = false)
 	return compacting && status === 'working' ? 'Compacting' : RUNTIME_STATUS_WORDS[status];
 }
 
+/** What a parked chat's background work is, from the kind the server recorded
+ *  when the turn parked ("agent" or "shell"). It names what is running and
+ *  never claims the chat is blocked on it: a serving command parks a chat too.
+ *  A row with no kind (an older worker, a mirror) says only that work runs. */
+export function parkedWord(kind: string | null | undefined): string {
+	if (kind === 'agent') return 'Agents running';
+	if (kind === 'shell') return 'Command running';
+	return 'Background work';
+}
+
+/** A chat whose last turn ended normally: `pr` and `pr_merged` are that too,
+ *  with a pull request to show for it. */
+export function isFinishedStatus(status: SessionCardStatus): boolean {
+	return status === 'done' || status === 'pr' || status === 'pr_merged';
+}
+
+/** The tone of a row's state word, which the state mark shares. */
+export type RowStateTone = 'live' | 'warn' | 'danger' | 'fresh' | 'muted';
+
+export interface RowState {
+	word: string;
+	tone: RowStateTone;
+}
+
+/**
+ * The state word a row prints at the start of line two, or null when the row
+ * has nothing to say. It reads as what is happening, without a hover:
+ * - running: Working, Compacting, Queued, or what a parked chat is running;
+ * - waiting on the user: Needs permission, Question, Awaiting reply;
+ * - ended: Failed, Stopped, Done, and New reply for a result that arrived while
+ *   the chat was not on screen (`unread`).
+ *
+ * A settled row is history, so it keeps quiet about how it ended and only
+ * speaks for a state still in force. An active chat that never ran a turn
+ * (`worked` false) is not "Done" with anything.
+ */
+export function rowState(
+	status: SessionCardStatus,
+	opts: { compacting?: boolean; parkedKind?: string | null; unread?: boolean; worked?: boolean; settled?: boolean } = {}
+): RowState | null {
+	switch (status) {
+		case 'working': return { word: opts.compacting ? 'Compacting' : 'Working', tone: 'live' };
+		case 'queued': return { word: 'Queued', tone: 'live' };
+		case 'parked': return { word: parkedWord(opts.parkedKind), tone: 'live' };
+		case 'needs_permission': return { word: 'Needs permission', tone: 'warn' };
+		case 'has_question': return { word: 'Question', tone: 'warn' };
+		case 'await': return { word: 'Awaiting reply', tone: 'warn' };
+		case 'failed': return { word: 'Failed', tone: 'danger' };
+		case 'offline': return { word: 'Offline', tone: 'muted' };
+		case 'stopped': return opts.settled ? null : { word: 'Stopped', tone: 'muted' };
+		case 'unknown': return opts.settled ? null : { word: 'Status unknown', tone: 'muted' };
+		case 'done':
+		case 'pr':
+		case 'pr_merged':
+			if (opts.settled) return null;
+			if (opts.unread) return { word: 'New reply', tone: 'fresh' };
+			return opts.worked ? { word: 'Done', tone: 'muted' } : null;
+		case 'idle': return null;
+	}
+}
+
+/** What a chat is doing, as counted on a folded project and the Chats icon. */
+type WorkloadKey = 'needs' | 'working' | 'background' | 'fresh';
+
+export const WORKLOAD_KEYS: readonly WorkloadKey[] = ['needs', 'working', 'background', 'fresh'];
+
+const WORKLOAD_LABELS: Record<WorkloadKey, { one: string; many: string }> = {
+	needs: { one: 'needs you', many: 'need you' },
+	working: { one: 'working', many: 'working' },
+	// True of both: a parked chat waits on its background work, a queued one
+	// on a free slot.
+	background: { one: 'waiting', many: 'waiting' },
+	fresh: { one: 'new', many: 'new' }
+};
+
+/** Which count a chat belongs to, or null for one at rest and already read.
+ *  It follows the row's own status, so the summary and the rows cannot
+ *  disagree. Failed chats need the user, as in the Needs you lane. */
+export function workloadKey(status: SessionCardStatus, unread = false): WorkloadKey | null {
+	if (isAttentionStatus(status) || status === 'failed') return 'needs';
+	if (status === 'working') return 'working';
+	if (status === 'parked' || status === 'queued') return 'background';
+	if (unread && isFinishedStatus(status)) return 'fresh';
+	return null;
+}
+
+type WorkloadCounts = Record<WorkloadKey, number>;
+
+/** Count chats (not prompts) per workload key. */
+export function workloadCounts(
+	rows: Iterable<{ session: { id: string }; status: SessionCardStatus }>,
+	unread: ReadonlySet<string> | ReadonlyMap<string, unknown>
+): WorkloadCounts {
+	const counts: WorkloadCounts = { needs: 0, working: 0, background: 0, fresh: 0 };
+	for (const row of rows) {
+		const key = workloadKey(row.status, unread.has(row.session.id));
+		if (key) counts[key] += 1;
+	}
+	return counts;
+}
+
+/** "2 need you, 3 working, 1 new", or null when every count is zero. */
+export function workloadSummary(counts: WorkloadCounts): string | null {
+	const parts = WORKLOAD_KEYS.filter((key) => counts[key] > 0).map(
+		(key) => `${counts[key]} ${counts[key] === 1 ? WORKLOAD_LABELS[key].one : WORKLOAD_LABELS[key].many}`
+	);
+	return parts.length ? parts.join(', ') : null;
+}
+
 /** Statuses that park the row on a prompt — they get the amber warning glyph
  *  ahead of the title, where `working` gets the pulsing live dot. */
 export function isAttentionStatus(status: SessionCardStatus): boolean {
@@ -768,6 +877,15 @@ export function sessionWorkMs(
 	return banked + Math.max(0, end - start);
 }
 
+/** How long the segment open now has run, in ms: the running turn, or the park
+ *  waiting on its background work. A turn blocked on a prompt has no open
+ *  segment (the server banks it while the user decides), and neither has a
+ *  row that carries no start: null, so the caller does not invent one. */
+export function sessionSegmentMs(s: Session, now: number): number | null {
+	const start = workStartedMs(s);
+	return start === null ? null : Math.max(0, now - start);
+}
+
 /** Statuses during which a turn holds the live slot: a working session, or
  *  one blocked on a prompt mid-turn. A parked turn has ended its interval. */
 export function isTurnLiveStatus(status: SessionCardStatus): boolean {
@@ -824,6 +942,19 @@ export function formatAge(ms: number): string {
 	const days = Math.floor(hours / 24);
 	if (days < 7) return `${days}d`;
 	return `${Math.floor(days / 7)}w`;
+}
+
+/** How long ago, for a row at rest: "now", "12m ago", "2h ago". The "ago" is
+ *  what tells it from a duration. */
+export function formatAgo(ms: number): string {
+	const age = formatAge(ms);
+	return age === 'now' ? 'now' : `${age} ago`;
+}
+
+/** A branch without the prefix every branch here carries ("feat/", "fix/",
+ *  "chore/"), so the part that names the work gets the row's width. */
+export function shortBranch(branch: string): string {
+	return branch.replace(/^(?:feat|fix|chore)\//, '') || branch;
 }
 
 /** Device-filter bucket for a remote session that names no device. */
