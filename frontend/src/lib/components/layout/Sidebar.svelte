@@ -153,9 +153,15 @@
 		openSessionNeeds,
 		sessionNeedsInput,
 		liveProjectKeys,
+		workloadCounts,
+		workloadKey,
+		workloadSummary,
 		UNGROUPED_PROJECT,
-		type SessionCardStatus
+		WORKLOAD_KEYS,
+		type SessionCardStatus,
+		type WorkloadKey
 	} from './session-card-data';
+	import { observeResults, unreadResults } from '$lib/stores/session/unread-results';
 
 	interface Props {
 		isAdmin?: boolean;
@@ -744,7 +750,8 @@
 			shown: lastShownLanes,
 			// A hidden list, folded lane or folded project shows nothing to hold.
 			visible: (id, lane) => {
-				if (listHidden || collapsedGroups[lane]) return false;
+				// A lens shows its own list in place of the lanes.
+				if (listHidden || lens || collapsedGroups[lane]) return false;
 				const session = sessionOf.get(id);
 				return !(session && projectFolded(lane, groupKey(session)));
 			}
@@ -764,6 +771,65 @@
 	const activeRows = $derived(placed.active);
 	const snoozedRows = $derived(placed.snoozed);
 	const settledRows = $derived(placed.settled);
+
+	// --- workload --------------------------------------------------------------
+	// The summary above the list answers "what is going on" before any row is
+	// read: how many chats need the user, are working, have work running in the
+	// background, or hold a result nobody has opened. It counts chats, by the
+	// same status each row shows, so the two cannot disagree. The pinned agent
+	// has its own row and is not counted here.
+	let docVisible = $state(typeof document === 'undefined' || document.visibilityState === 'visible');
+	const unread = $derived($unreadResults);
+	// A result is seen while its chat is the one on screen in a visible window.
+	$effect(() => {
+		const seen = docVisible ? openChatId : null;
+		const observed = everyRow.map((r) => ({ id: r.session.id, status: r.status, active: rowActive(r.session) }));
+		untrack(() => observeResults(observed, seen, Date.now()));
+	});
+	const workingSet = $derived(rows.filter((r) => rowActive(r.session)));
+	const workload = $derived(workloadCounts(workingSet, unread));
+	// No list yet means no counts yet, not four zeroes.
+	const workloadShown = $derived($sessionListStatus === 'ready' || rows.length > 0);
+	const WORKLOAD_TITLES: Record<WorkloadKey, string> = {
+		needs: 'Need you',
+		working: 'Working',
+		background: 'Parked',
+		fresh: 'New'
+	};
+	// One count at a time narrows the list to its chats: a lens, not a saved
+	// filter. Rows keep their start order and no saved fold is touched.
+	let lens = $state<WorkloadKey | null>(null);
+	const lensRows = $derived.by(() => {
+		if (!lens) return [];
+		// A row the user is on stays until they leave it, as in the lanes.
+		const held = new Set([hoveredRowId, focusedRowId, rowMenu?.id, snoozePickerRow]);
+		return workingSet
+			.filter((r) => workloadKey(r.status, unread.has(r.session.id)) === lens || held.has(r.session.id))
+			.sort(byStart);
+	});
+	function toggleLens(key: WorkloadKey) {
+		cancelSelection();
+		lens = lens === key ? null : key;
+	}
+	// The last matching chat left: an empty panel under a pressed count says
+	// less than the whole list does.
+	$effect(() => {
+		if (lens && lensRows.length === 0) lens = null;
+	});
+	// The collapsed rail and the phone's tab keep the same signal with the list
+	// out of sight: every chat counts there, whatever the filters hide, and so
+	// does the agent when it waits on the owner.
+	const railWorkload = $derived.by(() => {
+		const counts = workloadCounts(allRows.filter((r) => rowActive(r.session)), unread);
+		if (agentRow?.kind === 'needs') counts.needs += 1;
+		return counts;
+	});
+	const chatsBadge = $derived({
+		needs: railWorkload.needs,
+		live: railWorkload.working + railWorkload.background > 0,
+		fresh: railWorkload.fresh > 0,
+		summary: workloadSummary(railWorkload)
+	});
 
 	/** The row an event happened in, if any. */
 	const rowIdOf = (target: EventTarget | null) =>
@@ -968,8 +1034,13 @@
 		if (ts >= today) return 'Today';
 		if (ts >= today - DAY) return 'Yesterday';
 		if (ts >= today - 6 * DAY) return 'Earlier this week';
-		return 'Older';
+		// Older history is named by its month, so a long Settled lane has
+		// landmarks instead of one pile. Another year's month says which year.
+		const then = new Date(ts);
+		const month = MONTHS[then.getMonth()];
+		return then.getFullYear() === start.getFullYear() ? month : `${month} ${then.getFullYear()}`;
 	}
+	const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 	// Inside a lane, rows sit under their project when the lane spans more than
 	// one, so no row has to repeat it. Rows keep the lane's order inside it.
 	// Projects go in alphabetical order by name, with chats that have no project
@@ -1043,6 +1114,7 @@
 	}
 	const needsYouGroups = $derived(byProject('needs', needsYouRows));
 	const activeGroups = $derived(byProject('active', activeRows));
+	const lensGroups = $derived(lens ? byProject('active', lensRows) : []);
 
 	const settledDays = $derived.by(() => {
 		const out: { label: string; rows: CardRow[] }[] = [];
@@ -1057,6 +1129,8 @@
 	// Chats a folded project header hides, whichever lane folded them.
 	const foldedIds = $derived.by(() => {
 		const hidden = new Set<string>();
+		// A lens lists its chats whatever is folded.
+		if (lens) return hidden;
 		const lanes: [FoldLane, ProjectGroup[]][] = [
 			['needs', needsYouGroups],
 			['active', activeGroups],
@@ -1081,6 +1155,10 @@
 		const add = (groups: ProjectGroup[]) => {
 			for (const group of groups) for (const row of group.rows) if (!foldedIds.has(row.session.id)) ids.add(row.session.id);
 		};
+		if (lens) {
+			add(lensGroups);
+			return ids;
+		}
 		if (!collapsedGroups.needs) add(needsYouGroups);
 		if (!collapsedGroups.active) add(activeGroups);
 		if (!collapsedGroups.snoozed) for (const row of snoozedRows) ids.add(row.session.id);
@@ -1279,6 +1357,8 @@
 		if (customizeOpen) customizeOpen = false;
 		else if (sheet) sheet = null;
 		else if (selecting) cancelSelection();
+		// Only from inside the panel: Escape in the chat belongs to the chat.
+		else if (lens && colRef?.contains(document.activeElement)) lens = null;
 		else return;
 		e.preventDefault();
 		e.stopPropagation();
@@ -1330,6 +1410,7 @@
 </script>
 
 <svelte:window onkeydown={handleWindowKeydown} />
+<svelte:document onvisibilitychange={() => (docVisible = document.visibilityState === 'visible')} />
 
 {#snippet card(row: CardRow, compact = false, showProject = false)}
 	<SessionCard
@@ -1339,6 +1420,7 @@
 		projectLabel={projectLabel(row.session)}
 		active={row.session.id === activeId}
 		compacting={isCompacting(row.session.id)}
+		unread={unread.has(row.session.id)}
 		{now}
 		timestamp={row.ts}
 		{compact}
@@ -1370,7 +1452,11 @@
 				>
 					<span class="chev"><ChevronDown size={12} strokeWidth={2} /></span>
 					<span class="name">{group.label}</span>
-					{#if folded}<span class="n">{group.rows.length}</span>{/if}
+					{#if folded}
+						<span class="n">{group.rows.length}</span>
+						<!-- A folded project still says what its chats are doing. -->
+						{#if lane !== 'settled'}{@render rollup(group.rows)}{/if}
+					{/if}
 				</button>
 			{/if}
 			{#if !folded}
@@ -1380,6 +1466,20 @@
 			{/if}
 		</div>
 	{/each}
+{/snippet}
+
+{#snippet rollup(groupRows: CardRow[])}
+	{@const counts = workloadCounts(groupRows, unread)}
+	{@const summary = workloadSummary(counts)}
+	{#if summary}
+		<span class="rollup" role="img" aria-label={summary} title={summary}>
+			{#each WORKLOAD_KEYS as key (key)}
+				{#if counts[key] > 0}
+					<span class="roll" aria-hidden="true"><span class="wmark {key}"></span>{counts[key]}</span>
+				{/if}
+			{/each}
+		</span>
+	{/if}
 {/snippet}
 
 {#snippet sect(key: 'needs' | 'active' | 'snoozed' | 'settled', label: string, count: number)}
@@ -1436,6 +1536,7 @@
 		onMore={() => toggleSheet('more')}
 		onCustomize={openCustomize}
 		{chatsOn}
+		{chatsBadge}
 		onChats={openChats}
 		controls={globalControls}
 	/>
@@ -1527,6 +1628,29 @@
 				</div>
 			{/if}
 
+			{#if workloadShown}
+				<!-- Four fixed places, so each count is always where it was and the
+				     list below never shifts. A count opens its chats; again closes it. -->
+				<div class="workload" role="group" aria-label="Workload">
+					{#each WORKLOAD_KEYS as key (key)}
+						<button
+							type="button"
+							class="wl {key}"
+							class:on={lens === key}
+							class:zero={workload[key] === 0}
+							aria-pressed={lens === key}
+							aria-disabled={workload[key] === 0 && lens !== key}
+							aria-label={`${WORKLOAD_TITLES[key]}: ${workload[key]} ${workload[key] === 1 ? 'chat' : 'chats'}`}
+							title={lens === key ? 'Show every chat' : `Show only: ${WORKLOAD_TITLES[key].toLowerCase()}`}
+							onclick={() => { if (workload[key] > 0 || lens === key) toggleLens(key); }}
+						>
+							<span class="num"><span class="wmark {key}" aria-hidden="true"></span>{workload[key]}</span>
+							<span class="word">{WORKLOAD_TITLES[key]}</span>
+						</button>
+					{/each}
+				</div>
+			{/if}
+
 			{#if agent && agentChatId && agentRow}
 				<AgentRow
 					name={agent.name}
@@ -1551,6 +1675,25 @@
 			onpointerover={trackHover}
 			onpointerleave={() => (hoveredRowId = null)}
 		>
+			{#if lens}
+				<!-- The lens: its chats only, under their projects, in start order. -->
+				<div class="sect-row lens-head">
+					<span class="sect"><span class="lbl">{WORKLOAD_TITLES[lens]}</span> <span class="n">{lensRows.length}</span></span>
+					<button class="icon-btn sect-act" type="button" aria-label="Show every chat" title="Show every chat" onclick={() => (lens = null)}>
+						<X size={15} strokeWidth={1.75} />
+					</button>
+				</div>
+				<div class="cards" data-group="lens">
+					{#each lensGroups as group (group.key)}
+						<div class="proj-group" animate:slideGroup>
+							{#if group.label}<div class="proj-head static"><span class="name">{group.label}</span></div>{/if}
+							{#each group.rows as row (row.session.id)}
+								{@render card(row, false, !group.label && spansProjects)}
+							{/each}
+						</div>
+					{/each}
+				</div>
+			{:else}
 			{#if needsYouRows.length > 0}
 				{@render sect('needs', 'Needs you', needsYouRows.length)}
 				{#if !collapsedGroups.needs}
@@ -1640,6 +1783,7 @@
 						<ChevronRight size={14} strokeWidth={2} />
 					</button>
 				{/if}
+			{/if}
 			{/if}
 		</div>
 
@@ -1866,6 +2010,76 @@
 	}
 
 	.chipline { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 8px; }
+
+	/* ── Workload summary ───────────────────────────────────────────────
+	   Four equal cells in fixed places: a count over its name. No fills and no
+	   pills; a zero steps back, a count takes its state's tone, and the open
+	   lens gets the selected-row ground. */
+	.workload {
+		display: grid;
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+		gap: 2px;
+		padding-bottom: 8px;
+	}
+	.wl {
+		display: grid;
+		justify-items: center;
+		gap: 1px;
+		min-width: 0;
+		padding: 5px 2px 4px;
+		border: 0;
+		border-radius: var(--radius-control);
+		background: transparent;
+		color: var(--sidebar-foreground);
+		font: inherit;
+		cursor: pointer;
+		transition: background-color 120ms ease;
+	}
+	.wl:hover { background: var(--row-hover); }
+	.wl.on,
+	.wl.on:hover { background: var(--row-selected); }
+	.wl:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+	.wl .num {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		font-size: 15px;
+		font-weight: 600;
+		line-height: 20px;
+		font-variant-numeric: tabular-nums;
+	}
+	.wl .word {
+		max-width: 100%;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-size: var(--fs-caption);
+		line-height: 14px;
+		color: var(--subtle-foreground);
+	}
+	.wl.on .word { color: var(--sidebar-foreground); }
+	.wl.zero { cursor: default; }
+	.wl.zero:not(.on):hover { background: transparent; }
+	.wl.zero .num { font-weight: 400; color: var(--subtle-foreground); }
+	.wl.zero .wmark { opacity: 0.45; }
+	.phone .wl { min-height: 44px; }
+	/* The marks are the rows' own shapes, small: a diamond that needs you, a dot
+	   that works, a ring with work in the background, a bar for a new result. */
+	.wmark {
+		flex: none;
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		background: var(--primary);
+		forced-color-adjust: none;
+	}
+	.wmark.needs { border-radius: 1.5px; background: var(--warning); transform: rotate(45deg); }
+	.wmark.background { background: transparent; box-shadow: inset 0 0 0 1.5px var(--primary); }
+	.wmark.fresh { width: 2px; height: 10px; border-radius: 1px; }
+	.wl.zero .wmark.needs { background: var(--subtle-foreground); }
+	.wl.zero .wmark.working,
+	.wl.zero .wmark.fresh { background: var(--subtle-foreground); }
+	.wl.zero .wmark.background { box-shadow: inset 0 0 0 1.5px var(--subtle-foreground); }
 	.chip {
 		max-width: 100%;
 		display: inline-flex;
@@ -1940,6 +2154,12 @@
 	}
 	.proj-head .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.proj-head .n { flex: none; font-weight: 400; font-variant-numeric: tabular-nums; }
+	.proj-head.static { cursor: default; padding-left: 12px; }
+	.proj-head.static:hover { color: var(--subtle-foreground); }
+	.rollup { flex: none; display: inline-flex; align-items: center; gap: 8px; margin-left: auto; padding-right: 4px; }
+	.roll { display: inline-flex; align-items: center; gap: 3px; font-weight: 400; font-variant-numeric: tabular-nums; }
+	.roll .wmark { width: 6px; height: 6px; }
+	.roll .wmark.fresh { width: 2px; height: 9px; }
 	.proj-head .chev { flex: none; display: inline-flex; transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1); }
 	.proj-head.closed .chev { transform: rotate(-90deg); }
 	.proj-head:hover { color: var(--muted-foreground); }
@@ -1992,6 +2212,8 @@
 	.sect-row { position: sticky; top: 0; z-index: 6; }
 	.sect-row:not(:first-child) { margin-top: 8px; border-top: 1px solid var(--border); }
 	.sect-row > .sect { position: static; }
+	.lens-head > .sect { cursor: default; }
+	.lens-head > .sect-act { right: 8px; }
 	.sect-row > .sect-act { position: absolute; right: 28px; bottom: 1px; width: 28px; height: 28px; border-radius: var(--radius-control); }
 	.sect-row > .sect-act:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 	.sect.settled { color: var(--muted-foreground); }

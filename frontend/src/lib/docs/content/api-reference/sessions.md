@@ -133,7 +133,7 @@ counts only at the end of the final prose sentence (allowing closing quotes or
 Markdown emphasis). A simple trailing list of choices may follow that question;
 earlier self-questions followed by more narration do not count. Prose does not
 request attention while the turn is running or parked, or after it is aborted.
-An idle, finished turn can still show Awaiting input until answered or settled.
+An idle, finished turn can still show Awaiting reply until answered or settled.
 Thinking, routine tools and system cards are not prose. AskUser/AskUserQuestion
 tools suppress a prose preface so that a question is not counted twice; explicit
 question cards and permission prompts still request attention during live work.

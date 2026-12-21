@@ -331,42 +331,43 @@ describe('SessionCard actions', () => {
 		expect(mocks.setSessionActive).toHaveBeenCalledWith('session-a', true);
 	});
 
-	// ── #1619: total working time, not time since the last activity ─────
-	it('shows the banked working total on a done card instead of its age', () => {
-		const { container } = renderCard({ work_ms: 754_000 }, { status: 'done' });
+	// ── The clock: how long ago at rest, how long this turn while running ─────
+	// The total working time (#1619) is kept, in the clock's hover title.
+	const timerOf = (container: HTMLElement) => container.querySelector('.timer');
 
-		const timer = container.querySelector('.timer');
-		expect(timer?.textContent).toBe('12m');
-		expect(timer?.getAttribute('title')).toBe('Total working time 12m 34s');
+	it('shows how long ago a done card last did anything, with the working total in the title', () => {
+		const { container } = renderCard({ work_ms: 754_000, updated_at: '2026-08-20T11:47:00Z' }, { status: 'done' });
+
+		expect(timerOf(container)?.textContent).toBe('19m ago');
+		expect(timerOf(container)?.getAttribute('title')).toBe('Last activity 19m ago · total working time 12m 34s');
 	});
 
-	it('adds the running turn to the banked total while it works', () => {
+	it('shows how long the running turn has run, not the banked total', () => {
 		// Banked 1h earlier, the current turn started 2m before `now`.
 		const { container } = renderCard(
 			{ work_ms: 3_600_000, work_started_at: '2026-08-20T12:04:00Z' },
 			{ status: 'working' }
 		);
 
-		expect(container.querySelector('.timer')?.textContent).toBe('1h 02m');
+		expect(timerOf(container)?.textContent).toBe('2m 00s');
+		expect(timerOf(container)?.getAttribute('title')).toBe('Running for 2m 00s · total working time 1h 02m 00s');
 	});
 
-	it('keeps the total when the session parks and grows it on the next turn', async () => {
+	it('falls back to the total while a running row carries no start', async () => {
 		const { container, rerender } = renderCard(
 			{ work_ms: 90_000, work_started_at: null },
 			{ status: 'parked' }
 		);
-		expect(container.querySelector('.timer')?.textContent).toBe('1m');
+		expect(timerOf(container)?.textContent).toBe('1m');
+		expect(timerOf(container)?.getAttribute('title')).toBe('Total working time 1m 30s');
 
-		// An hour of idle wall-clock later the parked total has not moved.
-		await rerender({ now: Date.parse('2026-08-20T13:06:00Z') } as never);
-		expect(container.querySelector('.timer')?.textContent).toBe('1m');
-
-		// A wake turn starts: the total resumes from the banked value.
+		// A wake turn starts: the clock follows that turn.
 		await rerender({
+			now: Date.parse('2026-08-20T13:06:00Z'),
 			session: session({ work_ms: 90_000, work_started_at: '2026-08-20T13:05:30Z' }) as never,
 			status: 'working',
 		} as never);
-		expect(container.querySelector('.timer')?.textContent).toBe('2m 00s');
+		expect(timerOf(container)?.textContent).toBe('30s');
 	});
 
 	it('keeps counting while parked on background work', async () => {
@@ -375,14 +376,83 @@ describe('SessionCard actions', () => {
 			{ work_ms: 90_000, work_started_at: '2026-08-20T12:05:00Z' },
 			{ status: 'parked' }
 		);
-		expect(container.querySelector('.timer')?.textContent).toBe('2m');
+		expect(timerOf(container)?.textContent).toBe('1m');
 
 		// Ten minutes later the background work is still running.
 		await rerender({ now: Date.parse('2026-08-20T12:16:00Z') } as never);
-		expect(container.querySelector('.timer')?.textContent).toBe('12m');
-		expect(container.querySelector('.timer')?.getAttribute('title')).toBe('Total working time 12m 30s');
+		expect(timerOf(container)?.textContent).toBe('11m');
+		expect(timerOf(container)?.getAttribute('title')).toBe('Running for 11m 00s · total working time 12m 30s');
 	});
 
+	it('treats a chat that asked in prose as at rest', () => {
+		const { container } = renderCard({ work_ms: 754_000, updated_at: '2026-08-20T12:03:00Z' }, { status: 'await' });
+
+		expect(timerOf(container)?.textContent).toBe('3m ago');
+	});
+});
+
+describe('SessionCard state word', () => {
+	const word = (container: HTMLElement) => container.querySelector('.l2 .st.state')?.textContent ?? null;
+
+	it.each([
+		['working', {}, {}, 'Working'],
+		['working', {}, { compacting: true }, 'Compacting'],
+		['queued', {}, {}, 'Queued'],
+		['parked', { parked_task_kind: 'agent' }, {}, 'Agents running'],
+		['parked', { parked_task_kind: 'shell' }, {}, 'Command running'],
+		['parked', {}, {}, 'Background work'],
+		['needs_permission', {}, {}, 'Needs permission'],
+		['has_question', {}, {}, 'Question'],
+		['await', {}, {}, 'Awaiting reply'],
+		['failed', {}, {}, 'Failed'],
+		['stopped', {}, {}, 'Stopped'],
+		['offline', {}, {}, 'Offline'],
+		['done', { work_ms: 60_000 }, {}, 'Done'],
+		['pr', { work_ms: 60_000 }, { unread: true }, 'New reply'],
+	] as const)('prints %s %j %j as "%s" at the start of line two', (status, row, props, expected) => {
+		const { container } = renderCard(row, { status, ...props });
+		expect(word(container)).toBe(expected);
+		expect(container.querySelector('.l2')?.firstElementChild?.classList.contains('state')).toBe(true);
+	});
+
+	it('marks an unopened result with more than colour, and only on a finished chat', () => {
+		const fresh = renderCard({ work_ms: 60_000 }, { status: 'done', unread: true });
+		expect(fresh.container.querySelector('.scard')?.classList.contains('fresh')).toBe(true);
+		cleanup();
+		const running = renderCard({ work_ms: 60_000 }, { status: 'working', unread: true });
+		expect(running.container.querySelector('.scard')?.classList.contains('fresh')).toBe(false);
+		expect(word(running.container)).toBe('Working');
+	});
+
+	it('says nothing for a chat that never worked, or for how a settled one ended', () => {
+		expect(word(renderCard({ work_ms: 0 }, { status: 'done' }).container)).toBeNull();
+		cleanup();
+		expect(word(renderCard({ work_ms: 60_000, is_active: false }, { status: 'done', compact: true }).container)).toBeNull();
+		cleanup();
+		expect(word(renderCard({ is_active: false }, { status: 'stopped', compact: true }).container)).toBeNull();
+		cleanup();
+		// A state still in force speaks even on a settled row.
+		expect(word(renderCard({ is_active: false }, { status: 'working', compact: true }).container)).toBe('Working');
+	});
+
+	it('draws a stopped chat and a queued one with their own marks', () => {
+		expect(renderCard({}, { status: 'stopped' }).container.querySelector('.lead .pip.stop')).toBeTruthy();
+		cleanup();
+		const queued = renderCard({}, { status: 'queued' }).container;
+		expect(queued.querySelector('.lead.live svg')).toBeTruthy();
+		expect(queued.querySelector('.lead .pip')).toBeNull();
+	});
+
+	it("names another worker's chat and drops the branch prefix", () => {
+		const { container } = renderCard(
+			{ is_remote: true, device_name: 'Laptop', worktree_branch: 'feat/side-panel' },
+			{ status: 'working' }
+		);
+		expect(container.querySelector('.row-marks .worker')?.textContent).toBe('Laptop');
+		expect(container.querySelector('.where')?.textContent).toBe('side-panel');
+		expect(container.querySelector('.details')?.textContent).toContain('feat/side-panel');
+		expect(container.querySelector('.details')?.textContent).toContain('Laptop');
+	});
 });
 
 describe('SessionCard swipe gestures', () => {

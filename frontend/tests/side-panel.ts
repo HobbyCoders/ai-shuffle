@@ -40,6 +40,38 @@ let rows: Record<string, unknown>[] = [
 	turn_count: 3, tags: [], work_ms: Math.round(((ago as number) % 7 + 1) * 97_000), created_at: iso((ago as number) + hour), updated_at: iso(ago as number),
 	is_remote: false, mode: 'code', ...(extra as object),
 }));
+// `?states=1`: one chat in every state a row can show, across two projects
+// and two workers, with one result nobody has opened. A local chat cannot be
+// made to stream from here, so the running ones belong to another worker,
+// whose reported state the row reads directly.
+if (params.get('states') === '1') {
+	const minute = 60_000;
+	const base = rows[1];
+	const laptop = { is_remote: true, instance_id: 'laptop', device_name: 'Laptop' };
+	rows = [
+		['w1', 'Iterate on the side panel states', 'shuffle', 2 * minute, { ...laptop, remote_runtime_state: 'working', work_started_at: iso(4 * minute), worktree_branch: 'feat/side-panel-states' }],
+		['w2', 'Audit the phone swipe gestures', 'shuffle', 14 * minute, { parked_task_kind: 'agent', has_running_tasks: true, work_started_at: iso(14 * minute), worktree_branch: 'fix/swipe-arm' }],
+		['w3', 'Run the preview for the notes app', 'notes', 9 * minute, { parked_task_kind: 'shell', has_running_tasks: true, work_started_at: iso(9 * minute) }],
+		['w4', 'Rebuild the usage report', 'notes', minute, { start_queued: true }],
+		['n1', 'Release the nightly build', 'shuffle', 6 * minute, { ...laptop, remote_runtime_state: 'permission', work_started_at: iso(6 * minute), worktree_branch: 'chore/nightly' }],
+		['n2', 'Pick a base branch for the migration', 'shuffle', 3 * minute, { ...laptop, remote_runtime_state: 'question', work_started_at: iso(8 * minute) }],
+		['n3', 'Nightly smoke on the lab worker', 'notes', 9 * minute, { last_turn_failed: true }],
+		['d1', 'Refactor the lane placement rules', 'shuffle', 12 * minute, { worktree_branch: 'feat/lane-rules', pr_state: 'open', pr_number: 2344 }],
+		['d2', 'Clean up stale worktrees', 'shuffle', 3 * hour, { worktree_branch: 'chore/stale-worktrees', pr_state: 'open', pr_number: 2349 }],
+		['d3', 'Summarise the support inbox', null, 19 * hour, { mode: 'chat' }],
+		['p1', 'Audit the session store', 'shuffle', hour, { last_turn_stopped: true, worktree_branch: 'feat/session-audit' }],
+		['o1', 'Migrate the lab database', 'notes', 2 * hour, { ...laptop, remote_runtime_state: 'offline' }],
+		['z1', 'Reply to the pricing thread', 'notes', day, { is_active: false, snoozed_until: new Date(now + 3 * hour).toISOString() }],
+		['s1', 'Apply usage limits to watches', 'shuffle', 1.1 * day, { is_active: false, worktree_branch: 'fix/usage-limits', pr_state: 'merged', pr_number: 2343 }],
+		['s2', 'Sketch a settings page with fewer toggles', 'shuffle', 40 * day, { is_active: false }],
+	].map(([id, title, project, ago, extra]) => ({
+		...base, id, title, project_id: project,
+		project_name: project === 'shuffle' ? 'ai-shuffle' : project === 'notes' ? 'notes' : null,
+		is_active: true, work_ms: 754_000, created_at: iso((ago as number) + hour), updated_at: iso(ago as number),
+		...(extra as object),
+	}));
+	localStorage.setItem('aihub_sidebarUnreadResults', JSON.stringify({ d1: now }));
+}
 const olderRows: Record<string, unknown>[] = olderHistory
 	? [
 		...Array.from({ length: 90 }, (_, i) => ({ id: `older${i}`, title: `Older settled chat ${i + 1}`, status: 'idle', project: 'shuffle' })),
