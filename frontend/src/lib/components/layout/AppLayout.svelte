@@ -21,7 +21,7 @@
 	import { PanelLeft } from 'lucide-svelte';
 	import { backToChats } from '$lib/services/session-navigation';
 	import { activeSession } from '$lib/stores/active-session';
-	import { seeResult } from '$lib/stores/session/unread-results';
+	import { showResult } from '$lib/stores/session/unread-results';
 	import MainPanel from './MainPanel.svelte';
 	import Sidebar from './Sidebar.svelte';
 	import { broadcastDialog } from '$lib/stores/broadcast-dialog.svelte';
@@ -107,6 +107,7 @@
 	});
 
 	onDestroy(() => {
+		showResult(null);
 		if (typeof window !== 'undefined') {
 			window.removeEventListener('resize', syncOverlay);
 		}
@@ -118,7 +119,7 @@
 	let docVisible = $state(typeof document === 'undefined' || document.visibilityState === 'visible');
 	$effect(() => {
 		const id = $activeSession.sessionId;
-		if (id && docVisible && !viewOwnsPanel($activeView?.type)) seeResult(id);
+		showResult(id && docVisible && !viewOwnsPanel($activeView?.type) ? id : null);
 	});
 
 	/** Every rail destination owns the same resizable column; Chats is preserved behind it. */

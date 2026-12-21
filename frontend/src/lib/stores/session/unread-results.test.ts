@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { SessionCardStatus } from '$lib/components/layout/session-card-data';
-import { observeResults, resetUnreadResultsForTest, seeResult, stopObservingResults, unreadResults } from './unread-results';
+import { observeResults, resetUnreadResultsForTest, seeResult, showResult, stopObservingResults, unreadResults } from './unread-results';
 
 const KEY = 'aihub_sidebarUnreadResults';
 const row = (id: string, status: SessionCardStatus, active = true) => ({ id, status, active });
@@ -180,5 +180,25 @@ describe('unread results', () => {
 		// b finished unwatched, perhaps in front of the user: no mark for it.
 		observeResults([row('a', 'done'), row('b', 'done')], null, 3);
 		expect(marked()).toEqual(['a']);
+	});
+
+	it('drops a mark another tab sets for the chat on screen, with no list mounted to notice', () => {
+		// The layout shows chat a; nothing calls observeResults (a narrow window).
+		showResult('a');
+		fromOtherTab({ a: 2, b: 3 });
+		expect(marked()).toEqual(['b']);
+		expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual({ b: 3 });
+
+		// Off screen again, another tab's mark for it stands.
+		showResult(null);
+		fromOtherTab({ a: 4, b: 3 });
+		expect(marked()).toEqual(['a', 'b']);
+	});
+
+	it('reads the result of a chat as it comes on screen', () => {
+		observeResults([row('a', 'working')], null, 1);
+		observeResults([row('a', 'done')], null, 2);
+		showResult('a');
+		expect(marked()).toEqual([]);
 	});
 });

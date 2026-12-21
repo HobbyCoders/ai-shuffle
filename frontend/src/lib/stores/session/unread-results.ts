@@ -138,16 +138,36 @@ export function seeResult(id: string): void {
 	save(next);
 }
 
+/** The chat on screen in this page, as the layout reports it. */
+let _onScreen: string | null = null;
+
+/**
+ * The layout says which chat is on screen (null for none, another page or a
+ * hidden window). It is read now, and stays read while it is shown: a mark
+ * another tab sets for it is dropped as it arrives, with or without the list
+ * mounted to notice.
+ */
+export function showResult(id: string | null): void {
+	_onScreen = id;
+	if (id) seeResult(id);
+}
+
 // Another tab marked or read a result: take its marks, so this tab neither
-// keeps a mark that was read there nor writes a stale set back over it.
+// keeps a mark that was read there nor writes a stale set back over it. It
+// only ever writes back to drop the mark of the chat it is showing.
 if (typeof window !== 'undefined') {
 	window.addEventListener('storage', (event) => {
-		if (event.key === STORAGE_KEY || event.key === null) _store.set(load());
+		if (event.key !== STORAGE_KEY && event.key !== null) return;
+		const next = load();
+		const shown = _onScreen !== null && next.delete(_onScreen);
+		_store.set(next);
+		if (shown) save(next);
 	});
 }
 
 /** Tests only: forget everything, then read storage again. */
 export function resetUnreadResultsForTest(): void {
 	_phases.clear();
+	_onScreen = null;
 	_store.set(load());
 }
