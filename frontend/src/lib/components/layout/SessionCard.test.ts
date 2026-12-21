@@ -353,13 +353,20 @@ describe('SessionCard actions', () => {
 		expect(timerOf(container)?.getAttribute('title')).toBe('Running for 2m 00s · total working time 1h 02m 00s');
 	});
 
-	it('falls back to the total while a running row carries no start', async () => {
+	it('says how long a chat blocked on a prompt has waited, never the lifetime total', async () => {
+		// An hour banked earlier. The server banks the turn and clears its start
+		// while the user decides; the prompt went up at 12:05, a minute ago.
 		const { container, rerender } = renderCard(
-			{ work_ms: 90_000, work_started_at: null },
-			{ status: 'parked' }
+			{ work_ms: 3_720_000, work_started_at: null },
+			{ status: 'needs_permission' }
 		);
 		expect(timerOf(container)?.textContent).toBe('1m');
-		expect(timerOf(container)?.getAttribute('title')).toBe('Total working time 1m 30s');
+		expect(timerOf(container)?.getAttribute('title')).toBe('Waiting for 1m · total working time 1h 02m 00s');
+
+		// A running row with no start says how long since it last did anything.
+		await rerender({ status: 'parked' } as never);
+		expect(timerOf(container)?.textContent).toBe('1m');
+		expect(timerOf(container)?.getAttribute('title')).toBe('No activity for 1m · total working time 1h 02m 00s');
 
 		// A wake turn starts: the clock follows that turn.
 		await rerender({
@@ -425,7 +432,10 @@ describe('SessionCard state word', () => {
 	});
 
 	it('says nothing for a chat that never worked, or for how a settled one ended', () => {
-		expect(word(renderCard({ work_ms: 0 }, { status: 'done' }).container)).toBeNull();
+		expect(word(renderCard({ work_ms: 0, turn_count: 0 }, { status: 'done' }).container)).toBeNull();
+		cleanup();
+		// A turn that ran is done, however little working time was banked for it.
+		expect(word(renderCard({ work_ms: 0, turn_count: 1 }, { status: 'done' }).container)).toBe('Done');
 		cleanup();
 		expect(word(renderCard({ work_ms: 60_000, is_active: false }, { status: 'done', compact: true }).container)).toBeNull();
 		cleanup();

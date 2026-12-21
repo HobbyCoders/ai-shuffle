@@ -12,7 +12,8 @@
  * rename, a settle or a git refresh, so a chat that finished while the app
  * was closed is NOT marked here: a missing mark is honest, a wrong one teaches
  * the user to ignore it. Marks are kept in localStorage, so they survive a
- * reload on this device; they do not travel to another one.
+ * reload on this device and are shared by its tabs; they do not travel to
+ * another device.
  *
  * A stopped turn is the user's own doing and a failed or asking one already
  * sits in Needs you, so only a turn that ended normally is marked. An offline
@@ -117,6 +118,23 @@ export function observeResults(rows: Iterable<ResultObservation>, seenId: string
 	}
 	_store.set(next);
 	save(next);
+}
+
+/** The user opened this chat: its result is read, whatever the list shows. */
+export function seeResult(id: string): void {
+	if (!_store.current.has(id)) return;
+	const next = new Map(_store.current);
+	next.delete(id);
+	_store.set(next);
+	save(next);
+}
+
+// Another tab marked or read a result: take its marks, so this tab neither
+// keeps a mark that was read there nor writes a stale set back over it.
+if (typeof window !== 'undefined') {
+	window.addEventListener('storage', (event) => {
+		if (event.key === STORAGE_KEY || event.key === null) _store.set(load());
+	});
 }
 
 /** Tests only: forget everything, then read storage again. */

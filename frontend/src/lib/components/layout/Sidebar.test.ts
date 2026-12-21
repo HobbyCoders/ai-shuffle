@@ -1253,12 +1253,14 @@ describe('Sidebar background work', () => {
 		// No summary strip above the list: the rows and lanes say it.
 		expect(document.querySelector('.workload')).toBeNull();
 		// Chats, not prompts: two prompts on one chat are one chat that needs you.
-		expect(screen.getByRole('button', { name: 'Chats: 1 needs you, 1 parked' })).toBeTruthy();
+		// The icon keeps its name; the counts are its description.
+		const chats = screen.getByRole('button', { name: 'Chats' });
+		expect(document.getElementById(chats.getAttribute('aria-describedby')!)?.textContent).toBe('1 needs you, 1 waiting');
 		const head = [...document.querySelectorAll<HTMLButtonElement>('[data-group="active"] .proj-head')]
 			.find((el) => el.textContent?.includes('Visible Project'))!;
-		expect(screen.queryByRole('img', { name: '1 parked' })).toBeNull();
+		expect(screen.queryByRole('img', { name: '1 waiting' })).toBeNull();
 		await fireEvent.click(head);
-		expect(screen.getByRole('img', { name: '1 parked' })).toBeTruthy();
+		expect(screen.getByRole('img', { name: '1 waiting' })).toBeTruthy();
 	});
 
 	it('does not revive completed work from cached transcript or task state on selection', async () => {

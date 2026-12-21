@@ -123,7 +123,8 @@
 			class="r-btn"
 			class:on={chatsOn}
 			type="button"
-			aria-label={chatsLabel}
+			aria-label="Chats"
+			aria-describedby={chatsBadge?.summary ? 'rail-chats-workload' : undefined}
 			aria-current={chatsOn ? 'page' : undefined}
 			onclick={onChats}
 		>
@@ -141,6 +142,7 @@
 			</span>
 			{#if phone}<span class="r-lbl" aria-hidden="true">Chats</span>{/if}
 			<span class="tip" aria-hidden="true">{chatsLabel}</span>
+			{#if chatsBadge?.summary}<span id="rail-chats-workload" class="sr-only">{chatsBadge.summary}</span>{/if}
 		</button>
 	{/if}
 	<span class="r-sep" aria-hidden="true"></span>

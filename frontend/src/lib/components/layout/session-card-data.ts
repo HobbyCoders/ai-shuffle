@@ -110,7 +110,7 @@ export interface RowState {
  *   the chat was not on screen (`unread`).
  *
  * A settled row is history, so it keeps quiet about how it ended and only
- * speaks for a state still in force. An active chat that never did any work
+ * speaks for a state still in force. An active chat that never ran a turn
  * (`worked` false) is not "Done" with anything.
  */
 export function rowState(
@@ -138,15 +138,17 @@ export function rowState(
 	}
 }
 
-/** The workload summary's four counts, and the lens each one opens. */
-export type WorkloadKey = 'needs' | 'working' | 'background' | 'fresh';
+/** What a chat is doing, as counted on a folded project and the Chats icon. */
+type WorkloadKey = 'needs' | 'working' | 'background' | 'fresh';
 
 export const WORKLOAD_KEYS: readonly WorkloadKey[] = ['needs', 'working', 'background', 'fresh'];
 
-export const WORKLOAD_LABELS: Record<WorkloadKey, { one: string; many: string }> = {
+const WORKLOAD_LABELS: Record<WorkloadKey, { one: string; many: string }> = {
 	needs: { one: 'needs you', many: 'need you' },
 	working: { one: 'working', many: 'working' },
-	background: { one: 'parked', many: 'parked' },
+	// True of both: a parked chat waits on its background work, a queued one
+	// on a free slot.
+	background: { one: 'waiting', many: 'waiting' },
 	fresh: { one: 'new', many: 'new' }
 };
 
@@ -161,7 +163,7 @@ export function workloadKey(status: SessionCardStatus, unread = false): Workload
 	return null;
 }
 
-export type WorkloadCounts = Record<WorkloadKey, number>;
+type WorkloadCounts = Record<WorkloadKey, number>;
 
 /** Count chats (not prompts) per workload key. */
 export function workloadCounts(
@@ -876,8 +878,9 @@ export function sessionWorkMs(
 }
 
 /** How long the segment open now has run, in ms: the running turn, or the park
- *  waiting on its background work. Null when the row carries no start, so the
- *  caller shows the total instead of inventing one. */
+ *  waiting on its background work. A turn blocked on a prompt has no open
+ *  segment (the server banks it while the user decides), and neither has a
+ *  row that carries no start: null, so the caller does not invent one. */
 export function sessionSegmentMs(s: Session, now: number): number | null {
 	const start = workStartedMs(s);
 	return start === null ? null : Math.max(0, now - start);

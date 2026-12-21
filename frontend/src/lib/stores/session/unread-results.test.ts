@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { SessionCardStatus } from '$lib/components/layout/session-card-data';
-import { observeResults, resetUnreadResultsForTest, unreadResults } from './unread-results';
+import { observeResults, resetUnreadResultsForTest, seeResult, unreadResults } from './unread-results';
 
 const KEY = 'aihub_sidebarUnreadResults';
 const row = (id: string, status: SessionCardStatus, active = true) => ({ id, status, active });
@@ -129,5 +129,47 @@ describe('unread results', () => {
 		expect(unreadResults.current.has('s4')).toBe(false);
 		expect(unreadResults.current.has('s5')).toBe(true);
 		expect(unreadResults.current.has('s204')).toBe(true);
+	});
+
+	// Another tab's write arrives as a storage event; this page's own do not.
+	const fromOtherTab = (marks: Record<string, number>) => {
+		if (Object.keys(marks).length) localStorage.setItem(KEY, JSON.stringify(marks));
+		else localStorage.removeItem(KEY);
+		window.dispatchEvent(new StorageEvent('storage', { key: KEY }));
+	};
+
+	it('drops a mark another tab read, and never writes it back', () => {
+		observeResults([row('a', 'working'), row('b', 'working')], null, 1);
+		observeResults([row('a', 'done'), row('b', 'working')], null, 2);
+		expect(marked()).toEqual(['a']);
+
+		fromOtherTab({});
+		expect(marked()).toEqual([]);
+
+		// A later result here is saved without the one read over there.
+		observeResults([row('a', 'done'), row('b', 'done')], null, 3);
+		expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual({ b: 3 });
+	});
+
+	it('takes a mark another tab set, and clears it for the chat on screen here', () => {
+		observeResults([row('a', 'done')], 'a', 1);
+		fromOtherTab({ a: 2 });
+		expect(marked()).toEqual(['a']);
+
+		observeResults([row('a', 'done')], 'a', 3);
+		expect(marked()).toEqual([]);
+		expect(localStorage.getItem(KEY)).toBeNull();
+	});
+
+	it('reads a result the moment its chat is opened, whatever the list holds', () => {
+		observeResults([row('a', 'working')], null, 1);
+		observeResults([row('a', 'done')], null, 2);
+		seeResult('a');
+		expect(marked()).toEqual([]);
+		expect(localStorage.getItem(KEY)).toBeNull();
+		// Nothing to read is nothing to save.
+		const before = unreadResults.current;
+		seeResult('a');
+		expect(unreadResults.current).toBe(before);
 	});
 });

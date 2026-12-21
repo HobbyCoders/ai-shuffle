@@ -599,7 +599,9 @@ describe('the workload summary', () => {
 
 	it('reads the counts as one sentence, skipping the zeroes', () => {
 		expect(workloadSummary({ needs: 2, working: 3, background: 0, fresh: 1 })).toBe('2 need you, 3 working, 1 new');
-		expect(workloadSummary({ needs: 1, working: 0, background: 1, fresh: 0 })).toBe('1 needs you, 1 parked');
+		expect(workloadSummary({ needs: 1, working: 0, background: 1, fresh: 0 })).toBe('1 needs you, 1 waiting');
+		// A queued chat runs nothing in the background: the word is true of it too.
+		expect(workloadSummary(workloadCounts([row('q', 'queued')], new Set()))).toBe('1 waiting');
 		expect(workloadSummary({ needs: 0, working: 0, background: 0, fresh: 0 })).toBeNull();
 	});
 });

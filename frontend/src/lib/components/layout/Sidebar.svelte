@@ -159,7 +159,7 @@
 		WORKLOAD_KEYS,
 		type SessionCardStatus
 	} from './session-card-data';
-	import { observeResults, unreadResults } from '$lib/stores/session/unread-results';
+	import { observeResults, seeResult, unreadResults } from '$lib/stores/session/unread-results';
 
 	interface Props {
 		isAdmin?: boolean;
@@ -776,7 +776,10 @@
 	let docVisible = $state(typeof document === 'undefined' || document.visibilityState === 'visible');
 	const unread = $derived($unreadResults);
 	// A result is seen while its chat is the one on screen in a visible window.
+	// The marks are read here so a mark another tab set for the chat this one
+	// is showing is cleared at once.
 	$effect(() => {
+		void unread;
 		const seen = docVisible ? openChatId : null;
 		const observed = everyRow.map((r) => ({ id: r.session.id, status: r.status, active: rowActive(r.session) }));
 		untrack(() => observeResults(observed, seen, Date.now()));
@@ -1385,7 +1388,7 @@
 		selected={selected.has(row.session.id)}
 		onSelectToggle={toggleSelected}
 		onLongPress={startSelecting}
-		onOpen={onOpenSession}
+		onOpen={(id: string) => { seeResult(id); onOpenSession(id); }}
 		onSettled={leaveSettledRow}
 		onSnooze={(id) => openSnooze([id], true)}
 		onContextMenu={openRowMenu}
