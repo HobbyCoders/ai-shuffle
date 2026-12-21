@@ -1239,47 +1239,26 @@ describe('Sidebar background work', () => {
 		expect(said('Parked chat')).toBe('New reply');
 	});
 
-	it('counts the workload, narrows the list to one count and gives the whole list back', async () => {
+	it('says what a folded project\'s chats are doing, and on the Chats icon', async () => {
 		const named = { project_name: 'Visible Project' };
-		const rows = (kind: string | null) => [
-			session('parked', 'Parked chat', 'visible-project', true, false, { ...named, parked_task_kind: kind }),
+		mocks.sessions.set([
+			session('parked', 'Parked chat', 'visible-project', true, false, { ...named, parked_task_kind: 'agent' }),
 			session('asking', 'Asking chat', 'visible-project', true, false, named),
-			session('quiet', 'Quiet chat', 'visible-project', true, false, named),
 			// A second project, so the lane draws project headers.
 			session('other', 'Other chat', 'hidden-project', true, false, { project_name: 'Hidden Project' }),
-			session('settled', 'Settled chat', 'visible-project', false),
-		];
-		mocks.sessions.set(rows('agent'));
+		]);
 		mocks.backgroundPermissions.set(new Map([['asking', { count: 2, kind: 'permission' }]]));
 		render(Sidebar, { props: sidebarProps });
-		const count = (name: string) => screen.getByRole('button', { name });
+		await tick();
+		// No summary strip above the list: the rows and lanes say it.
+		expect(document.querySelector('.workload')).toBeNull();
 		// Chats, not prompts: two prompts on one chat are one chat that needs you.
-		expect(count('Need you: 1 chat').getAttribute('aria-pressed')).toBe('false');
-		expect(count('Working: 0 chats').getAttribute('aria-disabled')).toBe('true');
-		// A project folded in Active still says what its chats are doing.
+		expect(screen.getByRole('button', { name: 'Chats: 1 needs you, 1 parked' })).toBeTruthy();
 		const head = [...document.querySelectorAll<HTMLButtonElement>('[data-group="active"] .proj-head')]
 			.find((el) => el.textContent?.includes('Visible Project'))!;
+		expect(screen.queryByRole('img', { name: '1 parked' })).toBeNull();
 		await fireEvent.click(head);
 		expect(screen.getByRole('img', { name: '1 parked' })).toBeTruthy();
-
-		await fireEvent.click(count('Parked: 1 chat'));
-		expect(count('Parked: 1 chat').getAttribute('aria-pressed')).toBe('true');
-		// The lens lists its chat whatever is folded, and nothing else.
-		expect([...document.querySelectorAll('[data-session-card]')].map((el) => el.getAttribute('data-session-card'))).toEqual(['parked']);
-		expect(sectLabels()).toEqual(['Parked 1']);
-
-		// A count of zero opens nothing.
-		await fireEvent.click(count('Working: 0 chats'));
-		expect(count('Parked: 1 chat').getAttribute('aria-pressed')).toBe('true');
-
-		// The last matching chat leaves: the whole list comes back, folds as saved.
-		mocks.sessions.set(rows(null));
-		await tick();
-		await tick();
-		expect(count('Parked: 0 chats').getAttribute('aria-pressed')).toBe('false');
-		expect(count('New: 1 chat')).toBeTruthy();
-		expect(sectLabels()).toEqual(['Needs you 1', 'Active 3', 'Settled 1']);
-		expect(screen.queryByText('Quiet chat')).toBeNull();
 	});
 
 	it('does not revive completed work from cached transcript or task state on selection', async () => {
