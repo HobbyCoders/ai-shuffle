@@ -897,7 +897,8 @@ function rememberBranchIntent() {
 	} : null);
 }
 
-/** The owner's fast-mode pick for `model`; a never-picked model keeps `current`. Off where unsupported. */
+/** The owner's fast-mode pick for `model`; a never-picked model keeps `current`. Off where unsupported.
+ *  A new chat passes `false`: Fast picked on one model never turns on for another. */
 function fastModeForModel(model: string | null, current: boolean): boolean {
 	if (!isFastModeCapable(model || getDefaultModel())) return false;
 	return composerPreferences.fastForModel(model) ?? current;
@@ -1570,7 +1571,9 @@ export const activeSession = {
 
 	setModelOverride(model: string | null) {
 		_update(s => {
-			const fastMode = fastModeForModel(model, s.fastMode);
+			// An existing chat keeps its own Fast setting on a never-picked model;
+			// an unsent new chat starts that model on Standard.
+			const fastMode = fastModeForModel(model, s.sessionId ? s.fastMode : false);
 			const ultrafastMode = ultrafastForModel(model, fastMode, s.ultrafastMode);
 			// A model with no tier, or one with the owner's own pick, decides Fast
 			// for the (unsent) model switch. Otherwise the session's value stands,
@@ -1760,8 +1763,8 @@ export const activeSession = {
 		const code = mode !== 'chat';
 		_update(s => ({...s, mode,
 			profile:picks.profile, modelOverride:picks.model, effortLevelOverride:composerPreferences.effortForModel(picks.model) ?? s.effortLevelOverride,
-			permissionModeOverride:code ? normalizePermissionMode(picks.permissionMode) : noProjectPermission(normalizePermissionMode(picks.permissionMode)),	fastMode:fastModeForModel(picks.model, picks.fastMode === '1'),
-				ultrafastMode:ultrafastForModel(picks.model, fastModeForModel(picks.model, picks.fastMode === '1'), false),
+			permissionModeOverride:code ? normalizePermissionMode(picks.permissionMode) : noProjectPermission(normalizePermissionMode(picks.permissionMode)),	fastMode:fastModeForModel(picks.model, false),
+				ultrafastMode:ultrafastForModel(picks.model, fastModeForModel(picks.model, false), false),
 			contextWindowChoice:getPersistedContextWindowChoice(),
 			...composerCheckoutDefaults(code, {projectId:own.project, projectV2Id:own.projectV2Id}, own),
 		}));

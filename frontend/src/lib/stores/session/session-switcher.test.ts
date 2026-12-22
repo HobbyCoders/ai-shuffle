@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import {
 	createSessionSwitcher,
+	getPersistedModel,
 	setPersistedRunBinding,
 	gateSnapshotPatch,
 	reconciledSessionMode,
@@ -891,14 +892,26 @@ describe('session run binding on switch', () => {
 		expect(getState().contextWindowChoice).toBe('standard');
 	});
 
-	it('restores the last-used fast-tier pick for a new chat', () => {
+	it('starts a new chat on Standard when its model has no Fast pick of its own', () => {
+		// Fast last turned on for another model (a GPT pick) must not carry over.
 		localStorage.setItem('aihub_lastFastMode', '1');
 		const { switcher, getState } = makeSwitcher(fullState());
 
 		switcher.newChat();
 		switcher.destroy();
 
+		expect(getState().fastMode).toBe(false);
+	});
+
+	it('restores the model own fast-tier pick for a new chat', () => {
+		composerPreferences.rememberFast(getPersistedModel(), true);
+		const { switcher, getState } = makeSwitcher(fullState());
+
+		switcher.newChat();
+		switcher.destroy();
+
 		expect(getState().fastMode).toBe(true);
+		composerPreferences.rememberFast(getPersistedModel(), null);
 	});
 
 	it('hydrates the target session own binding from its row', async () => {

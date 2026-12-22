@@ -656,12 +656,14 @@ describe('per-model effort selection', () => {
 
 describe('per-model fast mode selection', () => {
  beforeEach(() => { for (const model of ['opus', 'prov:codex:gpt-6.1-sol']) composerPreferences.rememberFast(model, null); });
- it('restores each model pick, carries the current pick to a never-used model and forces it off where unsupported', async () => {
+ it('restores each model pick, starts a never-used model on Standard and forces it off where unsupported', async () => {
   Object.assign(activeSession.current, {sessionId:null, modelOverride:'opus', fastMode:false});
   await activeSession.setFastMode(true);
   expect(composerPreferences.fastForModel('opus')).toBe(true);
+  // Fast picked on Opus never turns on for a model the owner never picked it for.
   activeSession.setModelOverride('prov:codex:gpt-6.1-sol');
-  expect(activeSession.current.fastMode).toBe(true);
+  expect(activeSession.current.fastMode).toBe(false);
+  await activeSession.setFastMode(true);
   await activeSession.setFastMode(false);
   activeSession.setModelOverride('sonnet');
   expect(activeSession.current.fastMode).toBe(false);
@@ -669,6 +671,12 @@ describe('per-model fast mode selection', () => {
   expect(activeSession.current.fastMode).toBe(true);
   activeSession.setModelOverride('prov:codex:gpt-6.1-sol');
   expect(activeSession.current.fastMode).toBe(false);
+ });
+ it('keeps an existing chat own Fast setting on a never-picked model', () => {
+  Object.assign(activeSession.current, {sessionId:'fast-chat', modelOverride:'opus', fastMode:true});
+  activeSession.setModelOverride('prov:codex:gpt-6.1-sol');
+  expect(activeSession.current.fastMode).toBe(true);
+  Object.assign(activeSession.current, {sessionId:null, fastMode:false});
  });
  it('does not forget the pick when an unsupported model forces fast off', async () => {
   Object.assign(activeSession.current, {sessionId:null, modelOverride:'opus', fastMode:false});

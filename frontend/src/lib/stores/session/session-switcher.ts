@@ -372,12 +372,14 @@ export function getPersistedPermissionMode(): string | null {
 }
 
 /**
- * Fast-tier pick for a new chat: the owner's last pick for its model, else the
- * last pick on any model (stored as `'1'` / absent, so anything else is off).
+ * Fast-tier pick for a new chat: only the owner's own pick for its model. A
+ * model never picked starts on Standard; Fast is never carried over from
+ * another model, because it bills extra (Claude's usage credits, OpenAI's
+ * priority tier) on a model the owner never chose it for.
  */
 export function getPersistedFastMode(): boolean {
 	if (typeof window === 'undefined') return false;
-	return composerPreferences.fastForModel(getPersistedModel()) ?? localStorage.getItem('aihub_lastFastMode') === '1';
+	return composerPreferences.fastForModel(getPersistedModel()) ?? false;
 }
 
 /**
