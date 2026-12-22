@@ -26,6 +26,15 @@ it('uses the server benchmark default only before any per-model choice, includin
  expect(p.effortForModel('prov:codex:gpt-6.1-sol')).toBeNull();
 });
 
+it('never turns the global last-Fast flag into a model Fast pick on a cold start', async () => {
+ // The flag may come from another model (a GPT pick); Opus has no pick of its own.
+ localStorage.setItem('aihub_lastModel', 'opus');
+ localStorage.setItem('aihub_lastFastMode', '1');
+ const {composerPreferences:p} = await import('./composer-preferences');
+ expect(p.fastForModel('opus')).toBeNull();
+ expect(mocks.save).not.toHaveBeenCalledWith(expect.stringMatching(/^composer\.modelFast\./), expect.anything());
+});
+
 it('round-trips model efforts through the account adapter and restores independently of provider', async () => {
  const {composerPreferences:p} = await import('./composer-preferences');
  p.rememberEffort('prov:first:sol', 'xhigh');

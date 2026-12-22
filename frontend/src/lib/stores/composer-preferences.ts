@@ -342,12 +342,11 @@ function perModelPreference<V>(prefix: string, cacheKey: string, valid: (value: 
  return {key, register, apply, get: (model: string): V | undefined => map[model]};
 }
 
-// Fast mode per model. Unlike effort there is no older whole-map preference.
+// Fast mode per model. Unlike effort there is no older whole-map preference,
+// and the global last-Fast flag is never turned into a model's own pick: it
+// may have been set on another model, and a pick here starts new chats on Fast.
 const fastPref = perModelPreference('composer.modelFast.', 'ai-shuffle-composer:modelFast',
- (value): value is boolean => typeof value === 'boolean', {seed(apply) {
-  // Migrate only the last model/fast pair; never seed unrelated models.
-  if (values.model && values.fastMode === '1') apply(effortModelKey(values.model), true);
- }});
+ (value): value is boolean => typeof value === 'boolean');
 
 // The Ultrafast pick per model: "ultrafast" or no record. It refines a Fast
 // record that is on, so a client that knows only Fast reads that record and

@@ -116,12 +116,12 @@
 	});
 
 	const speedHelp = $derived(
-		'Sets the speed for new chats on this model. Fast and Ultrafast can cost more than Standard. Not picked keeps the chat setting.' +
+		'Sets the speed for new chats on this model. Fast and Ultrafast can cost more than Standard. Not picked, new chats start on Standard.' +
 			(ultrafastOn.length === model.routes.length ? '' : ` Ultrafast is offered only on ${ultrafastOn.map((r) => r.group).join(', ')}.`)
 	);
 	const fastHelp = $derived(
 		fastOn.length === model.routes.length
-			? "Starts new chats on this model in Fast mode: faster output at the provider's higher price. Switching it in a chat clears the prompt cache and saves the same choice here. Not picked, a new chat keeps the Fast setting it already had."
+			? "Starts new chats on this model in Fast mode: faster output at the provider's higher price. Switching it in a chat clears the prompt cache and saves the same choice here. Not picked, new chats on this model start on Standard."
 			: `Fast mode is offered only on ${fastOn.map((r) => r.group).join(', ')}. Other routes run without it.`
 	);
 
@@ -225,7 +225,7 @@
 		{#if ultrafastOn.length}
 			<SettingRow
 				label="Speed"
-				hint={preview ? previewHint : saved.speed === null ? 'Not picked: keeps chat setting' : 'Saved for new chats'}
+				hint={preview ? previewHint : saved.speed === null ? 'Not picked: new chats start on Standard' : 'Saved for new chats'}
 				help={speedHelp}
 				value={saved.speed}
 				defaultValue={null}
@@ -242,7 +242,7 @@
 		{:else if fastOn.length}
 			<SettingRow
 				label="Fast mode"
-				hint={preview ? previewHint : saved.fast === null ? 'Not picked: keeps chat setting' : 'Saved for new chats'}
+				hint={preview ? previewHint : saved.fast === null ? 'Not picked: new chats start on Standard' : 'Saved for new chats'}
 				help={fastHelp}
 				value={saved.fast}
 				defaultValue={null}
