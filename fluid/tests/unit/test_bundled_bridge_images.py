@@ -5,67 +5,36 @@ bundled MCP bridge. ``ToolRegistry._normalize`` turns SDK image blocks into
 ``ToolOutcome.images``; the bridge used to answer a call with text only, so a
 computer-use screenshot or an image read through the attachment reader reached
 the model as a placeholder line. These tests drive the real parent socket and
-the real child call handler.
+the real child process.
 """
 
 from __future__ import annotations
 
 import base64
-import inspect
 from contextlib import asynccontextmanager
-from typing import Any
-
-import mcp.types as t
 
 from fluid.tools.inproc import create_inproc_server, tool
 from fluid.tools.mcp import bundled_server
 from fluid.tools.mcp.bundled_server import (
     _answer,
-    build_child_server,
     serve_registry_socket,
 )
 from fluid.tools.registry import ToolCtx, ToolImage, ToolOutcome, ToolRegistry, ToolSpec
+from tests.unit.bridge_client import child_of
 
 PNG_B64 = base64.b64encode(b"\x89PNG\r\n\x1a\nfake-pixels").decode("ascii")
 
 
-def _modern_server_api() -> bool:
-    from mcp.server import Server
-
-    return "on_list_tools" in inspect.signature(Server.__init__).parameters
-
-
 @asynccontextmanager
 async def _served(reg: ToolRegistry):
-    """The parent bridge on an ephemeral loopback port, and the child server."""
+    """The parent bridge on an ephemeral loopback port, and a real child process."""
     server = await serve_registry_socket(reg, "tcp:127.0.0.1:0", ToolCtx(), token="tok")
     try:
-        port = server.sockets[0].getsockname()[1]
-        yield build_child_server(f"tcp:127.0.0.1:{port}", "tok")
+        async with child_of(server, "tok") as child:
+            yield child
     finally:
         server.close()
         await server.wait_closed()
-
-
-async def _child_call(child: Any, name: str, arguments: dict[str, Any]) -> Any:
-    """Invoke the child's tools/call handler; returns the CallToolResult."""
-    if _modern_server_api():  # pragma: no cover - mcp>=2.0 only
-        params = t.CallToolRequestParams(name=name, arguments=arguments)
-        return await child.get_request_handler("tools/call").handler(None, params)
-    # mcp 1.x validates arguments against the cached tool list: prime it.
-    await child.request_handlers[t.ListToolsRequest](t.ListToolsRequest(method="tools/list"))
-    req = t.CallToolRequest(
-        method="tools/call", params=t.CallToolRequestParams(name=name, arguments=arguments),
-    )
-    return (await child.request_handlers[t.CallToolRequest](req)).root
-
-
-def _mime(block: Any) -> str:
-    return getattr(block, "mimeType", None) or getattr(block, "mime_type")
-
-
-def _is_error(result: Any) -> bool:
-    return bool(getattr(result, "isError", None) or getattr(result, "is_error", False))
 
 
 @tool("screenshot", "returns the screen", {"type": "object", "properties": {}})
@@ -81,13 +50,13 @@ async def test_inproc_image_reaches_the_child_as_image_content() -> None:
     reg.register_inproc(create_inproc_server("computer-use", [_screenshot]))
 
     async with _served(reg) as child:
-        result = await _child_call(child, "mcp__computer-use__screenshot", {})
+        result = await child.call("mcp__computer-use__screenshot")
 
-    assert [c.type for c in result.content] == ["text", "image"]
-    assert result.content[0].text == '{"success": true}'
-    assert result.content[1].data == PNG_B64
-    assert _mime(result.content[1]) == "image/png"
-    assert not _is_error(result)
+    assert [c["type"] for c in result["content"]] == ["text", "image"]
+    assert result["content"][0]["text"] == '{"success": true}'
+    assert result["content"][1]["data"] == PNG_B64
+    assert result["content"][1]["mimeType"] == "image/png"
+    assert not result["isError"]
 
 
 async def test_builtin_tool_images_reach_the_child() -> None:
@@ -106,11 +75,11 @@ async def test_builtin_tool_images_reach_the_child() -> None:
     )
 
     async with _served(reg) as child:
-        result = await _child_call(child, "mcp__attachments__Read", {})
+        result = await child.call("mcp__attachments__Read")
 
-    assert [c.type for c in result.content] == ["text", "image"]
-    assert result.content[1].data == PNG_B64
-    assert _mime(result.content[1]) == "image/jpeg"
+    assert [c["type"] for c in result["content"]] == ["text", "image"]
+    assert result["content"][1]["data"] == PNG_B64
+    assert result["content"][1]["mimeType"] == "image/jpeg"
 
 
 async def test_image_only_result_has_no_empty_text_block() -> None:
@@ -123,9 +92,9 @@ async def test_image_only_result_has_no_empty_text_block() -> None:
         ToolSpec(name="Shot", description="d", input_schema={"type": "object"}), only_image,
     )
     async with _served(reg) as child:
-        result = await _child_call(child, "Shot", {})
+        result = await child.call("Shot")
 
-    assert [c.type for c in result.content] == ["image"]
+    assert [c["type"] for c in result["content"]] == ["image"]
 
 
 async def test_oversized_image_is_dropped_with_a_note(monkeypatch) -> None:
@@ -151,9 +120,9 @@ async def test_oversized_image_is_dropped_with_a_note(monkeypatch) -> None:
     assert "too large" in reply["text"]
 
     async with _served(reg) as child:
-        result = await _child_call(child, "Shots", {})
-    assert [c.type for c in result.content] == ["text", "image"]
-    assert result.content[1].data == small
+        result = await child.call("Shots")
+    assert [c["type"] for c in result["content"]] == ["text", "image"]
+    assert result["content"][1]["data"] == small
 
 
 async def test_text_only_result_is_unchanged() -> None:
@@ -169,9 +138,9 @@ async def test_text_only_result_is_unchanged() -> None:
     assert reply == {"text": "hello", "is_error": False}
 
     async with _served(reg) as child:
-        result = await _child_call(child, "mcp__s__echo", {})
-    assert [c.type for c in result.content] == ["text"]
-    assert result.content[0].text == "hello"
+        result = await child.call("mcp__s__echo")
+    assert [c["type"] for c in result["content"]] == ["text"]
+    assert result["content"][0]["text"] == "hello"
 
 
 async def test_error_flag_survives_next_to_an_image() -> None:
@@ -187,6 +156,6 @@ async def test_error_flag_survives_next_to_an_image() -> None:
         ToolSpec(name="Fail", description="d", input_schema={"type": "object"}), failing,
     )
     async with _served(reg) as child:
-        result = await _child_call(child, "Fail", {})
-    assert _is_error(result)
-    assert [c.type for c in result.content] == ["text", "image"]
+        result = await child.call("Fail")
+    assert result["isError"]
+    assert [c["type"] for c in result["content"]] == ["text", "image"]

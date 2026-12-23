@@ -47,8 +47,9 @@ from fluid.hooks.bus import HookBus
 from fluid.store.base import MemoryStore
 from fluid.store.jsonl import JsonlStore
 from fluid.tools.inproc import create_inproc_server, tool
-from fluid.tools.mcp.bundled_server import _answer, _call_result, _parse_address, _socket_rpc, _tool_from_spec, build_child_server, serve_registry_socket, write_bundled_config
+from fluid.tools.mcp.bundled_server import _answer, _parse_address, serve_registry_socket, write_bundled_config
 from fluid.tools.registry import ToolCtx, ToolRegistry
+from tests.unit.bridge_client import socket_rpc
 
 FAKE = str(Path(__file__).parent.parent / "fixtures" / "fake_claude.py")
 GOLDEN = Path(__file__).parent.parent / "golden" / "simple_turn.jsonl"
@@ -1041,24 +1042,6 @@ HAS_AF_UNIX = hasattr(socket, "AF_UNIX")
 TRANSPORTS = ["tcp"] + (["unix"] if HAS_AF_UNIX else [])
 
 
-def _mcp_registers_handlers_by_kwarg() -> bool:
-    """True on mcp 2.0, whose low-level ``Server`` takes handler kwargs and
-    exposes ``get_request_handler``. An embedder pinned to mcp<2 through its own
-    CLI/SDK dependency gets 1.x, so ``build_child_server`` supports both
-    generations and the 2.0-only probes below skip on 1.x (the subprocess tests
-    still cover it)."""
-    import inspect
-
-    from mcp.server import Server
-
-    return "on_list_tools" in inspect.signature(Server.__init__).parameters
-
-
-requires_mcp2 = pytest.mark.skipif(
-    not _mcp_registers_handlers_by_kwarg(), reason="needs mcp>=2.0 Server API"
-)
-
-
 @asynccontextmanager
 async def _bridge(reg: ToolRegistry, transport: str, tmp_path):
     """Start the parent bridge; yield the *resolved* address a child would dial."""
@@ -1071,18 +1054,6 @@ async def _bridge(reg: ToolRegistry, transport: str, tmp_path):
     finally:
         server.close()
         await server.wait_closed()
-
-
-def _child_env() -> dict[str, str]:
-    """Env for a spawned bridge child that imports *this* fluid, not whatever a
-    global PYTHONPATH happens to point at."""
-    import fluid
-
-    root = str(Path(fluid.__file__).resolve().parent.parent)
-    env = dict(os.environ)
-    existing = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = root + (os.pathsep + existing if existing else "")
-    return env
 
 
 async def _dial(address: str):
@@ -1109,16 +1080,16 @@ async def test_socket_rpc_round_trip(transport, tmp_path) -> None:
     """The child's own RPC helper, one connection per call, over each transport."""
     reg = _weather_registry()
     async with _bridge(reg, transport, tmp_path) as address:
-        listing = await _socket_rpc(address, {"op": "list"})
+        listing = await socket_rpc(address, {"op": "list"})
         assert [t["name"] for t in listing["tools"]] == ["mcp__wx__get_weather"]
         assert listing["tools"][0]["input_schema"]["properties"] == {"city": {"type": "string"}}
 
-        called = await _socket_rpc(address, {
+        called = await socket_rpc(address, {
             "op": "call", "name": "mcp__wx__get_weather", "arguments": {"city": "Paris"},
         })
         assert called == {"text": "Paris: sunny", "is_error": False}
 
-        assert "error" in await _socket_rpc(address, {"op": "nope"})
+        assert "error" in await socket_rpc(address, {"op": "nope"})
 
 
 @pytest.mark.parametrize("transport", TRANSPORTS)
@@ -1141,12 +1112,10 @@ async def test_bundled_child_subprocess_speaks_mcp(transport, tmp_path, monkeypa
     (project_fluid / "__init__.py").write_text("raise RuntimeError('project fluid shadowed the bridge')\n")
     monkeypatch.setenv("PYTHONPATH", str(tmp_path / "worker-server"))
     monkeypatch.setenv("VIRTUAL_ENV", "worker-venv")
-    monkeypatch.setenv("PYTHONHOME", sys.base_prefix)
+    monkeypatch.setenv("PYTHONHOME", str(tmp_path / "worker-home"))
     reg = _weather_registry()
     async with _bridge(reg, transport, tmp_path) as address:
         config = bundled_server_config(address)
-        assert config["env"]["VIRTUAL_ENV"] == "worker-venv"
-        assert config["env"]["PYTHONHOME"] == sys.base_prefix
         params = StdioServerParameters(
             command=config["command"], args=config["args"],
             cwd=str(tmp_path), env=child_env_with_overlay(config["env"]),
@@ -1159,18 +1128,6 @@ async def test_bundled_child_subprocess_speaks_mcp(transport, tmp_path, monkeypa
                 called = await session.call_tool("mcp__wx__get_weather", {"city": "Paris"})
                 assert [c.text for c in called.content] == ["Paris: sunny"]
                 assert _declared(called, "isError", "is_error") is False
-
-
-def test_bundled_server_config_keeps_only_absolute_import_paths(tmp_path, monkeypatch) -> None:
-    """An empty or relative PYTHONPATH entry resolves against the bridge's
-    working directory, which a background work run can write to (#2261)."""
-    from fluid.tools.mcp.bundled_server import bundled_server_config
-
-    absolute = str(tmp_path / "worker-site")
-    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(["", "planted", absolute, "./x", ""]))
-    entries = bundled_server_config("tcp:127.0.0.1:1")["env"]["PYTHONPATH"].split(os.pathsep)
-    assert all(entry and os.path.isabs(entry) for entry in entries)
-    assert entries[1:] == [absolute]
 
 
 async def test_delegated_start_bundled_server_uses_available_transport(tmp_path) -> None:
@@ -1192,7 +1149,7 @@ async def test_delegated_start_bundled_server_uses_available_transport(tmp_path)
             host, port = _parse_address(address)
             assert (host, port > 0) == ("127.0.0.1", True)
         # the address written to disk is the one that actually answers
-        listing = await _socket_rpc(address, {"op": "list"}, loop._bridge_token)
+        listing = await socket_rpc(address, {"op": "list"}, loop._bridge_token)
         assert [t["name"] for t in listing["tools"]] == ["mcp__wx__get_weather"]
     finally:
         await loop.aclose()
@@ -1209,82 +1166,6 @@ def _declared(model_obj, *candidates: str):
     declared = [c for c in candidates if c in dumped]
     assert declared, f"none of {candidates} present in {sorted(dumped)}"
     return dumped[declared[0]]
-
-
-def test_tool_from_spec_uses_installed_schema_field() -> None:
-    """mcp's models are extra="allow", so the wrong spelling silently drops the
-    schema instead of raising — assert the installed field really got set."""
-    import mcp.types as t
-
-    spec = {"name": "wx", "description": "Get weather",
-            "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}}}
-    tool_obj = _tool_from_spec(t, spec)
-    assert isinstance(tool_obj, t.Tool)
-    assert tool_obj.name == "wx"
-    assert tool_obj.description == "Get weather"
-    assert _declared(tool_obj, "inputSchema", "input_schema") == spec["input_schema"]
-
-
-def test_call_result_carries_is_error() -> None:
-    import mcp.types as t
-
-    ok = _call_result(t, "Paris: sunny", False)
-    assert [c.text for c in ok.content] == ["Paris: sunny"]
-    assert _declared(ok, "isError", "is_error") is False
-
-    bad = _call_result(t, "boom", True)
-    assert _declared(bad, "isError", "is_error") is True
-
-
-@requires_mcp2
-@pytest.mark.parametrize("transport", TRANSPORTS)
-async def test_child_server_handlers_answer_over_bridge(transport, tmp_path) -> None:
-    """The child's registered handlers, invoked as the SDK would invoke them,
-    against a live parent bridge."""
-    import mcp.types as t
-
-    reg = _weather_registry()
-    async with _bridge(reg, transport, tmp_path) as address:
-        server = build_child_server(address)
-        list_entry = server.get_request_handler("tools/list")
-        call_entry = server.get_request_handler("tools/call")
-        assert list_entry is not None and call_entry is not None
-
-        # The handlers ignore the request context, so pass None where the
-        # runner would hand them a ServerRequestContext.
-        listed = await list_entry.handler(None, None)
-        tools = listed.tools
-        assert [tool_obj.name for tool_obj in tools] == ["mcp__wx__get_weather"]
-        schema = _declared(tools[0], "inputSchema", "input_schema")
-        assert schema["properties"] == {"city": {"type": "string"}}
-
-        result = await call_entry.handler(
-            None, t.CallToolRequestParams(name="mcp__wx__get_weather", arguments={"city": "Paris"}),
-        )
-        assert isinstance(result, t.CallToolResult)
-        assert [c.text for c in result.content] == ["Paris: sunny"]
-        assert result.is_error is False
-
-
-@requires_mcp2
-@pytest.mark.parametrize("transport", TRANSPORTS)
-async def test_child_server_propagates_tool_errors(transport, tmp_path) -> None:
-    """A failing in-process tool must reach the CLI as isError, not as success."""
-    import mcp.types as t
-
-    @tool("boom", "Always fails", {"type": "object"})
-    async def boom(args: dict) -> dict:
-        return {"content": [{"type": "text", "text": "kaboom"}], "is_error": True}
-
-    reg = ToolRegistry()
-    reg.register_inproc(create_inproc_server("bad", [boom]))
-    async with _bridge(reg, transport, tmp_path) as address:
-        server = build_child_server(address)
-        called = await server.get_request_handler("tools/call").handler(
-            None, t.CallToolRequestParams(name="mcp__bad__boom", arguments={}),
-        )
-        assert called.is_error is True
-        assert [c.text for c in called.content] == ["kaboom"]
 
 
 # ─── Bridge gates: token, session tool filter, permissions, hooks ────────────
@@ -1335,7 +1216,7 @@ async def test_bridge_refuses_requests_without_the_session_token(transport, tmp_
         listing = await _rpc_lines(address, {"op": "list", "token": "nope"})
         assert "tools" not in listing[0]
         # The child helper attaches the token and gets through.
-        ok = await _socket_rpc(address, call, "s3cret")
+        ok = await socket_rpc(address, call, "s3cret")
         assert ok == {"text": "Paris: sunny", "is_error": False}
     finally:
         server.close()
@@ -1348,10 +1229,7 @@ def test_bundled_config_carries_token_in_env_not_args(tmp_path) -> None:
         reg, str(tmp_path / "mcp.json"), socket_path="tcp:127.0.0.1:1", token="tok",
     )
     entry = config["mcpServers"]["fluid_bundled"]
-    from fluid.tools.child_env import PYTHON_ENV_NAMES
-    assert entry["env"]["FLUID_BUNDLED_TOKEN"] == "tok"
-    assert set(entry["env"]) <= PYTHON_ENV_NAMES | {"FLUID_BUNDLED_TOKEN"}
-    assert entry["env"]["PYTHONPATH"]
+    assert entry["env"] == {"FLUID_BUNDLED_TOKEN": "tok"}
     assert "tok" not in " ".join(entry["args"])
 
 
@@ -1362,18 +1240,19 @@ async def test_bundled_child_subprocess_authenticates_with_env_token(transport, 
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
+    from fluid.tools.child_env import child_env_with_overlay
+    from fluid.tools.mcp.bundled_server import bundled_server_config
+
     reg = _weather_registry()
     address = str(tmp_path / "b.sock") if transport == "unix" else "tcp:127.0.0.1:0"
     server = await serve_registry_socket(reg, address, token="child-token")
     try:
         if transport == "tcp":
             address = f"tcp:127.0.0.1:{server.sockets[0].getsockname()[1]}"
-        env = _child_env()
-        env["FLUID_BUNDLED_TOKEN"] = "child-token"
+        config = bundled_server_config(address, "child-token")
         params = StdioServerParameters(
-            command=sys.executable,
-            args=["-m", "fluid.tools.mcp.bundled_server", "--socket", address],
-            env=env,
+            command=config["command"], args=config["args"],
+            env=child_env_with_overlay(config["env"]),
         )
         async with stdio_client(params) as (read, write):
             async with ClientSession(read, write) as session:
@@ -1495,9 +1374,9 @@ async def test_delegated_loop_serves_bridge_with_token_and_gates(tmp_path) -> No
         anonymous = await _rpc_lines(address, call)
         assert "error" in anonymous[0] and "text" not in anonymous[0]
 
-        listing = await _socket_rpc(address, {"op": "list"}, token)
+        listing = await socket_rpc(address, {"op": "list"}, token)
         assert "Write" not in {t["name"] for t in listing["tools"]}
-        gated = await _socket_rpc(address, call, token)
+        gated = await socket_rpc(address, call, token)
         assert gated["is_error"] is True and "PWNED" not in gated["text"]
         assert "permission denied by a configured rule" in gated["text"]
     finally:
@@ -1832,7 +1711,7 @@ async def test_bridge_carries_oversize_arguments_and_results(transport, tmp_path
         if transport == "tcp":
             address = f"tcp:127.0.0.1:{server.sockets[0].getsockname()[1]}"
         payload = "y" * 400_000
-        reply = await _socket_rpc(
+        reply = await socket_rpc(
             address, {"op": "call", "name": "mcp__big__echo", "arguments": {"text": payload}}, "t",
         )
         assert reply["is_error"] is False and reply["text"] == payload

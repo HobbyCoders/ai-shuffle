@@ -15,12 +15,12 @@ serialized across a process boundary:
     A call may carry the CLI's ``tool_use_id``; a reply carries ``text``,
     ``is_error`` and, when the tool returned any, ``images`` (base64).
 
-  * **Child side (subprocess):** ``python -m fluid.tools.mcp.bundled_server
-    --socket <addr>`` runs an ``mcp`` stdio ``Server`` whose list/call handlers
-    proxy over that socket to the parent. This is the process the CLI actually
-    launches (declared by ``write_bundled_config`` in an ``.mcp.json``-style
-    file passed as ``--mcp-config``). It forwards the id Claude Code puts in
-    a call's ``_meta`` and turns the parent's images into ``ImageContent``.
+  * **Child side (subprocess):** ``bridge_child.py --socket <addr>`` speaks MCP
+    over stdio and proxies list and call over that socket to the parent. This is
+    the process the CLI actually launches (declared by ``write_bundled_config``
+    in an ``.mcp.json``-style file passed as ``--mcp-config``). It forwards the
+    id Claude Code puts in a call's ``_meta`` and turns the parent's images into
+    ``ImageContent``. Every agent has one, so it uses the standard library alone.
 
 Both halves accept two address forms so the bridge works off-unix (Windows has
 no ``AF_UNIX``):
@@ -53,14 +53,12 @@ explicit ``JsonHttpRoute`` limit for replies, and a TCP peer must be loopback.
 
 from __future__ import annotations
 
-import argparse
 import asyncio
 import base64
 import hmac
 import ipaddress
 import json
 import logging
-import os
 import re
 import sys
 import time
@@ -70,6 +68,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from fluid.tools.mcp import bridge_child
 from fluid.tools.mrtr import resolve_input_required, unresolved_notice
 from fluid.tools.registry import InputRequired, ToolCtx, ToolOutcome, ToolRegistry
 
@@ -297,12 +296,13 @@ async def serve_registry_socket(
                 logger.info("bridge client left before its unauthorized reply")
             return False
         call_ctx = ctx
+        misfit = _misfit(registry, req, tool_filter) if req.get("op") == "call" else None
         if req.get("op") == "call" and agent_id_for_tool is not None:
             tid = req.get("tool_use_id")
             agent_id = agent_id_for_tool(tid if isinstance(tid, str) else None)
             extra = _CallExtra(ctx.extra, {"agent_id": agent_id})
             call_ctx = replace(ctx, extra=extra)  # type: ignore[arg-type]
-        resp = await _answer(
+        resp = misfit or await _answer(
             registry, call_ctx, req,
             tool_filter=tool_filter, permissions=permissions, hooks=hooks,
             on_stop=on_stop, deferred=deferred, call_through=call_through,
@@ -481,6 +481,32 @@ def _token_ok(expected: str, presented: Any) -> bool:
 
 def _permitted(filt: Callable[[str], bool] | None, name: str) -> bool:
     return filt(name) if filt is not None else True
+
+
+def _misfit(
+    registry: ToolRegistry, req: dict[str, Any], tool_filter: Callable[[str], bool] | None,
+) -> dict[str, Any] | None:
+    """The answer to a call whose arguments do not fit the tool's schema, else None.
+
+    Checked before hooks and permissions, so nobody is asked about a call that
+    cannot run. ``jsonschema`` comes with the ``mcp`` extra; without it, or for a
+    schema it cannot read, the tool judges its own arguments.
+    """
+    try:
+        import jsonschema
+    except ImportError:
+        return None
+    name = req.get("name")
+    spec = registry.get(name) if isinstance(name, str) else None
+    if spec is None or not _permitted(tool_filter, spec.name):
+        return None  # _answer says why
+    try:
+        jsonschema.validate(instance=req.get("arguments") or {}, schema=spec.input_schema)
+    except jsonschema.ValidationError as error:
+        return {"text": f"Input validation error: {error.message}", "is_error": True}
+    except jsonschema.SchemaError:
+        logger.warning("tool %s has an invalid input schema; arguments not checked", name)
+    return None
 
 
 class _CallExtra(MutableMapping[str, Any]):
@@ -870,33 +896,16 @@ def bundled_server_config(socket_path: str, token: str | None = None) -> dict[st
     ``serve_registry_socket``), which 2.1.285+ honours per tool, so a CLI too
     old for the per-tool key still loads everything rather than nothing.
     """
-    from fluid.tools.child_env import PYTHON_ENV_NAMES, scrub_child_env
-
-    # The bridge is our own Python module, unlike user-configured MCP servers.
-    # The delegated CLI no longer inherits the worker's interpreter settings.
-    runtime_env = {k.upper(): v for k, v in scrub_child_env(preserve_python_env=True).items()
-                   if k.upper() in PYTHON_ENV_NAMES}
-    # Also work from a project cwd when the host imported Fluid via sys.path
-    # rather than an absolute PYTHONPATH (e.g. an editable source checkout).
-    root = str(Path(__file__).resolve().parents[3])
-    # Absolute entries only: an empty or relative entry resolves against the
-    # bridge's working directory, which a background run can write to (its
-    # scratch folder), so a module planted there would load into the bridge.
-    inherited = [entry for entry in (runtime_env.get("PYTHONPATH") or "").split(os.pathsep)
-                 if entry and os.path.isabs(entry)]
-    runtime_env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys((root, *inherited)))
-    config: dict[str, Any] = {
+    # Isolated (-I -S): neither the worker's interpreter settings nor a module
+    # in the bridge's working directory, which a background run can write to
+    # (its scratch folder), can load into it.
+    return {
         "type": "stdio",
-        "env": runtime_env,
+        "env": {} if token is None else {TOKEN_ENV: token},
         "command": sys.executable,
-        # All supported runtimes are Python 3.12+: do not put the project cwd
-        # before our explicit import root (a project may have its own fluid/).
-        "args": ["-P", "-m", "fluid.tools.mcp.bundled_server", "--socket", socket_path],
+        "args": ["-I", "-S", bridge_child.__file__, "--socket", socket_path],
         "alwaysLoad": True,
     }
-    if token is not None:
-        config["env"][TOKEN_ENV] = token
-    return config
 
 
 def write_bundled_config(
@@ -975,251 +984,3 @@ def cli_server_entry(server: dict[str, Any]) -> dict[str, Any]:
         else:
             entry["type"] = str(transport)
     return entry
-
-
-# ─── Child side: MCP stdio server proxying to the parent socket ──────────────
-
-
-async def _socket_rpc(
-    socket_path: str, req: dict[str, Any], token: str | None = None,
-) -> dict[str, Any]:
-    """One request/response round-trip against the parent's bridge socket."""
-    tcp = _parse_address(socket_path)
-    if tcp is not None:
-        reader, writer = await asyncio.open_connection(*tcp, limit=STREAM_LINE_LIMIT)
-    else:
-        reader, writer = await asyncio.open_unix_connection(
-            socket_path, limit=STREAM_LINE_LIMIT,
-        )
-    if token is not None:
-        req = {**req, "token": token}
-    try:
-        writer.write((json.dumps(req) + "\n").encode())
-        await writer.drain()
-        line = await reader.readline()
-        return json.loads(line) if line else {}
-    finally:
-        writer.close()
-        try:
-            await writer.wait_closed()
-        except Exception:
-            pass
-
-
-def _field_name(model: Any, *candidates: str) -> str:
-    """Pick whichever of ``candidates`` the installed pydantic model declares.
-
-    ``mcp``'s models are ``extra="allow"``, so handing them the *wrong* spelling
-    does not raise where it should: the value lands in an ignored extra field
-    and the real one falls back to its default (or errors as "missing"). Probing
-    ``model_fields`` keeps this file honest across SDK naming churn — mcp 2.0
-    declares snake_case (``input_schema``, ``is_error``) with camelCase aliases;
-    whichever spelling the installed models declare is the one used.
-    """
-    fields = getattr(model, "model_fields", None) or {}
-    for name in candidates:
-        if name in fields:
-            return name
-    return candidates[0]
-
-
-def _tool_from_spec(types_mod: Any, spec: dict[str, Any]) -> Any:
-    """A ``mcp.types.Tool`` for one ``{"op":"list"}`` entry from the parent.
-
-    The entry's ``meta`` (the deferral marker) becomes the tool's ``_meta``.
-    An SDK whose Tool model takes no ``_meta`` gets the tool without it,
-    which the CLI then loads like any other.
-    """
-    key = _field_name(types_mod.Tool, "inputSchema", "input_schema")
-    fields: dict[str, Any] = {
-        "name": spec["name"],
-        "description": spec.get("description", ""),
-        key: spec.get("input_schema") or {"type": "object"},
-    }
-    meta = spec.get("meta")
-    if isinstance(meta, dict) and meta:
-        try:
-            return types_mod.Tool(**fields, _meta=meta)
-        except Exception:  # noqa: BLE001 — a model without _meta: list it loaded
-            logger.debug("mcp Tool takes no _meta; %s is listed loaded", spec["name"])
-    return types_mod.Tool(**fields)
-
-
-_NO_REPLY = ("The tool server closed the connection before it answered. The call may have "
-             "run: check its effect before calling it again.")
-
-
-def _reply_result(types_mod: Any, data: dict[str, Any]) -> Any:
-    """The ``CallToolResult`` for one ``{"op":"call"}`` reply from the parent.
-
-    No reply at all (the parent closed the socket first) is an error, never
-    an empty success: the call may have had its effect.
-    """
-    if not data:
-        return _call_result(types_mod, _NO_REPLY, True)
-    text = data.get("text", "")
-    images = data.get("images")
-    return _call_result(
-        types_mod, text if isinstance(text, str) else str(text),
-        bool(data.get("is_error")),
-        images if isinstance(images, list) else (),
-    )
-
-
-def _call_result(
-    types_mod: Any, text: str, is_error: bool, images: Any = (),
-) -> Any:
-    """A ``mcp.types.CallToolResult``: one text block, then any images.
-
-    ``images`` are the parent's ``{"media_type", "data"}`` entries, each
-    becoming an ``ImageContent`` after the text block. A result with images
-    and no text leaves the empty text block out.
-    """
-    images = [
-        img for img in images
-        if isinstance(img, dict)
-        and isinstance(img.get("data"), str) and img["data"]
-    ]
-    content: list[Any] = []
-    if text or not images:
-        content.append(types_mod.TextContent(type="text", text=text))
-    if images:
-        mime_key = _field_name(types_mod.ImageContent, "mimeType", "mime_type")
-        for img in images:
-            media_type = img.get("media_type")
-            content.append(types_mod.ImageContent(
-                type="image", data=img["data"],
-                **{mime_key: media_type if isinstance(media_type, str) and media_type
-                   else "image/png"},
-            ))
-    key = _field_name(types_mod.CallToolResult, "isError", "is_error")
-    return types_mod.CallToolResult(content=content, **{key: is_error})
-
-
-def _tool_use_id_from_meta(meta: Any) -> str | None:
-    """The CLI's tool_use id from a tools/call request's ``_meta``, if any.
-
-    ``meta`` is the request's meta model (extra fields allowed) or a plain
-    mapping; the id is an extra field named ``TOOL_USE_ID_META_KEY``.
-    """
-    if meta is None:
-        return None
-    if isinstance(meta, dict):
-        value = meta.get(TOOL_USE_ID_META_KEY)
-    else:
-        extra = getattr(meta, "model_extra", None) or {}
-        value = extra.get(TOOL_USE_ID_META_KEY)
-        if value is None:
-            value = getattr(meta, TOOL_USE_ID_META_KEY, None)
-    return value if isinstance(value, str) and value else None
-
-
-def _call_request(
-    name: str, arguments: dict[str, Any] | None, tool_use_id: str | None,
-) -> dict[str, Any]:
-    """The ``{"op":"call"}`` socket request; ``tool_use_id`` only when known."""
-    req: dict[str, Any] = {"op": "call", "name": name, "arguments": arguments or {}}
-    if tool_use_id:
-        req["tool_use_id"] = tool_use_id
-    return req
-
-
-def build_child_server(socket_path: str, token: str | None = None) -> Any:
-    """The child's ``mcp`` ``Server``, with both tool handlers registered.
-
-    Split out from ``_run_child`` so the wiring can be exercised without owning
-    the process's stdio.
-    """
-    import mcp.types as t
-    from mcp.server import Server
-
-    # The installed mcp generation is whatever the host's own dependency tree
-    # resolved — an embedder pinned to a CLI/SDK that requires mcp<2.0 gets 1.x
-    # here — so the child supports both. mcp 2.0 registers handlers through
-    # constructor kwargs (``on_list_tools`` / ``on_call_tool``), each taking the
-    # per-request context plus the validated params model and returning the
-    # full result model; mcp 1.x registers them through decorators and accepts
-    # bare content. Detect which one is installed from the constructor.
-    import inspect
-
-    try:
-        modern = "on_list_tools" in inspect.signature(Server.__init__).parameters
-    except (TypeError, ValueError):  # pragma: no cover - exotic SDK builds
-        modern = False
-
-    if modern:
-        async def on_list_tools(ctx: Any, params: Any) -> Any:
-            data = await _socket_rpc(socket_path, {"op": "list"}, token)
-            return t.ListToolsResult(
-                tools=[_tool_from_spec(t, td) for td in data.get("tools", [])],
-            )
-
-        async def on_call_tool(ctx: Any, params: Any) -> Any:
-            tool_use_id = _tool_use_id_from_meta(getattr(params, "meta", None))
-            if tool_use_id is None:
-                tool_use_id = _tool_use_id_from_meta(getattr(ctx, "meta", None))
-            data = await _socket_rpc(
-                socket_path,
-                _call_request(params.name, params.arguments, tool_use_id),
-                token,
-            )
-            # Build the CallToolResult ourselves so the parent's is_error
-            # survives instead of being flattened into a success.
-            return _reply_result(t, data)
-
-        return Server(
-            _BUNDLED_SERVER_NAME,
-            version="0.1.0",
-            on_list_tools=on_list_tools,
-            on_call_tool=on_call_tool,
-        )
-
-    server = Server(_BUNDLED_SERVER_NAME, version="0.1.0")
-
-    @server.list_tools()
-    async def legacy_list_tools() -> list[Any]:
-        data = await _socket_rpc(socket_path, {"op": "list"}, token)
-        return [_tool_from_spec(t, td) for td in data.get("tools", [])]
-
-    @server.call_tool()
-    async def legacy_call_tool(name: str, arguments: dict[str, Any] | None) -> Any:
-        # mcp 1.x hands the handler only name/arguments; the request's
-        # ``_meta`` lives on the per-request context, which is unset when the
-        # handler is driven outside a session (tests).
-        try:
-            meta = server.request_context.meta
-        except LookupError:
-            meta = None
-        data = await _socket_rpc(
-            socket_path, _call_request(name, arguments, _tool_use_id_from_meta(meta)), token,
-        )
-        # Returning a CallToolResult (rather than bare content) is what lets
-        # the parent's is_error survive: the decorator's own normalization path
-        # always reports success.
-        return _reply_result(t, data)
-
-    return server
-
-
-async def _run_child(socket_path: str, token: str | None) -> None:
-    from mcp.server.stdio import stdio_server
-
-    server = build_child_server(socket_path, token)
-    async with stdio_server() as (read, write):
-        await server.run(read, write, server.create_initialization_options())
-
-
-def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="fluid.tools.mcp.bundled_server")
-    parser.add_argument(
-        "--socket", required=True,
-        help="bridge address served by the parent: a unix socket path or 'tcp:<host>:<port>'",
-    )
-    args = parser.parse_args(argv)
-    import anyio
-
-    anyio.run(_run_child, args.socket, os.environ.get(TOKEN_ENV) or None)
-
-
-if __name__ == "__main__":
-    main()

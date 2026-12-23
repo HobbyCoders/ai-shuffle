@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fluid.engine.delegated import DelegatedLoop
 from fluid.store.base import MemoryStore
-from fluid.tools.mcp.bundled_server import _socket_rpc
+from fluid.tools.mcp import bridge_child
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
 
 from app.core import owner_confirm as confirm
@@ -26,6 +26,13 @@ from tests.core.interaction_harness import (  # noqa: F401 — autouse transport
     reset_backfill_memo_on_setup,
     reset_interaction_wait_state,
 )
+
+
+async def _rpc(address: str, request: dict[str, Any], token: str) -> dict[str, Any]:
+    def ask() -> dict[str, Any]:
+        with bridge_child.dial(address) as sock:
+            return bridge_child.exchange(sock, request, token)
+    return await asyncio.to_thread(ask)
 
 
 class _RealOwnerGate:
@@ -124,7 +131,7 @@ async def test_subagent_cannot_spend_main_pass(
         await loop._cli_pre_tool_use({
             "tool_name": f"mcp__fluid_bundled__{name}", "tool_use_id": "sub-call",
         }, "sub-call")
-        denied = await asyncio.wait_for(_socket_rpc(loop._socket_path, {
+        denied = await asyncio.wait_for(_rpc(loop._socket_path, {
             "op": "call", "name": name, "arguments": args,
             **({"tool_use_id": "sub-call"} if source != "missing-meta" else {}),
             "agent_id": None,  # socket input cannot impersonate the main thread
@@ -143,14 +150,14 @@ async def test_subagent_cannot_spend_main_pass(
         }, "main-call")
         request = {"op": "call", "name": name, "arguments": args, "tool_use_id": "main-call"}
         allowed = await asyncio.wait_for(
-            _socket_rpc(loop._socket_path, request, loop._bridge_token), timeout=5,
+            _rpc(loop._socket_path, request, loop._bridge_token), timeout=5,
         )
         assert not allowed["is_error"] and ran == [args]
         assert len(real_owner_gate.prompts) == 1  # no second ask: the real pass survived
         assert real_owner_gate.contexts[-1].agent_id is None
         assert "agent_id" not in ctx.extra
         again = await asyncio.wait_for(
-            _socket_rpc(loop._socket_path, request, loop._bridge_token), timeout=5,
+            _rpc(loop._socket_path, request, loop._bridge_token), timeout=5,
         )
         assert again["is_error"] and len(real_owner_gate.prompts) == 2 and ran == [args]
         assert not confirm.take_approved_once("home", adapter._permission_tool_name(name), args)
