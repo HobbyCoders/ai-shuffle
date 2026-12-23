@@ -215,24 +215,41 @@ def derived_summary(text: object) -> str:
     return cut.rstrip(" ,;:-") + "…"
 
 
-def summary_line(entry: "dict | Any") -> str:
-    """The fact's written summary, or one derived from its text."""
-    if isinstance(entry, dict):
-        return entry.get("summary") or derived_summary(entry.get("text"))
-    return getattr(entry, "summary", None) or derived_summary(getattr(entry, "text", None))
+def summary_line(entry: "dict | Any", *, bare: bool = False) -> str:
+    """The fact's written summary, or one derived from its text. A derived
+    one keeps a leading ``* `` or ``- `` (it can be a pattern, not a bullet),
+    and an ellipsis marks text left out (the next sentence may be the
+    exception); ``bare`` has neither."""
+    get = entry.get if isinstance(entry, dict) else (lambda k: getattr(entry, k, None))
+    if get("summary"):
+        return get("summary")
+    summary = derived_summary(get("text"))
+    if bare:
+        return summary
+    text = " ".join(str(get("text") or "").split())
+    if marker := re.match(r"[-*]\s+", text):
+        summary = marker.group() + summary
+    return summary if summary == text or summary.endswith("…") else f"{summary} …"
 
 
-def act_line(entry: "dict | Any") -> str:
+def act_line(entry: "dict | Any", *, bare: bool = False) -> str:
     """An act-time rule's index line after its label: ``<when-line>:
     <summary>``. Without a written when-line or summary both would be the
-    first sentence, so it is listed once."""
+    first sentence, so it is listed once. A written when-line is printed as
+    stored: its closing punctuation can be part of it (``git add .``).
+
+    ``bare`` leaves out that punctuation, a leading ``* `` or ``- `` of the
+    text and the mark for text left out. It is the form that is charged, and
+    screened too: a full stop between the two halves of a directive hides it
+    from the screen."""
     if isinstance(entry, dict):
         written, summary = written_when(entry), entry.get("summary")
     else:
         written, summary = getattr(entry, "when", None), getattr(entry, "summary", None)
     if not written and not summary:
-        return summary_line(entry)
-    return f"{when_line(entry).rstrip(' .:;')}: {summary_line(entry)}"
+        return summary_line(entry, bare=bare)
+    when = written if written and not bare else when_line(entry).rstrip(" .:;")
+    return f"{when}: {summary_line(entry, bare=bare)}"
 
 
 def validate_summary(summary: object) -> str:
@@ -1407,7 +1424,7 @@ class FactStore:
                 from fluid.context.screening import screen_findings
                 rule = {"text": text, "summary": rule_summary,
                         "when": when if when is not None else written_when(old or {})}
-                if screen_findings(act_line(rule)):
+                if screen_findings(act_line(rule)) or screen_findings(act_line(rule, bare=True)):
                     raise ValueError("summary matches an injection pattern")
             now = time.time()
             # A behaviour rule moved to another model family keeps its text but

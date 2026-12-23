@@ -854,7 +854,8 @@ def other_checkout_receipt(text: str, provenance: str | None, key: str | None,
     Branch-prefixed setup receipts ("feat/x has a .venv") are volatile, not
     general project knowledge. Only session/tool receipts are omitted, never
     explicit user/profile facts; the entry stays in the store and Recall
-    finds it. ``checkout`` is :func:`checkout_identity`'s value."""
+    finds it. Callers keep a receipt saved at the owner's request
+    (``protected``). ``checkout`` is :func:`checkout_identity`'s value."""
     branch = re.match(r"^([\w.-]+/[\w./-]+)\b", text)
     return bool(
         checkout and branch
@@ -2205,7 +2206,8 @@ class SkillStore:
                     f"{self.memories_path}.]"
                 )))
                 continue
-            if other_checkout_receipt(entry.text, entry.provenance, entry.key, normalized_checkout):
+            if not entry.protected and other_checkout_receipt(
+                    entry.text, entry.provenance, entry.key, normalized_checkout):
                 other_checkout += 1
                 continue
             label = f"[{entry.id} r{entry.revision}; {entry.provenance}]"
@@ -2290,10 +2292,10 @@ class SkillStore:
                                          -_last_active(index[slot[0]][0]), index[slot[0]][0].id))
         for pos, label, hint in slots:
             entry = index[pos][0]
-            summary, rendered = summary_line(entry), act_line(entry)
-            extra = max(0, len(rendered) - len(when_line(entry)))
+            summary, rendered, bare = summary_line(entry), act_line(entry), act_line(entry, bare=True)
+            extra = max(0, len(bare) - len(when_line(entry)))
             if (summary and extra <= act_room and not screen_findings(summary)
-                    and not screen_findings(rendered)):
+                    and not screen_findings(rendered) and not screen_findings(bare)):
                 act_room -= extra
                 act_extra[entry.id] = extra
                 act_summary_ids.append(entry.id)
