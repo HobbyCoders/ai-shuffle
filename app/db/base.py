@@ -31,7 +31,9 @@ import psycopg2.extensions
 from app.core.config import settings
 from app.core.startup_timing import record_work
 from app.db.backend_probe import BackendProbe
+from app.db import crash_marker
 from app.db.commit_deadline import bounded_commit, owner_frames, remember_transport
+from app.db.shared_flush import SharedFlush
 
 logger = logging.getLogger("app.db")
 
@@ -495,6 +497,16 @@ class _RetainingThreadedConnectionPool(psycopg2.pool.ThreadedConnectionPool):
         self._kwargs = {**self._kwargs, "application_name": tag}
         conn = super()._connect(key)
         remember_transport(conn)
+        try:
+            crash_marker.check(conn)
+        except BaseException:
+            # The driver has already filed it as usable: take it back out.
+            if key is None:
+                self._pool.remove(conn)
+            else:
+                del self._used[key], self._rused[id(conn)]
+            conn.close()
+            raise
         with self._pressure_lock:
             self._physical.add(id(conn))
             self._last_returned[id(conn)] = time.monotonic()
@@ -1131,8 +1143,31 @@ def get_turn_db() -> Iterator[_PgDictConnection]:
         _pool_acquire_wait.reset(token)
 
 
+def skip_flush_wait(conn) -> None:
+    """Let this transaction's commit return before its WAL reaches the disk.
+
+    Only for records whose loss a host crash already implies: streamed text of a
+    turn that the same crash ended, and lease heartbeats. Never for the only record
+    of something that happened outside the database: a tool call, or tokens spent.
+    PostgreSQL writes one ordered log, so the next ordinary commit by anyone (a
+    conversation node, a turn's end) makes everything before it durable too, and
+    nothing is ever torn or reordered. What can be lost is the last fraction of a
+    second before the machine or PostgreSQL itself went down (readers then reload:
+    see ``crash_marker``); an app crash loses nothing.
+
+    An agent streams dozens of these per turn. Waiting for the disk on each one
+    capped the whole worker at a few dozen commits per second however many
+    agents ran.
+    """
+    raw = getattr(conn, "_conn", conn)
+    if isinstance(raw, psycopg2.extensions.connection):  # not the SQLite test shim
+        with raw.cursor() as cursor:
+            cursor.execute("SET LOCAL synchronous_commit = off")
+
+
 # Bound concurrent self-owned event transactions before they borrow a DB slot.
-# Four fsync writers leave the ordinary pool and lease reservation available.
+# Four writers leave the ordinary pool and lease reservation available. None of
+# them waits for the disk while holding its slot: see get_event_db.
 _event_write_slots = threading.BoundedSemaphore(4)
 _event_pressure_lock = threading.Lock()
 _event_waiting: Dict[object, float] = {}
@@ -1159,9 +1194,17 @@ def event_pressure_stats() -> Dict[str, float]:
 
 
 @contextmanager
-def get_event_db() -> Iterator[_PgDictConnection]:
-    """Backpressure event commits without holding a scarce pooled connection."""
+def get_event_db(*, progress: bool = False) -> Iterator[_PgDictConnection]:
+    """Backpressure event commits without holding a scarce pooled connection.
+
+    The commit itself never waits for the disk. Unless the transaction is only
+    streaming ``progress`` (see :func:`skip_flush_wait`), leaving this block then
+    waits for a flush shared with every other writer, after the slot and the
+    connection went back. ``after_commit`` callbacks run before that wait: the rows
+    are visible then, not yet safe.
+    """
     ticket = object()
+    written_in = None
     with _event_pressure_lock:
         _event_waiting[ticket] = time.monotonic()
     acquired = False
@@ -1176,6 +1219,8 @@ def get_event_db() -> Iterator[_PgDictConnection]:
         with get_turn_db() as conn:
             with _event_pressure_lock:
                 _event_connections[ticket] = id(getattr(conn, "_conn", conn))
+            skip_flush_wait(conn)
+            written_in = crash_marker.generation(conn)
             yield conn
     finally:
         with _event_pressure_lock:
@@ -1184,6 +1229,29 @@ def get_event_db() -> Iterator[_PgDictConnection]:
             _event_connections.pop(ticket, None)
         if acquired:
             _event_write_slots.release()
+    if not progress and _shared_flush.wait() != written_in:
+        # The server crashed and recovered in between: the flush cannot vouch for us.
+        raise psycopg2.OperationalError("database restarted before the commit was on disk; outcome may be unknown")
+
+
+def _flush_log() -> Optional[str]:
+    """Put everything committed so far on disk: a commit that waits, with one record.
+
+    Every waiting writer depends on it and only one runs at a time, so it may use a
+    reserved slot instead of queueing behind a full pool. Returns the server
+    generation it ran in.
+    """
+    token = _lease_checkout.set(True)
+    try:
+        with get_turn_db() as conn:
+            if isinstance(getattr(conn, "_conn", conn), psycopg2.extensions.connection):  # not a test double
+                conn.cursor().execute("SELECT pg_logical_emit_message(true, 'flush', '')")
+            return crash_marker.generation(conn)
+    finally:
+        _lease_checkout.reset(token)
+
+
+_shared_flush = SharedFlush(_flush_log)
 
 
 @contextmanager

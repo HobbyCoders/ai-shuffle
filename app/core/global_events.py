@@ -11,6 +11,9 @@ from app.core.sync_engine import ConnectionWriter
 logger = logging.getLogger(__name__)
 _RELAY_TYPE = "user.invalidation"
 RECONCILE_SECONDS = 60
+# Invalidations only say "refetch", so repeats of one waiting to be sent add nothing.
+RELAY_BATCH_SECONDS = 0.1
+RELAY_MAX_WAITING = 256
 
 
 class GlobalEvents:
@@ -18,11 +21,13 @@ class GlobalEvents:
         self.connections = {}
         self._source = uuid4().hex
         self._loop = None
-        self._queue = None
+        self._wake = None
         self._worker = None
         self._reconciler = None
         self._gateway = None
-        self._ingress = threading.BoundedSemaphore(256)
+        self._relay_lock = threading.Lock()
+        self._relay = OrderedDict()  # (user_type, user_id, message) -> envelope
+        self._relay_full = False
         self._seen = OrderedDict()
         self._delivery_lock = threading.Lock()
         self._deliveries = {}
@@ -33,7 +38,7 @@ class GlobalEvents:
             return
         from app.core.event_gateway import get_gateway
         self._loop = asyncio.get_running_loop()
-        self._queue = asyncio.Queue(maxsize=256)
+        self._wake = asyncio.Event()
         self._gateway = get_gateway()
         self._gateway.add_message_listener(_RELAY_TYPE, self._receive)
         self._worker = self._loop.create_task(self._send(), name="user-invalidation-relay")
@@ -83,31 +88,40 @@ class GlobalEvents:
         self._deliver_local(message, user_type=kind, user_id=identity)
 
     @staticmethod
-    def _notify(envelope):
+    def _notify(envelopes):
         from app.core.event_gateway import LISTEN_CHANNEL
         from app.db.base import get_db
-        payload = json.dumps(envelope)
-        if len(payload.encode("utf-8")) > 7000:
+        payloads = [json.dumps(envelope) for envelope in envelopes]
+        if any(len(payload.encode("utf-8")) > 7000 for payload in payloads):
             raise ValueError("Invalidation payload exceeds notification budget")
         with get_db() as conn:
             cursor = conn.cursor()
             cursor.execute("SET LOCAL statement_timeout = '10s'")
-            cursor.execute("SELECT pg_notify(%s, %s)", (LISTEN_CHANNEL, payload))
+            cursor.execute("SELECT pg_notify(%s, payload) FROM unnest(%s::text[]) AS relay(payload)",
+                           (LISTEN_CHANNEL, payloads))
 
     async def _send(self):
         from app.db.async_database import run_sync
-        queue = self._queue
+        wake = self._wake
         while True:
-            envelope = await queue.get()
+            await wake.wait()
+            wake.clear()
+            with self._relay_lock:
+                envelopes = list(self._relay.values())
+                self._relay.clear()
+                self._relay_full = False
+            if not envelopes:
+                continue
             try:
                 # A cancelled to_thread call does not cancel its blocking DB
                 # thread. Await each write before submitting another, so an
                 # outage cannot accumulate detached connection acquisitions.
-                await run_sync(self._notify, envelope)
+                await run_sync(self._notify, envelopes)
             except Exception:
                 logger.warning("Cross-install invalidation delivery failed; periodic reconciliation will refresh", exc_info=True)
-            finally:
-                queue.task_done()
+            # A busy worker changes the same few resources hundreds of times a
+            # second: one transaction carries everything that changed meanwhile.
+            await asyncio.sleep(RELAY_BATCH_SECONDS)
 
     async def _reconcile(self):
         # LISTEN/NOTIFY has no replay. Periodic authorized snapshot reads repair
@@ -121,15 +135,26 @@ class GlobalEvents:
         for kind in {connection[0] for connection in self.connections.copy().values()}:
             self._deliver_local({'type': 'sync_reconcile'}, user_type=kind)
 
-    def _enqueue(self, envelope):
-        try:
-            if self._queue is not None:
-                try:
-                    self._queue.put_nowait(envelope)
-                except asyncio.QueueFull:
-                    logger.warning("Invalidation queue full; periodic reconciliation will refresh")
-        finally:
-            self._ingress.release()
+    def _enqueue(self, loop, envelope):
+        key = (envelope["user_type"], envelope["user_id"], json.dumps(envelope["message"]))
+        with self._relay_lock:
+            if key in self._relay:
+                return
+            if len(self._relay) >= RELAY_MAX_WAITING:
+                # Once per overflow: a line per lost repeat was itself a database
+                # write (error_log), adding load exactly when there was too much.
+                warn, self._relay_full = not self._relay_full, True
+            else:
+                warn, first = False, not self._relay
+                self._relay[key] = envelope
+                if first:
+                    loop.call_soon_threadsafe(self._wake_sender)
+        if warn:
+            logger.warning("Invalidation queue full; periodic reconciliation will refresh")
+
+    def _wake_sender(self):
+        if self._wake is not None:
+            self._wake.set()
 
     def register(self, websocket, user_type, user_id):
         socket_id = uuid4().hex
@@ -164,7 +189,9 @@ class GlobalEvents:
                 await task
             except asyncio.CancelledError:
                 pass
-        self._worker = self._queue = self._reconciler = self._gateway = None
+        self._worker = self._wake = self._reconciler = self._gateway = None
+        with self._relay_lock:
+            self._relay.clear()
         for socket_id in list(self.connections):
             await self.unregister(socket_id)
 
@@ -177,16 +204,16 @@ class GlobalEvents:
             return
         invalidation = self._invalidation(message)
         loop = self._loop
-        if invalidation is None or loop is None or not self._ingress.acquire(blocking=False):
+        if invalidation is None or loop is None:
             return
         envelope = {"type": _RELAY_TYPE, "id": uuid4().hex, "source": self._source,
                     "user_type": user_type, "user_id": user_id, "message": invalidation}
         if len(json.dumps(envelope).encode('utf-8')) > 7000:
             envelope['message'] = {'type': 'sync_reconcile'}
         try:
-            loop.call_soon_threadsafe(self._enqueue, envelope)
-        except RuntimeError:
-            self._ingress.release()
+            self._enqueue(loop, envelope)
+        except RuntimeError:  # the loop closed: this worker is stopping
+            pass
 
     def _deliver_local(self, message, *, user_type="admin", user_id=None):
         # Snapshot under the GIL; registry mutations happen on subscriber loops.

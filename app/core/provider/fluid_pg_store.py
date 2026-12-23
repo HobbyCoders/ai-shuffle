@@ -61,7 +61,13 @@ from app.core.scrub import scrub_url_credentials
 # sessions persisted before fluid stopped emitting that event fail to decode.
 from app.core.provider import legacy_events as _legacy_events  # noqa: F401
 
-from fluid.events.model import Event, event_from_dict, event_to_dict
+from fluid.events.model import (
+    BlockStart,
+    BlockStop,
+    Event,
+    event_from_dict,
+    event_to_dict,
+)
 from fluid.messages import Message
 from fluid.messages.content import Text
 from fluid.store.base import (
@@ -82,6 +88,12 @@ from fluid.store.base import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Streamed output inside one model call. A write of only these commits without
+# waiting for the disk (``base.skip_flush_wait``): the conversation node that
+# follows does wait, and makes them durable with it. Not tool calls or Usage: this
+# log is the only record of a call made from code mode, and spending limits read it.
+_PROGRESS_EVENTS = (*RECONSTRUCTIBLE_EVENTS, BlockStart, BlockStop)
 
 
 def _as_dict(value: Any) -> Dict[str, Any]:
@@ -577,7 +589,7 @@ def _append_events_sync(
     # One transaction for consecutive reconstructible deltas and their barrier.
     payloads = [(e.seq, _scrub_pg_illegal(scrub_url_credentials(event_to_dict(e))))
                 for e in events]
-    with get_event_db() as conn:
+    with get_event_db(progress=all(isinstance(e, _PROGRESS_EVENTS) for e in events)) as conn:
         cur = conn.cursor()
         if generation is not None:
             cur.execute(
@@ -587,18 +599,22 @@ def _append_events_sync(
             )
             if cur.fetchone() is None:
                 return False
-        for seq, payload in payloads:
-            cur.execute(
-                "INSERT INTO fluid_session_events (session_id, seq, event) "
-                "VALUES (%s, %s, %s) ON CONFLICT (session_id, seq) DO NOTHING",
-                (session_id, seq, Json(payload)),
-            )
-            if cur.rowcount == 0:
-                logger.warning(
-                    "fluid event DROPPED by seq collision: session=%s seq=%s "
-                    "type=%s (a row with that seq already exists)",
-                    session_id, seq, payload.get("_cls"),
-                )
+        # One statement per batch, not per event: a batch is mostly small deltas.
+        cur.execute(
+            "INSERT INTO fluid_session_events (session_id, seq, event) VALUES "
+            + ", ".join(["(%s, %s, %s)"] * len(payloads))
+            + " ON CONFLICT (session_id, seq) DO NOTHING RETURNING seq",
+            [value for seq, payload in payloads for value in (session_id, seq, Json(payload))],
+        )
+        if cur.rowcount != len(payloads):
+            stored = {row["seq"] for row in cur.fetchall()}
+            for seq, payload in payloads:
+                if seq not in stored:
+                    logger.warning(
+                        "fluid event DROPPED by seq collision: session=%s seq=%s "
+                        "type=%s (a row with that seq already exists)",
+                        session_id, seq, payload.get("_cls"),
+                    )
     return True
 
 
@@ -1756,9 +1772,12 @@ class PgFluidStore:
 
     EVENT_CACHE_LIMIT = 128
     EVENT_CACHE_BYTES = 8 * 1024 * 1024
-    STREAM_BATCH_LIMIT = 32
-    STREAM_BATCH_BYTES = 64 * 1024
-    STREAM_BATCH_SECONDS = 0.05
+    # Nothing reads these rows while a turn streams: the UI has its own log, and a
+    # subscriber behind the bus ring flushes them first (``events_page``). So the
+    # batch only bounds memory and what a crash loses from a reply it interrupted.
+    STREAM_BATCH_LIMIT = 256
+    STREAM_BATCH_BYTES = 256 * 1024
+    STREAM_BATCH_SECONDS = 1.0
 
     def __init__(self, *, cache_nodes: bool = True) -> None:
         # Native prompt building needs the tree every turn. Delegated CLIs own
@@ -1949,7 +1968,7 @@ class PgFluidStore:
         """Optional engine hook (native and delegated, via ``persist_event``);
         only reconstructible deltas may be buffered.
 
-        Flush on the next delta after 50ms, at 32 events, or before a durable
+        Flush on the next delta after a second, at 256 events, or before a durable
         event/node/replay. No background task or timer survives a parked turn.
         A crash may lose this bounded tail, never a durable lifecycle event.
         """
