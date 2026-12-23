@@ -642,6 +642,34 @@ class TestAccountMerge:
         assert by_id[settings.effective_instance_id]["windows"][0]["utilization"] == 90.0
         assert by_id["dev_peer"]["account_key"] == "acct"
 
+    def test_a_peers_older_five_hour_window_does_not_outlive_the_plan(self, monitor, mock_db):
+        """After an upgrade to a plan without a 5-hour window, a device that has
+        not run Claude since still holds a live one. It is not merged back."""
+        now = int(time.time() * 1000)
+        reset = int(time.time()) + 4 * HOUR
+        monitor._windows = [{**_window("seven_day", 76.0, now), "source": usage_limits.SOURCE_CLAUDE_MOD}]
+        monitor._available = True
+        peer = [{**_window("five_hour", 97.0, now - 60_000), "resets_at": reset},
+                _window("seven_day", 79.0, now - 60_000)]
+        snap = _cluster(monitor, {"dev_peer": (peer, "acct")}, "acct")
+        assert set(_by_type(snap["accounts"][0]["windows"])) == {"seven_day"}
+        # Measured after that weekly reading, it is news: it is shown.
+        monitor._cluster_cache = None
+        peer[0]["observed_at"] = now + 1000
+        snap = _cluster(monitor, {"dev_peer": (peer, "acct")}, "acct")
+        assert set(_by_type(snap["accounts"][0]["windows"])) == {"seven_day", "five_hour"}
+
+    def test_a_used_reset_is_no_evidence_against_the_five_hour_window(self, monitor, mock_db):
+        """A weekly reset used from a device that never ran Claude writes only
+        the weekly window there; the account's 5-hour window stays."""
+        now = int(time.time() * 1000)
+        monitor.apply_live_event("seven_day", 0.0, None, source=usage_limits.SOURCE_RESET)
+        peer = [_window("five_hour", 40.0, now - 60_000), _window("seven_day", 5.0, now - 60_000)]
+        snap = _cluster(monitor, {"dev_peer": (peer, "acct")}, "acct")
+        merged = _by_type(snap["accounts"][0]["windows"])
+        assert merged["five_hour"]["utilization"] == 40.0
+        assert merged["seven_day"]["utilization"] == 100.0
+
     def test_different_accounts_stay_separate(self, monitor, mock_db):
         now = int(time.time() * 1000)
         monitor._windows = [_window("five_hour", 90.0, now - 4 * 3600_000)]
@@ -714,6 +742,38 @@ class TestClaudeModReport:
         assert window["source"] == usage_limits.SOURCE_CLAUDE_MOD
         assert window["observed_at"] == int((now + 5) * 1000)
 
+
+    def test_five_hour_window_goes_when_the_plan_no_longer_has_one(self, monitor):
+        """Max to Ultra: Claude Code stops reporting the 5-hour window."""
+        now = time.time()
+        reset = int(now) + 4 * HOUR
+        monitor.apply_live_event("seven_day_overage_included", 0.20, int(now) + 2 * DAY)
+        monitor.apply_mod_report([_mod_window("five_hour", 3.0, reset), _mod_window("seven_day", 24.0)], now + 1)
+        generation = monitor.current_generation()
+
+        # The weekly reading is unchanged, but the snapshot still moves on.
+        snap = monitor.apply_mod_report([_mod_window("seven_day", 24.0)], now + 60)
+        assert snap is not None and monitor.current_generation() > generation
+        # Fable is only reported on Fable turns, so its absence says nothing.
+        assert set(_by_type(snap["windows"])) == {"seven_day", "seven_day_overage_included"}
+
+        # A later report that has the window again puts it back.
+        snap = monitor.apply_mod_report([_mod_window("five_hour", 5.0, reset)], now + 90)
+        assert _by_type(snap["windows"])["five_hour"]["utilization"] == 95.0
+
+    @pytest.mark.parametrize("report, offset", [
+        # Measured before the 5-hour reading on file.
+        ([_mod_window("seven_day", 24.0)], -30),
+        # No weekly window either: not a full plan report.
+        ([_mod_window("overage", 1.0)], 60),
+        # Listed, but its figure is unreadable.
+        ([_mod_window("seven_day", 24.0), _mod_window("five_hour", float("nan"))], 60),
+    ])
+    def test_five_hour_window_stays_without_a_newer_full_report(self, monitor, report, offset):
+        now = time.time()
+        monitor.apply_mod_report([_mod_window("five_hour", 3.0, int(now) + HOUR)], now)
+        monitor.apply_mod_report(report, now + offset)
+        assert _by_type(monitor._windows)["five_hour"]["utilization"] == 97.0
 
     @pytest.mark.parametrize("window", [
         {"kind": "", "percent_used": 5.0},
