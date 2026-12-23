@@ -280,6 +280,15 @@ uses the plan to leave out the 5-hour row on Ultra
 payload carries it as `claude_plan` only when the status cache already holds
 it (`claude_cli_status.peek()`); a tool read never starts a probe.
 
+### Resets used by an agent
+
+`UseUsageReset` (`app/core/agent_usage_reset.py`) lets an agent spend one
+Claude, ChatGPT/Codex or SuperGrok reset through the same claims Settings uses.
+The host enforces both owner rules: a limit the reset clears has less than 10%
+left on a cached reading at most 6 hours old, and the owner's own message asked
+for it (else the owner is asked on a prompt). The CLI's sign-in is read only
+after both checks pass.
+
 ### Claude resets
 
 Claude offers two reset programs, shown in the Claude subscription's section

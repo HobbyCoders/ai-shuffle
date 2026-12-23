@@ -25,6 +25,7 @@ describe('availableScopes', () => {
 
 	it('never offers a kept answer for a model switch or a relayed prompt', () => {
 		expect(availableScopes(bash({ tool_name: 'ModelSwitch' }))).toEqual(['none']);
+		expect(availableScopes(bash({ tool_name: 'UsageReset' }))).toEqual(['none']);
 		expect(availableScopes(bash({ provider_agent: { remote_approval_id: 'r1', worker_name: 'Box' } }))).toEqual(['none']);
 		// A local subagent's prompt (no relay id) keeps the choice.
 		expect(canRemember(bash({ provider_agent: { worker_session_id: 'c1' } }))).toBe(true);

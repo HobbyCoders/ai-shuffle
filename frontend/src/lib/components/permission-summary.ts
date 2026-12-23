@@ -379,9 +379,10 @@ function summarise(request: ApprovalSummaryInput): Summary {
 				shell: false
 			};
 		}
-		// A model switch asks its own question (app/core/model_override.py).
-		if (bare === 'ModelSwitch') {
-			const question = request.title?.trim() || request.description?.trim() || 'Switch model';
+		// A model switch and a usage reset each ask their own question
+		// (app/core/model_override.py, app/core/agent_usage_reset.py).
+		if (bare === 'ModelSwitch' || bare === 'UsageReset') {
+			const question = request.title?.trim() || request.description?.trim() || (bare === 'ModelSwitch' ? 'Switch model' : 'Use a usage reset');
 			return { ...base, headline: question, body: null, bodyLabel: 'Request', bodyOpen: false, usesDescription: question === request.description?.trim() };
 		}
 		// A watch the owner is asked to create (app/core/watches.py). No model

@@ -367,6 +367,15 @@ After a `reset`, the cleared windows in [usage limits](#get-apiv1usagelimits) sh
 
 **Errors:** `409` the CLI is not signed in, its sign-in has expired, it cannot be read on this machine, it lacks the profile scope, or it is signed in to a different account or organization than the claim's `account_key`. `429` too many reset requests. `502` Claude's reset service is unavailable.
 
+## Resets used by an agent
+
+An agent can use one of your resets with its `UseUsageReset` tool when you tell it to. The reset is for the account in use. For example, say "use a Claude reset" or "if usage is below 10%, use a ChatGPT reset". AI Shuffle checks two things itself before anything is used:
+
+- **Less than 10% left.** A limit the reset clears must have less than 10% left, on a reading from the last 6 hours. Otherwise the reset is refused, even if you asked for it.
+- **You asked.** A message you typed in that chat (or in the chat that started it) in the last 24 hours must ask for the reset. One message allows one reset per provider, and a later "don't use a reset" withdraws it. If the app finds no such message, you get an approval prompt instead, in every permission mode, and no saved rule answers it.
+
+Sessions that run on an API key cannot use resets. If the provider does not confirm a reset, the agent is told not to try again: check **Settings > Usage**.
+
 ## Git Integration
 
 A git route that takes a `worktree_id` query parameter accepts only a worktree of the project in the path; a worktree of another project returns `404`, the same answer as an unknown id.
