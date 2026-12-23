@@ -238,7 +238,7 @@ async def test_runtime_facts_block_emits_without_an_environment_section(tmp_path
     loop.ctx.extra["memory_store"] = store
     loop.ctx.extra["memory_project"] = "project:t"
     first = await loop._environment_reminder()
-    assert first is not None and "Runtime facts" in first and "pytest in worker Python" in first
+    assert first is not None and "Runtime facts" in first and "Worker Python" in first
     # Memory v3 §5.1: the block is the home of environment facts; nothing is
     # harvested into the store (env.pytest once had 39 revisions there).
     assert store.memories() == []

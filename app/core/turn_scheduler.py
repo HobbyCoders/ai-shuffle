@@ -3386,19 +3386,16 @@ def install() -> None:
 # <task-notification> prompt synthesis
 # ---------------------------------------------------------------------------
 
-# Guidance attached to every consolidated <task-notification> follow-up turn.
-# The app fires AT MOST ONE unpark per background task and batches
-# near-simultaneous completions into a single turn, so this is an
+# Guidance attached once to every consolidated <task-notification> follow-up
+# turn, in its last block. The app fires AT MOST ONE unpark per background task
+# and batches near-simultaneous completions into a single turn, so this is an
 # informational, one-time consolidation — NOT a prompt for new work. The
 # wording steers the model away from manufacturing a verbose "nothing to act
 # on" rationalization.
 _TASK_NOTIFICATION_NOTE = (
-    "Background work has come to rest. This is an automatic, one-time summary of "
-    "its result(s). Inspect failures or truncated output and finish outstanding "
-    "work the user requested; do not invent unrelated work. If "
-    "the outcome is already reflected in your earlier work, or needs no follow-up, "
-    "stop after a brief acknowledgement; do not invent next steps or re-explain "
-    "what already finished."
+    "One-time result. Check failures and cut-off output, then finish what the user "
+    "asked for; start no unrelated work. If nothing is left to do, acknowledge "
+    "briefly and stop."
 )
 
 
@@ -3572,8 +3569,9 @@ def _build_task_notification_prompt(pending: list, kind: str = "own") -> str:
 
     ``kind`` selects the contract variant:
 
-    * ``"own"`` (default) — the parent's own background work came to rest. Full
-      ``<note>`` + trailing ``<usage>`` block, no ``<kind>`` element.
+    * ``"own"`` (default) — the parent's own background work came to rest. One
+      ``<note>``, in the last such block, + trailing ``<usage>`` block, no
+      ``<kind>`` element.
     * ``"pump"`` — one internal step of a still-running background agent. Nests a
       ``<kind>pump</kind>`` element right after the opening tag, uses the terse
       pump note, and OMITS ``<usage>`` (the step is not a completed unit of work).
@@ -3613,8 +3611,16 @@ def _build_task_notification_prompt(pending: list, kind: str = "own") -> str:
     is_pump = kind == "pump"
     note_text = _TASK_NOTIFICATION_PUMP_NOTE if is_pump else _TASK_NOTIFICATION_NOTE
 
+    frames = _dedupe_frames_by_task_id(pending)
+    # Chat reports and card outcomes carry a note of their own; the shared one
+    # goes into the last of the other blocks only, not into each.
+    last_own = max(
+        (i for i, frame in enumerate(frames)
+         if str(frame.get("kind") or "").lower() not in ("session", "access")),
+        default=-1,
+    )
     blocks: List[str] = []
-    for note in _dedupe_frames_by_task_id(pending):
+    for index, note in enumerate(frames):
         output_file = note.get("output_file") or ""
         summary_text = note.get("summary") or ""
         # Fallback chain: parsed final assistant text → raw output-file read
@@ -3699,15 +3705,16 @@ def _build_task_notification_prompt(pending: list, kind: str = "own") -> str:
             f"  <output-file>{_esc(output_file)}</output-file>\n"
             if _esc(output_file) else ""
         )
+        note_xml = f"  <note>{note_text}</note>\n" if is_pump or index == last_own else ""
         blocks.append(
             "<task-notification>\n"
             f"{kind_xml}"
+            f"  <status>{_esc(note.get('status'))}</status>\n"
             f"  <task-id>{_esc(note.get('task_id'))}</task-id>\n"
             f"{tool_use_xml}"
             f"{output_file_xml}"
-            f"  <status>{_esc(note.get('status'))}</status>\n"
             f"{summary_xml}"
-            f"  <note>{note_text}</note>\n"
+            f"{note_xml}"
             f"{result_xml}"
             f"{usage_xml}"
             "</task-notification>"

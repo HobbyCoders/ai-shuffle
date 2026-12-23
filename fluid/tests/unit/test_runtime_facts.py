@@ -20,13 +20,13 @@ def test_receipt_roundtrip_and_live_degradation(tmp_path, monkeypatch):
     assert "secret" not in raw
     text = runtime.runtime_facts(str(tmp_path))
     assert "linked=1" in text and "errors=1" in text
-    assert 'Node dependencies "frontend": MISSING' in text
+    assert 'Node dependencies MISSING: "frontend"' in text
     assert "app/static: MISSING" in text
     (tmp_path / "frontend/node_modules").mkdir()
-    assert 'Node dependencies "frontend": EMPTY' in runtime.runtime_facts(str(tmp_path))
+    assert 'Node dependencies EMPTY: "frontend"' in runtime.runtime_facts(str(tmp_path))
     (tmp_path / "frontend/node_modules/marker").write_text("present")
     updated = runtime.runtime_facts(str(tmp_path))
-    assert 'Node dependencies "frontend": present (not validated)' in updated
+    assert 'Node dependencies present: "frontend"' in updated
     assert "linked=1" in updated
 
 

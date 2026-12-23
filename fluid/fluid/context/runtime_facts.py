@@ -116,9 +116,8 @@ def _provisioning_fact(root: Path) -> str | None:
             type(counts.get(key)) is int and 0 <= counts[key] <= 10000 for key in _KEYS
         ):
             return None
-        return "Last provisioning outcome: " + ", ".join(
-            f"{key}={counts[key]}" for key in _KEYS
-        ) + " (historical receipt; current presence is listed below)"
+        done = ", ".join(f"{key}={counts[key]}" for key in _KEYS if counts[key])
+        return f"Last provisioning: {done} (past; current state below)" if done else None
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
@@ -131,19 +130,18 @@ def runtime_facts(cwd: str) -> str:
     restated them, one store revision per change (Memory v3 §5.1).
     """
     root = Path(cwd)
-    lines = [f"Worker Python: {json.dumps(sys.executable)}"]
     try:
         pytest_found = importlib.util.find_spec("pytest") is not None
     except (ImportError, ValueError, AttributeError):
         pytest_found = False
-    lines.append("pytest in worker Python: " + ("discoverable (not executed)" if pytest_found else "not found"))
+    lines = [f"Worker Python: {json.dumps(sys.executable)} ({'has' if pytest_found else 'no'} pytest)"]
     pytest_cli = shutil.which("pytest")
     if pytest_cli:
-        lines.append(f"pytest executable on PATH: {json.dumps(pytest_cli)} (not executed)")
+        lines.append(f"pytest on PATH: {json.dumps(pytest_cli)}")
     candidates = [root / env / folder / name for env in ("venv", ".venv")
                   for folder, name in (("Scripts", "python.exe"), ("bin", "python"))]
     present = [json.dumps(str(path)) for path in candidates if path.is_file()]
-    lines.append("Project Python candidates: " + (", ".join(present) + " (not executed)" if present else "none in venv/.venv"))
+    lines.append("Project Python: " + (", ".join(present) or "none in venv/.venv"))
     receipt = _provisioning_fact(root)
     if receipt:
         lines.append(receipt)
@@ -156,18 +154,22 @@ def runtime_facts(cwd: str) -> str:
             if child.is_dir() and not child.name.startswith(".")
             and child.name != "node_modules" and (child / "package.json").is_file()
         ]
+        states: dict[str, list[str]] = {"MISSING": [], "EMPTY": [], "present": []}
         for package in packages[:8]:
-            label = str(package.relative_to(root))
             modules = package / "node_modules"
             if not modules.is_dir():
-                state = "MISSING; setup required before its scripts can run"
+                state = "MISSING"
             elif next(modules.iterdir(), None) is None:
-                state = "EMPTY; setup required before its scripts can run"
+                state = "EMPTY"
             else:
-                state = "present (not validated)"
-            lines.append(f"Node dependencies {json.dumps(label)}: {state}")
+                state = "present"
+            states[state].append(json.dumps(str(package.relative_to(root))))
+        for state, labels in states.items():
+            if labels:
+                setup = "" if state == "present" else " (install before running their scripts)"
+                lines.append(f"Node dependencies {state}: {', '.join(labels)}{setup}")
         if len(packages) > 8:
-            lines.append("Additional package directories omitted; inspect before running their scripts.")
+            lines.append(f"{len(packages) - 8} more package directories not checked.")
         if (root / "app").is_dir() and (root / "frontend" / "package.json").is_file():
             assets = root / "app" / "static"
             if not assets.is_dir():
@@ -179,5 +181,5 @@ def runtime_facts(cwd: str) -> str:
             lines.append("Built frontend app/static: " + asset_state)
     except OSError:
         lines.append("Dependency presence could not be inspected.")
-    lines.append("Availability is not a successful test run. Missing dependencies require explicit setup; never copy credentials or assume shared links exist.")
+    lines.append("Nothing here was run: present does not mean working. Install what is missing; never copy credentials or assume shared links exist.")
     return "\n".join(lines)

@@ -654,6 +654,13 @@ async def test_session_update_declares_the_dispatch_tools(mock_db, fake_sockets)
     await bridge.stop()
 
 
+def test_configuration_rules_come_only_with_the_configuration_tools():
+    """A call without the app-config tools must not be told it has them."""
+    for claim in ("automations", "connectors", "getConfigCapabilities"):
+        assert claim not in vb.VOICE_INSTRUCTIONS
+        assert claim in vb.APP_TOOLS_INSTRUCTIONS
+
+
 async def test_reconnect_history_cannot_define_permission_policy(mock_db, fake_sockets):
     from app.db import database
 

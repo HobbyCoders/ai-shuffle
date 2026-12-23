@@ -5,7 +5,8 @@ app.core.builtin_subagents over the unified agents table)."""
 from unittest.mock import patch
 
 import pytest
-from tests.builtin_fixtures import create_unchanged_builtin
+from tests.builtin_fixtures import LEGACY_AGENTS, create_unchanged_builtin
+from tests.builtin_fixtures import LEGACY_GENERAL_PURPOSE_PROMPT as GENERAL_PURPOSE_PROMPT
 
 
 @pytest.mark.parametrize("retired_id", ["Explore", "Plan", "general-purpose", "frontend-designer"])
@@ -211,8 +212,6 @@ import json
 
 import pytest
 
-from app.core.agent_templates import GENERAL_PURPOSE_PROMPT
-
 
 @pytest.fixture
 def legacy_builtin_catalog(monkeypatch):
@@ -222,10 +221,9 @@ def legacy_builtin_catalog(monkeypatch):
     refresh machinery without keeping legacy defaults in application code.
     """
     from app.core import builtin_subagents
-    from app.core.agent_templates import STARTER_TEAM_AGENTS
     from app.network import engine
 
-    monkeypatch.setattr(builtin_subagents, "BUILTIN_SUBAGENTS", STARTER_TEAM_AGENTS)
+    monkeypatch.setattr(builtin_subagents, "BUILTIN_SUBAGENTS", LEGACY_AGENTS)
     monkeypatch.setattr(builtin_subagents, "RETIRED_BUILTIN_IDS", ("Explore", "Plan"))
     monkeypatch.setattr(engine, "RETIRED_BUILTIN_IDS", ("Explore", "Plan"))
     monkeypatch.setattr(builtin_subagents, "_PRE_RECORD_DEFAULTS", LEGACY_DEFAULTS)

@@ -283,7 +283,7 @@ async def test_one_shot_run_off_tty_answers_askuser_in_the_same_turn(monkeypatch
         "blocked on something only the user can provide",
     )
     assert not [s for s in stop_for_user if s in system]
-    assert "never end a turn to wait for a decision" in system
+    assert system.count("Never end your turn to wait for an answer") == 1
     # A missing prerequisite is not authorization to change a shared machine.
     assert "install it inside the checkout or a temporary directory first" in system
     assert "is part of the task" not in system
@@ -294,8 +294,11 @@ async def test_one_shot_run_off_tty_answers_askuser_in_the_same_turn(monkeypatch
     # prompt keeps the stop-and-ask wording.
     attended = default_base_prompt(config)
     assert all(s in attended for s in stop_for_user)
-    assert "Answers arrive automatically" in attended
+    # Posting is AskUser's own rule: its description carries it, and the prompt
+    # does only in code mode, where that description is not in the request.
     assert "Answers arrive automatically" in ask_user.SPEC.description
+    code_mode = default_base_prompt(HarnessConfig.from_dict({**BUILTIN_DEFAULTS, "code_mode": True}))
+    assert "Answers arrive automatically" in code_mode
 
 
 async def test_delegated_native_question_control_posts_and_idle_answer_wakes(tmp_path):

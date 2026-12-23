@@ -57,6 +57,40 @@ def test_notes_follow_what_the_path_can_call(leg, full_system, deny, present, ab
         assert note not in text, f"{leg}: unexpected {note!r}"
 
 
+@pytest.mark.parametrize("deny,named,absent,verbs", [
+    (["Write"], "Edit and NotebookEdit", ["Write"], "read, search or edit"),
+    (["NotebookEdit"], "Edit and Write", ["NotebookEdit"], "read, search or edit"),
+    (["Write", "NotebookEdit"], "and Edit", ["Write", "NotebookEdit"], "read, search or edit"),
+    (["Edit", "Write", "NotebookEdit"], None, ["Edit", "Write", "NotebookEdit"], "read or search"),
+    # A rule for some paths leaves the tool.
+    (["Write(secrets/*)"], "Edit, Write and NotebookEdit", [], "read, search or edit"),
+])
+def test_the_file_rule_names_only_tools_the_session_can_call(deny, named, absent, verbs):
+    text = _text(leg="claude", disallowed_tools=deny)
+    rule = next(line for line in text.splitlines() if line.startswith(FILE_RULE))
+    tools, _, rest = rule.partition(" Keep Bash for ")
+    assert "Read" in tools and (named is None or named in tools)
+    assert not [name for name in absent if name in rule]
+    assert f"Do not {verbs} files through Bash (cat, " in rest
+
+
+@pytest.mark.parametrize("deny", [["Read"], ["Read", "Edit", "Write"]])
+def test_no_file_rule_without_the_file_tools(deny):
+    assert FILE_RULE not in _text(leg="claude", disallowed_tools=deny)
+
+
+@pytest.mark.parametrize("leg", ["native", "claude", "antigravity"])
+@pytest.mark.parametrize("deny,monitor", [
+    (None, True), (["Task", "Swarm"], True), (["Monitor"], False), (["Monitor", "Task", "Swarm"], False),
+])
+def test_exactly_one_ci_waiting_rule(leg, deny, monitor):
+    """The owner's rendered prompt: CI waits go to Monitor where the session
+    has it, and otherwise the GitHub section says not to wait. Never both."""
+    text = _text(leg=leg, disallowed_tools=deny)
+    rules = (text.count("CI waits belong in Monitor"), text.count("CI takes minutes; never wait for it in Bash"))
+    assert rules == ((1, 0) if monitor else (0, 1))
+
+
 def test_delegated_shell_needs_the_bare_name_on_the_surface():
     """The policy judges the agent's bare Bash: a bundled spelling alone
     leaves it refused, though the bridge predicate would accept it."""

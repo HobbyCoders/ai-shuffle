@@ -1,59 +1,21 @@
+"""The tool names the generation prompts offer.
+
+Names are the ones the agent editor saves (``app.core.tool_access``): fluid's
+built-in names, which the Claude Code leg translates, and one pattern for the
+whole browser server.
 """
-Tool Mapping for AI Generation
 
-Lists the tool names the generation prompts offer.
-"""
+from typing import Dict, List
 
-from typing import Dict, List, Optional, Set
-
-# ============================================================================
-# Browser Tools (browser MCP)
-# ============================================================================
-
-# The browser MCP is AI Shuffle's own spawned STDIO server (server name
-# ``browser``), replacing the previous "Claude in Chrome" integration. Tool
-# names are namespaced under the server: ``mcp__browser__<tool>``. Only the
-# core 4 tools ship today; tier-2 tools are added to this list as they land.
-BROWSER_TOOLS: List[str] = [
-    "mcp__browser__browser_navigate",
-    "mcp__browser__browser_snapshot",
-    "mcp__browser__browser_act",
-    "mcp__browser__browser_screenshot",
-    "mcp__browser__browser_watch",
-    "mcp__browser__browser_read_text",
-    "mcp__browser__browser_eval",
-    "mcp__browser__browser_console",
-    "mcp__browser__browser_network",
-    "mcp__browser__browser_tabs",
-    "mcp__browser__browser_resize",
-    "mcp__browser__browser_upload",
-    "mcp__browser__browser_batch",
-    "mcp__browser__browser_record",
-]
-
-# ============================================================================
-# Tool Categories
-# ============================================================================
-
-TOOL_CATEGORIES: Dict[str, Optional[List[str]]] = {
-    "read_only": ["Read", "Grep", "Glob"],
-    "file_ops": ["Read", "Write", "Edit", "Glob", "Grep"],
-    "execution": ["Bash"],
+TOOL_CATEGORIES: Dict[str, List[str]] = {
+    "files": ["Read", "Grep", "Glob", "Write", "Edit"],
+    "execution": ["Bash", "Monitor"],
     "web": ["WebFetch", "WebSearch"],
-    "management": ["TaskCreate", "TaskGet", "TaskList", "TaskUpdate", "Agent"],
-    "notebook": ["NotebookEdit"],
-    "browser": BROWSER_TOOLS,
-    "all": None,  # Special: inherit all tools
+    "delegation": ["Task"],
+    "browser": ["mcp__browser__*"],
 }
 
-# ============================================================================
-# Helper Functions
-# ============================================================================
 
 def get_all_available_tools() -> List[str]:
-    """Get list of all available tool names."""
-    all_tools: Set[str] = set()
-    for tools in TOOL_CATEGORIES.values():
-        if tools:
-            all_tools.update(tools)
-    return sorted(list(all_tools))
+    """Every tool name the prompts offer, by category."""
+    return [name for names in TOOL_CATEGORIES.values() for name in names]

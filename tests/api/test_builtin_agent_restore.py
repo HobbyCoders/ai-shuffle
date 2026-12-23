@@ -9,19 +9,19 @@ subagent comparison — otherwise the revert button never appears.
 
 import pytest
 
-from app.core.agent_templates import GENERAL_PURPOSE_PROMPT, STARTER_TEAM_AGENTS
 from app.core.builtin_subagents import (
     get_builtin_subagent_definition,
     seed_builtin_subagents,
 )
 from app.db import database
+from tests.builtin_fixtures import LEGACY_AGENTS, LEGACY_GENERAL_PURPOSE_PROMPT
 
 
 @pytest.fixture(autouse=True)
 def legacy_catalog(monkeypatch):
     from app.core import builtin_subagents
 
-    monkeypatch.setattr(builtin_subagents, "BUILTIN_SUBAGENTS", STARTER_TEAM_AGENTS)
+    monkeypatch.setattr(builtin_subagents, "BUILTIN_SUBAGENTS", LEGACY_AGENTS)
     monkeypatch.setattr(builtin_subagents, "RETIRED_BUILTIN_IDS", ("Explore", "Plan"))
 
 
@@ -47,7 +47,7 @@ def test_edited_builtin_reports_modified_and_restores(authenticated_client):
     assert resp.json()["is_modified"] is False
 
     restored = database.get_subagent("general-purpose")
-    assert restored["prompt"] == GENERAL_PURPOSE_PROMPT
+    assert restored["prompt"] == LEGACY_GENERAL_PURPOSE_PROMPT
     assert restored["description"] == get_builtin_subagent_definition("general-purpose")["description"]
     assert restored["model"] is None
     assert _general_purpose(authenticated_client)["is_modified"] is False
@@ -81,5 +81,5 @@ def test_restore_keeps_user_owned_extras(authenticated_client):
     assert resp.status_code == 200, resp.text
 
     restored = database.get_subagent("general-purpose")
-    assert restored["prompt"] == GENERAL_PURPOSE_PROMPT
+    assert restored["prompt"] == LEGACY_GENERAL_PURPOSE_PROMPT
     assert restored["skills"] == ["unnslop"]

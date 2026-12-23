@@ -541,7 +541,7 @@ async def test_compact_carries_the_session_plan_once_beside_the_note(tmp_path, m
     }, loop.ctx)
     context = (await _fire_main_compact(loop, written))["hookSpecificOutput"]["additionalContext"]
     assert context.count("# Session plan (revision 1;") == 1
-    assert "mcp__fluid_bundled__Plan get reads all tasks" in context
+    assert "mcp__fluid_bundled__Plan get reads every task" in context
     assert context.index("# Session plan") < context.index(_NOTE)
 
 

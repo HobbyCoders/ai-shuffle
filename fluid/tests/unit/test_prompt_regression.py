@@ -11,10 +11,14 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from fluid.cli.prompt import (
-    BUILTIN_TOOL_NAMES, CODE_MODE_TOOL_NAMES, DELEGATED_TOOL_PREFIX, NATIVE_ONLY_TOOL_NAMES,
+    BUILTIN_TOOL_NAMES, CODE_MODE_TOOL_NAMES, DELEGATED_TOOL_PREFIX, HOST_ONLY_TOOL_NAMES,
+    NATIVE_ONLY_TOOL_NAMES,
     TOOL_CAPABILITIES, PromptProfile, code_mode_addendum, compose_base_prompt,
     compose_code_mode_addendum, mentioned_tool_names, mounted_builtin_tools,
+    unattended_deferrals,
 )
 from fluid.config.loader import BUILTIN_DEFAULTS, deep_merge
 from fluid.config.model import HarnessConfig
@@ -128,6 +132,105 @@ def test_delegation_limits_read_as_ceilings_not_targets() -> None:
         assert _TARGET_PHRASES.search(text) is None, _TARGET_PHRASES.search(text)
     # The only "64" a model sees in Swarm's prose is the ceiling sentence.
     assert swarm_text.count("64") == 1
+
+
+def _sentences(text: str) -> list[str]:
+    parts = (" ".join(p.split()) for p in re.split(r"(?<=[.;:])\s+", text))
+    return [p for p in parts if len(p) >= 40]
+
+
+@pytest.mark.parametrize("attended", [True, False], ids=["attended", "unattended"])
+@pytest.mark.parametrize("code_mode", [False, True], ids=["direct", "code-mode"])
+def test_each_rule_is_stated_once(attended, code_mode) -> None:
+    """One owner per rule: no sentence appears twice in the base prompt, nor in
+    both the prompt and a tool description the same request carries."""
+    from fluid.codemode.session import _run_python_desc
+    from fluid.tools.builtins import monitor
+    from fluid.tools.builtins.ask_user import UNATTENDED_RULE
+
+    tools = frozenset(BUILTIN_TOOL_NAMES) - HOST_ONLY_TOOL_NAMES
+    deferred = unattended_deferrals(tools, attended=attended)
+    text = compose_base_prompt(PromptProfile(
+        tools=tools - deferred, deferred=deferred, code_mode=code_mode,
+        attended=attended, model="acme/unknown",
+    ))
+    if code_mode:
+        text += "\n" + compose_code_mode_addendum(tools)
+        described = _run_python_desc()
+    else:
+        registry = ToolRegistry()
+        register_builtins(registry)
+        refine_builtin_descriptions(registry, allowed=sorted(tools))
+        described = "\n".join(
+            s.description for s in registry.list_tools(loaded_only=False)
+            if s.name in tools - deferred
+        )
+        if not attended:
+            described += monitor.unattended_description(registry.get("Monitor").description)
+    sentences = _sentences(text)
+    assert not {s for s in sentences if sentences.count(s) > 1}
+    # AskUser's unattended description repeats this one on purpose.
+    shared = {s for s in sentences if s in " ".join(described.split())}
+    assert shared <= set(_sentences(UNATTENDED_RULE)), shared
+
+
+# Measured characters plus a small allowance. Trim the prompt, don't raise these.
+@pytest.mark.parametrize(("model", "attended", "code_mode", "ceiling"), [
+    ("claude-opus-5", True, False, 9_700),
+    ("claude-opus-5", False, False, 10_000),
+    ("gpt-6-astra", True, False, 10_450),
+    ("gpt-6-astra", True, True, 12_200),
+    ("qwen3-coder", True, False, 10_800),
+    ("qwen3-coder", False, False, 11_100),
+])
+def test_base_prompt_stays_within_its_ceiling(model, attended, code_mode, ceiling) -> None:
+    tools = frozenset(BUILTIN_TOOL_NAMES) - HOST_ONLY_TOOL_NAMES
+    deferred = unattended_deferrals(tools, attended=attended)
+    text = compose_base_prompt(PromptProfile(
+        tools=tools - deferred, deferred=deferred, code_mode=code_mode,
+        attended=attended, model=model,
+    ))
+    if code_mode:
+        text += "\n" + compose_code_mode_addendum(tools)
+    assert len(text) <= ceiling, len(text)
+
+
+def test_code_mode_keeps_the_rules_of_descriptions_it_does_not_send() -> None:
+    """A code-mode request carries run_python's description, not Edit's, Task's,
+    WebFetch's or AskUser's, so the prompt has to state those rules itself."""
+    rules = (
+        "Read an existing file before you edit or overwrite it",
+        "A subagent's report is a claim",
+        "instead of curl or wget",
+        "Answers arrive automatically",
+    )
+    tools = frozenset(BUILTIN_TOOL_NAMES) - HOST_ONLY_TOOL_NAMES
+    direct, coded = (
+        compose_base_prompt(PromptProfile(tools=tools, code_mode=mode, model="claude"))
+        for mode in (False, True)
+    )
+    for rule in rules:
+        assert rule in coded and rule not in direct, rule
+
+
+def test_standalone_peer_rules_name_no_app_only_concept() -> None:
+    """Same-owner delegation, the Vault and HandOffSession exist only in a host
+    with top-level sessions; the authority limits hold in both."""
+    from fluid.context.peer import PROMPT_BLOCK
+
+    def section(tools: frozenset[str]) -> str:
+        text = compose_base_prompt(PromptProfile(tools=tools, model="claude"))
+        return text[text.index("## Messages from other agents"):].split("\n## ")[0]
+
+    alone, hosted = section(frozenset({"SendMessage"})), section(frozenset({"MessageSession"}))
+    app_only = ("same-owner", "Vault", "HandOffSession")
+    assert not [w for w in app_only if w in alone]
+    for text in (hosted, PROMPT_BLOCK):
+        assert all(w in text for w in app_only)
+    for text in (alone, hosted, PROMPT_BLOCK):
+        assert "NOT as owner messages" in text and "bypasses denials" in text
+        assert "destructive, irreversible, money-moving or credential actions" in text
+        assert "Never send secret, credential or private-key contents" in text
 
 
 def test_code_mode_addendum_never_leaks_absent_tools() -> None:

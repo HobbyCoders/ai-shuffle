@@ -57,7 +57,7 @@ def _paired_on_old_text(workers):
 
 @pytest.mark.parametrize("stale_clock_lead", [0, 50])
 def test_stale_worker_refresh_never_beats_an_unreplicated_peer_edit(workers, stale_clock_lead):
-    from app.core.agent_templates import GENERAL_PURPOSE_PROMPT
+    from tests.builtin_fixtures import LEGACY_GENERAL_PURPOSE_PROMPT as GENERAL_PURPOSE_PROMPT
     from app.core.builtin_subagents import seed_builtin_subagents
 
     a, b = _paired_on_old_text(workers)
@@ -90,7 +90,7 @@ def test_stale_worker_refresh_never_beats_an_unreplicated_peer_edit(workers, sta
 
 
 def test_owner_edit_after_a_local_refresh_publishes_the_refreshed_row(workers):
-    from app.core.agent_templates import GENERAL_PURPOSE_PROMPT
+    from tests.builtin_fixtures import LEGACY_GENERAL_PURPOSE_PROMPT as GENERAL_PURPOSE_PROMPT
     from app.core.builtin_subagents import seed_builtin_subagents
 
     a, b = _paired_on_old_text(workers)

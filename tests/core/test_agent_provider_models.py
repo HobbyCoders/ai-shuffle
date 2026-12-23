@@ -198,28 +198,27 @@ def test_task_contract_is_roster_bound_and_offers_claude_models_natively(mock_db
     assert "sonnet" in contract.description
     guidance = parent_subagent_guidance()
     assert "# Subagent delegation" in guidance
-    assert "current provider" in guidance
-    assert "Never invent a subagent ID or provider" in guidance
-    assert "do not fabricate an id" in guidance
-    assert "pass the name the user used" in guidance
+    assert "Use only the agent IDs in Task's roster" in guidance
+    assert "never fabricate an id or fall back to the default after a refusal" in guidance
+    assert "Pass a model name exactly as the user gave it, even if the roster lacks it" in guidance
+    from app.core.agent_provider_models import _SWARM_ROUTING, _WORKTREE_RULES
     from fluid.tools.fragments import (
-        SUBAGENT_WORKTREE_GUIDANCE, SUBAGENT_WORKTREE_SUMMARY, SWARM_ROUTING,
-        SWARM_ROUTING_BRIEF, SWARM_SCOPE_RULES,
+        DELEGATION_SIZING, SUBAGENT_WORKTREE_GUIDANCE, SWARM_ROUTING, SWARM_SCOPE_RULES,
     )
 
-    # The app prompt carries the brief routing; Swarm's scope rules ride its
-    # own docs (harness_adapter._install_task_contract).
-    assert SWARM_ROUTING_BRIEF in guidance
-    assert SWARM_SCOPE_RULES not in guidance
-    assert SWARM_ROUTING in contract.description
-    # Standalone contracts retain the rules; app workflow prompts own them once.
-    assert SUBAGENT_WORKTREE_GUIDANCE in guidance
+    # The app prompt carries short routing and checkout rules once; Swarm's
+    # scope rules ride its own docs (harness_adapter._install_task_contract).
     app_contract = build_task_contract("caller", None, workflow_guidance=True)
-    for rule in (SWARM_ROUTING_BRIEF, SUBAGENT_WORKTREE_GUIDANCE):
+    for rule in (_SWARM_ROUTING, _WORKTREE_RULES, DELEGATION_SIZING):
         assert (guidance + app_contract.description).count(rule) == 1
+    for rule in (SWARM_SCOPE_RULES, SWARM_ROUTING, SUBAGENT_WORKTREE_GUIDANCE):
+        assert rule not in guidance
+    # Standalone contracts have no such prompt and keep the full fragments.
     for rule in (SWARM_ROUTING, SUBAGENT_WORKTREE_GUIDANCE):
         assert contract.description.count(rule) == 1
-    assert SUBAGENT_WORKTREE_SUMMARY not in parent_subagent_guidance(task_available=False)
+        assert rule not in app_contract.description
+    assert _SWARM_ROUTING not in parent_subagent_guidance(swarm_available=False)
+    assert _WORKTREE_RULES not in parent_subagent_guidance(task_available=False)
 
 
 def test_task_contract_includes_file_subagents_without_shadowing_db_agents(mock_db):

@@ -4,6 +4,8 @@ Tests for the AI generation module.
 Tests the clarification logic and prompt building functionality.
 """
 
+import json
+
 
 class TestClarification:
     """Test the clarification logic."""
@@ -33,35 +35,57 @@ class TestClarification:
         assert all(q.question for q in questions)
 
 
+def _reply_keys(prompt: str) -> set:
+    """The keys of the JSON object the prompt's output section shows."""
+    return set(json.loads(prompt[prompt.rindex("\n{") :]))
+
+
 class TestPrompts:
-    """Test the prompt building functions."""
+    """The prompts and app/api/generation.py, which parses the replies."""
 
+    def test_subagent_prompt_asks_for_the_fields_the_parser_reads(self):
+        from app.api.generation import extract_json_from_response
+        from app.core.generation.examples import get_subagent_examples_text
+        from app.core.generation.prompts import build_subagent_generation_prompt
 
-    def test_build_profile_generation_prompt(self):
-        """Should build comprehensive profile generation prompt."""
+        prompt = build_subagent_generation_prompt("Finds slow queries", "On PostgreSQL", "Use EXPLAIN")
+        keys = {"id", "name", "description", "tools", "model", "prompt"}
+        assert _reply_keys(prompt) == keys
+        assert "Finds slow queries" in prompt
+        assert "On PostgreSQL" in prompt
+        assert "<reference_material>\nUse EXPLAIN\n</reference_material>" in prompt
+        # The example is a reply the parser accepts, whole.
+        example = get_subagent_examples_text()
+        assert example in prompt
+        assert set(extract_json_from_response(example)) == keys
+
+    def test_profile_prompt_asks_for_the_fields_the_parser_reads(self):
+        from app.api.generation import extract_json_from_response
+        from app.core.generation.examples import get_profile_examples_text
         from app.core.generation.prompts import build_profile_generation_prompt
+        from app.core.models import AgentExportData
 
         prompt = build_profile_generation_prompt("A Python development profile")
-
-        # Should contain key sections
-        assert "profile" in prompt.lower()
+        keys = _reply_keys(prompt)
         assert "A Python development profile" in prompt
-        assert "model" in prompt
-        assert "permission_mode" in prompt
-        assert "system_prompt_content" in prompt
+        assert "<reference_material>" not in prompt
+        assert keys <= set(AgentExportData.model_fields)
+        example = extract_json_from_response(get_profile_examples_text())
+        assert set(example) == keys
+        AgentExportData(**example)
 
-        # Dead SDK-era fields must not be offered to the generator —
-        # the fluid harness ignores them (ruling A12)
-        assert "thinking_mode" not in prompt
-        assert "system_prompt_preset" not in prompt
-        assert "system_prompt_append" not in prompt
-        assert "setting_sources" not in prompt
-        assert "max_buffer_size" not in prompt
-        assert "enable_file_checkpointing" not in prompt
+        # A chat picks its model and permission level, and the parser drops
+        # both, so the prompt offers neither (bypass least of all: SEC-13).
+        assert not keys & {"model", "permission_mode"}
+        for retired in ("permission_mode", "bypassPermissions", "acceptEdits", "thinking_mode",
+                        "system_prompt_preset", "system_prompt_append", "setting_sources",
+                        "max_buffer_size", "enable_file_checkpointing"):
+            assert retired not in prompt
 
-        # Bypass is never recommended: a generated automation profile would
-        # otherwise run every tool unguarded (SEC-13).
-        assert "bypassPermissions" not in prompt
+    def test_offered_tools_are_names_the_harness_runs(self):
+        """A retired name in a saved allow list grants nothing."""
+        from app.core.generation.tool_mapping import TOOL_CATEGORIES, get_all_available_tools
+        from fluid.context.plugin_import import NATIVE_TOOL_NAMES
 
-        # Should contain examples
-        assert "Example" in prompt
+        offered = set(get_all_available_tools())
+        assert offered - NATIVE_TOOL_NAMES == set(TOOL_CATEGORIES["browser"])

@@ -45,7 +45,7 @@ FRESH_PROCESS = (
 # Bash/Monitor — the shared ``cwd`` parameter description.
 CWD_PARAM = "Working directory for this command (default: the session cwd); use it instead of cd."
 
-# Task/Swarm/base prompt — route planned batches through the coordinator.
+# Task/Swarm/code-mode base prompt — route planned batches through the coordinator.
 SWARM_ROUTING_SUMMARY = (
     "Use Swarm for whole workflows (3+ tasks or dependencies); Task for "
     "isolated/adaptive work."
@@ -85,16 +85,9 @@ SWARM_ROUTING = (
     + DELEGATION_SIZING + " Swarm's task maximum is one of those ceilings. "
     + SWARM_SCOPE_RULES + " " + _SWARM_TASK_FIT
 )
-# The routing a host prompt carries when Swarm's docs hold SWARM_SCOPE_RULES.
-SWARM_ROUTING_BRIEF = (
-    SWARM_ROUTING_SUMMARY + " " + _SWARM_BATCH_RULE + " "
-    + DELEGATION_SIZING + " Swarm's task maximum is one of those ceilings; "
-    "read Swarm's docs for workflow coverage and limits before a start. "
-    + _SWARM_TASK_FIT
-)
 
 
-# Task/Swarm/base prompt — session isolation is not Git checkout isolation.
+# Task/Swarm/code-mode base prompt — session isolation is not Git checkout isolation.
 SUBAGENT_WORKTREE_SUMMARY = (
     "Isolate coding-worker checkouts; preserve the parent's branch; return commits."
 )
@@ -115,7 +108,8 @@ SUBAGENT_WORKTREE_GUIDANCE = SUBAGENT_WORKTREE_SUMMARY + (
     "checkout, remove provisioned worktrees by hand, or bypass a refusal."
 )
 
-# Task/Monitor/base prompt — park instead of holding the turn open.
+# Task/Monitor/Swarm and host prompts — park instead of holding the turn open.
+# The standalone base prompt carries a shorter form in "Ending a turn".
 END_TURN_ON_BACKGROUND = (
     "When background work is all that remains, end your turn — the "
     "completion wakes the session; do not sleep, poll, or hold the turn "
@@ -127,7 +121,7 @@ DONT_PREDICT_PENDING = (
     "Never predict or fabricate a pending result; it arrives in a later turn."
 )
 
-# Code-mode contracts: shared by the app prompt and the run_python schema.
+# Code-mode contracts: run_python's description is their only carrier.
 DEPENDENCY_AWARE_BATCHING = (
     "Batch independent calls, not decisions that depend on unseen results. "
     "A single-call cell is appropriate when its result determines the next "
