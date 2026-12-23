@@ -780,7 +780,8 @@ def create_db_pretooluse_hook_handler(
     The first bash hook that returns a decision wins; otherwise the handler returns
     a default (no-opinion) SyncHookJSONOutput and the tool proceeds to the normal
     permission flow. Without a project an ``allow`` is no opinion: a hook may
-    block a call or force a prompt there, never answer one.
+    block a call there, or request a prompt (``ask``, subject to the engine's
+    permission flow), never answer one.
     """
 
     async def handler(
@@ -932,22 +933,6 @@ def create_agent_arg_strip_hook_handler(
     return handler
 
 
-def _project_has_db_pretooluse_hooks(project_id: Optional[str]) -> bool:
-    """
-    Return True if any enabled DB PreToolUse hook applies: the project's or an
-    app-level one (without a project, app-level only).
-
-    Used at build time to avoid registering (and querying the DB per tool call)
-    when no DB PreToolUse hooks exist. Best-effort: any DB error is treated as
-    "none" so hook-config construction never fails.
-    """
-    try:
-        return bool(_load_db_hooks(project_id, "PreToolUse"))
-    except Exception as e:
-        logger.debug(f"Could not check for DB PreToolUse hooks: {e}")
-        return False
-
-
 # DB hook events with no blocking handler of their own (PreToolUse and Stop have
 # one). Their bash/webhook hooks are observational: dispatched fire-and-forget
 # through hook_executor.execute_hooks_for_event, so they cannot block or modify.
@@ -986,9 +971,10 @@ def _db_hook_timeouts_s(project_id: Optional[str], event: str) -> List[float]:
 
 
 def db_pretooluse_deadline_s(project_id: Optional[str]) -> float:
-    """The deadline a chat's DB PreToolUse hooks need, 0 when none applies.
-    Stamped on every turn's options: a pooled client connected with less is
-    replaced (session_pool.reconnect_option_names). Blocking DB read."""
+    """The deadline a chat's DB PreToolUse hooks need, 0 when none applies or
+    the read fails. Blocking DB read, once per turn: the options carry it, the
+    handler is registered from it, and the pool replaces a client that has less
+    than a later turn needs (session_pool.reconnect_option_names)."""
     timeouts = _db_hook_timeouts_s(project_id, "PreToolUse")
     return _matcher_timeout(timeouts) if timeouts else 0.0
 
@@ -1029,6 +1015,7 @@ def build_hooks_config(
     stderr_callback: StderrCallback = None,
     *,
     translated_main: bool = False,
+    db_pretooluse_deadline: Optional[float] = None,
 ) -> Optional[Dict[str, List[HookMatcher]]]:
     """
     Build SDK hooks configuration from all sources.
@@ -1046,6 +1033,7 @@ def build_hooks_config(
         project_id: Optional project ID for database hooks
         plugin_paths: List of enabled plugin paths
         stderr_callback: Optional async callback for broadcasting stderr to frontend
+        db_pretooluse_deadline: ``db_pretooluse_deadline_s`` when already read
 
     Returns:
         Dict of hook configurations for SDK, or None if no hooks needed
@@ -1078,13 +1066,15 @@ def build_hooks_config(
     # applies: the project's, or an app-level one (with or without a project).
     # Registered as an additional matcher so it coexists with any plugin
     # PreToolUse handler above. Only bash hooks can block; see the handler.
-    if _project_has_db_pretooluse_hooks(project_id):
+    if db_pretooluse_deadline is None:
+        db_pretooluse_deadline = db_pretooluse_deadline_s(project_id)
+    if db_pretooluse_deadline:
         db_pretooluse_handler = create_db_pretooluse_hook_handler(
             working_dir, project_id, stderr_callback
         )
         hooks_config.setdefault("PreToolUse", []).append(HookMatcher(
             hooks=[db_pretooluse_handler],
-            timeout=_matcher_timeout(_db_hook_timeouts_s(project_id, "PreToolUse")),
+            timeout=db_pretooluse_deadline,
         ))
         logger.debug(f"[HookService] Registered DB PreToolUse handler for project {project_id}")
 
@@ -1157,6 +1147,7 @@ def attach_hooks_to_options(
         plugin_paths=plugin_paths,
         stderr_callback=stderr_callback,
         translated_main=translated_main,
+        db_pretooluse_deadline=getattr(options, "aih_hook_deadline_s", None),
     )
     if hooks_config:
         options.hooks = hooks_config

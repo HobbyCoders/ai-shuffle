@@ -66,9 +66,13 @@ def build_session_options(
         session_id=session_id,
     )
     from app.core.hook_service import attach_hooks_to_options, db_pretooluse_deadline_s
+    from app.core.session_modes import is_work_run
 
-    # The one addition to the plain build, for the pool's reuse check.
-    options.aih_hook_deadline_s = db_pretooluse_deadline_s((project or {}).get("id"))
+    # The one addition to the plain build. A work run gets no hooks.
+    options.aih_hook_deadline_s = (
+        0.0 if is_work_run(getattr(options, "aih_assistant_proactive", None))
+        else db_pretooluse_deadline_s((project or {}).get("id"))
+    )
     if hook_project_id is not _UNSET:
         attach_hooks_to_options(
             options, project_id=hook_project_id, stderr_callback=stderr_callback

@@ -12,6 +12,7 @@ import asyncio
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -185,6 +186,73 @@ async def test_a_guard_added_to_an_open_chat_runs_from_the_next_message(provider
     await _turn(project_id)
     assert (folder / "out.txt").read_text() == "hello"
     assert get_session_pool().get(SID).adapter is guarded
+
+
+@pytest.fixture
+def hook_reads(monkeypatch):
+    """Every read of the before-a-tool hooks; ``fails(n)`` decides if read n fails."""
+    real, reads = hook_service._load_db_hooks, SimpleNamespace(count=0, fails=lambda n: False)
+
+    def load(project_id, event):
+        if event == "PreToolUse":
+            reads.count += 1
+            if reads.fails(reads.count):
+                raise RuntimeError("database unavailable")
+        return real(project_id, event)
+
+    monkeypatch.setattr(hook_service, "_load_db_hooks", load)
+    return reads
+
+
+@SCOPES
+async def test_a_guard_blocks_when_only_a_later_read_failed_at_connect(
+    provider, project, hook_reads, project_id,
+):
+    folder = _chat(project, "acceptEdits", project_id)
+    _hook("guard", BLOCK)
+    hook_reads.fails = lambda n: n > 1
+    provider.script(Messages.text("Hello."))
+    await _turn(project_id, "hi")
+
+    hook_reads.fails = lambda n: False
+    provider.script(_write_call(folder), Messages.text("Blocked."))
+    await _turn(project_id)
+
+    assert not (folder / "out.txt").exists()
+    assert "guarded" in _result_text(provider, 2)
+
+
+@SCOPES
+async def test_a_client_connected_while_the_hooks_were_unreadable_is_replaced_once_they_are(
+    provider, project, hook_reads, project_id,
+):
+    folder = _chat(project, "acceptEdits", project_id)
+    _hook("guard", BLOCK)
+    hook_reads.fails = lambda n: True
+    adapters = []
+    for prompt in ("hi", "still there?", "and now?"):
+        provider.script(Messages.text("Hello."))
+        await _turn(project_id, prompt)
+        adapters.append(get_session_pool().get(SID).adapter)
+    assert adapters[0] is adapters[1] is adapters[2]  # no reconnect while it keeps failing
+
+    hook_reads.fails = lambda n: False
+    provider.script(_write_call(folder), Messages.text("Blocked."))
+    await _turn(project_id)
+
+    assert get_session_pool().get(SID).adapter is not adapters[0]
+    assert not (folder / "out.txt").exists()
+    assert "guarded" in _result_text(provider, 4)
+
+
+@SCOPES
+async def test_a_turn_reads_the_hooks_once_before_it_starts(provider, project, hook_reads, project_id):
+    _chat(project, "acceptEdits", project_id)
+    _hook("guard", BLOCK)
+    for turn, prompt in enumerate(("hi", "still there?"), start=1):
+        provider.script(Messages.text("Hello."))
+        await _turn(project_id, prompt)
+        assert hook_reads.count == turn
 
 
 @pytest.mark.parametrize("before, after, expected", [

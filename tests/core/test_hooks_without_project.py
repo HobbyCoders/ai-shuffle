@@ -191,6 +191,25 @@ async def test_every_pooled_entry_replaces_a_client_connected_without_the_guard(
     assert (await _bash_call(seen[0], tmp_path)).action == "deny"
 
 
+@pytest.mark.parametrize("action, deadline, attached", [("work", 0.0, False), ("alert", 60.0, True)])
+def test_options_record_the_deadline_that_was_registered(
+    guard, tmp_path, monkeypatch, action, deadline, attached,
+):
+    """A work run gets no hooks, so a client it connected counts as unguarded."""
+    from app.core import sdk_options
+
+    built = SimpleNamespace(
+        cwd=str(tmp_path), plugins=[], hooks=None, env={},
+        aih_assistant_proactive={"kind": "watch", "action": action},
+    )
+    monkeypatch.setattr(sdk_options, "build_options_from_profile", lambda **_kw: (built, None))
+    monkeypatch.setattr(hook_service, "attach_hooks_to_options", REAL_ATTACH)
+    options, _agents = sdk_options.build_session_options(profile={}, hook_project_id=None)
+
+    assert options.aih_hook_deadline_s == deadline
+    assert [m.timeout for m in (options.hooks or {}).get("PreToolUse", [])] == [deadline] * attached
+
+
 @pytest.mark.parametrize("entry", ENTRIES)
 async def test_an_app_guard_blocks_wherever_a_turn_starts(guard, tmp_path, monkeypatch, entry):
     seen: list = []
