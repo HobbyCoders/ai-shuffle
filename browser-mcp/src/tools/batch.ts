@@ -21,6 +21,19 @@ import { normalizeOptionalInput, validateInput, type JsonSchema } from "../schem
 export const BATCH_MAX_ACTIONS = 20;
 /** Chars of each item's result text surfaced in the batch summary. */
 const SUMMARY_MAX_CHARS = 400;
+/** Chars of the failed step's error. One per batch, and its last sentence says what to do. */
+const ERROR_MAX_CHARS = 2000;
+/** Flags the server instructions tell an agent to act on, kept when a summary is cut. */
+const CARRIED_FLAGS = ["unsettled", "captcha_unavailable", "redirected_to_origin", "paused_by_dialog"] as const;
+/**
+ * Budget for one carried text and for a step's carried events, in characters of
+ * the final output (see {@link cost}). Page text fills these fields, and 20 such
+ * steps must still leave room for the final observation.
+ */
+const CARRIED_TEXT_COST = 300;
+const CARRIED_EVENTS_COST = 600;
+const EVENT_TEXT_COST = 120;
+const CUT = "…[cut]";
 /** Shared text budget, including the summary and step labels (images are separate). */
 export const BATCH_MAX_CHARS = 80000;
 
@@ -37,6 +50,8 @@ export interface BatchItemResult {
   tool: string;
   ok: boolean;
   summary?: string;
+  /** What the cut-off summary may have lost ({@link carriedFields}). */
+  carried?: Record<string, unknown>;
   error?: string;
   outcome?: string;
 }
@@ -76,6 +91,40 @@ function parseBody(raw: string): Record<string, unknown> | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Characters a value takes in the output: the summary is JSON inside a JSON string. */
+const cost = (value: unknown): number => JSON.stringify(JSON.stringify(value)).length;
+
+function clip(value: string, maxCost: number): string {
+  if (cost(value) <= maxCost) return value;
+  let end = Math.min(value.length, maxCost);
+  while (end > 0 && cost(value.slice(0, end) + CUT) > maxCost) end = Math.floor(end * 0.9);
+  return capText(value, end).text + CUT;
+}
+
+/** The flags, and as much of the note and events as fits; what is left out is marked. */
+function carriedFields(body: Record<string, unknown>): Record<string, unknown> {
+  const carried: Record<string, unknown> = {};
+  for (const key of CARRIED_FLAGS) {
+    const value = body[key];
+    if (value !== undefined) carried[key] = typeof value === "string" ? clip(value, CARRIED_TEXT_COST) : value;
+  }
+  if (typeof body.note === "string") carried.note = clip(body.note, CARRIED_TEXT_COST);
+  if (Array.isArray(body.events) && body.events.length) {
+    const events = (body.events as Array<Record<string, unknown>>).map((event) => Object.fromEntries(
+      Object.entries(event).map(([key, value]) => [key, typeof value === "string" ? clip(value, EVENT_TEXT_COST) : value])));
+    // A new tab asks for a next step; an accepted alert does not.
+    events.sort((a, b) => Number(b.type === "new_tab") - Number(a.type === "new_tab"));
+    const kept: typeof events = [];
+    for (const event of events) {
+      if (cost([...kept, event]) > CARRIED_EVENTS_COST) break;
+      kept.push(event);
+    }
+    carried.events = kept;
+    if (kept.length < events.length) carried.events_cut = events.length - kept.length;
+  }
+  return carried;
 }
 
 /** A tool the batch can dispatch to (subset of the full ToolDefinition). */
@@ -181,7 +230,7 @@ export async function runBatch(
       // Direct call: the batch itself already holds the runExclusive turn.
       res = await tool.run(session, normalizedInput);
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = (err instanceof Error ? err.message : String(err)).slice(0, ERROR_MAX_CHARS);
       results.push({ tool: action.tool, ok: false, error: message, ...(message.startsWith("human_control") ? { outcome: "not_executed" } : {}) });
       allOk = false;
       break;
@@ -201,12 +250,13 @@ export async function runBatch(
     // (browser_wait timing out reports ok:false): that also ends the batch.
     if (res.isError || body?.ok === false) {
       const outcome = typeof body?.outcome === "string" ? body.outcome : undefined;
-      const err = typeof body?.error === "string" ? body.error.slice(0, SUMMARY_MAX_CHARS) : summary || "tool error";
+      const err = typeof body?.error === "string" ? body.error.slice(0, ERROR_MAX_CHARS) : summary || "tool error";
       results.push({ tool: action.tool, ok: false, error: err, ...(outcome ? { outcome } : {}) });
       allOk = false;
       break;
     }
-    results.push({ tool: action.tool, ok: true, summary });
+    const carried = first.length > SUMMARY_MAX_CHARS && body ? carriedFields(body) : {};
+    results.push({ tool: action.tool, ok: true, summary, ...(Object.keys(carried).length ? { carried } : {}) });
     if (body?.paused_by_dialog === true && index < actions.length - 1) {
       // Every later step would only be refused with dialog_open.
       stopped = `step ${index + 1} opened a dialog that waits for an answer, so later steps were not run. ` +
@@ -224,12 +274,12 @@ export async function runBatch(
     ...(stopped ? { stopped } : {}),
     results,
   });
-  let remaining = BATCH_MAX_CHARS - JSON.stringify(out.content).length;
+  let remaining = Math.max(0, BATCH_MAX_CHARS - JSON.stringify(out.content).length);
   const kept = new Map<number, McpContent[]>();
   // Reserve labels and screenshot metadata first so even a huge final tree
   // cannot orphan an image. Then prioritize the last observation and fresh trees.
   const labels = new Map(observations.map(o => [o.index, `Step ${o.index + 1} (${o.tool}):`]));
-  remaining -= [...labels.values()].reduce((n, label) => n + label.length + 2, 0);
+  remaining = Math.max(0, remaining - [...labels.values()].reduce((n, label) => n + label.length + 2, 0));
   const priority = [...observations].reverse();
   const last = priority[0];
   const images = priority.filter(o => o.result.content.some(c => c.type === "image"));
@@ -240,7 +290,8 @@ export async function runBatch(
     const label = labels.get(o.index)!;
     const content: McpContent[] = [{ type: "text", text: label }];
     const reserved = ordered.slice(ordered.indexOf(o) + 1).filter(next => next.important).length * 1200;
-    const available = Math.max(0, remaining - reserved);
+    // What is reserved for earlier trees never takes more than half from the last one.
+    const available = Math.max(0, remaining - reserved, o === last ? Math.floor(remaining / 2) : 0);
     const allowance = o === last || o.important || o.result.content.some(c => c.type === "image")
       ? available : Math.min(1200, available);
     let budget = Math.max(0, allowance);

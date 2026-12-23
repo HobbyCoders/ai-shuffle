@@ -79,6 +79,7 @@ export const snapshotSchema: JsonSchema = {
     filter: { type: "string", enum: ["interactive", "all"], description: "interactive: controls, headings and landmarks only. Default all." },
     scope_ref: { type: "string", description: "Snapshot only this ref's subtree." },
     max_chars: { type: "integer", description: "Output budget, default 40000.", minimum: 500 },
+    boxes: { type: "boolean", description: "Add [box=x,y,width,height] (viewport CSS pixels) to each element." },
   },
   additionalProperties: false,
 };
@@ -87,8 +88,8 @@ export const actSchema: JsonSchema = {
   type: "object",
   properties: {
     kind: { type: "string", enum: [...ACT_KINDS], description: "select, check and uncheck need a ref. accept_dialog and dismiss_dialog answer a pending dialog and take no target." },
-    ref: { type: "string", description: "Element ref from the latest snapshot (e12, or f1e3 inside an iframe). Exactly one of ref or coordinate." },
-    coordinate: { type: "array", items: { type: "number" }, description: "[x,y] in the pixels of the latest browser_screenshot. Exactly one of ref or coordinate." },
+    ref: { type: "string", description: "Element ref from a snapshot, find or act result (e12, or f1e3 inside an iframe). Exactly one of ref or coordinate." },
+    coordinate: { type: "array", items: { type: "number" }, description: "[x,y] in the pixels of the latest browser_screenshot; send its screenshot_id too. Navigation, a tab or viewport change, human input or a DOM change expires them. Exactly one of ref or coordinate." },
     screenshot_id: { type: "string", description: "Screenshot the coordinates come from (s3). Rejected if a newer screenshot exists." },
     value: { type: "string", description: "Text for type/fill, option value or label for select, answer for a prompt dialog." },
     key: { type: "string", description: 'kind=key: a key or chord, e.g. "Enter", "ArrowDown", "Control+A".' },
@@ -142,7 +143,8 @@ export const readTextSchema: JsonSchema = {
 export const evalSchema: JsonSchema = {
   type: "object",
   properties: {
-    code: { type: "string", description: "JavaScript; top-level await works. A single expression returns its value; otherwise use return. 5000 ms deadline; timeout does not cancel page-side work. Inspect state before retrying mutations; use browser_wait for long waits." },
+    code: { type: "string", description: "JavaScript; top-level await works. A single expression returns its value; otherwise use return. querySelector can return null; guard with ?." },
+    timeout_ms: { type: "integer", minimum: 1, maximum: 15000, description: "Deadline, default 5000. Raise it when the script itself waits or polls." },
   },
   required: ["code"],
   additionalProperties: false,
@@ -288,6 +290,15 @@ export function normalizeOptionalInput(
   return normalized;
 }
 
+/** Property names agents have sent by mistake, and what this server calls them. */
+const MISTAKEN_PROPERTIES: Record<string, string[]> = {
+  text: ["value"],
+  x: ["coordinate [x,y]"],
+  y: ["coordinate [x,y]"],
+  text_gone: ["text with state=hidden"],
+  selector: ["ref from browser_snapshot or browser_find"],
+};
+
 /**
  * Minimal validator for the flat schema subset above. Enforces: unknown keys,
  * required keys, primitive types, enum membership, array item primitives, and
@@ -301,7 +312,8 @@ export function validateInput(schema: JsonSchema, input: unknown): ValidationRes
 
   for (const key of Object.keys(obj)) {
     if (!(key in schema.properties)) {
-      return { ok: false, error: `unknown property: ${key}` };
+      const meant = MISTAKEN_PROPERTIES[key]?.find((name) => name.split(" ")[0] in schema.properties);
+      return { ok: false, error: `unknown property: ${key}; ${meant ? `use ${meant}` : `accepted: ${Object.keys(schema.properties).join(", ") || "none"}`}` };
     }
   }
   for (const req of schema.required ?? []) {

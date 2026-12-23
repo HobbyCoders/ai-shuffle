@@ -1290,14 +1290,13 @@ def _set_vfs(sources: dict, skills: dict) -> None:
     _SOURCES.update(sources or {})
     _SKILLS.clear()
     _SKILLS.update(skills or {})
-    import importlib
-
     for name in [
         n for n in list(sys.modules)
         if n in ("tools", "skills") or n.startswith(("tools.", "skills."))
     ]:
         del sys.modules[name]
-    importlib.invalidate_caches()
+    # Not importlib.invalidate_caches(): the finder reads both dicts live, and that call
+    # loads importlib.metadata, and with it `typing` and `zipfile`, in every kernel.
 
 
 # ─── boot + main loop ────────────────────────────────────────────────────────

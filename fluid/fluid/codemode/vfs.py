@@ -31,12 +31,14 @@ from __future__ import annotations
 
 import builtins
 import importlib
-import importlib.abc
 import importlib.util
 import sys
 import types
 from collections.abc import Callable
-from typing import Any
+
+TYPE_CHECKING = False  # every kernel process loads this file, and `typing` costs it megabytes
+if TYPE_CHECKING:
+    from typing import Any
 
 # Stdlib-safe subset the model may import from inside the kernel. Submodules of
 # these (``collections.abc``, ``os.path`` is NOT here on purpose) are allowed via
@@ -471,7 +473,7 @@ def make_guarded_import(allowlist: set[str]) -> Callable[..., Any]:
     return guarded
 
 
-class VfsFinder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+class VfsFinder:
     """Resolves two virtual packages: ``tools`` (host-generated stubs) and
     ``skills`` (persistent, model-authored modules from the SkillStore).
 
@@ -480,6 +482,9 @@ class VfsFinder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
     modules are host-generated and trusted; skill modules are model-authored,
     so they execute under the same *guarded builtins* as cell code (blocked
     ``open``, guarded ``__import__``) — a skill must not widen the sandbox.
+
+    The import system only calls the methods below, so there is no base class:
+    ``importlib.abc`` would load ``zipfile`` and ``tempfile`` into every kernel process.
     """
 
     def __init__(

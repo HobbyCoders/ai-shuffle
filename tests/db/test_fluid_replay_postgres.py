@@ -30,7 +30,7 @@ def replay_db(private_pg, monkeypatch):
     from app.core.provider import fluid_pg_store as module
     conn = lifecycle.pg_connect(private_pg)
     @contextmanager
-    def get_db():
+    def get_db(**_):
         yield conn
     monkeypatch.setattr(module, "get_db", get_db)
     # Event commits take their own admission-controlled connection.
@@ -112,7 +112,7 @@ async def test_tuple_backed_compaction_checkpoint_with_nul_persists_and_reseeds(
     from app.db import base
     conn = lifecycle.pg_connect(private_pg)
     @contextmanager
-    def get_db():
+    def get_db(**_):
         yield conn
     monkeypatch.setattr(base, "get_db", get_db)
     secret = "https://example:synthetic-password@example.invalid/db"

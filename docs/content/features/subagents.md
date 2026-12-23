@@ -24,56 +24,14 @@ A subagent working on code gets its own copy of the project on its own branch, s
 
 ## When a worker is busy
 
-When database pressure persists, new turns (including Task, Swarm and StartSession
-work) stay **Queued** instead of claiming a run lease. The subagent's card and its
-row in the running tasks list also say **Queued**. Already-running turns and lease
-renewals are independent. Starts resume automatically, one at a time, when pressure
-clears. Stop or removing a queued message cancels it; a stopped queued subagent
-reads **Stopped** and is not started again. Accepted work is not discarded on queue
-overflow.
-Remote work is admitted on the worker that executes it, not the sending worker.
+A busy database does not hold up new agents: they start at once, and each step may take
+a little longer. What limits a worker is its memory and your AI provider's own rate
+limits.
 
-The defaults hold starts after 2 seconds of pressure: 85% ordinary-pool usage,
-pool/event-write waiters, long-held transactions, or recent mean DB hold/acquisition
-latency of at least 0.5 seconds. Recovery needs 3 seconds below 75% of that usage
-threshold with no waiters or slow operations, then spaces starts by 0.5 seconds.
-The worker polls counters every 0.25 seconds, without querying the database.
-At most 128 starts wait in memory (FIFO, one per session). Overflow or a 300-second
-admission wait leaves the durable turn queued and schedules another attempt after
-5 seconds; retried overflow joins the tail. Existing hard job/synchronous wait
-limits still apply. The provider first-frame watchdog starts counting only after
-a turn leaves the queue. One snapshot checks for any queued work and no live turn,
-so a newer removed message cannot hide an older waiting start. Queue reads and
-status notices race idle completion and the watchdog budget; unavailable or overdue
-observations do not suspend the watchdog or exempt a live provider.
-
-Administrators can tune `DB_START_UTILIZATION` (0.85),
-`DB_START_LATENCY_SECONDS` (0.5), `DB_START_SUSTAIN_SECONDS` (2),
-`DB_START_RECOVERY_SECONDS` (3), `DB_START_INTERVAL_SECONDS` (0.5),
-`DB_START_POLL_SECONDS` (0.25), `DB_START_MAX_WAITERS` (128), and
-`DB_START_WAIT_SECONDS` (300), then restart the candidate worker. These do not
-increase pool capacity or allow starts to borrow lease-reserved connections.
-
-An old checkout keeps holding new turns for as long as it could be doing database
-work, however long that takes: the 30-second statement limit bounds each statement,
-not the whole transaction. Once a checkout passes 60 seconds the worker asks
-PostgreSQL about it from a short-lived separate process and logs a warning naming the
-thread and the backend's state. The worker stops waiting for that process after 5
-seconds and kills it; one it lost track of while starting it ends itself within 7
-seconds. The checkout stops counting only if its backend has exited or has run nothing
-for 60 seconds. Exiting is final; an idle answer lasts 30 seconds unless a newer one
-renews it. If the worker cannot get an answer for any reason, including that process
-failing to start or a malformed reply, the checkout counts again and it normally asks
-again 15 seconds after giving up, which can take up to 7 seconds. The child uses
-private temporary files, not pipes; the worker reads the reply from a memory mapping,
-so no abandoned reader can close a later connection and there is no stuck-reader cap.
-One background owner starts, polls, kills and reaps the child, including on shutdown.
-If starting a process stalls, the caller still returns within that bound and removes
-the files. Until that owner finishes, or a process that survives being killed ends,
-no second child starts and those checkouts keep counting.
-Once it stops counting, new turns can start again and its slot still counts toward
-utilization. VACUUM, ANALYZE and online history index builds are declared maintenance
-and never count this way, though slow database latency still holds new turns.
+- A chat can run up to 256 subagents at the same time. One more waits
+  briefly for another to finish, and is refused if none does.
+- On Linux, when the machine has less than 1.5 GB of memory free (the default), a new
+  agent is refused with a message that says so. Agents that are already running carry on.
 
 ## Checkout setup and review commits
 

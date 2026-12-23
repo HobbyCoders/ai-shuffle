@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import type { Page } from "playwright-core";
 
 import { stopBrowser } from "./browser-process.js";
+import { renderSnapshot as reference, withoutDecoration } from "./fixtures/snapshot-reference.js";
 import { BrowserManager } from "../src/browser.js";
 import { compilePolicy } from "../src/ssrf.js";
 import { Session, raceWithTimeout } from "../src/session.js";
@@ -516,7 +517,10 @@ rootDescribeSkipIf(!browserPath)("integration: core tools over CDP", () => {
         mark("action and settle");
         const result = await runAct(session, { kind: "click", ref: target });
         mark("completion assertions");
-        expect(body(result)).toMatchObject({ ok: true, dom_mutated: "major", snapshot_stale: true, settle_capped: false, text_churn_ignored: background });
+        expect(body(result)).toMatchObject({ ok: true, dom_mutated: "major", snapshot_stale: true });
+        // Settle flags travel only when they say something.
+        expect(body(result).settle_capped).toBeUndefined();
+        expect(body(result).text_churn_ignored).toBe(background || undefined);
         expect(await page.evaluate(() => (window as unknown as { done: boolean }).done)).toBe(true);
         expect(Date.now() - started).toBeGreaterThanOrEqual(900);
         expect(result.content[1]).toMatchObject({ text: expect.stringContaining(expected) });
@@ -612,13 +616,15 @@ rootDescribeSkipIf(!browserPath)("integration: core tools over CDP", () => {
     it("waits for a timer-rendered result 700ms after the click", async () => {
       const page = await load('<button onclick="setTimeout(()=>out.innerHTML=\'<button>Result</button>\'.repeat(20),700)">Late</button><div id="out"></div>');
       const result = body(await runAct(session, { kind: "click", ref: await ref("Late") }));
-      expect(result).toMatchObject({ dom_mutated: "major", snapshot_stale: true, pending_timers: 0 });
+      expect(result).toMatchObject({ dom_mutated: "major", snapshot_stale: true });
+      expect(result.pending_timers).toBeUndefined();
       expect(await page.locator("#out button").count()).toBe(20);
     });
     it("waits for action-started network work and reports pending work at the cap", async () => {
       await load(`<button onclick="fetch('/action-late').then(r=>r.text()).then(h=>out.innerHTML=h)">Fetch</button><div id="out"></div>`);
       const result = body(await runAct(session, { kind: "click", ref: await ref("Fetch") }));
-      expect(result).toMatchObject({ dom_mutated: "major", snapshot_stale: true, pending_requests: 0 });
+      expect(result).toMatchObject({ dom_mutated: "major", snapshot_stale: true });
+      expect(result.pending_requests).toBeUndefined();
       await load(`<button onclick="fetch('/action-pending').then(r=>r.text()).then(h=>out.innerHTML=h)">Fetch</button><div id="out"></div>`);
       const pending = body(await runAct(session, { kind: "click", ref: await ref("Fetch") }));
       expect(pending.settle_capped).toBe(true);
@@ -826,9 +832,12 @@ rootDescribeSkipIf(!browserPath)("integration: core tools over CDP", () => {
     expect(invalid.isError).toBe(true); expect(firstText(invalid)).toContain("invalid_input");
     const snap = await runSnapshot(session, {});
     const raw = await page.locator("body").ariaSnapshot({ mode: "ai" });
-    const actual = [...raw.matchAll(/\[ref=(?:f\d+)?e\d+\](?: |:|$)/gm)];
     // The name's closing quote distinguishes its fake token from real attributes.
-    expect(JSON.parse(firstText(snap)).ref_count).toBe(actual.length);
+    const refsIn = (tree: string) => [...tree.matchAll(/\[ref=((?:f\d+)?e\d+)\](?: |:|$)/gm)].map(m => m[1]);
+    const printed = refsIn((snap.content[1] as { text: string }).text);
+    expect(JSON.parse(firstText(snap)).ref_count).toBe(printed.length);
+    expect(printed).toEqual(refsIn(raw));
+    for (const ref of refsIn(raw)) expect(session.refs.isKnown(ref)).toBe(true);
     expect(session.refs.isKnown("e99999")).toBe(false);
   });
 
@@ -1436,6 +1445,39 @@ rootDescribeSkipIf(!browserPath)("integration: core tools over CDP", () => {
     const snap = await session.snapshot();
     expect(snap.text).toContain("alice");
     expect(snap.text).not.toContain("hunter2-integration");
+    // Playwright quotes the whole key when a name holds ": ".
+    await page.setContent('<label>Password: (required) <input type="password" id="pw"></label><button>Step 1: go</button>');
+    await page.fill("#pw", "hunter2-integration");
+    for (const filter of ["all", "interactive"] as const) {
+      const { text } = await session.snapshot({ filter });
+      expect(text).not.toContain("hunter2-integration");
+    }
+  });
+
+  it("prints the same nodes as the reference renderer for a real page, whole and scoped", async () => {
+    const page = await session.ensurePage();
+    await page.setContent(`<header><nav aria-label="Site"><ul><li><a href="#a">Fruit</a><ul><li><a href="#b">Apple</a></li></ul></li></ul></nav></header>
+      <main><div><h2>Alice</h2><span>Already revoked</span></div><div><span>Bob</span><button style="cursor:pointer">Revoke</button></div>
+      <div><label>Search <input placeholder="Name or number" value="Ann"></label></div>
+      <div tabindex="0" id="focus"><div><button aria-expanded="true">Filter</button></div><label><input type="checkbox" checked> Open only</label></div>
+      <ul>${Array.from({ length: 12 }, (_, i) => `<li><div><span>Order ${i}</span></div><div><button${i === 3 ? " disabled" : ""}>Delete</button></div></li>`).join("")}</ul>
+      <div id="run">${"<button>Undo</button>".repeat(12)}</div><button>Step 1: go</button><div style="cursor:pointer">Card</div>
+      <table><thead><tr><th>Name</th><th>Role</th></tr></thead><tbody><tr aria-selected="true"><td>Ann</td><td><select aria-label="Role"><option>Admin</option><option selected>Guest</option></select></td></tr><tr><td>Bob</td><td><button>Edit</button></td></tr></tbody></table>
+      <iframe srcdoc="<div><button>Framed</button></div><div><p>Other</p></div>"></iframe></main>`);
+    await page.frameLocator("iframe").getByText("Framed").waitFor();
+    await page.focus("#focus");
+    const raw = (selector: string) => page.locator(selector).ariaSnapshot({ mode: "ai", boxes: true });
+    const boxed = await raw("body");
+    expect(boxed).toContain('button "Framed" [ref=f');
+    const main = /^\s*- main \[ref=(e\d+)\]/m.exec(boxed)![1];
+    const scoped = await raw(`aria-ref=${main}`);
+    await raw("body"); // refs resolve against the last snapshot, so make it the whole page again
+    for (const filter of ["all", "interactive"] as const) {
+      expect((await session.snapshot({ filter })).text).toBe(withoutDecoration(reference(boxed, { filter }).text));
+      expect((await session.snapshot({ filter, boxes: true })).text).toBe(withoutDecoration(reference(boxed, { filter }).text, true));
+      const whole = { filter, collapseThreshold: Infinity };
+      expect((await session.snapshot({ ...whole, scopeRef: main })).text).toBe(withoutDecoration(reference(scoped, whole).text));
+    }
   });
 
   it("shared workspace: real tabs, viewport, CDP input, stale coordinates, waits and returned control", async () => {

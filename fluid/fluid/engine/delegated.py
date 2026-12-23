@@ -1047,7 +1047,8 @@ def _cli_older_than(version: str | None, minimum: str) -> bool:
 #: does not change it. Only the host's own settings do.
 SKILL_LISTING_DESC_CHARS = 300
 
-#: Claude Code's bundled skills that configure or automate Claude Code itself
+#: Skills Claude Code lists by itself that AI Shuffle hides from the model:
+#: its bundled skills that configure or automate Claude Code itself
 #: (key bindings, permission allowlists, Claude Approvals, workflow scripts,
 #: mods) and mean nothing inside AI Shuffle. Owner decision (2026-12-08):
 #: these five are hidden from the model's skill list in every AI Shuffle
@@ -1057,7 +1058,13 @@ SKILL_LISTING_DESC_CHARS = 300
 #: deliberately outranks a Claude settings file's entry for the same name
 #: (the flag layer wins per key), and a custom skill with one of these exact
 #: names is hidden too; only the host's own ``skillOverrides`` entry turns
-#: one back on. No settings file or skill folder is read for this. Generic
+#: one back on. No settings file or skill folder is read for this. The two
+#: ``anthropic-skills:`` widget builders come from a signed-in claude.ai
+#: account and publish Home Screen widgets of the Claude phone app as private
+#: artifacts, which no AI Shuffle chat can do. The prefix is part of the key,
+#: so a project's own skill of the bare name stays listed, and so does every
+#: other claude.ai skill (``syncClaudeAiSkills: false`` would hide the user's
+#: own ones too). Checked on 2.1.355: a typed ``/name`` still runs. Generic
 #: names a project could reuse for its own skill (init, loop, schedule,
 #: update-config) are left listed on purpose.
 #: Measured on Claude Code 2.1.337 with a one-word turn: the first request's
@@ -1066,6 +1073,7 @@ SKILL_LISTING_DESC_CHARS = 300
 #: the host (skill listing 1,205 -> 829, deferred-tool list 160 -> 82 by the
 #: CLI's own context report).
 HIDDEN_BUNDLED_SKILLS = (
+    "anthropic-skills:android-widget-builder", "anthropic-skills:iphone-widget-builder",
     "claude-approvals", "fewer-permission-prompts", "keybindings-help",
     "plugin-authoring", "workflow-authoring",
 )
@@ -1667,8 +1675,8 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         event the store does not take raises :class:`EventNotSaved` into the
         turn, unannounced, which ends it on an ErrorEvent. Streamed deltas are
         announced first and saved best-effort: a store that batches
-        (``append_stream_event``) may hold them uncommitted until 32 events,
-        ~64 KiB, the next delta after 50 ms, or the next durable event, which
+        (``append_stream_event``) may hold them uncommitted until its batch
+        fills or ages out, or until the next durable event, which
         commits the held deltas and itself in one transaction, in seq order.
         A rejected delta stays batched for that write and never costs the
         turn: the assistant node the CLI's ``assistant`` frame stores carries

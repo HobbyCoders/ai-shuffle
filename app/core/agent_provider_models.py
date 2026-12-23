@@ -970,51 +970,61 @@ def file_subagent_targets(
 DELEGATE_WHEN_AUTHORIZED = "Delegate only when the user authorizes subagents. "
 
 
+# The parent's side of delegation, for the app prompt. Task's and Swarm's own
+# descriptions carry the full fragments (fluid.tools.fragments) only on hosts
+# without this text, so each rule is sent once. Provisioned-worktree removal and
+# credential files are the "# Safety" section's rules.
+_MODEL_AND_ROSTER_RULES = (
+    "Use only the agent IDs in Task's roster; if it is empty, do not delegate. "
+    "Rendered UI goes to the frontend role when there is one. Pass a model name "
+    "exactly as the user gave it, even if the roster lacks it; never fabricate an "
+    "id or fall back to the default after a refusal."
+)
+_WORKTREE_RULES = (
+    "The host gives each coding worker its own worktree and branch, forked from "
+    "your committed HEAD; create one yourself only if the host does not. A brief "
+    "states scope, prerequisites, verification and integration target. Reports do "
+    "not transfer code: a dependent worker first integrates its predecessors' "
+    "commits. Integrate reviewed commits into your current branch (not "
+    "automatically main) one at a time, then verify the combined result. Never "
+    "switch your branch for a worker, copy dependencies between checkouts or "
+    "bypass a refusal."
+)
+_SWARM_ROUTING = (
+    "Use Swarm for a whole workflow (3+ tasks or dependencies): read its docs, "
+    "then submit every task in one start call, not in waves or as Task calls. Use "
+    "Task for one or two independent assignments, a follow-up that needs your "
+    "judgment of earlier results, or when the user asks for individual calls."
+)
+
+
 def parent_subagent_guidance(
     *, task_available: bool = True, swarm_available: bool = True,
-    monitor_available: bool = True, browser_available: bool = True,
+    monitor_available: bool = True,
 ) -> str:
     """Describe only workflows exposed by this session's effective surface."""
-    from fluid.tools.fragments import DELEGATION_SIZING, END_TURN_ON_BACKGROUND, SUBAGENT_WORKTREE_GUIDANCE, SWARM_ROUTING_BRIEF
+    from fluid.tools.fragments import DELEGATION_SIZING, END_TURN_ON_BACKGROUND
 
     parts = []
     if task_available:
-        parts.append(
-            "# Subagent delegation\n"
-            "Use only the roster IDs exposed by the current provider (defaults "
-            "may run on another provider). Never invent a subagent ID or provider. "
-            "For model, do not fabricate an id; pass the name the user used even if absent "
-            "from the roster (Task.model has the rules), and never silently use the "
-            "default after a model refusal. If the roster is empty, do not delegate. "
-            "Match the role to the work: rendered UI goes to the frontend role "
-            "when present, not a backend-only worker. Handle quick direct work "
-            "yourself. "
-            + DELEGATE_WHEN_AUTHORIZED
-            + SUBAGENT_WORKTREE_GUIDANCE + "\n"
+        parts.append("\n".join((
+            "# Subagent delegation",
+            DELEGATE_WHEN_AUTHORIZED + DELEGATION_SIZING,
+            _MODEL_AND_ROSTER_RULES,
             # Swarm's coverage/limit rules ride its own deferred docs
             # (harness_adapter._install_task_contract adds them there).
-            + (SWARM_ROUTING_BRIEF if swarm_available else
-               DELEGATION_SIZING + " Use Task for independent or adaptive assignments; "
-               "do not invent an unavailable workflow tool; never override a restriction on delegation.")
-        )
+            *((_SWARM_ROUTING,) if swarm_available else ()),
+            _WORKTREE_RULES,
+        )))
     if task_available or monitor_available:
         parts.append(
             "# Background work\n"
-            "Background completion is push-based and wakes the owning "
-            "session, including subagents. Parking is not a final assignment "
-            "report. Inspect completion before claiming the work is done. "
-            + END_TURN_ON_BACKGROUND + " "
-            + ("Long builds, installs, suites and CI waits belong in Monitor."
-               if monitor_available else
-               "If no background runner is exposed, report that limitation; "
-               "do not invent one.")
-        )
-    if browser_available:
-        parts.append(
-            "# Verifying a UI change\n"
-            "Verify rendered UI (frontend/, .svelte, .css or viewport meta) "
-            "in the browser at the affected viewport before the PR, not "
-            "with unit tests alone. Discover the browser "
-            "tools from the effective catalog when needed."
+            + ("Long builds, installs, suites and CI waits belong in Monitor, never "
+               "in Bash. " if monitor_available else
+               "No background command runner is available here: report that limit "
+               "instead of inventing one. ")
+            + END_TURN_ON_BACKGROUND
+            + (" Do not redo work you delegated." if task_available else "")
+            + " Inspect each completion before calling the work done."
         )
     return "\n\n".join(parts)

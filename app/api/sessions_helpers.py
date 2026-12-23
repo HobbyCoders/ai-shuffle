@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, field_validator
 import threading
 import time
 
-from app.core import start_admission, streaming_status
+from app.core import streaming_status
 from app.db import database
 from app.db.async_database import run_sync
 from app.db.api_users import get_api_users_by_ids
@@ -898,7 +898,6 @@ def enrich_sessions_with_tags(sessions: List[dict]) -> List[dict]:
     fork_info_by_session = get_fork_info_for_sessions(session_ids)
     presence = get_running_task_presence(session_ids)
     outcomes = latest_turn_outcomes(session_ids)
-    start_queued = start_admission.admission.queued_sessions()
     busy = streaming_status.busy_session_ids(session_ids)
 
     for session in sessions:
@@ -910,8 +909,6 @@ def enrich_sessions_with_tags(sessions: List[dict]) -> List[dict]:
         # A turn runs now: a page that just loaded reads it here until the
         # socket's streaming snapshot arrives (#1527).
         session["is_streaming"] = sid in busy
-        if sid in start_queued:
-            session["start_queued"] = True
         fork_info = fork_info_by_session.get(sid)
         session["has_forks"] = fork_info["has_forks"] if fork_info else False
         if session.get("api_user_id"):

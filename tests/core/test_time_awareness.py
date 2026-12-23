@@ -43,7 +43,7 @@ def owner_event_lookup(monkeypatch):
         conn = sqlite3.connect(":memory:")
         conn.row_factory = sqlite3.Row
         conn.execute("CREATE TABLE session_events (session_id TEXT, seq INT, event_type TEXT, created_at TEXT, payload TEXT)")
-        conn.execute("CREATE INDEX idx_session_events_session_seq ON session_events(session_id, seq)")
+        conn.execute("CREATE UNIQUE INDEX session_events_session_id_seq_key ON session_events(session_id, seq)")
         conn.executemany("INSERT INTO session_events VALUES ('owner', ?, 'message.user', ?, ?)",
                          [(i, at, json.dumps(payload)) for i, (at, payload) in enumerate(events)])
         calls, plans = [], []
@@ -100,7 +100,7 @@ def test_owner_lookup_excludes_current_receipts_before_limit(owner_event_lookup,
     assert sql.endswith("ORDER BY seq DESC LIMIT 2")
     assert len(params) == (2 if current_id and source != "wakeup" else 1)
     assert calls[0][0] == "SET LOCAL statement_timeout = '250ms'"
-    assert any("idx_session_events_session_seq" in plan for plan in plans)
+    assert any("session_events_session_id_seq_key" in plan for plan in plans)
     assert not any("TEMP B-TREE" in plan for plan in plans)
 
 

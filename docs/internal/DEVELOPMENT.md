@@ -299,7 +299,7 @@ the start of `start_turn`'s transaction; `dispatch` from there to the generator;
 `kick` are left out when the input ran under another row, such as a send absorbed
 into a parked turn, whose insert time is the logical turn's start), and
 `dispatch_parts=`, the runtime's steps from that point to the generator
-(`start_gate`, `stop_read`, `placement`, `principal`, `live_read`, `claim_run`,
+(`stop_read`, `placement`, `principal`, `live_read`, `claim_run`,
 `handoff_read`, `admission`, `start_turn`, then `stop_check`, `register`, `pin`,
 `restore`, `idle_reader`, `settle`, `recorder`, `reader_lock`, `swarm`, `pump`).
 Only `queue_parts` uses the wall clock, so read it only for turns written on the

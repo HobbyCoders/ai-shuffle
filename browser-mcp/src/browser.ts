@@ -269,7 +269,7 @@ export class SsrfGuard {
 
 export class BrowserRestartingError extends Error {
   constructor() {
-    super(BROWSER_RESTARTING);
+    super(`${BROWSER_RESTARTING}: the browser is starting again. Wait briefly, then retry.`);
     this.name = "BrowserRestartingError";
   }
 }

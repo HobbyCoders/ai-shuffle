@@ -62,7 +62,7 @@ export class BrowserWorkspace {
   admitAgent(): void {
     this.expireLease();
     if (this.stopped) throw new Error("browser workspace runtime stopped; reconnect the browser server");
-    if (this.viewer || this.pending) throw new Error("human_control: browser is controlled by a viewer or takeover is pending. Use browser_status; retry after control is returned.");
+    if (this.viewer || this.pending) throw new Error("human_control: browser is controlled by a viewer or takeover is pending. Do not retry in a loop: do other work, or ask the user to choose Return control in the Browser panel (a chat reply alone does not release it). browser_status shows who has control.");
   }
   state(): BrowserWorkspaceState {
     return { runtime_id: this.runtimeId, revision: this.revision, available: !this.stopped,

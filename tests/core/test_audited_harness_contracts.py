@@ -1,12 +1,29 @@
 """Audited harness contracts are capability-aware and executable."""
-import re
-
 
 from app.core.provider import harness_adapter as ha
 from app.core.provider.types import SessionOptions
 
 
-async def test_advertised_search_example_drives_real_grep_and_read(tmp_path):
+# What "# Code mode" tells the model to do with a Grep result: parse and
+# deduplicate the paths of its path:line:content records, then Read windows.
+SEARCH_THEN_READ = r"""
+import re
+from tools.Grep import Grep
+from tools.Read import Read
+hits = Grep(pattern="usage", path="/repo/src")
+paths = {}
+for line in hits.splitlines():
+    match = re.match(r"^(.+?):(\d+):", line)
+    if match:
+        paths.setdefault(match.group(1), int(match.group(2)))
+for path, line in list(paths.items())[:5]:
+    text = Read(file_path=path, offset=max(1, line - 8), limit=40)
+    if text:
+        print(path, str(text)[:400])
+"""
+
+
+async def test_the_search_then_read_rule_drives_real_grep_and_read(tmp_path):
     from fluid.codemode import HostBridge, Projection, SubprocessKernel
     from fluid.permissions.engine import PermissionEngine
     from fluid.tools.builtins import grep, read
@@ -25,8 +42,8 @@ async def test_advertised_search_example_drives_real_grep_and_read(tmp_path):
     await kernel.start()
     try:
         await kernel.set_vfs(Projection(registry.list_tools()).sources())
-        code = re.search(r"```python\n(.*?)```", ha._CODE_MODE_SEARCH_EXAMPLE, re.S).group(1)
-        result = await kernel.exec(code.replace('"/repo/src"', repr(str(tmp_path))), timeout=8,
+        assert "Grep returns path:line:content records under a header" in ha._code_mode_section()
+        result = await kernel.exec(SEARCH_THEN_READ.replace('"/repo/src"', repr(str(tmp_path))), timeout=8,
                                    on_host_call=bridge.on_host_call)
         assert result.error is None, result.error
         assert len(reads) == len(set(reads)) == 2

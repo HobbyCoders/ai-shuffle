@@ -2458,7 +2458,7 @@ function materializeProjection(body, records, epoch, runtime) {
 }
 
 // scripts/transcript-reducer-node.ts
-var REDUCER_FINGERPRINT = "40d223f04d0346da0f462ed4821572d961be0b15b33f87afafd4b1fc463d8670";
+var REDUCER_FINGERPRINT = "859118e0f91bd8c918b3def959151a215d44c355e65a8d1cd2173111b6c6f7f4";
 var RPC_VERSION = 1;
 var MAX_PACKET_BYTES = 24 * 1024 * 1024;
 function dispatch(method, params) {

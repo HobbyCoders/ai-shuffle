@@ -2615,12 +2615,12 @@ async def test_delegated_context_block_matches_the_recall_tools_the_session_offe
     )
     system = _CapturingLoop.captured["system"]
     assert (registry.get("HistoryExpand") is not None) is (mod and compaction)
-    history = ("HistoryExpand", "HistorySearch")
-    spelled = ha._spell_bundled(ha.CONTEXT_BLOCK_DELEGATED_RECALL, history)
-    assert (spelled in system) is recall
+    assert (ha.CONTEXT_BLOCK_DELEGATED_RECALL in system) is recall
+    # Named by its exact callable name once, for the short names used elsewhere.
+    assert system.count("mcp__fluid_bundled__HistoryExpand") == int(recall)
     # Never the native wording: a CLI that could not load the mod compacts
     # on its own and its summary names no refs.
-    assert ha._spell_bundled(ha.CONTEXT_BLOCK, history) not in system
+    assert ha.CONTEXT_BLOCK not in system
     assert (ha.CONTEXT_BLOCK_NO_RECALL in system) is not recall
     assert system.count("# Context window") == 1
 
@@ -5515,7 +5515,7 @@ async def test_github_section_scopes_a_profile_pr_rule_to_git_repositories(
     )
     scope = github.split("\n\n", 1)[0]
     assert "inside the git repository the task is for" in scope
-    assert "scopes every PR instruction above, including the agent's own" in scope
+    assert "scopes every PR instruction in this prompt, including the agent's own" in scope
     assert '"Git repository: no"' in scope
     assert "do not probe for a repository with git or gh" in scope
     assert "say nothing about PRs" in scope
@@ -5532,11 +5532,12 @@ def test_github_section_carries_the_git_hazard_rules():
 
     text = ha.GITHUB_BLOCK
 
-    # CI waits are parked on a Monitor, never blocked on in Bash.
-    assert "never wait in Bash" in text
-    assert "background-command tool's CI wait recipe" in text
+    # CI waits are parked on a Monitor, never blocked on in Bash: the
+    # background section says so, and Monitor's description has the recipe.
+    from app.core.agent_provider_models import parent_subagent_guidance
+
+    assert "CI waits belong in Monitor, never in Bash" in parent_subagent_guidance()
     assert "gh pr checks" not in text and "Monitor(command=" not in text
-    assert "preserving its exit code" in text
     # Worktrees share one stash stack: a bare pop can land another session's
     # work in this tree.
     assert "git stash" in text and 'push -u -m "<tag>"' in text

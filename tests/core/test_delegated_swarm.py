@@ -109,9 +109,9 @@ async def test_delegated_surface_withholds_swarm_when_denied(agents, tmp_path, k
     permit = ha._delegated_tool_predicate(options)
     assert permit is not None and not permit("mcp__builtins__Swarm")
     text = ha._delegated_append_text("APPEND", options, registry) or ""
-    from fluid.tools.fragments import SWARM_ROUTING_BRIEF
+    from app.core.agent_provider_models import _SWARM_ROUTING
 
-    assert SWARM_ROUTING_BRIEF not in text
+    assert _SWARM_ROUTING not in text
 
 
 @pytest.mark.asyncio

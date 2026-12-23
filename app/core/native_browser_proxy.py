@@ -1,4 +1,4 @@
-"""Native browser tools without one Node discovery/proxy process per session.
+"""Browser tools without one Node discovery/proxy process per session.
 
 Only the app-managed proxy config is eligible. The build exports its metadata
 catalog; absent/invalid catalogs fall back to STDIO, so source-only installs do
@@ -13,55 +13,23 @@ import asyncio
 import copy
 import json
 import re
+import sys
 from functools import lru_cache
 from pathlib import Path
 
 import httpx
 from fluid.tools.inproc import InprocTool, create_inproc_server
+from fluid.tools.mcp import bridge_child
 
-MAX_PAYLOAD = 262144
-MAX_RESPONSE = 16 * 1024 * 1024
-TIMEOUT_SECONDS = 90
-_UNAVAILABLE = "Browser runtime unavailable; outcome unknown, not replayed"
-
-
-# Kept in sync with browser-mcp/src/proxy.ts. Only proxy-owned text is shown.
-_UNAVAILABLE_MESSAGES = {
-    "checkout_branch_mismatch": (
-        "Browser unavailable: this session's checkout is not on its branch (detached "
-        "or switched HEAD). Switch the worktree back to the session's branch."
-    ),
-    'session_unavailable': 'Session unavailable',
-    'profile_unavailable': 'Session profile unavailable',
-    'project_not_checked_out': 'Session project is not checked out on this device',
-    'runtime_unavailable': 'Browser runtime unavailable',
-    'runtime_owned': 'An existing browser runtime already owns this session',
-    'runtime_closed': 'Browser runtime closed',
-    'runtime_identity_mismatch': 'Browser runtime did not report its expected identity',
-    'initial_tab_failed': 'Browser could not open its initial tab',
-    'runtime_expired': 'Browser runtime expired',
-    'runtime_disconnected': 'Browser runtime disconnected',
-    'runtime_busy': 'Browser runtime busy',
-    'outcome_unknown': 'Browser runtime disconnected; outcome unknown',
-    'start_failed': 'Browser runtime could not start',
-    "stale_build": (
-        "The browser tool build is out of date. Rebuild browser-mcp or redeploy "
-        "the app image, then try again."
-    ),
-}
-
-
-def _unavailable(status: int, raw: bytes = b"") -> str:
-    if status == 503:
-        try:
-            body = json.loads(raw)
-            reason = body.get("reason") if isinstance(body, dict) else None
-            message = _UNAVAILABLE_MESSAGES.get(reason) if isinstance(reason, str) else None
-            if message:
-                return f"{message} (HTTP 503); outcome unknown, not replayed"
-        except (ValueError, UnicodeError, RecursionError):
-            pass
-    return f"Browser runtime unavailable (HTTP {int(status)}); outcome unknown, not replayed"
+from app.core import browser_relay
+from app.core.browser_relay import (
+    MAX_PAYLOAD,
+    MAX_REFUSAL,
+    MAX_RESPONSE,
+    TIMEOUT_SECONDS,
+    UNAVAILABLE,
+    unavailable,
+)
 
 
 def _error(message):
@@ -146,16 +114,16 @@ async def forward_tool(name: str, arguments: dict, env: dict):
                 if response.status_code == 503:
                     try:
                         async for chunk in response.aiter_bytes():
-                            if len(raw) + len(chunk) > 4096:
-                                return _error(_unavailable(response.status_code))
+                            if len(raw) + len(chunk) > MAX_REFUSAL:
+                                return _error(unavailable(response.status_code))
                             raw.extend(chunk)
                     except Exception:  # noqa: BLE001 -- retain status, never leak body errors
-                        return _error(_unavailable(response.status_code))
-                return _error(_unavailable(response.status_code, raw))
+                        return _error(unavailable(response.status_code))
+                return _error(unavailable(response.status_code, raw))
             raw = bytearray()
             async for chunk in response.aiter_bytes():
                 if len(raw) + len(chunk) > MAX_RESPONSE:
-                    return _error(_UNAVAILABLE)
+                    return _error(UNAVAILABLE)
                 raw.extend(chunk)
             result = json.loads(raw)
             if not isinstance(result, dict):
@@ -163,11 +131,15 @@ async def forward_tool(name: str, arguments: dict, env: dict):
             return result
     except Exception:  # noqa: BLE001 -- never leak routing/token details or replay a mutation
         # Never expose worker URLs, tokens, or response bodies in an error.
-        return _error(_UNAVAILABLE)
+        return _error(UNAVAILABLE)
 
 
-def register_native_browser_proxy(registry, config) -> bool:
-    """Return True only when the managed STDIO helper has been replaced."""
+def _managed(config) -> tuple[Path, list, str | None, dict] | None:
+    """The app's own browser proxy entry: catalog file, tools, instructions, routing.
+
+    None for anything else (a user's or external server) and for a build without a
+    usable catalog.
+    """
     from app.core.builtin_mcp_servers import _browser_mcp_entry
 
     if (
@@ -176,11 +148,11 @@ def register_native_browser_proxy(registry, config) -> bool:
         or config.get("type", "stdio") != "stdio"
         or config.get("transport", "stdio") != "stdio"
     ):
-        return False
+        return None
     env = config.get("env") or {}
     args = config.get("args") or []
     if not isinstance(env, dict) or not isinstance(args, list):
-        return False
+        return None
     if (
         env.get("AIS_BROWSER_MODE") != "proxy"
         or len(args) != 1
@@ -189,24 +161,52 @@ def register_native_browser_proxy(registry, config) -> bool:
             for key in ("AIS_SESSION_ID", "AIS_PANEL_TOKEN", "AIS_PANEL_REGISTER_URL")
         )
     ):
-        return False
+        return None
     try:
         entry = Path(_browser_mcp_entry()).resolve()
         if Path(args[0]).resolve() != entry:
-            return False  # Never replace a user/external MCP server.
+            return None  # Never replace a user/external MCP server.
         path = entry.with_name("catalog.json")
         stat = path.stat()
         if stat.st_size > MAX_PAYLOAD:
-            return False
+            return None
         catalog, instructions = _catalog(str(path), stat.st_mtime_ns, stat.st_size)
     except (OSError, ValueError, TypeError, AttributeError):
-        return False
+        return None
 
     # Retain only routing fields, not provider credentials from the child env.
     routing = {
         key: env[key]
         for key in ("AIS_SESSION_ID", "AIS_PANEL_TOKEN", "AIS_PANEL_REGISTER_URL")
     }
+
+    return path, catalog, instructions, routing
+
+
+def relay_config(config):
+    """``config`` as an agent's own MCP client should start it.
+
+    The managed browser proxy becomes the small relay (browser_relay.py), with the
+    same tools and route; every other config comes back unchanged.
+    """
+    managed = _managed(config)
+    if managed is None:
+        return config
+    path, _, _, routing = managed
+    return {
+        **config,
+        "command": sys.executable,
+        "args": ["-I", "-S", browser_relay.__file__, str(Path(bridge_child.__file__).parent), str(path)],
+        "env": routing,
+    }
+
+
+def register_native_browser_proxy(registry, config) -> bool:
+    """Return True only when the managed STDIO helper has been replaced."""
+    managed = _managed(config)
+    if managed is None:
+        return False
+    _, catalog, instructions, routing = managed
 
     def handler(name):
         async def call(arguments):

@@ -58,9 +58,9 @@ export function classifyMutations(stats: MutationStats, thresholds = DEFAULT_MUT
 export const WATCH_KEY = "__browserMcpWatch";
 
 /*
- * How an action settles (maintainer notes; the agent-facing summary is the
- * ACT RESULT section of src/instructions.ts, which only says what the flags
- * mean and when to observe again).
+ * How an action settles (maintainer notes; the agent-facing summary is
+ * browser_act's description in src/catalog.ts, which only says what the flags
+ * mean; a result that carries one says to observe again).
  * - Quiet time starts after dispatch: a QUIET_MS window (100ms for fill/type),
  *   extended while action-started requests or short timers run, capped at
  *   QUIET_CAP_MS (settle_capped). Long timers beyond that budget (toast

@@ -235,6 +235,9 @@ def test_supervisor_selects_protected_port_without_changing_trust(
     assert lan.listener_port() == 18003
     assert len(server.return_value.run.call_args.kwargs["sockets"]) == 4
     server.return_value.run.assert_called_once()
+    if sys.platform.startswith("linux"):
+        from app.core import event_loop
+        assert config.setup_event_loop is event_loop.install
 
 
 @pytest.mark.parametrize("port", ["0", "65536", "18000", "not-a-port"])

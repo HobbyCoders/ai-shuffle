@@ -21,7 +21,7 @@ import tempfile
 
 import pytest
 
-from fluid.tools.mcp.bundled_server import _reply_result, _socket_rpc
+from tests.unit.bridge_client import running_child
 
 try:
     import uvloop
@@ -54,9 +54,7 @@ def sock_dir():
 
 
 def test_parent_closing_before_its_answer_is_an_error_not_an_empty_success(run, sock_dir):
-    import mcp.types as t
     async def scenario() -> None:
-
         path = os.path.join(sock_dir, "p.sock")
 
         async def close_after_request(reader, writer):
@@ -65,16 +63,12 @@ def test_parent_closing_before_its_answer_is_an_error_not_an_empty_success(run, 
 
         server = await asyncio.start_unix_server(close_after_request, path=path)
         try:
-            data = await _socket_rpc(path, {"op": "call", "name": "Effect", "arguments": {}}, "tok")
+            async with running_child(path, "tok") as child:
+                result = await child.call("Effect")
         finally:
             server.close()
             await server.wait_closed()
-        result = _reply_result(t, data)
-        is_error = getattr(result, "isError", None)
-        if is_error is None:
-            is_error = getattr(result, "is_error")
-        assert is_error is True
-        text = result.content[0].text
-        assert "may have run" in text
+        assert result["isError"] is True
+        assert "may have run" in result["content"][0]["text"]
 
     run(scenario())

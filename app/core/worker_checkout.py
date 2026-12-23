@@ -95,23 +95,17 @@ class WorkerCheckout:
                           "integration_target": self.parent_branch,
                           "runtime": self.runtime,
                           **({"base_note": self.base_note} if self.base_note else {})})
-            + "\nThe app created and bound this dedicated checkout before launch. "
-            "Use it for this repository, over any path the brief names. For a "
-            "different repository the host does "
-            "not provision, use the parent's prepared isolated checkout named in "
-            "the brief under the same rules; never write in the parent's bound "
-            "checkout. Your default working directory is this checkout. Do not create another worktree "
-            "or switch the parent's branch. Uncommitted parent changes and "
-            "dependencies are not copied. When runtime information is supplied, "
-            "use the recorded Python interpreter for "
-            "tests (do not install into the parent environment); prefer a checkout-local "
-            "venv once setup completes. Runtime setup status and ready-to-run Monitor "
-            "inputs are in the receipt. Do not race a running setup task. "
-            "Commit scoped changes and return their SHAs and this checkout path "
-            "for the parent's review/integration. Do not merge into the parent "
-            "checkout, remove this worktree, or push/open a PR unless assigned. "
-            "A checkout left with no commits and no changes is reclaimed when "
-            "you finish."
+            # General checkout rules (no second worktree, the parent's checkout,
+            # merging, what to return) ride the worker role prompt
+            # (task_dispatch.subagent_system_prompt), sent with this receipt.
+            + "\nThe app created this checkout for you and it is your working "
+            "directory. Uncommitted parent changes and dependencies are not in it. "
+            "When runtime is given, run tests with its Python interpreter and never "
+            "install into that environment; prefer a venv in this checkout once "
+            "setup completes. Its setup status and ready-to-run Monitor inputs are "
+            "above; do not race a running setup task. Do not push or open a PR "
+            "unless assigned. A checkout left with no commits and no changes is "
+            "reclaimed when you finish."
         )
 
 

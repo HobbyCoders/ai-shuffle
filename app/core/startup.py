@@ -263,10 +263,12 @@ def init_core() -> None:
         database.delete_system_setting("fcm_service_account")
         run_migrations()
 
-        from app.db import mobile_tools, mobile_tool_identity, remote_tasks
+        from app.db import crash_marker, mobile_tools, mobile_tool_identity, remote_tasks
         mobile_tools.init_schema()
         mobile_tool_identity.init_schema()
         remote_tasks.init_schema()
+        with database.get_db() as conn:
+            crash_marker.install(conn)
 
         # Adopt orphaned projects/sessions from previous Docker containers.
         # Before this fix, instance_id fell back to socket.gethostname() which
@@ -548,15 +550,10 @@ def report_nested_projects() -> int:
 
 
 def _no_foreground_turn() -> bool:
-    """Background index work waits for running turns and turns waiting to start.
-
-    A waiting turn counts because the work itself can be what holds it in the
-    database-busy queue; it would never become a run while the work continued.
-    """
+    """Background index work waits for running turns."""
     from app.core import streaming_status
-    from app.core.start_admission import admission
 
-    return not admission.queued and not streaming_status.has_any_active_run()
+    return not streaming_status.has_any_active_run()
 
 
 def start_background_tasks() -> List[asyncio.Task]:

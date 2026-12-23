@@ -33,6 +33,9 @@ import psycopg2.extensions
 
 logger = logging.getLogger("app.db")
 COMMIT_TIMEOUT_SECONDS = 30.0
+# How long the watchdog keeps its own timer after the last commit. Shorter than a
+# commit's deadline, so commits in that time need not wake it.
+_IDLE_SECONDS = 5.0
 _CLOSE_FAILURE_LOG_WINDOW_S = 30.0
 _close_failure_log: tuple[float | None, int] = (None, 0)
 _close_failure_lock = threading.Lock()
@@ -186,6 +189,10 @@ class _CommitWatchdog:
         self._pending: dict[socket.socket, _Armed] = {}
         self._expired: set[socket.socket] = set()
         self._started = False
+        # When the watchdog thread looks again on its own; inf while it has nothing
+        # to wait for. Every commit arms, so waking that thread each time would cost
+        # more than the commit: only a deadline due before then needs to wake it.
+        self._looks_at = float("inf")
 
     def arm(self, fd: int, seconds: float) -> socket.socket:
         # Duplicate the descriptor so completion/expiry can never close a socket
@@ -217,7 +224,9 @@ class _CommitWatchdog:
             if not self._started:
                 threading.Thread(target=self._run, name="db-commit-deadline", daemon=True).start()
                 self._started = True
-            self._condition.notify()
+            if armed.deadline < self._looks_at:
+                self._looks_at = armed.deadline
+                self._condition.notify()
         return duplicate
 
     def bind(self, sock: socket.socket, transport: tuple[int, int] | None,
@@ -241,20 +250,28 @@ class _CommitWatchdog:
             armed = self._pending.pop(sock, None)
             expired = sock in self._expired
             self._expired.discard(sock)
-            # An expired duplicate was closed or forgotten by the watchdog.
-            close_failure = None if armed is None else _close_duplicate(sock, armed.duplicate)
-            self._condition.notify()
+        # Out of _pending the duplicate is this thread's alone, so close it without
+        # the lock: close() gives up the GIL, and every other commit needs this lock.
+        # An expired duplicate was closed or forgotten by the watchdog.
+        close_failure = None if armed is None else _close_duplicate(sock, armed.duplicate)
         if close_failure is not None:
             _report_close_failure(close_failure)
         return expired
 
     def _run(self) -> None:
+        quiet = False
         while True:
             with self._condition:
                 if not self._pending:
-                    self._condition.wait()
+                    # Usually the commit that woke this thread is already done and
+                    # the next is microseconds away: sleep fully only after a pause.
+                    idle = float("inf") if quiet else _IDLE_SECONDS
+                    self._looks_at = time.monotonic() + idle
+                    quiet = not self._condition.wait(None if quiet else idle)
                     continue
+                quiet = False
                 sock, armed = min(self._pending.items(), key=lambda item: item[1].deadline)
+                self._looks_at = armed.deadline
                 remaining = armed.deadline - time.monotonic()
                 if remaining > 0:
                     self._condition.wait(remaining)

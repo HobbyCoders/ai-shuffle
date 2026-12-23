@@ -52,6 +52,7 @@ def _loop(store, *, deltas: str = "70,8", mode: str = "", session_id=None) -> De
 def _store() -> PgFluidStore:
     store = PgFluidStore()
     store.STREAM_BATCH_SECONDS = 60  # Count/barrier boundaries, not wall-clock speed.
+    store.STREAM_BATCH_LIMIT = 32  # Small enough for a short reply to fill a batch.
     return store
 
 
@@ -84,7 +85,7 @@ def _assert_barrier_shape(transactions: list) -> None:
         assert all(isinstance(e, RECONSTRUCTIBLE_EVENTS) for e in events[:-1])
         assert [e.seq for e in events] == list(range(events[0].seq, events[-1].seq + 1))
         if isinstance(events[-1], RECONSTRUCTIBLE_EVENTS):
-            assert len(events) == PgFluidStore.STREAM_BATCH_LIMIT
+            assert len(events) == 32
 
 
 @pytest.mark.asyncio

@@ -6,6 +6,7 @@ Uses PostgreSQL via psycopg2 with a threaded connection pool.
 All domain modules import from here. Do NOT import domain modules from this file.
 """
 
+import asyncio
 import functools
 import inspect
 import json
@@ -31,7 +32,9 @@ import psycopg2.extensions
 from app.core.config import settings
 from app.core.startup_timing import record_work
 from app.db.backend_probe import BackendProbe
+from app.db import crash_marker
 from app.db.commit_deadline import bounded_commit, owner_frames, remember_transport
+from app.db.shared_flush import SharedFlush
 
 logger = logging.getLogger("app.db")
 
@@ -247,7 +250,7 @@ class _RetainingThreadedConnectionPool(psycopg2.pool.ThreadedConnectionPool):
         wait_seconds = _pool_acquire_wait.get()
         if wait_seconds is None:
             wait_seconds = (_BACKGROUND_ACQUIRE_MAX_WAIT_SECONDS if background
-                            else _POOL_ACQUIRE_MAX_WAIT_SECONDS)
+                            else _default_acquire_wait())
         deadline = start + wait_seconds
         ticket = object()
         # Each class queues apart, so a full background share never holds up the
@@ -495,6 +498,16 @@ class _RetainingThreadedConnectionPool(psycopg2.pool.ThreadedConnectionPool):
         self._kwargs = {**self._kwargs, "application_name": tag}
         conn = super()._connect(key)
         remember_transport(conn)
+        try:
+            crash_marker.check(conn)
+        except BaseException:
+            # The driver has already filed it as usable: take it back out.
+            if key is None:
+                self._pool.remove(conn)
+            else:
+                del self._used[key], self._rused[id(conn)]
+            conn.close()
+            raise
         with self._pressure_lock:
             self._physical.add(id(conn))
             self._last_returned[id(conn)] = time.monotonic()
@@ -807,9 +820,8 @@ def _report_long_hold(silent, age, owner, backend_pid, backend, background=False
 def exempt_from_start_pressure(conn) -> None:
     """Declare a maintenance checkout (VACUUM, online index build) not a stall.
 
-    It runs for minutes on purpose under its own raised limits, so holding new
-    turns for its age relieves nothing. Slow interval latency still blocks starts
-    if it really does load the database, and its slot still counts in utilization.
+    It runs for minutes on purpose under its own raised limits, so its age says
+    nothing about the database. Its slot still counts in utilization.
     """
     pool = _pg_pool
     if isinstance(pool, _RetainingThreadedConnectionPool):
@@ -822,6 +834,29 @@ _POOL_ACQUIRE_MAX_WAIT_SECONDS = 2.0
 # They share the ordinary FIFO and cannot consume the lease-only reservation.
 _TURN_POOL_ACQUIRE_MAX_WAIT_SECONDS = 20.0
 _pool_acquire_wait: ContextVar[Optional[float]] = ContextVar("db_acquire_wait", default=None)
+_patient_checkouts: ContextVar[bool] = ContextVar("db_patient_checkouts", default=False)
+
+
+@contextmanager
+def patient_checkouts() -> Iterator[None]:
+    """Let everything a turn does wait as long for a connection as its writes do.
+
+    A burst of agents fills the pool for a moment. Two seconds is right for a page
+    load, which can be repeated, but would end a turn over one slow moment. Applies
+    to the threads and tasks started inside, never on an event loop's own thread:
+    waiting there would stop every other turn as well.
+    """
+    token = _patient_checkouts.set(True)
+    try:
+        yield
+    finally:
+        _patient_checkouts.reset(token)
+
+
+def _default_acquire_wait() -> float:
+    if _patient_checkouts.get() and asyncio._get_running_loop() is None:
+        return _TURN_POOL_ACQUIRE_MAX_WAIT_SECONDS
+    return _POOL_ACQUIRE_MAX_WAIT_SECONDS
 # Background work is patient: it waits for its own share instead of failing a
 # whole scan or maintenance pass on a two-second deadline.
 _BACKGROUND_ACQUIRE_MAX_WAIT_SECONDS = 10.0
@@ -842,9 +877,8 @@ def background_database_work(function):
     For work no turn is waiting on: sync scans, sync-log cleanup and
     maintenance. Its checkouts are limited to ``settings.db_pool_background``
     connections at once, so they cannot take the pool from turns, and they are
-    counted apart from the pressure that queues new turns (``start_admission``):
-    a scan that holds a connection for 30 seconds is not a slow database. If it
-    really does slow the database, the turns' own checkouts show it.
+    counted apart from the turns' own: a scan that holds a connection for 30
+    seconds is not a slow database.
 
     The mark covers checkouts made on the calling thread only. Lease checkouts
     inside it keep their reserved slots.
@@ -1131,8 +1165,31 @@ def get_turn_db() -> Iterator[_PgDictConnection]:
         _pool_acquire_wait.reset(token)
 
 
+def skip_flush_wait(conn) -> None:
+    """Let this transaction's commit return before its WAL reaches the disk.
+
+    Only for records whose loss a host crash already implies: streamed text of a
+    turn that the same crash ended, and lease heartbeats. Never for the only record
+    of something that happened outside the database: a tool call, or tokens spent.
+    PostgreSQL writes one ordered log, so the next ordinary commit by anyone (a
+    conversation node, a turn's end) makes everything before it durable too, and
+    nothing is ever torn or reordered. What can be lost is the last fraction of a
+    second before the machine or PostgreSQL itself went down (readers then reload:
+    see ``crash_marker``); an app crash loses nothing.
+
+    An agent streams dozens of these per turn. Waiting for the disk on each one
+    capped the whole worker at a few dozen commits per second however many
+    agents ran.
+    """
+    raw = getattr(conn, "_conn", conn)
+    if isinstance(raw, psycopg2.extensions.connection):  # not the SQLite test shim
+        with raw.cursor() as cursor:
+            cursor.execute("SET LOCAL synchronous_commit = off")
+
+
 # Bound concurrent self-owned event transactions before they borrow a DB slot.
-# Four fsync writers leave the ordinary pool and lease reservation available.
+# Four writers leave the ordinary pool and lease reservation available. None of
+# them waits for the disk while holding its slot: see get_event_db.
 _event_write_slots = threading.BoundedSemaphore(4)
 _event_pressure_lock = threading.Lock()
 _event_waiting: Dict[object, float] = {}
@@ -1159,9 +1216,17 @@ def event_pressure_stats() -> Dict[str, float]:
 
 
 @contextmanager
-def get_event_db() -> Iterator[_PgDictConnection]:
-    """Backpressure event commits without holding a scarce pooled connection."""
+def get_event_db(*, progress: bool = False) -> Iterator[_PgDictConnection]:
+    """Backpressure event commits without holding a scarce pooled connection.
+
+    The commit itself never waits for the disk. Unless the transaction is only
+    streaming ``progress`` (see :func:`skip_flush_wait`), leaving this block then
+    waits for a flush shared with every other writer, after the slot and the
+    connection went back. ``after_commit`` callbacks run before that wait: the rows
+    are visible then, not yet safe.
+    """
     ticket = object()
+    written_in = None
     with _event_pressure_lock:
         _event_waiting[ticket] = time.monotonic()
     acquired = False
@@ -1176,6 +1241,8 @@ def get_event_db() -> Iterator[_PgDictConnection]:
         with get_turn_db() as conn:
             with _event_pressure_lock:
                 _event_connections[ticket] = id(getattr(conn, "_conn", conn))
+            skip_flush_wait(conn)
+            written_in = crash_marker.generation(conn)
             yield conn
     finally:
         with _event_pressure_lock:
@@ -1184,6 +1251,29 @@ def get_event_db() -> Iterator[_PgDictConnection]:
             _event_connections.pop(ticket, None)
         if acquired:
             _event_write_slots.release()
+    if not progress and _shared_flush.wait() != written_in:
+        # The server crashed and recovered in between: the flush cannot vouch for us.
+        raise psycopg2.OperationalError("database restarted before the commit was on disk; outcome may be unknown")
+
+
+def _flush_log() -> Optional[str]:
+    """Put everything committed so far on disk: a commit that waits, with one record.
+
+    Every waiting writer depends on it and only one runs at a time, so it may use a
+    reserved slot instead of queueing behind a full pool. Returns the server
+    generation it ran in.
+    """
+    token = _lease_checkout.set(True)
+    try:
+        with get_turn_db() as conn:
+            if isinstance(getattr(conn, "_conn", conn), psycopg2.extensions.connection):  # not a test double
+                conn.cursor().execute("SELECT pg_logical_emit_message(true, 'flush', '')")
+            return crash_marker.generation(conn)
+    finally:
+        _lease_checkout.reset(token)
+
+
+_shared_flush = SharedFlush(_flush_log)
 
 
 @contextmanager

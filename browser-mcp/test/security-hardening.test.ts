@@ -226,6 +226,7 @@ describe("snapshot password masking", () => {
     '  - textbox "Pass" [active] [ref=e5] [box=260,147,185,21]: hunter2secret',
     '  - textbox "Tricky" [ref=e6] [box=1,1,1,1]: "p@ss: \\"x\\" #1"',
     '  - text: hunter2secret appears in prose',
+    `  - 'textbox "Pass: (required)" [ref=e7]': hunter2secret`,
   ].join("\n");
 
   it("masks plain and YAML-quoted password values on textbox lines only", () => {
