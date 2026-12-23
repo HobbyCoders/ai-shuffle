@@ -41,8 +41,9 @@ def process_kind(command: str) -> str:
     for pattern, kind in (
         (r"^postgres", "postgres"),
         (r"app\.main|devloop\.child", "app"),
+        (r"browser_relay\.py", "browser relay"),
         (r"browser-mcp", "browser relay (node)"),
-        (r"bundled_server", "tool relay (python)"),
+        (r"bridge_child\.py", "tool relay"),
         (r"(^|/)claude( |$)|fake_claude", "claude CLI"),
     ):
         if re.search(pattern, command):

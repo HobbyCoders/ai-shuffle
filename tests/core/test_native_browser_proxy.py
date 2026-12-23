@@ -8,6 +8,7 @@ import httpx
 import pytest
 from fluid.tools.registry import ToolRegistry, _normalize
 
+from app.core import browser_relay
 from app.core import native_browser_proxy as proxy
 
 ENV = {
@@ -313,12 +314,12 @@ async def test_failed_rpc_is_never_replayed_or_leaked(monkeypatch, status):
 def test_every_runtime_reason_has_a_proxy_owned_message():
     from app.core import browser_runtime
 
-    assert set(browser_runtime._UNAVAILABLE_REASONS.values()) == set(proxy._UNAVAILABLE_MESSAGES)
+    assert set(browser_runtime._UNAVAILABLE_REASONS.values()) == set(browser_relay.UNAVAILABLE_MESSAGES)
     assert browser_runtime.RuntimeUnavailable("untrusted private detail").reason == "runtime_unavailable"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reason,message", list(proxy._UNAVAILABLE_MESSAGES.items()))
+@pytest.mark.parametrize("reason,message", list(browser_relay.UNAVAILABLE_MESSAGES.items()))
 async def test_known_unavailable_reason_uses_only_proxy_owned_text(monkeypatch, reason, message):
     requests = []
 
@@ -338,7 +339,7 @@ async def test_known_reason_is_ignored_on_non_runtime_error(monkeypatch):
     mock_transport(monkeypatch, lambda request: httpx.Response(403, json={
         "reason": "checkout_branch_mismatch", "detail": "private-test-token",
     }))
-    assert await proxy.forward_tool("browser_status", {}, ENV) == proxy._error(proxy._unavailable(403))
+    assert await proxy.forward_tool("browser_status", {}, ENV) == proxy._error(proxy.unavailable(403))
 
 
 @pytest.mark.asyncio
@@ -360,7 +361,7 @@ async def test_unavailable_reason_is_closed_and_bounded(monkeypatch, body):
 
     mock_transport(monkeypatch, handler)
     result = await proxy.forward_tool("browser_status", {}, ENV)
-    assert result == proxy._error(proxy._unavailable(503))
+    assert result == proxy._error(proxy.unavailable(503))
     assert len(requests) == 1
 
 
@@ -381,7 +382,7 @@ async def test_limits_payload_and_response_without_replay(monkeypatch):
     monkeypatch.setattr(proxy, "MAX_PAYLOAD", 262144)
     monkeypatch.setattr(proxy, "MAX_RESPONSE", 32)
     assert await proxy.forward_tool("browser_status", {}, ENV) == proxy._error(
-        proxy._UNAVAILABLE
+        proxy.UNAVAILABLE
     )
     assert len(requests) == 1
 
@@ -396,6 +397,6 @@ async def test_timeout_returns_unknown_outcome_without_retry(monkeypatch):
 
     mock_transport(monkeypatch, handler)
     assert await proxy.forward_tool("browser_status", {}, ENV) == proxy._error(
-        proxy._UNAVAILABLE
+        proxy.UNAVAILABLE
     )
     assert len(requests) == 1
