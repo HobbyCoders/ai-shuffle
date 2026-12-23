@@ -313,6 +313,165 @@ def spawner_harness(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# A serving process lives as long as its session is in use (#2358). The bound
+# used to read only ``sessions.updated_at``, which does not move during a turn,
+# so a server died an hour into any long turn that was still using it.
+# ---------------------------------------------------------------------------
+
+def _ago(**delta):
+    from datetime import datetime, timedelta, timezone
+
+    return datetime.now(timezone.utc) - timedelta(**delta)
+
+
+def _backdate(mock_db, session_id, *, updated=None, ended=None):
+    if updated is not None:
+        mock_db.execute("UPDATE sessions SET updated_at=? WHERE id=?", (updated.isoformat(), session_id))
+    if ended is not None:
+        mock_db.execute("UPDATE turns SET ended_at=? WHERE session_id=?", (ended.isoformat(), session_id))
+    mock_db.commit()
+
+
+def _long_turn(mock_db, session_factory, session_id):
+    """A turn that is running in a session last stamped two hours ago."""
+    from app.db import turns
+
+    session_factory(session_id)
+    turn = turns.enqueue_turn(session_id, "user", prompt="long work")
+    turns.start_turn(turn["id"], run_id="run-1")
+    _backdate(mock_db, session_id, updated=_ago(hours=2))
+    return turn
+
+
+@pytest.mark.parametrize("state", ["running", "interrupting", "draining"])
+def test_a_session_with_a_live_turn_is_never_idle(mock_db, session_factory, state):
+    from app.db import turns
+
+    turn = _long_turn(mock_db, session_factory, "s-long")
+    if state != "running":
+        turns.interrupt_turn("s-long", "stop")
+    if state == "draining":
+        turns.escalate_to_draining(turn["id"])
+
+    assert ms.session_idle_seconds("s-long") == 0.0
+
+
+@pytest.mark.parametrize("end", ["release", "expire"])
+def test_a_turn_outside_the_scheduler_is_use_while_its_run_lives(mock_db, session_factory, end):
+    """An API or automation turn has no turn row until a little after its run is
+    released, so idle time starts at the release, not at the old session stamp."""
+    from app.db import runs
+
+    session_factory("s-api")
+    run = runs.claim_run("s-api", "worker", 60)
+    _backdate(mock_db, "s-api", updated=_ago(hours=2))
+    assert ms.session_idle_seconds("s-api") == 0.0
+
+    if end == "release":
+        assert runs.release_run(run["id"], run["fence_token"])
+    else:
+        mock_db.execute("UPDATE runs SET lease_expires_at=datetime('now', '-1 second') WHERE id=?", (run["id"],))
+        mock_db.commit()
+    assert 0.0 < ms.session_idle_seconds("s-api") < 60
+
+    mock_db.execute("UPDATE runs SET lease_expires_at=datetime('now', '-2 hours'), "
+                    "updated_at=datetime('now', '-2 hours') WHERE id=?", (run["id"],))
+    mock_db.commit()
+    assert ms.session_idle_seconds("s-api") > 7000
+
+
+@pytest.mark.parametrize("end", ["settle", "park"])
+def test_idle_time_starts_when_the_turn_ends(mock_db, session_factory, end):
+    """Not at the last session stamp: that would stop the server within a
+    minute of a long turn's end."""
+    from app.db import turns
+
+    turn = _long_turn(mock_db, session_factory, "s-long")
+    if end == "settle":
+        turns.settle_turn(turn["id"], "completed")
+    else:
+        turns.park_turn(turn["id"], ["task-1"])
+    _backdate(mock_db, "s-long", updated=_ago(hours=2))
+    assert ms.session_idle_seconds("s-long") < 60
+
+    _backdate(mock_db, "s-long", ended=_ago(minutes=90))
+    assert 5300 < ms.session_idle_seconds("s-long") < 5500
+
+    # Any later touch of the session still counts, as before.
+    _backdate(mock_db, "s-long", updated=_ago(minutes=10))
+    assert 500 < ms.session_idle_seconds("s-long") < 700
+
+
+def test_a_turn_that_never_ran_is_not_activity(mock_db, session_factory):
+    from app.db import turns
+
+    session_factory("s-queued")
+    turn = turns.enqueue_turn("s-queued", "user", prompt="never started")
+    _backdate(mock_db, "s-queued", updated=_ago(hours=2))
+    assert ms.session_idle_seconds("s-queued") > 7000
+    turns.remove_queued_turn(turn["id"])
+    _backdate(mock_db, "s-queued", updated=_ago(hours=2))
+    assert ms.session_idle_seconds("s-queued") > 7000
+
+
+def test_unreadable_turns_leave_the_server_alone(mock_db, session_factory, monkeypatch):
+    from app.db import turns
+
+    session_factory("s-long")
+    _backdate(mock_db, "s-long", updated=_ago(hours=2))
+
+    def _fail(_session_id):
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(turns, "session_turn_activity", _fail)
+    assert ms.session_idle_seconds("s-long") is None
+
+
+@pytest.mark.asyncio
+async def test_a_server_outlives_the_bound_during_a_turn_and_stops_after_it(
+    mock_db, session_factory, spawner_harness, monkeypatch
+):
+    """Through the real watcher: the check runs many times past the bound."""
+    import asyncio
+
+    from app.core.config import settings
+    from app.core.task_registry import task_registry
+    from app.db import turns
+
+    task, frames = spawner_harness
+    checks = []
+    real_idle = ms.session_idle_seconds
+
+    def _counted(session_id):
+        idle = real_idle(session_id)
+        checks.append(idle)
+        return idle
+
+    monkeypatch.setattr(ms, "session_idle_seconds", _counted)
+    monkeypatch.setattr(settings, "monitor_serving_idle_seconds", 1)
+    monkeypatch.setattr(ms, "_SERVING_IDLE_POLL_SECONDS", 0.02)
+    monkeypatch.setattr(ms, "_WATCH_POLL_SECONDS", 0.01)
+    turn = _long_turn(mock_db, session_factory, "s-spawn")
+
+    await ms.make_fluid_monitor_spawner("s-spawn")({"command": "npm run dev", "serves": True}, None)
+
+    async def _until(condition):
+        for _ in range(500):
+            if condition():
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError("the watcher never got there")
+
+    await _until(lambda: len(checks) >= 5 or not task.is_running())
+    assert task.is_running() and frames == []
+
+    turns.settle_turn(turn["id"], "completed")
+    _backdate(mock_db, "s-spawn", updated=_ago(hours=2), ended=_ago(hours=2))
+    await _until(lambda: not task.is_running())
+    assert task_registry.get_task("s-spawn", task.task_id)["reason"] == ms.SERVING_IDLE_REASON
+
+
+# ---------------------------------------------------------------------------
 # The session's working directory (round-6 audit): Monitor inherited the
 # SERVER's cwd, so `gh pr checks … --watch` died with "fatal: not a git
 # repository" in four audited worktree sessions — a park and a wake each.
