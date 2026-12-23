@@ -1066,7 +1066,6 @@
     "tests/core/test_stable_steer_cancellation.py": 0.518,
     "tests/core/test_stale_task_sweep.py": 0.12,
     "tests/core/test_standalone_lifecycle_recovery.py": 0.032,
-    "tests/core/test_start_admission.py": 0.343,
     "tests/core/test_start_model_replay_scope.py": 2.809,
     "tests/core/test_startup_dumpable.py": 0.57,
     "tests/core/test_startup_reconcile.py": 0.687,

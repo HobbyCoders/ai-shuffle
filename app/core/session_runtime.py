@@ -952,7 +952,16 @@ class SessionRuntime:
         """Run this turn. Returns the settlement outcome
         (``completed|aborted|parked``), or ``None`` if the turn could not become
         live (no run claim / lost the start race) and stays queued.
+
+        No turn waits for others to finish or for a busy database: it starts, and
+        each of its reads waits its own turn for a connection.
         """
+        from app.db.base import patient_checkouts
+
+        with patient_checkouts():
+            return await self._execute()
+
+    async def _execute(self) -> Optional[str]:
         sid = self.session_id
         tid = self.turn_id
         runner_id = settings.effective_instance_id
@@ -972,20 +981,6 @@ class SessionRuntime:
             await asyncio.to_thread(turns_db.remove_queued_turn, tid, keep_unsent_words=True)
             return None
 
-        # Wait before DB reads/lease ownership. Re-read placement, archive and
-        # principal AFTER waiting: any of them may have changed while queued.
-        # Remote dispatch itself does not wait on the sending worker's gate.
-        from app.core import start_admission
-
-        admitted = await start_admission.admission.wait(
-            tid, sid, self._stop_applies, self._publish_start_queued,
-        )
-        dispatch.step("start_gate")
-        if admitted != "ready":
-            if admitted == "deferred":
-                from app.core import turn_scheduler
-                turn_scheduler._kick_at_reset(sid, time.time())
-            return None
         if self._stop_applies() or await asyncio.to_thread(turns_db.wake_cancelled_by_stop, self.turn):
             await asyncio.to_thread(turns_db.remove_queued_turn, tid, keep_unsent_words=True)
             return None
@@ -3953,25 +3948,6 @@ class SessionRuntime:
         self._drain_after_cancel = True
         self._cancel_pump()
         return "draining"
-
-    async def _publish_start_queued(self, queued: bool) -> None:
-        """Tell every device this turn waits for the database, or stopped waiting.
-
-        Runs while the database is short of room, so nothing here may touch it:
-        the owner is named outright instead of being read from the session row,
-        and other installs are not told, since telling them goes through the
-        database and their own lists could not show this worker's wait anyway.
-        """
-        from app.core.sync_engine import sync_engine
-        from app.db.notifications import NotificationOwner
-
-        owner = NotificationOwner(
-            self.api_user_id or "admin", "api_user" if self.api_user_id else "admin",
-        )
-        await sync_engine.broadcast_user_session_updated(
-            user_id=owner, session_id=self.session_id,
-            updates={"start_queued": True if queued else None}, relay=False,
-        )
 
     def _stop_applies(self) -> bool:
         """Whether a Stop reaches this turn.

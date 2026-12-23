@@ -591,10 +591,10 @@ async def _kicks_finish() -> None:
 
 @contextmanager
 def _this_install_runs_the_session(executed: list, session_id: str):
-    """Placement says the session is here; the run stops at the admission gate."""
+    """Placement says the session is here; the run stops before it claims a lease."""
     from types import SimpleNamespace
 
-    from app.core import placement, session_runtime, start_admission, turn_scheduler
+    from app.core import placement, session_runtime
     from app.core.config import settings
 
     real_execute = session_runtime.execute
@@ -606,14 +606,10 @@ def _this_install_runs_the_session(executed: list, session_id: str):
         executed.append(row["id"])
         return await real_execute(row)
 
-    async def deferred(*_args, **_kwargs):
-        return "deferred"
-
     here = SimpleNamespace(kind="runner", runner_id=settings.effective_instance_id, reason="test")
     with patch.object(placement, "resolve_placement", return_value=here), \
             patch.object(session_runtime, "execute", new=spy), \
-            patch.object(start_admission.admission, "wait", new=deferred), \
-            patch.object(turn_scheduler, "_kick_at_reset"):
+            patch.object(session_runtime.runs_db, "claim_run", return_value=None):
         yield
 
 

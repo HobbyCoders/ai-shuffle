@@ -2,15 +2,15 @@
 
 Sync scans, cleanup and maintenance are marked with
 ``base.background_database_work``. However long they hold a connection, they
-must not queue new turns (``start_admission``) or take the pool from them.
+must not look like a slow database or take the pool from turns.
 Only the physical connection is fake; the pool and its bookkeeping are real.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import threading
-import time
 
 import psycopg2
 import psycopg2.extensions
@@ -18,7 +18,6 @@ import psycopg2.pool
 import pytest
 
 import app.db.base as base
-from app.core import start_admission
 from app.core.config import settings
 
 
@@ -79,9 +78,8 @@ def _background(action):
     return action()
 
 
-def test_background_holds_never_count_as_start_pressure(pool, monkeypatch):
-    """A scan that holds a connection for a minute queues no new turn."""
-    monkeypatch.setattr(settings, "db_start_sustain_seconds", 2.0)
+def test_background_holds_never_count_as_pressure(pool):
+    """A scan that holds a connection for a minute is not a stalled turn."""
     conn = _background(base._get_pg_connection)
     key = id(getattr(conn, "_conn", conn))
     pool._held_since[key] -= 60
@@ -90,26 +88,21 @@ def test_background_holds_never_count_as_start_pressure(pool, monkeypatch):
     assert stats["oldest_hold_seconds"] >= 60  # Still reported for diagnosis.
     assert stats["oldest_live_hold_seconds"] == 0
     assert stats["background_in_use"] == 1
-    assert start_admission.snapshot()["oldest"] == 0
-    assert start_admission.StartAdmission()._pressured(time.monotonic()) is False
 
     base._close_connection(conn)
     stats = pool.pressure_stats()
-    # Its minute is not averaged into the latency that slows new turns either.
+    # Its minute is not averaged into the turns' own latency either.
     assert (stats["holds"], stats["hold_seconds_total"]) == (0, 0.0)
     assert stats["background_holds"] == 1
     assert stats["background_hold_seconds_max"] >= 60
     assert stats["background_in_use"] == 0
-    assert start_admission.StartAdmission()._pressured(time.monotonic()) is False
 
 
-def test_the_same_hold_by_a_turn_still_counts(pool, monkeypatch):
-    """The exemption is for marked work only; an unmarked stall still queues turns."""
-    monkeypatch.setattr(settings, "db_start_sustain_seconds", 2.0)
+def test_the_same_hold_by_a_turn_still_counts(pool):
+    """The exemption is for marked work only."""
     conn = base._get_pg_connection()
     pool._held_since[id(getattr(conn, "_conn", conn))] -= 60
     assert pool.pressure_stats()["oldest_live_hold_seconds"] >= 60
-    assert start_admission.StartAdmission()._pressured(time.monotonic()) is True
     base._close_connection(conn)
     assert pool.pressure_stats()["holds"] == 1
 
@@ -126,7 +119,6 @@ def test_background_work_cannot_take_more_than_its_share(pool, monkeypatch):
     assert stats["background_waiting"] == 0
     # Nothing a turn is measured by moved: it was never waiting behind this.
     assert (stats["waiting"], stats["acquisition_waits"], stats["acquisition_timeouts"]) == (0, 0, 0)
-    assert start_admission.snapshot()["waiting"] == 0
 
     # A turn still gets a connection at once, and so do the four after it.
     turns = [base._get_pg_connection() for _ in range(4)]
@@ -206,3 +198,31 @@ def test_the_long_running_jobs_found_on_the_workers_are_marked(module, name):
     # Every marked function runs the one wrapper body; the original sits behind it.
     assert function.__code__ is _background.__code__
     assert function.__wrapped__.__name__ == name
+
+
+def test_a_turns_reads_outlast_a_burst_but_a_page_load_fails_fast(pool, monkeypatch):
+    """Nothing queues whole turns any more, so a full pool must not end one."""
+    monkeypatch.setattr(base, "_POOL_ACQUIRE_MAX_WAIT_SECONDS", 0.05)
+    held = [base._get_pg_connection() for _ in range(6)]
+    with pytest.raises(psycopg2.pool.PoolError, match="exhausted"):
+        base._get_pg_connection()
+
+    got = []
+    with base.patient_checkouts():
+        context = contextvars.copy_context()  # as asyncio.to_thread hands it on
+    turn = threading.Thread(target=context.run, args=(lambda: got.append(base._get_pg_connection()),))
+    turn.start()
+    turn.join(0.3)
+    assert turn.is_alive()  # well past the page load's limit, and still waiting
+    base._close_connection(held.pop())
+    turn.join(5)
+    assert len(got) == 1
+
+    async def on_the_loop():
+        with base.patient_checkouts():
+            base._get_pg_connection()
+
+    with pytest.raises(psycopg2.pool.PoolError, match="exhausted"):
+        asyncio.run(on_the_loop())  # waiting here would stop every other turn
+    for conn in held + got:
+        base._close_connection(conn)

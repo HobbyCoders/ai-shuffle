@@ -548,15 +548,10 @@ def report_nested_projects() -> int:
 
 
 def _no_foreground_turn() -> bool:
-    """Background index work waits for running turns and turns waiting to start.
-
-    A waiting turn counts because the work itself can be what holds it in the
-    database-busy queue; it would never become a run while the work continued.
-    """
+    """Background index work waits for running turns."""
     from app.core import streaming_status
-    from app.core.start_admission import admission
 
-    return not admission.queued and not streaming_status.has_any_active_run()
+    return not streaming_status.has_any_active_run()
 
 
 def start_background_tasks() -> List[asyncio.Task]:

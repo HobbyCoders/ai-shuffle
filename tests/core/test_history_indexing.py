@@ -72,17 +72,13 @@ def test_cli_requests_restart_safe_worker_local_migration(
     assert not hi.run_pass()
 
 
-@pytest.mark.parametrize(
-    ("waiting", "running", "free"),
-    [(0, False, True), (1, False, False), (0, True, False)],
-)
-def test_waiting_and_running_turns_both_hold_background_work(
-    monkeypatch: pytest.MonkeyPatch, waiting: int, running: bool, free: bool,
+@pytest.mark.parametrize(("running", "free"), [(False, True), (True, False)])
+def test_running_turns_hold_background_work(
+    monkeypatch: pytest.MonkeyPatch, running: bool, free: bool,
 ) -> None:
-    from app.core import start_admission, startup, streaming_status
+    from app.core import startup, streaming_status
 
     monkeypatch.setattr(streaming_status, "has_any_active_run", lambda: running)
-    monkeypatch.setattr(start_admission.StartAdmission, "queued", property(lambda _: waiting))
     assert startup._no_foreground_turn() is free
 
 
