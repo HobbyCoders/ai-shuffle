@@ -290,6 +290,30 @@ async def test_deciding_the_last_action_clears_without_a_reply(
     assert state(conversation())["needs"] == []
 
 
+@pytest.mark.parametrize("broken", ["publish", "wake", "conversation"])
+async def test_a_decision_stands_when_telling_the_phone_fails(
+    chat: dict[str, Any], allow: AsyncMock, relay: AsyncMock, mail: Any, monkeypatch: MonkeyPatch, broken: str,
+) -> None:
+    """It is already saved: an error after it would read as a failed decision."""
+    _pid, (action,) = await run_with_action(chat)
+    woken: list[str] = []
+    monkeypatch.setattr(attention, "wake", woken.append)
+
+    def fail(*_args: Any) -> None:
+        raise RuntimeError("not now")
+
+    if broken == "publish":
+        monkeypatch.setattr(owner_agent, "publish", fail)
+    elif broken == "wake":
+        monkeypatch.setattr(attention, "wake", fail)
+    else:
+        monkeypatch.setattr(owner_agent, "local_active", lambda: {"id": action["agent_id"]})
+    await decide(action)
+    assert action_store.get(action["id"])["status"] == action_store.SKIPPED
+    # A failed copy does not hold back the alert; without a conversation there is none.
+    assert woken == ([conversation()] if broken == "publish" else [])
+
+
 async def test_open_screens_read_the_agent_again_when_a_post_or_a_decision_changes_it(
     chat: dict[str, Any], allow: AsyncMock, relay: AsyncMock, mail: Any, monkeypatch: MonkeyPatch,
 ) -> None:
