@@ -202,13 +202,15 @@ class ResultRef(str):
     """
 
     _PREVIEW = 200
+    #: ``truncate.safe_end`` in the kernel, set by the runner.
+    safe_end = staticmethod(lambda text, pos: pos)
 
     #: Registry id, stamped by :meth:`RefRegistry.register`. ``None`` until then.
     key: int | None = None
 
     def __repr__(self) -> str:
         n = len(self)
-        head = str.__str__(self)[: self._PREVIEW]
+        head = str.__str__(self)[: self.safe_end(self, self._PREVIEW)]
         more = " …" if n > self._PREVIEW else ""
         ident = f" #{self.key}:" if self.key is not None else ""
         return f"<ResultRef{ident} {n} bytes; preview={head!r}{more}>"

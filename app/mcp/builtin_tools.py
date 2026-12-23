@@ -320,9 +320,12 @@ def _clip(text: Any, limit: int) -> Any:
     marker = "\n… [middle characters clipped] …\n"
     if limit <= len(marker):
         return text[-limit:] if limit > 0 else ""
+    from fluid.codemode.truncate import safe_end, safe_start
+
     available = limit - len(marker)
     head = available // 2
-    return text[:head] + marker + text[-(available - head):]
+    start = safe_start(text, len(text) - (available - head))
+    return text[:safe_end(text, head)] + marker + text[start:]
 
 
 def _detail_page(text: str, args: dict) -> Dict[str, Any]:

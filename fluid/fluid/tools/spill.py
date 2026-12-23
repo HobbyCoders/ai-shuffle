@@ -98,7 +98,9 @@ def _split(text: str, limit: int, head_share: float) -> tuple[str, str]:
     nl = tail.find("\n")
     if 0 <= nl < 400 and nl < len(tail) - 1:
         tail = tail[nl + 1:]
-    return head, tail
+    from fluid.codemode.truncate import safe_end, safe_start
+
+    return head[:safe_end(text, len(head))], text[safe_start(text, len(text) - len(tail)):]
 
 
 def cut(

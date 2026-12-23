@@ -455,13 +455,15 @@ def _summarize(
         text = "\n".join(collapse_repeated_lines(text.split("\n")))
     if len(text) <= cap:
         return text
+    from fluid.codemode.truncate import safe_end, safe_start
+
     tail_cap = cap - int(cap * _SUMMARY_VERDICT_FRACTION)
-    kept = _verdict_lines(text[:-tail_cap], budget=cap - tail_cap)
+    kept = _verdict_lines(text[:safe_end(text, len(text) - tail_cap)], budget=cap - tail_cap)
     kept_text = "\n".join(kept)
     # Whatever the verdicts did not use goes back to the tail, which may then
     # reach back over a line the rescue already took — drop those rather than
     # print them twice.
-    tail = text[-(cap - len(kept_text)):]
+    tail = text[safe_start(text, len(text) - (cap - len(kept_text))):]
     kept = [line for line in kept if line not in tail]
     kept_text = "\n".join(kept)
     dropped = len(text) - len(tail) - len(kept_text)
