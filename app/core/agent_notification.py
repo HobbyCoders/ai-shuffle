@@ -11,13 +11,13 @@ Rules:
   only for the attention version the phone was pushed (the current one).
   Everything else is the same ``None``, so the answer says nothing about
   other chats, other versions or why.
-- The text comes from the ``agent_posts`` row that raised that version (the
-  attention state's ``subject``) and its ``proposed_actions`` summaries, never
-  from the transcript. Of a release, only the posts that need the owner count:
-  a plain post or brief delivered with them raised nothing. It is bounded and
-  stripped of control and bidi characters. A version raised by anything else
-  (a question, a card, the agent's own NotifyDevices) has no text here: the
-  phone shows its fixed text.
+- The text comes from the ``agent_posts`` rows that raised that version (the
+  attention state's ``subject``) and their ``proposed_actions`` summaries, never
+  from the transcript. Only what that alert covered and still waits on
+  counts: not a plain post or brief delivered with it, nor a post already
+  answered. It is bounded and stripped of control and bidi characters. A
+  version raised by anything else (a question, a card, the agent's own
+  NotifyDevices) has no text here: the phone shows its fixed text.
 - ``kind`` lets the phone choose its own fixed, name-free lock-screen line;
   no text from here is shown on the lock screen.
 """
@@ -28,14 +28,12 @@ import re
 from typing import Any
 
 from app.core import agent_poster, owner_agent
-from app.db import agent_actions, agent_posts
+from app.db import agent_posts
 from app.db.base import get_db, parse_jsonb
 
 TITLE_MAX = 60
 BODY_MAX = 160
 ELLIPSIS = chr(0x2026)
-#: The most undecided actions looked at for one alert's text.
-OPEN_LIMIT = 200
 KIND_POST = "post"
 KIND_BRIEF = "brief"
 KIND_ACTION = "action"
@@ -107,40 +105,28 @@ def _actions(post: dict[str, Any], open_ids: set[str]) -> list[dict[str, Any]]:
     return [a for a in _waiting(post, open_ids) if clip(a.get("summary"), BODY_MAX)]
 
 
-def _action_line(actions: list[dict[str, Any]]) -> str:
-    first = actions[0]
+def _action_line(first: dict[str, Any], others: int) -> str:
     ending = " is ready to send" if first.get("kind") in _SEND_KINDS else " is waiting for your OK"
-    more = f" (+{len(actions) - 1} more)" if len(actions) > 1 else ""
+    more = f" (+{others} more)" if others else ""
     # The summary is clipped first, so the ending and count always show.
     room = BODY_MAX - len(ending) - len(more)
     return clip(first.get("summary"), room) + ending + more
 
 
-def _shown_release_posts(release_id: str, session_id: str) -> list[dict[str, Any]]:
-    """A release's posts that put a card in this conversation, brief first."""
+def _waiting_posts(state: dict[str, Any], agent_id: str, session_id: str) -> tuple[list[dict[str, Any]], set[str]]:
+    """What this alert still asks of the owner: its posts, and the ids of the undecided actions.
+
+    The posts the alert covered (``subject``), of which something is in the
+    needs it raised and still waits: an answer or a decision may have come
+    since. Older waits in the same needs had their own alert.
+    """
     with get_db() as conn:
         c = conn.cursor()
-        c.execute(
-            "SELECT p.* FROM agent_posts p JOIN session_events e ON e.id=p.event_id"
-            " WHERE p.release_id=%s AND p.status='posted' AND p.session_id=%s"
-            f" ORDER BY {agent_posts.DELIVERY_ORDER} LIMIT 50",
-            (release_id, session_id),
-        )
-        return [agent_posts.parse(row) for row in c.fetchall()]
-
-
-def _subject_posts(subject: Any, agent_id: str, session_id: str) -> list[dict[str, Any]]:
-    if not isinstance(subject, str):
-        return []
-    if subject.startswith(agent_poster.RELEASE_ALERT_PREFIX):
-        posts = _shown_release_posts(subject[len(agent_poster.RELEASE_ALERT_PREFIX):], session_id)
-    elif subject.startswith(agent_posts.EVENT_ID_PREFIX):
-        post = agent_posts.get(subject[len(agent_posts.EVENT_ID_PREFIX):])
-        posts = [post] if post and post.get("status") == agent_posts.POSTED \
-            and post.get("session_id") == session_id else []
-    else:
-        return []
-    return [p for p in posts if p.get("agent_id") == agent_id]
+        waits = agent_posts.waiting(c, session_id)
+        needs = waits[0].intersection(state.get("needs") or ()) if waits else set()
+        posts = agent_posts.alerted_with(c, agent_id, session_id, state.get("subject"))
+    open_ids = {need[len("action:"):] for need in needs if need.startswith("action:")}
+    return [p for p in posts if "reply:" + p["id"] in needs or _waiting(p, open_ids)], open_ids
 
 
 def _session_here(session_id: str) -> bool:
@@ -175,10 +161,7 @@ def notice(session_id: Any, version: Any) -> dict[str, str] | None:
     state = _attention(session_id)
     if state.get("version") != version or state.get("action") not in ("alert", "update"):
         return None
-    open_ids = {row["id"] for row in agent_actions.list_for_agent(
-        agent["id"], statuses=agent_actions.NEEDS_OWNER, limit=OPEN_LIMIT)}
-    posts = [p for p in _subject_posts(state.get("subject"), agent["id"], session_id)
-             if p.get("needs_reply") or _waiting(p, open_ids)]
+    posts, open_ids = _waiting_posts(state, agent["id"], session_id)
     lead = next((p for p in posts if first_line(p.get("text")) or _actions(p, open_ids)), None)
     if lead is None:
         return None
@@ -188,7 +171,9 @@ def notice(session_id: Any, version: Any) -> dict[str, str] | None:
         kind, body, source = KIND_BRIEF, first_line(lead.get("text")) or "Your morning brief is ready", lead
     elif actions:
         # The line names the first action, so the tap goes to the post holding it.
-        kind, body = KIND_ACTION, _action_line(actions)
+        # It counts the other actions, and the posts that only ask.
+        asking = sum(1 for p in posts if not _actions(p, open_ids))
+        kind, body = KIND_ACTION, _action_line(actions[0], len(actions) - 1 + asking)
         source = next(p for p in posts if _actions(p, open_ids))
     else:
         kind, body, source = KIND_POST, first_line(lead.get("text")), lead

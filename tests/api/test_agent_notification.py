@@ -20,7 +20,7 @@ from pytest import MonkeyPatch
 
 from app.api import owner_services
 from app.core import agent_notification, agent_poster, owner_agent
-from app.db import agent_actions, agent_posts, database, interactions, mobile, owner_agents
+from app.db import agent_actions, agent_posts, database, interactions, mobile, owner_agents, session_events
 from app.db.base import get_db, parse_jsonb
 from app.services import attention_dispatcher as attention
 from app.services.push_notification import NotificationResult
@@ -265,6 +265,76 @@ async def test_a_held_then_released_morning_shows_the_brief_line_and_counts_the_
                     "body": "Good morning: two things came in overnight. (+2 more)"}
 
 
+def reply(text: str) -> None:
+    session_events.append_events(conversation(), [{"type": "message.user", "payload": {"content": text}}])
+
+
+async def release_paused_after(monkeypatch: MonkeyPatch, first: str, during: Any) -> None:
+    """One pass that delivers post ``first`` and then meets the owner's live turn; ``during`` runs in it."""
+    real = agent_poster.deliver
+
+    def paused(post_id: str, session_id: str) -> bool:
+        if post_id == first:
+            return real(post_id, session_id)
+        during()
+        return False
+
+    with monkeypatch.context() as turn:
+        turn.setattr(agent_poster, "deliver", paused)
+        assert await agent_poster.run_once() == 1
+
+
+async def test_a_question_answered_while_its_release_was_paused_is_not_shown(
+    phone: Any, relay: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    quiet_now()
+    first, second = await hold_two()
+    morning(this_morning())
+    await release_paused_after(monkeypatch, first, lambda: reply("The answer to one"))
+    assert await agent_poster.run_once() == 1
+    [command] = [c.kwargs["data"] for c in relay.send_to_all_devices.call_args_list]  # One alert.
+    assert ask(phone, version=int(command["version"])).json() == {
+        "title": agent()["name"], "body": "Overnight two", "focus": second, "kind": "post"}
+
+
+async def test_one_alert_for_two_releases_counts_both_and_no_older_wait(
+    phone: Any, relay: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    older = await post("Asked the day before")  # Still unanswered, with its own alert.
+    quiet_now()
+    first, second = await hold_two()
+    morning(this_morning())
+    await release_paused_after(monkeypatch, first, quiet_now)  # Quiet hours come back in the turn.
+    third = agent_poster.enqueue_post(agent()["id"], "Second quiet spell", needs_reply=True)
+    assert await agent_poster.run_once() == 0
+    morning(this_morning(minutes=1))
+    assert await agent_poster.run_once() == 2
+    assert agent_posts.get(third)["release_id"] != agent_posts.get(second)["release_id"]
+    assert [c.kwargs["data"]["action"] for c in relay.send_to_all_devices.call_args_list] == ["alert", "alert"]
+    assert state(conversation())["needs"] == sorted("reply:" + pid for pid in (older, first, second, third))
+    assert ask(phone).json() == {
+        "title": agent()["name"], "body": "Overnight one (+2 more)", "focus": first, "kind": "post"}
+
+
+async def test_an_action_in_the_later_release_is_named_and_the_question_left_is_counted(
+    phone: Any, relay: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    quiet_now()
+    first, second = await hold_two()
+    morning(this_morning())
+    await release_paused_after(monkeypatch, first, lambda: (reply("The answer to one"), quiet_now()))
+    drafted = agent_poster.enqueue_post(agent()["id"], "One reply is drafted.", post_id="asks",
+                                        proposed_actions=carry("asks", ("mail.reply", "Reply to Dana Whitfield")))
+    assert await agent_poster.run_once() == 1  # Quiet hours: its card is drawn, in a release of its own.
+    morning(this_morning(minutes=1))
+    assert await agent_poster.run_once() == 1
+    assert agent_posts.get(drafted)["release_id"] not in (None, agent_posts.get(second)["release_id"])
+    assert len(relay.send_to_all_devices.call_args_list) == 1
+    assert ask(phone).json() == {
+        "title": agent()["name"], "body": "Reply to Dana Whitfield is ready to send (+1 more)",
+        "focus": drafted, "kind": "action"}
+
+
 # ---------------------------------------------------------------------------
 # Refusals
 # ---------------------------------------------------------------------------
@@ -349,6 +419,19 @@ async def test_older_state_without_a_subject_reads_as_none(phone: Any) -> None:
     sid = conversation()
     old = state(sid)
     old.pop("subject")
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE sessions SET push_attention_state=%s WHERE id=%s", (json.dumps(old), sid))
+    refused(ask(phone))
+
+
+@pytest.mark.parametrize("needs", [None, [], ["explicit:agent-post:p1"]])
+async def test_an_older_builds_needs_read_as_nothing_to_show(phone: Any, needs: list[str] | None) -> None:
+    """It kept a post's alert as a standing request; the phone shows its fixed text until the next version."""
+    await post("Hello", post_id="p1")
+    sid = conversation()
+    old = dict(state(sid), needs=needs, explicit={"id": "agent-post:p1", "position": [None, None]})
+    if needs is None:
+        old.pop("needs")
     with get_db() as conn:
         conn.cursor().execute("UPDATE sessions SET push_attention_state=%s WHERE id=%s", (json.dumps(old), sid))
     refused(ask(phone))

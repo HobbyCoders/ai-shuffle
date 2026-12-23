@@ -275,13 +275,13 @@ def attach(post_id: str, files: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def mark_alerted(post_ids: list[str]) -> None:
     """Give up on these posts' alert: this worker cannot raise one for their chat."""
     with get_db() as conn:
-        _cover(conn.cursor(), post_ids)
+        _cover(conn.cursor(), post_ids, datetime.now(timezone.utc))
 
 
-def _cover(cursor: Any, post_ids: list[str]) -> None:
+def _cover(cursor: Any, post_ids: list[str], now: datetime) -> None:
     cursor.execute(
-        f"UPDATE agent_posts SET alerted_at=NOW() WHERE alerted_at IS NULL AND id IN ({_marks(post_ids)})",
-        tuple(post_ids))
+        f"UPDATE agent_posts SET alerted_at=%s WHERE alerted_at IS NULL AND id IN ({_marks(post_ids)})",
+        (now, *post_ids))
 
 
 def _marks(values: Any) -> str:
@@ -420,6 +420,8 @@ def close_silent_releases(agent_id: str, session_id: str) -> None:
     with get_db() as conn:
         c = conn.cursor()
         releases = _open_releases(c, agent_id)
+        if not any(releases.values()):
+            return
         due = {pid for _alert, ids in _due(_waiting_posts(c, agent_id, session_id), releases) for pid in ids}
         for release_id, finished in releases.items():
             if not finished:
@@ -454,12 +456,13 @@ def waiting(cursor: Any, session_id: str, alert_id: Any = None) -> tuple[set[str
         releases = _open_releases(cursor, agent["id"])
         covered = dict(_due(waits, releases)).get(alert_id, [])
     if covered:
-        _cover(cursor, covered)
+        now = datetime.now(timezone.utc)  # One time for all of it: ``alerted_with`` reads it back.
+        _cover(cursor, covered, now)
         closing = list({post["release_id"] for _need, post in waits
                         if post["id"] in covered and post["release_id"] in releases})
         if closing:
-            cursor.execute("UPDATE agent_post_releases SET announced_at=NOW(), alerted=TRUE"
-                           f" WHERE id IN ({_marks(closing)})", tuple(closing))
+            cursor.execute("UPDATE agent_post_releases SET announced_at=%s, alerted=TRUE"
+                           f" WHERE id IN ({_marks(closing)})", (now, *closing))
     return {need for need, post in waits if post["alerted_at"] or post["id"] in covered}, bool(covered)
 
 
@@ -469,6 +472,27 @@ DELIVERY_ORDER = (
     "CASE WHEN released_at IS NULL THEN 1 ELSE 0 END, released_at, release_id, "
     "CASE WHEN kind='brief' THEN 0 ELSE 1 END, created_at, id"
 )
+
+
+def alerted_with(cursor: Any, agent_id: str, session_id: str, alert_id: Any) -> list[dict[str, Any]]:
+    """The posts in this conversation that the alert ``alert_id`` covered, in delivery order.
+
+    A release's alert covers every finished release's posts that waited then,
+    not only its own: they were marked at the time that release closed.
+    """
+    if not is_post_alert(alert_id):
+        return []
+    if alert_id.startswith(RELEASE_ALERT_PREFIX):
+        covered, value = ("alerted_at=(SELECT announced_at FROM agent_post_releases WHERE id=%s)",
+                          alert_id[len(RELEASE_ALERT_PREFIX):])
+    else:
+        covered, value = "id=%s", alert_id[len(EVENT_ID_PREFIX):]
+    cursor.execute(
+        f"SELECT * FROM agent_posts WHERE {covered} AND agent_id=%s AND session_id=%s AND status='posted'"
+        f" AND EXISTS (SELECT 1 FROM session_events e WHERE e.id=agent_posts.event_id) ORDER BY {DELIVERY_ORDER}",
+        (value, agent_id, session_id),
+    )
+    return [parse(row) for row in cursor.fetchall()]
 
 
 def undelivered(agent_id: str, status: str = PENDING, limit: int = 32) -> list[dict[str, Any]]:
