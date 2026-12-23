@@ -1008,7 +1008,7 @@ class SessionRuntime:
             session_row = await asyncio.to_thread(database_mod.get_session, sid)
             session_loaded = True
             if session_row is not None:
-                decision = placement_mod.resolve_placement(session_row)
+                decision = await asyncio.to_thread(placement_mod.resolve_placement, session_row)
         except Exception:
             logger.warning(
                 "SessionRuntime: placement resolution failed for %s — "
