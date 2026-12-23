@@ -6,17 +6,26 @@ never retried. Process-tree cleanup has its own bounded grace (up to 30 seconds
 on Windows). The CLI preserves both output streams; local reports may redact
 raw diagnostics as before. Connect timeouts and body-read ConnectionErrors
 remain fail-closed without retry.
+
+The CLI (the blocking CI audits) skips an advisory listed in
+``scripts/pip_audit_exceptions.json`` until its expiry date; after that it
+blocks again. Exceptions are only for advisories with no fixed release. An
+unreadable or incomplete file fails the audit. Local reports skip nothing.
 """
 from __future__ import annotations
 
+import datetime as _dt
 import os
 import re
 import subprocess
 import sys
 import time
+from pathlib import Path
 
+from npm_audit_gate import load_exceptions
 from verification_evidence import _terminate_tree
 
+EXCEPTIONS = Path(__file__).resolve().with_name("pip_audit_exceptions.json")
 TOTAL_TIMEOUT = 180
 BACKOFF = (2, 4)
 NETWORK_TIMEOUT = 30
@@ -88,8 +97,20 @@ def run_audit(arguments, *, python=sys.executable, cwd=None):
         time.sleep(delay)
 
 
-def main(arguments):
-    result = run_audit(arguments)
+def exception_arguments(today):
+    arguments = []
+    for entry in load_exceptions(EXCEPTIONS):
+        about = f"{entry['id']} in {', '.join(entry['packages'])}"
+        if today > entry["expires"]:
+            print(f"::warning::Python audit exception for {about} expired {entry['expires']}; not applied", flush=True)
+        else:
+            print(f"::warning::Excepted until {entry['expires']}: {about}. {entry['reason']}", flush=True)
+            arguments += ["--ignore-vuln", entry["id"]]
+    return arguments
+
+
+def main(arguments, today=None):
+    result = run_audit([*arguments, *exception_arguments(today or _dt.date.today())])
     print(result.stdout, end="", file=sys.stdout, flush=True)
     print(result.stderr, end="", file=sys.stderr, flush=True)
     return result.returncode

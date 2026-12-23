@@ -1,0 +1,8 @@
+[
+  {
+    "id": "GHSA-rr9w-vmjp-9cg9",
+    "packages": ["pillow"],
+    "reason": "CVE-2026-137940 (medium): INT32_MIN / -1 in Pillow's ImageMath crashes the process. Every release up to 13.0.0 is affected; the fix is merged upstream but not released. AI Shuffle never uses ImageMath. Once a fixed Pillow ships, lock it and delete this entry.",
+    "expires": "2027-01-15"
+  }
+]
