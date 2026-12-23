@@ -1148,6 +1148,22 @@ async def _approve(session_id: str, profile_id: Optional[str], *, model: str,
 async def _ask_owner(session_id: str, profile_id: Optional[str], *, model: str,
                      baseline: Optional[str], action: str) -> str:
     """:data:`APPROVED`, else why not ("the owner declined the switch.")."""
+    question = action[0].upper() + action[1:] + "?"
+    return await prompt_owner(
+        session_id, profile_id, tool_name=PROMPT_TOOL, thing="switch",
+        tool_input={"model": model, "instead_of": baseline, "model_switch": action},
+        request_id=f"model-switch-{uuid.uuid4().hex[:12]}",
+        question=question, display_name="Switch model",
+        reason=("The agent asked for a model you did not name in this chat. "
+                "A yes covers this model for this chat, including after app restarts."))
+
+
+async def prompt_owner(session_id: str, profile_id: Optional[str], *, tool_name: str,
+                       tool_input: Dict[str, Any], request_id: str, question: str,
+                       display_name: str, reason: str, thing: str) -> str:
+    """Ask the owner one question on the permission prompt, in every mode and
+    past every saved rule: :data:`APPROVED`, else why not ("the owner declined
+    the <thing>."). Shared with :mod:`app.core.agent_usage_reset`."""
     import asyncio
 
     from app.core import provider_agent_approvals
@@ -1157,27 +1173,25 @@ async def _ask_owner(session_id: str, profile_id: Optional[str], *, model: str,
     async def _no_origin_socket(_event: Dict[str, Any]) -> None:
         return None  # request_permission fans the prompt out to the owner's devices
 
-    question = action[0].upper() + action[1:] + "?"
     kwargs = {
-        "request_id": f"model-switch-{uuid.uuid4().hex[:12]}",
+        "request_id": request_id,
         "session_id": session_id,
         "profile_id": profile_id or "",
-        "tool_name": PROMPT_TOOL,
-        "tool_input": {"model": model, "instead_of": baseline, "model_switch": action},
+        "tool_name": tool_name,
+        "tool_input": tool_input,
         "broadcast_func": _no_origin_socket,
         "title": question,
-        "display_name": "Switch model",
+        "display_name": display_name,
         "description": question,
-        "decision_reason": ("The agent asked for a model you did not name in this chat. "
-                            "A yes covers this model for this chat, including after app restarts."),
+        "decision_reason": reason,
         "skip_saved_rules": True,
     }
     try:
         result = await provider_agent_approvals.route_permission(kwargs, permission_handler.request_permission)
     except asyncio.CancelledError:
         raise
-    except Exception:  # noqa: BLE001 — a failed prompt never switches
-        logger.exception("Model switch prompt failed for %s", session_id)
+    except Exception:  # noqa: BLE001 — a failed prompt never approves
+        logger.exception("%s prompt failed for %s", tool_name, session_id)
         result = None
     if isinstance(result, PermissionResultAllow) or getattr(result, "behavior", None) == "allow":
         return APPROVED
@@ -1189,12 +1203,12 @@ async def _ask_owner(session_id: str, profile_id: Optional[str], *, model: str,
         # stays open in the chat (#523). Not a decline.
         return ("the owner has not answered yet and sent another message meanwhile. " + NOT_RUN_YET)
     if message.startswith("Owner away") or "away" in message.casefold():
-        return "the owner is away, so no approval prompt was shown and the switch was refused."
+        return f"the owner is away, so no approval prompt was shown and the {thing} was refused."
     if "timed out" in message:
         return "the owner did not answer the prompt."
     if result is None:
         return "the owner could not be asked."
-    return "the owner declined the switch."
+    return f"the owner declined the {thing}."
 
 
 # ---------------------------------------------------------------------------

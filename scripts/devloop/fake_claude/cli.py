@@ -43,7 +43,7 @@ fake_claude_script.py``), and adds what a dev instance needs from a real CLI:
   kept.
 
 No model, no credential, no network: the only socket it opens is the app's
-loopback compaction bridge. Every run is logged to ``FAKE_CLAUDE_LOG``.
+loopback mod bridge (compaction, and plan usage for a ``plan_usage=`` tag). Every run is logged to ``FAKE_CLAUDE_LOG``.
 """
 from __future__ import annotations
 
@@ -117,6 +117,7 @@ HOOK_TIMEOUT = 120.0
 MCP_START_TIMEOUT = 20.0
 MCP_CALL_TIMEOUT = 300.0
 BRIDGE_TIMEOUT = 60.0
+_BRIDGE_URL = re.compile(r"^http://(127\.0\.0\.1:\d{1,5}|localhost)/claude-mod/usage$")
 _COMPACT = re.compile(r"^/compact(?:\s+(.*))?$", re.DOTALL)
 
 
@@ -875,6 +876,7 @@ class DevClaude(script.Fake):
             prompt = str(blocked[0].get("reason") or "")
             self._add("user", {"role": "user", "content": prompt},
                       {"role": "user", "text": prompt, "toolUses": []})
+        self.report_plan_usage()
         self.result_frame(self.last_text)
 
     def refuse(self, category: str) -> None:
@@ -1144,8 +1146,7 @@ class DevClaude(script.Fake):
         url = os.environ.get("FLUID_CLAUDE_MOD_URL") or ""
         route = os.environ.get("FLUID_CLAUDE_MOD_COMPACT_URL") or ""
         token = os.environ.get("FLUID_CLAUDE_MOD_TOKEN") or ""
-        unix = os.environ.get("FLUID_CLAUDE_MOD_SOCKET")
-        pinned = re.match(r"^http://(127\.0\.0\.1:\d{1,5}|localhost)/claude-mod/usage$", url)
+        pinned = _BRIDGE_URL.match(url)
         if not (self.mod_loaded and pinned and route
                 and route == url[: -len("/claude-mod/usage")] + "/claude-mod/compact"):
             return None
@@ -1153,10 +1154,7 @@ class DevClaude(script.Fake):
                                                         "toolResults", "handle")}
                 for row in self.rows]
         body = json.dumps({"v": 1, "trigger": trigger, "messages": rows})
-        if unix:
-            connection: http.client.HTTPConnection = _UnixConnection(unix, BRIDGE_TIMEOUT)
-        else:
-            connection = http.client.HTTPConnection(pinned.group(1), timeout=BRIDGE_TIMEOUT)
+        connection = _bridge_connection(pinned.group(1))
         try:
             connection.request("POST", "/claude-mod/compact", body=body, headers={
                 "content-type": "application/json", "authorization": f"Bearer {token}"})
@@ -1175,6 +1173,33 @@ class DevClaude(script.Fake):
         if not isinstance(answer, dict):
             raise BridgeError("invalid bridge response")
         return answer
+
+    def report_plan_usage(self) -> None:
+        """The mod's plan usage post after a turn, for a tag that names the
+        windows: ``plan_usage=five_hour:3,seven_day:24`` (percent used). A plan
+        without a 5-hour window is a later turn that leaves it out."""
+        named = self.turn_tag.get("plan_usage")
+        pinned = _BRIDGE_URL.match(os.environ.get("FLUID_CLAUDE_MOD_URL") or "")
+        if not (named and self.mod_loaded and pinned):
+            return
+        now = time.time()
+        windows = []
+        for part in named.split(","):
+            kind, _, used = part.partition(":")
+            ahead = 4 * 3600 if kind == "five_hour" else 2 * 86400
+            windows.append({"kind": kind, "percentUsed": fake_ai._number(used, 0.0),
+                            "resetsAt": datetime.fromtimestamp(now + ahead, UTC).isoformat()})
+        connection = _bridge_connection(pinned.group(1))
+        try:
+            connection.request("POST", "/claude-mod/usage", body=json.dumps(
+                {"v": 1, "measuredAt": int(now * 1000), "rateLimits": windows}), headers={
+                "content-type": "application/json",
+                "authorization": f"Bearer {os.environ.get('FLUID_CLAUDE_MOD_TOKEN') or ''}"})
+            log("plan_usage", status=connection.getresponse().status, windows=named)
+        except OSError as exc:  # the mod drops a failed post too
+            log("plan_usage", error=type(exc).__name__)
+        finally:
+            connection.close()
 
     def _compacted(self, ctx: dict[str, Any]) -> None:
         """The counts the boundary reports, once the conversation is replaced."""
@@ -1264,6 +1289,13 @@ class _UnixConnection(http.client.HTTPConnection):
         sock.settimeout(self.timeout)
         sock.connect(self._path)
         self.sock = sock
+
+
+def _bridge_connection(host: str) -> http.client.HTTPConnection:
+    """The app's loopback mod bridge: its Unix socket when it has one."""
+    unix = os.environ.get("FLUID_CLAUDE_MOD_SOCKET")
+    return (_UnixConnection(unix, BRIDGE_TIMEOUT) if unix
+            else http.client.HTTPConnection(host, timeout=BRIDGE_TIMEOUT))
 
 
 AUTH_HELP = """Usage: claude auth [options] [command]

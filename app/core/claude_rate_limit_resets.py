@@ -20,8 +20,8 @@ app calls the endpoints itself):
 
 Credentials: the user signs in to the stock Claude Code CLI. The org id comes
 from ``claude auth status``; the access token is read from the CLI's own
-credential file, only when the usage tab asks for reset status or the user
-presses Reset. It is never refreshed, written, cached, logged or returned.
+credential file, only when the usage tab asks for reset status, the user
+presses Reset, or an agent asks to use one (``app.core.agent_usage_reset``). It is never refreshed, written, cached, logged or returned.
 An expired token is reported as such and the user is told to run a Claude
 turn, which lets the CLI refresh its own sign-in. On macOS the CLI keeps the
 token in the Keychain, which this module does not read.
@@ -244,6 +244,21 @@ def _grant(raw: Any) -> Optional[Dict[str, Any]]:
     }
 
 
+def used_percent(body: Dict[str, Any]) -> Dict[str, float]:
+    """Percent used per limit, from the usage body the status calls return.
+
+    The Fable allowance has no named window there, only an entry in ``limits``.
+    """
+    found = {kind: (body.get(kind) or {}).get("utilization") for kind in WINDOW_TYPES
+             if isinstance(body.get(kind), dict)}
+    limits = body.get("limits")
+    for limit in limits if isinstance(limits, list) else []:
+        if isinstance(limit, dict) and limit.get("scope_key") == "fable" and limit.get("group") == "weekly":
+            found["seven_day_overage_included"] = limit.get("percent")
+    return {kind: float(value) for kind, value in found.items()
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 1000}
+
+
 def normalize_weekly(block: Any) -> Optional[Dict[str, Any]]:
     """The ``cedar_ember`` status block, or None when absent or unreadable."""
     if not isinstance(block, dict) or not isinstance(block.get("eligible"), bool):
@@ -337,7 +352,7 @@ async def get_status(
     *,
     client: Optional[httpx.AsyncClient] = None,
 ) -> Dict[str, Any]:
-    """Weekly and 5-hour reset status, read in parallel."""
+    """Weekly and 5-hour reset status, read in parallel, and the usage beside it."""
     http = client or get_http_client()
     headers = _headers(access_token, cli_version)
     weekly, session = await asyncio.gather(
@@ -347,6 +362,7 @@ async def get_status(
     return {
         "weekly": normalize_weekly(weekly.get(WEEKLY_PROGRAM)),
         "session": normalize_session(session.get(SESSION_PROGRAM)),
+        "used_percent": used_percent(weekly),
     }
 
 

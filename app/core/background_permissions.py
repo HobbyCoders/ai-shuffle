@@ -543,6 +543,9 @@ TOOL_LEVELS: Dict[str, Level] = {
     "AgentTask": LOW,
     # App status and the owner's own devices.
     "GetUsage": LOW,
+    # Asks inside its handler, in every mode, unless the owner's own message
+    # asked for the reset (app.core.agent_usage_reset).
+    "UseUsageReset": LOW,
     "DeployStatus": LOW,
     "WorktreeReport": LOW,
     "GetAppErrors": LOW,

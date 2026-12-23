@@ -982,7 +982,10 @@ class HarnessAdapter:
                 # The plan usage the mod reports after each turn goes into
                 # the same Claude usage store the stream's rate_limit events
                 # feed (usage panel, peer publication, broadcast).
-                plan_usage_sink=claude_mod_usage_sink,
+                plan_usage_sink=functools.partial(
+                    claude_mod_usage_sink,
+                    signed_in_as=getattr(self._sdk_options, "aih_claude_auth_fingerprint", None),
+                ),
                 # The CLI's model list arrives in its initialize reply; keep
                 # it for the picker (subscription sign-ins only).
                 on_initialize=claude_cli_models.record_initialize,

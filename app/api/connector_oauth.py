@@ -1,8 +1,19 @@
-"""Gmail account authorization: admin-initiated OAuth with PKCE and browser binding."""
+"""Gmail account authorization: admin-initiated OAuth with PKCE and browser binding.
+
+The Google client is one setting shared by paired workers and by every address
+they are opened at, so a sign-in returns to the address it was started from,
+never to the one the client happened to be saved at.
+
+Google refuses its sign-in in embedded browsers. In the desktop app the
+sign-in window therefore shows a one-time link (:data:`HANDOFF`) that opens in
+the system browser, as ``app.api.google_signin`` does, and the page that
+started the sign-in reads its outcome from ``/result``.
+"""
 from __future__ import annotations
 
 import base64
 import hashlib
+import html
 import json
 import os
 import secrets
@@ -11,10 +22,11 @@ from urllib.parse import urlencode, urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from app.api.auth import require_admin
+from app.api.google_signin import IN_APP, TICKET_TTL, _desktop_app, _page
 from app.api.return_origin import request_origin
 from app.core import encryption
 from app.db import database
@@ -22,10 +34,18 @@ from app.db.async_database import run_sync
 
 router = APIRouter(prefix="/oauth/google", tags=["Connectors"])
 CALLBACK = "/api/v1/connectors/oauth/google/callback"
+DESKTOP = "/api/v1/connectors/oauth/google/desktop"
+HANDOFF = "/api/v1/connectors/oauth/google/handoff"
 SCOPE = "https://www.googleapis.com/auth/gmail.modify"
 SETTING = "connector_google_oauth"
 TTL = 600
+EXPIRED = "This Google sign-in has expired or belongs to another browser. Start again from Plugins."
+INSECURE = ("Google only accepts a sign-in from a secure address. Open AI Shuffle at its HTTPS address, or in the "
+            "desktop app, and connect Gmail there.")
 _pending: dict[str, dict] = {}
+# Outcomes the desktop app has yet to read: state -> {"expires",
+# "message"}; "message" is None while the callback is still saving.
+_results: dict[str, dict] = {}
 
 
 class GoogleApp(BaseModel):
@@ -56,8 +76,19 @@ def app_config() -> dict:
     return {
         "client_id": os.getenv("SHUFFLE_GOOGLE_CLIENT_ID") or config.get("client_id", ""),
         "client_secret": os.getenv("SHUFFLE_GOOGLE_CLIENT_SECRET") or config.get("client_secret", ""),
-        "redirect_uri": os.getenv("SHUFFLE_GOOGLE_REDIRECT_URI") or config.get("redirect_uri", ""),
     }
+
+
+def return_address(origin: str | None) -> str:
+    """Where a sign-in started at ``origin`` returns: the host's fixed address
+    if its environment sets one, else ``origin``'s own callback. ``""`` when
+    Google would not accept it or it is not ``origin``'s."""
+    uri = os.getenv("SHUFFLE_GOOGLE_REDIRECT_URI") or (origin + CALLBACK if origin else "")
+    try:
+        _validate_redirect(uri, origin)
+    except ValueError:
+        return ""
+    return uri
 
 
 def _origin(uri: str) -> str:
@@ -79,7 +110,7 @@ async def status(request: Request, token: str = Depends(require_admin)):
     config = await run_sync(app_config)
     origin = request_origin(request)
     return {"configured": all(config.values()), "client_id": config["client_id"],
-            "redirect_uri": config["redirect_uri"], "suggested_redirect_uri": origin + CALLBACK if origin else "",
+            "redirect_uri": return_address(origin), "suggested_redirect_uri": origin + CALLBACK if origin else "",
             "environment_managed": any(os.getenv(k) for k in ("SHUFFLE_GOOGLE_CLIENT_ID", "SHUFFLE_GOOGLE_CLIENT_SECRET", "SHUFFLE_GOOGLE_REDIRECT_URI"))}
 
 
@@ -90,6 +121,8 @@ async def configure(data: GoogleApp, request: Request, token: str = Depends(requ
         if any(os.getenv(k) for k in ("SHUFFLE_GOOGLE_CLIENT_ID", "SHUFFLE_GOOGLE_CLIENT_SECRET", "SHUFFLE_GOOGLE_REDIRECT_URI")):
             raise ValueError("Google app settings are managed by this host's environment")
         def persist():
+            # redirect_uri is stored for paired workers on older versions,
+            # which still read it; this version never does.
             config = data.model_dump()
             config["client_secret"] = encryption.encrypt_value(config["client_secret"])
             database.set_system_setting(SETTING, json.dumps(config))
@@ -108,7 +141,9 @@ async def start(data: StartAccount, request: Request, token: str = Depends(requi
         config = await run_sync(app_config)
         if not all(config.values()):
             raise ValueError("An administrator must configure a Google OAuth app for this installation first")
-        _validate_redirect(config["redirect_uri"], request_origin(request))
+        redirect_uri = return_address(request_origin(request))
+        if not redirect_uri:
+            raise ValueError(INSECURE)
         await run_sync(require_installed, "gmail")
         if data.connector_id:
             row = await run_sync(database.get_connector, data.connector_id)
@@ -120,24 +155,110 @@ async def start(data: StartAccount, request: Request, token: str = Depends(requi
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     now = time.monotonic()
-    for key in list(_pending):
-        if _pending[key]["expires"] <= now:
-            del _pending[key]
+    for waiting in (_pending, _results):
+        for key in list(waiting):
+            if waiting[key]["expires"] <= now:
+                del waiting[key]
     if len(_pending) >= 128:
         raise HTTPException(429, "Too many pending sign-ins. Try again in a few minutes.")
-    state, browser, verifier = (secrets.token_urlsafe(32) for _ in range(3))
+    state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
-    _pending[state] = {"expires": now + TTL, "browser": hashlib.sha256(browser.encode()).hexdigest(),
-                       "verifier": verifier, "app": config, "name": data.name, "connector_id": data.connector_id, "options": data.options.model_dump()}
-    url = "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode({
-        "client_id": config["client_id"], "redirect_uri": config["redirect_uri"], "response_type": "code",
+    pending = _pending[state] = {
+        "expires": now + TTL, "browser": None, "desktop": _desktop_app(request), "verifier": verifier,
+        "app": {**config, "redirect_uri": redirect_uri}, "name": data.name, "connector_id": data.connector_id,
+        "options": data.options.model_dump()}
+    pending["url"] = "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode({
+        "client_id": config["client_id"], "redirect_uri": redirect_uri, "response_type": "code",
         "scope": SCOPE, "access_type": "offline", "prompt": "consent", "include_granted_scopes": "true",
         "state": state, "code_challenge": challenge, "code_challenge_method": "S256"})
-    response = JSONResponse({"authorization_url": url, "flow_id": state})
-    response.set_cookie("gmail_oauth_" + state[:16], browser, httponly=True,
-                        secure=config["redirect_uri"].startswith("https:"), samesite="lax", max_age=TTL, path=CALLBACK)
+    if pending["desktop"]:
+        response = JSONResponse({"authorization_url": f"{DESKTOP}?state={state}", "flow_id": state, "desktop": True})
+    else:
+        response = JSONResponse({"authorization_url": pending["url"], "flow_id": state})
+        _bind_browser(response, state, pending)
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+def _digest(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _bind_browser(response, state: str, pending: dict) -> None:
+    """Tie the flow to the browser that receives ``response``."""
+    browser = secrets.token_urlsafe(32)
+    pending["browser"] = _digest(browser)
+    response.set_cookie("gmail_oauth_" + state[:16], browser, httponly=True,
+                        secure=pending["app"]["redirect_uri"].startswith("https:"), samesite="lax", max_age=TTL,
+                        path=CALLBACK)
+
+
+def _message(state: str, connector_id: str | None = None, error: str | None = None) -> dict:
+    return {"type": "connector-oauth", "flow_id": state, "connector_id": connector_id, "error": error}
+
+
+def _script_json(value) -> str:
+    return json.dumps(value).replace("<", "\\u003c")
+
+
+@router.get("/desktop")
+async def desktop_page(request: Request, state: str = "", token: str = Depends(require_admin)):
+    """The desktop app's sign-in window: a one-time link for the system
+    browser. Rendering it replaces the link, so only the app's own window at
+    the flow's address may: owner access alone also admits a read-only preview."""
+    if not _desktop_app(request):
+        raise HTTPException(403, "This page opens only in the AI Shuffle desktop app.")
+    now = time.monotonic()
+    pending = _pending.get(state)
+    if (not pending or not pending["desktop"] or pending["browser"] is not None or pending["expires"] <= now
+            or request_origin(request) != _origin(pending["app"]["redirect_uri"])):
+        return _page("Google sign-in", f"<p>{html.escape(EXPIRED)}</p>", status=400)
+    ticket = secrets.token_urlsafe(32)
+    pending["ticket"], pending["ticket_expires"] = _digest(ticket), now + TICKET_TTL
+    return _page("Continue in your browser",
+                 "<p>Google does not allow its sign-in inside apps, so it continues in your web browser.</p>"
+                 f'<p><a class="button" href="{html.escape(f"{HANDOFF}?ticket={ticket}")}" target="_blank" '
+                 'rel="noopener noreferrer">Open Google sign-in in your browser</a></p>'
+                 "<p>The link works once, for a few minutes. This window closes by itself when you have signed in.</p>")
+
+
+@router.get("/handoff")
+async def handoff(request: Request, ticket: str = ""):
+    """The system browser redeems the desktop link once, on this computer only:
+    the flow is bound to that browser, which goes on to Google."""
+    from app.core import desktop_listener
+    from app.core.owner_auth import loopback_address
+
+    request.scope["query_string"] = b""
+    if not loopback_address(request):
+        raise HTTPException(403, "This sign-in link works only on the computer running the desktop app.")
+    if desktop_listener.matches(request.headers.get(desktop_listener.HEADER)):
+        return _page("Open this in your browser", f"<p>{html.escape(IN_APP)}</p>", status=409)
+    now, key = time.monotonic(), _digest(ticket)
+    state = next((s for s, p in _pending.items() if p.get("ticket") == key), None)
+    pending = _pending.get(state) if state else None
+    # The origin is checked before the ticket is spent, so a request under
+    # another loopback name cannot use up the browser's link.
+    if (not pending or min(pending["expires"], pending["ticket_expires"]) <= now
+            or request_origin(request) != _origin(pending["app"]["redirect_uri"])):
+        return _page("Google sign-in", f"<p>{html.escape(EXPIRED)}</p>", status=400)
+    del pending["ticket"]
+    response = RedirectResponse(pending["url"], status_code=303)
+    _bind_browser(response, state, pending)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@router.get("/result")
+async def result(state: str = "", token: str = Depends(require_admin)):
+    """The outcome of a desktop sign-in for the page that started it, ``null``
+    until there is one. Never a secret."""
+    now = time.monotonic()
+    waiting = _results.get(state) or _pending.get(state)
+    if not waiting or waiting["expires"] <= now:
+        return {"result": _message(state, error=EXPIRED)}
+    return {"result": waiting.get("message")}
 
 
 async def _credentials(pending: dict, code: str) -> dict:
@@ -162,11 +283,17 @@ async def _credentials(pending: dict, code: str) -> dict:
 
 def _callback_page(state: str, origin: str, *, connector_id: str | None = None, error: str | None = None):
     # No code, access token, refresh token, or client secret enters this page.
-    message = {"type": "connector-oauth", "flow_id": state, "connector_id": connector_id, "error": error}
-    payload = json.dumps(message).replace("<", "\\u003c")
-    target = json.dumps(origin).replace("<", "\\u003c")
+    message = _message(state, connector_id, error)
+    back = '<a href="/">Return to AI Shuffle</a>'
+    if state in _results:
+        # Started in the desktop app: its page is waiting for the outcome,
+        # and its worker does not serve the app to this browser.
+        _results[state]["message"] = message
+        back = ""
+    payload = _script_json(message)
+    target = _script_json(origin)
     title = "Google account connected" if connector_id else "Google sign-in did not complete"
-    response = HTMLResponse(f'<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>{title}</title><h1>{title}</h1><p>You can close this window and return to Plugins.</p><a href="/">Return to AI Shuffle</a><script>if(window.opener){{window.opener.postMessage({payload},{target});window.close();}}</script>')
+    response = HTMLResponse(f'<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>{title}</title><h1>{title}</h1><p>You can close this window and return to Plugins.</p>{back}<script>if(window.opener){{window.opener.postMessage({payload},{target});window.close();}}</script>')
     response.delete_cookie("gmail_oauth_" + state[:16], path=CALLBACK)
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
@@ -180,12 +307,14 @@ async def callback(request: Request, state: str = "", code: str = "", error: str
     request.scope["query_string"] = b""
     pending = _pending.get(state)
     browser = request.cookies.get("gmail_oauth_" + state[:16], "")
-    if (not pending or pending["expires"] <= time.monotonic() or not browser
-            or not secrets.compare_digest(hashlib.sha256(browser.encode()).hexdigest(), pending["browser"])
+    if (not pending or pending["expires"] <= time.monotonic() or not browser or not pending["browser"]
+            or not secrets.compare_digest(_digest(browser), pending["browser"])
             or request_origin(request) != _origin(pending["app"]["redirect_uri"])):
-        raise HTTPException(400, "This Google sign-in has expired or belongs to another browser. Start again from Plugins.")
+        raise HTTPException(400, EXPIRED)
     # Consume before any network or database await. Replays cannot create accounts.
     del _pending[state]
+    if pending["desktop"]:
+        _results[state] = {"expires": time.monotonic() + TTL, "message": None}
     origin = _origin(pending["app"]["redirect_uri"])
     if error or not code:
         return _callback_page(state, origin, error="Google sign-in was cancelled. No connection was changed.")

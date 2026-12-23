@@ -121,7 +121,7 @@ CHAT_MODE_ORCHESTRATION_TOOLS = [
     "ListAgents", "Task", "TaskGet", "TaskList", "TaskOutput", "TaskStop", "SendMessage",
 ]
 CHAT_MODE_APP_TOOLS = [
-    "GetAppLogs", "GetAppErrors", "DeployStatus", "GetUsage", "NotifyDevices",
+    "GetAppLogs", "GetAppErrors", "DeployStatus", "GetUsage", "UseUsageReset", "NotifyDevices",
     "ScheduleWakeup", "CronCreate", "CronList", "CronDelete", "WorkingRecord",
 ]
 CHAT_MODE_TOOL_SURFACE: List[str] = [

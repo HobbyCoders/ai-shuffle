@@ -110,7 +110,15 @@ def needs_screen(request: Dict[str, Any]) -> Optional[str]:
         return "It carries a secret, which is only handled on screen."
     if name == _WATCH_TOOL:
         return "A watch is approved only on its card, which shows everything it will check and do."
+    if name == _RESET_TOOL:
+        return "A usage reset is approved only on its card, by the owner."
     return None
+
+
+def after_call_note(request: Dict[str, Any]) -> Optional[str]:
+    """What the voice says about a request only its card can approve, or None.
+    The card is hidden during the call and comes back when it ends."""
+    return {_WATCH_TOOL: WATCH_AFTER_CALL, _RESET_TOOL: RESET_AFTER_CALL}.get(str(request.get("tool_name") or ""))
 
 
 # app/core/watches.py CONFIRM_TOOL, exactly: a tool server's mcp__x__ConfirmWatch is not it.
@@ -122,6 +130,13 @@ WATCH_AFTER_CALL = (
     "A new watch is waiting for the user's approval and cannot be answered by voice. Tell the "
     "user this one sentence and nothing more about it: \"The new watch is waiting for you; "
     "approve or decline it on its card on screen after this call, within 15 minutes.\""
+)
+# app/core/agent_usage_reset.py PROMPT_TOOL.
+_RESET_TOOL = "UsageReset"
+RESET_AFTER_CALL = (
+    "A usage reset is waiting for the user's approval and cannot be answered by voice. Tell the "
+    "user this one sentence and nothing more about it: \"A usage reset is waiting for you; approve "
+    "or decline it on its card on screen after this call, within 5 minutes.\""
 )
 # The owner agent's cap raise rides the same confirmation (app.core.agent_settings).
 def _job_label(request: Dict[str, Any]) -> Optional[str]:
@@ -238,8 +253,9 @@ class SpokenApprovals:
         reason = needs_screen(request)
         if reason:
             self.handled.add(request_id)
-            if request.get("tool_name") == _WATCH_TOOL:
-                return WATCH_AFTER_CALL
+            after_call = after_call_note(request)
+            if after_call:
+                return after_call
             return (f"A decision is waiting on screen and cannot be answered by voice. {reason} "
                     f"Tell the user in one sentence to answer it on screen: {summary}")
         ask = Ask(request_id, summary, confirm=owner_confirm.approval_of(request),
@@ -364,6 +380,9 @@ class SpokenApprovals:
                 request_id=ask.request_id, session_id=self.session_id, decision=decision,
                 remember=None, broadcast_func=None,
             )
+        if isinstance(result, dict) and result.get("needs_card"):
+            return (f"The spoken answer was not recorded: {result['error']} Tell the user to answer it "
+                    f"on screen: {ask.summary}"), False
         if not isinstance(result, dict) or result.get("error"):
             return f"The approval for {ask.summary} was already settled or has expired. Nothing more to do.", False
         logger.info("Voice approval %s for %s answered %s %s", ask.request_id, self.session_id, decision,

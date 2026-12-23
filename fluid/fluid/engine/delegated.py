@@ -1667,8 +1667,8 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         event the store does not take raises :class:`EventNotSaved` into the
         turn, unannounced, which ends it on an ErrorEvent. Streamed deltas are
         announced first and saved best-effort: a store that batches
-        (``append_stream_event``) may hold them uncommitted until 32 events,
-        ~64 KiB, the next delta after 50 ms, or the next durable event, which
+        (``append_stream_event``) may hold them uncommitted until its batch
+        fills or ages out, or until the next durable event, which
         commits the held deltas and itself in one transaction, in seq order.
         A rejected delta stays batched for that write and never costs the
         turn: the assistant node the CLI's ``assistant`` frame stores carries

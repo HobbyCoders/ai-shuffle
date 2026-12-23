@@ -95,13 +95,13 @@ async def test_card_fence_survives_database_admission(
     original_event_db = se.get_event_db
 
     @contextmanager
-    def blocked_admission() -> Iterator[Any]:
+    def blocked_admission(*, progress: bool = False) -> Iterator[Any]:
         # Block only the old terminal, inside append_events but before it gets
         # a connection. The restarted task's running write must proceed first.
         if not entered.is_set():
             entered.set()
             assert release.wait(10), "test did not release database admission"
-        with original_event_db() as conn:
+        with original_event_db(progress=progress) as conn:
             yield conn
 
     monkeypatch.setattr(se, "get_event_db", blocked_admission)

@@ -642,6 +642,44 @@ class TestAccountMerge:
         assert by_id[settings.effective_instance_id]["windows"][0]["utilization"] == 90.0
         assert by_id["dev_peer"]["account_key"] == "acct"
 
+    @pytest.mark.parametrize("then", ["nothing", "a used weekly reset", "a restart"])
+    def test_a_peers_older_five_hour_window_does_not_outlive_the_plan(self, monitor, mock_db, then):
+        """After an upgrade to a plan without a 5-hour window, a device that has
+        not run Claude since still holds a live one. It is not merged back."""
+        now = time.time()
+        old = int(now * 1000) - 60_000
+        with patch.object(monitor, "_current_account_key", return_value="acct"):
+            monitor.apply_mod_report([_mod_window("seven_day", 24.0, int(now) + DAY)], now)
+        if then == "a used weekly reset":
+            monitor.apply_live_event("seven_day", 0.0, None, status="allowed")
+        elif then == "a restart":
+            windows, monitor = monitor._windows, UsageLimitsMonitor()
+            monitor._seed([{"instance_id": "me", "windows": windows, "available": True}], "me")
+        peer = [{**_window("five_hour", 97.0, old), "resets_at": int(now) + 4 * HOUR},
+                _window("seven_day", 79.0, old)]
+        snap = _cluster(monitor, {"dev_peer": (peer, "acct")}, "acct")
+        assert set(_by_type(snap["accounts"][0]["windows"])) == {"seven_day"}
+        # Measured after that report, it is news: it is shown.
+        monitor._cluster_cache = None
+        peer[0]["observed_at"] = int(now * 1000) + 1000
+        snap = _cluster(monitor, {"dev_peer": (peer, "acct")}, "acct")
+        assert set(_by_type(snap["accounts"][0]["windows"])) == {"seven_day", "five_hour"}
+
+    @pytest.mark.parametrize("weekly_only", [
+        # A weekly reset used on a device that never ran Claude, or an older
+        # CLI's single-window event.
+        lambda m: m.apply_live_event("seven_day", 0.0, None, status="allowed"),
+        # A full report for the account this device was signed in to before.
+        lambda m: m.apply_mod_report([_mod_window("seven_day", 24.0)], time.time()),
+    ])
+    def test_the_five_hour_window_stays_without_a_report_against_it(self, monitor, mock_db, weekly_only):
+        with patch.object(monitor, "_current_account_key", return_value="previous"):
+            weekly_only(monitor)
+        old = int(time.time() * 1000) - 60_000
+        peer = [_window("five_hour", 40.0, old), _window("seven_day", 5.0, old)]
+        snap = _cluster(monitor, {"dev_peer": (peer, "acct")}, "acct")
+        assert _by_type(snap["accounts"][0]["windows"])["five_hour"]["utilization"] == 40.0
+
     def test_different_accounts_stay_separate(self, monitor, mock_db):
         now = int(time.time() * 1000)
         monitor._windows = [_window("five_hour", 90.0, now - 4 * 3600_000)]
@@ -715,6 +753,38 @@ class TestClaudeModReport:
         assert window["observed_at"] == int((now + 5) * 1000)
 
 
+    def test_five_hour_window_goes_when_the_plan_no_longer_has_one(self, monitor):
+        """Max to Ultra: Claude Code stops reporting the 5-hour window."""
+        now = time.time()
+        reset = int(now) + 4 * HOUR
+        monitor.apply_live_event("seven_day_overage_included", 0.20, int(now) + 2 * DAY)
+        monitor.apply_mod_report([_mod_window("five_hour", 3.0, reset), _mod_window("seven_day", 24.0)], now + 1)
+        generation = monitor.current_generation()
+
+        # The weekly reading is unchanged, but the snapshot still moves on.
+        snap = monitor.apply_mod_report([_mod_window("seven_day", 24.0)], now + 60)
+        assert snap is not None and monitor.current_generation() > generation
+        # Fable is only reported on Fable turns, so its absence says nothing.
+        assert set(_by_type(snap["windows"])) == {"seven_day", "seven_day_overage_included"}
+
+        # A later report that has the window again puts it back.
+        snap = monitor.apply_mod_report([_mod_window("five_hour", 5.0, reset)], now + 90)
+        assert _by_type(snap["windows"])["five_hour"]["utilization"] == 95.0
+
+    @pytest.mark.parametrize("report, offset", [
+        # Measured before the 5-hour reading on file.
+        ([_mod_window("seven_day", 24.0)], -30),
+        # No weekly window either: not a full plan report.
+        ([_mod_window("overage", 1.0)], 60),
+        # Listed, but its figure is unreadable.
+        ([_mod_window("seven_day", 24.0), _mod_window("five_hour", float("nan"))], 60),
+    ])
+    def test_five_hour_window_stays_without_a_newer_full_report(self, monitor, report, offset):
+        now = time.time()
+        monitor.apply_mod_report([_mod_window("five_hour", 3.0, int(now) + HOUR)], now)
+        monitor.apply_mod_report(report, now + offset)
+        assert _by_type(monitor._windows)["five_hour"]["utilization"] == 97.0
+
     @pytest.mark.parametrize("window", [
         {"kind": "", "percent_used": 5.0},
         {"kind": None, "percent_used": 5.0},
@@ -757,6 +827,26 @@ class TestClaudeModReport:
         assert row["generation"] == monitor.current_generation()
 
     @pytest.mark.asyncio
+    async def test_a_plan_without_a_five_hour_window_is_stored_at_once(self, monitor, mock_db):
+        """The stream has just stored the same weekly reading, so nothing else
+        in the report is new: a peer's older 5-hour window still goes."""
+        monitor._broadcast = AsyncMock()
+        now = time.time()
+        report = [_mod_window("seven_day", 24.0, int(now) + DAY)]
+        with patch.object(monitor, "_current_account_key", return_value="acct"):
+            await monitor.apply_live_event_and_broadcast("seven_day", 0.24, int(now) + DAY)
+            await monitor.apply_mod_report_and_broadcast(report, now + 1)
+            assert monitor._broadcast.await_count == 2
+            # The same report again is an ordinary repeat.
+            await monitor.apply_mod_report_and_broadcast(report, now + 2)
+            assert monitor._broadcast.await_count == 2
+        stored = {**_own_row(), "account_key": "acct"}
+        peer = {"instance_id": "peer", "account_key": "acct",
+                "windows": [_window("five_hour", 97.0, int(now * 1000) - 60_000)]}
+        [account] = usage_limits.merge_account_snapshots([stored, peer])
+        assert set(_by_type(account["windows"])) == {"seven_day"}
+
+    @pytest.mark.asyncio
     async def test_report_after_restart_keeps_the_stored_windows(self, mock_db):
         now = time.time()
         before = UsageLimitsMonitor()
@@ -790,6 +880,18 @@ class TestClaudeModUsageSink:
         assert windows == [{"kind": "five_hour", "percent_used": 23.5,
                             "resets_at": int(now) + HOUR}]
         assert measured_at == report.measured_at
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("spawned_under, taken", [("now", True), (None, True), ("before", False)])
+    async def test_sink_drops_a_report_from_a_previous_sign_in(self, spawned_under, taken):
+        """A busy CLI keeps its account through a sign-in switch, and its report
+        would be filed under the new one."""
+        with patch.object(usage_limits.usage_limits_monitor, "apply_mod_report_and_broadcast",
+                          new=AsyncMock()) as apply, \
+                patch("app.core.claude_auth_mode.spawn_fingerprint", return_value="now"):
+            await usage_limits.claude_mod_usage_sink(
+                MagicMock(windows=[], measured_at=1.0), signed_in_as=spawned_under)
+        assert apply.await_count == int(taken)
 
     @pytest.mark.asyncio
     async def test_sink_never_raises_into_the_bridge(self):

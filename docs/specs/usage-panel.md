@@ -21,7 +21,7 @@ place where the code currently differs.
 | Expanded rows show the windows/balances plus **only** a "Compare on the provider dashboard" link, no explanatory text blocks. | Long explanations were removed on request (2026-09-24). |
 | A stale reading is shown with "Last reported <age>", never silently as current. | Prevents trusting an old number. |
 | Nothing is estimated from this app's token costs. | Estimates live on the Stats card as "Estimated spend". |
-| A plan without a 5-hour window (Claude Ultra, every ChatGPT Pro tier: `pro`, `prolite`) shows **no 5-hour row**: no "not reported yet" placeholder, and a reported 5-hour window whose reset has passed is hidden too. A **live** 5-hour window (reset still ahead) is still shown, because provider data beats the plan rule. | Anthropic's Ultra has "No 5-hour limit for verified accounts" (newer accounts keep a temporary one until verified) and OpenAI says "Pro plans currently have no five-hour limit" ([claude.com/pricing](https://claude.com/pricing), [learn.chatgpt.com/docs/pricing](https://learn.chatgpt.com/docs/pricing), 2026-11-01). A permanent empty or stale 5-hour row was wrong for those plans. The provider sections in Settings > Usage (whose clock ticks while open, so a window that resets drops out) and the GetUsage tool follow the same rule; the tool applies the Claude plan only when the CLI status cache already holds it (no probe), and never deletes the cached reading. |
+| A plan without a 5-hour window (Claude Ultra, every ChatGPT Pro tier: `pro`, `prolite`) shows **no 5-hour row**: no "not reported yet" placeholder, and a reported 5-hour window whose reset has passed is hidden too. A **live** 5-hour window (reset still ahead) is still shown, because provider data beats the plan rule. It goes as soon as Claude Code reports the weekly window without a 5-hour one (Max upgraded to Ultra), on every device of the account. | Anthropic's Ultra has "No 5-hour limit for verified accounts" (newer accounts keep a temporary one until verified) and OpenAI says "Pro plans currently have no five-hour limit" ([claude.com/pricing](https://claude.com/pricing), [learn.chatgpt.com/docs/pricing](https://learn.chatgpt.com/docs/pricing), 2026-11-01). A permanent empty or stale 5-hour row was wrong for those plans. The provider sections in Settings > Usage (whose clock ticks while open, so a window that resets drops out) and the GetUsage tool follow the same rule; the tool applies the Claude plan only when the CLI status cache already holds it (no probe), and never deletes the cached reading. |
 
 ## Layout
 
@@ -70,6 +70,11 @@ device reports the same Claude account key (the same subscription, whose
 windows the panel merges). A device on another account, or one with no account
 key, keeps every row. ChatGPT's comes from the provider's own `plan_type`. An
 unknown plan keeps every row.
+
+Settings > Usage draws the same Claude windows as the panel's row for this
+install: the newest reading from any device on the account, updated live. The
+two never read different sources; Settings shows them as used, the panel as
+remaining.
 
 ## Interaction
 

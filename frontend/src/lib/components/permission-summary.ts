@@ -212,18 +212,24 @@ export function isWatchConfirmation(request: { tool_name?: string | null }): boo
 	return request.tool_name === CONFIRM_WATCH;
 }
 
+/** Requests Allow All never answers: only their own card's Approve does. A used
+ *  reset cannot be given back (app/core/agent_usage_reset.py PROMPT_TOOL). */
+export function needsOwnCard(request: { tool_name?: string | null }): boolean {
+	return isWatchConfirmation(request) || request.tool_name === 'UsageReset';
+}
+
 const LIVE_CONTROL = 'Allow live screen capture and mouse and keyboard control across apps for this task?';
 function liveControl(request: ApprovalSummaryInput): boolean {
 	return request.tool_name === 'mcp__computer-use__request_access' && request.title === LIVE_CONTROL
 		&& !request.provider_agent;
 }
 
-/** What a watch confirmation's own prompt showed as its headline: the whole
- *  server-written scope. Sent with an Approve, since the server approves a
- *  watch only from a surface that showed all of it
+/** What a watch confirmation's or a usage reset's own prompt showed as its
+ *  headline: the whole server-written scope. Sent with an Approve, since the
+ *  server approves one only from a surface that showed all of it
  *  (permission_handler.scope_was_shown); undefined for any other request. */
 export function shownScope(request: ApprovalSummaryInput): string | undefined {
-	return isWatchConfirmation(request) || liveControl(request) ? approvalSummary(request).headline : undefined;
+	return needsOwnCard(request) || liveControl(request) ? approvalSummary(request).headline : undefined;
 }
 
 type Summary = Omit<ApprovalSummary, 'context' | 'relayed'>;
@@ -379,9 +385,10 @@ function summarise(request: ApprovalSummaryInput): Summary {
 				shell: false
 			};
 		}
-		// A model switch asks its own question (app/core/model_override.py).
-		if (bare === 'ModelSwitch') {
-			const question = request.title?.trim() || request.description?.trim() || 'Switch model';
+		// A model switch and a usage reset each ask their own question
+		// (app/core/model_override.py, app/core/agent_usage_reset.py).
+		if (bare === 'ModelSwitch' || bare === 'UsageReset') {
+			const question = request.title?.trim() || request.description?.trim() || (bare === 'ModelSwitch' ? 'Switch model' : 'Use a usage reset');
 			return { ...base, headline: question, body: null, bodyLabel: 'Request', bodyOpen: false, usesDescription: question === request.description?.trim() };
 		}
 		// A watch the owner is asked to create (app/core/watches.py). No model

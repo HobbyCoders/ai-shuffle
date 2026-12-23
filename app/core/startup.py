@@ -263,10 +263,12 @@ def init_core() -> None:
         database.delete_system_setting("fcm_service_account")
         run_migrations()
 
-        from app.db import mobile_tools, mobile_tool_identity, remote_tasks
+        from app.db import crash_marker, mobile_tools, mobile_tool_identity, remote_tasks
         mobile_tools.init_schema()
         mobile_tool_identity.init_schema()
         remote_tasks.init_schema()
+        with database.get_db() as conn:
+            crash_marker.install(conn)
 
         # Adopt orphaned projects/sessions from previous Docker containers.
         # Before this fix, instance_id fell back to socket.gethostname() which
