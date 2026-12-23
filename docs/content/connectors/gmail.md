@@ -53,7 +53,7 @@ The address depends on how you opened AI Shuffle, and Google sends you back to t
 3. Choose **Create** and copy the **Client ID** and **Client Secret**.
 4. Back in **Google app setup (administrator)**, paste both and choose **Save Google app settings**.
 
-You only do this once: your paired workers use the same client. Whoever runs the server can set these with the `SHUFFLE_GOOGLE_CLIENT_ID`, `SHUFFLE_GOOGLE_CLIENT_SECRET` and `SHUFFLE_GOOGLE_REDIRECT_URI` environment variables instead.
+You only do this once: your paired workers use the same client, and an account you connect works on all of them. Whoever runs the server can set these with the `SHUFFLE_GOOGLE_CLIENT_ID`, `SHUFFLE_GOOGLE_CLIENT_SECRET` and `SHUFFLE_GOOGLE_REDIRECT_URI` environment variables instead.
 
 ### 5. Connect your account
 

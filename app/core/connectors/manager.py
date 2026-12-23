@@ -127,9 +127,10 @@ class ConnectorManager:
             cid = conn_row["id"]
             runner_id = conn_row.get("runner_id")
             try:
-                # Worker network: the owner device runs the connector; an
-                # unowned definition is claimed by the first device to see it,
-                # and a definition owned elsewhere stays inactive here.
+                # Worker network: the owner device runs the connector (every
+                # worker does for ``ownership.EVERY_WORKER_TYPES``); an unowned
+                # definition is claimed by the first device to see it, and any
+                # other definition owned elsewhere stays inactive here.
                 network_rule = ownership.decide_connector(conn_row)
                 if network_rule == "start":
                     await self._start_owned(cid, wait)
@@ -482,7 +483,7 @@ class ConnectorManager:
             config = connector_row.get("config", {}) or {}
 
             # Decrypt sensitive configuration fields
-            config = self._decrypt_config(config, connector_type)
+            config = self._config_here(connector_row, self._decrypt_config(config, connector_type))
             fingerprint = self._config_fingerprint(config)
             if connector_type == "msteams":
                 from app.core.connector_service import teams_runtime_config
@@ -639,6 +640,16 @@ class ConnectorManager:
         task.add_done_callback(self._discarding.discard)
 
     @staticmethod
+    def _config_here(row: Dict[str, Any], config: Dict[str, Any]) -> Dict[str, Any]:
+        """*config* as this worker's client uses it: only the owner watches the
+        inbox, or every worker would fire the same email automation. Part of the
+        fingerprint, so an ownership move restarts the clients it concerns."""
+        from app.network import ownership
+        if "watch_inbox" in config and ownership.runs_for_tools_only(row):
+            return {**config, "watch_inbox": False}
+        return config
+
+    @staticmethod
     def _config_fingerprint(decrypted_config: Dict[str, Any]) -> str:
         """What a client depends on: the decrypted config, minus the owner's
         sender ids (read per message, so changing them needs no reconnect)."""
@@ -664,7 +675,7 @@ class ConnectorManager:
         if not encryption.is_encryption_ready() and any(
                 isinstance(v, str) and encryption.is_encrypted(v) for v in config.values()):
             return None  # the key is not loaded: keep the client rather than restart it without its secrets
-        return self._config_fingerprint(self._decrypt_config(config, row["type"]))
+        return self._config_fingerprint(self._config_here(row, self._decrypt_config(config, row["type"])))
 
     @staticmethod
     def _same_config(connector_id: str, instance: BaseConnector, current: Optional[str]) -> bool:
@@ -679,7 +690,7 @@ class ConnectorManager:
         """The pre-connect start rule, re-read: row present and not fenced/owned elsewhere.
 
         ``decide_connector`` is the rule network startup and ``start_all`` use
-        (None off-network, ``start`` for this device's own connector). Fails
+        (None off-network, ``start`` for a connector this device runs). Fails
         closed, like the check before connect().
         """
         from app.network import ownership
