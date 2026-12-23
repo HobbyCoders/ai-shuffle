@@ -364,49 +364,59 @@ export function renderSnapshot(rawYaml: string, options: SnapshotRenderOptions =
 /** Replaces a password field's value in a snapshot line. */
 export const MASKED_VALUE = "••••••";
 
-/** Playwright's YAML double-quoted form of a value (mirrors yamlEscapeValueIfNeeded). */
-function yamlQuoted(value: string): string {
-  const escaped = value.replace(/[\\"\x00-\x1f\x7f-\x9f]/g, (c) => {
-    switch (c) {
-      case "\\": return "\\\\";
-      case '"': return '\\"';
-      case "\b": return "\\b";
-      case "\f": return "\\f";
-      case "\n": return "\\n";
-      case "\r": return "\\r";
-      case "\t": return "\\t";
-      default: return "\\x" + c.charCodeAt(0).toString(16).padStart(2, "0");
-    }
-  });
-  return `"${escaped}"`;
-}
+/** A line's indent, key, colon and value. A key never holds ": " unless it is quoted. */
+const PRINTED_RE = /^( *(?:- )?)('(?:[^']|'')*'|.*?)(?:(:(?: |$))(.*))?$/s;
+/** A key's role, name and bracketed attributes. A name that starts and ends with "/" is not quoted. */
+const KEY_RE = /^([\w/-]+)(?: ("(?:[^"\\]|\\.)*"|\/.*?))?((?: \[[^[\]]*\])*)$/s;
 
 /**
  * Mask password-field values in a raw aria snapshot.
  *
- * Playwright renders an `<input type=password>` as an ordinary `textbox` whose
- * value is the plain-text password, so an autofilled or typed password would
- * otherwise reach the model (and the browser_find sub-model) in every snapshot.
- * `secrets` are the current values of the page's password inputs; any textbox
- * line whose value is one of them is masked. Pure; the browser read lives in
- * the session.
+ * Playwright prints an `<input type=password>` with its plain-text value, and
+ * again in the names computed from it, so a typed or autofilled password would
+ * otherwise reach the model (and the browser_find sub-model). Every occurrence
+ * of a value in `secrets` is masked in the text of names and values, equal prose
+ * included; the structure around that text never changes. A value under 4
+ * characters is not masked inside a word, except at the start of a value.
+ * `readable` holds the refs of the iframes whose passwords are known, and "" for
+ * the listing's own document (default: all); others print only their structure.
  */
-export function maskSecretValues(yaml: string, secrets: readonly string[]): string {
-  const tails = new Set<string>();
-  for (const secret of secrets) {
-    if (typeof secret !== "string" || secret === "") continue;
-    tails.add(secret);
-    tails.add(yamlQuoted(secret));
-  }
-  if (tails.size === 0) return yaml;
-  return yaml
-    .split("\n")
-    .map((line) => {
-      if (!/^\s*- '?textbox\b/.test(line)) return line;
-      for (const tail of tails) {
-        if (line.endsWith(`: ${tail}`)) return line.slice(0, line.length - tail.length) + MASKED_VALUE;
-      }
-      return line;
-    })
-    .join("\n");
+export function maskSecretValues(yaml: string, secrets: readonly string[], readable?: ReadonlySet<string>): string {
+  const values = [...new Set(secrets.map((s) => s.replace(/[\u200b\u00ad]/g, "").trim().replace(/\s+/g, " ")))].filter(Boolean);
+  if (!values.length && !readable) return yaml;
+
+  const mask = (text: string, inValue = false): string => {
+    const hidden = new Set<number>();
+    for (const value of values) for (let at = text.indexOf(value), done = 0; at >= 0; at = text.indexOf(value, at + 1)) {
+      const end = at + value.length;
+      const joined = /[\p{L}\p{N}]$/u.test(text.slice(Math.max(0, at - 2), at)) || /^[\p{L}\p{N}]/u.test(text.slice(end, end + 2));
+      if (value.length < 4 && joined && !(inValue && at === 0)) continue;
+      for (done = Math.max(at, done); done < end; done++) hidden.add(done);
+    }
+    return !hidden.size ? text : text.split("").map((c, i) => !hidden.has(i) ? c : hidden.has(i - 1) ? "" : MASKED_VALUE).join("");
+  };
+  /** Mask the text of a printed name or value, keeping its quotes. One that cannot be read is hidden. */
+  const rewrite = (printed: string, inValue: boolean): string => {
+    const quoted = printed.startsWith('"');
+    let text = printed;
+    try { if (quoted) text = JSON.parse(printed.replace(/\\(.)/g, (pair, c) => c === "x" ? "\\u00" : pair)); } catch { return MASKED_VALUE; }
+    const masked = mask(text, inValue);
+    return masked === text ? printed : inValue && (!quoted || masked === MASKED_VALUE) ? masked : JSON.stringify(masked);
+  };
+
+  const hides = (ref: string) => !!readable && !readable.has(ref);
+  const documents = [{ indent: -1, hide: hides("") }]; // the documents around the current line
+  return yaml.split("\n").map((line) => {
+    const [, indent, printedKey, colon = "", value = ""] = PRINTED_RE.exec(line)!;
+    while (indent.length <= documents[documents.length - 1].indent) documents.pop();
+    const { hide } = documents[documents.length - 1];
+    const quoted = /^'.*'$/s.test(printedKey);
+    const key = quoted ? printedKey.slice(1, -1).replace(/''/g, "'") : printedKey;
+    const [, role, name, attributes] = KEY_RE.exec(key) ?? [];
+    if (role === "iframe") documents.push({ indent: indent.length, hide: hides(/\[ref=(\w+)\]/.exec(attributes)?.[1] ?? "-") });
+    const shown = role === undefined ? (hide ? MASKED_VALUE : mask(key))
+      : role + (name ? ` ${hide ? `"${MASKED_VALUE}"` : rewrite(name, false)}` : "") + attributes;
+    return indent + (quoted ? `'${shown.replace(/'/g, "''")}'` : shown) + colon +
+      (hide && value && !key.startsWith("/") ? MASKED_VALUE : rewrite(value, true));
+  }).join("\n");
 }

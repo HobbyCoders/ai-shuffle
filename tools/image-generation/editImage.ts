@@ -32,6 +32,9 @@ import { ImageResult, ProviderCredentials } from '../providers/types.js';
 import { parseModelParamsEnv } from '../providers/shared/fal-helpers.js';
 
 export interface EditImageInput {
+  /** Model options the caller priced. Set, they replace the ones saved in the environment. */
+  extra_params?: Record<string, unknown>;
+
   /**
    * The editing instruction describing what changes to make to the image.
    * Be specific! Describe what to add, remove, change, or modify.
@@ -307,7 +310,7 @@ export async function editImage(input: EditImageInput): Promise<EditImageRespons
       image_size: input.image_size,
       number_of_images: input.number_of_images,
       person_generation: input.person_generation,
-      extra_params: parseModelParamsEnv('IMAGE_EDIT_MODEL_PARAMS')
+      extra_params: input.extra_params ?? parseModelParamsEnv('IMAGE_EDIT_MODEL_PARAMS')
     },
     credentials,
     modelId

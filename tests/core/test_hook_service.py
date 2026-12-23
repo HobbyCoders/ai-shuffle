@@ -640,13 +640,13 @@ class TestBuildHooksConfigTranslatedMain:
 
 
     def test_default_false_does_not_register_agent_strip(self, tmp_path):
-        with patch("app.core.hook_service._project_has_db_pretooluse_hooks", return_value=False):
+        with patch("app.core.hook_service.db_pretooluse_deadline_s", return_value=0.0):
             result = build_hooks_config(str(tmp_path), "test-project")
         # No PreToolUse matcher at all (no plugin/DB hooks, no translated strip).
         assert "PreToolUse" not in result
 
     def test_translated_strip_coexists_with_db_pretooluse(self, tmp_path):
-        with patch("app.core.hook_service._project_has_db_pretooluse_hooks", return_value=True):
+        with patch("app.core.hook_service.db_pretooluse_deadline_s", return_value=60.0):
             result = build_hooks_config(str(tmp_path), "test-project", translated_main=True)
         agent_matchers = [m for m in result["PreToolUse"] if m.matcher == "Agent"]
         assert len(agent_matchers) == 1
@@ -772,7 +772,6 @@ class TestMatcherTimeouts:
             "PreToolUse": [{"timeout": 120000}, {"timeout": 300000}],
             "Stop": [{"timeout": 200000}],
         }
-        monkeypatch.setattr(hook_service, "_project_has_db_pretooluse_hooks", lambda _p: True)
         monkeypatch.setattr(hook_service, "_db_observed_hook_events", lambda _p: [])
         monkeypatch.setattr(hook_service.database, "get_hooks_for_project_and_event",
                             lambda _p, event: rows.get(event, []))

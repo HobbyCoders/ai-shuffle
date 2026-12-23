@@ -12,6 +12,7 @@
 
 import type { CDPSession, Locator, Page } from "playwright-core";
 import { StaleRefError, raceWithTimeout, type Session } from "../session.js";
+import { MASKED_VALUE } from "../snapshot.js";
 import { jsonResult, errorResult, errorCode, text, type McpToolResult } from "./result.js";
 import { CAPTCHA_AGENT_NOTE } from "../captcha.js";
 import { ACT_KINDS } from "../schemas.js";
@@ -94,6 +95,9 @@ const ANSI_RE = /\x1b\[[0-9;]*m/g;
  */
 const BLOCKER_RE = /(?:intercepts pointer events|element is not \w+|element is outside of the viewport|not attached to the DOM)$/i;
 const MAX_REASON_CHARS = 240;
+/** Playwright's failures quote the HTML of the elements they name, a password input's `value` attribute included. A quote cut at 500 characters may lack the type. */
+const hidePasswordFields = (message: string): string =>
+  message.replace(/<input\b(?:[^\n]*\stype="password"[^\n]*|[^\n]*…)\/>/gi, "<input (attributes hidden)/>");
 /** Call-log line Playwright writes just before it sends a pointer gesture's events. */
 const PERFORMING_RE = /^\s*-\s*performing \S+(?: and \S+)? action$/;
 /**
@@ -605,7 +609,7 @@ export async function runAct(session: Session, input: ActInput): Promise<McpTool
     // change the page the outcome is no longer not_executed. An error this
     // tool raised itself has no call log, and markSent already covers it.
     const own = errorCode(msg) !== undefined;
-    const log = failureLines(msg, own ? [] : echoedText(input));
+    const log = failureLines(msg, own ? [] : echoedText(input)).map(hidePasswordFields);
     const text = log.join("\n");
     if (input.ref !== undefined && !own && inputMayHaveGoneOut(log)) sent = true;
     const remedy = invalidInputRemedy(msg);
@@ -633,7 +637,7 @@ export async function runAct(session: Session, input: ActInput): Promise<McpTool
     if (sent || PAGE_GONE_RE.test(text)) {
       return errorResult(outcomeUnknownMessage(input.kind, log), { outcome: "unknown" });
     }
-    return errorResult(own ? msg : `action_failed: ${msg}`, NOT_EXECUTED);
+    return errorResult(own ? msg : `action_failed: ${hidePasswordFields(msg)}`, NOT_EXECUTED);
   }
 
   const dispatchMs = performance.now() - dispatchStart;
@@ -655,17 +659,17 @@ export async function runAct(session: Session, input: ActInput): Promise<McpTool
     // Virtual DOMs may have replaced the acted-on element. Bound locator
     // resolution AND execution: evidence must not turn success into a 30s wait.
     // Contenteditables have no native value comparable to fill's text semantics.
-    const actual = await raceWithTimeout(locator
-      ? locator.evaluate(el => /^(INPUT|TEXTAREA)$/.test(el.tagName) ? (el as HTMLInputElement).value : undefined,
+    const [actual, type] = await raceWithTimeout(locator
+      ? locator.evaluate(el => /^(INPUT|TEXTAREA)$/.test(el.tagName) ? [(el as HTMLInputElement).value, (el as HTMLInputElement).type] : [],
         undefined, { timeout: EVIDENCE_TIMEOUT_MS })
       : page.evaluate(() => {
         const el = document.activeElement;
-        return el && /^(INPUT|TEXTAREA)$/.test(el.tagName) ? (el as HTMLInputElement).value : undefined;
-      }), EVIDENCE_TIMEOUT_MS, "fill evidence timed out").catch(() => undefined);
+        return el && /^(INPUT|TEXTAREA)$/.test(el.tagName) ? [(el as HTMLInputElement).value, (el as HTMLInputElement).type] : [];
+      }), EVIDENCE_TIMEOUT_MS, "fill evidence timed out").catch((): string[] => []);
     if (actual !== undefined) {
       evidence.value_matches = actual === input.value;
       if (actual !== input.value) {
-        evidence.actual_value = actual.slice(0, MAX_FILL_VALUE_ECHO);
+        evidence.actual_value = type === "password" ? MASKED_VALUE : actual.slice(0, MAX_FILL_VALUE_ECHO);
         if (actual.length > MAX_FILL_VALUE_ECHO) evidence.actual_value_truncated = true;
         evidence.note = "The resulting value differs from the requested fill; a mask/formatter may have changed it. Try kind=type to send keystrokes.";
       }

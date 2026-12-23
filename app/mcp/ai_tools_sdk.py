@@ -64,6 +64,36 @@ class _FalToolWorker:
         return result
 
 
+class _GuardedEditWorker:
+    """What the edit, animate, extend and transform tools call instead of Node.
+
+    Each call goes through the resolver's guard (price, confirmation, daily
+    cap) like a generation, then reaches the Node handler once. A tool running
+    on the ChatGPT plan never calls a worker, so it is not priced here.
+    """
+
+    def __init__(self, inner, context, tool_env: Optional[Dict[str, str]], tool_cwd: Optional[str]):
+        self._inner, self._context, self._env, self._cwd = inner, context, tool_env, tool_cwd
+
+    async def call(self, tool_name: str, args: dict) -> dict:
+        from fluid.tools.child_env import child_env_with_overlay
+
+        from app.core.generation_resolver import Resolver, RunContext, context_for_turn
+        from app.services.generation_sources import EditSource
+
+        edit = EditSource(self._inner, context_for_turn(self._context or RunContext()), tool_name, _model_arg(args),
+                          env=child_env_with_overlay(self._env), cwd=self._cwd)
+        request, admission = edit.admission()
+        output = await Resolver(edit).generate(edit.op.kind, request, admission)
+        if output.get("reason") == "no_stored_choice":
+            output["message"] = (f"{tool_name} skipped: an unattended run uses only a saved model, and none is saved. "
+                                 "Nothing was submitted. Tell the user to " + (
+                                     f"choose one in {edit.model_setting}." if edit.model_setting else "ask for it in a chat."))
+        if retry := output.get("retry"):  # only what this tool takes, so it can be sent back whole
+            output["retry"] = {key: retry[key] for key in ("model", "confirmed", "confirmation_token")}
+        return output
+
+
 def _model_arg(args: dict) -> dict:
     """Pass the fal model ID as ``model``, the field the Node tools read.
 
@@ -666,7 +696,8 @@ def _is_tool_enabled(tool_name: str, ai_tools_config: dict) -> bool:
 
 
 # Unified entry points replace only generation, catalog and generic execution.
-# Transform/edit tools retain their existing names and handlers.
+# Transform/edit tools keep their names and Node handlers, behind the same
+# guard (_GuardedEditWorker).
 UNIFIED_TOOL_KINDS = {"generateImage": "image", "generateVideo": "video", "generateAudio": "audio", "textTo3D": "3d"}
 UNIFIED_TOOL_NAMES = {*UNIFIED_TOOL_KINDS, "searchModels", "runFalModel"}
 
@@ -1051,11 +1082,13 @@ def create_ai_tools_server(
         cwd=tool_cwd,
     ))
 
-    # Create all tool functions with the worker baked in via closure
-    all_image_tools = _create_image_tools(worker, tool_env, tool_cwd)
-    all_video_tools = _create_video_tools(worker)
-    all_3d_tools = _create_3d_tools(worker)
-    all_audio_gen_tools = _create_audio_gen_tools(worker)
+    # Create all tool functions with the worker baked in via closure. Of these
+    # four groups only the edit tools are kept (UNIFIED_TOOL_NAMES below).
+    guarded = _GuardedEditWorker(worker, generation_context, tool_env, tool_cwd)
+    all_image_tools = _create_image_tools(guarded, tool_env, tool_cwd)
+    all_video_tools = _create_video_tools(guarded)
+    all_3d_tools = _create_3d_tools(guarded)
+    all_audio_gen_tools = _create_audio_gen_tools(guarded)
     all_generic_tools = _create_generic_tools(worker, tool_env)
     all_catalog_tools = _create_catalog_tools()
 

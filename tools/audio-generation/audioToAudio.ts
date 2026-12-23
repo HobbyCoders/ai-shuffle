@@ -14,6 +14,9 @@ import { executeFalModel } from '../providers/fal-generic.js';
 import { applyExtraParams, parseModelParamsEnv } from '../providers/shared/fal-helpers.js';
 
 export interface AudioToAudioInput {
+  /** Model options the caller priced. Set, they replace the ones saved in the environment. */
+  extra_params?: Record<string, unknown>;
+
   /** Path to the source audio file to transform */
   audio_path: string;
   /** Optional text description guiding the transformation */
@@ -38,7 +41,7 @@ export async function audioToAudio(input: AudioToAudioInput) {
   const built: Record<string, unknown> = { audio_url: input.audio_path };
   if (input.prompt) built.prompt = input.prompt.trim();
 
-  const modelInput = applyExtraParams(built, parseModelParamsEnv('AUDIO_TO_AUDIO_MODEL_PARAMS'));
+  const modelInput = applyExtraParams(built, input.extra_params ?? parseModelParamsEnv('AUDIO_TO_AUDIO_MODEL_PARAMS'));
 
   return executeFalModel({ endpoint_id, input: modelInput, output_type: 'audio' });
 }

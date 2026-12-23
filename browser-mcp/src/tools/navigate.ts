@@ -248,7 +248,7 @@ export async function runNavigate(
   // no refs while being perfectly rendered.
   // Only zero-ref snapshots need the extra content diagnostic. Refs are not
   // proof that hydration finished or that the requested app view succeeded.
-  const content = emittedRefCount === 0 ? await session.pageContent() : undefined;
+  const content = emittedRefCount === 0 && !snap.withheld ? await session.pageContent() : undefined;
   // The title comes from Playwright, which does not depend on a page eval
   // succeeding; only the body measurement does.
   const title = await page.title().catch(() => content?.title ?? "");

@@ -455,13 +455,15 @@ def _summarize(
         text = "\n".join(collapse_repeated_lines(text.split("\n")))
     if len(text) <= cap:
         return text
+    from fluid.codemode.truncate import safe_end, safe_start
+
     tail_cap = cap - int(cap * _SUMMARY_VERDICT_FRACTION)
-    kept = _verdict_lines(text[:-tail_cap], budget=cap - tail_cap)
+    kept = _verdict_lines(text[:safe_end(text, len(text) - tail_cap)], budget=cap - tail_cap)
     kept_text = "\n".join(kept)
     # Whatever the verdicts did not use goes back to the tail, which may then
     # reach back over a line the rescue already took — drop those rather than
     # print them twice.
-    tail = text[-(cap - len(kept_text)):]
+    tail = text[safe_start(text, len(text) - (cap - len(kept_text))):]
     kept = [line for line in kept if line not in tail]
     kept_text = "\n".join(kept)
     dropped = len(text) - len(tail) - len(kept_text)
@@ -497,6 +499,8 @@ def _log_tail(command: str, cwd: Optional[str]) -> str:
     monitor can know without guessing, so that is all this reads — the LAST one
     named (the command's own final sink) that exists and is readable.
     """
+    from fluid.codemode.truncate import CUT_WINDOW, safe_start
+
     targets = _redirect_targets(command)
     for path in reversed(targets):
         candidate = path if os.path.isabs(path) else os.path.join(cwd or "", path)
@@ -504,13 +508,17 @@ def _log_tail(command: str, cwd: Optional[str]) -> str:
             if not os.path.isfile(candidate):
                 continue
             size = os.path.getsize(candidate)
+            edge = max(0, size - _LOG_TAIL_BYTES)
             with open(candidate, "rb") as fh:
-                if size > _LOG_TAIL_BYTES:
-                    fh.seek(size - _LOG_TAIL_BYTES)
-                raw = fh.read()
+                fh.seek(max(0, edge - CUT_WINDOW))
+                before = fh.read(edge - fh.tell()).decode("utf-8", errors="replace")
+                raw = fh.read().decode("utf-8", errors="replace")
         except OSError:
             continue
-        text = _strip_ansi(raw.decode("utf-8", errors="replace")).strip()
+        text, joined = _strip_ansi(raw), _strip_ansi(before + raw)
+        start = len(joined) - len(text)
+        moved = safe_start(joined, start)
+        text = (text if moved == start else joined[moved:]).strip()
         if not text:
             continue
         prefix = "" if size <= _LOG_TAIL_BYTES else "... [earlier lines omitted] ...\n"

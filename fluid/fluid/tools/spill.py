@@ -84,8 +84,10 @@ def write_spill(text: str, *, ctx: ToolCtx | None, tool: str) -> Path | None:
     return path
 
 
-def _split(text: str, limit: int, head_share: float) -> tuple[str, str]:
-    """Head and tail within ``limit`` chars, cut at line ends where cheap."""
+def _split(text: str, limit: int, head_share: float) -> tuple[str, str, bool]:
+    """Head and tail within ``limit`` chars, cut at line ends where cheap, and
+    whether a boundary was moved (see ``safe_end``) with the tail starting
+    inside a line."""
     head_n = max(0, int(limit * head_share))
     tail_n = max(0, limit - head_n)
     head = text[:head_n]
@@ -98,7 +100,11 @@ def _split(text: str, limit: int, head_share: float) -> tuple[str, str]:
     nl = tail.find("\n")
     if 0 <= nl < 400 and nl < len(tail) - 1:
         tail = tail[nl + 1:]
-    return head, tail
+    from fluid.codemode.truncate import safe_end, safe_start
+
+    cuts = len(head), len(text) - len(tail)
+    end, start = safe_end(text, cuts[0]), safe_start(text, cuts[1])
+    return text[:end], text[start:], (end, start) != cuts and text[start - 1] != "\n"
 
 
 def cut(
@@ -122,7 +128,7 @@ def cut(
     """
     if len(text) <= limit:
         return text
-    head, tail = _split(text, limit, head_share)
+    head, tail, mid_line = _split(text, limit, head_share)
     dropped = len(text) - len(head) - len(tail)
     caveat = f"; {note}" if note else ""
     path = write_spill(text, ctx=ctx, tool=tool) if ctx is not None else None
@@ -130,7 +136,7 @@ def cut(
         return f"{head}\n... [{dropped} chars truncated{caveat}] ...\n{tail}"
     total = text.count("\n") + (0 if text.endswith("\n") else 1)
     first = head.count("\n") + 1
-    last = total - tail.count("\n") - (0 if tail.endswith("\n") else 1)
+    last = total - tail.count("\n") - (0 if tail.endswith("\n") else 1) + mid_line
     span = f"lines {first:,}-{last:,} of {total:,}, " if last >= first else ""
     marker = (
         f"... [cut {span}{dropped:,} chars — {saved_as} saved to {path} "

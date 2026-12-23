@@ -12,7 +12,7 @@
  * refs (they only resolve against the page they were snapshotted from).
  */
 
-import type { Page, Locator, ConsoleMessage, Response, CDPSession, Dialog, Download } from "playwright-core";
+import type { Page, Frame, Locator, ConsoleMessage, Response, CDPSession, Dialog, Download } from "playwright-core";
 import { BrowserManager, BrowserRestartingError } from "./browser.js";
 import { RefRegistry, STALE_REF_REMEDY, isRefToken } from "./refs.js";
 import {
@@ -101,17 +101,12 @@ export interface AppliedViewport {
 /**
  * Current values of every password input in every frame (open shadow roots
  * included), for {@link maskSecretValues}. Best effort per frame: a frame that
- * is navigating or detached contributes nothing.
+ * is navigating, detached or stuck is listed without values.
  */
-export async function passwordValues(page: Page): Promise<string[]> {
-  let frames;
-  try {
-    frames = page.frames();
-  } catch {
-    return [];
-  }
-  const perFrame = await Promise.all(
-    frames.map((frame) =>
+export async function passwordValues(page: Page, timeoutMs = 2000): Promise<Map<Frame, string[] | undefined>> {
+  const read = new Map<Frame, string[] | undefined>();
+  await Promise.all(
+    page.frames().map((frame) =>
       raceWithTimeout(
         frame.evaluate(() => {
           const out: string[] = [];
@@ -126,12 +121,12 @@ export async function passwordValues(page: Page): Promise<string[]> {
           visit(document);
           return out;
         }),
-        2000,
+        timeoutMs,
         "password scan timed out",
-      ).catch(() => [] as string[]),
+      ).then((values) => read.set(frame, values), () => read.set(frame, undefined)),
     ),
   );
-  return perFrame.flat();
+  return read;
 }
 
 export function raceWithTimeout<T>(
@@ -151,6 +146,7 @@ export interface SnapshotResult {
   snapshot_id: number;
   refs: string[];
   truncated: boolean;
+  withheld?: true; // masking failed: `text` is a fixed message
 }
 
 export interface SettleResult {
@@ -768,6 +764,10 @@ export class Session {
     // fails verification instead of vouching for refs it never produced.
     const documentId = await this.currentDocumentId();
 
+    // Read around the snapshot: the page may change a password while it is taken.
+    // A password that is set and gone again between two equal reads is not seen.
+    const reading = passwordValues(page);
+    reading.catch(() => undefined); // handled where it is awaited, below
     let rawYaml: string;
     try {
       rawYaml = await scope.ariaSnapshot({ mode: "ai", boxes, timeout: 5000 });
@@ -791,18 +791,29 @@ export class Session {
       }
     }
 
-    // Only a snapshot that shows a textbox value can carry a password.
-    if (/^\s*- '?textbox\b.*: \S/m.test(rawYaml)) {
-      rawYaml = maskSecretValues(rawYaml, await passwordValues(page));
+    try {
+      const before = await reading;
+      const after = await passwordValues(page, [...before.values()].every(Boolean) ? undefined : 250); // wait for a stuck frame once
+      const known = (frame: Frame | null) => !!frame && !!before.get(frame) && JSON.stringify(before.get(frame)) === JSON.stringify(after.get(frame));
+      const readable = [...page.frames(), ...before.keys(), ...after.keys()].every(known) ? undefined : new Set<string>();
+      if (readable) {
+        const check = async (part: string, ref: string, frameOf: "contentFrame" | "ownerFrame") => {
+          const handle = await page.locator(RefRegistry.selectorFor(ref)).elementHandle({ timeout: 1000 }).catch(() => null);
+          if (known(await handle?.[frameOf]().catch(() => null) ?? null)) readable.add(part);
+          void handle?.dispose().catch(() => undefined);
+        };
+        if (scopeRef) await check("", scopeRef, "ownerFrame");
+        else if (known(page.mainFrame())) readable.add("");
+        await Promise.all([...rawYaml.matchAll(/^ *- '?iframe\b.*\[ref=(\w+)\]/gm)].map(([, ref]) => check(ref, ref, "contentFrame")));
+      }
+      rawYaml = maskSecretValues(rawYaml, [...after].flatMap(([frame, values]) => known(frame) && values || []), readable);
+      const { text, refs, truncated } = renderSnapshot(rawYaml, renderOpts);
+      return { text, snapshot_id: this.refs.registerSnapshot(refs, Boolean(scopeRef) && restored, documentId), refs, truncated };
+    } catch {
+      // The error may quote the page or a password, so it is dropped here. Refs from earlier snapshots stay registered.
+      const text = "listing_withheld: this page could not be checked for passwords, so its listing is not shown. Call browser_snapshot again, or use browser_screenshot.";
+      return { text, snapshot_id: this.refs.currentSnapshotId, refs: [], truncated: false, withheld: true };
     }
-    const rendered = renderSnapshot(rawYaml, renderOpts);
-    const snapshot_id = this.refs.registerSnapshot(rendered.refs, Boolean(scopeRef) && restored, documentId);
-    return {
-      text: rendered.text,
-      snapshot_id,
-      refs: rendered.refs,
-      truncated: rendered.truncated,
-    };
   }
 
   // ---- reader / eval helpers ------------------------------------------------

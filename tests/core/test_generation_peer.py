@@ -220,3 +220,28 @@ async def test_older_peer_text_rows_are_not_offered_for_another_operation(monkey
     # Its text rows still serve a text call, and a named model of any category.
     assert [c.source for c in await peer.catalog("video")] == ["fal", "chatgpt"]
     assert len(await peer.catalog("video", operation="image-to-video", model="fal-ai/t2v")) == 2
+
+
+@pytest.mark.parametrize("founder_is_current", [True, False])
+async def test_a_cap_refusal_names_the_worker_that_keeps_the_limit(monkeypatch, founder_is_current):
+    """The founder checked the cap, so its figures are given and the change is made there."""
+    from app.core.generation_resolver import DAILY_CAP_MESSAGE
+
+    me, founder = SimpleNamespace(device_id="b", founder_device_id="a"), SimpleNamespace(device_id="a", founder_device_id="a")
+    here = [me]
+    monkeypatch.setattr(peer.engine, "load_context", lambda: here[0])
+    monkeypatch.setattr(peer.runners, "find", lambda _: {"device_id": "a", "device_name": "worker-a", "online": True,
+                                                          "capabilities": {"generation": peer.WIRE_VERSION}})
+
+    async def call(worker, action, body, timeout):
+        assert (worker, action, body["operation"]) == ("a", peer.ACTION, "cap-refusal")
+        if not founder_is_current:
+            raise peer.control.ControlRefused("Unknown generation kind.")
+        here[0] = founder
+        return await peer.handle(body, "b")
+
+    monkeypatch.setattr(peer.control, "call", call)
+    text = await peer.cap_refusal("0.25")
+    assert text.endswith(" That limit is kept on the worker worker-a; change it there.")
+    assert "daily spending cap was reached" in text and "Limit per day in Settings > Usage > Spending" in text
+    assert ("estimated at $0.25" in text) if founder_is_current else text.startswith(DAILY_CAP_MESSAGE)

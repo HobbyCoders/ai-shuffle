@@ -44,6 +44,8 @@ import _audit_guard
 import truncate
 import vfs
 
+vfs.ResultRef.safe_end = staticmethod(truncate.safe_end)
+
 # The binary framing pipe (child stdin/stdout) is captured and redirected in
 # ``_main`` — see :func:`_framing`. It is deliberately NOT kept in a module
 # global: the pipe file objects, the ``_send``/``_read_frame`` closures and the
@@ -972,9 +974,10 @@ def _cap_value_repr(text: str) -> str:
     """
     if len(text) <= _STDOUT_CAP:
         return text
-    dropped = len(text) - _STDOUT_CAP
+    end = truncate.safe_end(text, _STDOUT_CAP)
+    dropped = len(text) - end
     return (
-        text[:_STDOUT_CAP]
+        text[:end]
         + f"…[value repr truncated: -{dropped} chars; the full value is "
         "bound to `_` — slice it instead of re-displaying it]"
     )

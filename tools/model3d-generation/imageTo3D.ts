@@ -29,6 +29,9 @@ import { registry } from '../providers/registry.js';
 import { parseModelParamsEnv } from '../providers/shared/fal-helpers.js';
 
 export interface ImageTo3DInput {
+  /** Model options the caller priced. Set, they replace the ones saved in the environment. */
+  extra_params?: Record<string, unknown>;
+
   /**
    * Path to the source image file.
    * Supported formats: JPEG, PNG, WebP.
@@ -183,7 +186,7 @@ export async function imageTo3D(input: ImageTo3DInput): Promise<ImageTo3DRespons
         image_path: input.image_path,
         topology: input.topology,
         target_polycount: input.target_polycount,
-        extra_params: parseModelParamsEnv('IMAGE_TO_3D_MODEL_PARAMS')
+        extra_params: input.extra_params ?? parseModelParamsEnv('IMAGE_TO_3D_MODEL_PARAMS')
       },
       { apiKey: falKey },
       falModel

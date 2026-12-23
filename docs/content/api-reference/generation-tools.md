@@ -342,8 +342,8 @@ call that the model rejects are refused with `reason: "invalid_request"`. When i
 price, an interactive run returns `choose` with `remembered_unpriced: true`,
 so the user re-picks a priced option. An unattended run never submits an
 unpriced remembered choice: it returns `status: "skipped"`,
-`reason: "stored_choice_unpriced"` and a report saying the saved choice has no
-known price and can be picked again in Settings > Default models.
+`reason: "stored_choice_unpriced"` and a report saying the model has no known
+price and where to pick another one.
 
 The resolver takes a trusted `RunContext`: `remembered_choice`, `job_choice`,
 `last_choice`, their per-kind maps `remembered_choices` and `last_choices`,
@@ -445,7 +445,9 @@ and it never accepts a receipt issued to an earlier interactive turn.
 
 Every result has a `price` object. USD amounts are decimal strings, not floats.
 `estimated` is not an invoice. `unknown` has null amounts, never zero. An unknown
-price returns `refused` with `reason: "price_unavailable"`, even when confirmed.
+price returns `refused` with `reason: "price_unavailable"`, even when confirmed;
+`error` says why the price is missing and where a priced model is chosen: for an
+unattended run that is a setting, or the job's own **Media generation** choice.
 Every failed or unknown-outcome submission, local or on a peer, says "Do not
 call again without the user's go-ahead." Expired unused receipts are deleted
 when the next one is issued.
@@ -455,6 +457,12 @@ when the next one is issued.
 A durable reservation applies the existing daily spending limit (Settings >
 Usage) before submission. Reservations remain counted after errors, cancellations or unknown
 outcomes, until the next day; they are conservative estimates, not invoices.
+A run that would pass the limit returns `reason: "daily_cap"`. Its `error` gives
+the estimate, what the day has used, when the limit resets (midnight in the
+owner's time zone) and the setting: **Limit per day** in **Settings > Usage >
+Spending**, on the founder when workers are networked. When a paired worker that
+holds the account refuses the run itself, the result is `status: "failed"`
+without that reason, and the same text is in `result.error`.
 Networked generation reserves on the network founder so two account-holding
 workers cannot independently spend the same generation budget. Spending by
 coordination chats and the work they start is included using the existing
@@ -511,5 +519,36 @@ unknown price. They also keep working through the Settings default and the
 native plan tools above. ChatGPT
 video and native audio/3D have no verified combinations.
 
-Editing and media-transform tools retain their existing handlers and their
-pinned model from the catalog.
+## Editing, animating and extending media
+
+`editImage`, `generateWithReference`, `imageToVideo`, `extendVideo`,
+`audioToAudio` and `imageTo3D` pass the same guard as generating: the USD 0.10
+threshold, your approval and the daily spending limit. They keep their own
+handlers and run the model the call names, else the one chosen in Settings >
+Default models. A remembered or last-used generation pick never changes it.
+
+- The price is fal's current rate for the endpoint the tool really calls, which
+  can be the edit or image-to-video version of the chosen model.
+- The call that is priced is the call that is sent. An argument the tool does
+  not take, or a length the model does not declare, is refused rather than
+  dropped. `imageToVideo` takes whole seconds; Kling runs 5 or 10, and the price
+  is for that length. `imageToVideo` and `extendVideo` also take
+  `negative_prompt`, which replaces a saved one.
+- Approval covers the contents of local source files. If one changes before the
+  run starts, the run is refused and must be priced again. For a web address,
+  approval covers the address only, not what it serves. Inline audio is shown as
+  a short hash.
+- The models chosen in Settings apply from your next message, also in a chat that
+  is already open.
+- A price that is not known behaves as it does for generating: refused, or run
+  once with your approval when fal bills by usage.
+- An unattended run uses only the model chosen in Settings and skips an edit
+  above the threshold or without a price. Your permission mode still applies, so
+  an unattended edit can also ask for permission first, as before.
+- A failed or cancelled edit stays counted until the next day.
+- Image edits set to your ChatGPT plan carry no charge, so they never ask for a
+  price and do not count toward the limit.
+
+Results use the generation envelope: `status`, `price` and `choice`, with the
+tool's own output in `result`. An edit on the ChatGPT plan returns the tool's
+output directly, without the envelope.

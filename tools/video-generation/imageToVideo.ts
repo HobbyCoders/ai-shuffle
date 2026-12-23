@@ -27,6 +27,9 @@ import { VideoResult, ProviderCredentials } from '../providers/types.js';
 import { parseModelParamsEnv } from '../providers/shared/fal-helpers.js';
 
 export interface ImageToVideoInput {
+  /** Model options the caller priced. Set, they replace the ones saved in the environment. */
+  extra_params?: Record<string, unknown>;
+
   /**
    * Path to the source image file to animate.
    * Supported formats: JPEG, PNG, GIF, WebP.
@@ -198,7 +201,7 @@ export async function imageToVideo(input: ImageToVideoInput): Promise<ImageToVid
         negative_prompt: input.negative_prompt,
         seed: input.seed,
         person_generation: input.person_generation,
-        extra_params: parseModelParamsEnv('I2V_MODEL_PARAMS')
+        extra_params: input.extra_params ?? parseModelParamsEnv('I2V_MODEL_PARAMS')
       },
       credentials,
       modelId

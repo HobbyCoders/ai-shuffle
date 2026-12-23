@@ -152,6 +152,49 @@ def windowed_read_pointer(
     )
 
 
+# ─── where a cut may fall ───────────────────────────────────────────────────
+
+# ``scheme://[user]:`` then the password, up to the last ``@`` before the host.
+# The same pattern as the app's scrubber (``app/core/scrub.py``), which reads
+# text only after it was cut; a test keeps the two equal.
+_URL_PASSWORD = re.compile(
+    r"(?<![A-Za-z0-9+.\-])"
+    r"([0-9+.\-]*[A-Za-z][A-Za-z0-9+.\-]*://[^\s:/?#@\"'<>\[\]{}\\^|]*:)"
+    r"[^\s/\"'<>\[\]{}\\^|]+"
+    r"(?=@)"
+)
+# How far each side of a cut is searched. A URL whose scheme or ``@`` lies
+# further away is not seen, and the cut stays where it was.
+CUT_WINDOW = 8192
+
+
+def _url_at(text: str, pos: int) -> re.Match[str] | None:
+    """The URL with a password that a cut at ``pos`` would split, or None."""
+    left, right = text[max(0, pos - CUT_WINDOW):max(0, pos)], text[pos:pos + CUT_WINDOW]
+    if not left or not right or left[-1].isspace() or right[0].isspace():
+        return None
+    # A URL holds no whitespace: only the unbroken run around the cut matters.
+    start = pos - len(left.rsplit(None, 1)[-1])
+    end = pos + len(right.split(None, 1)[0])
+    if text.find("@", pos, end) < 0 or text.find("://", start, end) < 0:
+        return None
+    urls = _URL_PASSWORD.finditer(text, start, end)
+    return next((m for m in urls if m.start() < pos <= m.end()), None)
+
+
+def safe_end(text: str, pos: int) -> int:
+    """Where to end a head cut at ``pos``: before a URL password it would split."""
+    url = _url_at(text, pos)
+    return min(pos, url.end(1)) if url else pos
+
+
+def safe_start(text: str, pos: int) -> int:
+    """Where to start a tail cut at ``pos``: after a URL password whose URL
+    would no longer be recognisable from ``pos`` on."""
+    url = _url_at(text, pos)
+    return url.end() if url and not _URL_PASSWORD.match(text[pos:url.end() + 1]) else pos
+
+
 # ─── cell stdout budget ──────────────────────────────────────────────────────
 
 DEFAULT_STDOUT_CAP = 8000  # chars of cell stdout that reach the model
@@ -193,9 +236,9 @@ def clip_part(text: str, limit: int = ERROR_PART_CAP) -> str:
         return text
     room = max(0, limit - len(f" …[-{len(text):,} chars]… "))
     head = room * 3 // 4
-    tail = room - head
-    marker = f" …[-{len(text) - head - tail:,} chars]… "
-    return f"{text[:head]}{marker}{text[len(text) - tail:]}"
+    start = safe_start(text, len(text) - (room - head))
+    head = safe_end(text, head)
+    return f"{text[:head]} …[-{start - head:,} chars]… {text[start:]}"
 
 
 def bound_error(text: str, summary: str, limit: int = ERROR_CAP) -> str:
@@ -204,12 +247,12 @@ def bound_error(text: str, summary: str, limit: int = ERROR_CAP) -> str:
     object, never parsed from ``text``), then head and a longer tail."""
     if len(text) <= limit:
         return text
-    head = limit // 4
-    tail = limit - head
+    head = safe_end(text, limit // 4)
+    start = safe_start(text, len(text) - (limit - limit // 4))
     lead = f"[the cell ended with: {summary}]\n" if summary else ""
     return (
-        f"{lead}{text[:head]}\n…[-{len(text) - head - tail:,} chars of the error]…\n"
-        f"{text[len(text) - tail:]}"
+        f"{lead}{text[:head]}\n…[-{start - head:,} chars of the error]…\n"
+        f"{text[start:]}"
     )
 
 
@@ -409,8 +452,8 @@ def fair_share_stdout(
         # A share big enough to split keeps the print's tail too: a printed
         # command result or log ends with its error or summary.
         tail_n = (room * 3) // 5 if room >= _SPLIT_MIN else 0
-        head = segment[: room - tail_n]
-        tail = segment[len(segment) - tail_n:] if tail_n else ""
+        head = segment[:safe_end(segment, room - tail_n)]
+        tail = segment[safe_start(segment, len(segment) - tail_n):] if tail_n else ""
         marker = _drop_marker(len(segment) - len(head) - len(tail))
         if tail:
             parts.append(head + marker + "\n" + tail)
@@ -477,6 +520,7 @@ def _head_and_tail(text: str, cap: int, cuts: list[tuple[int, int]]) -> tuple[st
     newline = text.rfind("\n", 0, head_end)
     if newline != -1 and head_end - (newline + 1) <= _SNAP_MAX:
         head_end = newline + 1
+    head_end, tail_start = safe_end(text, head_end), safe_start(text, tail_start)
 
     head, tail = text[:head_end], text[tail_start:]
     cuts.append((head_end, tail_start))

@@ -8,7 +8,10 @@ before sending them to the frontend via WebSocket.
 import logging
 from typing import Any, Optional
 
+from fluid.codemode.truncate import safe_end
+
 from app.core.config import settings
+from app.core.generation_operations import MEDIA_TOOLS
 
 logger = logging.getLogger(__name__)
 
@@ -19,10 +22,11 @@ MAX_DISPLAY_OUTPUT_SIZE = settings.max_display_output_chars
 # The chat parses the result of these tools as JSON and draws a choice,
 # confirmation or saved-choice card from it (frontend generationToolKind), so a
 # 2,000-character display cut leaves invalid JSON and no card (#1603). The
-# unified generation tools bound their own result (CHOOSE_RESULT_CHARS in
+# edit tools return the same envelope, which the chat reads their media from.
+# The unified generation tools bound their own result (CHOOSE_RESULT_CHARS in
 # app/mcp/ai_tools_sdk.py); this cap matches the event log's 64 KiB.
 CARD_RESULT_TOOLS = frozenset({
-    "generateImage", "generateVideo", "generateAudio", "textTo3D",  # ai_tools_sdk.UNIFIED_TOOL_KINDS
+    *MEDIA_TOOLS,
     "GenerateNativeImage", "GenerateNativeVideo",  # guarded native aliases, registered bare
 })
 CARD_RESULT_DISPLAY_SIZE = 65_536
@@ -188,6 +192,7 @@ def truncate_large_payload(
     # Convert to string for size checking
     content_str = str(content) if not isinstance(content, str) else content
     content_len = len(content_str)
+    display_size = safe_end(content_str, display_size)
 
     # If it's small enough, return as-is (truncated for display)
     if content_len <= max_size:

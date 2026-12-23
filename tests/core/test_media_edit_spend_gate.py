@@ -1,0 +1,647 @@
+"""Editing, animating, extending and transforming media passes the same price
+confirmation and daily cap as generating it.
+
+Each case drives the real path: the ai-tools server a session gets, registered
+as each engine registers it, called the way that engine calls a tool, with the
+real resolver, budget table and price code. Only fal's answers, the Node worker
+and the owner's permission prompt are fakes; nothing leaves the process.
+"""
+import asyncio
+import base64
+import json
+from dataclasses import replace
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from app.core import generation_budget, spending_limits
+from app.core.generation_operations import OPERATIONS
+from app.core.generation_resolver import RunContext, bind_turn_context, clear_turn_context
+from app.core.provider.fluid_tool_bridge import acp_bridge_deferred, register_recorded_sdk_servers
+from app.mcp import ai_tools_sdk as sdk
+from app.services import fal_pricing
+from app.services.fal_schema import ModelSchema, ParamField, schema_service
+from app.services.generation_sources import EDIT_TOOLS
+
+SID = "media-edit-gate"
+ALL_TOOLS = {key: True for row in sdk.TOOL_CONFIG_MAP.values() for key in row.get("config_keys", [row.get("config_key")])}
+ENGINES = ("native", "claude", "antigravity")
+
+# tool -> (call arguments, the setting that names its model, that model, its media field)
+EDITS = {
+    "editImage": ({"prompt": "add a hat", "image_path": "in.png"}, "IMAGE_EDIT_MODEL", "vendor/edit", "image_urls"),
+    "generateWithReference": ({"prompt": "same hero", "reference_images": ["in.png", "two.png"]},
+                              "IMAGE_EDIT_MODEL", "vendor/edit", "image_urls"),
+    "imageToVideo": ({"prompt": "it waves", "image_path": "in.png"}, "I2V_MODEL", "vendor/image-to-video", "image_url"),
+    "extendVideo": ({"video_path": "in.mp4"}, "VIDEO_MODEL", "vendor/extend", "video_url"),
+    "audioToAudio": ({"audio_path": "in.wav"}, "AUDIO_TO_AUDIO_MODEL", "vendor/remix", "audio_url"),
+    "imageTo3D": ({"image_path": "in.png"}, "IMAGE_TO_3D_MODEL", "vendor/mesh", "image_url"),
+}
+
+
+def model_schema(endpoint, *extra):
+    fields = [ParamField("prompt", is_primary_text=True)]
+    for name in ("image_url", "image_urls", "video_url", "audio_url"):
+        if name in {media for *_, model, media in EDITS.values() if model == endpoint} or endpoint not in {
+                model for *_, model, _ in EDITS.values()}:
+            fields.append(ParamField(name, type="array" if name.endswith("s") else "file", is_file=not name.endswith("s")))
+    return ModelSchema(endpoint, [*fields, *extra], "prompt")
+
+
+class Rig:
+    """One session's ai-tools server with fake fal answers."""
+
+    def __init__(self, monkeypatch, tmp_path):
+        self.monkeypatch, self.cwd = monkeypatch, tmp_path
+        self.sent = []           # what reached the provider process
+        self.reply = {"success": True, "image_url": "/api/generated-images/by-path?path=out.png", "file_path": "out.png"}
+        self.rate = {"unit_price": "0.04", "unit": "image", "currency": "USD"}
+        self.extra_fields = ()
+        self.asked = AsyncMock(return_value=None)
+        for *_, params in EDIT_TOOLS.values():  # the Node worker inherits the app's environment
+            monkeypatch.delenv(params or "FAL_KEY", raising=False)
+        for name in {name for _, names, *_ in EDIT_TOOLS.values() for name in names} | {"VIDEO_DURATION", "VIDEO_ASPECT_RATIO"}:
+            monkeypatch.delenv(name, raising=False)
+        for name in ("in.png", "two.png", "in.mp4", "in.wav"):
+            (tmp_path / name).write_bytes(b"x")
+
+        async def call(name, args, timeout=300):
+            self.sent.append((name, args))
+            if isinstance(self.reply, BaseException):
+                raise self.reply
+            return dict(self.reply)
+
+        async def rows(endpoints, key, *, fresh=False):
+            assert fresh, "an admitted price is fal's current rate"
+            return {e: self.rate and {**self.rate, "endpoint_id": e} for e in endpoints}
+
+        async def get_schema(endpoint, key=None, force=False):
+            return model_schema(endpoint, *self.extra_fields)
+
+        monkeypatch.setattr(sdk, "NodeWorker", lambda **kw: SimpleNamespace(call=call))
+        monkeypatch.setattr(fal_pricing.rates, "rows", rows)
+        monkeypatch.setattr(schema_service, "get_schema", get_schema)
+        monkeypatch.setattr("app.core.fal_credential.is_enabled", lambda: True)
+
+    def context(self, **kw):
+        return replace(RunContext(session_id=SID, unattended=False, owner=True, requires_active_turn=True,
+                                  turn_source="user", spend_prompt=self.asked), **kw)
+
+    def registry(self, context, env=None):
+        from fluid.tools.registry import ToolRegistry
+
+        server = sdk.create_ai_tools_server(ALL_TOOLS, "unused", tool_env={"FAL_KEY": "fake", **(env or {})},
+                                            tool_cwd=str(self.cwd), generation_context=context)
+        registry = ToolRegistry()
+        register_recorded_sdk_servers(registry, {"ai-tools": server})
+        return registry
+
+    async def call(self, tool, args=None, *, env=None, engine="native", context=None, bind=True):
+        from fluid.tools.mcp.bundled_server import _answer
+        from fluid.tools.registry import ToolCtx
+
+        given, setting, model, _ = EDITS[tool]
+        context = context or self.context()
+        registry = self.registry(context, {setting: model} if env is None else env)
+        if bind:
+            bind_turn_context(SimpleNamespace(aih_generation_context=context), session_id=SID)
+        name, args = f"mcp__ai-tools__{tool}", {**given, **(args or {})}
+        ctx = ToolCtx(cwd=str(self.cwd))
+        if engine == "native":
+            text = (await registry.dispatch(name, args, ctx)).text
+        elif engine == "claude":
+            text = (await _answer(registry, ctx, {"op": "call", "name": name, "arguments": args}))["text"]
+        else:
+            text = (await _answer(registry, ctx, {"op": "call", "name": "CallTool", "arguments": {"name": name, "input": args}},
+                                  call_through=acp_bridge_deferred()))["text"]
+        return json.loads(text[text.index("{"):text.rindex("}") + 1])
+
+
+@pytest.fixture
+def rig(monkeypatch, tmp_path):
+    yield Rig(monkeypatch, tmp_path)
+    from app.core.generation_resolver import turn_context
+
+    clear_turn_context(SID, expected=turn_context(SID))
+
+
+def spent():
+    return Decimal(str(spending_limits.status()["spent_today_usd"]))
+
+
+def test_every_media_tool_is_covered():
+    assert set(EDITS) == {tool for op in OPERATIONS.values() if not op.native for tool in op.tools}
+
+
+# ---- The two reported gaps, on every engine ----
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("tool", EDITS)
+async def test_an_edit_above_the_threshold_asks_first(rig, tool, engine):
+    rig.rate["unit_price"] = "0.25"
+    rig.asked.return_value = "Declined."
+    output = await rig.call(tool, engine=engine)
+    rig.asked.assert_awaited_once()
+    assert rig.sent == [], "the edit ran without the owner's approval"
+    assert output["status"] == "refused" and output["reason"] == "declined"
+    assert spent() == 0
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("tool", EDITS)
+async def test_an_edit_that_would_pass_the_daily_cap_does_not_run(rig, tool, engine):
+    assert generation_budget.reserve("19.99")
+    output = await rig.call(tool, engine=engine)
+    assert rig.sent == [], "the edit ran past the daily cap"
+    assert output["status"] == "refused" and output["reason"] == "daily_cap"
+
+
+# ---- The rest of the guard, unchanged from generating ----
+
+@pytest.mark.parametrize("tool", EDITS)
+async def test_an_approved_edit_runs_once_on_the_chosen_model(rig, tool):
+    rig.rate["unit_price"] = "0.25"
+    output = await rig.call(tool)
+    rig.asked.assert_awaited_once()
+    given, _, model, _ = EDITS[tool]
+    # One provider call, with the call's own arguments and the owner's model.
+    assert len(rig.sent) == 1 and rig.sent[0][0] == tool
+    assert {**given, "model": model}.items() <= rig.sent[0][1].items()
+    assert output["status"] == "completed" and output["choice"]["model"] == model
+    assert output["result"]["image_url"] and spent() == Decimal("0.25"), "reserved once, not twice"
+
+
+@pytest.mark.parametrize("tool", EDITS)
+async def test_a_cheap_edit_runs_without_asking(rig, tool):
+    output = await rig.call(tool)
+    assert output["status"] == "completed" and len(rig.sent) == 1 and spent() == Decimal("0.04")
+    rig.asked.assert_not_awaited()
+
+
+async def test_a_named_model_is_used_and_a_remembered_generation_pick_is_not(rig):
+    pick = {"image": {"source": "fal", "model": "vendor/text-to-image"}}
+    context = rig.context(remembered_choices=pick, last_choices=pick, job_choices=pick)
+    await rig.call("editImage", context=context)
+    await rig.call("editImage", {"model": "vendor/other-edit"}, context=context)
+    assert [args["model"] for _, args in rig.sent] == ["vendor/edit", "vendor/other-edit"]
+
+
+async def test_a_missing_source_is_refused_before_anyone_is_asked(rig):
+    rig.rate["unit_price"] = "0.25"
+    output = await rig.call("editImage", {"image_path": "gone.png"})
+    assert output["status"] == "refused" and "gone.png" in output["error"]
+    rig.asked.assert_not_awaited()
+    assert rig.sent == [] and spent() == 0
+
+
+async def test_a_price_raised_while_the_owner_decides_is_not_submitted(rig):
+    rig.rate["unit_price"] = "0.25"
+
+    async def approve(*_):
+        rig.rate["unit_price"] = "0.50"
+
+    output = await rig.call("editImage", context=rig.context(spend_prompt=approve))
+    assert output["reason"] == "price_changed" and rig.sent == [] and spent() == 0
+
+
+@pytest.mark.parametrize("unattended,reason", [(False, "price_unavailable"), (True, "stored_choice_unpriced")])
+async def test_an_edit_without_a_price_never_runs(rig, unattended, reason):
+    rig.rate = None
+    output = await rig.call("editImage", context=rig.context(unattended=unattended))
+    assert output["reason"] == reason and output["price"]["status"] == "unknown"
+    assert rig.sent == [] and spent() == 0
+
+
+async def test_an_edit_billed_by_usage_needs_the_owners_approval(rig):
+    rig.rate = {"unit_price": "0.001", "unit": "compute seconds", "currency": "USD"}
+    rig.asked.return_value = "Declined."
+    assert (await rig.call("imageTo3D"))["reason"] == "declined" and rig.sent == []
+    rig.asked.return_value = None
+    assert (await rig.call("imageTo3D"))["unpriced_approved"] is True and len(rig.sent) == 1
+
+
+async def test_without_a_prompt_an_edit_needs_the_receipt(rig):
+    rig.rate["unit_price"] = "0.25"
+    context = rig.context(spend_prompt=None)
+    first = await rig.call("editImage", context=context)
+    assert first["status"] == "needs-confirmation" and rig.sent == []
+    assert (await rig.call("editImage", {"confirmed": True}, context=context))["status"] == "needs-confirmation"
+    retry = first["retry"]
+    # The receipt is for the file it was issued for.
+    assert (await rig.call("editImage", {**retry, "image_path": "two.png"}, context=context))["status"] == "needs-confirmation"
+    assert rig.sent == [] and spent() == 0
+    again = await rig.call("editImage", context=context)
+    retry = {key: again["retry"][key] for key in ("model", "confirmed", "confirmation_token")}
+    assert (await rig.call("editImage", retry, context=context))["status"] == "completed"
+    assert (await rig.call("editImage", retry, context=context))["status"] == "needs-confirmation"
+    assert len(rig.sent) == 1
+
+
+# ---- Unattended and background turns ----
+
+@pytest.mark.parametrize("engine", ENGINES)
+async def test_an_unattended_edit_never_asks_and_stays_under_the_threshold(rig, engine):
+    context = rig.context(unattended=True, turn_source="automation", spend_prompt=None)
+    assert (await rig.call("imageToVideo", engine=engine, context=context))["status"] == "completed"
+    rig.rate["unit_price"] = "0.25"
+    output = await rig.call("imageToVideo", {"confirmed": True, "confirmation_token": "x" * 32}, engine=engine, context=context)
+    assert output["status"] == "skipped" and output["reason"] == "needs_confirmation"
+    assert "confirmation_token" not in output and len(rig.sent) == 1
+
+
+async def test_an_unattended_edit_runs_only_the_model_chosen_in_settings(rig):
+    context = rig.context(unattended=True, turn_source="wakeup", spend_prompt=None)
+    assert (await rig.call("editImage", {"model": "vendor/other"}, context=context))["reason"] == "named_choice_differs_from_stored"
+    none_saved = await rig.call("editImage", env={}, context=context)
+    assert none_saved["reason"] == "no_stored_choice" and "Settings" in none_saved["message"]
+    assert rig.sent == []
+
+
+async def test_an_edit_between_turns_is_skipped(rig):
+    output = await rig.call("editImage", bind=False)
+    assert output["reason"] == "no_active_turn" and rig.sent == []
+
+
+# ---- Failures, routing and the ChatGPT plan ----
+
+@pytest.mark.parametrize("reply", [{"success": False, "error": "boom"}, RuntimeError("worker died")])
+async def test_a_failed_edit_keeps_its_reservation_like_a_failed_generation(rig, reply):
+    # The provider may have billed it, so the day keeps counting it.
+    rig.reply = reply
+    output = await rig.call("editImage")
+    assert output["status"] == "failed" and "Do not call again" in output["result"]["error"]
+    assert spent() == Decimal("0.04") and len(rig.sent) == 1
+
+
+async def test_a_cancelled_edit_is_counted_once_and_blocks_nothing(rig):
+    rig.reply = asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        await rig.call("editImage")
+    assert spent() == Decimal("0.04")
+    rig.reply = {"success": True, "image_url": "/x"}
+    assert (await rig.call("editImage"))["status"] == "completed"
+
+
+@pytest.mark.parametrize("tool,configured,runs", [
+    ("generateWithReference", "fal-ai/flux-pro/kontext", "fal-ai/flux-pro/kontext/multi"),
+    ("editImage", "fal-ai/nano-banana-2", "fal-ai/nano-banana-2/edit"),
+    ("imageToVideo", "vendor/text-to-video", "vendor/image-to-video"),
+    ("imageTo3D", "vendor/text-to-3d", "vendor/image-to-3d"),
+])
+async def test_the_price_is_for_the_endpoint_the_tool_really_calls(rig, tool, configured, runs):
+    output = await rig.call(tool, env={EDITS[tool][1]: configured})
+    assert output["choice"]["model"] == runs and rig.sent[0][1]["model"] == runs
+
+
+async def test_an_unset_length_is_priced_at_the_models_default(rig):
+    rig.rate = {"unit_price": "0.01", "unit": "second", "currency": "USD"}
+    rig.extra_fields = (ParamField("duration", type="integer", default=5, minimum=3, maximum=15,
+                                   description="Duration of the video in seconds"),)
+    assert (await rig.call("extendVideo"))["price"]["total"] == "0.05"
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("tool", ["editImage", "generateWithReference"])
+async def test_an_edit_on_the_chatgpt_plan_is_free_and_never_asks(rig, monkeypatch, tool, engine):
+    from app.core.provider import subscription_images as sub
+
+    plan = AsyncMock(return_value={"content": [{"type": "text", "text": json.dumps({"success": True, "image_url": "/plan"})}]})
+    monkeypatch.setattr(sub, "run", plan)
+    rig.rate = None
+    assert generation_budget.reserve("20")  # nothing is left under the cap
+    output = await rig.call(tool, env={"IMAGE_EDIT_MODEL": sub.SUBSCRIPTION_IMAGE_MODEL}, engine=engine)
+    assert output["success"] is True and output["image_url"] == "/plan"
+    plan.assert_awaited_once()
+    rig.asked.assert_not_awaited()
+    assert rig.sent == [] and spent() == Decimal("20")
+
+
+# ---- One normalized request is both quoted and submitted ----
+
+KLING = "fal-ai/kling-video/v3/image-to-video"
+DURATION = ParamField("duration", type="string", default="5", description="Duration of the video in seconds")
+
+
+@pytest.mark.parametrize("given,total,sent", [({}, "0.60", 5), ({"duration": 3}, "0.60", 5), ({"duration": 7}, "1.20", 10),
+                                              ({"duration": "10"}, "1.20", 10), ({"duration": 6.0}, "1.20", 10)])
+async def test_the_length_quoted_is_the_length_submitted(rig, given, total, sent):
+    rig.rate = {"unit_price": "0.12", "unit": "second", "currency": "USD"}
+    rig.extra_fields = (DURATION, ParamField("aspect_ratio", default="16:9"))
+    output = await rig.call("imageToVideo", given, env={"I2V_MODEL": KLING})
+    assert Decimal(output["price"]["total"]) == Decimal(total) == spent()
+    assert rig.sent[0][1]["duration"] == sent == output["choice"]["options"]["duration"]
+
+
+@pytest.mark.parametrize("duration", [5.5, "5.5", 0, -5, True, "long", [5], float("nan")])
+async def test_a_length_that_is_not_whole_seconds_is_refused(rig, duration):
+    rig.extra_fields = (DURATION,)
+    output = await rig.call("imageToVideo", {"duration": duration}, env={"I2V_MODEL": KLING})
+    assert output["status"] == "refused" and "whole number of seconds" in output["error"]
+    rig.asked.assert_not_awaited()
+    assert rig.sent == [] and spent() == 0
+
+
+@pytest.mark.parametrize("tool,extra", [
+    ("imageToVideo", {"resolution": "1080p"}), ("imageToVideo", {"generate_audio": True}),
+    ("imageToVideo", {"extra_params": {"num_videos": 4}}), ("editImage", {"number_of_images": 4}),
+    ("editImage", {"image_size": "4K"}), ("generateWithReference", {"number_of_images": 4}),
+    ("extendVideo", {"duration": 15}), ("audioToAudio", {"extra_params": {"duration": 600}}),
+    ("imageTo3D", {"target_polycount": 300000}),
+])
+async def test_an_argument_the_quote_does_not_carry_is_refused(rig, tool, extra):
+    output = await rig.call(tool, extra)
+    assert output["status"] == "refused" and next(iter(extra)) in output["error"]
+    assert rig.sent == [] and spent() == 0
+
+
+async def test_a_length_the_model_does_not_declare_is_refused(rig):
+    output = await rig.call("imageToVideo", {"duration": 10})
+    assert output["status"] == "refused" and "duration" in output["error"] and rig.sent == []
+
+
+async def test_saved_options_are_quoted_and_only_the_quoted_ones_are_sent(rig):
+    rig.extra_fields = (ParamField("num_images", type="integer", default=1),)
+    env = {"IMAGE_EDIT_MODEL": "vendor/edit", "IMAGE_EDIT_MODEL_PARAMS": json.dumps({"num_images": 2, "undeclared": "4K"})}
+    output = await rig.call("editImage", env=env)
+    assert output["price"]["total"] == "0.08"
+    # Sent in the call, so the Node worker's own copy of the settings is not read.
+    assert rig.sent[0][1]["extra_params"] == {"num_images": 2}
+
+
+# ---- Approval is for the file's contents ----
+
+@pytest.mark.parametrize("tool,name", [("editImage", "in.png"), ("generateWithReference", "two.png"), ("extendVideo", "in.mp4"),
+                                       ("audioToAudio", "in.wav")])
+async def test_a_file_replaced_while_the_owner_decides_is_not_submitted(rig, tool, name):
+    rig.rate["unit_price"] = "0.25"
+
+    async def approve(*_):
+        (rig.cwd / name).write_bytes(b"other")
+
+    output = await rig.call(tool, context=rig.context(spend_prompt=approve))
+    assert output["status"] == "refused" and "changed" in output["error"] and name in output["error"]
+    assert rig.sent == [] and spent() == 0
+
+
+async def test_a_receipt_does_not_cover_a_replaced_file(rig):
+    rig.rate["unit_price"] = "0.25"
+    context = rig.context(spend_prompt=None)
+    first = await rig.call("editImage", context=context)
+    (rig.cwd / "in.png").write_bytes(b"other")
+    retry = first["retry"]
+    output = await rig.call("editImage", retry, context=context)
+    assert output["status"] == "refused" and "changed" in output["error"] and "in.png" in output["error"]
+    assert rig.sent == [] and spent() == 0
+
+
+async def test_a_file_replaced_at_the_last_moment_is_not_submitted(rig, monkeypatch):
+    real = generation_budget.reserve
+
+    def reserve(amount):
+        (rig.cwd / "in.png").write_bytes(b"other")
+        return real(amount)
+
+    monkeypatch.setattr(generation_budget, "reserve", reserve)
+    output = await rig.call("editImage")
+    assert output["status"] == "refused" and "changed" in output["error"] and rig.sent == []
+
+
+# ---- A warm session follows Settings ----
+
+@pytest.mark.parametrize("changed,reconnects", [
+    ({}, False), ({"i2v_model": "vendor/new-image-to-video"}, True), ({"video_duration": "10"}, True),
+])
+async def test_a_warm_session_is_rebuilt_when_the_media_settings_change(rig, monkeypatch, tmp_path, changed, reconnects):
+    from app.core import environment, fal_credential, query_options
+    from app.core.session_pool import SessionState, requires_reconnect
+
+    saved = {"i2v_model": "vendor/image-to-video"}
+    monkeypatch.setattr(environment.database, "get_system_setting", lambda name, *a: saved.get(name))
+    monkeypatch.setattr(fal_credential, "api_key", lambda *a: "fake")
+    monkeypatch.setattr(query_options, "get_security_instructions", lambda *a, **kw: "")
+    monkeypatch.setattr(query_options, "_ai_tools_available", lambda *a, **kw: True)
+    envs = []
+
+    def servers(**kw):
+        envs.append(kw["tool_env"])
+        return {}
+
+    monkeypatch.setattr(query_options, "_build_mcp_servers_dict_with_ai_tools", servers)
+    profile = {"id": "p", "config": {"model": "claude-sonnet-4-5", "cwd": str(tmp_path), "tools_preset": "claude_code"}}
+
+    def turn():
+        return query_options.build_options_from_profile(profile=profile)[0]
+
+    state = SessionState(adapter=SimpleNamespace(), connect_options=turn())
+    saved.update(changed)
+    second = turn()
+    assert requires_reconnect(state, second) is reconnects
+    assert "vendor/" not in second.aih_ai_tools_credential_fingerprint
+    # The pool keeps the first turn's tools unless it reconnects.
+    media = {k: v for k, v in envs[1 if reconnects else 0].items() if k.startswith(("I2V_", "VIDEO_"))}
+    rig.extra_fields = (ParamField("duration", type="integer", default=5),)
+    monkeypatch.setitem(EDITS, "imageToVideo", (EDITS["imageToVideo"][0], "I2V_MODEL", saved["i2v_model"], "image_url"))
+    await rig.call("imageToVideo", env=media)
+    assert rig.sent[0][1]["model"] == saved["i2v_model"]
+    assert rig.sent[0][1]["duration"] == int(saved.get("video_duration", 5))
+
+
+# ---- Only the endpoint that runs needs a schema ----
+
+@pytest.mark.parametrize("tool,configured,runs", [
+    ("imageToVideo", "vendor/text-to-video", "vendor/image-to-video"),
+    ("imageTo3D", "vendor/text-to-3d", "vendor/image-to-3d"),
+    ("editImage", "fal-ai/nano-banana-pro", "fal-ai/nano-banana-pro/edit"),
+    ("generateWithReference", "fal-ai/flux-pro/kontext", "fal-ai/flux-pro/kontext/multi"),
+])
+async def test_a_redirected_model_needs_no_schema_of_its_own(rig, monkeypatch, tool, configured, runs):
+    async def only_the_twin(endpoint, key=None, force=False):
+        return model_schema(endpoint) if endpoint == runs else None
+
+    monkeypatch.setattr(schema_service, "get_schema", only_the_twin)
+    output = await rig.call(tool, env={EDITS[tool][1]: configured})
+    assert output["status"] == "completed" and rig.sent[0][1]["model"] == runs
+
+
+# ---- Inline media stays out of every result ----
+
+INLINE = "data:audio/wav;base64," + base64.b64encode(bytes(range(256)) * 256).decode()  # 64 KiB of audio
+
+
+async def test_inline_audio_survives_the_display_cut(rig):
+    from app.core.query_streaming import truncate_large_payload
+
+    rig.reply = {"success": True, "audio_url": "/api/generated-audio/by-path?path=out.wav", "filename": "out.wav"}
+    output = await rig.call("audioToAudio", {"audio_path": INLINE})
+    assert rig.sent[0][1]["audio_path"] == INLINE
+    shown = truncate_large_payload([{"type": "text", "text": json.dumps(output, indent=2)}], tool_name="mcp__ai-tools__audioToAudio")
+    output["choice"]["worker"] = "worker-a"
+    assert len(shown) < 2000
+    # frontend/src/lib/utils/media.test.ts reads the player from this same result.
+    assert json.loads(shown)["result"] == output["result"]
+    assert output == json.loads((Path(__file__).parents[1] / "fixtures" / "media_edit_result.json").read_text())
+
+
+async def test_inline_audio_stays_out_of_the_approval_and_the_retry(rig):
+    rig.rate["unit_price"] = "0.25"
+    rig.asked.return_value = "Declined."
+    refused = await rig.call("audioToAudio", {"audio_path": INLINE})
+    _, candidate, _ = rig.asked.await_args.args
+    waiting = await rig.call("audioToAudio", {"audio_path": INLINE}, context=rig.context(spend_prompt=None))
+    assert waiting["status"] == "needs-confirmation"
+    for text in (json.dumps(refused), json.dumps(waiting), json.dumps(candidate.choice())):
+        assert "base64" not in text and "sha256:" in text and len(text) < 3000
+    retry = waiting["retry"]
+    other = await rig.call("audioToAudio", {"audio_path": INLINE + "AAAA", **retry}, context=rig.context(spend_prompt=None))
+    assert other["status"] == "needs-confirmation" and rig.sent == []
+
+
+# ---- What the agent is told ----
+
+@pytest.fixture
+def generating(rig, monkeypatch):
+    from app.services.fal_catalog import FalCatalogService
+    from app.services.generation_sources import Sources
+
+    rows = [SimpleNamespace(endpoint_id="vendor/picture", category="text-to-image", display_name="Picture", description="")]
+    monkeypatch.setattr(FalCatalogService, "is_stale", property(lambda self: False))
+    monkeypatch.setattr(FalCatalogService, "search", lambda self, **kw: rows)
+    monkeypatch.setattr(Sources, "fal_key", AsyncMock(return_value="fake"))
+    monkeypatch.setattr(spending_limits, "owner_timezone", lambda: (ZoneInfo("America/New_York"), "America/New_York"))
+    monkeypatch.setitem(EDITS, "generateImage", ({"prompt": "a hat", "source": "fal", "model": "vendor/picture"}, "IMAGE_MODEL",
+                                                "vendor/picture", "image_url"))
+    return rig
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("tool", ["editImage", "generateImage"])
+async def test_the_cap_refusal_says_the_price_the_setting_and_the_reset(generating, tool, engine):
+    assert generation_budget.reserve("19.99")
+    output = await generating.call(tool, engine=engine)
+    reset = spending_limits.day_window()[2].astimezone(ZoneInfo("America/New_York"))
+    assert output["reason"] == "daily_cap" and output["error"] == (
+        "Not started: the daily spending cap was reached. This run is estimated at $0.04, and $19.99 of today's $20.00 limit "
+        "is already spent or reserved. Nothing was submitted or charged. Tell the user they can wait for the reset at "
+        f"{reset:%Y-%m-%d %H:%M} (America/New_York), or change Limit per day in Settings > Usage > Spending. "
+        "Do not call again before then unless they say the limit was changed.")
+    assert generating.sent == []
+
+
+async def test_the_cap_refusal_of_an_unbounded_run_claims_no_estimate(generating):
+    generating.rate = {"unit_price": "0.02", "unit": "compute seconds", "currency": "USD"}
+    assert generation_budget.reserve("19.99")
+    output = await generating.call("imageTo3D")
+    assert output["reason"] == "daily_cap" and "This run's total is not known in advance" in output["error"]
+
+
+PIN = "Settings > Default models > Generation catalog > fal.ai models"
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("tool,where", [
+    ("generateImage", "Settings > Default models > Images"), ("editImage", f"{PIN} (pin one for image editing)"),
+    ("imageToVideo", f"{PIN} (pin one for image to video)"), ("extendVideo", None),
+])
+async def test_the_unpriced_refusal_says_why_and_where_to_choose(generating, tool, where, engine):
+    generating.rate = None
+    output = await generating.call(tool, engine=engine)
+    model = EDITS[tool][2]
+    choose = f"name one in the request, or choose one in {where}" if where else "name one in the request"
+    assert output["reason"] == "price_unavailable" and output["error"] == (
+        f"Not started: {model} has no known price (fal lists no price for this model), and nothing runs without one. "
+        f"Nothing was submitted or charged. Tell the user to use a model with a known price: {choose}.")
+    assert generating.sent == []
+
+
+@pytest.mark.parametrize("tool,where", [("editImage", PIN), ("extendVideo", None)])
+async def test_an_unattended_unpriced_edit_names_the_control_that_exists(generating, tool, where):
+    generating.rate = None
+    context = generating.context(unattended=True, turn_source="automation", spend_prompt=None)
+    message = (await generating.call(tool, context=context))["message"]
+    assert "has no known price" in message and "Nothing was submitted" in message
+    assert where in message if where else "Settings" not in message and "in a chat" in message
+
+
+# ---- A negative prompt still works ----
+
+NEGATIVE = ParamField("negative_prompt", type="string", default="low quality")
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("tool", ["imageToVideo", "extendVideo"])
+async def test_a_negative_prompt_is_approved_and_sent(rig, tool, engine):
+    rig.rate["unit_price"], rig.extra_fields = "0.25", (NEGATIVE,)
+    given, setting, model, _ = EDITS[tool]
+    env = {setting: model, "I2V_MODEL_PARAMS": json.dumps({"negative_prompt": "saved"})}
+    output = await rig.call(tool, {"negative_prompt": "blurry, watermark"}, engine=engine, env=env)
+    _, candidate, _ = rig.asked.await_args.args
+    assert output["status"] == "completed"
+    assert candidate.options["negative_prompt"] == output["choice"]["options"]["negative_prompt"] == "blurry, watermark"
+    assert rig.sent[0][1]["negative_prompt"] == "blurry, watermark"
+    assert "saved" not in json.dumps(rig.sent[0][1])
+
+
+async def test_a_saved_negative_prompt_is_used_when_the_call_has_none(rig):
+    rig.extra_fields = (NEGATIVE,)
+    env = {"I2V_MODEL": "vendor/image-to-video", "I2V_MODEL_PARAMS": json.dumps({"negative_prompt": "saved"})}
+    output = await rig.call("imageToVideo", env=env)
+    assert rig.sent[0][1]["extra_params"] == {"negative_prompt": "saved"}
+    assert output["choice"]["options"]["negative_prompt"] == "saved"
+
+
+# ---- Unattended advice can be followed ----
+
+@pytest.mark.parametrize("tool,where", [("editImage", PIN), ("extendVideo", None), ("generateImage", "Settings > Default models > Images")])
+async def test_an_unattended_run_is_not_told_to_name_a_model_in_the_request(generating, tool, where):
+    generating.rate = None
+    model = EDITS[tool][2]
+    stored = {"image": {"source": "fal", "model": model}} if tool == "generateImage" else {}
+    context = generating.context(unattended=True, turn_source="automation", spend_prompt=None, remembered_choices=stored)
+    output = await generating.call(tool, {"model": model}, context=context)
+    assert output["status"] == "refused" and output["reason"] == "price_unavailable"
+    assert "in the request" not in output["error"] and "has no known price" in output["error"]
+    assert where in output["error"] if where else "Settings" not in output["error"] and "in a chat" in output["error"]
+
+
+@pytest.mark.parametrize("unattended", [True, False])
+@pytest.mark.parametrize("named", [True, False])
+async def test_an_unpriced_job_choice_points_at_the_job(generating, unattended, named):
+    generating.rate = None
+    given = {"prompt": "a hat", **({"source": "fal", "model": "vendor/picture"} if named else {})}
+    generating.monkeypatch.setitem(EDITS, "generateImage", (given, *EDITS["generateImage"][1:]))
+    context = generating.context(unattended=unattended, turn_source="automation" if unattended else "user", spend_prompt=None,
+                                 job_choices={"image": {"source": "fal", "model": "vendor/picture"}})
+    output = await generating.call("generateImage", context=context)
+    assert output["status"] == "refused" and output["reason"] == "price_unavailable"
+    # An interactive call may name another model; an unattended job always runs its own.
+    assert ("in the request" in output["error"]) is not unattended
+    assert ("the job's Media generation settings (Automations)" in output["error"]) is (unattended or not named)
+    assert ("Settings > Default models" in output["error"]) is (named and not unattended)
+
+
+# ---- A source file that cannot be read ----
+
+@pytest.mark.parametrize("step", ["is_file", "open"])
+@pytest.mark.parametrize("late", [False, True])
+async def test_an_unreadable_source_file_is_refused(rig, monkeypatch, step, late):
+    rig.rate["unit_price"] = "0.25"
+    real = getattr(Path, step)
+
+    def denied(path, *args, **kw):
+        if path.name == "in.png":
+            raise PermissionError(13, "Permission denied")
+        return real(path, *args, **kw)
+
+    async def approve(*_):
+        monkeypatch.setattr(Path, step, denied)
+
+    if not late:
+        monkeypatch.setattr(Path, step, denied)
+    output = await rig.call("editImage", context=rig.context(spend_prompt=approve))
+    assert output["status"] == "refused" and output["reason"] == "invalid_request"
+    assert output["error"] == "Source file cannot be read: in.png"
+    assert rig.sent == [] and spent() == 0

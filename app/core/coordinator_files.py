@@ -8,6 +8,7 @@ import asyncio
 import re
 import time
 
+from fluid.codemode.truncate import safe_end
 from fluid.tools.registry import ToolOutcome
 from fluid.tools.builtins._util import compile_glob, PRUNE_DIRS
 from app.core.confined_files import list_confined, open_attachment
@@ -98,7 +99,7 @@ def _search(name, args):
                 continue
             for number, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), 1):
                 if regex.search(line):
-                    result.append(f"{target}:{number}:{line[:2000]}")
+                    result.append(f"{target}:{number}:{line[:safe_end(line, 2000)]}")
                     if len(result) == limit:
                         break
         except (OSError, ValueError):

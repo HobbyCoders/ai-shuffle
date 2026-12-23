@@ -1,0 +1,26 @@
+{
+  "status": "completed",
+  "success": true,
+  "price": {
+    "currency": "USD",
+    "unit": "item",
+    "amount": "0.04",
+    "total": "0.04",
+    "status": "estimated"
+  },
+  "choice": {
+    "source": "fal",
+    "account": "fal-ai",
+    "worker": "worker-a",
+    "model": "vendor/remix",
+    "options": {
+      "audio_path": "inline audio sha256:1e22e87d968030e6b6406c7d73887a12"
+    }
+  },
+  "result": {
+    "success": true,
+    "audio_url": "/api/generated-audio/by-path?path=out.wav",
+    "filename": "out.wav",
+    "worker": "local"
+  }
+}
