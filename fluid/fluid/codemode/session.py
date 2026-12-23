@@ -781,6 +781,11 @@ class CodeModeSession:
             parts.append(result.stdout.rstrip("\n"))
         spill_note = _spill_cell_stdout(
             result.stdout_full, getattr(loop, "ctx", None), result.stdout_total)
+        if result.stdout_failure_line:
+            hint = "The cut part has lines that look like failures"
+            if spill_note and result.stdout_failure_line > 0:
+                hint += f"; the first is at line {result.stdout_failure_line} of the saved file"
+            spill_note = f"{spill_note[:-1]}. {hint}.]" if spill_note else f"[{hint}.]"
         if spill_note:
             parts.append(spill_note)
         if result.value_repr:

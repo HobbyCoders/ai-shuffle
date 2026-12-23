@@ -543,6 +543,7 @@ class SubprocessKernel:
                     host_calls=host_calls,
                     stdout_full=printed.get("stdout_full") or "",
                     stdout_total=int(printed.get("stdout_total") or 0),
+                    stdout_failure_line=int(printed.get("stdout_failure_line") or 0),
                 )
             except (asyncio.IncompleteReadError, ConnectionError):
                 proc = self._proc
@@ -599,6 +600,7 @@ class SubprocessKernel:
                     notes=notes,
                     stdout_full=frame.get("stdout_full") or "",
                     stdout_total=int(frame.get("stdout_total") or 0),
+                    stdout_failure_line=int(frame.get("stdout_failure_line") or 0),
                     error_full=frame.get("error_full") or "",
                     error_summary=frame.get("error_summary") or "",
                 )

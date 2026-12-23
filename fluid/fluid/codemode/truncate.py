@@ -268,6 +268,42 @@ def bounded_full_stdout(text: str, limit: int = FULL_STDOUT_MAX, *, what: str = 
     return f"{text[:half]}\n…[{dropped:,} chars of {what} not kept]…\n{text[-half:]}"
 
 
+# How tools report a failure. Each branch starts with a plain letter, so a search
+# skips fast to the few places one can start; a colour code may stand around it.
+_FAILURE_RE = re.compile(
+    r"F(?<![A-Z_]F)(?:AIL(?:ED|URES?)?|ATAL)\b|P(?<![A-Z_]P)ANIC\b|E(?<![A-Z_]E)RRORS?\b"
+    r"|rror(?:\[\w{1,12}\]| [A-Z]{1,6}\d{1,6})?(?:\x1b\[[\d;]{0,12}m){0,3}: |error  |xception: "
+    r"|f(?<=\d f)(?<!\D0 f)ail(?:ed|ures?)\b|e(?<=\d e)(?<!\D0 e)rrors?\b|fatal: |panic: "
+    r"|npm (?:ERR!|error) |not ok \d|\*\*\* \[|AssertionError\b|Traceback \(most recent call last\)"
+    r"|Segmentation fault|command not found|\u2715|\u2716|\u2717|\u2718"
+)
+_FAILURE_REACH = 80  # chars, more than the longest match
+# A longer text is not searched: the time comes out of the cell's own, and a cell
+# that runs over loses the kernel. This much takes 0.05 s, at worst 0.2 s.
+_FAILURE_SCAN_MAX = 4 * 1024 * 1024
+
+
+def failure_line(text: str, cuts: Sequence[tuple[int, int]], saved: str) -> int:
+    """The line of the first text in ``cuts`` that looks like a failure, as Read
+    numbers the lines of ``saved`` (:func:`bounded_full_stdout` of ``text``); -1
+    when ``saved`` lacks it or holds only a part, 0 when there is none."""
+    half = FULL_STDOUT_MAX // 2
+    for start, end in cuts if len(text) <= _FAILURE_SCAN_MAX else ():
+        near = _FAILURE_RE.finditer(text, max(0, start - _FAILURE_REACH), end + _FAILURE_REACH)
+        hit = next((hit for hit in near if hit.end() > start), None)
+        if hit and hit.start() < end:
+            at = hit.start()
+            if len(text) > FULL_STDOUT_MAX and hit.end() > half:
+                # Past the saved head: the line must begin in the saved tail.
+                tail = len(text) - half
+                if max(text.rfind("\n", tail - 1, at), text.rfind("\r", tail - 1, at)) < 0:
+                    return -1
+                at -= len(text) - len(saved)
+            before = saved[:at].replace("\r\n", "\n")
+            return before.count("\n") + before.count("\r") + 1
+    return 0
+
+
 _NAMED_DROPS = 2  # how many of the heaviest drops the notice names
 # How many kernel handles the notice names. Refs are created for every result
 # of a truncated cell (see ``SPILL_MIN``), so the list has to be able to name
@@ -344,6 +380,7 @@ def fair_share_stdout(
     cap: int = DEFAULT_STDOUT_CAP,
     *,
     refs: Sequence[tuple] = (),
+    cuts: list[tuple[int, int]] | None = None,
 ) -> str:
     """Fit a cell's prints into ``cap`` chars, fairly, and name the damage.
 
@@ -368,6 +405,8 @@ def fair_share_stdout(
     lines verbatim with a single counted marker for the lines between; see
     :func:`_head_and_tail`.
 
+    The spans of the joined text left out are added to ``cuts``.
+
     Markers are paid for out of their own segment's share, so the returned
     payload never exceeds ``cap`` (the closing notice is metadata on top).
     """
@@ -375,6 +414,7 @@ def fair_share_stdout(
     if total <= cap or not segments:
         return "".join(segments)
     cap = max(cap, 0)
+    cuts = [] if cuts is None else cuts
 
     # Max-min fair share: hand out the budget shortest-first, redistributing
     # every unused char to the segments still waiting.
@@ -396,7 +436,7 @@ def fair_share_stdout(
         if keep[index] < len(segment)
     }
     if any(keep[i] - r < _FAIR_MIN_ROOM for i, r in reserves.items()):
-        payload, kept_chars, cut_lines = _head_and_tail("".join(segments), cap)
+        payload, kept_chars, cut_lines = _head_and_tail("".join(segments), cap, cuts)
         notice = (
             f"…[stdout truncated: kept {kept_chars} of {total} chars across "
             f"{len(segments)} {plural} — one cell's stdout budget is {cap:,} "
@@ -428,6 +468,8 @@ def fair_share_stdout(
             parts.append(head + marker + "\n")
         kept_chars += len(head) + len(tail)
         drops.append((index + 1, len(segment) - len(head) - len(tail)))
+        before = sum(len(s) for s in segments[:index])
+        cuts.append((before + len(head), before + len(segment) - len(tail)))
 
     heaviest = sorted(drops, key=lambda d: -d[1])[:_NAMED_DROPS]
     named = ", ".join(f"print {n} (-{d})" for n, d in heaviest)
@@ -443,7 +485,7 @@ def _lines_cut_marker(lines: int, chars: int) -> str:
     return f"…[{lines:,} lines cut, {chars:,} chars]…\n"
 
 
-def _head_and_tail(text: str, cap: int) -> tuple[str, int, int]:
+def _head_and_tail(text: str, cap: int, cuts: list[tuple[int, int]]) -> tuple[str, int, int]:
     """``text``'s first and last lines verbatim inside ``cap`` chars, with one
     counted marker for the lines between them.
 
@@ -488,6 +530,7 @@ def _head_and_tail(text: str, cap: int) -> tuple[str, int, int]:
     head_end, tail_start = safe_end(text, head_end), safe_start(text, tail_start)
 
     head, tail = text[:head_end], text[tail_start:]
+    cuts.append((head_end, tail_start))
     # Lines wholly inside the head end with a newline before head_end; lines
     # wholly inside the tail start just after a newline at tail_start - 1 or
     # later (a final newline starts no line).
