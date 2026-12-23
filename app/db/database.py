@@ -1781,10 +1781,9 @@ def _run_column_migrations(cursor: Any) -> None:
             )
         """)
         migrations_applied.append("session_events")
-    cursor.execute(
-        "CREATE INDEX IF NOT EXISTS idx_session_events_session_seq "
-        "ON session_events(session_id, seq)"
-    )
+    # UNIQUE (session_id, seq) already keeps this index: a second copy only cost space
+    # and a write per event.
+    cursor.execute("DROP INDEX IF EXISTS idx_session_events_session_seq")
     # Bound lifecycle lookups independently of the number of events in a live
     # turn. The migration fingerprint adds this once on existing databases.
     cursor.execute(
