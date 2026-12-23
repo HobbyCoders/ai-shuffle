@@ -1200,9 +1200,11 @@ def get_event_db(*, progress: bool = False) -> Iterator[_PgDictConnection]:
     The commit itself never waits for the disk. Unless the transaction is only
     streaming ``progress`` (see :func:`skip_flush_wait`), leaving this block then
     waits for a flush shared with every other writer, after the slot and the
-    connection went back.
+    connection went back. ``after_commit`` callbacks run before that wait: the rows
+    are visible then, not yet safe.
     """
     ticket = object()
+    written_in = None
     with _event_pressure_lock:
         _event_waiting[ticket] = time.monotonic()
     acquired = False
@@ -1218,6 +1220,7 @@ def get_event_db(*, progress: bool = False) -> Iterator[_PgDictConnection]:
             with _event_pressure_lock:
                 _event_connections[ticket] = id(getattr(conn, "_conn", conn))
             skip_flush_wait(conn)
+            written_in = crash_marker.generation(conn)
             yield conn
     finally:
         with _event_pressure_lock:
@@ -1226,21 +1229,24 @@ def get_event_db(*, progress: bool = False) -> Iterator[_PgDictConnection]:
             _event_connections.pop(ticket, None)
         if acquired:
             _event_write_slots.release()
-    if not progress:
-        _shared_flush.wait()
+    if not progress and _shared_flush.wait() != written_in:
+        # The server crashed and recovered in between: the flush cannot vouch for us.
+        raise psycopg2.OperationalError("database restarted before the commit was on disk; outcome may be unknown")
 
 
-def _flush_log() -> None:
+def _flush_log() -> Optional[str]:
     """Put everything committed so far on disk: a commit that waits, with one record.
 
     Every waiting writer depends on it and only one runs at a time, so it may use a
-    reserved slot instead of queueing behind a full pool.
+    reserved slot instead of queueing behind a full pool. Returns the server
+    generation it ran in.
     """
     token = _lease_checkout.set(True)
     try:
         with get_turn_db() as conn:
             if isinstance(getattr(conn, "_conn", conn), psycopg2.extensions.connection):  # not a test double
                 conn.cursor().execute("SELECT pg_logical_emit_message(true, 'flush', '')")
+            return crash_marker.generation(conn)
     finally:
         _lease_checkout.reset(token)
 

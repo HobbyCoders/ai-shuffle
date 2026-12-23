@@ -21,8 +21,8 @@ def flushed(monkeypatch):
     count = []
 
     def flush():
-        base._flush_log()
         count.append(1)
+        return base._flush_log()
 
     monkeypatch.setattr(base, "_shared_flush", SharedFlush(flush))
 

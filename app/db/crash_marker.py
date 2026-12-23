@@ -10,17 +10,23 @@ The marker is a row in an UNLOGGED table. PostgreSQL keeps it across a clean sto
 and empties the table during crash recovery, so a table without its row means
 exactly this. Every connection dies with the server, so checking each new one comes
 before any new sequence number is given out.
+
+The row also names the server's current life: its ``generation`` changes with every
+crash and with nothing else. A connection belongs to one for as long as it exists.
 """
 from __future__ import annotations
 
 import logging
-from typing import Any
+import weakref
+from typing import Any, MutableMapping, Optional
 
 import psycopg2.extensions
 
 from app.db.commit_deadline import bounded_commit
 
 logger = logging.getLogger(__name__)
+_generations: MutableMapping[Any, str] = weakref.WeakKeyDictionary()
+_NEW_ROW = "INSERT INTO crash_marker (id, generation) VALUES (1, gen_random_uuid()::text)"
 
 
 def install(conn: Any) -> None:
@@ -34,8 +40,23 @@ def install(conn: Any) -> None:
     cur = conn.cursor()
     cur.execute("SELECT to_regclass('crash_marker') IS NULL AS missing")
     if cur.fetchone()["missing"]:
-        cur.execute("CREATE UNLOGGED TABLE crash_marker (id INTEGER PRIMARY KEY)")
-        cur.execute("INSERT INTO crash_marker (id) VALUES (1)")
+        cur.execute("CREATE UNLOGGED TABLE crash_marker (id INTEGER PRIMARY KEY, generation TEXT NOT NULL)")
+        cur.execute(_NEW_ROW)
+
+
+def generation(conn: Any) -> Optional[str]:
+    """Which life of the server this connection belongs to; None before the marker exists."""
+    raw = getattr(conn, "_conn", conn)
+    if not isinstance(raw, psycopg2.extensions.connection):  # unit-test doubles
+        return None
+    known = _generations.get(raw)
+    if known is None:  # opened before install(): ask once
+        with raw.cursor(cursor_factory=psycopg2.extensions.cursor) as cur:
+            cur.execute("SELECT to_regclass('crash_marker')")
+            if cur.fetchone()[0] is not None:
+                cur.execute("SELECT generation FROM crash_marker WHERE id = 1")
+                known = _generations[raw] = cur.fetchone()[0]
+    return known
 
 
 def check(conn: Any) -> None:
@@ -49,12 +70,13 @@ def check(conn: Any) -> None:
         cur.execute("SELECT to_regclass('crash_marker')")
         if cur.fetchone()[0] is not None:
             # A second connection waits here until the first one's update commits.
-            cur.execute("INSERT INTO crash_marker (id) VALUES (1) ON CONFLICT DO NOTHING")
+            cur.execute(_NEW_ROW + " ON CONFLICT DO NOTHING")
             if cur.rowcount:
                 cur.execute("UPDATE session_event_counters SET rewrite_token = "
                             "left(md5(random()::text || session_id), 12)")
                 logger.warning("PostgreSQL recovered from a crash: open chats reload their history "
                                "(%d logs)", cur.rowcount)
+            generation(conn)
     # The pool's lock is held here, so a stalled disk must not hold this for ever.
     with bounded_commit(conn):
         conn.commit()

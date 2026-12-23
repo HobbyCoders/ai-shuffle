@@ -9,7 +9,7 @@ write at once, each waits for at most the flush under way and the one after it.
 from __future__ import annotations
 
 import threading
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 import psycopg2
 
@@ -18,17 +18,19 @@ class _Flush:
     def __init__(self) -> None:
         self.done = threading.Event()
         self.error: Optional[BaseException] = None
+        self.result: Any = None
 
 
 class SharedFlush:
-    def __init__(self, flush: Callable[[], None]) -> None:
+    def __init__(self, flush: Callable[[], Any]) -> None:
         self._flush = flush
         self._running = threading.Lock()
         self._lock = threading.Lock()
         self._next: Optional[_Flush] = None  # not started: covers whoever joins it
 
-    def wait(self) -> None:
-        """Return once everything the caller committed before this is on disk.
+    def wait(self) -> Any:
+        """Return once everything the caller committed before this is on disk, with what the
+        flush returned.
 
         Any failure means the caller's commit may or may not survive a crash, which
         is what a lost connection during COMMIT means, so it is reported as one.
@@ -43,7 +45,7 @@ class SharedFlush:
                 with self._running:
                     with self._lock:
                         self._next = None  # from here on it covers nobody new
-                    self._flush()
+                    mine.result = self._flush()
             except BaseException as exc:
                 mine.error = exc
                 if not isinstance(exc, Exception):
@@ -54,3 +56,4 @@ class SharedFlush:
             mine.done.wait()
         if mine.error is not None:
             raise psycopg2.OperationalError("commit was not confirmed on disk; outcome may be unknown") from mine.error
+        return mine.result
