@@ -5,6 +5,7 @@ High-quality examples that demonstrate what good agent and subagent
 configurations look like, used to guide the generation AI.
 """
 
+import json
 from typing import List, Dict, Any
 
 # ============================================================================
@@ -366,8 +367,9 @@ When reviewing code:
 4. Ensure tests cover the changes adequately
 
 Always provide actionable feedback with code examples.''',
-            "allowed_tools": None,
-            "disallowed_tools": ["Write", "Edit", "Bash"],  # Read-only for review
+            # An allow-list: blocking Write, Edit and Bash leaves Monitor, which runs commands
+            "allowed_tools": ["Read", "Grep", "Glob"],
+            "disallowed_tools": None,
             "enabled_agents": None,
             "agent_invoke_mode": None,
             "memory": None,
@@ -519,8 +521,8 @@ def get_profile_examples_text() -> str:
   "model": "{output["model"]}",
   "permission_mode": "{output["permission_mode"]}",
   "system_prompt_content": {"<custom prompt>" if output.get("system_prompt_content") else "null"},
-  "allowed_tools": {output.get("allowed_tools") or "null"},
-  "disallowed_tools": {output.get("disallowed_tools") or "null"},
+  "allowed_tools": {json.dumps(output.get("allowed_tools"))},
+  "disallowed_tools": {json.dumps(output.get("disallowed_tools"))},
   "ai_tools": {output.get("ai_tools") or "null"}
 }}
 ```
