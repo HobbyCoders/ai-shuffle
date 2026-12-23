@@ -855,18 +855,20 @@ def serving_idle_budget_seconds() -> int:
 
 
 def session_idle_seconds(session_id: Optional[str]) -> Optional[float]:
-    """Seconds since this session was last touched, or None if unknowable.
+    """Seconds since this session was last in use, or None if unknowable.
 
-    ``sessions.updated_at`` is the cheapest honest "is anyone home": every turn
-    boundary and stats write moves it, and a session whose wake died stops
-    moving it entirely. None (unknown) always means "leave the task alone".
+    A session with a live turn is in use, however long that turn runs:
+    ``sessions.updated_at`` does not move during a turn (#2358). Otherwise idle
+    time counts from the later of that stamp and the end of the last turn. A
+    session whose wake died moves neither. None (unknown) always means "leave
+    the task alone".
     """
     if not session_id:
         return None
     try:
         from datetime import datetime, timezone
 
-        from app.db import database
+        from app.db import database, turns
 
         stamp = (database.get_session(session_id) or {}).get("updated_at")
         if stamp is None:
@@ -878,6 +880,11 @@ def session_idle_seconds(session_id: Optional[str]) -> Optional[float]:
         )
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=timezone.utc)
+        live, last_ended = turns.session_turn_activity(session_id)
+        if live:
+            return 0.0
+        if last_ended is not None:
+            parsed = max(parsed, last_ended)
         return max(0.0, (datetime.now(timezone.utc) - parsed).total_seconds())
     except Exception:  # noqa: BLE001 — an unreadable row is simply unknown
         logger.debug("monitor_spawn: session idle read failed", exc_info=True)

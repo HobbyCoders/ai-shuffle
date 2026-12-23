@@ -877,10 +877,10 @@ class Settings(BaseSettings):
     # Idle bound for a SERVING Monitor task (``serves``). Those are exempt from
     # the command budget by design — they are meant to stay up — so without this
     # a server outlives a session whose wake died. The bound is on the
-    # SESSION, not the process: while the session that started it keeps being
-    # touched, the server is never disturbed. Past this many seconds with no
-    # activity on that session, the process is stopped and the completion says
-    # why. 0 disables. Env: MONITOR_SERVING_IDLE_SECONDS.
+    # SESSION, not the process: while the session that started it has a running
+    # turn or keeps being touched, the server is never disturbed. Past this many
+    # seconds with neither, the process is stopped and the completion says why.
+    # 0 disables. Env: MONITOR_SERVING_IDLE_SECONDS.
     # PR 2: migrate this area-owned legacy behaviour field.
     monitor_serving_idle_seconds: int = 3600  # 60 minutes
 
