@@ -29,7 +29,8 @@
 	import { observeSessionRows, proseQuestionDismissals, proseQuestionSessions } from '$lib/stores/session/prose-questions';
 	import { openProseSetAside, waitingProseSessions } from '$lib/stores/session/prose-waits';
 	import { vaultPending } from '$lib/stores/vault';
-	import { needsYouCount as countNeedsYou, openSessionNeeds, sessionNeedsInput, attentionTitle } from './session-card-data';
+	import { needsYouCount as countNeedsYou, isVisibleSidebarSession, openSessionNeeds, sessionNeedsInput, attentionTitle } from './session-card-data';
+	import { agentNeedsYou } from './sidebar/agent-row';
 	import { chatPreferences } from '$lib/stores/chatPreferences.svelte';
 	import { appMode } from '$lib/stores/sessionMode.svelte';
 	import { recoveringOpening, keepOpening, finishOpening, pendingOpening } from '$lib/stores/session/worktree-opening';
@@ -633,17 +634,28 @@
 		!!openId && proseWaits.has(openId),
 		openProseSetAside($proseQuestionDismissals, openId, $activeSession?.messages)
 	));
+	const openInput = (id: string) => sessionNeedsInput(id === openId, openNeeds, groupToolCalls && proseWaits.has(id));
+	// The owner's agent counts once while its pinned row says "Needs you", as in
+	// the Chats badge, whatever is waiting there: a card, an action, a post.
+	const agent = $derived($isAdmin ? ownerAgent.current : null);
+	const agentChatId = $derived(agent?.conversation_session_id ?? null);
+	const agentNeeds = $derived.by(() => {
+		if (!agent || !agentChatId) return false;
+		const session = $sessions.find((s) => s.id === agentChatId && isVisibleSidebarSession(s, null));
+		return agentNeedsYou(agent, session ? {
+			session,
+			attention: $backgroundPermissions.get(session.id) ?? null,
+			vault: ($vaultPending.get(session.id) ?? 0) > 0,
+			open: openInput(session.id)
+		} : null);
+	});
 	const needsYouCount = $derived(
-		$sessions.reduce((total, s) => total + (s.hidden ? 0 : countNeedsYou(
+		$sessions.reduce((total, s) => total + (s.hidden || s.id === agentChatId ? 0 : countNeedsYou(
 			s,
 			$backgroundPermissions.get(s.id),
 			$vaultPending.get(s.id),
-			sessionNeedsInput(
-				s.id === openId,
-				openNeeds,
-				groupToolCalls && proseWaits.has(s.id)
-			)
-		)), 0)
+			openInput(s.id)
+		)), agentNeeds ? 1 : 0)
 	);
 </script>
 

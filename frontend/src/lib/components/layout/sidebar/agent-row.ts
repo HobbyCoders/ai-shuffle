@@ -15,7 +15,8 @@
  * asked, its own NotifyDevices request). A typed question is not one
  * ($lib/stores/session/prose-waits).
  */
-import type { SessionCardStatus } from '../session-card-data';
+import type { Session } from '$lib/api/client';
+import { deriveStatus, type OpenSessionNeeds, type SessionCardStatus } from '../session-card-data';
 
 export type AgentRowKind = 'idle' | 'working' | 'quiet' | 'needs' | 'offline';
 
@@ -37,8 +38,10 @@ const LABELS: Record<AgentRowKind, string> = {
 const LIVE: ReadonlySet<SessionCardStatus> = new Set(['working', 'queued', 'parked']);
 const NEEDS: ReadonlySet<SessionCardStatus> = new Set(['needs_permission', 'has_question']);
 
+type AgentStatus = { status?: string | null; waiting_count?: number | null; needs_reply?: boolean | null };
+
 export function agentRowState(
-	agent: { status?: string | null; waiting_count?: number | null; needs_reply?: boolean | null },
+	agent: AgentStatus,
 	conversation: SessionCardStatus | null | undefined
 ): AgentRowState {
 	const count = Number(agent.waiting_count);
@@ -52,4 +55,31 @@ export function agentRowState(
 	else if (agent.status === 'working' || agent.status === 'quiet') kind = agent.status;
 	else kind = 'idle';
 	return { kind, label: LABELS[kind], waiting };
+}
+
+/** What the conversation shows that can make the row say "Needs you". */
+export interface AgentConversationNeeds {
+	session: Pick<Session, 'is_remote' | 'remote_runtime_state'>;
+	attention: { count: number; kind: 'permission' | 'question' } | null;
+	vault: boolean;
+	open: OpenSessionNeeds | null;
+}
+
+/**
+ * Whether the row says "Needs you", for the tab title: the page has no rows
+ * to read a status from (on the phone the sidebar mounts only while its drawer
+ * is open). `conversation` is null when the chat is not in the list. The rest
+ * of what a row's status is derived from (a run, a pull request, a failure)
+ * only tells the other states apart.
+ */
+export function agentNeedsYou(agent: AgentStatus, conversation: AgentConversationNeeds | null): boolean {
+	const status = conversation && deriveStatus({
+		remoteRuntimeState: conversation.session.is_remote ? conversation.session.remote_runtime_state ?? 'unknown' : null,
+		streaming: false,
+		attention: conversation.attention,
+		vault: conversation.vault,
+		isActive: true,
+		open: conversation.open
+	});
+	return agentRowState(agent, status).kind === 'needs';
 }

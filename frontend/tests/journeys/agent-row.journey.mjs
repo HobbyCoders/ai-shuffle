@@ -17,8 +17,9 @@
 // without the owner (#2261). A reply that merely ends in a question leaves the
 // row idle, the Chats badge and the tab title without a count, with the
 // conversation closed and open; a question card, a waiting action and a post
-// that needs an answer each say Needs you until they are dealt with. The same
-// chat counts as an ordinary chat before the page sees the agent.
+// that needs an answer each say Needs you, and count once in the badge and the
+// title, until they are dealt with. The same chat counts as an ordinary chat
+// before the page sees the agent.
 //
 // The agent is simulated in the page (lib/owner-agent.mjs): a real one would
 // change every later journey on the shared instance. Its
@@ -50,6 +51,13 @@ async function expectTitleCount(page, want, what) {
 	expect(got === want, `${what}: the tab title counts ${want}, got ${got}`);
 }
 
+/** The chats that need the owner, as the Chats badge tells a screen reader (the drawn one stops at 9+). */
+const badgeCount = async (page) => {
+	await showSidebar(page);
+	const told = await page.evaluate(() => document.getElementById('rail-chats-workload')?.textContent ?? '');
+	return Number(told.match(/(\d+) needs? you/)?.[1] ?? 0);
+};
+
 /** Put the phone's drawer away; beside the chat on a desktop, the list stays. */
 async function closeDrawer(page) {
 	const scrim = page.locator('.sidebar-scrim');
@@ -59,8 +67,12 @@ async function closeDrawer(page) {
 	await scrim.waitFor({ state: 'hidden', timeout: 10_000 });
 }
 
-/** The agent row's name for a screen reader becomes `want`, and stays. */
-async function expectRow(page, want, what) {
+/**
+ * The agent row's name for a screen reader becomes `want`, and stays. The Chats
+ * badge counts the agent once while that name says Needs you: `idleBadge` is
+ * its count without the agent.
+ */
+async function expectRow(page, want, what, idleBadge = null) {
 	const row = agentRow(await showSidebar(page));
 	await row.waitFor({ timeout: 30_000 });
 	await page.waitForFunction((want) => document.querySelector('[data-agent-row]')?.getAttribute('aria-label') === want, want, { timeout: 15_000 })
@@ -68,6 +80,11 @@ async function expectRow(page, want, what) {
 	await page.waitForTimeout(800);
 	const got = await row.getAttribute('aria-label');
 	expect(got === want, `${what}: the agent row says ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
+	if (idleBadge !== null) {
+		const badge = idleBadge + (want.includes('Needs you') ? 1 : 0);
+		const counted = await badgeCount(page);
+		expect(counted === badge, `${what}: the Chats badge counts ${badge}, got ${counted}`);
+	}
 	return row;
 }
 
@@ -103,12 +120,13 @@ const typedQuestion = {
 		await mark('the reply ended in a question; the conversation is closed');
 		const row = await expectRow(page, `${AGENT_NAME}, Idle`, 'closed, after a typed question');
 		await expectTitleCount(page, others, 'closed, after a typed question');
+		const badge = await badgeCount(page);
 
 		await mark('open the conversation');
 		await row.click();
 		await waitTurnSettled(page, { text: 'Do you want me to sort them as well?' });
 		await expectTitleCount(page, others, 'open, after a typed question');
-		await expectRow(page, `${AGENT_NAME}, Idle`, 'open, after a typed question');
+		await expectRow(page, `${AGENT_NAME}, Idle`, 'open, after a typed question', badge);
 		await closeDrawer(page);
 
 		await mark(ASKS);
@@ -116,7 +134,7 @@ const typedQuestion = {
 		const form = page.getByRole('form', { name: 'Answer questions' });
 		await form.waitFor({ timeout: 90_000 });
 		await expectTitleCount(page, others + 1, 'a question card waits');
-		await expectRow(page, `${AGENT_NAME}, Needs you`, 'a question card waits');
+		await expectRow(page, `${AGENT_NAME}, Needs you`, 'a question card waits', badge);
 
 		await mark('answer it');
 		await closeDrawer(page);
@@ -124,15 +142,18 @@ const typedQuestion = {
 		await form.getByRole('button', { name: 'Send answer', exact: true }).click();
 		await waitTurnSettled(page, { text: 'Thanks. I received:' });
 		await expectTitleCount(page, others, 'the question is answered');
-		await expectRow(page, `${AGENT_NAME}, Idle`, 'the question is answered');
+		await expectRow(page, `${AGENT_NAME}, Idle`, 'the question is answered', badge);
 
 		await mark('an action waits, then a post needs an answer');
-		await setSimulatedAgent(page, { waiting_count: 1 });
-		await expectRow(page, `${AGENT_NAME}, Needs you, 1 waiting for you`, 'an action card waits');
+		await setSimulatedAgent(page, { waiting_count: 2 });
+		await expectRow(page, `${AGENT_NAME}, Needs you, 2 waiting for you`, 'action cards wait', badge);
+		await expectTitleCount(page, others + 1, 'action cards wait');
 		await setSimulatedAgent(page, { waiting_count: 0, needs_reply: true });
-		await expectRow(page, `${AGENT_NAME}, Needs you`, 'a post needs an answer');
+		await expectRow(page, `${AGENT_NAME}, Needs you`, 'a post needs an answer', badge);
+		await expectTitleCount(page, others + 1, 'a post needs an answer');
 		await setSimulatedAgent(page, { needs_reply: false });
-		await expectRow(page, `${AGENT_NAME}, Idle`, 'nothing waits any more');
+		await expectRow(page, `${AGENT_NAME}, Idle`, 'nothing waits any more', badge);
+		await expectTitleCount(page, others, 'nothing waits any more');
 	}
 };
 
