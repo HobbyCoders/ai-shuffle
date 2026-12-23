@@ -242,6 +242,40 @@ class TestParsing:
         assert "".join(gmail_actions.html_to_text(html).split()) == "onetwothreefourfive"
         assert gmail_actions.html_to_text("<table><tr><td>a<td>b<tr><td>c</table>d") == "a b\nc\n\nd"
 
+    @pytest.mark.parametrize("html, text", [
+        # </head> and <body> are optional tags.
+        ("<html><head><title>T</title><p>Your interview is Tuesday.</p></html>", "Your interview is Tuesday."),
+        ("<head><title>T</title>Hello", "Hello"),
+        # A button that is only a picture; a tracking pixel says nothing.
+        ('Go: <a href="https://e.example/c"><img alt="Confirm" src="b.png"></a>', "Go: Confirm (https://e.example/c)"),
+        ('Go: <a href="https://e.example/c"><img src="b.png"></a>', "Go: (https://e.example/c)"),
+        ('Go<a href="https://e.example/c"><img style="display:none" alt="x"></a><img src="t.gif" alt="">', "Go"),
+        # Only the real properties hide.
+        ('<div style="backface-visibility:hidden">Receipt</div>', "Receipt"),
+        ('<i style="color:red; Visibility : hidden !important">x</i>Receipt', "Receipt"),
+    ])
+    def test_html_a_reader_sees(self, html, text):
+        assert gmail_actions.html_to_text(html) == text
+
+    @pytest.mark.parametrize("hidden", [
+        "<script>secret()</script>", "<span hidden>secret</span>", "<div hidden><div>a</div>secret</div>",
+        "<p hidden>secret<div>",
+    ])
+    def test_hidden_text_stays_hidden_past_the_nesting_limit(self, hidden):
+        limit = gmail_actions._MAX_OPEN_TAGS
+        text = gmail_actions.html_to_text("<div>" * (limit + 5) + hidden + "seen" + "</div>" * 9 + "after")
+        assert text.split() == ["seen", "after"]
+        inside = "<div hidden>" + "<div>" * (limit + 5) + "</div>" * (limit + 5) + "secret</div>seen"
+        assert gmail_actions.html_to_text(inside) == "seen"
+
+    @pytest.mark.asyncio
+    async def test_read_message_skips_a_nameless_attached_text_part(self):
+        attached = {"mimeType": "text/plain", "filename": "", "body": {"data": b64("log")},
+                    "headers": [{"name": "Content-Disposition", "value": "Attachment"}]}
+        html = {"mimeType": "text/html", "body": {"data": b64("<p>From HTML</p>")}}
+        message = await self._read({"mimeType": "multipart/mixed", "parts": [attached, html]})
+        assert message["body"] == "From HTML"
+
     def test_tag_nesting_is_followed_only_so_deep(self):
         """A mail of unclosed tags must not take minutes to read."""
         parser = gmail_actions._HtmlText()

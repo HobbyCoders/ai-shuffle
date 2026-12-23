@@ -213,14 +213,15 @@ def _build_mime(conn: Any, to: str, subject: str, body: str,
 
 
 _BODY_CHARS = 10_000
-_SKIPPED_TAGS = frozenset({"head", "script", "style", "template", "title"})
+_SKIPPED_TAGS = frozenset({"script", "style", "template", "title"})
 _VOID_TAGS = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"})
 _PARAGRAPH_TAGS = frozenset({"p", "ul", "ol", "table", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6"})
 _LINE_TAGS = frozenset({"div", "tr", "li", "section", "article", "header", "footer", "hr"})
 _IMPLIED_END = {"li": ("li",), "td": ("td", "th"), "th": ("td", "th"), "tr": ("td", "th", "tr")}
 #: Nesting followed; real mail stays far below, and every tag searches this list.
 _MAX_OPEN_TAGS = 500
-_HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden", re.I)
+_HIDDEN_STYLE = re.compile(
+    r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!\s*important\s*)?(?:;|$)", re.I)
 #: Invisible padding newsletters put after their preview line.
 _INVISIBLE = re.compile("[\u00ad\u034f\u200b-\u200f\u2060\ufeff]")
 
@@ -233,10 +234,14 @@ class _HtmlText(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.out: List[str] = []
         self._breaks = 0  # line breaks owed before the next text
-        self._open: List[tuple] = []  # (tag, hidden here, link address, where its text starts in out)
+        self._images = 0  # visible images so far: a link may hold only one of those
+        self._open: List[tuple] = []  # (tag, hidden here, link address, start of its text in out, images then)
+        # Past _MAX_OPEN_TAGS only a count per tag, and the one hidden element that began there.
+        self._deeper: Dict[str, int] = {}
+        self._deeper_hidden: Optional[tuple] = None  # (tag, its count when it opened)
 
     def _hidden(self) -> bool:
-        return bool(self._open and self._open[-1][1])
+        return self._deeper_hidden is not None or bool(self._open and self._open[-1][1])
 
     def _emit(self, text: str) -> None:
         if self._hidden() or (self._breaks and not text.strip()):
@@ -257,6 +262,9 @@ class _HtmlText(HTMLParser):
         if tag == "body":
             self._open.clear()
         elif tag in _PARAGRAPH_TAGS or tag in _LINE_TAGS:
+            if self._deeper_hidden and self._deeper_hidden[0] == "p":
+                self._deeper["p"] -= 1
+                self._deeper_hidden = None
             index = next((i for i, entry in enumerate(self._open) if entry[0] == "p"), None)
             if index is not None:
                 del self._open[index:]
@@ -272,23 +280,40 @@ class _HtmlText(HTMLParser):
             self._emit("- ")
         elif tag in ("td", "th"):
             self._emit(" ")
-        if tag in _VOID_TAGS or len(self._open) >= _MAX_OPEN_TAGS:
-            return
         given = dict(attrs)
         hidden = (self._hidden() or tag in _SKIPPED_TAGS or "hidden" in given
                   or bool(_HIDDEN_STYLE.search(given.get("style") or "")))
-        self._open.append((tag, hidden, (given.get("href") or "").strip() if tag == "a" else "", len(self.out)))
+        if tag == "img" and not hidden:
+            self._images += 1
+            if (given.get("alt") or "").strip():
+                self.handle_data(given["alt"])
+        if tag in _VOID_TAGS:
+            return
+        if len(self._open) >= _MAX_OPEN_TAGS:
+            self._deeper[tag] = self._deeper.get(tag, 0) + 1
+            if hidden and not self._hidden():
+                self._deeper_hidden = (tag, self._deeper[tag])
+            return
+        href = (given.get("href") or "").strip() if tag == "a" else ""
+        self._open.append((tag, hidden, href, len(self.out), self._images))
 
     def handle_startendtag(self, tag: str, attrs: List[tuple]) -> None:
         self.handle_starttag(tag, attrs)  # HTML ignores the slash: <div/> stays open.
 
     def handle_endtag(self, tag: str) -> None:
+        if self._deeper.get(tag):
+            if self._deeper_hidden == (tag, self._deeper[tag]):
+                self._deeper_hidden = None
+            self._deeper[tag] -= 1
+            self._break(tag)
+            return
         for index in range(len(self._open) - 1, -1, -1):
             if self._open[index][0] == tag:
-                _tag, hidden, href, start = self._open[index]
+                _tag, hidden, href, start, images = self._open[index]
                 del self._open[index:]
                 text = "".join(self.out[start:]).strip()
-                if not hidden and text and href.lower().startswith(("http://", "https://")) and href != text:
+                web_link = href.lower().startswith(("http://", "https://"))
+                if web_link and not hidden and (text or self._images > images) and href != text:
                     self._emit(f" ({href})")
                 break
         self._break(tag)
@@ -306,13 +331,16 @@ def html_to_text(html: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
+def _part_header(part: Dict[str, Any], name: str) -> str:
+    return next((str(h.get("value") or "") for h in part.get("headers") or []
+                 if str(h.get("name") or "").lower() == name), "")
+
+
 def _part_text(part: Dict[str, Any]) -> str:
     data = (part.get("body") or {}).get("data")
     if not data:
         return ""
-    declared = next((str(h.get("value") or "") for h in part.get("headers") or []
-                     if str(h.get("name") or "").lower() == "content-type"), "")
-    found = re.search(r"charset\s*=\s*[\"']?([\w.:-]+)", declared, re.I)
+    found = re.search(r"charset\s*=\s*[\"']?([\w.:-]+)", _part_header(part, "content-type"), re.I)
     raw = base64.urlsafe_b64decode(data)
     try:
         return raw.decode(found.group(1) if found else "utf-8", errors="replace")
@@ -322,7 +350,8 @@ def _part_text(part: Dict[str, Any]) -> str:
 
 def _body_texts(payload: Dict[str, Any], mime_type: str) -> List[str]:
     """Every text of that type in the message, attached files left out."""
-    if payload.get("filename"):
+    disposition = _part_header(payload, "content-disposition").strip().lower()
+    if payload.get("filename") or disposition.startswith("attachment"):
         return []
     parts = payload.get("parts") or []
     if parts:
