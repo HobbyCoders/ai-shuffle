@@ -100,8 +100,8 @@ export interface AppliedViewport {
  */
 /**
  * Current values of every password input in every frame (open shadow roots
- * included), for {@link maskSecretValues}. A frame that is navigating, detached
- * or stuck has no entry.
+ * included), for {@link maskSecretValues}. Best effort per frame: a frame that
+ * is navigating, detached or stuck has no entry.
  */
 export async function passwordValues(page: Page, timeoutMs = 2000): Promise<Map<Frame, string[]>> {
   const read = new Map<Frame, string[]>();
@@ -152,6 +152,7 @@ export interface SnapshotResult {
   snapshot_id: number;
   refs: string[];
   truncated: boolean;
+  withheld?: true; // masking failed: `text` is a fixed message
 }
 
 export interface SettleResult {
@@ -771,7 +772,7 @@ export class Session {
 
     // Read around the snapshot: the page may change a password while it is taken.
     // A password that is set and gone again between two equal reads is not seen.
-    const reading = passwordValues(page);
+    const reading = passwordValues(page).catch(() => new Map<Frame, string[]>());
     let rawYaml: string;
     try {
       rawYaml = await scope.ariaSnapshot({ mode: "ai", boxes, timeout: 5000 });
@@ -795,29 +796,29 @@ export class Session {
       }
     }
 
-    const before = await reading;
-    const after = await passwordValues(page, before.size === page.frames().length ? undefined : 250); // wait for a stuck frame once
-    const known = (frame: Frame | null) => !!frame && before.has(frame) && JSON.stringify(before.get(frame)) === JSON.stringify(after.get(frame));
-    const unread = new Set<string>();
-    if (![...page.frames(), ...before.keys()].every(known)) {
-      const check = async (part: string, ref: string, frameOf: "contentFrame" | "ownerFrame") => {
-        const handle = await page.locator(RefRegistry.selectorFor(ref)).elementHandle({ timeout: 1000 }).catch(() => null);
-        if (!known(await handle?.[frameOf]().catch(() => null) ?? null)) unread.add(part);
-        void handle?.dispose().catch(() => undefined);
-      };
-      if (!known(page.mainFrame())) unread.add("");
-      else if (scopeRef) await check("", scopeRef, "ownerFrame");
-      await Promise.all([...rawYaml.matchAll(/^ *- iframe\b.*\[ref=(\w+)\]/gm)].map(([, ref]) => check(ref, ref, "contentFrame")));
+    try {
+      const before = await reading;
+      const after = await passwordValues(page, before.size === page.frames().length ? undefined : 250); // wait for a stuck frame once
+      const known = (frame: Frame | null) => !!frame && before.has(frame) && JSON.stringify(before.get(frame)) === JSON.stringify(after.get(frame));
+      const readable = [...page.frames(), ...before.keys()].every(known) ? undefined : new Set<string>();
+      if (readable) {
+        const check = async (part: string, ref: string, frameOf: "contentFrame" | "ownerFrame") => {
+          const handle = await page.locator(RefRegistry.selectorFor(ref)).elementHandle({ timeout: 1000 }).catch(() => null);
+          if (known(await handle?.[frameOf]().catch(() => null) ?? null)) readable.add(part);
+          void handle?.dispose().catch(() => undefined);
+        };
+        if (scopeRef) await check("", scopeRef, "ownerFrame");
+        else if (known(page.mainFrame())) readable.add("");
+        await Promise.all([...rawYaml.matchAll(/^ *- '?iframe\b.*\[ref=(\w+)\]/gm)].map(([, ref]) => check(ref, ref, "contentFrame")));
+      }
+      rawYaml = maskSecretValues(rawYaml, [...after].flatMap(([frame, values]) => known(frame) ? values : []), readable);
+      const { text, refs, truncated } = renderSnapshot(rawYaml, renderOpts);
+      return { text, snapshot_id: this.refs.registerSnapshot(refs, Boolean(scopeRef) && restored, documentId), refs, truncated };
+    } catch {
+      // The error may quote the page or a password, so it is dropped here. Refs from earlier snapshots stay registered.
+      const text = "listing_withheld: this page could not be checked for passwords, so its listing is not shown. Call browser_snapshot again, or use browser_screenshot.";
+      return { text, snapshot_id: this.refs.currentSnapshotId, refs: [], truncated: false, withheld: true };
     }
-    rawYaml = maskSecretValues(rawYaml, [...after].flatMap(([frame, values]) => known(frame) ? values : []), unread);
-    const rendered = renderSnapshot(rawYaml, renderOpts);
-    const snapshot_id = this.refs.registerSnapshot(rendered.refs, Boolean(scopeRef) && restored, documentId);
-    return {
-      text: rendered.text,
-      snapshot_id,
-      refs: rendered.refs,
-      truncated: rendered.truncated,
-    };
   }
 
   // ---- reader / eval helpers ------------------------------------------------

@@ -5,7 +5,7 @@
  */
 
 import type { Session } from "../session.js";
-import { contentWarning, jsonResult, type McpToolResult } from "./result.js";
+import { contentWarning, errorResult, jsonResult, type McpToolResult } from "./result.js";
 import { collectRefs, parseAriaYaml } from "../snapshot.js";
 import { CAPTCHA_AGENT_NOTE } from "../captcha.js";
 
@@ -22,6 +22,7 @@ export async function runSnapshot(
     // An expansion must not repeat the collapse that prompted it.
     ...(input.scope_ref ? { collapseThreshold: Infinity } : {}),
   });
+  if (snap.withheld) return errorResult(snap.text);
   // Count only emitted refs; the registry also retains collapsed/truncated refs.
   const refCount = new Set(collectRefs(parseAriaYaml(snap.text))).size;
   const empty = refCount === 0 ? contentWarning(await session.pageContent(), 0) : undefined;
