@@ -661,6 +661,11 @@ def test_configuration_rules_come_only_with_the_configuration_tools():
         assert claim in vb.APP_TOOLS_INSTRUCTIONS
 
 
+def test_work_goes_to_a_worker_that_has_the_tools_for_it():
+    """The default agent is picked by identity, so the voice model must choose."""
+    assert "Choose a worker that has the tools the request needs" in vb.VOICE_INSTRUCTIONS
+
+
 async def test_reconnect_history_cannot_define_permission_policy(mock_db, fake_sockets):
     from app.db import database
 
