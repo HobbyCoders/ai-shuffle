@@ -759,7 +759,7 @@ SUITES = [
     Suite("workflows", [".github/workflows/*", "scripts/ci/*", "tests/scripts/test_owner_publication_policy.py",
                         "tests/scripts/test_edge_publication_gate.py", "tests/scripts/test_local_ci*.py", "scripts/local_ci*.py",
                         ".githooks/*", ".gitleaks.toml", "scripts/secret_scan.py", "scripts/dependency_audit.py",
-                        "scripts/pip_audit_retry.py", "scripts/verification_evidence.py",
+                        "scripts/pip_audit_retry.py", "scripts/pip_audit_exceptions.json", "scripts/verification_evidence.py",
                         "scripts/npm_audit_gate.py", "scripts/npm_audit_exceptions.json",
                         "tests/scripts/test_pip_audit_retry.py", "tests/scripts/test_npm_audit_gate.py",
                         "tests/scripts/test_security_gate.py"],

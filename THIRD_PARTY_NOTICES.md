@@ -474,7 +474,7 @@ From `frontend/package-lock.json`, all locked packages (the build bundles from t
 | dom-accessibility-api | 0.5.16 | MIT | https://www.npmjs.com/package/dom-accessibility-api/v/0.5.16 |
 | dompurify | 3.5.1 | (MPL-2.0 OR Apache-2.0) | https://www.npmjs.com/package/dompurify/v/3.5.1 |
 | enhanced-resolve | 5.24.5 | MIT | https://www.npmjs.com/package/enhanced-resolve/v/5.24.5 |
-| entities | 6.0.1 | BSD-2-Clause | https://www.npmjs.com/package/entities/v/6.0.1 |
+| entities | 9.0.0 | BSD-2-Clause | https://www.npmjs.com/package/entities/v/9.0.0 |
 | es-module-lexer | 2.1.0 | MIT | https://www.npmjs.com/package/es-module-lexer/v/2.1.0 |
 | esbuild | 0.28.2 | MIT | https://www.npmjs.com/package/esbuild/v/0.28.2 |
 | esm-env | 1.2.2 | MIT | https://www.npmjs.com/package/esm-env/v/1.2.2 |
@@ -548,7 +548,7 @@ From `frontend/package-lock.json`, all locked packages (the build bundles from t
 | oniguruma-parser | 0.12.2 | MIT | https://www.npmjs.com/package/oniguruma-parser/v/0.12.2 |
 | oniguruma-to-es | 4.3.6 | MIT | https://www.npmjs.com/package/oniguruma-to-es/v/4.3.6 |
 | orderedmap | 2.1.1 | MIT | https://www.npmjs.com/package/orderedmap/v/2.1.1 |
-| parse5 | 8.0.0 | MIT | https://www.npmjs.com/package/parse5/v/8.0.0 |
+| parse5 | 8.1.1 | MIT | https://www.npmjs.com/package/parse5/v/8.1.1 |
 | pathe | 2.0.3 | MIT | https://www.npmjs.com/package/pathe/v/2.0.3 |
 | picocolors | 1.1.1 | ISC | https://www.npmjs.com/package/picocolors/v/1.1.1 |
 | picomatch | 4.0.7 | MIT | https://www.npmjs.com/package/picomatch/v/4.0.7 |
