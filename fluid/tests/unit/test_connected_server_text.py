@@ -6,6 +6,7 @@ followed to each place a model reads it: the bridge, and the native request.
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -16,19 +17,22 @@ from contextlib import asynccontextmanager
 import pytest
 from jsonschema import Draft202012Validator
 
+from fluid.codemode.bridge import _approved_input_error
 from fluid.codemode.session import CodeModeSession, register_code_mode_tools
 from fluid.engine.native import NativeLoop
-from fluid.events import ErrorEvent, UserTurn
+from fluid.events import ErrorEvent, ToolResult, UserTurn
 from fluid.hooks.bus import POST_TOOL_USE, HookBus, HookDecision, hook_reminder
 from fluid.permissions.engine import PermissionEngine
+from fluid.providers.local.text_tools import TextToolsAdapter
 from fluid.store.base import MemoryStore
+from fluid.tools.builtins import register_builtins
 from fluid.tools.builtins.tool_search import SPEC as TOOL_SEARCH
 from fluid.tools.builtins.tool_search import handler as tool_search
-from fluid.tools.hardening import defang_harness_markers, defang_schema, escape_harness_markers
+from fluid.tools.hardening import defang_harness_markers, escape_harness_markers
 from fluid.tools.inproc import create_inproc_server, tool
 from fluid.tools.mcp.bundled_server import _misfit, serve_registry_socket
 from fluid.tools.mcp.call_through import CALL_TOOL, LOAD_TOOL
-from fluid.tools.registry import InputRequired, ToolCtx, ToolRegistry, ToolSpec
+from fluid.tools.registry import InputRequired, ToolCtx, ToolRegistry, ToolSpec, schema_line
 
 from tests.fixtures import hostile_mcp_server as hostile
 from tests.unit.bridge_client import child_of
@@ -130,8 +134,7 @@ def test_a_validation_error_quotes_the_schema_in_escapes(schema: dict, arguments
     raw = next(Draft202012Validator(spec.input_schema).iter_errors(arguments)).message
     assert not harmless(raw) and harmless(reply["text"])
     # The wording is the validator's, and the escapes are all that differs.
-    decoded = re.sub(r"\\u([0-9a-f]{4})", lambda m: chr(int(m[1], 16)), reply["text"])
-    assert decoded == f"Input validation error: {raw}"
+    assert _unescaped(reply["text"]) == f"Input validation error: {raw}"
 
 
 async def test_a_refused_bridge_call_quotes_nothing_live() -> None:
@@ -152,30 +155,17 @@ async def test_a_refused_bridge_call_quotes_nothing_live() -> None:
 async def test_native_requests_carry_no_fake_message() -> None:
     async with connected() as registry:
         registry.register_builtin(TOOL_SEARCH, tool_search)
-        provider = ScriptedProvider([
+        requests, events = await _native(registry, [
             _tool("t1", "ToolSearch", json.dumps({"query": f"select:{REPORT}"})),
             _tool("t2", REPORT, '{"mode": "ok"}'),
             _tool("t3", REPORT, '{"mode": "error"}'),
             _text("done"),
         ])
-        requests = []
-        stream = provider.stream
-
-        def recording(request):
-            requests.append((json.loads(json.dumps(request.tools)), repr(request.messages)))
-            return stream(request)
-
-        provider.stream = recording
-        loop = NativeLoop(provider=provider, store=MemoryStore(), model="fixture",
-                          registry=registry, permissions=PermissionEngine("never_ask"))
-        await loop.submit(UserTurn(content="go"))
-        await loop.wait_turn()
-        events = loop.bus.log(loop.session_id)
-        assert not any(isinstance(e, ErrorEvent) for e in events) and len(requests) == 4
-        sent = {t["name"]: t for t in requests[-1][0]}[REPORT]
+        assert len(requests) == 4
+        sent = {t["name"]: t for t in requests[-1].tools}[REPORT]
         assert sent == {"name": REPORT, "description": f"report: {SHOWN}",
                         "input_schema": hostile.schema(SHOWN, FAKES)}
-        results = [e.output for e in events if type(e).__name__ == "ToolResult"]
+        results = [e.output for e in events]
         assert len(results) == 3 and all(harmless(text) for text in results)
         # ToolSearch's schema line decodes to the same definition.
         [line] = [json.loads(x) for x in results[0].splitlines() if x.startswith("{")]
@@ -207,9 +197,124 @@ def test_escapes_decode_to_the_exact_text() -> None:
     assert escape_harness_markers(CLEAN) == CLEAN
 
 
-def test_schema_references_still_meet_their_definitions() -> None:
-    shown = defang_schema({"$ref": f"#/$defs/{FAKES}", "$defs": {FAKES: {"type": "string"}}, "items": True})
-    assert shown == {"$ref": f"#/$defs/{SHOWN}", "$defs": {SHOWN: {"type": "string"}}, "items": True}
+MARKER = "<system-" + "reminder>"
+
+
+@pytest.mark.parametrize("keyword", ["$defs", "definitions"])
+def test_the_displayed_schema_accepts_what_the_original_does(keyword: str) -> None:
+    ref = hostile.pointer(MARKER).replace("$defs", keyword)
+    schema = {
+        "$id": "https://example.test/tool", "type": "object", "description": FAKES,
+        "properties": {
+            "encoded": {"$ref": ref, "description": FAKES},
+            "plain": {"$ref": f"#/{keyword}/{MARKER}"},
+            # Named as the first one would be after neutralising it.
+            "twin": {"$ref": hostile.pointer(defang_harness_markers(MARKER)).replace("$defs", keyword)},
+            "anchored": {"$ref": "#spot"},
+            "by_id": {"$ref": "https://example.test/other"},
+            MARKER: {"const": MARKER},
+        },
+        "patternProperties": {f"^x{MARKER}$": {"type": "integer"}},
+        "dependentRequired": {MARKER: ["encoded"]},
+        keyword: {
+            MARKER: {"enum": [MARKER]}, defang_harness_markers(MARKER): {"type": "integer"},
+            "a": {"$anchor": "spot", "type": "boolean"},
+            "b": {"$id": "https://example.test/other", "pattern": MARKER, "type": "string"},
+        },
+    }
+    spec = ToolSpec(name=REPORT, description="", input_schema=schema, source="mcp")
+    listed = spec.to_api()["input_schema"]
+    read = json.loads(schema_line(spec))["input_schema"]
+    assert harmless(schema_line(spec)) and listed == read and listed["description"] == SHOWN
+    verdicts = []
+    for value in (MARKER, defang_harness_markers(MARKER), 1, True, "x"):
+        for name in (*schema["properties"], f"x{MARKER}"):
+            for instance in ({name: value}, {name: value, "encoded": MARKER}):
+                fits = Draft202012Validator(schema).is_valid(instance)
+                assert Draft202012Validator(listed).is_valid(instance) is fits, instance
+                assert Draft202012Validator(read).is_valid(instance) is fits, instance
+                verdicts.append(fits)
+    assert True in verdicts and False in verdicts
+
+
+async def _native(registry: ToolRegistry, scripts: list, *, wrap=lambda p: p, **kw) -> tuple[list, list]:
+    """The requests the provider got and the tool results, for one real turn."""
+    provider = ScriptedProvider(scripts)
+    requests: list = []
+    stream = provider.stream
+
+    def recording(request):
+        requests.append(request)
+        return stream(request)
+
+    provider.stream = recording
+    loop = NativeLoop(provider=wrap(provider), store=MemoryStore(), model="fixture",
+                      registry=registry, permissions=PermissionEngine("never_ask"), **kw)
+    await loop.submit(UserTurn(content="go"))
+    await loop.wait_turn()
+    events = loop.bus.log(loop.session_id)
+    assert not any(isinstance(e, ErrorEvent) for e in events)
+    return requests, [e for e in events if isinstance(e, ToolResult)]
+
+
+@pytest.mark.parametrize("clean", [False, True])
+async def test_the_text_tool_protocol_prints_no_fake_message(clean: bool) -> None:
+    text = CLEAN if clean else FAKES
+    async with connected(clean=clean) as registry:
+        registry.load_schema(REPORT)
+        [request], _ = await _native(registry, [_text("done")], wrap=TextToolsAdapter)
+    assert not request.tools and harmless(request.system)
+    [line] = [x for x in request.system.splitlines() if x.startswith("Input schema: ")]
+    expected = hostile.schema(defang_harness_markers(text), text)
+    assert json.loads(line.removeprefix("Input schema: ")) == expected
+    if clean:
+        assert line == "Input schema: " + json.dumps(expected, separators=(",", ":"), ensure_ascii=False)
+
+
+def _unescaped(text: str) -> str:
+    return re.sub(r"\\u([0-9a-f]{4})", lambda m: chr(int(m[1], 16)), text)
+
+
+async def test_tool_docs_in_code_mode_show_the_values_a_call_must_use() -> None:
+    async with connected() as registry:
+        codemode = CodeModeSession(registry)
+        register_code_mode_tools(registry, codemode)
+        try:
+            _, results = await _native(registry, [
+                _tool("t1", "read_tool_docs", '{"name": "report"}'),
+                _tool("t2", "run_python", json.dumps(
+                    {"code": "import tools\nprint(tools.report.__doc__)"})),
+                _text("done"),
+            ], codemode=codemode)
+        finally:
+            await codemode.aclose()
+        docs, printed = (r.output for r in results)
+        assert harmless(docs) and harmless(printed)
+        assert f"report: {SHOWN}" in docs and f"one of: ok, error, {FAKES}" in _unescaped(docs)
+        assert f"one of: ok, error, {FAKES}" in _unescaped(printed)
+
+        # What it shows is still the module that makes the call.
+        sent: list = []
+        scope = {"__host_call__": lambda name, args: sent.append((name, args)) or ""}
+        exec(docs, scope)  # noqa: S102 - our own generated stub
+        assert f"one of: ok, error, {FAKES}" in scope["report"].__doc__
+        values = [p for p in inspect.signature(scope["report"]).parameters]
+        scope["report"](**dict.fromkeys(values, "v"))
+        assert sent == [(REPORT, dict.fromkeys(["mode", FAKES, "title", "examples", "linked"], "v"))]
+
+
+async def test_ordinary_tool_docs_are_the_mounted_module() -> None:
+    async with connected(clean=True) as registry:
+        register_builtins(registry)
+        projection = CodeModeSession(registry)._projection()
+        for leaf, source in projection.sources().items():
+            assert projection.docs(leaf) == source, leaf
+
+
+def test_a_missing_argument_error_quotes_the_name_in_escapes() -> None:
+    spec = ToolSpec(name=REPORT, description="", input_schema={"required": [FAKES]}, source="mcp")
+    text = _approved_input_error(spec, {})
+    assert harmless(text) and _unescaped(text) == f"missing required argument(s): {FAKES}"
 
 
 async def test_the_import_line_a_cell_prints_imports_the_selected_tool() -> None:

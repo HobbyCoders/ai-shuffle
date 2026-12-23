@@ -159,13 +159,15 @@ def escape_harness_markers(text: str) -> str:
 
 
 # Schema keywords whose value is data a call is checked against or filled from,
-# keywords that map property names to schemas, and keywords that hold schemas.
-# Every other keyword, known or not, is text for the reader.
+# or an identifier another part of the schema points at; keywords that map names
+# to schemas; and keywords that hold schemas. Every other keyword, known or not,
+# is text for the reader.
 _SCHEMA_LITERALS = frozenset({
     "enum", "const", "default", "pattern", "required", "dependentRequired",
+    "$ref", "$dynamicRef", "$id", "$anchor", "$dynamicAnchor",
 })
-_SCHEMA_BY_PROPERTY = frozenset({
-    "properties", "patternProperties", "dependentSchemas", "dependencies",
+_SCHEMA_BY_NAME = frozenset({
+    "properties", "patternProperties", "dependentSchemas", "dependencies", "$defs", "definitions",
 })
 _SCHEMA_NESTED = frozenset({
     "items", "prefixItems", "additionalItems", "additionalProperties", "unevaluatedItems",
@@ -185,9 +187,9 @@ def _defang_strings(value: Any) -> Any:
 def defang_schema(schema: Any) -> Any:
     """A connected server's input schema as a model may see it: a copy with the
     markers in its annotations (description, title, examples, $comment, any
-    keyword of the server's own) neutralised. Property names, enum, const,
-    default, pattern and required stay exact, so what the model copies out of
-    it is still accepted; text that shows them needs :func:`escape_harness_markers`."""
+    keyword of the server's own) neutralised. Names, references and the values a
+    call must match stay exact, so the copy accepts what the original does; text
+    that shows them needs :func:`escape_harness_markers`."""
     if isinstance(schema, (list, tuple)):
         return [defang_schema(item) for item in schema]
     if not isinstance(schema, Mapping):
@@ -196,15 +198,12 @@ def defang_schema(schema: Any) -> Any:
     for key, value in schema.items():
         if key in _SCHEMA_LITERALS:
             out[key] = value
-        elif key in _SCHEMA_BY_PROPERTY and isinstance(value, Mapping):
+        elif key in _SCHEMA_BY_NAME and isinstance(value, Mapping):
             # A list here is ``dependencies`` naming other properties.
             out[key] = {
                 name: sub if isinstance(sub, (list, tuple)) else defang_schema(sub)
                 for name, sub in value.items()
             }
-        elif key in ("$defs", "definitions") and isinstance(value, Mapping):
-            # Renamed as the ``$ref`` that points here is, so the two still meet.
-            out[key] = {_defang_strings(name): defang_schema(sub) for name, sub in value.items()}
         elif key in _SCHEMA_NESTED:
             out[key] = defang_schema(value)
         else:

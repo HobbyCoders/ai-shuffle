@@ -47,6 +47,7 @@ from fluid.permissions.engine import (
     PermissionEngine,
     non_interactive_denial,
 )
+from fluid.tools.hardening import escape_harness_markers
 from fluid.tools.mrtr import resolve_input_required, unresolved_notice
 from fluid.tools.registry import (
     FATAL_EXTERNAL_ERROR_CODES,
@@ -76,7 +77,7 @@ def _approved_input_error(spec: Any, input: dict[str, Any]) -> str | None:
         return None
     missing = [name for name in required if name not in input]
     if missing:
-        return "missing required argument(s): " + ", ".join(map(str, missing))
+        return "missing required argument(s): " + escape_harness_markers(", ".join(map(str, missing)))
     return None
 
 # Injected permission round-trip: the engine says "ask", the bridge calls this
