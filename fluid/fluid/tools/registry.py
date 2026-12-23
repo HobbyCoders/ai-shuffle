@@ -27,6 +27,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from fluid.audio import INVALID_AUDIO, MAX_CLIPS, PCM_RATE, valid_pcm
+from fluid.tools.hardening import defang_harness_markers, defang_schema, escape_harness_markers
 from fluid.tools.mcp.client import _map_call_result
 from fluid.tools.mcp.manager import McpManager
 
@@ -218,12 +219,20 @@ class ToolSpec:
         return risk if _RISK_ORDER[risk] <= _RISK_ORDER[self.risk] else self.risk
 
     def to_api(self) -> dict[str, Any]:
-        """Anthropic tool-def shape (the serializer places cache_control)."""
-        return {
-            "name": self.name,
-            "description": self.description,
-            "input_schema": self.input_schema,
-        }
+        """Anthropic tool-def shape (the serializer places cache_control).
+
+        What a model may see. A connected server's text is neutralised here;
+        ``input_schema``, which calls are checked against, stays the server's own.
+        """
+        description, schema = self.description, self.input_schema
+        if self.source == "mcp":
+            description, schema = defang_harness_markers(description), defang_schema(schema)
+        return {"name": self.name, "description": description, "input_schema": schema}
+
+
+def schema_line(spec: ToolSpec) -> str:
+    """One tool's definition as a line of JSON inside a text result."""
+    return escape_harness_markers(json.dumps(spec.to_api(), ensure_ascii=False))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -453,9 +462,11 @@ class ToolRegistry:
         self._server_instructions: dict[str, str] = {}
 
     def set_server_instructions(self, server: str, text: str | None) -> None:
-        """Record (or with an empty ``text``, forget) a server's instructions."""
+        """Record (or with an empty ``text``, forget) a server's instructions.
+
+        Hosts put them in a system prompt, so harness markers are neutralised."""
         if isinstance(text, str) and text.strip():
-            self._server_instructions[server] = text.strip()
+            self._server_instructions[server] = defang_harness_markers(text.strip())
         else:
             self._server_instructions.pop(server, None)
 

@@ -37,9 +37,22 @@ teaches the model to trust exactly them. Genuine instances are appended by
 the engine *after* dispatch, so any instance inside a tool result's own text
 (a README the model Read, kernel stdout, an MCP payload) is spoofing and is
 neutralized in place. The surrounding data survives. The same defang runs
-over the descriptions an MCP server supplies before they enter the
-deferred-tool catalog, which is itself a `<system-reminder>` block, and each
-description is folded to one line so it cannot add an entry of its own.
+over everything else an MCP server writes: its handshake instructions (they
+enter the system prompt), its results and errors on the tool bridge, and the
+tool definitions a model is sent (`ToolSpec.to_api`). In a schema only
+annotations change (`defang_schema`). What a call must match and what the schema
+refers to by name stay exact: `enum`, `const`, `default`, `pattern`, `required`,
+the names of properties, pattern properties, dependencies and definitions, and
+`$ref`, `$dynamicRef`, `$id`, `$anchor` and `$dynamicAnchor`. The schema calls
+are checked against is the server's own. Where a schema is shown as text
+(ToolSearch, LoadTools, a validation error, code mode's tool docs, the text tool
+protocol of a local model) a marker in such a literal is spelled with `\uXXXX`
+escapes, which decode to the exact value. In a structured tool definition sent
+to a provider or listed on the bridge, every one of those literals is sent as it
+is: that is the limit of this defense.
+Descriptions in the deferred-tool catalog are defanged too, since it is itself
+a `<system-reminder>` block, and each description is folded to one line so it
+cannot add an entry of its own.
 
 The delegated Claude Code path stages `claude_output_guard` independently
 of the optional guidance mod. Its `session.append` function hook applies

@@ -47,6 +47,7 @@ from fluid.messages import (
 )
 from fluid.providers._chat_completions import merge_user_runs, system_message
 from fluid.providers.base import ProviderCaps, ProviderRequest, StreamChunk
+from fluid.tools.hardening import escape_harness_markers
 
 TOOL_OPEN = "<tool_call>"
 TOOL_CLOSE = "</tool_call>"
@@ -289,9 +290,10 @@ def render_tool_protocol(tools: list[dict[str, Any]]) -> str:
         if description:
             lines.append(description)
         schema = tool.get("input_schema", {"type": "object", "properties": {}})
-        lines.append(
-            "Input schema: " + json.dumps(schema, separators=(",", ":"), ensure_ascii=False)
-        )
+        # Prompt text, not a definition the provider parses: a harness marker in
+        # one of the schema's values is spelled with escapes that decode to it.
+        lines.append("Input schema: " + escape_harness_markers(
+            json.dumps(schema, separators=(",", ":"), ensure_ascii=False)))
         lines.append("")
     return "\n".join(lines).rstrip()
 

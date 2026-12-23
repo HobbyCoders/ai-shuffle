@@ -127,13 +127,9 @@ def proxy_tools(deferred: Iterable[str]) -> list[dict[str, Any]]:
 
 def load_text(specs: Iterable[Any], missing: Iterable[str] = ()) -> str:
     """The :data:`LOAD_TOOL` result: one JSON schema line per tool."""
-    lines = [
-        json.dumps(
-            {"name": s.name, "description": s.description, "input_schema": s.input_schema},
-            ensure_ascii=False,
-        )
-        for s in specs
-    ]
+    from fluid.tools.registry import schema_line
+
+    lines = [schema_line(s) for s in specs]
     missing = list(missing)
     if not lines:
         text = "No such tools."

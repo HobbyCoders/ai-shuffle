@@ -31,6 +31,7 @@ from __future__ import annotations
 import keyword
 from collections.abc import Callable, Iterable
 
+from fluid.tools.hardening import escape_harness_markers
 from fluid.tools.registry import ToolSpec
 
 _TYPE_MAP = {
@@ -94,19 +95,27 @@ def _param_doc(pyname: str, prop: dict, *, required: bool) -> str:
     return f"{head}: {desc}" if desc else f"{head}:"
 
 
-def _docstring_block(lines: list[str]) -> str:
+def _docstring_block(lines: list[str], *, shown: bool) -> str:
     """Render doc lines as a compilable, correctly indented docstring literal.
 
     The tool description is reproduced verbatim, so it may contain anything —
     backslashes, quotes, even a literal ``\"\"\"``. Backslashes are doubled and
     triple quotes escaped so the generated module still parses; both render
     back to the original text when the model reads ``__doc__``.
+
+    A harness marker left in a value (an enum, a default) is spelled with
+    ``\\uXXXX`` escapes where the model reads it: in the source when that is
+    ``shown``, else in the ``__doc__`` a cell can print.
     """
+    if not shown:
+        lines = [escape_harness_markers(line) for line in lines]
     first, *rest = lines or [""]
     body = "\n".join([first] + [f"    {line}" if line else "" for line in rest])
     body = body.replace("\\", "\\\\").replace('"""', '\\"\\"\\"')
     if body.endswith('"'):
         body = body[:-1] + '\\"'
+    if shown:
+        body = escape_harness_markers(body)
     return f'    """{body}\n    """'
 
 
@@ -127,9 +136,12 @@ _RESULT_FIELD_DOCS = {
 }
 
 
-def stub_source(spec: ToolSpec, func: str) -> str:
-    """Generate the typed stub module source for one tool."""
-    schema = spec.input_schema or {}
+def stub_source(spec: ToolSpec, func: str, *, shown: bool = False) -> str:
+    """Generate the typed stub module source for one tool.
+
+    ``shown`` is the same module as text for the model (``read_tool_docs``)."""
+    api = spec.to_api()  # a connected server's own words, neutralised
+    schema = api["input_schema"] or {}
     props: dict[str, dict] = schema.get("properties", {}) or {}
     required = list(schema.get("required", []) or [])
 
@@ -149,7 +161,7 @@ def stub_source(spec: ToolSpec, func: str) -> str:
     # The docstring carries the tool's FULL description (the model has no other
     # schema for it in code-mode) plus a Parameters block, so a stub read via
     # read_tool_docs is as informative as the JSON schema would have been.
-    description = (spec.description or "").strip()
+    description = (api["description"] or "").strip()
     doc_lines: list[str] = description.splitlines() if description else [func]
     if ordered:
         doc_lines.append("")
@@ -167,7 +179,7 @@ def stub_source(spec: ToolSpec, func: str) -> str:
     if not spec.code_mode_allowed:
         doc_lines.append("JSON-path only — not callable from code-mode; the host gate rejects it.")
 
-    body: list[str] = [f'def {func}({sig}) -> str:', _docstring_block(doc_lines), "    _args: dict = {}"]
+    body: list[str] = [f'def {func}({sig}) -> str:', _docstring_block(doc_lines, shown=shown), "    _args: dict = {}"]
     for jname in ordered:
         pyname = py_by_json[jname]
         if jname in required:
@@ -176,7 +188,8 @@ def stub_source(spec: ToolSpec, func: str) -> str:
             body.append(f"    if {pyname} is not None:")
             body.append(f'        _args[{jname!r}] = {pyname}')
     body.append(f'    return __host_call__({spec.name!r}, _args)')
-    return "\n".join(body) + "\n"
+    source = "\n".join(body) + "\n"
+    return escape_harness_markers(source) if shown else source
 
 
 class Projection:
@@ -287,4 +300,4 @@ class Projection:
         leaf = self.leaf_for(name)
         if leaf is None:
             return None
-        return stub_source(self._by_leaf[leaf], leaf)
+        return stub_source(self._by_leaf[leaf], leaf, shown=True)

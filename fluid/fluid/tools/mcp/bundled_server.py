@@ -68,6 +68,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from fluid.tools.hardening import defang_harness_markers, escape_harness_markers
 from fluid.tools.mcp import bridge_child
 from fluid.tools.mrtr import resolve_input_required, unresolved_notice
 from fluid.tools.registry import InputRequired, ToolCtx, ToolOutcome, ToolRegistry
@@ -512,10 +513,17 @@ def _misfit(
     try:
         jsonschema.validate(instance={} if arguments is None else arguments, schema=schema)
     except jsonschema.ValidationError as error:
-        return {"text": f"Input validation error: {error.message}", "is_error": True}
+        # The message quotes the schema's own values: escaped, so they stay exact.
+        return _refusal(escape_harness_markers(f"Input validation error: {error.message}"))
     except jsonschema.SchemaError:
         logger.warning("tool %s has an invalid input schema; arguments not checked", name)
     return None
+
+
+def _refusal(text: str) -> dict[str, Any]:
+    """The reply to a call that ran nothing. It can quote a name a page or a
+    server wrote, so markers in it are neutralised as in a result."""
+    return {"text": defang_harness_markers(text), "is_error": True}
 
 
 class _CallExtra(MutableMapping[str, Any]):
@@ -625,7 +633,8 @@ async def _gate_call(
             reason = decision.note or ("stopped by hook" if decision.stop else "denied")
             if decision.stop and on_stop is not None:
                 await on_stop(reason)
-            return ToolOutcome(text=f"blocked by hook: {reason}", is_error=True)
+            return ToolOutcome(
+                text=defang_harness_markers(f"blocked by hook: {reason}"), is_error=True)
         if decision.action == "modify" and decision.replacement_input is not None:
             args = decision.replacement_input
         hook_permission = decision.permission_decision
@@ -654,7 +663,8 @@ async def _gate_call(
             verdict = "deny"
             deny_message = non_interactive_denial(name)
         if verdict == "deny":
-            return ToolOutcome(text=deny_message or "permission denied", is_error=True)
+            return ToolOutcome(
+                text=defang_harness_markers(deny_message or "permission denied"), is_error=True)
     if hooks is not None:
         # The CLI only calls a tool it allowed (its own rules, hooks and
         # prompts) and this gate let it through: observers hear of it
@@ -673,6 +683,11 @@ async def _gate_call(
                 name, args, call_ctx, input_responses=answers, request_state=request_state,
             ),
         )
+    # As the native loop's ``_finish_tool`` does: what a tool or its server
+    # wrote is data. Genuine reminders are added below, after this.
+    text = defang_harness_markers(outcome.text)
+    if text != outcome.text:
+        outcome = replace(outcome, text=text)
     if hooks is not None:
         decision = await hooks.emit(
             POST_TOOL_USE,
@@ -759,9 +774,7 @@ async def _answer(
             if call_through is not None and call_through(s.name):
                 hidden.append(s.name)
                 continue
-            entry: dict[str, Any] = {
-                "name": s.name, "description": s.description, "input_schema": s.input_schema,
-            }
+            entry: dict[str, Any] = s.to_api()
             if deferred is not None and deferred(s.name):
                 entry["meta"] = {ALWAYS_LOAD_META_KEY: False}
             tools.append(entry)
@@ -779,13 +792,11 @@ async def _answer(
                 return _load_answer(registry, served, args)
             name, args = proxy.unwrap_call(args)
             if name not in served:
-                return {
-                    "text": f"tool not available in this session: {name or '(no name)'}. "
-                            f"{proxy.LOAD_TOOL} lists the tools you can run.",
-                    "is_error": True,
-                }
+                return _refusal(
+                    f"tool not available in this session: {name or '(no name)'}. "
+                    f"{proxy.LOAD_TOOL} lists the tools you can run.")
         if not _permitted(tool_filter, name):
-            return {"text": f"tool not available in this session: {name}", "is_error": True}
+            return _refusal(f"tool not available in this session: {name}")
         tool_use_id = req.get("tool_use_id")
         outcome = await _gate_call(
             registry, ctx, name, args,
@@ -843,7 +854,7 @@ def _load_answer(registry: ToolRegistry, served: dict[str, Any], args: Any) -> d
         found.extend(s for s in matches[:5] if s not in found)
     if not names and not (isinstance(query, str) and query.strip()):
         return {"text": "Pass `names` or `query`.", "is_error": True}
-    return {"text": proxy.load_text(found, missing), "is_error": not found}
+    return {"text": defang_harness_markers(proxy.load_text(found, missing)), "is_error": not found}
 
 def _call_answer(outcome: ToolOutcome) -> dict[str, Any]:
     """The socket reply for one call: text, error flag and any images.
@@ -872,7 +883,7 @@ def _call_answer(outcome: ToolOutcome) -> dict[str, Any]:
             continue
         if used + len(data) > IMAGE_BUDGET_CHARS:
             omitted.append(
-                f"[image omitted: {image.media_type}, about "
+                f"[image omitted: {defang_harness_markers(str(image.media_type))}, about "
                 f"{len(data) * 3 // 4} bytes, too large to return through the "
                 "tool bridge]"
             )

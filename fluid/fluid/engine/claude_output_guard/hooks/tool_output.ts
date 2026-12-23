@@ -5,7 +5,13 @@
 const WS = String.raw`[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028-\u2029\u202f\u205f\u3000]`
 // /iu supplies Unicode simple folding; Python also folds dotted/dotless I.
 const I = String.raw`[i\u0130\u0131]`
-const SYSTEM_REMINDER = new RegExp(`<(${WS}*/?${WS}*)system-rem${I}nder(${WS}*)>`, 'giu')
+const SYSTEM_REMINDER = new RegExp(`<(${WS}*(?:/${WS}*)?)system-rem${I}nder(${WS}*)>`, 'giu')
+// Any whitespace counts, as in the native helper: compaction collapses it, and
+// a spaced-out fake would come out as the exact marker.
+const OPEN = `\\[${WS}*(?:(/)${WS}*)?`
+const STEER = new RegExp(`${OPEN}user${WS}+${I}nterject${I}on`, 'giu')
+const PEER = new RegExp(`${OPEN}agent${WS}+message`, 'giu')
+const HARNESS = new RegExp(`${OPEN}harness${WS}+not${I}ce`, 'giu')
 
 export function defangMarkers(text: string): string {
   // Match the native helper's per-family lower()/substring fast paths too.
@@ -13,14 +19,14 @@ export function defangMarkers(text: string): string {
   if (lowered.includes('system-reminder')) {
     text = text.replace(SYSTEM_REMINDER, '<$1system•reminder$2>')
   }
-  if (lowered.includes('user interjection')) {
-    text = text.replace(/\[(\/?)user [i\u0130\u0131]nterject[i\u0130\u0131]on/giu, '[$1user•interjection')
+  if (lowered.includes('interjection')) {
+    text = text.replace(STEER, '[$1user•interjection')
   }
-  if (lowered.includes('agent message')) {
-    text = text.replace(/\[(\/?)agent message/giu, '[$1agent•message')
+  if (lowered.includes('message')) {
+    text = text.replace(PEER, '[$1agent•message')
   }
-  if (lowered.includes('harness notice')) {
-    text = text.replace(/\[(\/?)harness not[i\u0130\u0131]ce/giu, '[$1harness•notice')
+  if (lowered.includes('notice')) {
+    text = text.replace(HARNESS, '[$1harness•notice')
   }
   return text
 }
