@@ -5,6 +5,7 @@ import signal
 import subprocess
 import sys
 
+import psutil
 import pytest
 
 if not sys.platform.startswith("linux"):
@@ -186,3 +187,40 @@ def test_a_child_that_is_done_before_the_caller_hears_of_it_loses_nothing(monkey
             "/bin/sh", "-c", "echo out; echo err >&2; exit 4", stdout=PIPE, stderr=PIPE)
         return await asyncio.wait_for(proc.communicate(), 5), proc.returncode
     assert run(main) == ((b"out\n", b"err\n"), 4)
+
+    told, done = [], None
+
+    class Recorder(asyncio.SubprocessProtocol):
+        def pipe_data_received(self, fd, data):
+            told.append((fd, data))
+
+        def pipe_connection_lost(self, fd, exc):
+            told.append((fd, None))
+
+        def connection_lost(self, exc):
+            told.append("lost")
+            done.set()
+
+    async def record():
+        nonlocal done
+        done = asyncio.Event()
+        await asyncio.get_running_loop().subprocess_exec(
+            Recorder, "/bin/sh", "-c", "echo out; echo err >&2", stdin=None)
+        await asyncio.wait_for(done.wait(), 5)
+        await asyncio.sleep(0.05)
+    run(record)
+    assert told[-1] == "lost" and sorted(told[:-1], key=repr) == [
+        (1, None), (1, b"out\n"), (2, None), (2, b"err\n")]
+
+
+def test_a_caller_that_fails_to_take_the_child_does_not_leave_it_running():
+    async def main():
+        before = set(psutil.Process().children())
+        with pytest.raises(ValueError):
+            await asyncio.create_subprocess_exec("/bin/sleep", "60", stdout=PIPE, limit=0)
+        for _ in range(100):
+            if set(psutil.Process().children()) == before:
+                return
+            await asyncio.sleep(0.02)
+        pytest.fail("the child is still running")
+    run(main)

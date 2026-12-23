@@ -65,13 +65,13 @@ class _Pipe(asyncio.Protocol):
 class _Child(asyncio.SubprocessTransport):
     """What asyncio.subprocess.Process talks to; behaves like uvloop's own transport."""
 
-    def __init__(self, loop: "Loop", protocol: Any, proc: subprocess.Popen) -> None:
+    def __init__(self, loop: "Loop", protocol: Any, proc: subprocess.Popen, pipes: set[int]) -> None:
         super().__init__({"subprocess": proc})
         self._loop, self.protocol, self._proc = loop, protocol, proc
         self._returncode: int | None = None
         self._waiters: list[asyncio.Future] = []
         self._pipes: dict[int, Any] = {}
-        self._open_pipes: set[int] = set()
+        self._open_pipes = pipes  # all of them from the start, connected or not
         self._closed = self._lost = False
         # What happened before the caller knew of this child, in order.
         self._untold: list[tuple] | None = []
@@ -141,7 +141,6 @@ class _Child(asyncio.SubprocessTransport):
 
     async def connect(self, fd: int, end: _End) -> None:
         connect = self._loop.connect_write_pipe if fd == 0 else self._loop.connect_read_pipe
-        self._open_pipes.add(fd)
         self._pipes[fd], _ = await connect(lambda: _Pipe(self, fd), end)
 
     def pipe_lost(self, fd: int, exc: Exception | None) -> None:
@@ -235,18 +234,18 @@ class Loop(uvloop.Loop):
             finally:
                 for fd in child_ends:
                     os.close(fd)
-            child = _Child(self, protocol, proc)
+            child = _Child(self, protocol, proc, set(ends))
             try:
                 child.watch_exit()
                 for fd, end in ends.items():
                     await child.connect(fd, end)
+                child.introduce()
             except BaseException:
                 child.close()
                 raise
         finally:
             for end in ends.values():
                 end.close()  # only those libuv never took
-        child.introduce()
         return child, protocol
 
     async def subprocess_exec(self, protocol_factory: Callable[[], Any], program: Any, *args: Any,
