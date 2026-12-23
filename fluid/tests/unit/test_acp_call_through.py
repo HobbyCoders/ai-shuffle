@@ -17,7 +17,7 @@ from fluid.events.model import PermissionRequest, QuestionRequest, ToolUse, Turn
 from fluid.events.ops import Interrupt, RespondPermission, RespondQuestion, UserTurn
 from fluid.hooks.bus import PRE_TOOL_USE, HookBus, HookDecision
 from fluid.tools.inproc import create_inproc_server, tool
-from fluid.tools.mcp.bundled_server import _answer
+from fluid.tools.mcp.bundled_server import _answer, serve_registry_socket
 from fluid.tools.mcp.call_through import CALL_TOOL, LOAD_TOOL, catalog_rows, unwrap_call
 from fluid.tools.mrtr import unresolved_notice
 from fluid.tools.registry import (
@@ -28,6 +28,7 @@ from fluid.tools.registry import (
     ToolSpec,
 )
 
+from tests.unit.bridge_client import child_of
 from tests.unit.test_acp_engine import TERMINAL, _driver
 
 SCHEMA = {"type": "object", "properties": {"text": {"type": "string"}}}
@@ -321,3 +322,30 @@ async def test_the_proxies_keep_their_rules_whatever_kind_the_agent_gives_them(t
             judged.clear()
     finally:
         await d.close()
+
+
+async def test_wrapper_arguments_that_do_not_fit_reach_no_hook_and_no_tool() -> None:
+    ran: list[tuple[str, dict]] = []
+    hooked: list[Any] = []
+    hooks = HookBus()
+
+    async def record(event: str, payload: dict) -> HookDecision:
+        hooked.append(payload)
+        return HookDecision()
+
+    hooks.on(PRE_TOOL_USE, record)
+    server = await serve_registry_socket(
+        _registry(ran), "tcp:127.0.0.1:0", ToolCtx(), token="tok", hooks=hooks,
+        call_through=lambda name: name != "Core")
+    async with server, child_of(server, "tok") as child:
+        for name, arguments, reason in (
+            (CALL_TOOL, {"name": "Echo"}, "'input' is a required property"),
+            (CALL_TOOL, {"name": 5, "input": {}}, "5 is not of type 'string'"),
+            (LOAD_TOOL, {"names": 42}, "42 is not of type 'array'"),
+        ):
+            result = await child.call(name, arguments)
+            assert result["isError"]
+            assert result["content"][0]["text"] == f"Input validation error: {reason}"
+        assert (ran, hooked) == ([], [])
+        fine = await child.call(CALL_TOOL, {"name": "Echo", "input": {"text": "x"}})
+        assert fine["content"][0]["text"] == "Echo ran x"

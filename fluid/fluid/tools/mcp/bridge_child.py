@@ -31,7 +31,9 @@ TOOL_USE_ID_META_KEY = "claudecode/toolUseId"
 PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 NO_REPLY = ("The tool server closed the connection before it answered. The call may have "
             "run: check its effect before calling it again.")
+NO_LIST = "The tool server closed the connection before it listed its tools."
 METHOD_NOT_FOUND = -32601
+INVALID_PARAMS = -32602
 
 
 def dial(address: str) -> socket.socket:
@@ -87,6 +89,10 @@ def call_result(reply: dict[str, Any]) -> dict[str, Any]:
     return {"content": texts + images, "isError": bool(reply.get("is_error"))}
 
 
+def is_id(value: Any) -> bool:
+    return isinstance(value, (str, int))
+
+
 class Bridge:
     """Answers the client's messages; every list or call has a thread and a connection."""
 
@@ -103,17 +109,23 @@ class Bridge:
     def receive(self, line: bytes) -> None:
         try:
             message = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             return
         if not isinstance(message, dict) or "method" not in message:
             return
         method, params = message["method"], message.get("params") or {}
+        fits = isinstance(params, dict) and (method != "tools/call" or (
+            isinstance(params.get("name"), str) and isinstance(params.get("arguments") or {}, dict)))
         if "id" not in message:
-            if method == "notifications/cancelled":
-                self.cancel(params.get("requestId"))
+            if method == "notifications/cancelled" and fits and is_id(params.get("requestId")):
+                self.cancel(params["requestId"])
             return
         asked = message["id"]
-        if method == "initialize":
+        if not is_id(asked):
+            return  # nothing to address an answer to
+        if not fits:
+            self.send(asked, error={"code": INVALID_PARAMS, "message": "Invalid request parameters"})
+        elif method == "initialize":
             version = params.get("protocolVersion")
             self.send(asked, result={
                 "protocolVersion": version if version in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[-1],
@@ -134,11 +146,14 @@ class Bridge:
         try:
             if method == "tools/list":
                 listed = self.ask(asked, {"op": "list"})
-                reply = {"result": {"tools": [tool_entry(spec) for spec in listed.get("tools", ())]}}
+                if "tools" not in listed:  # refused, or closed first: never "no tools"
+                    raise ConnectionError(listed.get("error") or NO_LIST)
+                reply = {"result": {"tools": [tool_entry(spec) for spec in listed["tools"]]}}
             else:
                 request = {"op": "call", "name": params.get("name", ""),
                            "arguments": params.get("arguments") or {}}
-                tool_use_id = (params.get("_meta") or {}).get(TOOL_USE_ID_META_KEY)
+                meta = params.get("_meta")
+                tool_use_id = meta.get(TOOL_USE_ID_META_KEY) if isinstance(meta, dict) else None
                 if tool_use_id and isinstance(tool_use_id, str):
                     request["tool_use_id"] = tool_use_id
                 reply = {"result": call_result(self.ask(asked, request))}

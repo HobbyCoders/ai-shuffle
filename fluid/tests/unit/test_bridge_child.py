@@ -129,6 +129,7 @@ async def test_a_large_call_and_answer_arrive_whole() -> None:
 
 async def test_a_refused_token_is_an_error_not_an_empty_success() -> None:
     async with serving(echo, token="wrong") as child:
+        assert "unauthorized" in (await child.request("tools/list"))["error"]["message"]
         refused = await child.call("Echo", {"text": "x"})
         assert refused["isError"] and "unauthorized" in refused["content"][0]["text"]
 
@@ -140,6 +141,18 @@ async def test_an_unreachable_app_is_an_error_for_list_and_call() -> None:
         await server.wait_closed()
         assert (await child.request("tools/list"))["error"]["message"]
         assert (await child.call("Echo", {"text": "x"}))["isError"]
+
+
+async def test_an_app_that_leaves_before_answering_is_an_error_for_list_and_call() -> None:
+    async def leave(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readline()
+        writer.close()
+
+    server = await asyncio.start_server(leave, "127.0.0.1", 0)
+    async with server, child_of(server, "tok") as child:
+        assert (await child.request("tools/list"))["error"]["message"] == bridge_child.NO_LIST
+        result = await child.call("Echo", {"text": "x"})
+        assert result["isError"] and result["content"][0]["text"] == bridge_child.NO_REPLY
 
 
 async def test_arguments_that_do_not_fit_never_reach_hooks_or_the_tool() -> None:
@@ -171,7 +184,25 @@ async def test_a_module_in_the_working_directory_is_not_loaded(tmp_path: Path) -
         assert (await child.request("ping"))["result"] == {}
 
 
-@pytest.mark.parametrize("line", [b"not json\n", b"[]\n", b'"x"\n', b'{"id": 1}\n', b"\n"])
+@pytest.mark.parametrize("message", [
+    {"method": "initialize", "params": [1]},
+    {"method": "tools/list", "params": "x"},
+    {"method": "tools/call", "params": {"name": ["Echo"]}},
+    {"method": "tools/call", "params": {"name": "Echo", "arguments": [1]}},
+])
+async def test_a_request_of_the_wrong_shape_is_refused_and_the_child_goes_on(message: dict) -> None:
+    async with serving(echo) as child:
+        assert (await child.request(message["method"], message["params"]))["error"]["code"] == -32602
+        assert (await child.call("Echo", {"text": "next"}))["content"][0]["text"] == "next"
+
+
+@pytest.mark.parametrize("line", [
+    b"not json\n", b"[]\n", b'"x"\n', b'{"id": 1}\n', b"\n", b"[" * 100_000 + b"\n",
+    b'{"id": [1], "method": "tools/call", "params": {"name": "Echo"}}\n',
+    b'{"id": null, "method": "ping"}\n',
+    b'{"method": "notifications/cancelled", "params": [1]}\n',
+    b'{"method": "notifications/cancelled", "params": {"requestId": [1]}}\n',
+])
 async def test_a_broken_line_does_not_end_the_child(line: bytes) -> None:
     async with serving(echo) as child:
         assert child.process.stdin is not None

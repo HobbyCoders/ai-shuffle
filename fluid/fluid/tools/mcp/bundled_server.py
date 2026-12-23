@@ -296,7 +296,8 @@ async def serve_registry_socket(
                 logger.info("bridge client left before its unauthorized reply")
             return False
         call_ctx = ctx
-        misfit = _misfit(registry, req, tool_filter) if req.get("op") == "call" else None
+        misfit = (_misfit(registry, req, tool_filter, proxied=call_through is not None)
+                  if req.get("op") == "call" else None)
         if req.get("op") == "call" and agent_id_for_tool is not None:
             tid = req.get("tool_use_id")
             agent_id = agent_id_for_tool(tid if isinstance(tid, str) else None)
@@ -485,6 +486,7 @@ def _permitted(filt: Callable[[str], bool] | None, name: str) -> bool:
 
 def _misfit(
     registry: ToolRegistry, req: dict[str, Any], tool_filter: Callable[[str], bool] | None,
+    proxied: bool,
 ) -> dict[str, Any] | None:
     """The answer to a call whose arguments do not fit the tool's schema, else None.
 
@@ -496,12 +498,19 @@ def _misfit(
         import jsonschema
     except ImportError:
         return None
+    from fluid.tools.mcp import call_through as proxy
+
     name = req.get("name")
-    spec = registry.get(name) if isinstance(name, str) else None
-    if spec is None or not _permitted(tool_filter, spec.name):
-        return None  # _answer says why
+    if proxied and name in proxy.PROXY_TOOLS:
+        schema = next(t["input_schema"] for t in proxy.proxy_tools(()) if t["name"] == name)
+    else:
+        spec = registry.get(name) if isinstance(name, str) else None
+        if spec is None or not _permitted(tool_filter, spec.name):
+            return None  # _answer says why
+        schema = spec.input_schema
+    arguments = req.get("arguments")
     try:
-        jsonschema.validate(instance=req.get("arguments") or {}, schema=spec.input_schema)
+        jsonschema.validate(instance={} if arguments is None else arguments, schema=schema)
     except jsonschema.ValidationError as error:
         return {"text": f"Input validation error: {error.message}", "is_error": True}
     except jsonschema.SchemaError:
