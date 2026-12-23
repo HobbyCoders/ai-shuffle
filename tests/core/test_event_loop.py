@@ -86,6 +86,82 @@ def test_a_program_that_does_not_exist_raises_and_leaves_the_loop_working():
     assert run(main) == 0
 
 
+def test_only_libuv_closes_a_pipe_it_was_given(monkeypatch):
+    """A second close would hit whatever another thread opened under that number."""
+    handed, closed = [], []
+    fileno, close = event_loop._End.fileno, os.close
+    monkeypatch.setattr(event_loop._End, "fileno", lambda end: handed.append(fileno(end)) or handed[-1])
+    monkeypatch.setattr(event_loop.os, "close", lambda fd: (closed.append(fd), close(fd)))
+
+    async def main():
+        proc = await asyncio.create_subprocess_exec("/bin/cat", stdin=PIPE, stdout=PIPE, stderr=PIPE)
+        ours = set(handed)
+        closed.clear()
+        assert await proc.communicate(b"hi") == (b"hi", b"")
+        await asyncio.sleep(0.05)
+        return ours & set(closed), [fd for fd in ours if os.path.exists(f"/proc/self/fd/{fd}")]
+    assert run(main) == (set(), [])
+    assert len(handed) == 3
+
+
+def test_a_killed_child_is_waited_for_even_if_nobody_reads_its_output():
+    async def main():
+        proc = await asyncio.create_subprocess_exec(
+            "/bin/sh", "-c", "yes & exec sleep 60", stdout=PIPE, start_new_session=True)
+        await asyncio.sleep(0.2)  # the reader is paused with its buffer full
+        try:
+            proc.kill()
+            return await asyncio.wait_for(proc.wait(), 5)
+        finally:
+            os.killpg(proc.pid, signal.SIGKILL)  # yes still holds the pipe
+    assert run(main) == -signal.SIGKILL
+
+
+@pytest.mark.parametrize("yields", range(6))
+def test_cancelling_a_spawn_kills_the_child_and_frees_its_pipes(monkeypatch, yields):
+    started = []
+    popen = subprocess.Popen
+    monkeypatch.setattr(event_loop.subprocess, "Popen",
+                        lambda *a, **k: started.append(popen(*a, **k)) or started[-1])
+
+    async def main():
+        # libuv keeps one spare descriptor from the first pipe on.
+        await (await asyncio.create_subprocess_exec("/bin/true", stdout=PIPE)).communicate()
+        descriptors = len(os.listdir("/proc/self/fd"))
+        spawn = asyncio.create_task(asyncio.create_subprocess_exec(
+            "/bin/sleep", "60", stdin=PIPE, stdout=PIPE, stderr=PIPE))
+        for _ in range(yields):
+            await asyncio.sleep(0)
+        spawn.cancel()
+        result = (await asyncio.gather(spawn, return_exceptions=True))[0]
+        if not isinstance(result, asyncio.CancelledError):  # it finished first
+            result.kill()
+            await result.communicate()
+            del result
+        del spawn
+        await asyncio.sleep(0.2)
+        assert all(proc.poll() == -signal.SIGKILL for proc in started[1:])
+        return len(os.listdir("/proc/self/fd")) - descriptors
+    assert run(main) <= 0
+
+
+def test_a_loop_closed_over_a_running_child_ends_at_once_and_frees_its_descriptors():
+    before = len(os.listdir("/proc/self/fd"))
+
+    async def main():
+        proc = await asyncio.create_subprocess_exec("/bin/sleep", "60", stdout=PIPE)
+        asyncio.get_running_loop().create_task(
+            asyncio.create_subprocess_exec("/bin/sleep", "60", stdout=PIPE))
+        await asyncio.sleep(0)
+        return proc.pid
+    pid = asyncio.run(asyncio.wait_for(main(), 5), loop_factory=event_loop.Loop)
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    assert len(os.listdir("/proc/self/fd")) <= before
+
+
 def test_cancelling_a_wait_leaves_the_child_and_its_status_intact():
     async def main():
         proc = await asyncio.create_subprocess_exec("/bin/sleep", "0.3")
@@ -93,3 +169,20 @@ def test_cancelling_a_wait_leaves_the_child_and_its_status_intact():
             await asyncio.wait_for(proc.wait(), 0.05)
         return await asyncio.wait_for(proc.wait(), 5)
     assert run(main) == 0
+
+
+def test_a_child_that_is_done_before_the_caller_hears_of_it_loses_nothing(monkeypatch):
+    """Output and exit can both arrive while the other pipes are still connecting."""
+    connect = event_loop._Child.connect
+
+    async def slow(child, fd, end):
+        await connect(child, fd, end)
+        await asyncio.sleep(0.1)
+
+    monkeypatch.setattr(event_loop._Child, "connect", slow)
+
+    async def main():
+        proc = await asyncio.create_subprocess_exec(
+            "/bin/sh", "-c", "echo out; echo err >&2; exit 4", stdout=PIPE, stderr=PIPE)
+        return await asyncio.wait_for(proc.communicate(), 5), proc.returncode
+    assert run(main) == ((b"out\n", b"err\n"), 4)
