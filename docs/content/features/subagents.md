@@ -24,13 +24,14 @@ A subagent working on code gets its own copy of the project on its own branch, s
 
 ## When a worker is busy
 
-There is no queue: every agent you start begins at once, however many are already
-running. On a busy worker each step may take a little longer. What limits a worker is
-its memory and your AI provider's own rate limits.
+A busy database does not hold up new agents: they start at once, and each step may take
+a little longer. What limits a worker is its memory and your AI provider's own rate
+limits.
 
-- A chat can run up to 256 subagents at the same time.
-- When the machine has less than 1.5 GB of memory free, a new agent is refused with a
-  message that says so. Agents that are already running carry on.
+- A chat can run up to 256 subagents at the same time. One more waits
+  briefly for another to finish, and is refused if none does.
+- On Linux, when the machine has less than 1.5 GB of memory free (the default), a new
+  agent is refused with a message that says so. Agents that are already running carry on.
 
 ## Checkout setup and review commits
 
