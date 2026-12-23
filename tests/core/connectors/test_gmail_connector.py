@@ -252,6 +252,8 @@ class TestParsing:
         ('Go<a href="https://e.example/c"><img style="display:none" alt="x"></a><img src="t.gif" alt="">', "Go"),
         # Only the real properties hide.
         ('<div style="backface-visibility:hidden">Receipt</div>', "Receipt"),
+        ('<div style="display:none/* preheader */;">x</div>Receipt', "Receipt"),
+        ('<div style="/* display:none; */color:red">Receipt</div>', "Receipt"),
         ('<i style="color:red; Visibility : hidden !important">x</i>Receipt', "Receipt"),
     ])
     def test_html_a_reader_sees(self, html, text):
@@ -265,6 +267,13 @@ class TestParsing:
         limit = gmail_actions._MAX_OPEN_TAGS
         text = gmail_actions.html_to_text("<div>" * (limit + 5) + hidden + "seen" + "</div>" * 9 + "after")
         assert text.split() == ["seen", "after"]
+        # The hidden item is the last one tracked; the list inside it is past the limit.
+        nested = "<ul><li hidden><ul><li>secret</li></ul></li></ul>seen"
+        for depth in range(limit - 4, limit + 2):
+            assert gmail_actions.html_to_text("<div>" * depth + nested + "</div>" * depth) == "seen"
+        # An unclosed deep paragraph does not change how the rest is read.
+        rest = "<div>" * limit + "<p>a" + "</div>" * limit + "<p hidden>secret<p>seen"
+        assert gmail_actions.html_to_text(rest).split() == ["a", "seen"]
         inside = "<div hidden>" + "<div>" * (limit + 5) + "</div>" * (limit + 5) + "secret</div>seen"
         assert gmail_actions.html_to_text(inside) == "seen"
 

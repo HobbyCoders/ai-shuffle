@@ -222,6 +222,7 @@ _IMPLIED_END = {"li": ("li",), "td": ("td", "th"), "th": ("td", "th"), "tr": ("t
 _MAX_OPEN_TAGS = 500
 _HIDDEN_STYLE = re.compile(
     r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!\s*important\s*)?(?:;|$)", re.I)
+_CSS_COMMENT = re.compile(r"/\*.*?(?:\*/|\Z)", re.S)
 #: Invisible padding newsletters put after their preview line.
 _INVISIBLE = re.compile("[\u00ad\u034f\u200b-\u200f\u2060\ufeff]")
 
@@ -237,6 +238,7 @@ class _HtmlText(HTMLParser):
         self._images = 0  # visible images so far: a link may hold only one of those
         self._open: List[tuple] = []  # (tag, hidden here, link address, start of its text in out, images then)
         # Past _MAX_OPEN_TAGS only a count per tag, and the one hidden element that began there.
+        # All of it is inside self._open[-1], so it ends when that does.
         self._deeper: Dict[str, int] = {}
         self._deeper_hidden: Optional[tuple] = None  # (tag, its count when it opened)
 
@@ -259,30 +261,37 @@ class _HtmlText(HTMLParser):
     def _close_implied(self, tag: str) -> None:
         """Close what a browser closes by itself, so an unclosed hidden element
         does not hide the rest of the message."""
-        if tag == "body":
-            self._open.clear()
-        elif tag in _PARAGRAPH_TAGS or tag in _LINE_TAGS:
-            if self._deeper_hidden and self._deeper_hidden[0] == "p":
-                self._deeper["p"] -= 1
-                self._deeper_hidden = None
+        block = tag in _PARAGRAPH_TAGS or tag in _LINE_TAGS
+        if self._deeper:
+            if block and self._deeper_hidden and self._deeper_hidden[0] == "p":
+                self._close_deeper("p")
+            return
+        if block:
             index = next((i for i, entry in enumerate(self._open) if entry[0] == "p"), None)
             if index is not None:
                 del self._open[index:]
         while self._open and self._open[-1][0] in _IMPLIED_END.get(tag, ()):
             self._open.pop()
 
+    def _close_deeper(self, tag: str) -> None:
+        if self._deeper_hidden == (tag, self._deeper[tag]):
+            self._deeper_hidden = None
+        self._deeper[tag] -= 1
+        if not self._deeper[tag]:
+            del self._deeper[tag]
+
     def handle_starttag(self, tag: str, attrs: List[tuple]) -> None:
         self._close_implied(tag)
         if tag == "br" and not self._hidden():
             self._breaks = min(self._breaks + 1, 2)
         self._break(tag)
-        if tag == "li":
+        given = dict(attrs)
+        hidden = (self._hidden() or tag in _SKIPPED_TAGS or "hidden" in given
+                  or bool(_HIDDEN_STYLE.search(_CSS_COMMENT.sub(" ", given.get("style") or ""))))
+        if tag == "li" and not hidden:
             self._emit("- ")
         elif tag in ("td", "th"):
             self._emit(" ")
-        given = dict(attrs)
-        hidden = (self._hidden() or tag in _SKIPPED_TAGS or "hidden" in given
-                  or bool(_HIDDEN_STYLE.search(given.get("style") or "")))
         if tag == "img" and not hidden:
             self._images += 1
             if (given.get("alt") or "").strip():
@@ -301,16 +310,16 @@ class _HtmlText(HTMLParser):
         self.handle_starttag(tag, attrs)  # HTML ignores the slash: <div/> stays open.
 
     def handle_endtag(self, tag: str) -> None:
-        if self._deeper.get(tag):
-            if self._deeper_hidden == (tag, self._deeper[tag]):
-                self._deeper_hidden = None
-            self._deeper[tag] -= 1
+        if tag in self._deeper:
+            self._close_deeper(tag)
             self._break(tag)
             return
         for index in range(len(self._open) - 1, -1, -1):
             if self._open[index][0] == tag:
                 _tag, hidden, href, start, images = self._open[index]
                 del self._open[index:]
+                self._deeper.clear()
+                self._deeper_hidden = None
                 text = "".join(self.out[start:]).strip()
                 web_link = href.lower().startswith(("http://", "https://"))
                 if web_link and not hidden and (text or self._images > images) and href != text:
