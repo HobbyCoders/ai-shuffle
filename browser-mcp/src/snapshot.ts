@@ -3,14 +3,15 @@
  *
  * We rely on Playwright's public aria-snapshot AI surface:
  *
- *     page.locator(scope).ariaSnapshot({ mode: "ai", boxes: true })
+ *     page.locator(scope).ariaSnapshot({ mode: "ai" })
  *
  * (verified against playwright-core 1.61) which emits a YAML-ish tree where
- * interactable, visible, pointer-receiving nodes carry `[ref=eN]` and, with
- * `boxes:true`, `[box=x,y,w,h]`. Everything below is a pure post-processor over
- * that string — filtering, repeated-sibling collapsing, and self-describing
- * truncation — so version churn in Playwright is contained to the one call
- * above. All the transforms are exported and browser-free for unit testing.
+ * interactable, visible, pointer-receiving nodes carry `[ref=eN]` and, only
+ * when asked with `boxes:true`, `[box=x,y,w,h]`. Everything below is a pure
+ * post-processor over that string — filtering, compaction, repeated-sibling
+ * collapsing and self-describing truncation — so version churn in Playwright is
+ * contained to the one call above. All the transforms are exported and
+ * browser-free for unit testing.
  */
 
 export interface SnapNode {
@@ -36,6 +37,8 @@ export interface SnapshotRenderOptions {
   maxChars?: number;
   collapseThreshold?: number;
   collapseKeep?: number;
+  /** Drop redundant wrappers, text and attributes (default true). */
+  compact?: boolean;
 }
 
 export interface RenderedSnapshot {
@@ -85,6 +88,22 @@ export const INTERACTIVE_ROLES = new Set<string>([
   "dialog",
   "alertdialog",
 ]);
+
+/** Orientation roles in INTERACTIVE_ROLES that are not themselves clickable. */
+const ORIENTATION_ROLES = new Set<string>([
+  "heading", "banner", "navigation", "main", "complementary", "contentinfo",
+  "region", "search", "form", "dialog", "alertdialog", "listbox",
+]);
+
+/** Controls whose text is a value the user can change. */
+const VALUE_ROLES = new Set<string>(["textbox", "searchbox", "combobox", "spinbutton", "slider"]);
+
+/**
+ * Structure that says nothing by itself once filter="interactive" has dropped
+ * the text around it. Other roles (list, table, menu, group, article, …) always
+ * stay: without a sublist its entries would read as siblings of their parent.
+ */
+const STRUCTURE_ROLES = new Set<string>(["generic", "listitem", "paragraph", "rowgroup"]);
 
 const INDENT = "  ";
 
@@ -138,9 +157,20 @@ function indentToDepth(indent: number): number {
   return Math.floor(indent / 2);
 }
 
+/**
+ * Playwright wraps a whole key in single quotes when the name holds YAML syntax
+ * (`- 'button "Step 1: go" [ref=e3]'`). Undo that, so the node keeps its role
+ * and the interactive filter keeps the control.
+ */
+function unquoteKey(content: string): string {
+  const m = /^'((?:[^']|'')*)'(?=:|\s*$)/.exec(content);
+  return m ? m[1].replace(/''/g, "'") + content.slice(m[0].length) : content;
+}
+
 /** Parse the portion of a line after the leading "- ". */
 export function parseNodeContent(content: string, depth: number): SnapNode {
-  let raw = content;
+  content = unquoteKey(content);
+  const raw = content;
   let hasColon = false;
 
   // A trailing ":" (optionally followed by an inline value) marks children/block.
@@ -209,6 +239,85 @@ function filterNode(node: SnapNode): SnapNode | null {
   const selfInteresting = node.role !== "" && INTERACTIVE_ROLES.has(node.role);
   if (!selfInteresting && keptChildren.length === 0) return null;
   return { ...node, children: keptChildren };
+}
+
+/** Everything on a node's line after its role, name and bracketed attributes. */
+function splitLine(node: SnapNode): { head: string; attrs: string; tail: string } | undefined {
+  const m = /^([a-zA-Z][\w-]*(?: "(?:[^"\\]|\\.)*")?)((?: \[[^\]]*\])*)([\s\S]*)$/.exec(node.raw);
+  return m ? { head: m[1], attrs: m[2], tail: m[3] } : undefined;
+}
+
+/** An unnamed structural node carrying nothing but a ref (no state, no text). */
+function isBareWrapper(node: SnapNode, roles: ReadonlySet<string>): boolean {
+  if (!roles.has(node.role) || node.name !== "") return false;
+  const parts = splitLine(node);
+  return parts !== undefined && parts.head === node.role
+    && /^(?: \[(?:ref|box)=[^\]]*\])*$/.test(parts.attrs) && /^:?\s*$/.test(parts.tail);
+}
+
+/** The text of a leaf that is only text, or undefined for anything else. */
+function plainText(node: SnapNode): string | undefined {
+  if (node.children.length) return undefined;
+  return /^(?:text|generic(?: \[(?:ref|box)=[^\]]*\])*): ([^"\n]*)$/.exec(node.raw)?.[1];
+}
+
+/**
+ * Remove what repeats or says nothing. Every ref stays registered (see
+ * renderSnapshot), so this only shortens what is printed:
+ *   - a bare wrapper with one child, or that is its parent's only child, is
+ *     replaced by its children. One that groups several nodes beside other
+ *     siblings stays: it says which text belongs to which control. So does a
+ *     listitem with several, or one entry would read as several entries;
+ *   - `[cursor=pointer]` on a control, which is clickable by its role;
+ *   - a control's text when it only repeats the control's name, unless it is a
+ *     field's value;
+ *   - with filter="interactive", a cell that only repeats its control's name;
+ *   - with filter="all", a row name that only repeats its cells.
+ */
+export function compactTree(roots: SnapNode[], filter: "interactive" | "all" = "all"): SnapNode[] {
+  const roles = filter === "interactive" ? STRUCTURE_ROLES : new Set(["generic"]);
+  const compactList = (nodes: SnapNode[]): SnapNode[] => {
+    const out = nodes.flatMap((node): SnapNode[] => {
+      const children = compactList(node.children);
+      const only = children.length === 1 ? children[0] : undefined;
+      if (only && isBareWrapper(node, roles)) return [only];
+      if (only && filter === "interactive" && /^(?:cell|gridcell)$/.test(node.role)
+        && node.name === only.name && !/\[(?!ref=|box=)/.test(splitLine(node)?.attrs ?? "[")) return [only];
+      const shown = isControl(node) ? withoutRepeatedText(node, children) : children;
+      return [{ ...node, raw: compactLine(node, shown, filter), children: shown }];
+    });
+    return out.length === 1 && out[0].children.length > 0 && out[0].role !== "listitem"
+      && isBareWrapper(out[0], roles) ? out[0].children : out;
+  };
+  return compactList(roots);
+}
+
+const isControl = (node: SnapNode): boolean =>
+  INTERACTIVE_ROLES.has(node.role) && !ORIENTATION_ROLES.has(node.role);
+
+function withoutRepeatedText(node: SnapNode, children: SnapNode[]): SnapNode[] {
+  // A field with a placeholder carries its value as a text child.
+  if (VALUE_ROLES.has(node.role)) return children;
+  const texts = children.map(plainText);
+  const joined = texts.filter((t) => t !== undefined).join(" ");
+  return joined !== "" && joined === node.name ? children.filter((_, i) => texts[i] === undefined) : children;
+}
+
+function compactLine(node: SnapNode, children: SnapNode[], filter: "interactive" | "all"): string {
+  const parts = splitLine(node);
+  if (!parts) return node.raw;
+  let { head, attrs, tail } = parts;
+  if (isControl(node)) {
+    attrs = attrs.replace(" [cursor=pointer]", "");
+    // A field's value is never a repeat, even when it equals the label.
+    if (tail === `: ${node.name}` && !VALUE_ROLES.has(node.role)) tail = "";
+  }
+  if (filter === "all" && node.role === "row" && children.length > 1 && node.name !== ""
+    && children.every((c) => c.name !== "") && children.map((c) => c.name).join(" ") === node.name) {
+    head = "row";
+  }
+  if (tail === ":" && children.length === 0) tail = "";
+  return head + attrs + tail;
 }
 
 /**
@@ -330,13 +439,17 @@ export function renderSnapshot(rawYaml: string, options: SnapshotRenderOptions =
     maxChars = DEFAULT_MAX_CHARS,
     collapseThreshold = DEFAULT_COLLAPSE_THRESHOLD,
     collapseKeep = DEFAULT_COLLAPSE_KEEP,
+    compact = true,
   } = options;
 
   let tree = parseAriaYaml(rawYaml);
   if (filter === "interactive") tree = filterInteractive(tree);
-  // Register refs before collapsing or truncating the output.
+  // Register refs before collapsing, compacting or truncating the output.
   const refs = collectRefs(tree);
+  // Collapse first: with their wrappers gone, the "Delete" buttons of many
+  // different entries would look like one run of similar siblings.
   tree = collapseSiblings(tree, collapseThreshold, collapseKeep);
+  if (compact) tree = compactTree(tree, filter);
 
   const serialized = serialize(tree);
   const { text, truncated, fullChars } = truncateWithTail(serialized, maxChars, filter);
@@ -388,7 +501,7 @@ export function maskSecretValues(yaml: string, secrets: readonly string[]): stri
   return yaml
     .split("\n")
     .map((line) => {
-      if (!/^\s*- textbox\b/.test(line)) return line;
+      if (!/^\s*- '?textbox\b/.test(line)) return line;
       for (const tail of tails) {
         if (line.endsWith(`: ${tail}`)) return line.slice(0, line.length - tail.length) + MASKED_VALUE;
       }

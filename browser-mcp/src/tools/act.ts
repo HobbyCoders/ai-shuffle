@@ -15,7 +15,7 @@ import { StaleRefError, raceWithTimeout, type Session } from "../session.js";
 import { jsonResult, errorResult, errorCode, text, type McpToolResult } from "./result.js";
 import { CAPTCHA_AGENT_NOTE } from "../captcha.js";
 import { ACT_KINDS } from "../schemas.js";
-import { endRequestWatch } from "../dommutation.js";
+import { endRequestWatch, type MutationStats } from "../dommutation.js";
 import { runScreenshot } from "./screenshot.js";
 
 type Kind = (typeof ACT_KINDS)[number];
@@ -486,7 +486,10 @@ export function validateTarget(input: ActInput): string | null {
   }
   if (input.kind === "key" && !hasRef && !hasCoord) return null;
   if (hasRef === hasCoord) {
-    return "provide exactly one of `ref` or `coordinate`";
+    if (hasRef) return "provide exactly one of `ref` or `coordinate`, not both";
+    return `provide exactly one of \`ref\` or \`coordinate\`: \`${input.kind}\` has no target` +
+      (input.kind === "drag" ? "; it names where the drag starts, path/to_ref/to_coordinate where it goes" : "") +
+      (input.kind === "type" ? "; to type into the focused element pass its ref (marked [active] in a snapshot)" : "");
   }
   if (hasCoord && (input.coordinate!.length !== 2)) {
     return "`coordinate` must be [x, y]";
@@ -682,11 +685,7 @@ export async function runAct(session: Session, input: ActInput): Promise<McpTool
     url_changed: settle.urlChanged,
     dom_mutated: settle.domMutated,
     snapshot_stale: snapshotStale,
-    settle_capped: settle.settleCapped ?? false,
-    observation_failed: settle.observationFailed ?? false,
-    pending_requests: settle.pendingRequests ?? 0,
-    pending_timers: settle.pendingTimers ?? 0,
-    text_churn_ignored: settle.textChurnIgnored ?? false,
+    ...unsettledFlags(settle),
     timings,
   };
   if (settle.urlChanged) {
@@ -708,6 +707,22 @@ export async function runAct(session: Session, input: ActInput): Promise<McpTool
     return jsonResult(body, snap.text);
   }
   return jsonResult(body);
+}
+
+/**
+ * Why the page may not be finished, reported only when something is: five
+ * fields saying "nothing" would travel with every action.
+ */
+function unsettledFlags(settle: Partial<MutationStats>): Record<string, unknown> {
+  const flags: Record<string, unknown> = {
+    ...(settle.settleCapped ? { settle_capped: true } : {}),
+    ...(settle.observationFailed ? { observation_failed: true } : {}),
+    ...(settle.pendingRequests ? { pending_requests: settle.pendingRequests } : {}),
+    ...(settle.pendingTimers ? { pending_timers: settle.pendingTimers } : {}),
+    ...(settle.textChurnIgnored ? { text_churn_ignored: true } : {}),
+  };
+  if (Object.keys(flags).length) flags.unsettled = "the page may still be changing: observe again or browser_wait for a specific condition before relying on it";
+  return flags;
 }
 
 /**

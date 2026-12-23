@@ -9,7 +9,7 @@
  * whole page state.
  */
 
-import { EvalTimeoutError, type Session } from "../session.js";
+import { EVAL_TIMEOUT_MS, EvalTimeoutError, type Session } from "../session.js";
 import { jsonResult, errorResult, capText, type McpToolResult } from "./result.js";
 
 /** Serialized-value size cap (chars) before a truncation note is appended. */
@@ -132,23 +132,24 @@ async function evalInPage(code: string): Promise<EvalOutcome> {
   }
 }
 
-export async function runEval(session: Session, input: { code: string }): Promise<McpToolResult> {
+export async function runEval(session: Session, input: { code: string; timeout_ms?: number }): Promise<McpToolResult> {
   await session.ensurePage();
 
   let outcome: EvalOutcome;
   try {
     session.invalidateScreenshot();
-    outcome = await session.evaluate(evalInPage, input.code);
+    outcome = await session.evaluate(evalInPage, input.code, input.timeout_ms ?? EVAL_TIMEOUT_MS);
   } catch (err) {
     // Evaluation could not even complete (page closed, navigation, CSP, …).
     const e = err as Error;
-    const stackTop = typeof e.stack === "string" ? e.stack.split("\n").slice(0, 2).join("\n") : "";
-    return errorResult(e && e.message ? e.message : String(err), {
-      stack: stackTop,
-      ...(err instanceof EvalTimeoutError ? {
-        code: "outcome_unknown", outcome: "unknown", timed_out: true, timeout_ms: err.timeoutMs,
-      } : {}),
+    // The stack here is this server's own, never the page script's.
+    if (err instanceof EvalTimeoutError) return errorResult(e.message, {
+      code: "outcome_unknown", outcome: "unknown", timed_out: true, timeout_ms: err.timeoutMs,
     });
+    if (/Execution context was destroyed/.test(e?.message ?? "")) return errorResult(
+      "outcome_unknown: the page navigated while the script ran, so its result is lost and its effects are unknown. " +
+        "Take a browser_snapshot of the new page before running anything again.", { outcome: "unknown" });
+    return errorResult(e && e.message ? e.message : String(err));
   }
 
   if (!outcome.ok) {

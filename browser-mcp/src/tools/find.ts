@@ -59,8 +59,9 @@ export async function runFind(session: Session, input: FindInput): Promise<McpTo
   }
   // No output budget/collapse here: both deterministic refs and fallback search
   // must reach controls near the end of very large pages. This also restores
-  // Playwright's full ref map after a locator-scoped ariaSnapshot.
-  const snap = await session.snapshot({ filter: "all", maxChars: Infinity, collapseThreshold: Infinity });
+  // Playwright's full ref map after a locator-scoped ariaSnapshot. Uncompacted,
+  // so a match keeps the row name and wrapper refs a printed tree leaves out.
+  const snap = await session.snapshot({ filter: "all", maxChars: Infinity, collapseThreshold: Infinity, compact: false });
   const entries = entriesFromSnapshot(snap.text);
   const query = input.query ?? input.name ?? input.label ?? input.placeholder ?? input.test_id ?? input.text ?? input.role!;
   let result: FindResult;

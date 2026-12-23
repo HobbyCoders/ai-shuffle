@@ -51,8 +51,9 @@ function originOf(url: string): string {
 export const AUTH_WALL_NOTE =
   "landed on a different origin than requested — usually a sign-in redirect. " +
   "This browser holds no session cookies for your apps, so it cannot log itself " +
-  "in; ask the user to sign in through the live browser panel, or use an " +
-  "endpoint that does not need a session.";
+  "in. Never type credentials yourself: ask the user to sign in through the live " +
+  "Browser panel and then choose Return control there, or use an endpoint that " +
+  "does not need a session.";
 
 /**
  * Turn a failed navigation into the most actionable error we can state.
@@ -282,7 +283,7 @@ export async function runNavigate(
       snapshot_stale: true, // refs from the previous document are never reusable
       ref_count: emittedRefCount,
       truncated: snap.truncated,
-      text_churn_ignored: textChurnIgnored,
+      ...(textChurnIgnored ? { text_churn_ignored: true } : {}),
       timings: { dispatch_ms: Math.round(dispatchMs), settle_ms: Math.round(settleMs), snapshot_ms: Math.round(snapshotMs) },
       ...(rewroteTo ? { rewrote_loopback_to: rewroteTo, note: rewriteNote } : {}),
       ...(redirected ? { redirected_to_origin: landedOrigin } : {}),
