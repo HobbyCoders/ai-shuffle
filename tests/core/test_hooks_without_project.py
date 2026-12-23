@@ -1,4 +1,4 @@
-"""App-level before-a-tool hooks run in every chat, with or without a project.
+"""App-level before-a-tool and Stop hooks run in every chat, with or without a project.
 
 The hooks are real rows and real shell commands. The first group drives every
 place that starts a turn and reads the hooks off the options the engine is
@@ -501,11 +501,67 @@ async def test_a_failed_database_read_acts_the_same_with_and_without_a_project(
     assert "PreToolUse" not in _attached(tmp_path, project_id)
 
 
-@pytest.mark.parametrize("project_id, expected", [(None, []), ("proj-1", ["stop"])])
-async def test_stop_hooks_run_only_in_a_project_chat(projects, tmp_path, project_id, expected):
-    _add(tmp_path, "stop", event="Stop")
-    await sdk_hooks_bus(_attached(tmp_path, project_id), str(tmp_path)).emit("TurnEnd", {
+# ─── Stop hooks ─────────────────────────────────────────────────────────────
+
+AGAIN = """case "$HOOK_STOP_HOOK_ACTIVE" in [Tt]rue) ;; *) echo '{"decision": "block", "reason": "again"}';; esac"""
+
+
+async def _turn_end(hooks, tmp_path, active=False):
+    return await sdk_hooks_bus(hooks, str(tmp_path)).emit("TurnEnd", {
         "session_id": SID, "transcript_path": "", "turn_id": "turn_1",
-        "text": "done", "stop_reason": "end_turn", "stop_hook_active": False,
+        "text": "done", "stop_reason": "end_turn", "stop_hook_active": active,
     })
-    assert _ran(tmp_path) == expected
+
+
+@pytest.mark.parametrize("project_id, expected", [
+    (None, ["app"]), ("proj-1", ["app", "one"]), ("proj-2", ["app", "two"]),
+])
+async def test_each_chat_runs_its_own_stop_hooks_once(projects, tmp_path, project_id, expected):
+    _add(tmp_path, "app", event="Stop")
+    _add(tmp_path, "one", project_id="proj-1", event="Stop")
+    _add(tmp_path, "two", project_id="proj-2", event="Stop")
+    _add(tmp_path, "off", event="Stop", enabled=False)
+    await _turn_end(_attached(tmp_path, project_id), tmp_path)
+    assert sorted(_ran(tmp_path)) == expected
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+async def test_an_app_stop_hook_runs_wherever_a_turn_starts(mock_db, tmp_path, monkeypatch, entry):
+    _add(tmp_path, "stop", event="Stop", then=AGAIN)
+    seen: list = []
+    await ENTRIES[entry](tmp_path, seen, monkeypatch)
+
+    first, second = [await _turn_end(seen[0], tmp_path, active) for active in (False, True)]
+    assert (first.action, first.note) == ("deny", "again")
+    assert second.action == "allow"
+    assert _ran(tmp_path) == ["stop", "stop"]
+
+
+def test_a_work_run_gets_no_stop_hook(mock_db, tmp_path):
+    _add(tmp_path, "stop", event="Stop")
+    options = SimpleNamespace(
+        cwd=str(tmp_path), plugins=[], hooks=None, env={},
+        aih_assistant_proactive={"kind": "watch", "action": "work"},
+    )
+    REAL_ATTACH(options)
+    assert options.hooks is None
+
+
+@pytest.mark.parametrize("project_id", [None, "proj-1"])
+async def test_claude_goes_on_once_when_an_app_stop_hook_asks(projects, tmp_path, project_id):
+    _add(tmp_path, "stop", event="Stop", then=AGAIN)
+    adapter = HarnessAdapter()
+    adapter._sdk_hook_bus = sdk_hooks_bus(_attached(tmp_path, project_id), str(tmp_path))
+    loop, _prompt = _claude(tmp_path, adapter.hooks, [])
+    answers = [
+        await loop._cli_stop({"stop_hook_active": active, "last_assistant_message": "Done."})
+        for active in (False, True)
+    ]
+    assert answers == [{"decision": "block", "reason": "again"}, {}]
+
+
+@pytest.mark.parametrize("project_id", [None, "proj-1"])
+def test_the_stop_deadline_covers_the_app_hooks_timeout(projects, tmp_path, project_id):
+    _add(tmp_path, "slow", event="Stop", timeout=300_000)
+    [matcher] = _attached(tmp_path, project_id)["Stop"]
+    assert matcher.timeout >= 300
