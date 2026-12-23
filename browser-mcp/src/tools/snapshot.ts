@@ -11,13 +11,14 @@ import { CAPTCHA_AGENT_NOTE } from "../captcha.js";
 
 export async function runSnapshot(
   session: Session,
-  input: { filter?: "interactive" | "all"; scope_ref?: string; max_chars?: number },
+  input: { filter?: "interactive" | "all"; scope_ref?: string; max_chars?: number; boxes?: boolean },
 ): Promise<McpToolResult> {
   await session.ensurePage();
   const snap = await session.snapshot({
     filter: input.filter,
     scopeRef: input.scope_ref,
     maxChars: input.max_chars,
+    boxes: input.boxes,
     // An expansion must not repeat the collapse that prompted it.
     ...(input.scope_ref ? { collapseThreshold: Infinity } : {}),
   });

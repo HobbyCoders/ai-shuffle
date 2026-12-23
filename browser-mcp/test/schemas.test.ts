@@ -94,6 +94,13 @@ describe("validateInput — navigate", () => {
     expect(validateInput(navigateSchema, { url: 5 }).ok).toBe(false);
     expect(validateInput(navigateSchema, { url: "x", bogus: 1 }).ok).toBe(false);
   });
+  it("names the accepted property for a wrong one", () => {
+    expect(validateInput(navigateSchema, { url: "x", bogus: 1 }).error).toBe("unknown property: bogus; accepted: url");
+    expect(validateInput(actSchema, { kind: "type", ref: "e1", text: "a" }).error).toBe("unknown property: text; use value");
+    expect(validateInput(actSchema, { kind: "click", x: 1, y: 2 }).error).toBe("unknown property: x; use coordinate [x,y]");
+    // A property only another tool takes is not offered here.
+    expect(validateInput(navigateSchema, { url: "x", text: "a" }).error).toContain("accepted: url");
+  });
 });
 
 describe("validateInput — act", () => {

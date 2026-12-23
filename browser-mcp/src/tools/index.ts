@@ -1,8 +1,8 @@
 /**
- * Tool registry: name → (1-2 line) description, flat JSON schema, and handler.
- * Descriptions stay terse on purpose; the driving discipline (ref lifecycle,
- * when to snapshot vs screenshot, coordinate space, staleness, console/network
- * usage, batch encoding) lives in the server-level `instructions` string.
+ * Tool registry: name → description, flat JSON schema, and handler. The server
+ * instructions hold only what an agent needs before its first call; a rule for
+ * one tool lives in its description (src/catalog.ts) or in the result or error
+ * where it applies.
  */
 
 import type { Session } from "../session.js";
@@ -44,14 +44,14 @@ const HANDLERS: Record<BrowserToolName, ToolDefinition["run"]> = {
   browser_snapshot: (session, input) =>
       runSnapshot(
         session,
-        input as { filter?: "interactive" | "all"; scope_ref?: string; max_chars?: number },
+        input as { filter?: "interactive" | "all"; scope_ref?: string; max_chars?: number; boxes?: boolean },
       ),
   browser_act: (session, input) => runAct(session, input as unknown as ActInput),
   browser_screenshot: (session, input) => runScreenshot(session, input as ScreenshotInput),
   browser_watch: runWatch,
   browser_find: (session, input) => runFind(session, input as { query: string }),
   browser_read_text: (session, input) => runReadText(session, input as { offset?: number }),
-  browser_eval: (session, input) => runEval(session, input as { code: string }),
+  browser_eval: (session, input) => runEval(session, input as { code: string; timeout_ms?: number }),
   browser_console: (session, input) => runConsole(session, input as unknown as ConsoleInput),
   browser_network: (session, input) => runNetwork(session, input as NetworkInput),
   browser_tabs: (session, input) => runTabs(session, input as unknown as TabsInput),

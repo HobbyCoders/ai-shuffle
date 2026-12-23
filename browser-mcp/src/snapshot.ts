@@ -3,14 +3,17 @@
  *
  * We rely on Playwright's public aria-snapshot AI surface:
  *
- *     page.locator(scope).ariaSnapshot({ mode: "ai", boxes: true })
+ *     page.locator(scope).ariaSnapshot({ mode: "ai" })
  *
  * (verified against playwright-core 1.61) which emits a YAML-ish tree where
- * interactable, visible, pointer-receiving nodes carry `[ref=eN]` and, with
- * `boxes:true`, `[box=x,y,w,h]`. Everything below is a pure post-processor over
+ * interactable, visible, pointer-receiving nodes carry `[ref=eN]` and, only
+ * when asked with `boxes:true`, `[box=x,y,w,h]`. Everything below is a pure post-processor over
  * that string — filtering, repeated-sibling collapsing, and self-describing
  * truncation — so version churn in Playwright is contained to the one call
  * above. All the transforms are exported and browser-free for unit testing.
+ *
+ * Every node that survives the filter is printed, wrappers included: an unnamed
+ * `generic` is what says which record a button belongs to.
  */
 
 export interface SnapNode {
@@ -85,6 +88,17 @@ export const INTERACTIVE_ROLES = new Set<string>([
   "dialog",
   "alertdialog",
 ]);
+
+/**
+ * `[cursor=pointer]` on a control, which is clickable by its role. Elsewhere it
+ * stays: there it is the only sign that the element can be clicked. Playwright
+ * quotes the whole key when the name holds YAML syntax, hence the `'?`.
+ */
+const CONTROL_CURSOR_RE = new RegExp(
+  "^(\\s*- '?(?:link|button|textbox|searchbox|combobox|checkbox|radio|tab|menuitem|menuitemcheckbox|menuitemradio|option|slider|spinbutton|switch)" +
+    '(?: "(?:[^"\\\\]|\\\\.)*")?(?: \\[[^\\]]*\\])*?) \\[cursor=pointer\\]',
+  "gm",
+);
 
 const INDENT = "  ";
 
@@ -332,7 +346,7 @@ export function renderSnapshot(rawYaml: string, options: SnapshotRenderOptions =
     collapseKeep = DEFAULT_COLLAPSE_KEEP,
   } = options;
 
-  let tree = parseAriaYaml(rawYaml);
+  let tree = parseAriaYaml(rawYaml.replace(CONTROL_CURSOR_RE, "$1"));
   if (filter === "interactive") tree = filterInteractive(tree);
   // Register refs before collapsing or truncating the output.
   const refs = collectRefs(tree);
@@ -388,7 +402,7 @@ export function maskSecretValues(yaml: string, secrets: readonly string[]): stri
   return yaml
     .split("\n")
     .map((line) => {
-      if (!/^\s*- textbox\b/.test(line)) return line;
+      if (!/^\s*- '?textbox\b/.test(line)) return line;
       for (const tail of tails) {
         if (line.endsWith(`: ${tail}`)) return line.slice(0, line.length - tail.length) + MASKED_VALUE;
       }

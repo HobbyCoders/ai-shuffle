@@ -16,7 +16,7 @@ import {
   CallToolRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 
-import { BrowserManager, BROWSER_RESTARTING, BrowserRestartingError } from "./browser.js";
+import { BrowserManager } from "./browser.js";
 import { Session, raceWithTimeout } from "./session.js";
 import { SERVER_INSTRUCTIONS } from "./instructions.js";
 import { TOOL_DEFINITIONS, TOOL_MAP } from "./tools/index.js";
@@ -58,7 +58,7 @@ export async function startRuntime(): Promise<void> {
     const rawArgs = (request.params.arguments ?? {}) as Record<string, unknown>;
     const args = normalizeOptionalInput(def.inputSchema, rawArgs);
     const valid = validateInput(def.inputSchema, args);
-    if (!valid.ok) return errorResult(valid.error ?? "invalid input");
+    if (!valid.ok) return errorResult(`invalid_input: ${valid.error ?? "invalid input"}`, { outcome: "not_executed" });
 
     try {
       // Serialize every tool execution for this session: the low-level Server
@@ -67,9 +67,6 @@ export async function startRuntime(): Promise<void> {
       if (def.name === "browser_status") return await def.run(session, args);
       return await session.runAgentExclusive(() => def.run(session, args));
     } catch (err) {
-      if (err instanceof BrowserRestartingError) {
-        return errorResult(BROWSER_RESTARTING);
-      }
       const msg = err instanceof Error ? err.message : String(err);
       return errorResult(msg);
     }

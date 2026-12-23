@@ -5,14 +5,16 @@ import {
   CONSOLE_ENTRY_MAX_CHARS,
 } from "../src/buffers.js";
 import { compileMatcher, PATTERN_MAX_LEN } from "../src/match.js";
-import { parseBatchAction, runBatch, BATCH_MAX_ACTIONS } from "../src/tools/batch.js";
+import { parseBatchAction, runBatch, BATCH_MAX_ACTIONS, BATCH_MAX_CHARS } from "../src/tools/batch.js";
 import {
   validatePaths,
   isUnderDir,
 } from "../src/tools/upload.js";
 import { runNetwork, NETWORK_BODY_MAX_BYTES } from "../src/tools/network.js";
 import type { Session } from "../src/session.js";
-import type { McpToolResult } from "../src/tools/result.js";
+import { errorResult, type McpToolResult } from "../src/tools/result.js";
+import { actionFailureReason, notActionableMessage } from "../src/tools/act.js";
+import { BrowserRestartingError } from "../src/browser.js";
 import type { JsonSchema } from "../src/schemas.js";
 
 /** Identity realpath for the pure upload tests (paths are fictional, not on disk). */
@@ -279,6 +281,69 @@ describe("runBatch", () => {
       expect(calls).toHaveLength(1);
       expect(JSON.parse(firstText(res)).not_run).toBe(1);
     }
+  });
+
+  it("keeps every flag the instructions name when a step's summary is cut", async () => {
+    const long = { ok: true, actual_value: "x".repeat(500) };
+    const flags = {
+      unsettled: true, captcha_unavailable: true, redirected_to_origin: "https://login.example", paused_by_dialog: true,
+      note: "Answer it with browser_act kind=accept_dialog or dismiss_dialog", events: [{ type: "new_tab", tab_id: "t2" }],
+    };
+    const run = async (body: object) => JSON.parse(firstText(await runBatch(session, { actions: ['{"tool":"browser_act"}'] },
+      () => ({ ...okTool, run: async () => ({ content: [{ type: "text", text: JSON.stringify(body) }] }) })))).results[0];
+    const cut = await run({ ...long, ...flags });
+    expect(cut.summary).not.toContain("captcha_unavailable");
+    expect(cut.carried).toEqual(flags);
+    expect(await run(long)).not.toHaveProperty("carried");
+    expect(await run({ ok: true, unsettled: true })).not.toHaveProperty("carried"); // the summary shows it whole
+  });
+  it("leaves room for the final snapshot whatever twenty steps carry", async () => {
+    const size = (res: McpToolResult) => JSON.stringify(res.content[0]).length
+      + res.content.slice(1).reduce((n, c) => n + (c.type === "text" ? c.text.length : 0), 0);
+    const tree = `- button "Final" [ref=e1]\n${"x".repeat(5000)}`;
+    const flags = { unsettled: true, captcha_unavailable: true, redirected_to_origin: "https://login.example", paused_by_dialog: false };
+    const alerts = (message: string) => Array.from({ length: 10 }, () => ({ type: "dialog", tab_id: "t1", dialog_type: "alert", message, handled: "accepted" }));
+    const run = async (clicks: number, page: string, trees: boolean) => {
+      const act: McpToolResult = { content: [{ type: "text", text: JSON.stringify({ ok: true, actual_value: page.repeat(500), snapshot_stale: trees,
+        ...flags, note: `opened http://192.0.2.1/${page.repeat(5000)}`, events: alerts(page.repeat(500)) }) },
+        ...(trees ? [{ type: "text" as const, text: page.repeat(40000) }] : [])] };
+      const snap: McpToolResult = { content: [{ type: "text", text: '{"ok":true}' }, { type: "text", text: tree }] };
+      const actions = [...Array.from({ length: clicks }, () => '{"tool":"browser_act"}'), '{"tool":"browser_snapshot"}'];
+      return runBatch(session, { actions }, (name) => ({ ...okTool, run: async () => name === "browser_snapshot" ? snap : act }));
+    };
+    const res = await run(13, "a", false);
+    expect(size(res)).toBeLessThanOrEqual(BATCH_MAX_CHARS);
+    expect(res.content.at(-1)).toEqual({ type: "text", text: tree });
+    for (const step of JSON.parse(firstText(res)).results.slice(0, 13)) {
+      expect(step.ok).toBe(true);
+      expect(step.carried).toMatchObject(flags);
+      expect(step.carried.note).toMatch(/^opened http.*\[cut\]$/);
+      expect(step.carried.events[0].message).toMatch(/^a+…\[cut\]$/);
+      expect(step.carried.events.length + step.carried.events_cut).toBe(10);
+    }
+    // A new tab is kept ahead of the alerts before it.
+    const tab = JSON.stringify({ ok: true, events: [...alerts("a".repeat(500)), { type: "new_tab", tab_id: "t2", url: "https://new.example" }] });
+    const opened = await runBatch(session, { actions: ['{"tool":"browser_act"}'] }, () => ({ ...okTool, run: async () => ({ content: [{ type: "text", text: tab }] }) }));
+    expect(JSON.parse(firstText(opened)).results[0].carried.events[0]).toMatchObject({ type: "new_tab", tab_id: "t2" });
+    // The worst case: every character escaped, and a tree in every step.
+    for (const page of ['"', "\\", "\u0001"]) {
+      const worst = await run(19, page, true);
+      expect(size(worst)).toBeLessThanOrEqual(BATCH_MAX_CHARS);
+      expect((worst.content.at(-1) as { text: string }).text).toContain('button "Final" [ref=e1]');
+      expect(JSON.parse(firstText(worst)).results[18].carried).toMatchObject(flags);
+    }
+  });
+  it("caps a thrown error like a returned one", async () => {
+    const res = await runBatch(session, { actions: ['{"tool":"browser_act"}'] }, () => ({ ...okTool, run: async () => { throw new Error("e".repeat(100000)); } }));
+    expect(JSON.parse(firstText(res)).results[0].error).toHaveLength(2000);
+  });
+  it("keeps the next step at the end of a failed step's error", async () => {
+    const run = async (tool: () => Promise<McpToolResult>) => JSON.parse(firstText(await runBatch(session,
+      { actions: ['{"tool":"browser_act"}'] }, () => ({ ...okTool, run: tool })))).results[0].error;
+    const covered = notActionableMessage("e5", "click", actionFailureReason(["x".repeat(400)]));
+    expect(covered.length).toBeGreaterThan(400);
+    expect(await run(async () => errorResult(covered))).toBe(covered);
+    expect(await run(async () => { throw new BrowserRestartingError(); })).toBe("browser_restarting: the browser is starting again. Wait briefly, then retry.");
   });
 
   it("rejects empty and over-cap action lists", async () => {

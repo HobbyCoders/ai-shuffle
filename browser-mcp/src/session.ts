@@ -54,12 +54,15 @@ export class StaleRefError extends Error {
 
 /** Default wall-clock ceiling for a page-side eval (Playwright has none). */
 export const EVAL_TIMEOUT_MS = 5000;
+/** The longest deadline a browser_eval call may ask for, like browser_wait's. */
+export const EVAL_MAX_TIMEOUT_MS = 15000;
 
 /** A deadline only stops waiting; it cannot cancel the page-side evaluation. */
 export class EvalTimeoutError extends Error {
   constructor(readonly timeoutMs: number) {
     super(`eval timed out after ${timeoutMs} ms; page-side work may still be running. ` +
-      "Its outcome is unknown: inspect state before retrying mutations; use browser_wait for long waits.");
+      "Its outcome is unknown: inspect state before retrying mutations. To wait for url, text or an element use browser_wait; " +
+      `otherwise pass timeout_ms (max ${EVAL_MAX_TIMEOUT_MS}), or start the work, store its result on window and read it in a later call.`);
     this.name = "EvalTimeoutError";
   }
 }
@@ -754,10 +757,10 @@ export class Session {
    * post-processing pipeline, register the emitted refs, and stamp a snapshot_id.
    */
   async snapshot(
-    opts: SnapshotRenderOptions & { scopeRef?: string } = {},
+    opts: SnapshotRenderOptions & { scopeRef?: string; boxes?: boolean } = {},
   ): Promise<SnapshotResult> {
     const page = this.requirePage();
-    const { scopeRef, ...renderOpts } = opts;
+    const { scopeRef, boxes = false, ...renderOpts } = opts;
 
     const body = page.locator("body");
     const scope: Locator = scopeRef ? await this.resolveRef(scopeRef) : body;
@@ -767,7 +770,7 @@ export class Session {
 
     let rawYaml: string;
     try {
-      rawYaml = await scope.ariaSnapshot({ mode: "ai", boxes: true, timeout: 5000 });
+      rawYaml = await scope.ariaSnapshot({ mode: "ai", boxes, timeout: 5000 });
     } catch (err) {
       if (scopeRef) throw new StaleRefError(scopeRef);
       throw err;
@@ -782,14 +785,14 @@ export class Session {
     let restored = true;
     if (scopeRef) {
       try {
-        await body.ariaSnapshot({ mode: "ai", boxes: true, timeout: 5000 });
+        await body.ariaSnapshot({ mode: "ai", timeout: 5000 });
       } catch {
         restored = false;
       }
     }
 
     // Only a snapshot that shows a textbox value can carry a password.
-    if (/^\s*- textbox\b.*: \S/m.test(rawYaml)) {
+    if (/^\s*- '?textbox\b.*: \S/m.test(rawYaml)) {
       rawYaml = maskSecretValues(rawYaml, await passwordValues(page));
     }
     const rendered = renderSnapshot(rawYaml, renderOpts);
