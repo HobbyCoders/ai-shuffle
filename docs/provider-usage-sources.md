@@ -262,6 +262,10 @@ its own output stream. Each event refines one window, so the popover shows
 only the windows the CLI has reported, and nothing before the first agent run.
 Each window carries its own `observed_at`. A window the CLI last reported long
 ago still counts as stale when a newer event has refreshed another window.
+A 5-hour window is dropped when a newer report from AI Shuffle's Claude Code
+mod has the weekly window without it: the plan no longer has one.
+A report from a Claude Code process started before a sign-in switch is ignored:
+it describes the previous account.
 The popover links to the user's own usage page,
 [claude.ai/settings/usage](https://claude.ai/settings/usage), for the full
 picture. Snapshots carry no Claude account identity or plan.

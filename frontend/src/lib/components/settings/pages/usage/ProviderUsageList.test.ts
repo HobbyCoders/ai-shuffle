@@ -12,12 +12,18 @@ vi.mock('$lib/constants/models.svelte', async (importOriginal) => ({
 	...(await importOriginal<typeof import('$lib/constants/models.svelte')>()),
 	hydrateModelRegistry: mocks.hydrate
 }));
+// Each case reads its own usage; the app reuses an answer for a few seconds.
+vi.mock('$lib/api/client', async (importOriginal) => {
+	const client = await importOriginal<typeof import('$lib/api/client')>();
+	return { ...client, getUsageLimits: () => client.api.get('/usage/limits') };
+});
 vi.mock('$lib/stores/auth.svelte', async (importOriginal) => ({
 	...(await importOriginal<typeof import('$lib/stores/auth.svelte')>()),
 	auth: { checkAuth: mocks.checkAuth }
 }));
 
 import { providers } from '$lib/stores/providers.svelte';
+import { rateLimit } from '$lib/stores/rate-limit';
 import { settingsNav } from '$lib/settings/navigation.svelte';
 import { searchSource } from '$lib/settings/entries/usage';
 import { query } from '$lib/settings/search';
@@ -83,6 +89,7 @@ beforeEach(() => {
 	mocks.hydrate.mockResolvedValue(true);
 	mocks.checkAuth.mockResolvedValue(undefined);
 	providers.clear();
+	rateLimit.__resetForTests();
 	providerDrafts.list = [];
 	providerDrafts.gateways = [];
 	settingsNav.reset();
@@ -299,6 +306,33 @@ const claudeResets = {
 	session: null
 };
 const claudeSection = () => document.querySelector<HTMLElement>('section[data-setting-anchor^="usage.account.claude"]')!;
+
+it('Claude plan windows are the newest reading of the account, as in the usage panel, and follow live updates', async () => {
+	const reset = String(Math.floor(Date.now() / 1000) + 2 * 86400);
+	const weekly = (utilization: number, observed_at: number) => ({ type: 'seven_day', utilization, resets_at: reset, observed_at });
+	const snapshot = (generation: number, peer: ReturnType<typeof weekly>) => ({
+		windows: [weekly(79, 1000)],
+		available: true,
+		generation: 1,
+		self_instance_id: 'here',
+		snapshots: [
+			{ instance_id: 'here', available: true, account_key: 'acct', generation: 1, windows: [weekly(79, 1000)] },
+			{ instance_id: 'peer', available: true, account_key: 'acct', generation, windows: [peer] }
+		],
+		accounts: [{ account_key: 'acct', instance_ids: ['here', 'peer'], available: true, windows: [{ ...peer, instance_id: 'peer' }] }],
+		providers: []
+	});
+	worker = fakeWorker({ rows: [] }, { 'GET /usage/limits': () => snapshot(1, weekly(76, 2000)) });
+	vi.stubGlobal('fetch', worker.fetch);
+	await page();
+	const shown = () => within(claudeSection()).getByRole('meter', { name: 'Weekly (all models)' }).getAttribute('aria-valuenow');
+	await waitFor(() => expect(shown()).toBe('24'));
+	rateLimit.applySnapshot(snapshot(2, weekly(70, 3000)));
+	await waitFor(() => expect(shown()).toBe('30'));
+	// Past its reset the window has refilled, as the panel says, with no new report.
+	rateLimit.applySnapshot(snapshot(3, { ...weekly(70, 4000), resets_at: String(Math.floor(Date.now() / 1000) - 1) }));
+	await waitFor(() => expect(shown()).toBe('0'));
+});
 
 it('the Claude subscription lists its resets, and Use names the account it spends', async () => {
 	worker = fakeWorker({ rows: [] }, { 'GET /usage/claude/resets': () => claudeResets });
