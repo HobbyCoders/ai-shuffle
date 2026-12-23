@@ -30,6 +30,24 @@ def record_overrun(amount):
     return _record(amount, enforce_limit=False)
 
 
+def refusal(estimate=None):
+    """What to tell the agent when ``reserve`` refused a run. ``estimate`` is
+    its price in USD, None when the total is not known in advance."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from app.core import spending_limits
+    from app.core.generation_resolver import money_text
+
+    state = spending_limits.status()
+    reset = datetime.fromisoformat(state["resets_at"]).astimezone(ZoneInfo(state["timezone"]))
+    cost = "'s total is not known in advance" if estimate is None else f" is estimated at ${money_text(estimate)}"
+    return (f"Not started: the daily spending cap was reached. This run{cost}, and ${state['spent_today_usd']:,.2f} of today's "
+            f"${state['daily_spend_limit_usd']:,.2f} limit is already spent or reserved. Nothing was submitted or charged. "
+            f"Tell the user they can wait for the reset at {reset:%Y-%m-%d %H:%M} ({state['timezone']}), or change "
+            "Limit per day in Settings > Usage > Spending. Do not call again before then unless they say the limit was changed.")
+
+
 def _record(amount, *, enforce_limit):
     from app.core import spending_limits
 

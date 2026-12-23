@@ -13,6 +13,8 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 ### Agents and providers
 
 - Your always-on agent says **Needs you**, and alerts your phone, only when it cannot go on without you: a question or permission card, an action to decide, or a duty that is stuck until you answer. Reports, the morning brief, finished tasks and questions it merely types no longer do. Deciding the last action clears it without a reply.
+- Editing, animating, extending and transforming media now asks before a run above USD 0.10 and counts toward the daily spending limit, like generating it.
+- A media run refused at the daily spending limit, or because its price is not known, now says why and which setting changes it.
 
 ## 1.3.10 (2026-11-26)
 

@@ -10,7 +10,7 @@ import asyncio
 from dataclasses import asdict
 from uuid import uuid4
 
-from app.core.generation_resolver import Candidate, RunContext, price_total, same_price
+from app.core.generation_resolver import DAILY_CAP_MESSAGE, Candidate, RunContext, price_total, same_price
 from app.db.async_database import run_sync
 from app.network import control, engine, runners
 
@@ -175,6 +175,23 @@ async def reserve(amount):
     return await run_sync(generation_budget.reserve, amount)
 
 
+async def cap_refusal(estimate=None):
+    """Why ``reserve`` refused, from the worker whose limit it checked."""
+    ctx = await run_sync(engine.load_context)
+    if ctx is None or ctx.founder_device_id == ctx.device_id:
+        from app.core import generation_budget
+        return await run_sync(generation_budget.refusal, estimate)
+    peer = await run_sync(runners.find, ctx.founder_device_id) or {}
+    kept = f" That limit is kept on the worker {peer.get('device_name') or ctx.founder_device_id}; change it there."
+    try:
+        response = await request(ctx.founder_device_id, "cap-refusal", estimate=None if estimate is None else str(estimate))
+        if isinstance(response.get("text"), str):
+            return response["text"][:1000] + kept
+    except ValueError:
+        pass  # an older or unreachable founder: no figures
+    return DAILY_CAP_MESSAGE + kept
+
+
 async def record_overrun(amount):
     ctx = await run_sync(engine.load_context)
     if ctx is not None and ctx.founder_device_id != ctx.device_id:
@@ -218,13 +235,15 @@ async def handle(body, from_device):
     if type(body.get("version")) is not int or body["version"] != WIRE_VERSION:
         raise ValueError("Update that worker before using unified generation; generation protocol version 2 is required.")
     operation = body.get("operation")
-    if operation in ("reserve", "record-overrun"):
+    if operation in ("reserve", "record-overrun", "cap-refusal"):
         ctx = await run_sync(engine.load_context)
         if ctx and ctx.founder_device_id != ctx.device_id:
             raise ValueError("Generation budget requests must go to the network founder.")
         if operation == "record-overrun":
             await record_overrun(body.get("amount"))
             return {"version": WIRE_VERSION, "recorded": True}
+        if operation == "cap-refusal":
+            return {"version": WIRE_VERSION, "text": await cap_refusal(body.get("estimate"))}
         return {"version": WIRE_VERSION, "reserved": await reserve(body.get("amount"))}
     kind = body.get("kind")
     if kind not in KINDS:
@@ -284,7 +303,7 @@ async def handle(body, from_device):
     if not await run_sync(claim, body.get("command_id")):
         raise ValueError("This generation command was already submitted; its outcome may be unknown. No retry was made.")
     if not await reserve(price_total(candidate.price)):
-        return {"version": WIRE_VERSION, "result": {"success": False, "error": "The daily spending cap would be exceeded."}}
+        return {"version": WIRE_VERSION, "result": {"success": False, "error": await cap_refusal(price_total(candidate.price))}}
     if candidate.source == "fal":
         key = await backend.fal_key()
         if not key:

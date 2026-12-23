@@ -52,6 +52,8 @@ OPERATIONS: dict[str, Operation] = {op.id: op for op in (
 )}
 
 TEXT_OPERATION = {op.kind: op.id for op in OPERATIONS.values() if op.native}
+# Every paid media tool. All of them pass the resolver's spending admission.
+MEDIA_TOOLS = frozenset(tool for op in OPERATIONS.values() for tool in op.tools)
 
 
 def resolve(kind: str, operation: str | None = None) -> Operation:
@@ -101,33 +103,41 @@ class ToolRequest:
     media: str | None = None
 
 
-def _image_route(model: str, declared: set[str], *, edit: bool) -> ToolRequest | str:
+def _image_route(model: str, declared: set[str] | None, *, edit: bool, sources: int = 1) -> ToolRequest | str | None:
     # tools/providers/image/fal-ai.ts: knownEditRoute + catalogEditRoute +
-    # buildEditInput (editImage), referenceRoute with one reference
-    # (generateWithReference). Kontext always gets one ``image_url`` (with two
-    # or more references it is sent to fal-ai/flux-pro/kontext/multi instead).
+    # buildEditInput (editImage), referenceRoute (generateWithReference).
+    # Kontext gets one ``image_url``; with two or more references it is sent
+    # to fal-ai/flux-pro/kontext/multi instead.
     if "kontext" in model:
+        if sources > 1:
+            return ToolRequest("fal-ai/flux-pro/kontext/multi", ("prompt", "image_urls"), "image_urls")
         return ToolRequest(model, ("prompt", "image_url"), "image_url")
     if model in ("fal-ai/nano-banana-2", "fal-ai/nano-banana-2/edit"):
         return ToolRequest("fal-ai/nano-banana-2/edit", ("prompt", "image_urls"), "image_urls")
     if "nano-banana" in model:
         return ToolRequest("fal-ai/nano-banana-pro/edit", ("prompt", "image_urls"), "image_urls")
+    if declared is None:
+        return None
     # editImageFieldFromOpenapi: a declared list field wins over a single one.
     for field in ("image_urls", "image_url"):
         if field in declared:
+            if field == "image_url" and sources > 1:
+                return "This model takes one reference image."
             return ToolRequest(model, ("prompt", field), field)
     return "This model does not take a source image." if edit else "This model does not take a reference image."
 
 
-def tool_request(op: Operation, model: str, declared: set[str]) -> ToolRequest | str:
-    """The request ``op``'s tool builds for fal ``model``, or why it cannot.
+def tool_request(op: Operation, model: str, declared: set[str] | None, sources: int = 1) -> ToolRequest | str | None:
+    """The request ``op``'s tool builds for fal ``model`` and that many source
+    files, or why it cannot. With ``declared`` None: None when the route depends
+    on what the model declares.
 
     Mirrors the Node builders exactly, id-based routing included;
     tools/tests/fixtures/generation-tool-requests.json pins both sides.
     Text operations run through the resolver: the prompt plus the options.
     """
     if op.id in ("edit-image", "reference-to-image"):
-        return _image_route(model, declared, edit=op.id == "edit-image")
+        return _image_route(model, declared, edit=op.id == "edit-image", sources=sources)
     if op.id == "image-to-video":
         # tools/providers/video/fal-ai.ts imageToVideo: a text-to-video ID is
         # swapped for its image-to-video twin; the tool fills these fields.

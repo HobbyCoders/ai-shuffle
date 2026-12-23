@@ -122,17 +122,20 @@ class Confirmations:
                            (PREFIX + token, json.dumps({"fingerprint": fingerprint, "expires": now + TTL})))
 
     async def consume(self, token, fingerprint):
+        stored = await self.take(token)
+        return stored is not None and secrets.compare_digest(stored, fingerprint)
+
+    async def take(self, token):
+        """The fingerprint ``token`` was issued for, once; None when unknown or expired."""
         if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32}", token):
-            return False
-        return await run_sync(self._consume, token, fingerprint)
+            return None
+        return await run_sync(self._take, token)
 
     @staticmethod
-    def _consume(token, fingerprint):
+    def _take(token):
         with get_db() as conn:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM system_settings WHERE key=%s RETURNING value", (PREFIX + token,))
             row = cursor.fetchone()
-        if not row:
-            return False
-        data = json.loads(row["value"])
-        return data["expires"] > time.time() and secrets.compare_digest(data["fingerprint"], fingerprint)
+        data = json.loads(row["value"]) if row else {"expires": 0}
+        return data["fingerprint"] if data["expires"] > time.time() else None
