@@ -2174,6 +2174,14 @@ def reconnect_option_names(state: SessionState, new_options: AgentOptions) -> li
     ):
         changed.append("disallowed_tools")
 
+    # The DB PreToolUse handler and its deadline are fixed at connect time; the
+    # hooks it runs are read at each call. So only a first hook or a longer
+    # deadline needs a new client, never a hook turned off or edited.
+    if (getattr(new_options, "aih_hook_deadline_s", None) or 0) > (
+        getattr(old, "aih_hook_deadline_s", None) or 0
+    ):
+        changed.append("hooks")
+
     # NOTE: the CLI refreshing its own login is deliberately NOT a reconnect
     # reason. Respawning kills every background task/sub-agent parented to the
     # subprocess, and the delegated CLI handles its own re-auth in place.

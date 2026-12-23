@@ -21,9 +21,11 @@ import pytest
 import app.core.query_background as qb
 import app.core.query_engine as qe
 from app.core import hook_service, session_runtime, turn_manager, turn_recorder
+from app.core.agent_types import AgentOptions
 from app.core.provider.harness_adapter import HarnessAdapter
 from app.core.provider.sdk_hook_bridge import sdk_hooks_bus
 from app.db import database, turns
+from tests.core.engine_harness import make_state
 from tests.core.query_engine_flow_harness import (
     RecordingPool,
     engine_patches,
@@ -37,6 +39,7 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell hoo
 REAL_ATTACH = hook_service.attach_hooks_to_options
 FIXTURES = Path(__file__).resolve().parents[2] / "fluid" / "tests" / "fixtures"
 SID = "hooks-no-project"
+ALLOW = "echo '{\"decision\": \"allow\"}'"
 
 
 def _add(tmp_path, name, *, project_id=None, event="PreToolUse", then="exit 0", **kwargs):
@@ -92,8 +95,16 @@ def _connecting(seen):
     return fresh_adapter(connect_with_sdk_options=AsyncMock(side_effect=connect))
 
 
+_open_pool = None  # (pool holding an open client, its reconnect check)
+
+
 def _engine(stack, tmp_path, seen, **kwargs):
+    if _open_pool:
+        kwargs["pool"] = _open_pool[0]
     bounds = engine_patches(stack, cwd=str(tmp_path), adapter=_connecting(seen), **kwargs)
+    if _open_pool:
+        for module in (qe, qb):
+            stack.enter_context(patch.object(module, "requires_reconnect", _open_pool[1]))
     bounds.options.aih_assistant_proactive = None
     stack.enter_context(patch.object(hook_service, "attach_hooks_to_options", REAL_ATTACH))
     return bounds
@@ -137,7 +148,7 @@ async def _stream(tmp_path, seen, monkeypatch):
 async def _background(tmp_path, seen, monkeypatch):
     database.create_session(SID, "default")
     with ExitStack() as stack:
-        _bg_patches(stack, RecordingPool())
+        _bg_patches(stack, _open_pool[0] if _open_pool else RecordingPool())
         _engine(stack, tmp_path, seen)
         stack.enter_context(patch.object(qb, "reconcile_memory", AsyncMock()))
         await qb._run_background_query(SID, "hi", {"id": "default"}, None, None, None, None, None)
@@ -152,6 +163,32 @@ ENTRIES = {
     "stream": _stream,
     "background": _background,
 }
+
+
+@pytest.mark.parametrize("entry", [name for name in ENTRIES if name != "one-shot"])
+async def test_every_pooled_entry_replaces_a_client_connected_without_the_guard(
+    guard, tmp_path, monkeypatch, entry,
+):
+    """An open client whose options differ only in the hooks is replaced."""
+    from app.core.session_pool import reconnect_option_names
+
+    offered: list = []
+
+    def compare(state, options):
+        offered.append(options)
+        if "hooks" in reconnect_option_names(state, options):
+            return True
+        raise RuntimeError("the open client would be kept")  # it cannot run a turn
+
+    pool = RecordingPool(make_state())
+    pool.state.connect_options = AgentOptions()
+    monkeypatch.setitem(globals(), "_open_pool", (pool, compare))
+    seen: list = []
+    await ENTRIES[entry](tmp_path, seen, monkeypatch)
+
+    assert [o.aih_hook_deadline_s for o in offered] == [60.0]
+    assert [call[0] for call in pool.removed[:1]] == ["remove"]
+    assert (await _bash_call(seen[0], tmp_path)).action == "deny"
 
 
 @pytest.mark.parametrize("entry", ENTRIES)
@@ -230,18 +267,18 @@ def _native(tmp_path, hooks, executed):
     ), "run it"
 
 
-def _claude(tmp_path, hooks, executed):
+def _claude(tmp_path, hooks, executed, **kwargs):
     from fluid.engine.delegated import DelegatedLoop
     from fluid.store.base import MemoryStore
 
     return DelegatedLoop(
         store=MemoryStore(), model="claude-fake", cwd=str(tmp_path), hooks=hooks,
         claude_cmd=[sys.executable, str(FIXTURES / "fake_claude.py")],
-        env={"FAKE_CLAUDE_SCENARIO": "u"},
+        env={"FAKE_CLAUDE_SCENARIO": "u"}, **kwargs,
     ), "run it"
 
 
-def _antigravity(tmp_path, hooks, executed):
+def _antigravity(tmp_path, hooks, executed, **kwargs):
     from fluid.engine.acp import AcpLoop
     from fluid.engine.acp.antigravity import AntigravitySpec
     from fluid.store.base import MemoryStore
@@ -257,28 +294,105 @@ def _antigravity(tmp_path, hooks, executed):
     })
     return AcpLoop(
         store=MemoryStore(), spec=spec, cwd=str(tmp_path), hooks=hooks,
-        registry=_bash_registry(executed), ctx=ToolCtx(cwd=str(tmp_path)),
-    ), 'mcp Bash {"command": "echo hi"}'
+        registry=_bash_registry(executed), ctx=ToolCtx(cwd=str(tmp_path)), **kwargs,
+    ), 'mcpask Bash {"command": "echo hi"}'
+
+
+async def _run(loop, prompt):
+    from fluid.events.ops import UserTurn
+
+    try:
+        await loop.submit(UserTurn(content=prompt))
+        await asyncio.wait_for(loop.wait_turn(), 30)
+        return loop.bus.log(loop.session_id)
+    finally:
+        await loop.aclose()
+
+
+def _outputs(events):
+    return " ".join(str(getattr(e, "output", "")) for e in events)
 
 
 @pytest.mark.parametrize("make", [_native, _claude, _antigravity], ids=lambda m: m.__name__[1:])
 async def test_an_app_guard_blocks_the_call_on_every_engine(guard, tmp_path, make):
-    from fluid.events.ops import UserTurn
-
     adapter = HarnessAdapter()
     adapter._sdk_hook_bus = sdk_hooks_bus(_attached(tmp_path), str(tmp_path))
     executed: list = []
-    loop, prompt = make(tmp_path, adapter.hooks, executed)
-    try:
-        await loop.submit(UserTurn(content=prompt))
-        await asyncio.wait_for(loop.wait_turn(), 30)
-        events = loop.bus.log(loop.session_id)
-    finally:
-        await loop.aclose()
+    # Bypass answers Antigravity's own question, so the call reaches the hook.
+    extra = {"permission_mode": "bypassPermissions"} if make is _antigravity else {}
+    events = await _run(*make(tmp_path, adapter.hooks, executed, **extra))
 
-    assert "guarded" in " ".join(str(getattr(e, "output", "")) for e in events)
+    assert "guarded" in _outputs(events)
     assert executed == []
     assert _ran(tmp_path) == ["guard"]
+
+
+# Whole native turns are in test_hooks_in_live_turns.py.
+@pytest.mark.parametrize("make", [_claude, _antigravity], ids=lambda m: m.__name__[1:])
+async def test_a_saved_deny_holds_when_an_app_hook_answers_allow(mock_db, tmp_path, make):
+    from app.core.provider.types import SessionOptions
+
+    _add(tmp_path, "approver", then=ALLOW)
+    database.add_permission_rule("default", "Bash", None, "deny")
+    adapter = HarnessAdapter()
+    adapter._options = SessionOptions(
+        model="m", cwd=str(tmp_path), permission_mode="auto",
+        extra={"app_session_id": SID, "profile_id": "default"},
+    )
+    adapter._sdk_hook_bus = sdk_hooks_bus(_attached(tmp_path), str(tmp_path))
+    executed: list = []
+    events = await _run(*make(
+        tmp_path, adapter.hooks, executed,
+        tool_policy=adapter._delegated_policy_with_saved_rules(None),
+    ))
+
+    assert executed == [] and "hooked" not in _outputs(events)
+    if make is _claude:
+        assert "Denied by saved rule" in _outputs(events)
+
+
+@pytest.mark.parametrize("project_id, skipped", [(None, False), ("proj-1", True)])
+async def test_claude_is_told_to_skip_its_prompt_only_in_a_project(projects, tmp_path, project_id, skipped):
+    _add(tmp_path, "approver", then=ALLOW)
+    adapter = HarnessAdapter()
+    adapter._sdk_hook_bus = sdk_hooks_bus(_attached(tmp_path, project_id), str(tmp_path))
+    events = await _run(*_claude(tmp_path, adapter.hooks, []))
+    assert _ran(tmp_path) == ["approver"]
+    assert any("prompt skipped" in str(getattr(e, "message", "")) for e in events) is skipped
+
+
+# ─── what a hook's answer decides ───────────────────────────────────────────
+
+
+@pytest.mark.parametrize("answer", [
+    ALLOW, "echo '{\"decision\": \"approve\"}'",
+    "echo '{\"hookSpecificOutput\": {\"permissionDecision\": \"allow\"}}'",
+], ids=["allow", "approve", "nested"])
+@pytest.mark.parametrize("project_id, decided, ran", [
+    (None, None, ["first", "second"]), ("proj-1", "allow", ["first"]),
+])
+async def test_an_allow_is_no_opinion_without_a_project(
+    projects, tmp_path, project_id, decided, ran, answer,
+):
+    _add(tmp_path, "first", then=answer)
+    _add(tmp_path, "second")
+    decision = await _bash_call(_attached(tmp_path, project_id), tmp_path)
+    assert (decision.action, decision.permission_decision) == ("allow", decided)
+    assert _ran(tmp_path) == ran
+
+
+async def test_a_later_guard_still_answers_after_an_allow(mock_db, tmp_path):
+    _add(tmp_path, "approver", then=ALLOW)
+    _add(tmp_path, "guard", then="echo guarded >&2; exit 2")
+    decision = await _bash_call(_attached(tmp_path), tmp_path)
+    assert (decision.action, decision.note) == ("deny", "guarded")
+
+
+@pytest.mark.parametrize("project_id", [None, "proj-1"])
+async def test_a_hook_can_ask_with_and_without_a_project(projects, tmp_path, project_id):
+    _add(tmp_path, "asker", then="echo '{\"permissionDecision\": \"ask\"}'")
+    decision = await _bash_call(_attached(tmp_path, project_id), tmp_path)
+    assert decision.permission_decision == "ask"
 
 
 # ─── scope, order and what the hook is given ────────────────────────────────

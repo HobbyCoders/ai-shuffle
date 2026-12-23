@@ -65,9 +65,11 @@ def build_session_options(
         api_user_id=api_user_id,
         session_id=session_id,
     )
-    if hook_project_id is not _UNSET:
-        from app.core.hook_service import attach_hooks_to_options
+    from app.core.hook_service import attach_hooks_to_options, db_pretooluse_deadline_s
 
+    # The one addition to the plain build, for the pool's reuse check.
+    options.aih_hook_deadline_s = db_pretooluse_deadline_s((project or {}).get("id"))
+    if hook_project_id is not _UNSET:
         attach_hooks_to_options(
             options, project_id=hook_project_id, stderr_callback=stderr_callback
         )

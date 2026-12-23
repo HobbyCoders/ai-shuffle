@@ -779,7 +779,8 @@ def create_db_pretooluse_hook_handler(
 
     The first bash hook that returns a decision wins; otherwise the handler returns
     a default (no-opinion) SyncHookJSONOutput and the tool proceeds to the normal
-    permission flow.
+    permission flow. Without a project an ``allow`` is no opinion: a hook may
+    block a call or force a prompt there, never answer one.
     """
 
     async def handler(
@@ -861,6 +862,8 @@ def create_db_pretooluse_hook_handler(
             decision = _map_db_pretooluse_decision(
                 returncode, stdout_str, stderr_str, hook_id=hook.get("id")
             )
+            if not project_id and decision and decision.get("permissionDecision") == "allow":
+                continue
             if decision is not None:
                 logger.debug(
                     f"DB PreToolUse hook {hook.get('id')} decided "
@@ -980,6 +983,14 @@ def _db_hook_timeouts_s(project_id: Optional[str], event: str) -> List[float]:
         logger.debug(f"Could not read DB {event} hook timeouts: {e}")
         return []
     return [(h.get("timeout") or _DEFAULT_DB_HOOK_TIMEOUT_MS) / 1000 for h in hooks]
+
+
+def db_pretooluse_deadline_s(project_id: Optional[str]) -> float:
+    """The deadline a chat's DB PreToolUse hooks need, 0 when none applies.
+    Stamped on every turn's options: a pooled client connected with less is
+    replaced (session_pool.reconnect_option_names). Blocking DB read."""
+    timeouts = _db_hook_timeouts_s(project_id, "PreToolUse")
+    return _matcher_timeout(timeouts) if timeouts else 0.0
 
 
 def _db_observed_hook_events(project_id: Optional[str]) -> List[str]:
