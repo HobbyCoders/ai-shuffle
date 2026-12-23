@@ -181,6 +181,25 @@ async def test_a_cancelled_call_is_answered_at_once_and_never_again(managed) -> 
         assert await client.call("browser_status", {}) == CALLED
 
 
+async def test_a_refusal_does_not_wait_for_a_body_nobody_reads(monkeypatch) -> None:
+    monkeypatch.setattr(browser_relay, "TIMEOUT_SECONDS", 5)
+    done = asyncio.Event()
+
+    async def stall(reader, writer) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 403 X\r\ncontent-length: 5\r\n\r\n")
+        await done.wait()
+        writer.close()
+
+    server = await asyncio.start_server(stall, "127.0.0.1", 0)
+    async with server:
+        env = {**ENV, "AIS_PANEL_REGISTER_URL": f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/register"}
+        result = await asyncio.wait_for(
+            asyncio.to_thread(browser_relay.forward, "browser_status", {}, env), 3)
+        done.set()
+    assert result == browser_relay.error("Browser runtime unavailable (HTTP 403); outcome unknown, not replayed")
+
+
 async def test_a_failure_has_the_shape_the_browser_instructions_name() -> None:
     result = browser_relay.error("Browser runtime busy")
     assert result["isError"]

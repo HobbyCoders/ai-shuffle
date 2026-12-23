@@ -99,7 +99,10 @@ def cut(sock: socket.socket) -> None:
 
 
 def exchange(target: tuple[str, str, int | None, str, str], body: bytes) -> tuple[int, bytes]:
-    """Status and body of one POST, all of it within ``TIMEOUT_SECONDS``."""
+    """Status and body of one POST, all of it within ``TIMEOUT_SECONDS``.
+
+    Of the refusals only a 503 has a body worth reading.
+    """
     scheme, host, port, path, origin = target
     deadline = time.monotonic() + TIMEOUT_SECONDS
     connect = HTTPSConnection if scheme == "https" else HTTPConnection
@@ -115,7 +118,7 @@ def exchange(target: tuple[str, str, int | None, str, str], body: bytes) -> tupl
         limit = MAX_RESPONSE if 200 <= response.status < 300 else MAX_REFUSAL
         raw = bytearray()
         try:
-            while not response.isclosed():
+            while (limit == MAX_RESPONSE or response.status == 503) and not response.isclosed():
                 chunk = response.read1(65536)
                 raw += chunk
                 if len(raw) > limit or not chunk and response.length:
