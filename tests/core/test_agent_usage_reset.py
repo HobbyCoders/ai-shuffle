@@ -33,16 +33,12 @@ CLI = SimpleNamespace(signed_in=True, org_id="org-1", email="owner@example.inval
 @pytest.mark.parametrize("text, kinds", [
     ("use a claude reset", CLAUDE),
     ("Go ahead and use one of my banked Codex resets.", CHATGPT),
-    ("Can you use a Claude usage reset?", CLAUDE),
-    ("ok, spend a reset on claude and keep going", CLAUDE),
+    ("ok, use a Claude Code usage reset now", CLAUDE),
+    ("Use a reset on Claude and keep going", CLAUDE),
     ("If usage is below 10% use a ChatGPT reset", CHATGPT),
-    ("When Claude runs low, use a reset.", CLAUDE),
-    ("Claude is almost out. Use a reset.", CLAUDE),
+    ("Use a Claude reset if my usage is under 10%, then continue with the task.", CLAUDE),
     ("reset my claude usage", CLAUDE),
-    ("Please reset the weekly ChatGPT limit", CHATGPT),
     ("use a claude and a codex reset", CLAUDE | CHATGPT),
-    ("use a codex reset, not a claude one", CHATGPT),
-    ("Don't stop, use a claude reset", CLAUDE),
     ("use a grok reset", frozenset({"grok"})),
 ])
 def test_requests(text, kinds):
@@ -53,25 +49,25 @@ def test_requests(text, kinds):
     "fix the login page",
     "I want to allow my agents to use usage resets when I explicitly tell them to",
     "Use Claude to write the password reset page",
-    "add a use a reset button for claude",
     "use the reset button on the claude page",
-    "should I use a claude reset?",
-    "how many claude resets do I have left?",
-    "git reset the branch",
-    "reset the claude form state",
-    "> use a claude reset",
-    "```\nuse a claude reset\n```",
+    "should I use a claude reset?", "Can you use a Claude reset?",
+    "git reset the branch", "reset the claude form state",
+    "> use a claude reset", "```\nuse a claude reset\n```", "\"use a claude reset\"", "“Use a Claude reset.”",
+    "For the documentation, use this example: “Use a Claude reset.”",
+    "Write this in the README:\nUse a Claude reset.",
+    "If usage falls below 2% use a Claude reset", "If usage is below 50% use a Claude reset",
+    "use a claude reset when the tests pass", "use a claude reset tomorrow",
+    "Use a Claude reset. Actually no, don't use a reset.", "Use a Claude reset. Wait, hold off.",
+    "don’t use a claude reset", "Never use my claude resets", "stop using claude resets",
+    "use a reset", "Continue with Codex. Use a reset.", "use a weekly claude reset", "use two claude resets",
 ])
-def test_other_mentions_are_not_requests(text):
-    assert not aur.asked_for(text)
-
-
-@pytest.mark.parametrize("text", [
-    "Use a Claude reset. Actually no, don't use a reset.", "don’t use a claude reset",
-    "don't use a claude reset", "Never use my resets", "do not use any codex resets", "stop using resets",
-])
-def test_refusals_are_remembered_as_such(text):
+def test_anything_but_the_plain_request_is_not_one(text):
     assert aur.asked_for(text) == frozenset()
+
+
+def test_what_follows_the_request_names_no_other_provider():
+    # "... and continue with Codex" once allowed a ChatGPT reset as well.
+    assert "chatgpt" not in aur.asked_for("Use a Claude reset and continue with Codex")
 
 
 # ---------------------------------------------------------------------------
@@ -133,10 +129,11 @@ def world(mock_db, monkeypatch):
     return state
 
 
-def _say(text, *, person=True, session="chat", hours_ago=0.0):
-    turn = turns.enqueue_turn(session, "user", prompt=text, profile_id="agent", person_entered=person)
+def _say(text, *, person=True, session="chat", hours_ago=0.0, state="completed", **payload):
+    turn = turns.enqueue_turn(session, "user", prompt=text, profile_id="agent", person_entered=person,
+                              payload={"user_id": "admin", **payload})
     with get_db() as conn:
-        conn.cursor().execute("UPDATE turns SET state='completed' WHERE id=%s", (turn["id"],))
+        conn.cursor().execute("UPDATE turns SET state=%s WHERE id=%s", (state, turn["id"]))
         if hours_ago:
             from datetime import datetime, timedelta
             conn.cursor().execute("UPDATE turns SET created_at=%s WHERE id=%s",
@@ -202,7 +199,13 @@ async def test_an_old_or_missing_reading_is_refused(world):
     lambda: _say("use a claude reset", person=False),                # an API key or preview link
     lambda: _say("use a claude reset", hours_ago=25),                # too old
     lambda: _say("use a codex reset"),                               # another subscription
-    lambda: (_say("use a claude reset", hours_ago=1), _say("don't use a reset")),  # withdrawn
+    lambda: _say("use a reset"),                                     # names no subscription
+    lambda: (_say("use a claude reset", hours_ago=1), _say("Hold off on that for now")),  # any later message
+    lambda: (_say("use a claude reset", hours_ago=1), _say("wait, don't", state="queued")),  # not delivered yet
+    lambda: _say("use a claude reset", state="queued"),
+    lambda: _say("use a claude reset", user_id="paired:someone"),    # a device that does not own the install
+    lambda: _say("use a claude reset", forwarded_by_device="dev-2"),  # another worker's word for it
+    lambda: _say("use a claude reset", question_request_id="q1"),    # an option the agent wrote
 ])
 async def test_without_the_owners_request_the_owner_is_asked(world, setup):
     setup()
@@ -216,14 +219,38 @@ async def test_without_the_owners_request_the_owner_is_asked(world, setup):
     assert (await _use())["allowed_by"] == "the owner's yes on the prompt"
 
 
-async def test_a_bare_request_means_the_chats_own_subscription(world, monkeypatch):
-    _say("use a reset")
-    monkeypatch.setattr(aur, "_own_kind", lambda session_id: "chatgpt")
+@pytest.mark.parametrize("keep", [False, True])
+async def test_a_request_taken_back_from_the_queue_grants_nothing(world, keep):
+    turn = turns.enqueue_turn("chat", "user", prompt="use a claude reset", profile_id="agent",
+                              person_entered=True, payload={"user_id": "admin"})
+    turns.remove_queued_turn(turn["id"], keep_unsent_words=keep)
     world.answer = "the owner declined the reset."
-    with pytest.raises(aur.Refused):
+    with pytest.raises(aur.Refused, match="declined"):
         await _use()
-    monkeypatch.setattr(aur, "_own_kind", lambda session_id: "claude")
-    assert (await _use())["allowed_by"] == "the owner's message"
+    assert world.claims == []
+
+
+async def test_a_task_reads_the_chat_it_works_for(world):
+    world.db.create_session(session_id="task", profile_id="agent", title="Task", parent_session_id="chat",
+                            is_worker=True)
+    _say("use a claude reset")
+    assert (await aur.use_reset("task", "agent", "claude"))["allowed_by"] == "the owner's message"
+
+
+@pytest.mark.parametrize("tool, owner_card, allowed", [
+    ("UsageReset", False, False), ("UsageReset", True, True), ("Bash", False, True)])
+async def test_only_the_owners_own_card_approves_a_reset(world, tool, owner_card, allowed):
+    from app.core.permission_handler import PERMISSION_KIND, PermissionHandler
+    from app.db import interactions
+
+    interactions.create_interaction("chat", PERMISSION_KIND, {
+        "request_id": "r1", "tool_name": tool, "tool_input": {}, "profile_id": "agent"}, 300)
+    handler = PermissionHandler()
+    done = await handler.respond("r1", "chat", "allow", remember="session", owner_card=owner_card)
+    assert bool(done.get("resolved")) is allowed
+    if not allowed:
+        # Left waiting for the owner; anyone in the chat may still say no.
+        assert done["needs_card"] and (await handler.respond("r1", "chat", "deny"))["resolved"]
 
 
 async def test_usage_is_read_again_after_the_prompt(world, monkeypatch):
@@ -281,6 +308,22 @@ async def test_chatgpt_uses_the_credit_that_expires_first(world, monkeypatch):
     assert "Work ChatGPT" in world.prompts[0]["question"]
     with pytest.raises(aur.Refused, match="no SuperGrok subscription is signed in"):
         await _use("grok")
+
+
+async def test_a_reading_from_before_the_current_sign_in_does_not_count(world, monkeypatch):
+    world.db.create_model_provider("gpt", "Work ChatGPT", "chatgpt", "https://example.invalid", models=[])
+
+    async def refresh(_target):
+        return None
+
+    monkeypatch.setattr(aur, "_refresh", refresh)
+    from app.db.model_providers import set_codex_token_bundle
+
+    set_codex_token_bundle("gpt", access_token="enc:b", refresh_token="enc:b", account_id="account-b")
+    _say("use a codex reset")
+    with pytest.raises(aur.Refused, match="sign-in"):
+        await _use("codex")
+    assert world.prompts == [] and world.claims == []
 
 
 def test_tool_is_registered_and_refuses_api_key_sessions():

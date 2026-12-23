@@ -364,6 +364,9 @@ class SpokenApprovals:
                 request_id=ask.request_id, session_id=self.session_id, decision=decision,
                 remember=None, broadcast_func=None,
             )
+        if isinstance(result, dict) and result.get("needs_card"):
+            return (f"The spoken answer was not recorded: {result['error']} Tell the user to answer it "
+                    f"on screen: {ask.summary}"), False
         if not isinstance(result, dict) or result.get("error"):
             return f"The approval for {ask.summary} was already settled or has expired. Nothing more to do.", False
         logger.info("Voice approval %s for %s answered %s %s", ask.request_id, self.session_id, decision,

@@ -568,12 +568,14 @@ async def interrupt(device_id: str, session_id: str, mode: str, *, stop_backgrou
 
 async def answer_permission(device_id: str, *, request_id: str, session_id: str, decision: str,
                             remember: Optional[str], pattern: Optional[str], answered_by_device: Optional[str],
-                            shown_scope: Optional[str] = None) -> Dict[str, Any]:
+                            shown_scope: Optional[str] = None, owner_card: bool = False) -> Dict[str, Any]:
     # ``shown_scope``: what the answering surface showed of a watch confirmation
     # (permission_handler.scope_was_shown); the owner refuses an Allow without it.
+    # ``owner_card``: this worker's chat socket authenticated the install owner.
     return await call(device_id, "permission", {
         "request_id": request_id, "session_id": session_id, "decision": decision, "remember": remember,
-        "pattern": pattern, "answered_by_device": answered_by_device, "shown_scope": shown_scope})
+        "pattern": pattern, "answered_by_device": answered_by_device, "shown_scope": shown_scope,
+        "owner_card": owner_card is True})
 
 
 async def answer_question(device_id: str, *, request_id: str, session_id: str, answers: Dict[str, Any],
@@ -1321,7 +1323,8 @@ async def _permission(body: Dict[str, Any], from_device: str) -> Dict[str, Any]:
         request_id=str(body.get("request_id") or ""), session_id=session_id, decision=body.get("decision"),
         remember=body.get("remember"), pattern=body.get("pattern"),
         answered_by_device=from_device,
-        shown_scope=body.get("shown_scope") if isinstance(body.get("shown_scope"), str) else None)
+        shown_scope=body.get("shown_scope") if isinstance(body.get("shown_scope"), str) else None,
+        owner_card=body.get("owner_card") is True)
     return {"result": result}
 
 

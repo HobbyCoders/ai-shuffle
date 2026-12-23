@@ -8,17 +8,19 @@ host checks two owner rules itself and never takes the agent's word:
    left, on the reading the usage panel shows (``GetUsage``'s formatter). A
    reading older than :data:`MAX_READING_AGE`, or one of another Claude
    account, does not count: a reset used elsewhere may have refilled it.
-2. **The owner said so.** A message the owner entered (``turns.person_entered``:
-   never an API key, a preview link, the voice model, a peer or a tool result)
-   in this chat, or in the chat that started it, within :data:`MESSAGE_AGE`,
-   asks for a reset of this provider (:func:`asked_for`). The newest message
-   that speaks of using a reset decides, so "don't use a reset" withdraws an
-   earlier request. One message allows one reset per provider: the spend is
-   recorded under a fixed id before the claim is sent, so a retry, a restart or
-   two agents at once cannot spend a second one.
+2. **The owner said so.** The newest message in this chat, or in the chat whose
+   task it is, is the request and nothing else (:func:`asked_for`), names the
+   provider, is under :data:`MESSAGE_AGE` old, and was typed here by the
+   install owner (``action_tools._typed_by_owner``: never an API key, a preview
+   link, a device that does not own the install, the voice model, a peer or a
+   picked question-card option). Any later message ends it. One message allows
+   one reset per provider: the spend is recorded under a fixed id before the
+   claim is sent, so a retry, a restart or two agents at once cannot spend a
+   second one.
    Anything else asks the owner on a permission prompt, in every mode and past
-   every saved rule. The wording check is strict on purpose: a miss costs the
-   owner one click, a false match costs a reset.
+   every saved rule, and only the install owner's own tap can approve it
+   (``permission_handler.OWNER_CARD_TOOLS``). The wording check is strict on
+   purpose: a miss costs the owner one click, a false match costs a reset.
 
 The claims themselves are the ones Settings > Usage makes.
 """
@@ -45,6 +47,9 @@ LOW_PERCENT = 10.0
 MAX_READING_AGE = 6 * 3600
 MESSAGE_AGE = 24 * 3600
 REFRESH_WAIT = 15.0
+#: A ChatGPT or SuperGrok reading this soon after a sign-in may still be the
+#: previous account's: a request already in flight can take 20 seconds.
+SIGN_IN_SETTLE = 30.0
 
 #: The pseudo-tool the owner's prompt is raised under.
 PROMPT_TOOL = "UsageReset"
@@ -54,7 +59,7 @@ SPENT_KIND = "usage_reset_spent"
 CLAUDE, CHATGPT, GROK = "claude", "chatgpt", "grok"
 _KIND_LABELS = {CLAUDE: "Claude", CHATGPT: "ChatGPT", GROK: "SuperGrok"}
 _KIND_WORDS = {
-    CLAUDE: frozenset({"claude", "anthropic", "fable", "opus", "sonnet"}),
+    CLAUDE: frozenset({"claude", "anthropic"}),
     CHATGPT: frozenset({"chatgpt", "codex", "openai", "gpt"}),
     GROK: frozenset({"grok", "supergrok", "xai"}),
 }
@@ -90,116 +95,73 @@ class Target:
 # The owner's words
 # ---------------------------------------------------------------------------
 
+_KIND = "|".join(sorted(word for words in _KIND_WORDS.values() for word in words))
 _LEAD = (
-    r"(?:(?:and|then|but|so|now|also|just|please|ok|okay|yes|yeah|yep|sure|first|hey) )*"
-    r"(?:(?:you (?:can|may|should|are allowed to|are free to|have (?:my )?permission to)|(?:can|could|would) you"
-    r"|go ahead and|feel free to|i (?:want|need|authorize|authorise) you to|i d like you to|let s|lets) )?"
-    r"(?:(?:please|just|now|then|go ahead and) )*"
+    r"(?:(?:ok|okay|yes|yeah|yep|sure|hey|please|now|just|then) )*"
+    r"(?:(?:you can|you may|go ahead and|i want you to|i need you to|let s) )?(?:(?:please|just|now) )*"
 )
-#: "If usage is below 10% ..." in front of the request, without a comma.
-_CONDITION = (
-    r"(?:(?:if|when|once|whenever|as soon as) (?:\S+ ){1,14}?"
-    r"(?:\d+%?|percent|low|out|limits?|left|remaining) )?"
+#: The one condition the host checks itself.
+_LOW = (rf"(?:if|when|once) (?:(?:my|the|your|remaining|{_KIND}) )*usage is (?:below|under|less than) "
+        r"10(?:%| percent)(?: left)?")
+#: No limit names here: the host picks the reset that clears a low limit, so
+#: "use a weekly reset" goes to the prompt, which says which limit is low.
+_OBJECT = rf"(?:a|an|one|another|the|my|your|of|and|banked|saved|available|usage|subscription|code|{_KIND})"
+_TAIL = (
+    r"(?: (?:now|please|right now))?"
+    r"(?:(?: and| then| and then| so you can)? (?:keep going|keep working|continue|carry on|resume|proceed)"
+    r"(?: with (?:it|this|(?:the|this|your) (?:work|task|job|rest)))?)?"
 )
-_ANY_KIND = "|".join(sorted(word for words in _KIND_WORDS.values() for word in words))
-#: The only words that may stand between the verb and "reset", so "use Claude
-#: to write the password reset page" is not a request.
-_QUALIFIER = (
-    r"(?:a|an|one|another|the|that|this|my|your|our|of|and|or|single|next|last|remaining|available|saved|free|up"
-    r"|banked|full|weekly|session|5|five|hour|usage|rate|limits?|subscription|plan|account|code|s|" + _ANY_KIND + ")"
-)
-#: What may follow; "a reset button" is not a request.
-_AFTER = (
-    r"(?= (?:credits?|now|on|for|if|when|once|whenever|and|then|please|to|before|after|from|so|at|as|right|again"
-    r"|today|tonight|first|because|since|while|or)\b|$)"
-)
-_USE_RESET = re.compile(
-    rf"^{_CONDITION}{_LEAD}(?P<ask>(?:use|spend|redeem|claim|consume|apply|burn)(?: {_QUALIFIER}){{0,10}} resets?{_AFTER}.*)")
-_RESET_USAGE = re.compile(
-    rf"^{_CONDITION}{_LEAD}(?P<ask>reset(?= .*\b(?:my|usage|weekly|hour|{_ANY_KIND})\b)(?: {_QUALIFIER}){{0,8}}"
-    rf" (?:usage|limits?|allowance|quota){_AFTER}.*)")
-_REFUSES = re.compile(
-    r"\b(?:don t|dont|do not|never|not|no|stop|without|avoid|cancel)\b(?: \S+){0,8}? reset(?:s|ting)?\b")
-_CODE_OR_QUOTE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`|^[ \t]*>.*$", re.DOTALL | re.MULTILINE)
+_REQUEST = re.compile(
+    rf"(?:{_LOW} (?:then )?)?{_LEAD}"
+    rf"(?P<ask>(?:use|spend|redeem|claim)(?: {_OBJECT}){{1,8}} resets?(?: (?:on|for) (?:my |the )?(?:{_KIND}))?"
+    rf"|reset (?:my |the )?(?:{_KIND}) (?:usage|limits?|usage limits?))"
+    rf"(?: {_LOW})?{_TAIL}")
+#: Letters, digits and plain punctuation. Quotes, code, colons, brackets and
+#: question marks make a message something other than a plain instruction.
+_PLAIN = re.compile(r"[\w\s.,!%'-]*")
 
 
-def _words(text: str) -> str:
-    return " ".join(re.sub(r"[^\w%]+", " ", text.lower()).split())
-
-
-def _kinds(text: str) -> frozenset[str]:
-    words = set(text.split())
-    return frozenset(kind for kind, names in _KIND_WORDS.items() if words & names)
-
-
-def _refuses(text: str) -> bool:
-    """Whether any clause says not to use a reset; it beats a request beside it."""
-    return any(_REFUSES.search(_words(part)) for part in re.split(r"[.,:;!?\n]", text.replace("’", "'")))
-
-
-def asked_for(text: str) -> frozenset[str] | None:
-    """The subscriptions one message asks to reset.
-
-    None: it does not speak of using a reset. An empty set: it does, but it is
-    a refusal or names none (or several) of them outside the request itself.
-    """
-    from fluid.codemode.routing import affirmed_clauses
-
-    text = _CODE_OR_QUOTE.sub("\n", str(text or ""))
-    if _refuses(text):
+def asked_for(text: str) -> frozenset[str]:
+    """The subscriptions a message asks to reset; empty unless the WHOLE
+    message is that request and the request itself names them."""
+    text = str(text or "").replace("’", "'").lower()
+    if not _PLAIN.fullmatch(text):
         return frozenset()
-    asks = [match["ask"] for clause in affirmed_clauses(text)
-            if (match := _USE_RESET.match(_words(clause)) or _RESET_USAGE.match(_words(clause)))]
-    if not asks:
-        return None
-    named = frozenset().union(*(_kinds(ask) for ask in asks))
-    if named:
-        return named
-    elsewhere = _kinds(_words(text))
-    return elsewhere if len(elsewhere) == 1 else frozenset()
+    match = _REQUEST.fullmatch(" ".join(re.sub(r"[^\w%]+", " ", text).split()))
+    named = set(match["ask"].split()) if match else set()
+    return frozenset(kind for kind, names in _KIND_WORDS.items() if named & names)
 
 
-def _own_kind(session_id: str) -> str | None:
-    """The subscription the chat itself runs on: what "use a reset" means there."""
-    from app.db import database
-    from app.db.model_providers import resolve_model_provider
+def _newest_message(session_id: str) -> dict[str, Any] | None:
+    """The newest message sent to this chat or to the chat whose task it is,
+    whoever sent it. One taken back before it ran does not count; one still
+    queued does, so a waiting "don't" is never overtaken."""
+    from app.core.model_override import USER_SOURCES, chat_of
+    from app.db.base import get_db
 
-    row = database.get_session(session_id) or {}
-    if not row.get("provider_id"):
-        return CLAUDE
-    return _row_kind(resolve_model_provider(row["provider_id"]) or {})
-
-
-def _names_a_kind(text: str) -> bool:
-    return bool(_kinds(_words(_CODE_OR_QUOTE.sub("\n", text))))
+    found = []
+    with get_db() as conn:
+        cursor = conn.cursor()
+        for chat in {session_id, chat_of(session_id)}:
+            cursor.execute(
+                f"SELECT * FROM turns WHERE session_id=%s AND source IN ({', '.join(['%s'] * len(USER_SOURCES))}) "
+                "AND NOT (state='aborted' AND started_at IS NULL) ORDER BY position DESC LIMIT 1",
+                (chat, *USER_SOURCES))
+            row = cursor.fetchone()
+            if row:
+                found.append(dict(row))
+    return max(found, key=lambda row: _epoch(row.get("created_at")), default=None)
 
 
 def _request_turn(session_id: str, kind: str) -> dict[str, Any] | None:
-    """The owner's message that asks for a ``kind`` reset, or None."""
-    from app.core.model_override import _user_evidence
-    from app.db import turns
+    """The owner's newest message when it asks for a ``kind`` reset, or None."""
+    from app.core.action_tools import _typed_by_owner
 
-    found = []
-    for order, row in enumerate(_user_evidence(session_id)):
-        asked = asked_for(row["text"])
-        if asked is None:
-            continue
-        turn = turns.get_turn(row["turn_id"])
-        # A message somebody else typed neither grants nor withdraws.
-        if turn and turns.person_entered(turn):
-            found.append((_epoch(turn.get("created_at")), order, row, asked))
-    if not found:
+    turn = _newest_message(session_id)
+    if (turn is None or turn["state"] == "queued" or time.time() - _epoch(turn.get("created_at")) > MESSAGE_AGE
+            or kind not in asked_for(turn.get("prompt")) or not _typed_by_owner(turn)):
         return None
-    at, _order, row, asked = max(found, key=lambda item: item[:2])
-    if time.time() - at > MESSAGE_AGE:
-        return None
-    if kind in asked:
-        return row
-    # "Use a reset" with no subscription named anywhere: the chat's own.
-    if not asked and not _names_a_kind(row["text"]) and not _refuses(row["text"]) \
-            and _own_kind(row["session_id"]) == kind:
-        return row
-    return None
+    return turn
 
 
 def _spent_id(turn_id: str, kind: str) -> str:
@@ -210,14 +172,14 @@ def _take(turn: dict[str, Any], kind: str) -> str | None:
     """Spend the message's one allowance; None when it is already spent."""
     from app.db.base import get_db
 
-    receipt = _spent_id(turn["turn_id"], kind)
+    receipt = _spent_id(turn["id"], kind)
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute(
             "INSERT INTO pending_interactions (id, session_id, kind, payload, state, answer, answered_at) "
             "VALUES (%s, %s, %s, %s, 'answered', %s, NOW()) ON CONFLICT (id) DO NOTHING RETURNING id",
             (receipt, turn["session_id"], SPENT_KIND,
-             json.dumps({"turn_id": turn["turn_id"], "provider": kind}), json.dumps({"decision": "allow"})))
+             json.dumps({"turn_id": turn["id"], "provider": kind}), json.dumps({"decision": "allow"})))
         return receipt if cursor.fetchone() else None
 
 
@@ -246,7 +208,7 @@ async def _consent(session_id: str, profile_id: str | None, target: Target, usag
         request_id=f"usage-reset-{uuid.uuid4().hex[:12]}",
         question=f"{action[0].upper()}{action[1:]}? {usage} A used reset can't be given back.",
         display_name="Use a usage reset",
-        reason=("No unused message from you in the last 24 hours clearly asks for this reset. "
+        reason=("Your newest message is not a plain, unused request for this reset. "
                 "A yes uses one reset, once."))
     if outcome != model_override.APPROVED:
         raise Refused(f"No reset was used: {outcome}")
@@ -321,8 +283,14 @@ async def _readings(target: Target) -> tuple[list[dict[str, Any]], str | None]:
     types = ("seven_day",) if target.kind == GROK else ("five_hour", "seven_day")
     row = next((row for row in format_usage_payload(raw)["providers"]
                 if row.get("provider_id") == target.provider_id), {})
-    return [{**w, "at": _epoch(row.get("fetched_at"))}
-            for w in row.get("windows") or () if w["type"] in types], None
+    from app.db.model_providers import get_codex_tokens
+
+    at = _epoch(row.get("fetched_at"))
+    signed_in = _epoch(((await run_sync(get_codex_tokens, target.provider_id)) or {}).get("codex_last_refresh"))
+    if row.get("windows") and at < signed_in + SIGN_IN_SETTLE:
+        raise Refused(f"No reset was used: {target.label} has not reported usage since its sign-in was last "
+                      "renewed. Try again in a minute.")
+    return [{**w, "at": at} for w in row.get("windows") or () if w["type"] in types], None
 
 
 async def _refresh(target: Target) -> None:
@@ -441,6 +409,8 @@ async def use_reset(session_id: str, profile_id: str | None, provider: str) -> d
 
     try:
         # Read again: the prompt may have waited, and another agent may have reset it.
+        if await run_sync(_target, provider) != target:
+            raise Refused(f"No reset was used: the active {target.label} account changed meanwhile.")
         low, key = await _low(target)
         claim = await (_claude_claim(low, key) if target.kind == CLAUDE else _credit_claim(target))
     except HTTPException as exc:

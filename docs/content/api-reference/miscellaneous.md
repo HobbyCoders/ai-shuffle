@@ -372,7 +372,7 @@ After a `reset`, the cleared windows in [usage limits](#get-apiv1usagelimits) sh
 An agent can use one of your resets with its `UseUsageReset` tool when you tell it to. The reset is for the account in use. For example, say "use a Claude reset" or "if usage is below 10%, use a ChatGPT reset". AI Shuffle checks two things itself before anything is used:
 
 - **Less than 10% left.** A limit the reset clears must have less than 10% left, on a reading from the last 6 hours. Otherwise the reset is refused, even if you asked for it.
-- **You asked.** A message you typed in that chat (or in the chat that started it) in the last 24 hours must ask for the reset. One message allows one reset per provider, and a later "don't use a reset" withdraws it. If the app finds no such message, you get an approval prompt instead, in every permission mode, and no saved rule answers it.
+- **You asked.** Your newest message in that chat (or in the chat whose task it is) must be a plain request that names the provider, such as "use a Claude reset", "reset my Codex usage" or "if usage is below 10% use a ChatGPT reset, then keep going". It must be typed here by the owner of this install and be under 24 hours old. One message allows one reset per provider. Anything else, such as a longer message, a request that names no provider or a newer message after it, gets you an approval prompt instead, in every permission mode. No saved rule answers that prompt, and only the owner can approve it, on its card in the app: not a preview link, an API key, someone else's device, a voice call or a chat reply.
 
 Sessions that run on an API key cannot use resets. If the provider does not confirm a reset, the agent is told not to try again: check **Settings > Usage**.
 

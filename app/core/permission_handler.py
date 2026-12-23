@@ -68,20 +68,26 @@ def scope_was_shown(payload: Dict[str, Any], shown_scope: Optional[str]) -> bool
     return bool(scope) and isinstance(shown_scope, str) and shown_scope.strip() == scope
 
 
+OWNER_NEEDS_CARD = "Only the owner can approve this, on its own card in the app."
+#: Prompts whose Allow spends something that cannot be given back
+#: (``app.core.agent_usage_reset``): only the install owner's own tap counts.
+OWNER_CARD_TOOLS = frozenset({"UsageReset"})
+
+
 def is_deferrable(tool_name: Optional[str]) -> bool:
     """Whether a prompt for ``tool_name`` may be answered "defer".
 
     A Switch model prompt's caller treats a defer as a refusal and does not
     come back, so a deferred one would be re-shown later with nobody waiting
     for its answer: Approve would do nothing. A provider safety-check prompt
-    (``ModelGuardrail``) is the same: a deferred block ends the turn. Both are
-    answered yes or no only, and carry ``deferrable: false`` in their payload
+    (``ModelGuardrail``) is the same: a deferred block ends the turn, and so
+    is a usage reset's. They are answered yes or no only, and carry ``deferrable: false`` in their payload
     and events.
     """
     from app.core.model_override import PROMPT_TOOL
     from fluid.engine.guardrail import GUARDRAIL_TOOL
 
-    return tool_name not in (PROMPT_TOOL, GUARDRAIL_TOOL)
+    return tool_name not in (PROMPT_TOOL, GUARDRAIL_TOOL, *OWNER_CARD_TOOLS)
 
 
 @dataclass
@@ -213,7 +219,7 @@ class PermissionHandler:
         from app.core.model_override import PROMPT_TOOL
 
         return bool(
-            payload.get("tool_name") == PROMPT_TOOL
+            payload.get("tool_name") in (PROMPT_TOOL, *OWNER_CARD_TOOLS)
             or (payload.get("provider_agent") or {}).get("remote_approval_id") is not None
             or payload.get("safety_check")
             or payload.get("skip_saved_rules")
@@ -714,6 +720,7 @@ class PermissionHandler:
         broadcast_func: Optional["callable"],
         answered_by_device: Optional[str],
         shown_scope: Optional[str] = None,
+        owner_card: bool = False,
     ) -> Dict[str, Any]:
         """Table-backed respond. Resolves against the shared row so any install
         can answer relay-free."""
@@ -737,6 +744,10 @@ class PermissionHandler:
             # Left pending: bulk allow, voice that could not say it all, a chat
             # reply and an older client all send the owner to the card instead.
             return {"error": WATCH_NEEDS_CARD, "needs_card": True}
+        if decision == "allow" and payload.get("tool_name") in OWNER_CARD_TOOLS and owner_card is not True:
+            # Left pending: a preview link, another person's device, an API
+            # key, the voice model and a chat reply cannot spend a reset.
+            return {"error": OWNER_NEEDS_CARD, "needs_card": True}
         if self._one_shot_only(payload):
             # These prompts always need their own explicit decision. An older
             # client's "Always" must neither save a rule nor answer other prompts.
@@ -1215,6 +1226,7 @@ class PermissionHandler:
         broadcast_func: Optional[callable] = None,
         answered_by_device: Optional[str] = None,
         shown_scope: Optional[str] = None,
+        owner_card: bool = False,
     ) -> Dict[str, Any]:
         """
         Respond to a permission request.
@@ -1233,6 +1245,9 @@ class PermissionHandler:
             shown_scope: the whole scope the answering surface showed (a watch
                 confirmation's own card, or voice that said all of it). An
                 Allow of a watch confirmation without it is refused.
+            owner_card: the install owner answered on the card itself, as the
+                chat socket decided from its authenticated principal. Without
+                it an Allow of an :data:`OWNER_CARD_TOOLS` prompt is refused.
 
         Returns:
             Info about resolved requests
@@ -1246,6 +1261,7 @@ class PermissionHandler:
             broadcast_func=broadcast_func,
             answered_by_device=answered_by_device,
             shown_scope=shown_scope,
+            owner_card=owner_card,
         )
 
     def saved_rule(

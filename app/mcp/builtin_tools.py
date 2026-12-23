@@ -3041,9 +3041,9 @@ def create_builtin_tools_server(
         "or SuperGrok). A spent reset cannot be given back. Call it only when the "
         "owner explicitly told you to use a reset; never on your own initiative, "
         "and never suggest it as done before it is. The host checks both rules: a "
-        "limit the reset clears must have less than 10% left, and the owner's own "
-        "message in this chat from the last 24 hours must ask for the reset "
-        "(otherwise the owner gets an approval prompt). One message allows one "
+        "limit the reset clears must have less than 10% left, and the owner's "
+        "newest message must be a plain request naming the provider, such as "
+        "'use a Claude reset' (otherwise the owner gets an approval prompt). One message allows one "
         "reset per provider. A refusal says why: relay it, do not retry.",
         {
             "type": "object",
