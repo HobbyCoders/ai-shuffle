@@ -30,17 +30,17 @@ from fluid.providers.base import ProviderCaps, StreamChunk
 from fluid.store.base import MemoryStore
 
 # Reported "System tools" + "MCP tools" (what every first request pays for tool
-# docs or schemas). Measured 6,886 (code mode) / 8,030 (JSON path, which
+# docs or schemas). Measured 6,689 (code mode) / 7,598 (JSON path, which
 # also keeps the frequently used tools loaded: NATIVE_JSON_EAGER_TOOLS).
-TOOL_ROWS_BUDGET = 8_200
+TOOL_ROWS_BUDGET = 7_750
 # Budget the priced prefix separately from the first turn's own content.
 # The latter contains host paths, so measure its real producers with fixed
 # path inputs rather than making a whole-request ceiling depend on the host.
 # The prefix's host facts are pinned per platform (_pin_host). A Windows host
 # also carries its Git Bash notes in the Bash tool and the shell line: ~155
-# tokens measured. The JSON path measures 11,548 pinned to Linux.
+# tokens measured. The JSON path measures 11,135 pinned to Linux.
 WINDOWS_GUIDANCE_BUDGET = 160
-FIRST_REQUEST_BUDGET = {"linux": 11_780, "windows": 11_780 + WINDOWS_GUIDANCE_BUDGET}
+FIRST_REQUEST_BUDGET = {"linux": 11_350, "windows": 11_350 + WINDOWS_GUIDANCE_BUDGET}
 # The breakdown before the first turn prices everything the first request
 # carries except the turn itself: the user's text, the host's note appended to
 # it (memory snapshot, Away mode, harness scratch) and fluid's per-turn

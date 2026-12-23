@@ -138,9 +138,8 @@ def create_vault_server(session_id: str):
         "working. Never poll, re-request or assume consent. Identical retries reuse pending "
         "preparation without extending it; cancelled/expired cards need a new consented request.\n"
         "Hints are editable, grant no access and must be known, never guessed; omit unknowns for "
-        "private entry; machine hints use only host/port/username as specified below. Blank or "
-        "known placeholder hints are ignored; other conflicting hints are "
-        "refused with the field named. Call ChatResources first: it lists saved IDs, kinds and "
+        "private entry; machine hints use only host/port/username. A conflicting hint is refused "
+        "with the field named. Call ChatResources first: it lists saved IDs, kinds and "
         "owner-chosen labels, never addresses or credentials. Pass saved_id alone (no hints or "
         "plugin sign-in) to preselect an owned entry for approval, not to grant access. Without "
         "saved_id, machine hints preselect only when host and any supplied port/user match. Folder "
@@ -148,32 +147,30 @@ def create_vault_server(session_id: str):
         "create folders. For services, explain the task and required read-only resources so the "
         "user can scope a token; Cloudflare prefills its official API endpoint. For a "
         "plugin-declared sign-in pass plugin and service instead of hints; its token goes only to "
-        "the plugin's declared address. No generic OAuth: plugin-declared sign-ins are the only OAuth.\n"
+        "the plugin's declared address; plugin-declared sign-ins are the only OAuth.\n"
         "Approved details stay private, never in results; grants expose only temporary handles, "
-        "resource kinds, permissions and expiry. Reuse via saved_id; unrelated sessions need their "
-        "own grant. Local Task descendants reuse ancestor handles with unchanged scope, expiry and "
-        "revocation, under their own confirmation mode; never across workers. Scope, expiry and "
-        "revocation apply in every permission mode. After a grant, writes, commands and "
+        "resource kinds, permissions and expiry. Reuse via saved_id; unrelated sessions "
+        "need their own grant. Local Task descendants reuse ancestor handles with unchanged scope, "
+        "expiry and revocation, under their own confirmation mode; never across workers. Scope, "
+        "expiry and revocation apply in every permission mode. After a grant, writes, commands and "
         "non-GET/HEAD API requests skip confirmation only in bypass mode; otherwise each needs a "
         "one-shot card decision. A service grant holds one API key/token, attached privately by "
-        "ChatHttpRequest with redacted responses; collect no other secret because no tool can "
-        "consume it privately. Machine access is broad administration as the approved account on "
-        "the verified SSH target, not a sandbox or local worker shell grant; it can modify code or "
-        "use that machine's network. Folders support only ChatListFiles, ChatReadFile and "
-        "ChatWriteFile; commands run only on SSH machine grants; for service scope, read-only "
-        "methods and redirects see ChatHttpRequest. Follow the private-resource safety rules in "
-        "the prompt."), {
+        "ChatHttpRequest; collect no other secret because no tool can consume it privately. Machine "
+        "access is broad administration as the approved account on the verified SSH target, not a "
+        "sandbox or local worker shell grant; it can modify code or use that machine's network. "
+        "Folders support only ChatListFiles, ChatReadFile and ChatWriteFile; commands run only on "
+        "SSH machine grants. Follow the private-resource safety rules in the prompt."), {
         "type": "object",
         "properties": {
             "kind": {"type": "string", "enum": ["machine", "folder", "service"]},
             "purpose": {"type": "string"},
-            "saved_id": {"type": "string", "description": "Saved connection ID from ChatResources, of the requested kind; pass it alone. Preselects the approval card, never grants access."},
-            "suggested_host": {"type": "string", "maxLength": 64, "description": "Machine only: known unicast IPv4 or IPv6 literal. Hostnames are not supported; pass the machine IP. No URLs, credentials or interface scope; omit when unknown."},
-            "suggested_port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "Machine only: known SSH port; omit when unknown."},
-            "suggested_username": {"type": "string", "maxLength": 128, "description": "Machine only: known POSIX username, never a password, key or credential; omit when unknown."},
-            "suggested_path": {"type": "string", "description": "Folder only: known absolute path on the owning worker; omit when unknown."},
+            "saved_id": {"type": "string", "description": "Saved connection ID from ChatResources, of the requested kind; pass it alone."},
+            "suggested_host": {"type": "string", "maxLength": 64, "description": "Machine only: known unicast IPv4 or IPv6 literal, never a hostname. No URLs, credentials or interface scope."},
+            "suggested_port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "Machine only: known SSH port."},
+            "suggested_username": {"type": "string", "maxLength": 128, "description": "Machine only: known POSIX username, never a password, key or credential."},
+            "suggested_path": {"type": "string", "description": "Folder only: known absolute path on the owning worker."},
             "service_provider": {"type": "string", "enum": ["cloudflare", "custom"], "description": "Service only: known provider preset, or custom. Omit for other kinds."},
-            "suggested_url": {"type": "string", "description": "Service only: known public HTTPS API base, without credentials, query or fragment; never private connection details; omit when unknown."},
+            "suggested_url": {"type": "string", "description": "Service only: known public HTTPS API base, without credentials, query or fragment; never private connection details."},
             "plugin": {"type": "string", "description": "Service only: id (name@source) of an installed plugin declaring a sign-in for the service. Use with service; omit the hints."},
             "service": {"type": "string", "description": "Service only: the service name that plugin declares. Use with plugin."},
         },

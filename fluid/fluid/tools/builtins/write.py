@@ -21,19 +21,18 @@ def describe(tools: frozenset[str] | None = None) -> str:
         " Overwriting is destructive: Read a file you did not create this "
         "session first."
         if has("Read")
-        else " Overwriting is destructive: be sure you know what you are "
-        "replacing."
+        else " Overwriting is destructive: be sure what you are replacing."
     )
     verify_clause = (
-        f" A successful Write is confirmed by its result: {NO_VERIFY_READBACK}"
+        f" After a successful Write, {NO_VERIFY_READBACK}"
         if has("Read")
-        else " A successful Write is confirmed by its result; a failure would "
-        "have returned an error instead."
+        else " A failure returns an error; no error means it was written."
     )
     return (
-        "Create a file or fully overwrite one; parent directories are created "
-        "as needed. When you say you will write file content, invoke Write "
-        "immediately; do not leave the content only in reasoning or route it through shell redirection."
+        "Create a file or fully overwrite one, making parent directories. When "
+        "you say you will write file content, invoke Write immediately; do not "
+        "leave the content only in reasoning or route it through shell "
+        "redirection."
         + edit_routing + overwrite_clause + verify_clause +
         " Never create documentation files (*.md, README) unless the user "
         "explicitly asked for one."
@@ -45,14 +44,8 @@ SPEC = ToolSpec(
     input_schema={
         "type": "object",
         "properties": {
-            "file_path": {
-                "type": "string",
-                "description": "Absolute or cwd-relative path.",
-            },
-            "content": {
-                "type": "string",
-                "description": "The complete new file content (UTF-8).",
-            },
+            "file_path": {"type": "string", "description": "Absolute or cwd-relative path."},
+            "content": {"type": "string", "description": "The complete file content (UTF-8)."},
         },
         "required": ["file_path", "content"],
     },

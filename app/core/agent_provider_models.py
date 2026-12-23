@@ -649,19 +649,18 @@ def task_worker_property() -> dict[str, Any] | None:
         "minLength": 1,
         "maxLength": 200,
         "description": (
-            "Optional: another of the owner's workers to run this subagent "
-            f"on, by exact name or device id. Other workers: {listed}. Name "
-            "this worker to run here; omitted, it runs here unless the owner "
-            "set a default worker for the assistant. An unknown or offline "
-            "worker is refused, never replaced by this one. There it always "
-            "runs in the background, in its own checkout of this project "
-            "(committed work only; the project must be checked out there), with "
-            "that worker's own logins and no Vault grants. The owner "
+            "Another of the owner's workers to run this subagent on, by exact "
+            f"name or device id. Other workers: {listed}. Omitted, it runs here "
+            "unless the owner set a default worker for the assistant; name this "
+            "worker to run here. An unknown or offline worker is refused, never "
+            "replaced by this one. There it always runs in the background, in its "
+            "own checkout of this project (committed work only; the project must "
+            "be checked out there), with that worker's own logins and no Vault "
+            "grants. The owner "
             "answers its approval prompts in the parent conversation; its "
-            "questions and Vault requests are held back and listed in "
-            "its report. Its report comes back to you automatically when it "
-            "finishes; SendMessage reaches it there. Agents defined "
-            "in files or plugins run only here."
+            "questions and Vault requests are held back and listed in its report. "
+            "SendMessage reaches it there. Agents defined in files or plugins run "
+            "only here."
         ),
     }
 
@@ -872,9 +871,9 @@ def build_task_contract(
         "type": "string",
         "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
         "description": (
-            "Full SHA, already in the caller's repository (fetch a PR head "
-            "first), for a local review checkout. Default: the caller's "
-            "committed HEAD; never inferred from the brief. Not with worker."
+            "Full SHA already in your repository (fetch a PR head first) to "
+            "check out instead of your committed HEAD, for a local review. It is "
+            "never inferred from the brief. Not with worker."
         ),
     }
     properties["effort"] = dict(EFFORT_PROPERTY)

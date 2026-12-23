@@ -183,15 +183,13 @@ SPEC = ToolSpec(
     name="ToolSearch",
     description=(
         "Find and load deferred tools (e.g. MCP server tools) so they can be "
-        "called. Deferred tools are known by name and description but their "
-        "schemas stay out of context until loaded here. Query forms: "
-        "'select:<name>[,<name>...]' loads those exact tools — either the full "
-        "wire name (mcp__browser__browser_navigate) or the leaf name "
-        "(browser_navigate) that search_tools and the code surface print; "
-        "names it does not recognise are reported with the closest match and "
-        "the rest still load. Any other text is a keyword search over names + "
-        "descriptions. Once a tool's schema appears in the result, it is "
-        "callable from your next reply."
+        "called; their schemas stay out of context until loaded here. "
+        "'select:<name>[,<name>...]' loads those exact tools, by full wire name "
+        "(mcp__browser__browser_navigate) or the leaf name (browser_navigate) search_tools prints; an "
+        "unknown name is reported with its closest match and the rest still "
+        "load. Any other text is a keyword search over names + descriptions. "
+        "Once a tool's schema appears in the result, it is callable from your "
+        "next reply."
     ),
     input_schema={
         "type": "object",

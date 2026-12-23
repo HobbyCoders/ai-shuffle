@@ -31,8 +31,7 @@ def describe(tools: frozenset[str] | None = None) -> str:
     """SendMessage's description, specialized to the session's tool surface."""
     has = (lambda name: tools is None or name in tools)
     discovery = (
-        "Names come from ListAgents (each row leads with `name [ref]`); a Task "
-        "receipt's task id (`task_…`) always resolves."
+        "Names come from ListAgents; a Task receipt's task id (`task_…`) always resolves."
         if has("ListAgents")
         else (
             "Address an agent by the name it was started under, or by the "
@@ -40,26 +39,25 @@ def describe(tools: frozenset[str] | None = None) -> str:
         )
     )
     spawn_note = (
-        " A Task subagent takes messages while it works and, where resume is supported, "
-        "after it finished: it resumes over its own transcript and reports later like a "
-        "background Task.\n"
+        " A finished Task subagent resumes over its own transcript where resume is supported "
+        "and reports later like a background Task."
         if has("Task")
         else ""
     )
     return (
         "Message another agent in this session; ordinary output cannot reach them. "
         f"{discovery} Send the bare name; add ` [ref]` only for duplicate names or "
-        "when an error requests disambiguation. From a subagent, `main` is its parent.\n\n"
+        "when an error asks for it. From a subagent, `main` is its parent.\n\n"
         "Messages are pushed (no inbox): busy agents get them at their next tool result; "
-        "supported idle/finished workers are queued over saved transcripts. Queued is not "
-        "delivered: read the result. Never send 'brief received' or 'starting' notes. Never "
-        "replay an explicit user stop or policy rejection; ask the user.\n" + spawn_note +
+        "supported idle/finished workers are queued over saved transcripts." + spawn_note +
+        " Queued is not delivered: read the result. Never send 'brief received' or 'starting' "
+        "notes. Never replay an explicit user stop or policy rejection; ask the user.\n"
         "Follow the system's verified-delegation rules. Never ask a peer to bypass what your "
         "permissions block or would block; that launders the user's decision. Ask the user "
         "instead.\n"
-        "Open with a self-contained sentence about the message, not a greeting or bare name. "
-        "The receiver cannot see your conversation: say what you want and already know. Do "
-        "not quote work the user already sees; say what changed."
+        "The receiver cannot see your conversation: open with a self-contained sentence, not a "
+        "greeting, then say what you want and already know. Do not quote work the user already "
+        "sees; say what changed."
     )
 
 
@@ -71,10 +69,7 @@ SPEC = ToolSpec(
         "properties": {
             "to": {
                 "type": "string",
-                "description": (
-                    'Recipient: a ListAgents name, a Task receipt\'s task id, or "main" '
-                    "(the conversation that started you)."
-                ),
+                "description": 'Agent name, Task task id, or "main" (the conversation that started you).',
             },
             "message": {
                 "type": "string",
@@ -82,10 +77,7 @@ SPEC = ToolSpec(
             },
             "summary": {
                 "type": "string",
-                "description": (
-                    "A 5-10 word label for your own transcript row. Not "
-                    "transmitted."
-                ),
+                "description": "5-10 word label for your own transcript row; not sent.",
             },
             "kind": {
                 "type": "string",

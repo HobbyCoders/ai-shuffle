@@ -56,30 +56,23 @@ def describe(tools: frozenset[str] | None = None) -> str:
     """Grep's description, specialized to the session's tool surface."""
     has = (lambda name: tools is None or name in tools)
     opening = "Search file contents by regular expression." + (
-        " Always prefer it over grep/rg through Bash: bounded, it cannot hang "
-        "the session." if has("Bash") else " Bounded; it cannot hang the session."
+        " Always prefer it over grep/rg through Bash: it is bounded and cannot hang."
+        if has("Bash") else " Bounded; it cannot hang the session."
     )
     read_route = "Read the file" if has("Read") else "Open the file"
     return (
         opening + " Results are `path:line:content` under a header naming the "
         "engine: ripgrep when installed (Rust regex; escape literal braces, "
         "e.g. interface\\{\\}), else a bounded Python re fallback. Stick to "
-        "their shared core (alternation, classes, quantifiers) for portable "
-        "patterns.\n"
-        f"- Capped at {MAX_MATCHES} matches by default; a note says when. Raise "
-        f"`limit` (up to {MAX_LIMIT}) or narrow the pattern.\n"
+        "their shared core (alternation, classes, quantifiers).\n"
+        "- `glob` filters by path. Capped at `limit` matches; a note says when.\n"
+        "- No hits returns the header plus `(no matches)`, a NON-EMPTY string: "
+        "test `'(no matches)' in out`, never `if out:` or `out or fallback`.\n"
         "- Ignored and hidden files are skipped unless no_ignore; node_modules, "
         ".git, build output and virtualenvs always are (pass a path inside one "
         "to search it).\n"
         "- Matches in credential-pattern files (.env, keys) are withheld with "
-        f"a note; {read_route} explicitly if its content is genuinely needed.\n"
-        "- No hits returns the header plus `(no matches)`, a NON-EMPTY string: "
-        "test `'(no matches)' in out`, never `if out:` or `out or fallback`.\n"
-        "- `glob` accepts `**`, `?`, classes and `{a,b}` (e.g. *.{py,ts}) on "
-        "either engine; with `/` it is anchored at `path` (src/**/*.ts means "
-        "src/ directly under it), without it matches the file name at any "
-        "depth. One that cannot be honoured is an error naming the construct, "
-        "never an empty result."
+        f"a note; {read_route} explicitly if its content is genuinely needed."
     )
 
 SPEC = ToolSpec(
@@ -88,14 +81,17 @@ SPEC = ToolSpec(
     input_schema={
         "type": "object",
         "properties": {
-            "pattern": {
-                "type": "string",
-                "description": "The regular expression to search for.",
-            },
+            "pattern": {"type": "string", "description": "Regular expression."},
             "path": {"type": "string", "description": "File or directory (default cwd)."},
             "glob": {
                 "type": "string",
-                "description": "Path filter, e.g. *.py or src/**/*.ts; a leading '!' excludes (!vendor/**).",
+                "description": (
+                    "Path filter. *.{py,ts} (no '/') matches the file name at any "
+                    "depth; src/**/*.ts means src/ directly under `path`; a leading "
+                    "'!' excludes (!vendor/**). `**`, `?`, classes and {a,b} work. "
+                    "One that cannot be honoured is an error naming the construct, "
+                    "never an empty result."
+                ),
             },
             "no_ignore": {
                 "type": "boolean",

@@ -40,12 +40,11 @@ def describe(tools: frozenset[str] | None = None) -> str:
         else ""
     )
     return (
-        "Open a past session's title, date and message window (one line per tool call); "
-        "defaults to the TAIL (final delivery, open work). Use it for 'continue where we "
-        "left off' or to check how something was done before redoing it. Text previews cap "
-        "at 700 chars: offset with text_offset=0 starts one message, and the returned "
-        "text_offset continues it within the page budget. Page messages with offset/count; "
-        "output-budget footers give the next message offset. Accepts store or app session IDs across the "
+        "Open a past session's title, date and messages (one line per tool call), by default its "
+        "TAIL: the final delivery and open work. Use it for 'continue where we left off' or to "
+        "check how something was done before redoing it. Text previews cap at 700 chars: offset "
+        "with text_offset=0 starts one message, and the returned text_offset continues it. Page "
+        "messages with offset/count; output-budget footers give the next offset. Works across the "
         "owner's workers. This is recall, not live state: verify current files before acting."
         + find_route
     )
@@ -60,8 +59,7 @@ SPEC = ToolSpec(
             "session_id": {
                 "type": "string",
                 "description": (
-                    "The stored session to open (from SessionSearch results): "
-                    "its store id or its app session id."
+                    "The session's store id or app session id."
                 ),
             },
             "offset": {
@@ -79,9 +77,8 @@ SPEC = ToolSpec(
                 "type": "integer",
                 "minimum": 0,
                 "description": (
-                    "Start character in one message's text; 0 reads from its start. "
-                    "Text only, within the page budget; implies count=1. Select the "
-                    "message with offset and follow the returned text_offset to continue."
+                    "Start character within the message at offset; text only, "
+                    "implies count=1."
                 ),
             },
             "show": {

@@ -49,33 +49,33 @@ SPEC = ToolSpec(
     name="Plan", description=(
         "Session-owned intent, not execution or independent verification; "
         "cancelled is not success. get reads state; update atomically upserts "
-        "stable task IDs (omitted tasks survive: send only changed ones), optionally goal/done_when acceptance. "
-        "Start at revision 0; updates need expected_revision and unique request_id. "
-        "Retry verbatim (last 64 receipts); on conflict get before editing. "
-        "Initial/rollover updates require goal, done_when, tasks. rollover=true only "
-        "after all old tasks completed/cancelled; host retains history; IDs stable "
-        "per generation. Tasks require id/status, title if new; max 50/generation, 16KiB payload. "
+        "tasks (status, title, blocked_reason) by stable id (omitted tasks survive: send only changed ones), optionally "
+        "goal/done_when acceptance. Start at revision 0; updates need expected_revision "
+        "and a unique request_id: retry verbatim (last 64 receipts), on conflict get before "
+        "editing. The first update and a rollover (history is kept) need goal, "
+        "done_when and tasks; max 50 tasks per generation, 16KiB payload. "
         "Dependencies must exist, be acyclic and completed before dependents complete. "
-        "blocked needs blocked_reason. Evidence/existing execution references optional, "
-        "not proof. Batch meaningful transitions; keep blockers visible. Never starts "
-        "workers, polls or schedules wakes. Do not copy checklists across stores. "
+        "Evidence and execution references are optional, not proof. Batch meaningful "
+        "transitions; keep blockers visible. Never starts workers, polls or schedules wakes. "
+        "Do not copy checklists across stores. "
         "If offered: WorkingRecord for owner-wide commitments/results; Ledger for "
         "constraints/decisions; Remember for lasting facts."
     ),
     input_schema={"type": "object", "additionalProperties": False, "properties": {
         "action": {"type": "string", "enum": ["get", "update"]},
-        "rollover": {"type": "boolean", "description": "New generation; see rollover rules above."},
+        "rollover": {"type": "boolean", "description": "New generation, only after every old task is completed/cancelled."},
         "expected_revision": {"type": "integer", "minimum": 0, "description": "Current revision (>=0)."},
         "request_id": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Retry key, 1-80 chars."},
         "goal": {"type": "string", "maxLength": GOAL_CHARS, "description": f"Goal, <={GOAL_CHARS} chars."},
         "done_when": {"type": "string", "maxLength": DONE_WHEN_CHARS, "description": f"Acceptance, <={DONE_WHEN_CHARS} chars."},
         "tasks": {"type": "array", "maxItems": MAX_TASKS, "items": TASK_SCHEMA, "description": (
-            "Up to 50 task objects. Required: id (matches " + ID_PATTERN + "), "
+            "Required: id (1-64 ASCII letters, digits, _ or -, "
+            "starting with an ASCII letter or digit; stable per generation), "
             "status (pending/in_progress/blocked/completed/cancelled); "
-            f"title (string <={TITLE_CHARS} chars) for new IDs, omit to keep. "
-            f"Optional: depends_on (<=10 ID strings), blocked_reason (string <={BLOCKED_CHARS} chars), "
-            "evidence (<=2 strings, <=200 chars each), references (<=3 strings, <=100 chars each). "
-            "Unknown fields rejected in tasks and top-level input."
+            f"title (<={TITLE_CHARS} chars) for new IDs, omit to keep. "
+            f"Optional: depends_on (<=10 IDs), blocked_reason (<={BLOCKED_CHARS} chars, required when "
+            "blocked), evidence (<=2 strings, <=200 chars each), references (<=3 strings, <=100 chars "
+            "each). Unknown fields rejected in tasks and top-level input."
         )},
     }, "required": ["action"]}, risk="safe",
 )

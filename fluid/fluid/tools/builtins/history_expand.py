@@ -27,13 +27,10 @@ SPEC = ToolSpec(
         "Re-read earlier conversation content verbatim from the session "
         "store. Compacted history (digest lines, epoch stubs, trimmed-result "
         "placeholders, large-attachment stubs) carries refs like "
-        '"node_ab12cd34ef56" or "node_a..node_b" — pass one to recover the '
-        "original, exact text. Large content is windowed: use offset to "
-        "continue reading.\n"
-        "\n"
-        "Text only. Images (screenshots, image Reads) are consumed once and "
-        "cannot be restored from history — expanding a node that carried one "
-        "reports it and names the path to Read again instead."
+        '"node_ab12cd34ef56" or "node_a..node_b"; pass one to recover the '
+        "original, exact text; offset continues long content. Text only: images "
+        "(screenshots, image Reads) cannot be restored; a node that carried one "
+        "names the path to Read again."
     ),
     input_schema={
         "type": "object",

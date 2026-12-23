@@ -915,10 +915,10 @@ async def _enforce_serving_idle_bound(
 
 WAIT_SECONDS_PARAM = (
     f"Seconds to wait for the command to finish (0-{MAX_WAIT_SECONDS}, default "
-    "0). Finished in time: exit code and output come in this result, nothing "
-    "left running, no wake. Still running: the usual receipt and wake. A few "
-    "seconds for probably-quick work (one test file, a lint, git/gh); 0 for "
-    "builds, full suites and CI waits. Ignored with `serves`."
+    "0). Finished in time, its exit code and output come in this result; "
+    "otherwise you get the usual receipt and wake. A few seconds for "
+    "probably-quick work (one test file, a lint, git/gh); 0 for builds, full "
+    "suites and CI waits. Ignored with `serves`."
 )
 
 WAIT_SECONDS_DESCRIPTION_CLAUSE = (

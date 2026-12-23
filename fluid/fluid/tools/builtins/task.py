@@ -98,17 +98,6 @@ def describe(tools: frozenset[str] | None = None) -> str:
         "- Anything you have already started yourself. Never duplicate "
         "delegated work by also doing it.\n"
         "\n"
-        "## Fields\n"
-        "\n"
-        "- **agent**: the subagent id or unambiguous name, from the roster in "
-        "your system prompt\n"
-        "- **prompt**: the complete brief — objective, relevant paths and "
-        "context, constraints, and the report you expect back\n"
-        "- **mode**: `background` (default) returns the worker session id at "
-        "once and the completion is pushed to you in a later turn; `sync` "
-        "blocks and returns the subagent's report\n"
-        "- **label**: short display label for the progress UI\n"
-        "\n"
         "## Tips\n"
         "\n"
         "- In background mode, keep doing other useful work instead of "
@@ -131,21 +120,23 @@ SPEC = ToolSpec(
         "properties": {
             "agent": {
                 "type": "string",
-                "description": "Target subagent id (or unambiguous name).",
+                "description": "Subagent id, or unambiguous name, from the roster in your system prompt.",
             },
             "prompt": {
                 "type": "string",
-                "description": "The task for the subagent. Self-contained — "
-                "the subagent does not see this conversation.",
+                "description": "The complete brief (the subagent does not see this "
+                "conversation): objective, relevant paths and context, "
+                "constraints, and the report you expect back.",
             },
             "mode": {
                 "type": "string",
                 "enum": ["sync", "background"],
                 "description": (
-                    "background (default) returns at once; sync waits. The "
-                    "host may run a target in background regardless of what "
-                    "you ask — trust the receipt you get back, not the mode "
-                    "you sent."
+                    "background (default) returns the worker session id at once "
+                    "and the completion is pushed to you in a later turn; sync "
+                    "blocks and returns the report. The host may run a target in "
+                    "background regardless of what you ask — trust the receipt "
+                    "you get back, not the mode you sent."
                 ),
             },
             "label": {
@@ -155,10 +146,9 @@ SPEC = ToolSpec(
             "name": {
                 "type": "string",
                 "description": (
-                    "Name the subagent is listed under in ListAgents and "
-                    "addressed by in SendMessage. Derived from label/prompt "
-                    "when omitted (a short slug); the task id in the receipt "
-                    "addresses it too."
+                    "Short name it is listed under in ListAgents and addressed by "
+                    "in SendMessage (the receipt's task id works too); derived "
+                    "from label/prompt when omitted."
                 ),
             },
         },
