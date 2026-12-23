@@ -599,8 +599,9 @@ async def _alert(agent_id: str) -> None:
     once. The posts of finished releases share one alert, raised first, so a
     post made after them only updates it. ``fresh``: the morning alerts even
     while an earlier post or question is unanswered; a release after one
-    already alerted since quiet hours ended (a brief later than the grace) is
-    an ordinary request instead, so one morning alerts once. A release with
+    already alerted since quiet hours ended (a brief later than the grace), or
+    within the grace when they were switched off, is an ordinary request
+    instead, so one morning alerts once. A release with
     nothing for the owner to do (a brief and plain posts, blank or dropped
     posts, progress updates) closes without one.
     """
@@ -611,8 +612,12 @@ async def _alert(agent_id: str) -> None:
     for alert_id, post_ids in await run_sync(store.alerts_due, agent_id, session_id):
         fresh = False
         if alert_id.startswith(RELEASE_ALERT_PREFIX):
-            window = quiet_window(agent, _now())
-            fresh = window is None or not await run_sync(store.announced_since, agent_id, window[1])
+            now = _now()
+            window = quiet_window(agent, now)
+            # Quiet hours switched off have no end to count from: the turn that
+            # did it holds the posts of the same night for as long as it runs.
+            since = window[1] if window else now - RELEASE_GRACE
+            fresh = not await run_sync(store.announced_since, agent_id, since)
         raised = await _raise_attention(session_id, alert_id, fresh=fresh)
         if raised is None:
             await run_sync(store.mark_alerted, post_ids)

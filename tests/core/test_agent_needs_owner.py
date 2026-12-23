@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -22,7 +23,7 @@ from app.core import agent_actions, agent_poster, duty_runs, owner_agent, workin
 from app.core.session_modes import work_session_id
 from app.core.watch_manager import WatchManager
 from app.db import agent_actions as action_store
-from app.db import agent_posts, database, interactions, session_events
+from app.db import agent_posts, database, interactions, session_events, turns
 from app.db import watches as store
 from app.db.base import get_db
 from app.services import attention_dispatcher as attention
@@ -754,6 +755,64 @@ async def test_the_morning_alert_comes_through_an_open_card(
     reply()
     await scan()
     assert sent(relay)[-1] == "clear"
+
+
+def quiet_off() -> None:
+    """``AgentSettings`` turns quiet hours off by making both ends equal."""
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE owner_agents SET quiet_start='00:00',quiet_end='00:00'")
+
+
+@pytest.mark.parametrize(("since_first", "then"), [
+    (timedelta(0), "update"),  # The same end of quiet hours: one alert.
+    (agent_poster.RELEASE_GRACE + timedelta(minutes=1), "alert"),  # Long over: a release of its own.
+])
+async def test_quiet_hours_switched_off_from_the_chat_alert_once(
+    chat: dict[str, Any], allow: AsyncMock, relay: AsyncMock, mail: Any, since_first: timedelta, then: str,
+) -> None:
+    """The turn that switches them off holds the night's posts, but not a card already drawn."""
+    quiet_now()
+    plain = await run_duty(chat, outcome="post", text=LIST)
+    asked = await run_duty(chat, outcome="post", text="Which folder?", needs_reply=True)
+    _pid, (action,) = await run_with_action(chat)
+    assert sent(relay) == []
+    reply("Turn quiet hours off")
+    turn = turns.start_turn(turns.enqueue_turn(conversation(), "owner", prompt="Turn quiet hours off")["id"])
+    quiet_off()
+    await agent_poster.run_once()
+    assert sent(relay) == ["alert"] and agent_posts.get(asked)["status"] != "posted"
+    assert state(conversation())["needs"] == ["action:" + action["id"]]
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE agent_post_releases SET announced_at=%s WHERE announced_at IS NOT NULL",
+                              (datetime.now(timezone.utc) - since_first,))
+    end(turn)
+    await agent_poster.run_once()
+    await agent_poster.run_once()
+    await scan()
+    assert {agent_posts.get(p)["status"] for p in (plain, asked)} == {"posted"}
+    assert sent(relay) == ["alert", then]
+    # Both wait, each until it is dealt with.
+    assert state(conversation())["needs"] == ["action:" + action["id"], "reply:" + asked]
+    await decide(action)
+    await scan()
+    assert state(conversation())["needs"] == ["reply:" + asked] and says_needs_you()
+    reply()
+    await scan()
+    assert sent(relay)[-1] == "clear" and not says_needs_you()
+
+
+async def test_a_lone_release_alerts_with_quiet_hours_off(chat: dict[str, Any], relay: AsyncMock) -> None:
+    card = interactions.create_interaction(conversation(), "permission", {}, None)
+    await scan()
+    quiet_now()
+    asked = agent_poster.enqueue_post(agent_id(), "Which folder?", needs_reply=True)
+    await agent_poster.run_once()
+    quiet_off()
+    await agent_poster.run_once()
+    assert sent(relay) == ["alert", "alert"]  # Even through a card that already waits.
+    interactions.cancel_interaction(card["id"])
+    await scan()
+    assert state(conversation())["needs"] == ["reply:" + asked]
 
 
 async def test_a_replaced_conversation_does_not_repeat_an_alert(
