@@ -178,6 +178,9 @@ def test_bundled_skills_about_claude_code_itself_leave_the_model_list() -> None:
     assert set(expected) == {
         "keybindings-help", "fewer-permission-prompts", "claude-approvals",
         "workflow-authoring", "plugin-authoring",
+        # From a signed-in claude.ai account. Keyed with the prefix: a
+        # project's own android-widget-builder stays listed.
+        "anthropic-skills:android-widget-builder", "anthropic-skills:iphone-widget-builder",
     }
     assert _settings(loop)["skillOverrides"] == expected
     assert loop._setting_request("apply_flag_settings")["settings"]["skillOverrides"] == expected

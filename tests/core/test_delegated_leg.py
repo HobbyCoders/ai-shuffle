@@ -108,9 +108,9 @@ def _claude_prompt(options, registry) -> str:
 
 
 def test_delegated_prompt_carries_the_app_guidance(tmp_path):
-    """Memory, recall and the gh note ride the compiled prompt, named the way
-    the CLI sees the bridged tools; fluid's Note/Ledger sentence does not,
-    because the delegated leg has neither tool."""
+    """Memory, recall and the gh note ride the compiled prompt under the tools'
+    short names, each spelled once as the CLI sees it; fluid's Note/Ledger
+    sentence does not, because the delegated leg has neither tool."""
     text = _claude_prompt(
         _preset_options(tmp_path, github_connected=True), _memory_registry(),
     )
@@ -118,9 +118,9 @@ def test_delegated_prompt_carries_the_app_guidance(tmp_path):
     # Forget is named by the per-turn memory reminder, not the prompt (same
     # as the native leg).
     for tool in ("Remember", "Recall", "SessionSearch", "SessionView"):
-        assert f"mcp__fluid_bundled__mcp__builtins__{tool}" in text
-    assert ha._spell_bundled(ha.RECALL_BLOCK, ha._DELEGATED_RECALL_TOOLS) in text
-    assert ha._spell_bundled(ha._MEMORY_BLOCK_CORE, ha._DELEGATED_MEMORY_TOOLS) in text
+        assert text.count(f"mcp__fluid_bundled__mcp__builtins__{tool}") == 1
+    assert ha.RECALL_BLOCK in text
+    assert ha._MEMORY_BLOCK_CORE in text
     assert "Note and Ledger" not in text
     assert ha.GITHUB_BLOCK in text
 
@@ -136,7 +136,42 @@ def test_delegated_prompt_drops_guidance_for_tools_off_the_surface(tmp_path):
     # The batching rule names no tool, so it rides every surface; steering,
     # safety and the context rules name no tool the session lacks.
     batching = ha.DELEGATED_TOOL_USE_HEADER + ha.DELEGATED_BATCHING_RULE
-    assert blocks == [STEERING, ha.SAFETY_BLOCK, ha.CONTEXT_BLOCK_NO_RECALL, batching]
+    assert blocks == [ha.SAFETY_BLOCK, STEERING, batching, ha.CONTEXT_BLOCK_NO_RECALL]
+
+
+@pytest.mark.parametrize("leg", ["native", "claude"])
+def test_a_bash_session_without_background_tools_is_told_not_to_wait_for_ci(tmp_path, leg):
+    """With Monitor, "# Background work" owns the rule; a review agent with
+    only Read and Bash has no such section, and used to hold its turn on a CI
+    watch. Monitor itself decides, whatever the workflow text looks like."""
+    options = _preset_options(tmp_path, github_connected=True)
+    options.tool_allowlist = ["Read", "Bash"]
+    permitted = frozenset(options.tool_allowlist) if leg == "native" else None
+
+    def section(workflow):
+        blocks = ha._app_guidance_blocks(
+            options, leg=leg, registry=_memory_registry(), permitted=permitted, workflow=workflow)
+        return next(block for block in blocks if block.startswith("# GitHub"))
+
+    rule = "CI takes minutes; never wait for it in Bash."
+    assert rule in section([])
+    assert rule in section(["# Background work\nNo background command runner is available here."])
+
+
+def test_the_file_tool_rule_says_what_bash_is_for():
+    """Bash keeps the work no permitted tool does, and only that."""
+    kept = "git, gh, builds, tests, package managers and scripts."
+    own = "Use Claude Code's dedicated tools for file work: Read (offset and limit for large files)"
+    edit = ["Edit", "Write", "NotebookEdit"]
+    for search, tools, bash, verbs in (
+        (["Glob", "Grep"], ", Grep, Glob, Edit, Write and NotebookEdit.", "", "read, search or edit"),
+        ([], ", Edit, Write and NotebookEdit.", "searching, ", "read or edit"),
+        (["Glob"], ", Glob, Edit, Write and NotebookEdit.", "searching file contents, ", "read, list or edit"),
+        (["Grep"], ", Grep, Edit, Write and NotebookEdit.", "finding files by name, ", "read, search or edit"),
+    ):
+        block = ha._file_tool_rule(search, edit)
+        assert own + tools in block
+        assert f"Keep Bash for {bash}{kept}" in block and f"Do not {verbs} files through Bash" in block
 
 
 @pytest.mark.asyncio
@@ -289,7 +324,7 @@ async def test_prompt_and_mcp_config_share_one_server_map(monkeypatch, tmp_path)
     captured = _KwargsLoop.captured
     assert len(reads) == 1
     assert captured["mcp_servers"] == browser
-    assert "mcp__browser__browser_navigate" in captured["system"]
+    assert "mcp__browser__browser_eval" in captured["system"]
 
 
 @pytest.mark.asyncio
@@ -692,6 +727,32 @@ def test_delegated_skills_block_marks_plugin_skills_opt_in():
     assert ha._delegated_skills_block([hidden]) is None
 
 
+def test_a_plugins_skills_share_one_folder_line():
+    """A plugin's skills are named ``<plugin>:<name>`` but kept in ``<name>``
+    folders, so the shared path is written once and says which part to drop.
+    Every path stays recoverable; other plugins and folders are not mixed in."""
+    from fluid.context.instructions import Skill
+
+    def plugin(name, path):
+        return Skill(name=name, description="Does it", path=path, scope="plugin")
+
+    block = ha._delegated_skills_block([
+        plugin("ops:deploy", "/p/ops/skills/deploy/SKILL.md"),
+        plugin("ops:costs", "/p/ops/skills/costs/SKILL.md"),
+        plugin("solo:solo", "/p/solo/skills/solo/SKILL.md"),
+        plugin("odd:name", "/p/ops/skills/elsewhere/SKILL.md"),
+        Skill(name="a", description="Does it", path="/s/a/SKILL.md"),
+        Skill(name="b", description="Does it", path="/s/b/SKILL.md"),
+    ])
+    assert block.endswith(
+        "- solo:solo: Does it (/p/solo/skills/solo/SKILL.md)\n"
+        "- odd:name: Does it (/p/ops/skills/elsewhere/SKILL.md)\n"
+        'In /p/ops/skills/<name>/SKILL.md (<name> without "ops:"):\n'
+        "- ops:deploy: Does it\n- ops:costs: Does it\n"
+        "In /s/<name>/SKILL.md:\n- a: Does it\n- b: Does it"
+    )
+
+
 def test_delegated_append_lists_every_skill_the_same_way_each_turn(tmp_path, _isolated_home):
     """Every fluid skill stays in "More skills", even one Claude Code also
     lists from its own skills folder, and the appended text is byte-identical
@@ -792,10 +853,11 @@ def assert_search_guidance_matches(prompt: str, served: set) -> None:
     import re
 
     rule = prompt.split("# Tool use on this session\n", 1)[1].split("\n# ", 1)[0]
-    dedicated, _, rest = rule.partition("Keep Bash")
+    dedicated, _, rest = rule.partition("Do not")
     named = {tool for tool in ("Glob", "Grep") if re.search(rf"\b{tool}\b", dedicated)}
     assert named == served, rule
-    forbidden = rest.split("Do not", 1)[1].split("This holds", 1)[0]
+    forbidden = rest.split("even if another instruction", 1)[0]
+    assert "through Bash" in forbidden, rule
     assert bool(re.search(r"\bfind\b", forbidden)) == ("Glob" in served), rule
     assert bool(re.search(r"\bgrep\b", forbidden)) == ("Grep" in served), rule
     for tool in {"Glob", "Grep"} - served:

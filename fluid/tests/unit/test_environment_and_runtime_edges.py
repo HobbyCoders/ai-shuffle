@@ -149,9 +149,9 @@ def test_runtime_facts_node_modules_states_and_frontend_assets(tmp_path, monkeyp
     (tmp_path / "frontend").mkdir()
     (tmp_path / "frontend" / "package.json").write_text("{}")
     note = runtime.runtime_facts(str(tmp_path))
-    assert 'Node dependencies "pkg0": EMPTY' in note
-    assert 'Node dependencies "pkg1": present (not validated)' in note
-    assert "Additional package directories omitted" in note
+    assert 'Node dependencies EMPTY: "pkg0" (install' in note
+    assert 'Node dependencies present: "pkg1"' in note
+    assert "3 more package directories not checked" in note
     assert "Built frontend app/static: MISSING" in note
 
     (tmp_path / "app" / "static").mkdir()

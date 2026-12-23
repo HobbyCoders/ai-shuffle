@@ -115,11 +115,10 @@ def scratch_prompt(ctx: ToolCtx) -> str:
     return (
         "<system-reminder>\n"
         f"{SCRATCH_HEADER}"
-        f"Use {scratch_dir(ctx)} (absolute, per-session) for briefs, "
-        "artifacts and review evidence; create only when needed. Cleared once "
-        "settled and quiet; chat cannot link it. Never put "
-        "harness state or scratch in the working folder's .fluid/. Project "
-        ".fluid holds skills, agents, commands, plugins and settings "
-        "(and host-managed worktrees); explicit skill/plugin authoring is unchanged."
+        f"Use {scratch_dir(ctx)} for this session's briefs, artifacts and "
+        "review evidence; create it only when needed. It is cleared after the "
+        "chat settles, and the chat cannot link to it. Never put scratch or "
+        "harness state in the project's .fluid/, which is for skills, agents, "
+        "commands, plugins, settings and host-managed worktrees."
         "\n</system-reminder>"
     )

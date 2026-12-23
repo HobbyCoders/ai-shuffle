@@ -30,19 +30,17 @@ from fluid.providers.base import ProviderCaps, StreamChunk
 from fluid.store.base import MemoryStore
 
 # Reported "System tools" + "MCP tools" (what every first request pays for tool
-# docs or schemas). Measured ~8.4k (code mode) / ~9.6k (JSON path, which
+# docs or schemas). Measured 6,886 (code mode) / 8,030 (JSON path, which
 # also keeps the frequently used tools loaded: NATIVE_JSON_EAGER_TOOLS).
-TOOL_ROWS_BUDGET = 10_000
+TOOL_ROWS_BUDGET = 8_200
 # Budget the priced prefix separately from the first turn's own content.
 # The latter contains host paths, so measure its real producers with fixed
 # path inputs rather than making a whole-request ceiling depend on the host.
-# Together these retain the previous 14.3k ceiling without a path-length margin.
 # The prefix's host facts are pinned per platform (_pin_host). A Windows host
 # also carries its Git Bash notes in the Bash tool and the shell line: ~155
-# tokens measured (JSON path 13,694 pinned to Linux, 13,849 to Windows).
+# tokens measured. The JSON path measures 11,548 pinned to Linux.
 WINDOWS_GUIDANCE_BUDGET = 160
-FIRST_REQUEST_BUDGET = {"linux": 13_800, "windows": 13_800 + WINDOWS_GUIDANCE_BUDGET}
-TURN_REMINDERS_BUDGET = 500
+FIRST_REQUEST_BUDGET = {"linux": 11_780, "windows": 11_780 + WINDOWS_GUIDANCE_BUDGET}
 # The breakdown before the first turn prices everything the first request
 # carries except the turn itself: the user's text, the host's note appended to
 # it (memory snapshot, Away mode, harness scratch) and fluid's per-turn
@@ -300,13 +298,16 @@ async def test_reported_breakdown_matches_the_first_request(
             block.text for block in request.messages[-1].content
             if getattr(block, "text", "").startswith("<system-reminder>\n# Environment details\n")
         )
-        assert f"Worker Python: {json.dumps(python_path)}" in environment
-        assert f"pytest executable on PATH: {json.dumps(pytest_path)}" in environment
+        assert f"Worker Python: {json.dumps(python_path)} (" in environment
+        assert f"pytest on PATH: {json.dumps(pytest_path)}" in environment
         # Prove the previous whole-request comparison rejects this fixture.
         whole = _request_tokens(request)
         assert abs(reported["totalTokens"] - whole) > whole * 0.03
     actual = _priced_before_the_turn(request, "hello")
-    assert actual <= FIRST_REQUEST_BUDGET[_THIS_HOST], (actual, _rows(reported))
+    rows = _rows(reported)
+    assert actual <= FIRST_REQUEST_BUDGET[_THIS_HOST], (actual, rows)
+    guidance = WINDOWS_GUIDANCE_BUDGET if _THIS_HOST == "windows" else 0
+    assert rows["System tools"] + rows.get("MCP tools", 0) <= TOOL_ROWS_BUDGET + guidance, rows
     assert abs(reported["totalTokens"] - actual) <= actual * REPORT_TOLERANCE, (
         reported["totalTokens"], actual, _request_tokens(request), _rows(reported),
     )

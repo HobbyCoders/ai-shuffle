@@ -206,6 +206,30 @@ async def test_the_plan_is_restored_once_after_a_fold_removes_it(monkeypatch) ->
     assert stored.count(note) == 2
 
 
+async def test_later_turns_do_not_repeat_an_unchanged_plan() -> None:
+    backend = _PlanBackend()
+    provider, store, sid, _ = await _run([
+        _tool_call("t1", "Plan", _plan_update(0, "in_progress")),
+        _text("one"), _text("two"), _text("three"), _text("four"),
+    ], backend=backend, prompts=("go", "again", "and again"))
+    note = plan.render_reminder(backend.document)
+    assert len(provider.requests) == 4
+    for request in provider.requests[1:]:
+        assert sum(m.text().count(note) for m in request.messages) == 1
+
+    # Changed between turns (another writer): the next turn's first call has it.
+    backend(_plan_update(1, "completed"))
+    loop = NativeLoop(provider=provider, store=store, model="gpt-6.1-sol", session_id=sid,
+                      registry=ToolRegistry(), permissions=PermissionEngine("never_ask"))
+    register_builtins(loop.registry)
+    loop.ctx.extra["session_plan"] = backend
+    await loop.submit(UserTurn(content="now what"))
+    await asyncio.wait_for(loop.wait_turn(), timeout=10)
+    assert "revision 2;" in provider.requests[-1].messages[-1].text()
+    stored = "".join(n.message.text() for n in await store.load_path(sid))
+    assert stored.count("# Session plan (revision 1;") == stored.count("# Session plan (revision 2;") == 1
+
+
 async def test_the_stored_reminder_is_marked_and_never_opens_a_turn() -> None:
     _, store, sid, _ = await _run([
         _tool_call("t1", "Plan", _plan_update(0, "in_progress")),
@@ -325,7 +349,7 @@ async def test_a_long_plan_note_is_never_stubbed_so_the_prefix_holds() -> None:
         _text("done"),
     ], intake_stub_chars=200)
     note = plan.render_reminder(backend.document)
-    assert note is not None and len(note) > 900
+    assert note is not None and len(note) > 800
     _assert_append_only(provider.requests, _responses_input)
     _assert_append_only(provider.requests, _anthropic_messages)
     sent = "".join(m.text() for m in provider.requests[-1].messages)

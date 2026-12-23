@@ -253,12 +253,13 @@ def render_reminder(document: dict) -> str | None:
     if not document.get("revision"):
         return None
     tasks = document["tasks"]
-    lines = [f"# Session plan (revision {document['revision']}; model-reported, not independent verification)",
+    lines = [f"# Session plan (revision {document['revision']}; your own record, not verification)",
              "Goal: " + document["goal"][:300], "Done when: " + document["done_when"][:400]]
     active = sorted((t for t in tasks if t["status"] not in ("completed", "cancelled")),
                     key=lambda t: (t["status"] != "blocked", t["status"] != "in_progress"))
-    lines.append("Counts: " + ", ".join(f"{s}={sum(t['status'] == s for t in tasks)}" for s in STATUSES))
-    footer = "Plan get reads all tasks/blockers; batch meaningful changes with expected_revision. Cancelled is not success."
+    counts = [(s, sum(t["status"] == s for t in tasks)) for s in STATUSES]
+    lines.append("Counts: " + ", ".join(f"{s}={n}" for s, n in counts if n))
+    footer = "Plan get reads every task; update with this revision as expected_revision, changes batched."
     for task in active[:8]:
         line = f"{task['id']} [{task['status']}]: {task['title'][:90]}" + (
             " — " + task["blocked_reason"][:96] if task["status"] == "blocked" else "")

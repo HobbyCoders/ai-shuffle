@@ -50,6 +50,34 @@ identity-bearing. The startup workspace card is an initial baseline: fresh check
 receipts supersede it. Mobile's lockless package uses its documented same-checkout
 frontend dependency flow, not a blanket npm-ci instruction.
 
+### Where a standalone rule lives
+
+The base prompt (`fluid/cli/prompt.py`) states each rule once, and only when no
+better place exists:
+
+- **Prompt:** policy that applies before any tool is chosen, and the choice
+  between tools (slow shell work goes to Monitor).
+- **Tool description:** how one tool is called and what its result means. The
+  prompt does not repeat it.
+- **Error or result text:** the recovery step, such as re-reading a file after
+  an Edit that did not match.
+
+Code mode is the exception. Its request carries `run_python`'s description and
+not those of the tools behind it, so the prompt also states the few rules that
+Edit, Task, the web tools and AskUser would have carried
+(`PromptProfile.tool_docs`). `run_python`'s description owns imports, failures,
+batching, quoting and output limits; the `# Code mode` block does not repeat
+them. Tests in `tests/unit/test_prompt_regression.py` fail on a sentence that
+appears twice, and hold the size of each profile.
+
+Model families differ only where a run showed a difference: Claude gets no
+extra block, GPT-6 a shorter one, and an unrecognised id the generic pack. Local
+families have no measurement of their own yet.
+
+Files of up to a few hundred lines are read whole: in an outside harness study,
+shortened reads of mid-size files caused a second read, which cost more than
+the first saved.
+
 ## 1. Tool results are the context killer, not tool schemas
 
 Schemas get the attention (and progressive disclosure — deferred tools +

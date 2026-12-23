@@ -233,11 +233,14 @@ def test_cli_copies_of_app_tools_are_banned(tmp_path):
 def test_cli_tools_for_products_the_app_lacks_are_walled(tmp_path):
     """Measured on Claude Code 2.1.337 (CLI context report): walling these
     deferred tools cut the deferred-tool list in the first message from 160 to
-    82 tokens. NotebookEdit, LSP and ReportFindings stay offered."""
+    82 tokens. ReportFindings, loaded in every request, feeds a findings view
+    the app does not have; on 2.1.355 walling it cut the tool schemas from
+    17,333 to 14,822 characters. NotebookEdit and LSP stay offered."""
     argv = _loop(_options(tmp_path))._build_argv()
     walled = set(_flag(argv, "--disallowed-tools"))
-    assert {"DesignSync", "SendToProject", "SendToProjectContext", "McpTaskCheck"} <= walled
-    assert not {"NotebookEdit", "LSP", "ReportFindings", "Skill", "ToolSearch"} & walled
+    assert {"DesignSync", "SendToProject", "SendToProjectContext", "McpTaskCheck",
+            "ReportFindings"} <= walled
+    assert not {"NotebookEdit", "LSP", "Skill", "ToolSearch"} & walled
 
 
 @pytest.mark.asyncio

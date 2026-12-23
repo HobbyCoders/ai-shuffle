@@ -6,8 +6,8 @@ from scripts.measure_prompt_catalog import compile_fixture
 
 
 @pytest.mark.parametrize("native,model,project_max,scratch_max", [
-    (True, "gpt-6-luna", 45100, 43950),
-    (False, "claude-haiku-4-5", 19900, 18750),
+    (True, "gpt-6-luna", 39500, 39150),
+    (False, "claude-haiku-4-5", 15950, 15600),
 ])
 def test_profile_cost_and_scope(native, model, project_max, scratch_max):
     """Recurring offline eval of the assembled prefix, not a model-quality score."""
@@ -19,8 +19,10 @@ def test_profile_cost_and_scope(native, model, project_max, scratch_max):
         assert len(text) <= ceiling
         assert text.count("# GitHub") == 1
         assert ("Worktrees share one stash stack" in text) is not scratch
-        assert "plain `gh pr merge`, never `--delete-branch`" in text
-        assert "Don't delete branches without explicit approval" in text
+        assert "`gh pr merge` and the repository's method" in text
+        assert "never `--delete-branch`" in text
+        # One owner: the safety section covers branch deletion everywhere.
+        assert "branch deletion" in text
         assert "do not probe for a repository" in text and "`.env`" in text
         assert text.count("## Execution checks") == int(model == "gpt-6-luna")
         paragraphs = Counter(p.strip() for p in text.split("\n\n") if len(p.strip()) > 100)

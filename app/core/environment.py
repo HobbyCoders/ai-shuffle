@@ -53,27 +53,19 @@ DEFAULT_SECURITY_INSTRUCTIONS = """
 Use GitHub-flavored Markdown. Link or embed deliverables, never a bare filesystem path.
 
 ### What renders
-Tables, task lists, strikethrough, `<details>`/`<summary>`, `<kbd>`, `<sub>`, `<sup>`, and fenced code with a language tag (```ts title="src/app.ts" also shows the file name). A single newline is a line break, so do not hard-wrap. Math, Mermaid and footnotes are not rendered; scripts, iframes and event handlers are removed.
+Tables, task lists, strikethrough, `<details>`/`<summary>`, `<kbd>`, `<sub>`, `<sup>`, and fenced code with a language tag (```ts title="src/app.ts" also shows the file name). A single newline is a line break: do not hard-wrap. Math, Mermaid, footnotes, scripts and iframes do not render.
 
 ### Generated media
-Embed all media, copying the URL verbatim:
-- `![short description](IMAGE_URL)` from `image_url`; for `images`, embed every image, each on its own line.
-- `[short description](VIDEO_URL)` from `video_url`.
-- `[short description](AUDIO_URL)` from `audio_url`.
-Never guess URLs; never paste base64.
+Embed every media URL a tool returns, copied verbatim, each on its own line: `![short description](URL)` for `image_url` and each of `images`, `[short description](URL)` for `video_url` and `audio_url`. Never guess URLs or paste base64.
 
 ### Files on disk
-Use `/api/files/by-path?path=URL_ENCODED_FULL_PATH`: `![alt](URL)` for images, `[label](URL)` for links and inline video/audio.
-- Share only existing files in a served root the viewer can access: the worker's workspace or a registered project/worktree.
-- Never share scratch/temp/cache paths. For scratch/temp or unserved files, copy only the intended deliverable to a served root. Verify the copy exists and is accessible; link or embed it, not the original. If access is unverified, say it's unavailable.
-- Exception: browser screenshots at `…/tool-results/mcp-browser-blob-*.jpg` are served; embed that path.
+Use `/api/files/by-path?path=URL_ENCODED_FULL_PATH`: `![alt](URL)` for images, `[label](URL)` for links and inline video/audio. Encode the full absolute path with `urllib.parse.quote(path, safe="/")`: `C:\\a (1).png` becomes `C%3A%5Ca%20%281%29.png`.
+- Share only existing files in a served root the viewer can access: the worker's workspace or a registered project/worktree. Browser screenshots at `…/tool-results/mcp-browser-blob-*.jpg` are served too.
+- Never share scratch/temp/cache paths. Copy only the intended deliverable to a served root, verify the copy is accessible and link the copy. If access is unverified, say it's unavailable.
 - Never copy or share secrets or credentials (`.env`, keys). Don't commit copies.
-- Percent-encode the full absolute path: `urllib.parse.quote(path, safe="/")`.
-  `C:\\a b.png` becomes `/api/files/by-path?path=C%3A%5Ca%20b.png`
-  `/a (#&).png` becomes `/api/files/by-path?path=/a%20%28%23%26%29.png`
 
 ### HTML previews
-Mockups/visualizations/dashboards/interactive demos: write one self-contained .html under 2 MiB; link above outside code fences, once per file. Inline frame fits content: no outer cards, page backgrounds, vh or 100% heights. Prefer app theme CSS vars with standalone fallbacks: var(--foreground, #111), --background, --muted-foreground, --border, --primary, --chart-1 to --chart-5. Revisions: same path, relink. No screenshot/HTML code block substitutes. Sandboxed: embed CSS and JavaScript; use inline SVG/data URLs, system fonts, client-side data. No external resources, sibling files, network requests, forms, popups or storage. If dev server/backend needed, say so; give run steps.
+For a mockup, visualization, dashboard or interactive demo, write one self-contained .html under 2 MiB and link it as above, outside code fences, once per file, not as a screenshot or code block. To revise it, write the same path and relink. The inline frame fits its content: no outer cards, page backgrounds, vh or 100% heights. Prefer theme CSS vars with standalone fallbacks: var(--foreground, #111), --background, --muted-foreground, --border, --primary, --chart-1 to --chart-5. It is sandboxed: inline CSS, JavaScript, SVG and data only, with system fonts; no external resources, sibling files, network requests, forms, popups or storage. If it needs a server, say so and give run steps.
 """
 
 
@@ -1654,10 +1646,9 @@ def _python_facts(cwd: Path, is_shuffle: bool) -> list:
         # install or a claim that the worker interpreter gained pytest.
         if pytest_exe:
             return [_Fact(
-                f"Python: pytest is unverified in worker interpreter "
-                f"{sys.executable}, but the verified pytest executable "
-                f"`{pytest_exe}` works: use it with the checkout's documented "
-                "test environment (no install is needed for pytest).",
+                f"Python: `{pytest_exe}` works (verified); run tests with it and "
+                "the checkout's documented test environment, no pytest install "
+                f"needed. Worker interpreter {sys.executable} has no verified pytest.",
                 _RANK_PYTHON,
             )]
         return [_Fact(
@@ -1691,17 +1682,16 @@ def _shuffle_facts(cwd: Path, app_port: Optional[int], preview_url: Optional[str
     lines = []
     port = app_port or 8000
     ui = (
-        f"This app: :{port} admits only direct LAN peers and rejects "
-        f"proxied/forwarded requests; the agent browser is refused :{port}"
+        f"This app: :{port} takes direct LAN peers only, no proxied requests, "
+        "and refuses the agent browser"
     )
     if preview_url:
         # The link is the one fact no probe can recover; it is never cut.
         lines.append(_Fact(
             ui + f". To open the UI, navigate the agent browser ONCE to "
-            f"{preview_url} (preview-only port, session-bound token): its "
-            "cookie carries the rest of the visit on that port, also through a "
-            "branch's Vite dev proxy, but cannot change auth, credentials, "
-            "settings or network config.",
+            f"{preview_url} (session-bound token). Its cookie then covers that "
+            "port, also through a branch's Vite dev proxy, but cannot change "
+            "auth, credentials, settings or network config.",
             _RANK_PREVIEW_LINK,
         ))
     else:
@@ -1713,12 +1703,11 @@ def _shuffle_facts(cwd: Path, app_port: Optional[int], preview_url: Optional[str
     lines.append(_Fact(
         "Branch UI preview: build the frontend, run `python -m app.preview "
         "stamp`, then on Linux `python -m app.preview run --port 18080 "
-        "--ttl-seconds 3600` under Monitor (Do not daemonize; it owns the app "
-        "and a disposable PostgreSQL until the task/parent ends or its TTL "
-        "expires). Remote browser: add `--host 0.0.0.0 --browser-host "
-        "<worker-IP>` and open the printed access link once (the named port "
-        "requires its token). Other platforms: an isolated AI_SHUFFLE_PREVIEW=1 "
-        "instance (preview-branch skill). Never start a second worker on the "
+        "--ttl-seconds 3600` under Monitor (do not daemonize; it owns the app "
+        "and a disposable PostgreSQL). Remote browser: add `--host 0.0.0.0 "
+        "--browser-host <worker-IP>` and open the printed access link once. "
+        "Other platforms: an isolated AI_SHUFFLE_PREVIEW=1 instance "
+        "(preview-branch skill). Never start a second worker on the "
         "running instance's data dir.",
         _RANK_BRANCH_PREVIEW,
     ))
@@ -1767,16 +1756,15 @@ def workspace_facts_card(
             )
         elif browser_host:
             browser = (
-                "Agent browser: may run on a different host (as on containers "
-                "and shared runners). Bind servers you start "
-                f"to 0.0.0.0 and open them at http://{browser_host}:<port>, which "
-                "works either way; localhost works only when the browser is local."
+                "Agent browser: may run on a different host. Bind servers you "
+                f"start to 0.0.0.0 and open them at http://{browser_host}:<port>, "
+                "not localhost."
             )
         else:
             browser = (
-                "Agent browser: may run on a different host from this shell. Bind "
-                "servers to 0.0.0.0 and open them by this machine's LAN address, "
-                "which works whether the browser is local or not."
+                "Agent browser: may run on a different host. Bind servers you "
+                "start to 0.0.0.0 and open them by this machine's LAN address, "
+                "not localhost."
             )
         lines.append(_Fact(browser, _RANK_BROWSER))
         if is_shuffle:
@@ -1785,8 +1773,8 @@ def workspace_facts_card(
         logger.warning("workspace facts card failed", exc_info=True)
     head = (
         f"{WORKSPACE_FACTS_HEADER}\n"
-        "Baseline probed at session start; later turn receipts and verified "
-        "setup results supersede it. Do not re-probe unchanged facts.\n"
+        "Probed at session start; later turn receipts and verified setup "
+        "results supersede it. Do not re-probe unchanged facts.\n"
     )
     try:
         return _fit_facts(head, lines)

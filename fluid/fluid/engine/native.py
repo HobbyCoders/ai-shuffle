@@ -1012,8 +1012,8 @@ def _plan_in_view(history: list[Message], plan_note: str, revision: str | None) 
     decides. A note is matched on the revision it was stored with, never on
     rendered text: a fold replaces it with a summary that has no flag, and a
     plan that changes back to older text still needs restating after the
-    newer note. The plan a turn's own request carries (added at turn start)
-    is matched on its text.
+    newer note. A copy inside a turn's own request (older transcripts put it
+    there at turn start) is matched on its text.
     """
     for message in reversed(history):
         if is_harness_note(message) and PLAN_REVISION_META_KEY in message.provider_meta:
@@ -3190,9 +3190,9 @@ class NativeLoop(BackgroundLifecycleMixin):
             content.append(Text(ledger))
         from fluid.tools.builtins.plan import reminder as plan_reminder
         plan_note = await asyncio.to_thread(plan_reminder, self.ctx) if self._tool_wired("Plan") else None
-        if plan_note:
-            content.append(Text(plan_note))
-        else:
+        # The loop adds the plan before the first call when the view does not
+        # already hold it (_plan_in_view): an unchanged plan is not repeated.
+        if not plan_note:
             notes = self._notes_reminder()
             if notes is not None:
                 content.append(Text(notes))
