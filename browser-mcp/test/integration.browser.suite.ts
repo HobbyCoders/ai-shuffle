@@ -1614,7 +1614,7 @@ rootDescribeSkipIf(!browserPath)("integration: core tools over CDP", () => {
     for (const filter of ["all", "interactive"] as const) expect((await session.snapshot({ filter })).text).toMatch(/group "Sign in ••••••"/);
   });
 
-  it("hides a frame whose first reading fails, even when the field is cleared before the second", async () => {
+  it.each(["the field is cleared", "the frame is removed"])("hides a frame whose first reading fails, even when %s before the second", async (change) => {
     const page = await session.ensurePage();
     await page.setContent(`<button>Continue</button><iframe srcdoc="<label>Pass <input type='password' value='BlueFixture7'></label>"></iframe>`);
     await page.frameLocator("iframe").getByLabel("Pass").waitFor();
@@ -1630,7 +1630,8 @@ rootDescribeSkipIf(!browserPath)("integration: core tools over CDP", () => {
       found.ariaSnapshot = async (opts) => {
         const listing = await take(opts);
         expect(listing).toContain("BlueFixture7");
-        await frame.evaluate(() => { document.querySelector("input")!.value = ""; });
+        if (change === "the frame is removed") await page.evaluate(() => document.querySelector("iframe")!.remove());
+        else await frame.evaluate(() => { document.querySelector("input")!.value = ""; });
         return listing;
       };
       return found;
@@ -1640,7 +1641,7 @@ rootDescribeSkipIf(!browserPath)("integration: core tools over CDP", () => {
       expect(text).not.toContain("BlueFixture7");
       expect(text).toContain('button "Continue"');
     } finally { spy.mockRestore(); }
-    expect((await session.snapshot()).text).toContain('textbox "Pass"'); // readable again
+    if (change === "the field is cleared") expect((await session.snapshot()).text).toContain('textbox "Pass"'); // readable again
   });
 
   it("hides only the frame whose passwords it cannot read", async () => {
@@ -1661,6 +1662,18 @@ rootDescribeSkipIf(!browserPath)("integration: core tools over CDP", () => {
     const row = (part: string) => /textbox "[^"]*" \[ref=(\w+)\]/.exec(part)![1];
     expect((await session.snapshot({ scopeRef: row(readable) })).text).toContain(": alice");
     expect((await session.snapshot({ scopeRef: row(hidden) })).text).not.toContain("carol");
+  });
+
+  it("withholds the listing when only the first scan for passwords fails", async () => {
+    const page = await session.ensurePage();
+    await page.setContent('<p>Page text</p><input type="password" aria-label="Pass" value="BlueFixture7">');
+    const frames = vi.spyOn(page, "frames").mockImplementationOnce(() => { throw new Error("Page text BlueFixture7"); });
+    try {
+      const failed = JSON.stringify(await runSnapshot(session, {}));
+      expect(failed).toContain("listing_withheld");
+      expect(failed).not.toMatch(/Page text|BlueFixture7/);
+    } finally { frames.mockRestore(); }
+    expect((await session.snapshot()).text).toContain("Page text");
   });
 
   it("keeps a readable frame readable inside a document it cannot read", async () => {

@@ -101,18 +101,12 @@ export interface AppliedViewport {
 /**
  * Current values of every password input in every frame (open shadow roots
  * included), for {@link maskSecretValues}. Best effort per frame: a frame that
- * is navigating, detached or stuck has no entry.
+ * is navigating, detached or stuck is listed without values.
  */
-export async function passwordValues(page: Page, timeoutMs = 2000): Promise<Map<Frame, string[]>> {
-  const read = new Map<Frame, string[]>();
-  let frames;
-  try {
-    frames = page.frames();
-  } catch {
-    return read;
-  }
+export async function passwordValues(page: Page, timeoutMs = 2000): Promise<Map<Frame, string[] | undefined>> {
+  const read = new Map<Frame, string[] | undefined>();
   await Promise.all(
-    frames.map((frame) =>
+    page.frames().map((frame) =>
       raceWithTimeout(
         frame.evaluate(() => {
           const out: string[] = [];
@@ -129,7 +123,7 @@ export async function passwordValues(page: Page, timeoutMs = 2000): Promise<Map<
         }),
         timeoutMs,
         "password scan timed out",
-      ).then((values) => read.set(frame, values), () => undefined),
+      ).then((values) => read.set(frame, values), () => read.set(frame, undefined)),
     ),
   );
   return read;
@@ -772,7 +766,8 @@ export class Session {
 
     // Read around the snapshot: the page may change a password while it is taken.
     // A password that is set and gone again between two equal reads is not seen.
-    const reading = passwordValues(page).catch(() => new Map<Frame, string[]>());
+    const reading = passwordValues(page);
+    reading.catch(() => undefined); // handled where it is awaited, below
     let rawYaml: string;
     try {
       rawYaml = await scope.ariaSnapshot({ mode: "ai", boxes, timeout: 5000 });
@@ -798,8 +793,8 @@ export class Session {
 
     try {
       const before = await reading;
-      const after = await passwordValues(page, before.size === page.frames().length ? undefined : 250); // wait for a stuck frame once
-      const known = (frame: Frame | null) => !!frame && before.has(frame) && JSON.stringify(before.get(frame)) === JSON.stringify(after.get(frame));
+      const after = await passwordValues(page, [...before.values()].every(Boolean) ? undefined : 250); // wait for a stuck frame once
+      const known = (frame: Frame | null) => !!frame && !!before.get(frame) && JSON.stringify(before.get(frame)) === JSON.stringify(after.get(frame));
       const readable = [...page.frames(), ...before.keys()].every(known) ? undefined : new Set<string>();
       if (readable) {
         const check = async (part: string, ref: string, frameOf: "contentFrame" | "ownerFrame") => {
@@ -811,7 +806,7 @@ export class Session {
         else if (known(page.mainFrame())) readable.add("");
         await Promise.all([...rawYaml.matchAll(/^ *- '?iframe\b.*\[ref=(\w+)\]/gm)].map(([, ref]) => check(ref, ref, "contentFrame")));
       }
-      rawYaml = maskSecretValues(rawYaml, [...after].flatMap(([frame, values]) => known(frame) ? values : []), readable);
+      rawYaml = maskSecretValues(rawYaml, [...after].flatMap(([frame, values]) => known(frame) && values || []), readable);
       const { text, refs, truncated } = renderSnapshot(rawYaml, renderOpts);
       return { text, snapshot_id: this.refs.registerSnapshot(refs, Boolean(scopeRef) && restored, documentId), refs, truncated };
     } catch {
