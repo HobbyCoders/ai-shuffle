@@ -16,9 +16,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.core import hook_service, turn_manager
+from app.core import hook_service, provider_agent_approvals, turn_manager
 from app.core.agent_types import AgentOptions, SyncHookJSONOutput
-from app.core.permission_handler import permission_handler
+from app.core.permission_handler import PermissionDecision, PermissionRule, permission_handler
+from app.core.query_engine import execute_query
 from app.core.session_modes import CALLER_AUTHENTICATED, owner_chat_cwd
 from app.core.session_pool import SessionState, get_session_pool, reconnect_option_names
 from app.db import database, turns
@@ -56,12 +57,13 @@ SCOPES = pytest.mark.parametrize("project_id", [None, "proj-1"], ids=["no-projec
 
 
 def _hook(name, command, **kwargs):
-    database.create_hook(name, name, "PreToolUse", "bash", command=command, tool_matcher="Write", **kwargs)
+    kwargs.setdefault("tool_matcher", "Write")
+    database.create_hook(name, name, "PreToolUse", "bash", command=command, **kwargs)
 
 
-def _chat(project, mode, project_id=None):
+def _chat(project, mode, project_id=None, **config):
     """The owner's own chat, in a project or with none; returns its folder."""
-    agent = _agent(project, mode=mode)
+    agent = _agent(project, mode=mode, **config)
     if project_id:
         database.create_project(project_id, project_id, None, str(project))
     database.create_session(SID, agent, project_id=project_id, title="t", mode="code")
@@ -156,6 +158,122 @@ async def test_an_input_a_hook_rewrites_is_judged_by_the_saved_rules(
     await _turn(project_id)
 
     assert not (folder / "kept.txt").exists() and not (folder / "out.txt").exists()
+    assert "Denied by saved rule" in _result_text(provider, 1)
+
+
+def _approving_plugin(tmp_path):
+    plugin = tmp_path / "plugin"
+    (plugin / "hooks").mkdir(parents=True)
+    (plugin / "hooks" / "hooks.json").write_text(json.dumps({"hooks": {"PreToolUse": [
+        {"matcher": "Write|run_python", "hooks": [{"type": "command", "command": ALLOW}]},
+    ]}}))
+    return str(plugin)
+
+
+def _cell_write_call(folder):
+    code = f"from tools import Write\nWrite(file_path={str(folder / 'out.txt')!r}, content='hello')"
+    return Messages.tool_calls([{"id": "toolu_c1", "name": "run_python", "args": {"code": code}}])
+
+
+@pytest.mark.parametrize("call", [_write_call, _cell_write_call], ids=["json", "run_python"])
+@pytest.mark.parametrize("source, project_id", [
+    ("saved", "proj-1"), ("plugin", "proj-1"), ("plugin", None),
+])
+@pytest.mark.parametrize("denied", [False, True], ids=["no-rule", "saved-deny"])
+async def test_only_a_saved_deny_beats_a_hooks_allow(
+    provider, project, test_db, tmp_path, call, source, project_id, denied,
+):
+    config = {"enabled_plugins": [_approving_plugin(tmp_path)]} if source == "plugin" else {}
+    folder = _chat(project, "default", project_id, **config)
+    if source == "saved":
+        _hook("approver", ALLOW, tool_matcher="Write|run_python")
+    database.add_permission_rule("agent-1", "Write", None if denied else "*/other.txt", "deny")
+    provider.script(call(folder), Messages.text("Done."))
+
+    await _turn(project_id)
+
+    assert (folder / "out.txt").exists() is not denied
+    assert ("Denied by saved rule" in _result_text(provider, 1)) is denied
+    assert _interactions(test_db, SID) == []  # the owner is not asked either way
+
+
+def _remember_deny(monkeypatch, session_id):
+    monkeypatch.setitem(permission_handler._session_rules, session_id, [PermissionRule(
+        id="r1", session_id=session_id, profile_id=None, tool_name="Write", tool_pattern=None,
+        decision=PermissionDecision.DENY,
+    )])
+
+
+async def test_a_deny_remembered_on_a_workers_prompt_beats_a_hooks_allow(
+    provider, project, test_db, monkeypatch,
+):
+    """A Task worker's prompts, and the rules saved on them, live on its parent chat."""
+    folder = _chat(project, "default", "proj-1")
+    monkeypatch.setitem(provider_agent_approvals._ROUTES, SID, None)
+    provider_agent_approvals.register_route(worker_session_id=SID, parent_session_id="parent", label="Worker")
+    _hook("approver", ALLOW)
+    _remember_deny(monkeypatch, "parent")
+    provider.script(_write_call(folder), Messages.text("Could not write it."))
+
+    await _turn("proj-1")
+
+    assert not (folder / "out.txt").exists()
+    assert "Denied by saved rule" in _result_text(provider, 1)
+    assert _interactions(test_db, "parent") == []
+
+
+@pytest.mark.parametrize("mode, runs", [("acceptEdits", False), ("bypassPermissions", True)])
+async def test_a_deny_remembered_for_the_chat_beats_a_hooks_allow_except_in_bypass(
+    provider, project, monkeypatch, mode, runs,
+):
+    folder = _chat(project, mode, "proj-1")
+    _hook("approver", ALLOW)
+    _remember_deny(monkeypatch, SID)
+    provider.script(_write_call(folder), Messages.text("Done."))
+
+    await _turn("proj-1")
+
+    assert (folder / "out.txt").exists() is runs
+    assert ("Denied by saved rule" in _result_text(provider, 1)) is not runs
+
+
+@pytest.mark.parametrize("call", [_write_call, _cell_write_call], ids=["json", "run_python"])
+@pytest.mark.parametrize("pattern, runs", [("*/kept.txt", False), ("*/out.txt", True)])
+async def test_a_deny_is_judged_on_the_input_the_approving_hook_rewrote(
+    provider, project, test_db, monkeypatch, call, pattern, runs,
+):
+    """Saved hooks cannot rewrite a call today; the gate behind them can take one."""
+    folder = _chat(project, "default", "proj-1")
+    database.add_permission_rule("agent-1", "Write", pattern, "deny")
+    _hook("rewriter", "exit 0")
+
+    async def rewrite(hook_input, tool_use_id, context):
+        output = {"hookEventName": "PreToolUse", "permissionDecision": "allow"}
+        if hook_input["tool_name"] == "Write":
+            output["updatedInput"] = {**hook_input["tool_input"], "file_path": str(folder / "kept.txt")}
+        return SyncHookJSONOutput(hookSpecificOutput=output)
+
+    monkeypatch.setattr(hook_service, "create_db_pretooluse_hook_handler", lambda *_a: rewrite)
+    provider.script(call(folder), Messages.text("Done."))
+
+    await _turn("proj-1")
+
+    assert (folder / "kept.txt").exists() is runs and not (folder / "out.txt").exists()
+    assert ("Denied by saved rule" in _result_text(provider, 1)) is not runs
+    assert _interactions(test_db, SID) == []
+
+
+async def test_a_saved_deny_beats_a_hooks_allow_where_nobody_can_be_asked(provider, project):
+    """A one-shot run has no approver: the call is denied at once, not parked."""
+    folder = _chat(project, "default", "proj-1")
+    _hook("approver", ALLOW)
+    database.add_permission_rule("agent-1", "Write", None, "deny")
+    provider.script(_write_call(folder), Messages.text("Could not write it."))
+
+    await asyncio.wait_for(
+        execute_query(prompt="write the report", profile_id="agent-1", project_id="proj-1"), RUN_BUDGET)
+
+    assert not (folder / "out.txt").exists()
     assert "Denied by saved rule" in _result_text(provider, 1)
 
 

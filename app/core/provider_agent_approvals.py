@@ -376,6 +376,14 @@ def assistant_route(
     )
 
 
+def prompt_session(session_id: Optional[str]) -> Optional[str]:
+    """The session ``route_permission`` raises this one's prompts on. A rule
+    remembered on such a prompt is kept there. Blocking DB read."""
+    route = get_route(session_id)
+    route = assistant_route(session_id, route) or route
+    return route.parent_session_id if route is not None else session_id
+
+
 def _assistant_confirm(
     target: Optional[str], kwargs: Dict[str, Any], route: Optional[WorkerApprovalRoute],
 ) -> Optional[Dict[str, Any]]:

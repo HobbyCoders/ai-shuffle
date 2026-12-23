@@ -117,6 +117,25 @@ class PermissionEngine:
         # allow rule, an earlier allow_always, a hook's allow) stands in for
         # that answer; a rule's or a hook's deny still wins. None = no check.
         self.owner_first: Callable[..., Any] | None = None
+        # The host's own deny rules, which only its responder applies:
+        # ``host_denies(spec, input) -> bool`` (sync or async). When it says
+        # yes a PreToolUse hook's allow does not stand and the call asks, so
+        # the responder decides it. None = no such rules.
+        self.host_denies: Callable[..., Any] | None = None
+
+    async def hook_allow_stands(self, spec: Any, input: dict[str, Any]) -> bool:
+        """Whether a hook's allow may answer for this call (see
+        :attr:`host_denies`). A check that fails asks."""
+        if self.host_denies is None:
+            return True
+        try:
+            denies = self.host_denies(spec, input)
+            if inspect.isawaitable(denies):
+                denies = await denies
+        except Exception:  # noqa: BLE001 - doubt asks
+            log.warning("host deny check failed for %s; asking", spec.name, exc_info=True)
+            return False
+        return not denies
 
     async def owner_first_reason(self, spec: Any, input: dict[str, Any]) -> str | None:
         """:attr:`owner_first`'s reason for this call, or None. A check that

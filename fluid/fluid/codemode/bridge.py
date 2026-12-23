@@ -332,8 +332,9 @@ class HostBridge:
             hook_permission = decision.permission_decision
 
         # PermissionEngine: allow / deny / ask, plus the doom-loop guard. A
-        # hook's allow answers the prompt, never a configured deny; as on the
-        # native gate it also answers the repeat guard's prompt.
+        # hook's allow answers the prompt, never a configured deny or one of
+        # the host's own; as on the native gate it also answers the repeat
+        # guard's prompt.
         decided = self._permissions.decide(
             spec, tool_input, cwd=self._ctx.cwd, env=self._ctx.extra.get("settings_env"))
         verdict = decided.decision
@@ -342,7 +343,8 @@ class HostBridge:
             verdict = "deny" if verdict == "deny" else "allow"
             hook_permission = None
         elif hook_permission == "allow" and verdict != "deny":
-            verdict = "allow"
+            stands = await self._permissions.hook_allow_stands(spec, tool_input)
+            verdict = "allow" if stands else "ask"
         elif verdict != "deny" and self._doom_loop:
             if self._permissions.note_execution(tool_name, tool_input):
                 # Match the native gate: Bypass must not park on an approval

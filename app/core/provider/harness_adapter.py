@@ -3775,13 +3775,13 @@ class HarnessAdapter:
                 if (
                     isinstance(translated, PermissionRequestEvent)
                     and getattr(translated, "risk", None) != "question"
-                    and self._mode_approves(translated)
+                    and await self._allow_without_approver(translated)
                 ):
-                    # Native leg, no approver: the modes that approve on their
-                    # own allow here too, as they do in a watched session.
-                    # Only a call Ask would put to a person still surfaces,
-                    # and fluid denies it after ``permission_timeout``.
-                    await self._allow_without_approver(translated)
+                    # Native leg, no approver: a saved Deny and the modes that
+                    # approve on their own answer here too, as they do in a
+                    # watched session. Only a call Ask would put to a person
+                    # still surfaces, and fluid denies it after
+                    # ``permission_timeout``.
                     continue
                 if isinstance(translated, ResultMessage) and not self._is_live(event):
                     # A terminal from before this turn was submitted: history
@@ -4655,11 +4655,13 @@ class HarnessAdapter:
         ``tool_name`` is the name as the engine reports it; bundled CLI
         aliases resolve to the registered name first. Session rules are keyed
         by the app session id, the agent's by ``extra["profile_id"]``; an
-        adapter without either sees no rules. Runs in a thread (the app
-        session id fallback and the agent's rules are DB reads) and raises
-        when the lookup fails.
+        adapter without either sees no rules. A Deny remembered on a prompt
+        this session raised on its parent chat counts too. Runs in a thread
+        (the app session id fallback and the agent's rules are DB reads) and
+        raises when the lookup fails.
         """
         from app.core.provider.delegated_saved_rules import saved_rule_decision
+        from app.core.provider_agent_approvals import prompt_session
 
         name = self._permission_tool_name(tool_name)
         extra = (self._options.extra or {}) if self._options is not None else {}
@@ -4670,6 +4672,10 @@ class HarnessAdapter:
         def _lookup() -> Optional[str]:
             sid, profile = self._resolve_app_session_id(), extra.get("profile_id")
             found = [saved_rule_decision(sid, profile, n, tool_input or {}) for n in names]
+            if "deny" not in found and (asked_on := prompt_session(sid)) != sid:
+                # Only a Deny: an Allow there answers nothing outside a prompt.
+                found += [d for n in names if (
+                    d := saved_rule_decision(asked_on, profile, n, tool_input or {})) == "deny"]
             return "deny" if "deny" in found else next((d for d in found if d), None)
 
         return await run_sync(_lookup)
@@ -4811,14 +4817,17 @@ class HarnessAdapter:
             ),
         )
 
-    async def _allow_without_approver(self, ev: PermissionRequestEvent) -> None:
+    async def _allow_without_approver(self, ev: PermissionRequestEvent) -> bool:
         """Approve a native prompt the session's mode approves on its own —
-        unless a saved Deny rule names the call. The same order the watched
-        approver keeps: saved rules first, then the mode (Bypass never gets
-        here). See ``_saved_rule_decision`` for the rule keys."""
-        allow = True
+        unless a saved Deny rule names the call, which is denied in every
+        mode. The same order the watched approver keeps: saved rules first,
+        then the mode (Bypass never gets here). See ``_saved_rule_decision``
+        for the rule keys. False when the prompt is left for a person."""
+        approves = allow = self._mode_approves(ev)
         message: Optional[str] = None
         if self._owner_needed(self._permission_tool_name(ev.name), ev.input, getattr(ev, "risk", None)):
+            if not approves:
+                return False
             from app.core.background_permissions import NO_OWNER_DENIAL
 
             allow, message = False, NO_OWNER_DENIAL
@@ -4831,7 +4840,9 @@ class HarnessAdapter:
                     "[HarnessAdapter] saved-rule lookup failed for %s — asking the engine "
                     "to hold the call", ev.name, exc_info=True,
                 )
-                return
+                return approves
+        if not allow and message is None:
+            return False
         try:
             await self.respond_to_permission(ev.tool_use_id, allow, message=message)
         except Exception:
@@ -4839,6 +4850,7 @@ class HarnessAdapter:
                 "[HarnessAdapter] failed to submit permission decision for %s",
                 ev.tool_use_id, exc_info=True,
             )
+        return True
 
     async def _on_tool_allowed(self, payload: Dict[str, Any]) -> None:
         """Record the one-shot approval computer-use request_access spends.
@@ -7069,6 +7081,15 @@ class HarnessAdapter:
                 return None
 
             engine.owner_first = owner_first
+
+            # A saved Deny outranks a hook's allow: the call then goes to the
+            # approver, which applies the rule (or asks, for a call that skips
+            # saved rules). Bypass ignores saved rules.
+            async def host_denies(spec: Any, tool_input: Dict[str, Any]) -> bool:
+                return (self.permission_mode != "bypassPermissions"
+                        and await self._saved_rule_decision(spec.name, tool_input) == "deny")
+
+            engine.host_denies = host_denies
         return engine
 
 
