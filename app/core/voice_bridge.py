@@ -2360,6 +2360,7 @@ class VoiceBridge:
         handled and move on, not apologise about a missing request id.
         """
         from app.core.permission_handler import permission_handler
+        from app.core.voice_approval import after_call_note
 
         request_id = (args.get("request_id") or "").strip()
         decision = (args.get("decision") or "").strip().lower()
@@ -2404,9 +2405,12 @@ class VoiceBridge:
             pending_list = [
                 {"request_id": request.get("request_id"),
                  "description": _approval_summary(request)}
-                for request in pending or []
+                for request in pending or [] if after_call_note(request) is None
             ]
-            if pending_list:
+            card_only = next(filter(None, map(after_call_note, pending or [])), None)
+            if card_only and not pending_list:
+                note = card_only
+            elif pending_list:
                 note = (
                     "Do not infer that a token expired. Use only the exact "
                     "request id supplied by the current approval prompt. A "

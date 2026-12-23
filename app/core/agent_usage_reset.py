@@ -7,8 +7,9 @@ host checks two owner rules itself and never takes the agent's word:
 1. **Low usage.** A limit the reset clears has less than :data:`LOW_PERCENT`
    left. The app asks the provider at that moment, with the sign-in the claim
    will use (:func:`_read`). The usage panel's stored figures are not enough:
-   they can be old, or reported by a turn that ran on the previous account. The
-   account must still be the same when the claim is sent.
+   they can be old, or reported by a turn that ran on the previous account.
+   After a yes on the prompt it asks again: the limit may have refilled, and
+   the account must still be the one the owner said yes for.
 2. **The owner said so.** The newest message in this chat, or in the chat whose
    task it is, is the request and nothing else (:func:`asked_for`), names the
    provider, is under :data:`MESSAGE_AGE` old, and was typed here by the
@@ -47,8 +48,6 @@ logger = logging.getLogger(__name__)
 
 LOW_PERCENT = 10.0
 MESSAGE_AGE = 24 * 3600
-#: Usage is read again before the claim when the owner took longer than this.
-REREAD_AFTER = 10.0
 
 #: The pseudo-tool the owner's prompt is raised under.
 PROMPT_TOOL = "UsageReset"
@@ -96,7 +95,6 @@ class Reading:
     opaque key of the sign-in it was read with, and Claude's reset status."""
     left: dict[str, float]
     account: str
-    at: float
     status: Any = None
 
 
@@ -207,7 +205,8 @@ def _give_back(receipt: str) -> None:
         conn.cursor().execute("DELETE FROM pending_interactions WHERE id=%s AND kind=%s", (receipt, SPENT_KIND))
 
 
-async def _consent(session_id: str, profile_id: str | None, target: Target, usage: str) -> str | None:
+async def _consent(session_id: str, profile_id: str | None, target: Target, reading: Reading,
+                   usage: str) -> str | None:
     """The receipt of the owner's message this reset spends, or None when they
     said yes on the prompt. Raises :class:`Refused` otherwise."""
     from app.core import model_override
@@ -220,8 +219,10 @@ async def _consent(session_id: str, profile_id: str | None, target: Target, usag
     action = f"use one of your {target.label} usage resets"
     outcome = await model_override.prompt_owner(
         session_id, profile_id, tool_name=PROMPT_TOOL, thing="reset",
-        # No percentage here: an answer given later admits this exact input.
-        tool_input={"provider": target.provider_id or target.kind, "usage_reset": action},
+        # A yes given after the call was let go admits a retry with this exact
+        # input: so the account is in it, and the percentage is not.
+        tool_input={"provider": target.provider_id or target.kind, "usage_reset": action,
+                    "account": reading.account[:16]},
         request_id=f"usage-reset-{uuid.uuid4().hex[:12]}",
         question=f"{action[0].upper()}{action[1:]}? {usage} A used reset can't be given back.",
         display_name="Use a usage reset",
@@ -288,7 +289,6 @@ async def _read(target: Target) -> Reading:
     claim would use. Raises :class:`Refused` when it does not answer."""
     from app.core.provider_usage import read_subscription_now
 
-    at = time.monotonic()
     try:
         if target.kind == CLAUDE:
             from app.api import usage
@@ -317,7 +317,7 @@ async def _read(target: Target) -> Reading:
     if not account or not left:
         raise Refused(f"No reset was used: {target.label} reported no usage figures, so the app cannot tell that "
                       "less than 10% is left.")
-    return Reading(left, account, at, status)
+    return Reading(left, account, status)
 
 
 def _low(target: Target, reading: Reading) -> dict[str, float]:
@@ -414,7 +414,7 @@ async def use_reset(session_id: str, profile_id: str | None, provider: str) -> d
     target = await run_sync(_target, provider)
     reading = await _read(target)
     low = _low(target, reading)
-    receipt = await _consent(session_id, profile_id, target, f"{_describe(low)}.")
+    receipt = await _consent(session_id, profile_id, target, reading, f"{_describe(low)}.")
 
     async def give_back() -> None:
         if receipt is not None:
@@ -423,9 +423,7 @@ async def use_reset(session_id: str, profile_id: str | None, provider: str) -> d
     try:
         if await run_sync(_target, provider) != target:
             raise Refused(_changed(target))
-        if time.monotonic() - reading.at > REREAD_AFTER:
-            # The owner took a while: the limit may have reset, or the sign-in
-            # they said yes for may have been replaced.
+        if receipt is None:
             asked_about, reading = reading, await _read(target)
             if reading.account != asked_about.account:
                 raise Refused(_changed(target))

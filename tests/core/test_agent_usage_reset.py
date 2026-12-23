@@ -17,10 +17,24 @@ from fastapi import HTTPException
 from app.api import model_providers as providers_api
 from app.api import usage as usage_api
 from app.core import agent_usage_reset as aur
-from app.core import model_override
+from app.core import model_override, provider_usage
+from app.core import owner_confirm as confirm
+from app.core import permission_handler as ph
 from app.core.usage_limits import account_key_for
 from app.db import turns
 from app.db.base import get_db
+from tests.core import test_approval_pending_message_delivery as approval
+from tests.core.test_approval_pending_message_delivery import (  # noqa: F401
+    assistant_fixture,
+    clean_confirm,
+    home,
+    no_connector_delivery,
+    no_gateway_listener,
+    no_push,
+    quiet_scheduler,
+    reset_backfill_memo_on_setup,
+    reset_interaction_wait_state,
+)
 
 CLAUDE, CHATGPT = aur.CLAUDE, aur.CHATGPT
 CLI = SimpleNamespace(signed_in=True, org_id="org-1", email="owner@example.invalid")
@@ -104,6 +118,7 @@ def world(mock_db, monkeypatch):
 
     monkeypatch.setattr(usage_api, "get_claude_resets", resets)
     monkeypatch.setattr(usage_api, "claim_claude_weekly_reset", claim)
+    state.real_prompt = model_override.prompt_owner
     monkeypatch.setattr(model_override, "prompt_owner", prompt)
     return state
 
@@ -235,9 +250,7 @@ async def test_only_the_owners_own_card_approves_a_reset(world, tool, owner_card
     ({"left": {"seven_day": 100.0}}, "less than 10%"),       # reset elsewhere while the owner decided
     ({"account": "account-b"}, "sign-in changed"),           # low as well, but not what they said yes for
 ])
-async def test_the_provider_is_asked_again_after_a_long_prompt(world, monkeypatch, change, refusal):
-    monkeypatch.setattr(aur, "REREAD_AFTER", -1.0)
-
+async def test_the_provider_is_asked_again_after_a_yes_on_the_prompt(world, monkeypatch, change, refusal):
     async def prompt(*_args, **_kwargs):
         vars(world).update(change)
         return model_override.APPROVED
@@ -246,6 +259,40 @@ async def test_the_provider_is_asked_again_after_a_long_prompt(world, monkeypatc
     with pytest.raises(aur.Refused, match=refusal):
         await _use()
     assert world.claims == []
+
+
+async def test_a_yes_after_the_call_was_let_go_is_only_for_the_account_it_showed(
+        home, world, monkeypatch):  # noqa: F811
+    """The real prompt in the owner agent's chat: another message lets the
+    waiting call go, the owner approves the card later, the agent retries."""
+    chat, _ = home
+    monkeypatch.setattr(model_override, "prompt_owner", world.real_prompt)
+    approval._steers(monkeypatch)
+
+    async def approved_later():
+        call = asyncio.create_task(aur.use_reset(chat, "assistant-agent", "claude"))
+        [card] = await approval._pending(chat)
+        await approval.owner_says(chat, "what is left to do?")
+        with pytest.raises(aur.Refused, match="has not answered yet"):
+            await asyncio.wait_for(call, 12)
+        title = confirm.pending_requests(chat) and ph.permission_handler.get_pending_requests(chat)[0]["title"]
+        assert (await ph.permission_handler.respond(
+            card["request_id"], chat, "allow", owner_card=True, shown_scope=title))["resolved"]
+        assert confirm.arm_pass(chat, approval._wakes(chat)[-1]["payload"], "wake")
+
+    await approved_later()
+    world.account = "account-b"  # low too
+    retry = asyncio.create_task(aur.use_reset(chat, "assistant-agent", "claude"))
+    [card] = await approval._pending(chat)  # asks again
+    assert world.claims == [] and not retry.done()
+    await approval.decide(chat, card, "deny")
+    with pytest.raises(aur.Refused, match="declined"):
+        await asyncio.wait_for(retry, 12)
+    confirm.drop_passes(chat)
+
+    await approved_later()
+    await asyncio.wait_for(aur.use_reset(chat, "assistant-agent", "claude"), 12)
+    assert [claim.account_key for claim in world.claims] == ["account-b"]
 
 
 @pytest.mark.parametrize("result, spent", [
@@ -335,6 +382,19 @@ async def test_a_chatgpt_sign_in_replaced_during_the_prompt_is_refused(chatgpt, 
     with pytest.raises(aur.Refused, match="sign-in changed"):
         await _use("codex")
     assert chatgpt.claims == []
+
+
+async def test_supergrok_usage_is_read_with_the_given_sign_in():
+    def handler(request):
+        assert request.url.host == provider_usage.GROK_BILLING_HOST
+        if request.headers["authorization"] != "Bearer good":
+            return httpx.Response(401, json={})
+        return httpx.Response(200, json={"config": {"creditUsagePercent": 93.5}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        windows, code = await provider_usage.read_subscription_now(False, "good", None, client=client)
+        assert code == 200 and [(w["type"], w["utilization"]) for w in windows] == [("seven_day", 93.5)]
+        assert await provider_usage.read_subscription_now(False, "old", None, client=client) == ([], 401)
 
 
 def test_tool_is_registered_and_refuses_api_key_sessions():

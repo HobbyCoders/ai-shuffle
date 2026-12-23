@@ -1863,6 +1863,9 @@ async def test_a_usage_reset_waits_for_its_card_and_no_spoken_yes_uses_it(mock_d
 
     refused = await bridge._tool_respond_approval({"request_id": "reset-1", "decision": "allow"})
     assert refused["ok"] is False and "after this call" in refused["note"] and "pending_requests" not in refused
+    # A wrong id does not offer the reset for a spoken answer either.
+    wrong = await bridge._tool_respond_approval({"request_id": "not-the-id", "decision": "allow"})
+    assert wrong["ok"] is False and wrong["pending_requests"] == [] and wrong["note"] == RESET_AFTER_CALL
 
     # The other call path: nothing is put to the caller, so a yes answers nothing.
     desk = SpokenApprovals(SID, marker=lambda: 0)
