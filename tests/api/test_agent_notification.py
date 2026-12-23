@@ -170,6 +170,37 @@ async def test_an_action_decided_since_the_alert_is_not_named(phone: Any) -> Non
     assert ask(phone).json()["body"] == "Trash the newsletter is waiting for your OK"
 
 
+async def test_a_post_that_asks_and_carries_an_action_counts_both(phone: Any, relay: AsyncMock) -> None:
+    pid = await post("Which address should the invoice go to?", post_id="p1",
+                     proposed_actions=carry("p1", ("mail.reply", "Reply to Dana Whitfield")))
+    sid = conversation()
+    assert state(sid)["needs"] == ["action:p1-a0", "reply:p1"]
+    assert ask(phone).json() == {
+        "title": agent()["name"], "body": "Reply to Dana Whitfield is ready to send (+1 more)",
+        "focus": pid, "kind": "action"}
+    with get_db() as conn:  # Deciding the draft does not answer the question.
+        agent_actions.record_decision(conn, "p1-a0", status="skipped", decision="skip", via="app", by=None,
+                                      request_id=None)
+    left = {"title": agent()["name"], "body": "Which address should the invoice go to?", "focus": pid, "kind": "post"}
+    assert ask(phone).json() == left
+    await attention.dispatcher.reconcile(sid)
+    assert state(sid)["needs"] == ["reply:p1"]
+    assert ask(phone).json() == left
+
+
+async def test_an_action_with_nothing_to_show_still_counts_beside_another(phone: Any) -> None:
+    quiet_now()
+    for pid, summary in (("shown", "Reply to Dana Whitfield"), ("blank", chr(0x200B))):
+        agent_poster.enqueue_post(agent()["id"], "A draft.", post_id=pid,
+                                  proposed_actions=carry(pid, ("mail.reply", summary)))
+    assert await agent_poster.run_once() == 2  # Their cards are drawn at once; the alert waits.
+    morning(this_morning())
+    await agent_poster.run_once()
+    assert ask(phone).json() == {
+        "title": agent()["name"], "body": "Reply to Dana Whitfield is ready to send (+1 more)",
+        "focus": "shown", "kind": "action"}
+
+
 async def test_mail_text_is_bounded_stripped_and_can_approve_nothing(phone: Any) -> None:
     # Text a stranger's mail put into a post: it is shown, never obeyed.
     rlo = chr(0x202E)  # Right-to-left override.
