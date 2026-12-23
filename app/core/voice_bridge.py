@@ -2379,6 +2379,10 @@ class VoiceBridge:
         )
         self._announced_approvals.add(request_id)
 
+        if isinstance(result, dict) and result.get("needs_card"):
+            return {"ok": False, "request_id": request_id, "error": result["error"],
+                    "note": ("This cannot be answered by voice and is still waiting. Do not ask again: tell the "
+                             "user to answer it on its card on screen after this call.")}
         if isinstance(result, dict) and result.get("error"):
             answered = await run_sync(
                 _answered_approval_decision, self.session_id, request_id,
@@ -2509,6 +2513,7 @@ class VoiceBridge:
         ``respond_approval``, on the user's explicit spoken decision, does.
         """
         from app.core.permission_handler import permission_handler
+        from app.core.voice_approval import after_call_note
 
         while self.active:
             try:
@@ -2529,6 +2534,10 @@ class VoiceBridge:
                 if not request_id or request_id in self._announced_approvals:
                     continue
                 self._announced_approvals.add(request_id)
+                after_call = after_call_note(request)
+                if after_call:
+                    await self._inject(f"{APPROVAL_PREFIX} {after_call}")
+                    continue
                 await self._inject(
                     f"{APPROVAL_PREFIX} {_approval_summary(request)} — request id "
                     f"{request_id}. Ask the user whether to allow."

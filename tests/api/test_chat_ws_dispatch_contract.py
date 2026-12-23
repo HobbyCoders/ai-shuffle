@@ -549,24 +549,28 @@ async def test_permission_deny_with_a_session_pattern_answers_matching_siblings(
     assert permission_handler.get_session_rules(sid)[0]["tool_pattern"] == "git *"
 
 
-@pytest.mark.parametrize("principal, allowed", [
-    (("admin", "install"), True),
-    (("admin", "preview"), False),     # the agent browser's preview link
-    (("paired", "someone"), False),    # a paired device that does not own the install
-    (None, False),
+@pytest.mark.parametrize("principal, shown, allowed", [
+    (("admin", "install"), "Use it?", True),
+    (("admin", "install"), None, False),          # Allow All
+    (("admin", "preview"), "Use it?", False),     # the agent browser's preview link
+    (("paired", "someone"), "Use it?", False),    # a paired device that does not own the install
+    (None, "Use it?", False),
 ])
-async def test_only_the_install_owner_approves_a_usage_reset(ws_env, principal, allowed):
+async def test_only_the_install_owner_approves_a_usage_reset(ws_env, principal, shown, allowed):
     from app.core import mobile_tool_identity as identity
 
     sid = _make_session("sess-reset")
-    row = _pending_permission(sid, "req-reset", tool="UsageReset", tool_input={"provider": "claude"})
+    row = interactions.create_interaction(sid, "permission", {
+        "request_id": "req-reset", "profile_id": "default", "tool_name": "UsageReset", "title": "Use it?",
+        "tool_input": {"provider": "claude"}}, 300)
     async with _connect(ws_env) as conn:
         kind, who = principal or (None, None)
         who = identity.PREVIEW_PRINCIPAL_ID if who == "preview" else who
         conn.handler.trusted_principal = principal and {
             "kind": kind, "principal_id": who, "credential_hash": "none"}
         [ack] = await conn.roundtrip({
-            "type": "permission_response", "session_id": sid, "request_id": "req-reset", "decision": "allow"})
+            "type": "permission_response", "session_id": sid, "request_id": "req-reset", "decision": "allow",
+            "shown_scope": shown})
     assert bool(ack["result"].get("resolved")) is allowed
     assert _interaction(row["id"])["state"] == ("answered" if allowed else "pending")
 

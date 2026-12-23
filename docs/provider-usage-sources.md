@@ -285,9 +285,10 @@ it (`claude_cli_status.peek()`); a tool read never starts a probe.
 `UseUsageReset` (`app/core/agent_usage_reset.py`) lets an agent spend one
 Claude, ChatGPT/Codex or SuperGrok reset through the same claims Settings uses.
 The host enforces both owner rules: a limit the reset clears has less than 10%
-left on a cached reading at most 6 hours old, and the owner's own message asked
-for it (else the owner is asked on a prompt). The CLI's sign-in is read only
-after both checks pass.
+left, and the owner's own message asked for it (else the owner is asked on a
+prompt). Usage is read from the provider for that call, with the sign-in the
+claim uses, outside the polling budget (`provider_usage.read_subscription_now`;
+for Claude, the reset status response carries it). Stored readings do not count.
 
 ### Claude resets
 

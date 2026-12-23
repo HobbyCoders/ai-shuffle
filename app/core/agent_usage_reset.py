@@ -5,9 +5,10 @@ ChatGPT/Codex or SuperGrok reset. A spent reset cannot be given back, so the
 host checks two owner rules itself and never takes the agent's word:
 
 1. **Low usage.** A limit the reset clears has less than :data:`LOW_PERCENT`
-   left, on the reading the usage panel shows (``GetUsage``'s formatter). A
-   reading older than :data:`MAX_READING_AGE`, or one of another Claude
-   account, does not count: a reset used elsewhere may have refilled it.
+   left. The app asks the provider at that moment, with the sign-in the claim
+   will use (:func:`_read`). The usage panel's stored figures are not enough:
+   they can be old, or reported by a turn that ran on the previous account. The
+   account must still be the same when the claim is sent.
 2. **The owner said so.** The newest message in this chat, or in the chat whose
    task it is, is the request and nothing else (:func:`asked_for`), names the
    provider, is under :data:`MESSAGE_AGE` old, and was typed here by the
@@ -26,7 +27,7 @@ The claims themselves are the ones Settings > Usage makes.
 """
 from __future__ import annotations
 
-import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -37,6 +38,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 from fastapi import HTTPException
 
 from app.db.async_database import run_sync
@@ -44,12 +46,9 @@ from app.db.async_database import run_sync
 logger = logging.getLogger(__name__)
 
 LOW_PERCENT = 10.0
-MAX_READING_AGE = 6 * 3600
 MESSAGE_AGE = 24 * 3600
-REFRESH_WAIT = 15.0
-#: A ChatGPT or SuperGrok reading this soon after a sign-in may still be the
-#: previous account's: a request already in flight can take 20 seconds.
-SIGN_IN_SETTLE = 30.0
+#: Usage is read again before the claim when the owner took longer than this.
+REREAD_AFTER = 10.0
 
 #: The pseudo-tool the owner's prompt is raised under.
 PROMPT_TOOL = "UsageReset"
@@ -91,45 +90,63 @@ class Target:
     provider_id: str | None = None
 
 
+@dataclass(frozen=True)
+class Reading:
+    """What the provider itself reported just now: percent left per limit, an
+    opaque key of the sign-in it was read with, and Claude's reset status."""
+    left: dict[str, float]
+    account: str
+    at: float
+    status: Any = None
+
+
 # ---------------------------------------------------------------------------
 # The owner's words
 # ---------------------------------------------------------------------------
 
-_KIND = "|".join(sorted(word for words in _KIND_WORDS.values() for word in words))
+_KIND = "(?:" + "|".join(sorted(word for words in _KIND_WORDS.values() for word in words)) + ")(?: code)?"
 _LEAD = (
     r"(?:(?:ok|okay|yes|yeah|yep|sure|hey|please|now|just|then) )*"
     r"(?:(?:you can|you may|go ahead and|i want you to|i need you to|let s) )?(?:(?:please|just|now) )*"
 )
-#: The one condition the host checks itself.
-_LOW = (rf"(?:if|when|once) (?:(?:my|the|your|remaining|{_KIND}) )*usage is (?:below|under|less than) "
+#: The one condition the host checks itself. It names no provider: "if Claude
+#: usage is below 10% use a ChatGPT reset" is about a limit nobody checks.
+_LOW = (r"(?:if|when|once) (?:(?:my|the|your|remaining) )*usage is (?:below|under|less than) "
         r"10(?:%| percent)(?: left)?")
 #: No limit names here: the host picks the reset that clears a low limit, so
 #: "use a weekly reset" goes to the prompt, which says which limit is low.
-_OBJECT = rf"(?:a|an|one|another|the|my|your|of|and|banked|saved|available|usage|subscription|code|{_KIND})"
+_DET = r"(?:(?:a|an|one|another|the|my|your|of|banked|saved|available) )*"
+_NOUN = r"(?:(?:usage|subscription|banked|saved|available) )*"
 _TAIL = (
     r"(?: (?:now|please|right now))?"
     r"(?:(?: and| then| and then| so you can)? (?:keep going|keep working|continue|carry on|resume|proceed)"
     r"(?: with (?:it|this|(?:the|this|your) (?:work|task|job|rest)))?)?"
 )
+#: Exactly one provider: "a Claude reset for Codex" and "my Claude and Codex
+#: resets" do not say which one reset to spend.
 _REQUEST = re.compile(
     rf"(?:{_LOW} (?:then )?)?{_LEAD}"
-    rf"(?P<ask>(?:use|spend|redeem|claim)(?: {_OBJECT}){{1,8}} resets?(?: (?:on|for) (?:my |the )?(?:{_KIND}))?"
-    rf"|reset (?:my |the )?(?:{_KIND}) (?:usage|limits?|usage limits?))"
+    rf"(?:(?:use|spend|redeem|claim) {_DET}(?:(?P<named>{_KIND}) {_NOUN}resets?"
+    rf"|{_NOUN}resets? (?:on|for) (?:my |the )?(?P<target>{_KIND}))"
+    rf"|reset (?:my |the )?(?P<usage>{_KIND}) (?:usage|limits?|usage limits?))"
     rf"(?: {_LOW})?{_TAIL}")
-#: Letters, digits and plain punctuation. Quotes, code, colons, brackets and
-#: question marks make a message something other than a plain instruction.
-_PLAIN = re.compile(r"[\w\s.,!%'-]*")
+#: Letters, digits and plain punctuation, with an apostrophe or hyphen only
+#: inside a word. Quotes, code, colons, brackets, bullets and question marks
+#: make a message something other than a plain instruction.
+_PLAIN = re.compile(r"(?:[\w\s.,!%]|(?<=\w)['-](?=\w))*")
 
 
-def asked_for(text: str) -> frozenset[str]:
-    """The subscriptions a message asks to reset; empty unless the WHOLE
-    message is that request and the request itself names them."""
+def asked_for(text: str) -> str | None:
+    """The one subscription a message asks to reset; None unless the WHOLE
+    message is that request."""
     text = str(text or "").replace("’", "'").lower()
     if not _PLAIN.fullmatch(text):
-        return frozenset()
+        return None
     match = _REQUEST.fullmatch(" ".join(re.sub(r"[^\w%]+", " ", text).split()))
-    named = set(match["ask"].split()) if match else set()
-    return frozenset(kind for kind, names in _KIND_WORDS.items() if named & names)
+    if match is None:
+        return None
+    word = (match["named"] or match["target"] or match["usage"]).split()[0]
+    return next(kind for kind, names in _KIND_WORDS.items() if word in names)
 
 
 def _newest_message(session_id: str) -> dict[str, Any] | None:
@@ -159,7 +176,7 @@ def _request_turn(session_id: str, kind: str) -> dict[str, Any] | None:
 
     turn = _newest_message(session_id)
     if (turn is None or turn["state"] == "queued" or time.time() - _epoch(turn.get("created_at")) > MESSAGE_AGE
-            or kind not in asked_for(turn.get("prompt")) or not _typed_by_owner(turn)):
+            or asked_for(turn.get("prompt")) != kind or not _typed_by_owner(turn)):
         return None
     return turn
 
@@ -262,65 +279,54 @@ def _epoch(value: Any) -> float:
     return value / 1000 if value > 1e10 else float(value)
 
 
-async def _readings(target: Target) -> tuple[list[dict[str, Any]], str | None]:
-    """The limits of this subscription as the usage panel shows them, each with
-    ``left_percent`` and ``at`` (when it was read), and the Claude account key."""
-    from fluid.tools.builtins.usage import _payload as format_usage_payload
-
-    from app.api.usage import get_cached_usage_payload
-
-    raw = await get_cached_usage_payload()
-    if target.kind == CLAUDE:
-        from app.core import claude_cli_status
-        from app.core.usage_limits import account_key_for
-
-        key = account_key_for(await claude_cli_status.get_status_async())
-        # Merged accounts first: the newest reading of any worker on this account.
-        row = next((row for row in [*(raw.get("accounts") or ()), *(raw.get("snapshots") or ())]
-                    if key and row.get("account_key") == key), None)
-        windows = format_usage_payload({**raw, "windows": (row or {}).get("windows") or []})["windows"]
-        return [{**w, "at": _epoch(w.get("observed_at"))} for w in windows if w["type"] in _WINDOW_LABELS], key
-    types = ("seven_day",) if target.kind == GROK else ("five_hour", "seven_day")
-    row = next((row for row in format_usage_payload(raw)["providers"]
-                if row.get("provider_id") == target.provider_id), {})
-    from app.db.model_providers import get_codex_tokens
-
-    at = _epoch(row.get("fetched_at"))
-    signed_in = _epoch(((await run_sync(get_codex_tokens, target.provider_id)) or {}).get("codex_last_refresh"))
-    if row.get("windows") and at < signed_in + SIGN_IN_SETTLE:
-        raise Refused(f"No reset was used: {target.label} has not reported usage since its sign-in was last "
-                      "renewed. Try again in a minute.")
-    return [{**w, "at": at} for w in row.get("windows") or () if w["type"] in types], None
+def _token_key(access_token: str) -> str:
+    return hashlib.sha256(f"usage-reset:{access_token}".encode()).hexdigest()
 
 
-async def _refresh(target: Target) -> None:
-    """Read ChatGPT or SuperGrok usage again, within the shared request budget."""
-    from app.core.provider_usage import (
-        FORCED_REFRESH_COOLDOWN_SECONDS,
-        provider_usage_monitor,
-    )
+async def _read(target: Target) -> Reading:
+    """This subscription's limits, asked of the provider now with the sign-in a
+    claim would use. Raises :class:`Refused` when it does not answer."""
+    from app.core.provider_usage import read_subscription_now
 
-    task = provider_usage_monitor.request_refresh(force=True, cooldown=FORCED_REFRESH_COOLDOWN_SECONDS)
-    if task is not None:
-        await asyncio.wait({task}, timeout=REFRESH_WAIT)
+    at = time.monotonic()
+    try:
+        if target.kind == CLAUDE:
+            from app.api import usage
+
+            status = await usage.get_claude_resets(_="agent-tool")
+            account, used = status.account_key, status.used_percent
+        else:
+            from app.api import model_providers as api
+
+            async def ask(access_token, account_id, client):
+                windows, code = await read_subscription_now(
+                    target.kind == CHATGPT, access_token, account_id, client=client)
+                if code != 200:
+                    # The shared helper renews the sign-in once on a 401.
+                    raise spec.error_class()("upstream_status", status_code=code)
+                return _token_key(access_token), windows
+
+            status, spec = None, api._CODEX_RESET if target.kind == CHATGPT else api._GROK_RESET
+            account, windows = await api._reset_request_with_refresh(target.provider_id, spec, ask)
+            used = {w["type"]: w["utilization"] for w in windows if w.get("utilization") is not None}
+    except HTTPException as exc:
+        raise Refused(f"No reset was used: {exc.detail}") from exc
+    except (httpx.HTTPError, ValueError) as exc:
+        raise Refused(f"No reset was used: {target.label} did not report its usage. Try again in a minute.") from exc
+    left = {kind: round(100 - float(percent), 1) for kind, percent in used.items() if kind in _WINDOW_LABELS}
+    if not account or not left:
+        raise Refused(f"No reset was used: {target.label} reported no usage figures, so the app cannot tell that "
+                      "less than 10% is left.")
+    return Reading(left, account, at, status)
 
 
-async def _low(target: Target) -> tuple[dict[str, float], str | None]:
+def _low(target: Target, reading: Reading) -> dict[str, float]:
     """``{limit: percent left}`` for every limit under 10%, or :class:`Refused`."""
-    windows, key = await _readings(target)
-    if not windows:
-        raise Refused(f"No reset was used: there is no usage reading for this {target.label} account yet, "
-                      "so the app cannot tell that less than 10% is left.")
-    low = {w["type"]: w["left_percent"] for w in windows if w["left_percent"] < LOW_PERCENT}
+    low = {window: left for window, left in reading.left.items() if left < LOW_PERCENT}
     if not low:
         raise Refused(f"No reset was used: resets need less than 10% left, and {target.label} has "
-                      f"{_describe({w['type']: w['left_percent'] for w in windows})}.")
-    fresh = {w["type"] for w in windows if time.time() - w["at"] <= MAX_READING_AGE}
-    low = {window: left for window, left in low.items() if window in fresh}
-    if not low:
-        raise Refused(f"No reset was used: the last {target.label} usage reading is over 6 hours old. "
-                      f"Run a turn on {target.label} so it reports usage again, then retry.")
-    return low, key
+                      f"{_describe(reading.left)}.")
+    return low
 
 
 def _describe(windows: dict[str, float]) -> str:
@@ -338,14 +344,13 @@ Claim = Callable[[], Awaitable[tuple[bool | None, str, dict[str, Any]]]]
 _UNCONFIRMED = frozenset({"reset_unconfirmed", "stamp_indeterminate"})
 
 
-async def _claude_claim(low: dict[str, float], key: str | None) -> Claim:
+def _claude_claim(low: dict[str, float], reading: Reading) -> Claim:
     """The usable Claude reset that clears the most low limits, then the fewest
-    others, then the one that expires first."""
+    others, then the one that expires first. The claim names the account, and
+    is refused when Claude Code is signed in to another one by then."""
     from app.api import usage
 
-    status = await usage.get_claude_resets(_="agent-tool")
-    if not key or status.account_key != key:
-        raise Refused("No reset was used: Claude Code is signed in to another account than the usage reading.")
+    status, key = reading.status, reading.account
     options = []
     if status.session and status.session.eligible and status.session.available:
         options.append((("five_hour",), "", None))
@@ -373,8 +378,9 @@ async def _claude_claim(low: dict[str, float], key: str | None) -> Claim:
     return claim
 
 
-async def _credit_claim(target: Target) -> Claim:
-    """The ChatGPT or SuperGrok credit that expires first."""
+async def _credit_claim(target: Target, reading: Reading) -> Claim:
+    """The ChatGPT or SuperGrok credit that expires first, on the account the
+    usage was read from. The claim names that account's credit."""
     from app.api import model_providers as api
 
     codex = target.kind == CHATGPT
@@ -384,6 +390,10 @@ async def _credit_claim(target: Target) -> Claim:
     if not credits:
         raise Refused(f"No reset was used: this {target.label} account has no reset available.")
     credit = min(credits, key=lambda c: c["expires_at"] or float("inf"))
+    access_token, _account = await run_sync(
+        api._reset_credentials, target.provider_id, api._CODEX_RESET if codex else api._GROK_RESET)
+    if _token_key(access_token) != reading.account:
+        raise Refused(_changed(target))
 
     async def claim():
         consume = (api.codex_consume_rate_limit_reset_credit if codex
@@ -395,12 +405,15 @@ async def _credit_claim(target: Target) -> Claim:
     return claim
 
 
+def _changed(target: Target) -> str:
+    return f"No reset was used: the {target.label} sign-in changed meanwhile. Ask again to use one on the current account."
+
+
 async def use_reset(session_id: str, profile_id: str | None, provider: str) -> dict[str, Any]:
     """Spend one reset for the owner, or raise :class:`Refused`."""
     target = await run_sync(_target, provider)
-    if target.kind != CLAUDE:
-        await _refresh(target)
-    low, _key = await _low(target)
+    reading = await _read(target)
+    low = _low(target, reading)
     receipt = await _consent(session_id, profile_id, target, f"{_describe(low)}.")
 
     async def give_back() -> None:
@@ -408,11 +421,16 @@ async def use_reset(session_id: str, profile_id: str | None, provider: str) -> d
             await run_sync(_give_back, receipt)
 
     try:
-        # Read again: the prompt may have waited, and another agent may have reset it.
         if await run_sync(_target, provider) != target:
-            raise Refused(f"No reset was used: the active {target.label} account changed meanwhile.")
-        low, key = await _low(target)
-        claim = await (_claude_claim(low, key) if target.kind == CLAUDE else _credit_claim(target))
+            raise Refused(_changed(target))
+        if time.monotonic() - reading.at > REREAD_AFTER:
+            # The owner took a while: the limit may have reset, or the sign-in
+            # they said yes for may have been replaced.
+            asked_about, reading = reading, await _read(target)
+            if reading.account != asked_about.account:
+                raise Refused(_changed(target))
+            low = _low(target, reading)
+        claim = _claude_claim(low, reading) if target.kind == CLAUDE else await _credit_claim(target, reading)
     except HTTPException as exc:
         await give_back()
         raise Refused(f"No reset was used: {exc.detail}") from exc

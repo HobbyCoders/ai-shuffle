@@ -1841,6 +1841,37 @@ async def test_web_fetch_spoken_approval_resolves_real_pending_request(mock_db, 
         await asyncio.gather(task, return_exceptions=True)
 
 
+async def test_a_usage_reset_waits_for_its_card_and_no_spoken_yes_uses_it(mock_db, fake_sockets, monkeypatch):
+    from app.core.voice_approval import RESET_AFTER_CALL, SpokenApprovals
+    from app.db import interactions
+
+    _mk_session()
+    monkeypatch.setattr(vb, "APPROVAL_POLL_SECONDS", 0.01)
+    bridge = await _bridge(fake_sockets)
+    said, heard = [], asyncio.Event()
+
+    async def inject(text):
+        said.append(text)
+        heard.set()
+
+    monkeypatch.setattr(bridge, "_inject", inject)
+    row = interactions.create_interaction(SID, "permission", {
+        "request_id": "reset-1", "profile_id": "p", "tool_name": "UsageReset",
+        "tool_input": {"provider": "claude"}, "title": "Use one of your Claude usage resets?"}, 300)
+    await asyncio.wait_for(heard.wait(), 5)
+    assert said == [f"{vb.APPROVAL_PREFIX} {RESET_AFTER_CALL}"]  # no request id, no question
+
+    refused = await bridge._tool_respond_approval({"request_id": "reset-1", "decision": "allow"})
+    assert refused["ok"] is False and "after this call" in refused["note"] and "pending_requests" not in refused
+
+    # The other call path: nothing is put to the caller, so a yes answers nothing.
+    desk = SpokenApprovals(SID, marker=lambda: 0)
+    monkeypatch.setattr(desk, "_refusal", lambda _id: None)
+    assert desk.offer(interactions.get_interaction(row["id"])["payload"]) == RESET_AFTER_CALL
+    assert await desk.hear("Yes, go ahead.") is None
+    assert interactions.get_interaction(row["id"])["state"] == "pending"
+
+
 async def test_web_fetch_does_not_bypass_voice_approval(mock_db, fake_sockets, monkeypatch):
     from app.core.permission_handler import permission_handler
     from app.core.agent_types import PermissionResultDeny

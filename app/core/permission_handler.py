@@ -58,16 +58,18 @@ def scope_was_shown(payload: Dict[str, Any], shown_scope: Optional[str]) -> bool
     A watch confirmation (the exact host tool id, never a tool server's
     ``mcp__x__ConfirmWatch``) is approved only by a surface that showed the
     owner its whole server-written scope, the payload's ``title``, and says so
-    by sending it back. Every other request: always True.
+    by sending it back. An :data:`OWNER_CARD_TOOLS` prompt is the same, so
+    "Allow All" never answers it. Every other request: always True.
     """
     from app.core.watches import CONFIRM_TOOL
 
-    if payload.get("tool_name") != CONFIRM_TOOL:
+    if payload.get("tool_name") not in (CONFIRM_TOOL, *OWNER_CARD_TOOLS):
         return True
     scope = str(payload.get("title") or "").strip()
     return bool(scope) and isinstance(shown_scope, str) and shown_scope.strip() == scope
 
 
+OWN_CARD_ONLY = "Approve this on its own card, which shows what it uses."
 OWNER_NEEDS_CARD = "Only the owner can approve this, on its own card in the app."
 #: Prompts whose Allow spends something that cannot be given back
 #: (``app.core.agent_usage_reset``): only the install owner's own tap counts.
@@ -743,7 +745,8 @@ class PermissionHandler:
         if decision == "allow" and not scope_was_shown(payload, shown_scope):
             # Left pending: bulk allow, voice that could not say it all, a chat
             # reply and an older client all send the owner to the card instead.
-            return {"error": WATCH_NEEDS_CARD, "needs_card": True}
+            own = payload.get("tool_name") in OWNER_CARD_TOOLS
+            return {"error": OWN_CARD_ONLY if own else WATCH_NEEDS_CARD, "needs_card": True}
         if decision == "allow" and payload.get("tool_name") in OWNER_CARD_TOOLS and owner_card is not True:
             # Left pending: a preview link, another person's device, an API
             # key, the voice model and a chat reply cannot spend a reset.
