@@ -1541,22 +1541,82 @@ rootDescribeSkipIf(!browserPath)("integration: core tools over CDP", () => {
     await page.goto("about:blank"); // a new document, without the failing read
     await page.setContent(form);
     const locator = page.locator.bind(page);
+    let during = "";
     const spy = vi.spyOn(page, "locator").mockImplementation((selector, options) => {
       const found = locator(selector, options);
       const take = found.ariaSnapshot.bind(found);
+      const change = (value: string) => page.evaluate(next => { document.querySelector<HTMLInputElement>("[type=password]")!.value = next; }, value);
       found.ariaSnapshot = async (opts) => {
+        await change(during);
         const listing = await take(opts);
-        await page.evaluate(() => { document.querySelector<HTMLInputElement>("[type=password]")!.value = ""; });
+        await change("");
         return listing;
       };
       return found;
     });
     try {
-      const { text } = await session.snapshot();
-      expect(text).toContain("- text: ••••••");
-      expect(text).toContain("- text: alice");
+      for (const value of ["hunter2-Fixture", "hunter2-between-reads"]) {
+        await page.fill("[type=password]", "hunter2-Fixture");
+        during = value;
+        const { text } = await session.snapshot();
+        expect(text).toContain("- text: ••••••");
+        expect(text).not.toContain("hunter2");
+      }
     } finally { spy.mockRestore(); }
+    expect((await session.snapshot()).text).toContain("- text: alice");
   });
+
+  it.each([
+    ["one label around two inputs", '<label>Sign in <input value="alice"><input type="password" placeholder="PIN" value="hunter2-Fixture"></label>'],
+    ["a control named by the block around the field", '<div id="block">Sign in <input type="password" placeholder="PIN" value="hunter2-Fixture"></div><button aria-labelledby="block">Go</button>'],
+    ["a control named by a hidden block", '<div id="block" hidden>Sign in <input type="password" value="hunter2-Fixture"></div><button aria-labelledby="block">Go</button>'],
+    ["a field inside a component", '<label>Sign in <input value="alice"><x-pin></x-pin></label><script>document.querySelector("x-pin").attachShadow({ mode: "open" }).innerHTML = \'<input type="password" placeholder="PIN" value="hunter2-Fixture">\'</script>'],
+  ])("masks a control's name the page builds from a password field: %s", async (_layout, html) => {
+    const page = await session.ensurePage();
+    await page.setContent(`${html}<p>Hint hunter2-Fixture</p><input aria-label="Other" placeholder="Any" value="Note hunter2-Fixture">`);
+    const outputs = [await runSnapshot(session, {}), await runSnapshot(session, { filter: "interactive" }),
+      await runFind(session, { query: "Sign in" })].map(result => (result.content[1] as { text: string }).text);
+    const ref = /"Sign in [^"]*" \[ref=(\w+)\]/.exec(outputs[0])![1];
+    outputs.push((await runSnapshot(session, { scope_ref: ref })).content.map(part => part.type === "text" ? part.text : "").join("\n"));
+    // Text and field values elsewhere are not the password field's.
+    expect(outputs[0]).toContain("Hint hunter2-Fixture");
+    expect(outputs[0]).toContain("- text: Note hunter2-Fixture");
+    for (const output of outputs) {
+      expect(output.replace(/(?:Hint|Note) hunter2-Fixture/g, "")).not.toContain("hunter2");
+      expect(output).toContain('"Sign in ••••••"');
+    }
+  });
+
+  it("masks password values in the listing after a navigation and after a stale ref", async () => {
+    const page = await session.ensurePage();
+    await page.route("**/masked-form", route => route.fulfill({ contentType: "text/html",
+      body: '<table><tr><td>Pass</td><td><input type="password" aria-label="Pass" placeholder="PIN" value="hunter2-Fixture"></td></tr></table>' }));
+    const landed = await runNavigate(session, { url: `${httpUrl}masked-form` });
+    expect(JSON.stringify(landed)).toContain("Pass ••••••");
+    const ref = /textbox "Pass" \[ref=(\w+)\]/.exec((landed.content[1] as { text: string }).text)![1];
+    await page.goto(`${httpUrl}masked-form`);
+    const stale = await runAct(session, { kind: "click", ref });
+    expect(firstText(stale)).toContain("stale_ref");
+    const outputs = [landed, stale, await runSnapshot(session, {}), await runSnapshot(session, { filter: "interactive" })];
+    expect(JSON.stringify(outputs)).not.toContain("hunter2");
+    expect(JSON.stringify(outputs.slice(2)).match(/Pass ••••••/g)).toHaveLength(2);
+  });
+
+  it("masks a password field in an action's result and failure", async () => {
+    const page = await session.ensurePage();
+    // The field covers the button as the pointer arrives, so the failure names it.
+    await page.setContent(`<input type="password" aria-label="Pass" oninput="this.value='hunter2-Fixture'"><input aria-label="Count" oninput="this.value='123'"><button onmouseenter="cover.style.display='block'">Under</button><input id="cover" type="password" value='hunter2 "/> Fixture' style="display:none;position:fixed;inset:0;width:100%;height:100%">`);
+    const { text } = await session.snapshot();
+    const act = async (input: Partial<ActInput>, name: string) => firstText(await runAct(session, {
+      ...input, ref: new RegExp(`"${name}"(?: \\[[^\\]]*\\])*? \\[ref=(\\w+)\\]`).exec(text)![1] } as ActInput));
+    const shown = await act({ kind: "fill", value: "typed" }, "Pass");
+    expect(shown).not.toContain("hunter2");
+    expect(JSON.parse(shown)).toMatchObject({ actual_value: "••••••", value_matches: false });
+    expect(JSON.parse(await act({ kind: "fill", value: "1" }, "Count"))).toMatchObject({ actual_value: "123" });
+    const blocked = await act({ kind: "click" }, "Under");
+    expect(blocked).toContain("intercepts pointer events");
+    expect(blocked).not.toMatch(/hunter2|Fixture/);
+  }, 10000);
 
   it("prints the same nodes as the reference renderer for a real page, whole and scoped", async () => {
     const page = await session.ensurePage();

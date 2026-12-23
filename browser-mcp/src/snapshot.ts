@@ -365,20 +365,21 @@ export function renderSnapshot(rawYaml: string, options: SnapshotRenderOptions =
 export const MASKED_VALUE = "••••••";
 
 const FIELD_ROLES = "(?:textbox|searchbox|combobox|spinbutton)\\b";
-/** A field's line: its key, then the value when it is printed inline. */
+/** A field's line: its key, then the value when it is printed inline. A key that does not parse ends at the first colon. */
 const FIELD_RE = new RegExp(
-  `^( *- (?:'${FIELD_ROLES}(?:[^']|'')*'|${FIELD_ROLES}(?: "(?:[^"\\\\]|\\\\.)*"| /.*?/)?(?: \\[[^\\]]*\\])*)):(?: (.+))?$`, "m");
+  `^( *- (?:'${FIELD_ROLES}(?:[^']|'')*'|${FIELD_ROLES}(?: "(?:[^"\\\\]|\\\\.)*"| /.*?/)?(?: \\[[^\\]]*\\])*|${FIELD_ROLES}.*?)):(?: (.+))?$`);
 /** Where Playwright prints the value of a field whose placeholder has a line of its own. */
 const TEXT_RE = /^( *- text): (.+)$/;
-/** A name as Playwright prints it: a JSON string, or bare when it starts and ends with "/". */
-const NAME_RE = /"(?:[^"\\]|\\.)*"|\/.*\//;
+/** A node's name: a JSON string, or bare when it starts and ends with "/". */
+const NAME_RE = /(?<=^ *- '?[a-z]+ )(?:"(?:[^"\\]|\\.)*"|\/.*\/)/;
 
-/** Does this snapshot print a field that may carry a value? */
-export const showsFieldValue = (yaml: string): boolean => FIELD_RE.test(yaml);
-
-/** The text of a printed YAML scalar, which is bare or double-quoted. */
-const scalarText = (yaml: string): string => yaml.startsWith('"')
-  ? JSON.parse(yaml.replace(/\\(?:x(..)|.)/g, (escape, hex) => hex ? `\\u00${hex}` : escape)) : yaml;
+/** The text of a printed YAML scalar, which is bare or double-quoted; undefined when it is malformed. */
+function scalarText(yaml: string): string | undefined {
+  if (!yaml.startsWith('"')) return yaml;
+  try {
+    return JSON.parse(yaml.replace(/\\(?:x(..)|.)/g, (escape, hex) => hex ? `\\u00${hex}` : escape));
+  } catch { return undefined; }
+}
 
 /** Mask `secret` where it stands as a whole word in the name on a node's line. */
 function maskInName(line: string, secret: string): string {
@@ -395,15 +396,19 @@ function maskInName(line: string, secret: string): string {
  * otherwise reach the model (and the browser_find sub-model) in every snapshot.
  * The value is printed on the field's line or on a text line under it, and
  * again in the names of the rows, cells and headings around it. Only those
- * places are masked: text elsewhere that equals a password is left alone.
- * `secrets` are the current values of the page's password inputs. `unread`
- * says where they could not be read; there, every field's value is masked.
+ * places are masked, and names everywhere for a `linked` value: other text that
+ * equals a password is left alone. `secrets` are the current values of the
+ * page's password inputs, and `linked` those another control's name may be
+ * built from. `unread` says where they could not be read; there, every field's
+ * value is masked, and with `hideNames` every name.
  * Pure; the browser read lives in the session.
  */
-export function maskSecretValues(yaml: string, secrets: readonly string[], unread?: "page" | "frames"): string {
-  // Whitespace is collapsed as Playwright collapses it when it prints a value.
-  const values = [...new Set(secrets.map(secret => secret.replace(/[\u200b\u00ad]/g, "").trim().replace(/\s+/g, " ")))]
+export function maskSecretValues(yaml: string, secrets: readonly string[], unread?: "page" | "frames", linked: readonly string[] = [], hideNames = false): string {
+  // Whitespace is collapsed as Playwright collapses it when it prints a value. Longest first.
+  const printed = (some: readonly string[]) => [...new Set(some.map(secret => secret.replace(/[\u200b\u00ad]/g, "").trim().replace(/\s+/g, " ")))]
     .filter(Boolean).sort((a, b) => b.length - a.length);
+  const values = printed(secrets);
+  const everywhere = [...linked];
   if (!values.length && !unread) return yaml;
   const lines = yaml.split("\n");
   const open: Array<{ indent: number; at: number }> = []; // the current line's ancestors
@@ -412,17 +417,17 @@ export function maskSecretValues(yaml: string, secrets: readonly string[], unrea
     while (open.length && open[open.length - 1].indent >= indent) open.pop();
     const below = open.length && FIELD_RE.test(lines[open[open.length - 1].at]) ? TEXT_RE.exec(line) : null;
     const [, key, value] = below ?? FIELD_RE.exec(line) ?? [];
-    if (value) {
-      const shown = scalarText(value);
-      const unknown = unread === "page" || (unread && [...open.map(node => lines[node.at]), line].some(l => /^ *- '?iframe\b|\[ref=f\d/.test(l)));
-      // CSS ::before/::after text on the field follows its value.
-      const secret = unknown ? shown : values.find(v => shown === v || shown.startsWith(`${v} `));
-      if (secret !== undefined) {
-        lines[at] = `${key}: ${MASKED_VALUE}`;
-        for (const node of below ? open.slice(0, -1) : open) lines[node.at] = maskInName(lines[node.at], secret);
-      }
+    const unknown = unread === "page" || (unread && [...open.map(node => lines[node.at]), line].some(l => /^ *- '?iframe\b|\[ref=f\d/.test(l)));
+    const shown = value && scalarText(value);
+    // CSS ::before/::after text on the field follows its value.
+    if (value && (unknown || shown === undefined || values.some(v => shown === v || shown.startsWith(`${v} `)))) {
+      lines[at] = `${key}: ${MASKED_VALUE}`;
+      for (const node of below ? open.slice(0, -1) : open) lines[node.at] = values.reduce(maskInName, lines[node.at]);
+      if (unknown && shown) everywhere.push(shown);
     }
+    if (unknown && hideNames) lines[at] = lines[at].replace(NAME_RE, `"${MASKED_VALUE}"`);
     open.push({ indent, at });
   });
-  return lines.join("\n");
+  const named = printed(everywhere);
+  return lines.map(line => named.reduce(maskInName, line)).join("\n");
 }
