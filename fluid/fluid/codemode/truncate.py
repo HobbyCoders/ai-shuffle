@@ -21,7 +21,10 @@ kernel but ``fluid.codemode.vfs`` on the host).
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import Any
+
+TYPE_CHECKING = False  # every kernel process loads this file, and `typing` costs it megabytes
+if TYPE_CHECKING:
+    from typing import Any
 
 DEFAULT_LIMIT = 8192  # bytes; results larger than this ride behind a ResultRef
 
