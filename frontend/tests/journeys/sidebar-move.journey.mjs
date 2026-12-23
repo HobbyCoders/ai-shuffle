@@ -1,0 +1,233 @@
+// Journey: put the sidebar's chats in an order of your own.
+//
+// Needs you and Active list a project's chats in the order they were started.
+// The user can move one: drag it with a mouse, press Alt and an arrow key, or
+// on touch hold it until it lifts and drag. The row follows the pointer, the
+// rows it passes step aside, and the order holds through a reload.
+//
+// Guards: the drag also opens the chat it moved, the row does not follow the
+// pointer, letting go drops it somewhere other than where it was drawn, Escape
+// or a cancelled touch still moves it, a finger that only scrolls picks a row
+// up, a hold with no drag stops starting selection, or a drag near the edge of
+// a long list cannot reach the rows out of sight.
+//
+// The chats are the case's own (created through the API, deleted by the runner
+// afterwards). They share one group ("No project") with whatever else has no
+// project, and as the newest they are its last rows.
+// `--mobile-shell` runs the touch cases in the built `/mobile/` app.
+import { runJourney } from './runner.mjs';
+import { api, expect, gotoApp, showSidebar, waitChat, chatState } from './lib/app.mjs';
+import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
+
+const mobileShell = process.argv.includes('--mobile-shell');
+const CARD = (id) => `[data-session-card="${id}"]`;
+
+/** The chat list: the sidebar, or the drawer the native phone shell opens from its menu button. */
+async function showChats(page) {
+	if (!mobileShell) return showSidebar(page);
+	const sessions = page.getByRole('complementary', { name: 'Chats' });
+	if (await sessions.isVisible()) return sessions;
+	await page.getByRole('button', { name: /^Open menu(?: \(\d+ unread notifications\))?$/ }).click();
+	await sessions.waitFor({ timeout: 10_000 });
+	return sessions;
+}
+
+async function openApp(page, status) {
+	if (mobileShell) {
+		await page.goto(new URL('/mobile/', status.urls.preview_listener).href);
+		expect(new URL(page.url()).pathname === '/mobile/', 'native evidence uses the real phone bundle');
+	} else {
+		await gotoApp(page, status);
+		await waitChat(page, { surface: 'new' });
+	}
+}
+
+async function setupChats({ page, status, log }, count) {
+	await openApp(page, status);
+	const ids = [];
+	for (let i = 0; i < count; i++) ids.push((await api(page, 'POST', '/sessions', {})).session_id);
+	await showChats(page);
+	for (const id of ids) await page.locator(CARD(id)).waitFor({ state: 'attached', timeout: 30_000 });
+	page.__chats = ids;
+	log(`${count} chats${mobileShell ? ' in /mobile/' : ''}`);
+}
+
+/** The case's own chats in the order Active lists them. */
+const order = (page) => page.evaluate((ids) =>
+	[...document.querySelectorAll('[data-group="active"] [data-session-card]')].map((el) => el.dataset.sessionCard).filter((id) => ids.includes(id)),
+page.__chats);
+
+async function expectOrder(page, want, what) {
+	const same = (now) => now.length === want.length && now.every((id, i) => id === want[i]);
+	let now = [];
+	for (let attempt = 0; attempt < 20; attempt++) {
+		now = await order(page);
+		if (same(now)) return;
+		await page.waitForTimeout(100);
+	}
+	const name = (ids) => ids.map((id) => page.__chats.indexOf(id)).join(',');
+	throw new Error(`${what}: expected ${name(want)}, got ${name(now)}`);
+}
+
+/** Every row is at rest in its own place, nothing lifted, glided or stepped aside. */
+async function expectRest(page) {
+	await page.waitForFunction(() => [...document.querySelectorAll('[data-session-card]')].every((el) =>
+		!el.style.transform && !el.classList.contains('moving') && !el.classList.contains('held') && el.getAnimations().length === 0
+	), null, { timeout: 5_000 }).catch(() => { throw new Error('a row never came to rest after the move'); });
+}
+
+const middle = async (page, id) => {
+	const box = await page.locator(CARD(id)).boundingBox();
+	return { x: box.x + 60, y: box.y + box.height / 2, height: box.height };
+};
+
+/** Mid-drag the row is drawn under the pointer, over the others. */
+async function expectFollows(page, id, y) {
+	const now = await middle(page, id);
+	expect(Math.abs(now.y - y) <= 3, `the row follows the pointer: it is drawn at ${now.y}, the pointer is at ${y}`);
+	expect(await page.locator(CARD(id)).evaluate((el) => el.classList.contains('moving')), 'the row being moved is lifted');
+}
+
+/** Drag `id` onto the row `over` with the mouse; `beforeDrop` runs with the button still down. */
+async function mouseDrag(page, id, over, beforeDrop) {
+	await page.locator(CARD(id)).scrollIntoViewIfNeeded();
+	const from = await middle(page, id);
+	const to = await middle(page, over);
+	await page.mouse.move(from.x, from.y);
+	await page.mouse.down();
+	await page.mouse.move(from.x, to.y, { steps: 12 });
+	await expectFollows(page, id, to.y);
+	if (beforeDrop) await beforeDrop();
+	await page.mouse.up();
+}
+
+/** One finger: press, optionally hold, travel, look, lift (or be cancelled). */
+async function finger(page, { x, y }, { hold = 0, dy = 0, steps = 12, beforeLift, cancel = false }) {
+	const cdp = await page.context().newCDPSession(page);
+	const touch = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+	try {
+		await touch('touchStart', [{ x, y }]);
+		if (hold) await page.waitForTimeout(hold);
+		for (let step = 1; dy && step <= steps; step++) {
+			await touch('touchMove', [{ x, y: y + (dy * step) / steps }]);
+			await page.waitForTimeout(16);
+		}
+		await page.waitForTimeout(50); // the last step is delivered with the next frame
+		if (beforeLift) await beforeLift();
+		await touch(cancel ? 'touchCancel' : 'touchEnd', []);
+	} finally {
+		await cdp.detach();
+	}
+}
+
+const HOLD = 650;
+const centre = (page, id) => page.evaluate((selector) => document.querySelector(selector).scrollIntoView({ block: 'center' }), CARD(id));
+const listScroll = (page) => page.evaluate(() => document.querySelector('.sidebar .list').scrollTop);
+
+await runJourney({
+	name: 'sidebar-move',
+	viewports: ['desktop', 'phone'],
+	cases: [
+		{
+			name: 'mouse-and-keys',
+			viewports: ['desktop'],
+			setup: (ctx) => setupChats(ctx, 3),
+			async act({ page, mark }) {
+				const [a, b, c] = page.__chats;
+				await expectOrder(page, [a, b, c], 'chats start in the order they were started');
+
+				await mark('drag the last chat above the first');
+				await mouseDrag(page, c, a);
+				await expectOrder(page, [c, a, b], 'the dragged chat is first');
+				await expectRest(page);
+				expect((await chatState(page))?.surface === 'new', 'moving a chat does not open it');
+
+				await mark('Escape puts a chat being dragged back');
+				await mouseDrag(page, c, b, () => page.keyboard.press('Escape'));
+				await expectRest(page);
+				await expectOrder(page, [c, a, b], 'Escape moves nothing');
+
+				await mark('Alt+Down moves the focused chat, and it keeps focus');
+				await page.locator(`${CARD(c)} .scard`).focus();
+				await page.keyboard.press('Alt+ArrowDown');
+				await expectOrder(page, [a, c, b], 'Alt+Down moves one place');
+				await page.keyboard.press('Alt+ArrowDown');
+				await expectOrder(page, [a, b, c], 'the row keeps focus, so a second press moves it again');
+				await page.keyboard.press('Alt+ArrowUp');
+				await expectOrder(page, [a, c, b], 'Alt+Up moves it back up');
+				await expectRest(page);
+			},
+			async verify({ page, status }) {
+				const [a, b, c] = page.__chats;
+				// The order holds through a reload.
+				await openApp(page, status);
+				await showChats(page);
+				await page.locator(CARD(a)).waitFor({ timeout: 30_000 });
+				await expectOrder(page, [a, c, b], 'the order after a reload');
+
+				// A plain click still opens the chat.
+				await page.locator(`${CARD(c)} .scard`).click();
+				await waitChat(page, { session: /^s:/ });
+			}
+		},
+		{
+			name: `${mobileShell ? 'native' : 'responsive'}-hold-and-drag`,
+			viewports: ['phone'],
+			setup: (ctx) => setupChats(ctx, 3),
+			async act({ page, mark }) {
+				const [a, b, c] = page.__chats;
+				// Clear of the list's edges, where a drag also scrolls it.
+				await centre(page, b);
+				const pitch = (await middle(page, b)).y - (await middle(page, a)).y;
+
+				await mark('hold the first chat, then drag it below the last');
+				const from = await middle(page, a);
+				await finger(page, from, { hold: HOLD, dy: pitch * 2, beforeLift: () => expectFollows(page, a, from.y + pitch * 2) });
+				await expectOrder(page, [b, c, a], 'the held chat moved to the end');
+				await expectRest(page);
+				const bar = page.getByRole('button', { name: 'Cancel selection' });
+				expect(!(await bar.isVisible()), 'moving a chat does not start selection');
+
+				await mark('a touch the system takes away moves nothing');
+				await finger(page, await middle(page, a), { hold: HOLD, dy: -pitch * 2, cancel: true });
+				await expectRest(page);
+				await expectOrder(page, [b, c, a], 'a cancelled touch moves nothing');
+
+				await mark('hold and let go: selection, as before');
+				await finger(page, await middle(page, b), { hold: HOLD });
+				await bar.waitFor({ timeout: 5_000 });
+				await bar.click();
+				await bar.waitFor({ state: 'hidden' });
+				await expectOrder(page, [b, c, a], 'selecting moves nothing');
+			}
+		},
+		{
+			name: `${mobileShell ? 'native' : 'responsive'}-long-list`,
+			viewports: ['phone'],
+			throttles: ['fast'],
+			setup: (ctx) => setupChats(ctx, 20),
+			async act({ page, mark }) {
+				const ids = page.__chats;
+				const first = ids[0];
+				await centre(page, first);
+
+				await mark('a finger that moves at once scrolls the list and picks nothing up');
+				const before = await listScroll(page);
+				await finger(page, await middle(page, ids[2]), { dy: -160 });
+				await page.waitForTimeout(400);
+				expect(await listScroll(page) > before + 60, `the list scrolled, from ${before} to ${await listScroll(page)}`);
+				await expectOrder(page, ids, 'scrolling moves nothing');
+				await expectRest(page);
+
+				await mark('hold a chat at the bottom edge: the list scrolls under it to the end');
+				await centre(page, first);
+				const from = await middle(page, first);
+				const bottom = await page.evaluate(() => document.querySelector('.sidebar .list').getBoundingClientRect().bottom);
+				await finger(page, from, { hold: HOLD, dy: bottom - 10 - from.y, beforeLift: () => page.waitForTimeout(3000) });
+				await expectOrder(page, [...ids.slice(1), first], 'the chat reached the end of a list longer than the screen');
+				await expectRest(page);
+			}
+		}
+	],
+	allow: [...DEV_INSTANCE_NOISE]
+});

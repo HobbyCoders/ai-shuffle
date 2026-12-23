@@ -54,6 +54,10 @@
 	 * multi-select whose bar offers the same moves in bulk. On desktop the
 	 * same moves sit in each row's hover actions.
 	 *
+	 * A chat in Needs you or Active can be moved among its project's chats:
+	 * drag it with a mouse, hold then drag it on touch, or press Alt and an
+	 * arrow key. The order is kept with the account.
+	 *
 	 * Overlays (More, the filter, Customize) live inside the panel, so on the
 	 * phone they ride with the drawer and on desktop they never cover the chat.
 	 */
@@ -128,7 +132,10 @@
 	import BroadcastDialog, { type BroadcastCandidate } from './sidebar/BroadcastDialog.svelte';
 	import { broadcastDialog, hostBroadcastDialog, openBroadcastDialog, closeBroadcastDialog } from '$lib/stores/broadcast-dialog.svelte';
 	import type { SheetAnchor } from './sidebar/sheet-anchor';
-	import { byStart, placeRows } from './sidebar/lanes';
+	import { byPlace, placeRows } from './sidebar/lanes';
+	import { movedPlaces } from './sidebar/chat-order';
+	import { glideRows, reordered, RowMove } from './sidebar/row-move.svelte';
+	import { sidebarChatPlaces } from '$lib/stores/sidebar-chat-places';
 	import AgentRow from './sidebar/AgentRow.svelte';
 	import { agentRowState } from './sidebar/agent-row';
 	import { ownerAgent } from '$lib/stores/agent.svelte';
@@ -267,6 +274,7 @@
 		if (tickTimer) clearInterval(tickTimer);
 		if (prRefreshTimer) clearTimeout(prRefreshTimer);
 		keepOnly(openChatId);
+		rowMove.destroy();
 		stopObservingResults();
 	});
 
@@ -305,6 +313,7 @@
 		if (layout.current.sidebarCollapsed || ownsPanel) {
 			rowMenu = null;
 			hoveredRowId = null;
+			untrack(() => rowMove.cancel());
 		}
 	});
 
@@ -590,11 +599,11 @@
 	// `ts` is the row's last-activity time, resolved ONCE per row (R2). The
 	// comparator used to call sessionTimestamp() — a `Date` parse — on every
 	// comparison, i.e. O(n log n) date parses per recompute.
-	// `started` is when the chat was started, resolved once the same way. It is
-	// the row's place in Needs you and Active (see sidebar/lanes.ts); `ts` stays
-	// the card's timer and the order of Settled, which is history paged by last
-	// activity.
-	interface CardRow { session: Session; status: SessionCardStatus; openPr: boolean; ts: number; started: number }
+	// `place` is the row's place in Needs you and Active (see sidebar/lanes.ts):
+	// when the chat was started, unless the user moved it. `ts` stays the card's
+	// timer and the order of Settled, which is history paged by last activity.
+	interface CardRow { session: Session; status: SessionCardStatus; openPr: boolean; ts: number; place: number }
+	const movedTo = $derived(new Map($sidebarChatPlaces));
 
 	// Snoozes whose time has passed count as Active at once: the server's wake
 	// lands a moment later and changes nothing on screen. Keyed by a string so
@@ -654,7 +663,7 @@
 						)
 					}),
 					ts: sessionTimestamp(s),
-					started: sessionStartedAt(s)
+					place: movedTo.get(s.id) ?? sessionStartedAt(s)
 				};
 			})
 			.sort((a, b) => b.ts - a.ts)
@@ -689,7 +698,7 @@
 	// if the server still reports a wait.
 	// A snoozed row has its own lane, soonest wake first, until its time passes.
 	// Changing lane is the only way a row in Needs you or Active moves: inside
-	// the lane it sits by when it was started. Between those two it waits while
+	// the lane it sits by when it was started, or where the user put it. Between those two it waits while
 	// the user is interacting with the row. Selection alone keeps retries
 	// steady but must not pin a resolved prompt in Needs you.
 	const laneOf = (r: CardRow) => sidebarGroup(r.status, rowActive(r.session), rowSnoozed(r.session));
@@ -737,7 +746,7 @@
 	const placed = $derived.by(() => {
 		const sessionOf = new Map(rows.map((r) => [r.session.id, r.session]));
 		const heldRowIds = new Set(
-			[hoveredRowId, focusedRowId, rowMenu?.id, snoozePickerRow].filter((id): id is string => !!id)
+			[hoveredRowId, focusedRowId, rowMenu?.id, snoozePickerRow, rowMove.id].filter((id): id is string => !!id)
 		);
 		// Opening a chat clears background attention before its own queues load.
 		// That handoff is not an answer.
@@ -863,7 +872,7 @@
 	// in the lanes' own order.
 	onMount(hostBroadcastDialog);
 	const broadcastCandidates = $derived.by((): BroadcastCandidate[] => {
-		const lane = (key: 'needs' | 'active') => allRows.filter((r) => laneOf(r) === key).sort(byStart);
+		const lane = (key: 'needs' | 'active') => allRows.filter((r) => laneOf(r) === key).sort(byPlace);
 		const state = (r: CardRow, needs: boolean): BroadcastCandidate['state'] =>
 			r.status === 'offline' ? 'offline'
 				: needs ? 'needs'
@@ -1137,8 +1146,76 @@
 			: firstListedRowId
 	);
 
+	// --- moving a row ----------------------------------------------------------
+	const rowMove = new RowMove();
+	/** Read out after a move; the rows themselves only change place. */
+	let moveSaid = $state('');
+
+	/** Put a chat where `ids`, its group's new order, has it. */
+	function saveMove(id: string, ids: string[]) {
+		const row = allRows.find((r) => r.session.id === id);
+		if (!row) return;
+		const key = groupKey(row.session);
+		const listed = new Set(ids);
+		// Its project's other chats too, whether a filter, a lane or a snooze
+		// keeps them out of this group: each has a place to come back to.
+		const peers = allRows.filter((r) =>
+			groupKey(r.session) === key && (listed.has(r.session.id) || rowActive(r.session) || rowSnoozed(r.session))
+		);
+		const at = ids.indexOf(id);
+		const places = movedPlaces(peers, id, { after: ids[at - 1], before: ids[at + 1] });
+		if (!places) return;
+		sidebarChatPlaces.save(places);
+		moveSaid = `${row.session.title?.trim() || 'Untitled'} moved to ${at + 1} of ${ids.length}`;
+	}
+
+	const groupIds = (group: ProjectGroup) => group.rows.map((r) => r.session.id);
+	/** The group a listed row can be moved in: not history, and not alone. */
+	function moveGroup(id: string): string[] | null {
+		if (selecting) return null;
+		for (const group of [...needsYouGroups, ...activeGroups]) {
+			if (group.rows.length > 1 && group.rows.some((r) => r.session.id === id)) return groupIds(group);
+		}
+		return null;
+	}
+
+	function startMove(id: string, event: PointerEvent, startY: number) {
+		const ids = moveGroup(id);
+		if (!ids || !listRef) return;
+		rowMenu = null;
+		rowMove.start({ id, ids, list: listRef, pointerId: event.pointerId, startY, clientY: event.clientY, onDrop: saveMove });
+	}
+
+	// A chat that joins or leaves the group mid-move (it settled, or a new one
+	// started) makes the places being aimed at wrong: let go of the row.
+	$effect(() => {
+		const id = rowMove.id;
+		if (!id) return;
+		const now = moveGroup(id);
+		const then = rowMove.ids;
+		if (!now || now.length !== then.length || now.some((other, i) => other !== then[i])) untrack(() => rowMove.cancel());
+	});
+
+	/** Alt+Up and Alt+Down move the focused row one place. */
+	function moveByKey(event: KeyboardEvent) {
+		if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+		if (event.ctrlKey || event.metaKey || event.shiftKey || rowMove.id) return;
+		if (!listRef || !(event.target instanceof HTMLElement) || !event.target.matches('.scard')) return;
+		const id = rowIdOf(event.target);
+		const ids = id ? moveGroup(id) : null;
+		if (!id || !ids) return;
+		event.preventDefault();
+		const from = ids.indexOf(id);
+		const to = from + (event.key === 'ArrowUp' ? -1 : 1);
+		if (to < 0 || to >= ids.length) return;
+		const row = event.target;
+		void glideRows(listRef, ids, () => saveMove(id, reordered(ids, from, to)), id)
+			.then(() => row.scrollIntoView?.({ block: 'nearest' }));
+	}
+
 	function handleListKeydown(event: KeyboardEvent) {
-		if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+		if (event.altKey) return moveByKey(event);
+		if (event.ctrlKey || event.metaKey || event.shiftKey) return;
 		if (!listRef || !(event.target instanceof HTMLElement)) return;
 		const next = rowKeyTarget(listRef, event.target, event.key);
 		if (!next) return;
@@ -1316,7 +1393,8 @@
 	function handleWindowKeydown(e: KeyboardEvent) {
 		if (e.key !== 'Escape') return;
 		// Innermost first: one Escape closes one layer.
-		if (customizeOpen) customizeOpen = false;
+		if (rowMove.id) rowMove.cancel();
+		else if (customizeOpen) customizeOpen = false;
 		else if (sheet) sheet = null;
 		else if (selecting) cancelSelection();
 		else return;
@@ -1372,7 +1450,7 @@
 <svelte:window onkeydown={handleWindowKeydown} />
 <svelte:document onvisibilitychange={() => (docVisible = document.visibilityState === 'visible')} />
 
-{#snippet card(row: CardRow, compact = false, showProject = false)}
+{#snippet card(row: CardRow, compact = false, showProject = false, movable = false)}
 	<SessionCard
 		session={row.session}
 		status={row.status}
@@ -1389,6 +1467,10 @@
 		selected={selected.has(row.session.id)}
 		onSelectToggle={toggleSelected}
 		onLongPress={startSelecting}
+		movable={movable && !selecting}
+		onMoveStart={startMove}
+		moving={rowMove.id === row.session.id}
+		shift={rowMove.shiftOf(row.session.id)}
 		onOpen={(id: string) => { seeResult(id); onOpenSession(id); }}
 		onSettled={leaveSettledRow}
 		onSnooze={(id) => openSnooze([id], true)}
@@ -1421,7 +1503,7 @@
 			{/if}
 			{#if !folded}
 				{#each group.rows as row (row.session.id)}
-					{@render card(row, compact, !group.label && spansProjects)}
+					{@render card(row, compact, !group.label && spansProjects, lane !== 'settled' && group.rows.length > 1)}
 				{/each}
 			{/if}
 		</div>
@@ -1703,6 +1785,8 @@
 				{/if}
 			{/if}
 		</div>
+
+		<p class="sr-only" aria-live="polite">{moveSaid}</p>
 
 		<SidebarSheet open={sheet === 'filter'} label="Filter chats" {phone} placement="popover" onClose={() => (sheet = null)}>
 			<p class="text-xs text-muted-foreground px-2 py-1">Filters apply to loaded chats only. Search reaches all history.</p>
