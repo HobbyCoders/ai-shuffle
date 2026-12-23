@@ -642,33 +642,43 @@ class TestAccountMerge:
         assert by_id[settings.effective_instance_id]["windows"][0]["utilization"] == 90.0
         assert by_id["dev_peer"]["account_key"] == "acct"
 
-    def test_a_peers_older_five_hour_window_does_not_outlive_the_plan(self, monitor, mock_db):
+    @pytest.mark.parametrize("then", ["nothing", "a used weekly reset", "a restart"])
+    def test_a_peers_older_five_hour_window_does_not_outlive_the_plan(self, monitor, mock_db, then):
         """After an upgrade to a plan without a 5-hour window, a device that has
         not run Claude since still holds a live one. It is not merged back."""
-        now = int(time.time() * 1000)
-        reset = int(time.time()) + 4 * HOUR
-        monitor._windows = [{**_window("seven_day", 76.0, now), "source": usage_limits.SOURCE_CLAUDE_MOD}]
-        monitor._available = True
-        peer = [{**_window("five_hour", 97.0, now - 60_000), "resets_at": reset},
-                _window("seven_day", 79.0, now - 60_000)]
+        now = time.time()
+        old = int(now * 1000) - 60_000
+        with patch.object(monitor, "_current_account_key", return_value="acct"):
+            monitor.apply_mod_report([_mod_window("seven_day", 24.0, int(now) + DAY)], now)
+        if then == "a used weekly reset":
+            monitor.apply_live_event("seven_day", 0.0, None, status="allowed")
+        elif then == "a restart":
+            windows, monitor = monitor._windows, UsageLimitsMonitor()
+            monitor._seed([{"instance_id": "me", "windows": windows, "available": True}], "me")
+        peer = [{**_window("five_hour", 97.0, old), "resets_at": int(now) + 4 * HOUR},
+                _window("seven_day", 79.0, old)]
         snap = _cluster(monitor, {"dev_peer": (peer, "acct")}, "acct")
         assert set(_by_type(snap["accounts"][0]["windows"])) == {"seven_day"}
-        # Measured after that weekly reading, it is news: it is shown.
+        # Measured after that report, it is news: it is shown.
         monitor._cluster_cache = None
-        peer[0]["observed_at"] = now + 1000
+        peer[0]["observed_at"] = int(now * 1000) + 1000
         snap = _cluster(monitor, {"dev_peer": (peer, "acct")}, "acct")
         assert set(_by_type(snap["accounts"][0]["windows"])) == {"seven_day", "five_hour"}
 
-    def test_a_used_reset_is_no_evidence_against_the_five_hour_window(self, monitor, mock_db):
-        """A weekly reset used from a device that never ran Claude writes only
-        the weekly window there; the account's 5-hour window stays."""
-        now = int(time.time() * 1000)
-        monitor.apply_live_event("seven_day", 0.0, None, source=usage_limits.SOURCE_RESET)
-        peer = [_window("five_hour", 40.0, now - 60_000), _window("seven_day", 5.0, now - 60_000)]
+    @pytest.mark.parametrize("weekly_only", [
+        # A weekly reset used on a device that never ran Claude, or an older
+        # CLI's single-window event.
+        lambda m: m.apply_live_event("seven_day", 0.0, None, status="allowed"),
+        # A full report for the account this device was signed in to before.
+        lambda m: m.apply_mod_report([_mod_window("seven_day", 24.0)], time.time()),
+    ])
+    def test_the_five_hour_window_stays_without_a_report_against_it(self, monitor, mock_db, weekly_only):
+        with patch.object(monitor, "_current_account_key", return_value="previous"):
+            weekly_only(monitor)
+        old = int(time.time() * 1000) - 60_000
+        peer = [_window("five_hour", 40.0, old), _window("seven_day", 5.0, old)]
         snap = _cluster(monitor, {"dev_peer": (peer, "acct")}, "acct")
-        merged = _by_type(snap["accounts"][0]["windows"])
-        assert merged["five_hour"]["utilization"] == 40.0
-        assert merged["seven_day"]["utilization"] == 100.0
+        assert _by_type(snap["accounts"][0]["windows"])["five_hour"]["utilization"] == 40.0
 
     def test_different_accounts_stay_separate(self, monitor, mock_db):
         now = int(time.time() * 1000)

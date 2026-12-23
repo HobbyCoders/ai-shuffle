@@ -86,8 +86,10 @@ NETWORK_COLLECTION = "usage_snapshots"
 # Each window's ``source``: the route that last reported it.
 SOURCE_CLI_STREAM = "cli_stream"
 SOURCE_CLAUDE_MOD = "claude_mod"
-# A window refilled because the owner used a Claude reset, not a CLI reading.
-SOURCE_RESET = "reset"
+# On the weekly window: when a full report last had no 5-hour window beside it,
+# and for which account (``account_key_for``). Kept when the weekly reading is
+# replaced by a single-window event or a used reset, which say nothing on it.
+NO_FIVE_HOUR = "no_five_hour"
 
 # Domain prefix hashed with the account identity (``account_key_for``).
 _ACCOUNT_KEY_DOMAIN = "ai-shuffle:claude-usage-account:v1:"
@@ -125,19 +127,17 @@ def _observed_stamp(window: Dict[str, Any]) -> float:
     return float(seen)
 
 
-def _without_five_hour_since(windows: List[Any]) -> float:
-    """When a device's CLI last reported the weekly window and no 5-hour one.
+def _no_five_hour_since(windows: List[Any], account_key: str) -> float:
+    """When a device last had a full report of this account without a 5-hour window.
 
-    The CLI reports both together on a plan that has both, so this dates the
-    plan having no 5-hour window. -1.0 when the windows do not say so.
+    -1.0 when it never did, or did only for another account (a sign-in switch
+    leaves the old account's windows in place until the next report).
     """
-    by_type = {w.get("type"): w for w in windows if isinstance(w, dict)}
-    weekly = by_type.get("seven_day")
-    if weekly is None or "five_hour" in by_type or weekly.get("source") not in (
-        SOURCE_CLI_STREAM, SOURCE_CLAUDE_MOD,
-    ):
-        return -1.0
-    return _observed_stamp(weekly)
+    for w in windows:
+        noted = w.get(NO_FIVE_HOUR) if isinstance(w, dict) and w.get("type") == "seven_day" else None
+        if isinstance(noted, dict) and noted.get("account_key") == account_key:
+            return _observed_stamp(noted)
+    return -1.0
 
 
 def merge_account_snapshots(snapshots: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -146,8 +146,8 @@ def merge_account_snapshots(snapshots: List[Dict[str, Any]]) -> List[Dict[str, A
     Window by window, the reading with the newest ``observed_at`` wins, and the
     window names the device that reported it (``instance_id``, ``device_id``,
     ``device_name``). A 5-hour window older than another member's report of a
-    plan without one is dropped (``_without_five_hour_since``). Entries without
-    an ``account_key``, or with a key no other entry shares, are left out: they
+    plan without one is dropped (``_no_five_hour_since``). Entries without an
+    ``account_key``, or with a key no other entry shares, are left out: they
     stay the separate per-device buckets.
     """
     groups: Dict[str, List[Dict[str, Any]]] = {}
@@ -176,7 +176,7 @@ def merge_account_snapshots(snapshots: List[Dict[str, Any]]) -> List[Dict[str, A
                 })
         five_hour = best.get("five_hour")
         if five_hour is not None and five_hour[0] < max(
-            _without_five_hour_since(m.get("windows") or []) for m in members
+            _no_five_hour_since(m.get("windows") or [], key) for m in members
         ):
             del best["five_hour"]
         fetched = [m["fetched_at"] for m in members
@@ -606,7 +606,6 @@ class UsageLimitsMonitor:
         utilization: Optional[float],
         resets_at: Optional[str],
         status: Optional[str] = None,
-        source: str = SOURCE_CLI_STREAM,
     ) -> Optional[Dict[str, Any]]:
         """Refine a single window from a live CLI ``rate_limit`` event (in-memory).
 
@@ -643,7 +642,7 @@ class UsageLimitsMonitor:
         # Each event observes one window; ``observed_at`` (epoch ms) lets
         # clients tell a fresh window from one last reported long ago.
         updated = {"type": rate_limit_type, "utilization": util, "resets_at": resets_at,
-                   "observed_at": int(now * 1000), "source": source}
+                   "observed_at": int(now * 1000), "source": SOURCE_CLI_STREAM}
         replaced = False
         changed = True
         for i, w in enumerate(self._windows):
@@ -651,6 +650,8 @@ class UsageLimitsMonitor:
                 # Compare against the last-applied (= last-persisted) reading.
                 if w.get("utilization") == util and w.get("resets_at") == resets_at:
                     changed = False
+                if NO_FIVE_HOUR in w:
+                    updated[NO_FIVE_HOUR] = w[NO_FIVE_HOUR]
                 self._windows[i] = updated
                 replaced = True
                 break
@@ -731,6 +732,9 @@ class UsageLimitsMonitor:
             return None
         reported = {w.get("kind") for w in windows if isinstance(w, dict)}
         if "seven_day" in applied and "five_hour" not in reported:
+            weekly = next(w for w in self._windows if w.get("type") == "seven_day")
+            weekly[NO_FIVE_HOUR] = {"observed_at": observed_ms,
+                                    "account_key": self._current_account_key(probe=False)}
             kept = [w for w in self._windows
                     if w.get("type") != "five_hour" or _observed_stamp(w) > observed_ms]
             if len(kept) != len(self._windows):
@@ -761,6 +765,7 @@ class UsageLimitsMonitor:
         events (``apply_live_event_and_broadcast``).
         """
         await run_sync(self._seed_from_db)
+        await run_sync(self._current_account_key, True)  # the report names its account
         snapshot = self.apply_mod_report(windows, observed_at)
         due, self._mod_persist_due = self._mod_persist_due, False
         if snapshot is None and not due:
@@ -793,7 +798,6 @@ class UsageLimitsMonitor:
         utilization: Optional[float],
         resets_at: Optional[str],
         status: Optional[str] = None,
-        source: str = SOURCE_CLI_STREAM,
     ) -> None:
         """Apply a live event and, if it changed anything, broadcast the update.
 
@@ -810,7 +814,7 @@ class UsageLimitsMonitor:
         # otherwise persist only its own windows over the stored ones (the
         # weekly Fable reading among them), and they vanish from every client.
         await run_sync(self._seed_from_db)
-        snapshot = self.apply_live_event(rate_limit_type, utilization, resets_at, status=status, source=source)
+        snapshot = self.apply_live_event(rate_limit_type, utilization, resets_at, status=status)
         if snapshot is not None:
             # Persist (so peers see the live change) then broadcast the enriched
             # cluster shape. Both touch the DB — offload off the event loop.
@@ -885,7 +889,7 @@ class UsageLimitsMonitor:
                 at = resets_at[window_type]
             else:
                 at = None if window_type == "five_hour" else current.get("resets_at")
-            await self.apply_live_event_and_broadcast(window_type, 0.0, at, status="allowed", source=SOURCE_RESET)
+            await self.apply_live_event_and_broadcast(window_type, 0.0, at, status="allowed")
 
     async def peer_changed_and_broadcast(self) -> None:
         """A network peer's usage row landed here: show it on every open client."""

@@ -281,8 +281,7 @@ async def test_reset_refills_only_windows_on_screen(monkeypatch):
     ]
     applied = []
 
-    async def _apply(window_type, used, resets_at, status=None, source=None):
-        assert source == "reset"
+    async def _apply(window_type, used, resets_at, status=None):
         applied.append((window_type, used, resets_at, status))
 
     monkeypatch.setattr(monitor, "apply_live_event_and_broadcast", _apply)
@@ -317,8 +316,7 @@ async def test_reset_refills_a_window_only_another_device_reported(monkeypatch):
     ])
     applied = []
 
-    async def _apply(window_type, used, resets_at, status=None, source=None):
-        assert source == "reset"
+    async def _apply(window_type, used, resets_at, status=None):
         applied.append((window_type, used, resets_at, status))
 
     monkeypatch.setattr(monitor, "apply_live_event_and_broadcast", _apply)

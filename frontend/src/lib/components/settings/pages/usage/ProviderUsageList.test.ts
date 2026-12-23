@@ -329,6 +329,9 @@ it('Claude plan windows are the newest reading of the account, as in the usage p
 	await waitFor(() => expect(shown()).toBe('24'));
 	rateLimit.applySnapshot(snapshot(2, weekly(70, 3000)));
 	await waitFor(() => expect(shown()).toBe('30'));
+	// Past its reset the window has refilled, as the panel says, with no new report.
+	rateLimit.applySnapshot(snapshot(3, { ...weekly(70, 4000), resets_at: String(Math.floor(Date.now() / 1000) - 1) }));
+	await waitFor(() => expect(shown()).toBe('0'));
 });
 
 it('the Claude subscription lists its resets, and Use names the account it spends', async () => {
