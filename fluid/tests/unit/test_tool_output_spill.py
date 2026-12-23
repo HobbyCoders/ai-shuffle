@@ -113,6 +113,38 @@ def test_the_cut_range_includes_a_line_whose_start_was_cut(tmp_path) -> None:
     assert "[cut lines 1-1 of 1, " in out
 
 
+_URL = "pg://bob:ExampleCase@db/app"
+_ROWS = "r" * 500 + "\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "moved", "span"),
+    [
+        # The head ends in line 1; the tail starts inside line 3, or at line 4.
+        ("q" * 3986 + f" {_URL}\n{_ROWS}" + "s" * 9000 + "\n", "head", "1-3 of 3"),
+        ("q" * 3986 + f" {_URL}\n{_ROWS}" + "s" * 900 + "\n" + "t" * 7900 + "\n", "head", "1-3 of 4"),
+        # The head ends in line 2.
+        ("p\n" + "q" * 3984 + f" {_URL}\n{_ROWS}" + "s" * 9000 + "\n", "head", "2-4 of 4"),
+        ("q" * 4500 + f"\n{_ROWS}" + "r" * 500 + f" {_URL} " + "s" * 7990 + "\n", "tail", "1-3 of 3"),
+        ("q" * 3986 + f" {_URL}\n{_ROWS}" + "r" * 500 + f" {_URL} " + "s" * 7990 + "\n", "both", "1-3 of 3"),
+        ("q" * 3986 + f" {_URL} " + "s" * 9000, "head", "1-1 of 1"),
+        ("q" * 5000 + f" {_URL} " + "s" * 7990, "tail", "1-1 of 1"),
+        ("q" * 3986 + f" {_URL} " + "r" * 500 + f" {_URL} " + "s" * 7990, "both", "1-1 of 1"),
+        # Nothing moved: the numbers are the ones always given.
+        ("q" * 4500 + f"\n{_ROWS}" + "s" * 9000 + "\n", "", "1-2 of 3"),
+        ("q" * 4500 + f" {_URL} " + "s" * 9000, "", ""),
+    ],
+)
+def test_the_cut_range_when_a_boundary_moved(tmp_path, text, moved, span) -> None:
+    out = spill.cut(text, 12_000, ctx=_ctx(tmp_path), tool="Bash")
+    head, marker, tail = re.fullmatch(r"(.*)\n\.\.\. (\[cut .*?\]) \.\.\.\n(.*)", out, re.DOTALL).groups()
+    assert text.startswith(head) and text.endswith(tail)
+    assert head.endswith("pg://bob:") is (moved in ("head", "both"))
+    assert tail.startswith("@db/app") is (moved in ("tail", "both"))
+    dropped = f"{len(text) - len(head) - len(tail):,} chars"
+    assert marker.startswith(f"[cut lines {span}, {dropped} " if span else f"[cut {dropped} ")
+
+
 def test_same_output_maps_to_the_same_file(tmp_path) -> None:
     ctx = _ctx(tmp_path)
     text = "x" * 50_000
