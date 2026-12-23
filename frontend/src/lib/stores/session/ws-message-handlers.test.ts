@@ -66,7 +66,7 @@ import { pendingQueue } from './pending-queue';
 import { composerSuggestion } from './composer-suggestion';
 import { markQuestionSent, sentQuestions } from './sent-questions';
 import { get } from 'svelte/store';
-import { rateLimit } from '../rate-limit';
+import { rateLimit, resolveBucket } from '../rate-limit';
 import { sessionEphemeralCache } from '../session-cache';
 import { noteSentEffortPin } from './sent-effort-pin';
 import { __resetWatchChats, chatAnswer, watchChats } from '../watch-chats';
@@ -235,6 +235,30 @@ describe('ws-message-handlers', () => {
 	});
 
 	describe('usage_snapshot frames', () => {
+		it('keep the reading merged across devices on one Claude account', () => {
+			rateLimit.__resetForTests();
+			const weekly = (utilization: number, observed_at: number) => ({
+				type: 'seven_day', utilization, resets_at: null, observed_at,
+			});
+			try {
+				handlers.handleMessage({
+					type: 'usage_snapshot', windows: [weekly(79, 1000)], fetched_at: 1, available: true,
+					snapshots: [
+						{ instance_id: 'here', available: true, account_key: 'acct', windows: [weekly(79, 1000)] },
+						{ instance_id: 'peer', available: true, account_key: 'acct', windows: [weekly(76, 2000)] },
+					],
+					accounts: [{
+						account_key: 'acct', instance_ids: ['here', 'peer'], available: true,
+						windows: [{ ...weekly(76, 2000), instance_id: 'peer' }],
+					}],
+					self_instance_id: 'here',
+				});
+				expect(resolveBucket(rateLimit.current, null)?.windows.seven_day.utilization).toBe(76);
+			} finally {
+				rateLimit.__resetForTests();
+			}
+		});
+
 		it('keep self_networked, including false, after a REST snapshot set it', () => {
 			rateLimit.__resetForTests();
 			const frame = (extra: Record<string, unknown>) => ({

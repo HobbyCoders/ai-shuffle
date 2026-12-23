@@ -818,6 +818,32 @@ async def _codex_usage_get(
     return body, resp.status_code
 
 
+async def read_subscription_now(
+    codex: bool, access_token: str, account_id: Optional[str], *, client: httpx.AsyncClient,
+) -> Tuple[List[Dict[str, Any]], int]:
+    """``(windows, HTTP status)`` of a ChatGPT or SuperGrok subscription, read
+    now with exactly this credential and stored nowhere.
+
+    Outside the polling budget, like the reset-credit calls it is made with: it
+    runs once or twice when an agent asks to spend one of the owner's resets
+    (``app.core.agent_usage_reset``), which must not rest on a stored reading.
+    """
+    source, url, headers, timeout = (
+        ("codex_usage", codex_usage.USAGE_URL, codex_usage.usage_headers(access_token, account_id),
+         codex_usage.USAGE_TIMEOUT) if codex
+        else ("grok_subscription", GROK_BILLING_URL, _grok_request_headers(access_token), _REQUEST_TIMEOUT_SECONDS))
+    usage_sources.endpoint_for(source, url)
+    resp = await client.get(url, headers=headers, timeout=timeout, follow_redirects=False)
+    if resp.status_code != 200:
+        return [], resp.status_code
+    body = resp.json()
+    try:
+        usage = codex_usage.normalize_usage(body) if codex else normalize_grok_billing(body)
+    except codex_usage.CodexUsageError as exc:
+        raise ValueError("unreadable usage") from exc
+    return usage.windows, 200
+
+
 async def _maybe_refresh_codex_on_401(provider_id: str, stale_access: str) -> bool:
     """Refresh the Codex token once after a usage 401. Never raises."""
     try:

@@ -18,7 +18,6 @@ import {
 	type ModelProvider
 } from '$lib/api/model-providers';
 import { providers } from '$lib/stores/providers.svelte';
-import { rateLimit } from '$lib/stores/rate-limit';
 import { randomUUID } from '$lib/utils/id';
 
 export const GROK_DEFAULT_DESCRIPTION =
@@ -148,12 +147,6 @@ export class BankedResets {
 		return 'This banked reset was already used.';
 	}
 
-	/** The server marked the reset windows refilled: show them here and in the usage panel. */
-	async #reloadUsage(): Promise<void> {
-		const usage = await providers.loadUsage();
-		if (usage) rateLimit.applySnapshot(usage);
-	}
-
 	/** Spend a credit. The idempotency key of a failed attempt is reused. */
 	async consume(creditId: string): Promise<void> {
 		if (this.consumeActive) return;
@@ -177,7 +170,8 @@ export class BankedResets {
 			this.armedCreditId = null;
 			this.#pendingAttempt = null;
 			this.consumingCreditId = null;
-			await Promise.all([this.refresh(), result.outcome === 'reset' ? this.#reloadUsage() : undefined]);
+			// After a reset the server marked the windows refilled: show them here and in the usage panel.
+			await Promise.all([this.refresh(), result.outcome === 'reset' ? providers.loadUsage() : undefined]);
 		} catch (error) {
 			this.consumeError = getErrorMessage(error);
 			this.liveMessage = `The banked reset could not be used. ${this.consumeError}`;

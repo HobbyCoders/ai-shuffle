@@ -164,13 +164,20 @@ async def test_status_reads_both_programs():
     def handler(request):
         seen.append(request)
         if "cedar_ember=1" in str(request.url):
-            return httpx.Response(200, json={"cedar_ember": {"eligible": True, "grants": [_grant()]}})
+            return httpx.Response(200, json={
+                "cedar_ember": {"eligible": True, "grants": [_grant()]},
+                "five_hour": None, "seven_day": {"utilization": 26.0},
+                "limits": [
+                    {"kind": "weekly_all", "group": "weekly", "percent": 26, "scope": None},
+                    {"kind": "weekly_scoped", "group": "weekly", "percent": 20, "scope_key": "fable",
+                     "scope": {"model": {"id": None, "display_name": "Fable"}, "surface": None}}]})
         return httpx.Response(200, json={"juniper_tide": {"eligible": True, "available": True}})
 
     async with _client(handler) as client:
         out = await crr.get_status("tok", "2.1.287", client=client)
     assert out["weekly"]["grants"][0]["id"] == "launch_2026"
     assert out["session"]["available"] is True
+    assert out["used_percent"] == {"seven_day": 26.0, "seven_day_overage_included": 20.0}
     assert {r.url.host for r in seen} == {"api.anthropic.com"}
     for r in seen:
         assert r.headers["authorization"] == "Bearer tok"

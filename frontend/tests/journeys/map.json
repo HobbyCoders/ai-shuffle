@@ -122,7 +122,7 @@
 			]
 		},
 		{
-			"why": "Control computer explains the call scope; the secondary single-window option waits for a local pin and lets Settings decline but never approve input",
+			"why": "Computer use is the one screen-control row and explains the call scope; the secondary single-window option waits for a local pin and lets Settings decline but never approve input",
 			"journeys": ["settings-live"],
 			"globs": [
 				"frontend/tests/journeys/settings-live.journey.mjs",
@@ -253,6 +253,19 @@
 				"app/core/session_snooze.py",
 				"app/network/session_active.py",
 				"app/api/sessions_helpers.py"
+			]
+		},
+		{
+			"why": "putting the sidebar's chats in an order of your own: mouse drag, Alt and an arrow key, and hold then drag on touch, without opening, selecting or scrolling instead",
+			"journeys": ["sidebar-move"],
+			"globs": [
+				"frontend/tests/journeys/sidebar-move.journey.mjs",
+				"frontend/src/lib/components/layout/Sidebar.svelte",
+				"frontend/src/lib/components/layout/SessionCard*",
+				"frontend/src/lib/components/layout/sidebar/chat-order*",
+				"frontend/src/lib/components/layout/sidebar/lanes*",
+				"frontend/src/lib/components/layout/sidebar/row-move*",
+				"frontend/src/lib/stores/sidebar-chat-places*"
 			]
 		},
 		{
@@ -809,6 +822,20 @@
 				"fluid/fluid/engine/delegated_proto.py",
 				"fluid/fluid/engine/claude_mod_compaction.py",
 				"fluid/fluid/engine/claude_mod/**"
+			]
+		},
+		{
+			"why": "Claude plan windows: the CLI's usage reports, the monitor that keeps and merges them, and the usage panel and Settings > Usage that draw them",
+			"journeys": ["claude-plan-usage"],
+			"globs": [
+				"frontend/tests/journeys/claude-plan-usage.journey.mjs",
+				"app/core/usage_limits.py",
+				"app/api/usage.py",
+				"fluid/fluid/engine/claude_mod_usage.py",
+				"scripts/devloop/fake_claude/cli.py",
+				"frontend/src/lib/stores/rate-limit.ts",
+				"frontend/src/lib/components/chat/ContextUsageBar.svelte",
+				"frontend/src/lib/components/settings/pages/usage/ClaudeUsage.svelte"
 			]
 		},
 		{

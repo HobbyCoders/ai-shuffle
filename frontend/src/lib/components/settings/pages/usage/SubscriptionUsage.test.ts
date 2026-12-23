@@ -15,7 +15,6 @@ const mocks = vi.hoisted(() => ({
 	consumeGrok: vi.fn(),
 	refreshProviders: vi.fn(),
 	loadUsage: vi.fn(),
-	applySnapshot: vi.fn(),
 	randomUUID: vi.fn()
 }));
 
@@ -28,10 +27,6 @@ vi.mock('$lib/api/model-providers', async (importOriginal) => ({
 }));
 vi.mock('$lib/stores/providers.svelte', () => ({
 	providers: { current: { usage: null }, refreshProviders: mocks.refreshProviders, loadUsage: mocks.loadUsage }
-}));
-vi.mock('$lib/stores/rate-limit', async (importOriginal) => ({
-	...(await importOriginal<typeof import('$lib/stores/rate-limit')>()),
-	rateLimit: { applySnapshot: mocks.applySnapshot }
 }));
 
 import SubscriptionUsage from './SubscriptionUsage.svelte';
@@ -175,7 +170,6 @@ describe('Use', () => {
 		const banked = new BankedResets(() => chatgptRow());
 		await banked.consume('credit-1');
 		expect(mocks.loadUsage).toHaveBeenCalledOnce();
-		expect(mocks.applySnapshot).not.toHaveBeenCalled();
 		expect(banked.outcomeMessage).toBe('1 eligible Codex window was reset.');
 	});
 
@@ -213,7 +207,7 @@ describe('Grok', () => {
 		await waitFor(() => expect(getByText('1 eligible Grok weekly usage window was reset.')).toBeTruthy());
 		expect(mocks.consumeGrok).toHaveBeenCalledWith('grok-1', { credit_id: 'credit-1', idempotency_key: 'uuid-1' });
 		expect(mocks.consume).not.toHaveBeenCalled();
-		await waitFor(() => expect(mocks.applySnapshot).toHaveBeenCalledWith(USAGE));
+		await waitFor(() => expect(mocks.loadUsage).toHaveBeenCalledOnce());
 	});
 
 	it('does not offer Use on a Codex-typed credit for a Grok account', async () => {
