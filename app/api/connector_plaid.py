@@ -84,7 +84,11 @@ async def start(request: Request, token: str = Depends(require_admin)):
         config = await run_sync(app_config)
         if not config:
             raise ValueError("An administrator must configure Plaid first")
-        validate_redirect(config["redirect_uri"], request_origin(request))
+        # The saved app is shared by every address AI Shuffle is opened at (and
+        # by paired workers): Plaid returns to the one this was started from.
+        origin = request_origin(request)
+        redirect_uri = origin + "/plaid-link" if origin else ""
+        validate_redirect(redirect_uri, origin)
         await run_sync(require_installed, "plaid")
         now = time.monotonic()
         for key in list(_pending):
@@ -98,7 +102,7 @@ async def start(request: Request, token: str = Depends(require_admin)):
         try:
             result = await plaid_request(config, "/link/token/create", user={"client_user_id": flow_id},
                 client_name="AI Shuffle", products=["transactions"], country_codes=config["country_codes"],
-                language="en", redirect_uri=config["redirect_uri"])
+                language="en", redirect_uri=redirect_uri)
         except Exception:
             _pending.pop(flow_id, None)
             raise

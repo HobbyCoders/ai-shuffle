@@ -21,6 +21,7 @@ def client(monkeypatch):
     app.include_router(oauth.router, prefix="/api/v1/connectors")
     app.dependency_overrides[require_admin] = lambda: "test-admin"
     oauth._pending.clear()
+    oauth._results.clear()
     from cryptography.fernet import Fernet
     monkeypatch.setattr(oauth.encryption, "_encryption_key", Fernet.generate_key())
     monkeypatch.setattr(packages, "require_installed", lambda kind: packages.package_id(kind))
@@ -141,6 +142,7 @@ def listeners(client, monkeypatch):
             await ingress(scope, receive, send)
         return TestClient(asgi, base_url=base_url, headers={"x-forwarded-proto": "https"})
 
+    open_as.app = client.app
     return open_as
 
 
@@ -227,6 +229,140 @@ def test_loopback_http_still_works(listeners):
         started = local.post("/api/v1/connectors/oauth/google/start", json={})
         assert started.status_code == 200, started.text
         assert "secure" not in _binding_cookie(started)[1]
+
+
+def test_one_client_signs_in_from_every_address_this_worker_is_opened_at(listeners):
+    """The saved client is shared by paired workers and by every address they
+    are opened at. Saving it at one address must not break the others: each
+    sign-in returns to the address it was started from."""
+    with listeners("http://127.0.0.1:8000") as local:
+        assert _save(local, "http://127.0.0.1:8000" + oauth.CALLBACK).status_code == 200
+    with listeners("http://worker-1.example.test", tunnel=True) as tunnel:
+        status = tunnel.get("/api/v1/connectors/oauth/google/status").json()
+        assert status["configured"] and status["redirect_uri"] == TUNNEL + oauth.CALLBACK
+        started = tunnel.post("/api/v1/connectors/oauth/google/start", json={})
+        assert started.status_code == 200, started.text
+        query = parse_qs(urlsplit(started.json()["authorization_url"]).query)
+        assert query["redirect_uri"] == [TUNNEL + oauth.CALLBACK]
+    # Plain http off this computer: Google would refuse it, so no address is
+    # offered to register and the sign-in says where to open the app instead.
+    with listeners("http://worker-1.example.test", peer="192.0.2.10") as lan:
+        assert lan.get("/api/v1/connectors/oauth/google/status").json()["redirect_uri"] == ""
+        refused = lan.post("/api/v1/connectors/oauth/google/start", json={})
+        assert refused.status_code == 400 and "HTTPS address" in refused.json()["detail"]
+
+
+def test_a_redirect_address_fixed_by_the_environment_still_wins(listeners, monkeypatch):
+    monkeypatch.setenv("SHUFFLE_GOOGLE_CLIENT_ID", "env-client")
+    monkeypatch.setenv("SHUFFLE_GOOGLE_CLIENT_SECRET", "env-secret")
+    monkeypatch.setenv("SHUFFLE_GOOGLE_REDIRECT_URI", TUNNEL + oauth.CALLBACK)
+    with listeners("http://localhost:8000") as local:
+        assert local.post("/api/v1/connectors/oauth/google/start", json={}).status_code == 400
+    with listeners("http://worker-1.example.test", tunnel=True) as tunnel:
+        assert tunnel.post("/api/v1/connectors/oauth/google/start", json={}).status_code == 200
+
+
+LISTENER = "a" * 64
+RESULT = "/api/v1/connectors/oauth/google/result"
+
+
+@pytest.fixture
+def desktop(listeners, monkeypatch):
+    """The desktop app's worker behind its listener gate: ``window()`` sends
+    the app's per-launch token, ``browser()`` is the system browser (none)."""
+    from app.core import desktop_listener
+    from app.middleware.desktop_listener import DesktopListenerGate
+
+    credentials = {"client_id": "client", "client_secret": "secret", "refresh_token": "refresh-secret",
+                   "email_address": "person@example.com", "oauth_managed": True}
+    monkeypatch.setattr(oauth, "_credentials", AsyncMock(return_value=credentials))
+    desktop_listener.configure(LISTENER)
+    gate = DesktopListenerGate(listeners.app)
+
+    class Desktop:
+        def _open(self, headers, base_url="http://127.0.0.1:8000"):
+            async def asgi(scope, receive, send):
+                if scope["type"] == "http":
+                    scope = {**scope, "client": ("127.0.0.1", 50000), "shuffle.ingress": "local",
+                             "shuffle.forwarded_https": False}
+                await gate(scope, receive, send)
+            return TestClient(asgi, base_url=base_url, headers=headers, follow_redirects=False)
+
+        def window(self):
+            return self._open({desktop_listener.HEADER: LISTENER})
+
+        def browser(self, base_url="http://127.0.0.1:8000"):
+            return self._open({}, base_url)
+
+        def begin(self):
+            """(flow id, the one-time link shown in the app's sign-in window)"""
+            window = self.window()
+            assert _save(window, "http://127.0.0.1:8000" + oauth.CALLBACK).status_code == 200
+            started = window.post("/api/v1/connectors/oauth/google/start", json={"name": "Mail"})
+            assert started.status_code == 200, started.text
+            # Google refuses embedded browsers: the app's own window never goes there.
+            page_url = started.json()["authorization_url"]
+            assert page_url.startswith("/api/") and "set-cookie" not in started.headers
+            page = window.get(page_url)
+            assert page.status_code == 200 and "accounts.google.com" not in page.text
+            link = page.text.split('href="', 1)[1].split('"', 1)[0].replace("&amp;", "&")
+            assert link.startswith(oauth.HANDOFF + "?ticket=") and 'target="_blank"' in page.text
+            return started.json()["flow_id"], link
+
+    yield Desktop()
+    desktop_listener.configure(None)
+
+
+def test_desktop_app_signs_in_through_the_system_browser(desktop):
+    flow, link = desktop.begin()
+    window, browser = desktop.window(), desktop.browser()
+    assert window.get(RESULT, params={"state": flow}).json() == {"result": None}
+    # Inside the app the link is refused, and keeps working for the browser.
+    assert window.get(link).status_code == 409
+    # Another loopback name is another origin: refused without spending it.
+    assert desktop.browser("http://localhost:8000").get(link).status_code == 400
+
+    redeemed = browser.get(link)
+    assert redeemed.status_code == 303
+    target = urlsplit(redeemed.headers["location"])
+    assert target.netloc == "accounts.google.com"
+    query = parse_qs(target.query)
+    assert query["redirect_uri"] == ["http://127.0.0.1:8000" + oauth.CALLBACK] and query["state"] == [flow]
+    assert browser.get(link).status_code == 400  # once
+
+    # Another browser on this computer cannot finish it, and does not burn it.
+    assert desktop.browser().get(oauth.CALLBACK, params={"state": flow, "code": "x"}).status_code == 400
+    done = browser.get(oauth.CALLBACK, params={"state": flow, "code": "one-time-code"})
+    assert done.status_code == 200 and "Google account connected" in done.text
+    assert 'href="/"' not in done.text  # the desktop worker would refuse this browser
+    (row,) = database.get_all_connectors()
+    assert row["name"] == "Mail"
+    # The app's window learns the outcome; the browser cannot read it.
+    message = window.get(RESULT, params={"state": flow}).json()["result"]
+    assert message == {"type": "connector-oauth", "flow_id": flow, "connector_id": row["id"], "error": None}
+    assert browser.get(RESULT, params={"state": flow}).status_code == 403
+
+
+def test_desktop_app_hears_about_a_cancelled_and_an_expired_sign_in(desktop):
+    flow, link = desktop.begin()
+    browser = desktop.browser()
+    browser.get(link)
+    browser.get(oauth.CALLBACK, params={"state": flow, "error": "access_denied"})
+    assert "cancelled" in desktop.window().get(RESULT, params={"state": flow}).json()["result"]["error"]
+    assert not database.get_all_connectors()
+
+    flow, link = desktop.begin()
+    oauth._pending[flow]["expires"] = 0
+    assert desktop.browser().get(link).status_code == 400
+    assert "expired" in desktop.window().get(RESULT, params={"state": flow}).json()["result"]["error"]
+
+
+def test_a_desktop_flow_nobody_opened_in_a_browser_cannot_finish(desktop):
+    flow, _ = desktop.begin()
+    window = desktop.window()
+    window.cookies.set("gmail_oauth_" + flow[:16], "guessed", path=oauth.CALLBACK)
+    assert window.get(oauth.CALLBACK, params={"state": flow, "code": "x"}).status_code == 400
+    assert not database.get_all_connectors()
 
 
 @pytest.mark.asyncio

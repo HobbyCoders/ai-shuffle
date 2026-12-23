@@ -65,6 +65,7 @@
 	{#if status?.configured}
 		<p>Connect your own Gmail account—not a bot. Agents can use Gmail tools when you ask; connecting does not start email chats or auto-replies. Google will ask you to allow reading, composing, sending, and organizing email. AI Shuffle keeps your account credentials encrypted on this installation.</p>
 		<ActionButton variant="primary" disabled={busy} onclick={connect}>{busy ? 'Waiting for Google…' : connectorId ? 'Reconnect with Google' : 'Connect with Google'}</ActionButton>
+		{#if status.redirect_uri}<p>If Google says <code>redirect_uri_mismatch</code>, add this address to your Google client's authorized redirect URIs: <code>{status.redirect_uri}</code></p>{/if}
 	{:else if status}
 		<p>Google sign-in needs a one-time administrator setup for this installation. After that, accounts connect through Google without copying tokens.</p>
 	{:else}<p role="status">Loading Google sign-in…</p>{/if}
@@ -75,7 +76,7 @@
 			<label>Google client ID<input autocomplete="off" bind:value={clientId} /></label>
 			<label>Google client secret<input type="password" autocomplete="new-password" bind:value={clientSecret} /></label>
 			<label>Authorized redirect URI<input readonly value={redirectUri} /></label>
-			<p>Register this exact URI with Google. Use localhost or HTTPS. Saving replaces the Google app settings for this installation; existing connected accounts retain their credentials.</p>
+			<p>Register this exact URI with Google. Each address you open AI Shuffle at has its own, so register one for each. Use localhost or HTTPS. Saving replaces the Google app settings for this installation; existing connected accounts retain their credentials.</p>
 			<ActionButton disabled={busy || !clientId || !clientSecret} onclick={saveApp}>Save Google app settings</ActionButton>
 		{/if}
 	{:else if status?.environment_managed}<p>Google app settings are managed by this host's environment.</p>{/if}
@@ -88,4 +89,5 @@
 	label { display: grid; gap: .3rem; }
 	input { min-width: 0; width: 100%; padding: .5rem; border: 1px solid var(--border); border-radius: .35rem; background: var(--input); }
 	a { text-decoration: underline; }
+	code { overflow-wrap: anywhere; color: var(--foreground); }
 </style>
