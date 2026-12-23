@@ -478,8 +478,9 @@ EDIT_TOOLS = {
     "generateWithReference": ("reference_images", ("IMAGE_EDIT_MODEL", "IMAGE_MODEL"), "fal-ai/flux-pro/kontext",
                               "IMAGE_EDIT_MODEL_PARAMS", (), "image editing"),
     "imageToVideo": ("image_path", ("I2V_MODEL", "VIDEO_MODEL"), "fal-ai/kling-video/o3/pro/image-to-video", "I2V_MODEL_PARAMS",
-                     ("duration", "aspect_ratio"), "image to video"),
-    "extendVideo": ("video_path", ("VIDEO_MODEL",), "fal-ai/kling-video/o3/standard/extend", None, (), None),
+                     ("duration", "aspect_ratio", "negative_prompt"), "image to video"),
+    "extendVideo": ("video_path", ("VIDEO_MODEL",), "fal-ai/kling-video/o3/standard/extend", None,
+                    ("negative_prompt",), None),
     "audioToAudio": ("audio_path", ("AUDIO_TO_AUDIO_MODEL",), None, "AUDIO_TO_AUDIO_MODEL_PARAMS", (), "audio to audio"),
     "imageTo3D": ("image_path", ("IMAGE_TO_3D_MODEL", "MODEL3D_MODEL"), "fal-ai/hunyuan-3d/v2/turbo", "IMAGE_TO_3D_MODEL_PARAMS",
                   ("topology", "enable_pbr", "wait_for_completion"), "image to 3D"),
@@ -586,10 +587,14 @@ class EditSource(Sources):
                 found.append(f"inline audio sha256:{_digest(path.encode())}")
             elif self.tool == "audioToAudio" and path.startswith("http"):
                 found.append(path)
-            elif not (file := Path(self.cwd or ".", path)).is_file():
-                raise ValueError(f"Source file not found: {path}")
             else:
-                found.append(f"{path} sha256:{await asyncio.to_thread(_file_digest, file)}")
+                file = Path(self.cwd or ".", path)
+                try:
+                    if not file.is_file():
+                        raise ValueError(f"Source file not found: {path}")
+                    found.append(f"{path} sha256:{await asyncio.to_thread(_file_digest, file)}")
+                except OSError:
+                    raise ValueError(f"Source file cannot be read: {path}") from None
         return found if isinstance(given, list) else found[0]
 
     def changed_text(self):
@@ -623,14 +628,15 @@ class EditSource(Sources):
         schema, declared = await self._schema(route.endpoint)
         if route.media not in declared:
             raise ValueError(f"{route.endpoint} does not take the {route.media} {self.tool} sends.")
-        saved, call, kling = self._saved_options(), {}, "kling-video" in route.endpoint
+        saved, kling = self._saved_options(), "kling-video" in route.endpoint
+        call = {k: self.args[k] for k in ("duration", "aspect_ratio", "negative_prompt") if k in self.args}
+        if undeclared := call.keys() - declared:
+            raise ValueError(f"{route.endpoint} does not declare {', '.join(sorted(undeclared))}.")
         if self.tool == "imageToVideo":
-            if undeclared := {"duration", "aspect_ratio"} & self.args.keys() - declared:
-                raise ValueError(f"{route.endpoint} does not declare {', '.join(sorted(undeclared))}.")
             seconds = _whole_seconds(self.args.get("duration", self.env.get("VIDEO_DURATION") or 5))
             # Kling makes 5 or 10 seconds; the Node handler rounds the same way.
-            call = {"duration": (5 if seconds <= 5 else 10) if kling else seconds,
-                    "aspect_ratio": str(self.args.get("aspect_ratio") or self.env.get("VIDEO_ASPECT_RATIO") or "16:9")}
+            call |= {"duration": (5 if seconds <= 5 else 10) if kling else seconds,
+                     "aspect_ratio": str(self.args.get("aspect_ratio") or self.env.get("VIDEO_ASPECT_RATIO") or "16:9")}
         saved = {k: v for k, v in saved.items() if k in declared and k != route.media and k not in call}
         self.run = {**{k: v for k, v in self.args.items() if k not in ("confirmed", "confirmation_token")}, **call,
                     "model": route.endpoint, **({"extra_params": saved} if self.params else {})}

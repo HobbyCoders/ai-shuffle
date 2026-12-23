@@ -342,8 +342,8 @@ call that the model rejects are refused with `reason: "invalid_request"`. When i
 price, an interactive run returns `choose` with `remembered_unpriced: true`,
 so the user re-picks a priced option. An unattended run never submits an
 unpriced remembered choice: it returns `status: "skipped"`,
-`reason: "stored_choice_unpriced"` and a report saying the saved choice has no
-known price and can be picked again in Settings > Default models.
+`reason: "stored_choice_unpriced"` and a report saying the model has no known
+price and where to pick another one.
 
 The resolver takes a trusted `RunContext`: `remembered_choice`, `job_choice`,
 `last_choice`, their per-kind maps `remembered_choices` and `last_choices`,
@@ -446,7 +446,8 @@ and it never accepts a receipt issued to an earlier interactive turn.
 Every result has a `price` object. USD amounts are decimal strings, not floats.
 `estimated` is not an invoice. `unknown` has null amounts, never zero. An unknown
 price returns `refused` with `reason: "price_unavailable"`, even when confirmed;
-`error` says why the price is missing and where a priced model is chosen.
+`error` says why the price is missing and where a priced model is chosen: for an
+unattended run that is a setting, or the job's own **Media generation** choice.
 Every failed or unknown-outcome submission, local or on a peer, says "Do not
 call again without the user's go-ahead." Expired unused receipts are deleted
 when the next one is issued.
@@ -459,7 +460,9 @@ outcomes, until the next day; they are conservative estimates, not invoices.
 A run that would pass the limit returns `reason: "daily_cap"`. Its `error` gives
 the estimate, what the day has used, when the limit resets (midnight in the
 owner's time zone) and the setting: **Limit per day** in **Settings > Usage >
-Spending**, on the founder when workers are networked.
+Spending**, on the founder when workers are networked. When a paired worker that
+holds the account refuses the run itself, the result is `status: "failed"`
+without that reason, and the same text is in `result.error`.
 Networked generation reserves on the network founder so two account-holding
 workers cannot independently spend the same generation budget. Spending by
 coordination chats and the work they start is included using the existing
@@ -529,7 +532,8 @@ Default models. A remembered or last-used generation pick never changes it.
 - The call that is priced is the call that is sent. An argument the tool does
   not take, or a length the model does not declare, is refused rather than
   dropped. `imageToVideo` takes whole seconds; Kling runs 5 or 10, and the price
-  is for that length.
+  is for that length. `imageToVideo` and `extendVideo` also take
+  `negative_prompt`, which replaces a saved one.
 - Approval covers the contents of local source files. If one changes before the
   run starts, the run is refused and must be priced again. For a web address,
   approval covers the address only, not what it serves. Inline audio is shown as

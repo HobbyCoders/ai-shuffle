@@ -12,7 +12,7 @@ from app.core import generation_operations as ops
 from app.services.fal_schema import ModelSchema, ParamField
 
 FIXTURE = Path(__file__).resolve().parents[2] / "tools" / "tests" / "fixtures" / "generation-tool-requests.json"
-CASES = json.loads(FIXTURE.read_text())["cases"]
+CASES, ARGUMENTS = (json.loads(FIXTURE.read_text())[key] for key in ("cases", "arguments"))
 IDS = [f"{c['tool']}:{c['model']}:{c.get('references', 1)}" for c in CASES]
 
 
@@ -36,6 +36,15 @@ def test_tool_request_matches_the_node_tool(case):
         return
     assert route.endpoint == case["endpoint"]
     assert sorted(route.sends) == sorted(case["sends"])
+
+
+def test_every_argument_the_node_tool_uses_is_accepted():
+    """No more, except those the tool schema offers although Node drops them."""
+    from app.services.generation_sources import EDIT_TOOLS
+
+    inert = {"imageTo3D": {"topology", "enable_pbr", "wait_for_completion"}}
+    assert {tool: set(row[4]) - inert.get(tool, set()) for tool, row in EDIT_TOOLS.items()} == {
+        tool: set(names) for tool, names in ARGUMENTS.items()}
 
 
 async def test_the_quote_counts_every_reference(monkeypatch, tmp_path):

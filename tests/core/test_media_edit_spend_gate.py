@@ -564,3 +564,84 @@ async def test_an_unattended_unpriced_edit_names_the_control_that_exists(generat
     message = (await generating.call(tool, context=context))["message"]
     assert "has no known price" in message and "Nothing was submitted" in message
     assert where in message if where else "Settings" not in message and "in a chat" in message
+
+
+# ---- A negative prompt still works ----
+
+NEGATIVE = ParamField("negative_prompt", type="string", default="low quality")
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("tool", ["imageToVideo", "extendVideo"])
+async def test_a_negative_prompt_is_approved_and_sent(rig, tool, engine):
+    rig.rate["unit_price"], rig.extra_fields = "0.25", (NEGATIVE,)
+    given, setting, model, _ = EDITS[tool]
+    env = {setting: model, "I2V_MODEL_PARAMS": json.dumps({"negative_prompt": "saved"})}
+    output = await rig.call(tool, {"negative_prompt": "blurry, watermark"}, engine=engine, env=env)
+    _, candidate, _ = rig.asked.await_args.args
+    assert output["status"] == "completed"
+    assert candidate.options["negative_prompt"] == output["choice"]["options"]["negative_prompt"] == "blurry, watermark"
+    assert rig.sent[0][1]["negative_prompt"] == "blurry, watermark"
+    assert "saved" not in json.dumps(rig.sent[0][1])
+
+
+async def test_a_saved_negative_prompt_is_used_when_the_call_has_none(rig):
+    rig.extra_fields = (NEGATIVE,)
+    env = {"I2V_MODEL": "vendor/image-to-video", "I2V_MODEL_PARAMS": json.dumps({"negative_prompt": "saved"})}
+    output = await rig.call("imageToVideo", env=env)
+    assert rig.sent[0][1]["extra_params"] == {"negative_prompt": "saved"}
+    assert output["choice"]["options"]["negative_prompt"] == "saved"
+
+
+# ---- Unattended advice can be followed ----
+
+@pytest.mark.parametrize("tool,where", [("editImage", PIN), ("extendVideo", None), ("generateImage", "Settings > Default models > Images")])
+async def test_an_unattended_run_is_not_told_to_name_a_model_in_the_request(generating, tool, where):
+    generating.rate = None
+    model = EDITS[tool][2]
+    stored = {"image": {"source": "fal", "model": model}} if tool == "generateImage" else {}
+    context = generating.context(unattended=True, turn_source="automation", spend_prompt=None, remembered_choices=stored)
+    output = await generating.call(tool, {"model": model}, context=context)
+    assert output["status"] == "refused" and output["reason"] == "price_unavailable"
+    assert "in the request" not in output["error"] and "has no known price" in output["error"]
+    assert where in output["error"] if where else "Settings" not in output["error"] and "in a chat" in output["error"]
+
+
+@pytest.mark.parametrize("unattended", [True, False])
+@pytest.mark.parametrize("named", [True, False])
+async def test_an_unpriced_job_choice_points_at_the_job(generating, unattended, named):
+    generating.rate = None
+    given = {"prompt": "a hat", **({"source": "fal", "model": "vendor/picture"} if named else {})}
+    generating.monkeypatch.setitem(EDITS, "generateImage", (given, *EDITS["generateImage"][1:]))
+    context = generating.context(unattended=unattended, turn_source="automation" if unattended else "user", spend_prompt=None,
+                                 job_choices={"image": {"source": "fal", "model": "vendor/picture"}})
+    output = await generating.call("generateImage", context=context)
+    assert output["status"] == "refused" and output["reason"] == "price_unavailable"
+    # An interactive call may name another model; an unattended job always runs its own.
+    assert ("in the request" in output["error"]) is not unattended
+    assert ("the job's Media generation settings (Automations)" in output["error"]) is (unattended or not named)
+    assert ("Settings > Default models" in output["error"]) is (named and not unattended)
+
+
+# ---- A source file that cannot be read ----
+
+@pytest.mark.parametrize("step", ["is_file", "open"])
+@pytest.mark.parametrize("late", [False, True])
+async def test_an_unreadable_source_file_is_refused(rig, monkeypatch, step, late):
+    rig.rate["unit_price"] = "0.25"
+    real = getattr(Path, step)
+
+    def denied(path, *args, **kw):
+        if path.name == "in.png":
+            raise PermissionError(13, "Permission denied")
+        return real(path, *args, **kw)
+
+    async def approve(*_):
+        monkeypatch.setattr(Path, step, denied)
+
+    if not late:
+        monkeypatch.setattr(Path, step, denied)
+    output = await rig.call("editImage", context=rig.context(spend_prompt=approve))
+    assert output["status"] == "refused" and output["reason"] == "invalid_request"
+    assert output["error"] == "Source file cannot be read: in.png"
+    assert rig.sent == [] and spent() == 0

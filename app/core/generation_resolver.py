@@ -35,6 +35,7 @@ JOB_CHOICE_MESSAGE = ("Used this job's stored choice. Unattended runs ignore any
 # Where the user picks the model a kind's generation tool uses.
 MODEL_SETTINGS = {"image": "Settings > Default models > Images", "video": "Settings > Default models > Video",
                   "audio": "Settings > Default models > Audio and sound", "3d": "Settings > Default models > 3D models"}
+JOB_MODEL_SETTING = "the job's Media generation settings (Automations)"
 # Used only when the figures (generation_budget.refusal) cannot be read.
 DAILY_CAP_MESSAGE = ("Not started: the daily spending cap was reached. Nothing was submitted or charged. Tell the user they can "
                      "wait for the reset at midnight in their time zone, or change Limit per day in Settings > Usage > Spending. "
@@ -365,19 +366,20 @@ class DailyCapReached(ValueError):
     """The daily cap refused a reservation; the text is for the agent."""
 
 
-def unpriced_text(kind, candidate, backend, *, unattended=False) -> str:
+def unpriced_text(kind, candidate, backend, *, unattended, job) -> str:
     """Why an unpriced run was refused and where a priced model is chosen.
-    ``backend.model_setting`` names an edit tool's own control, "" for none."""
+    ``backend.model_setting`` names an edit tool's own control, "" for none.
+    ``job``: the choice is the job's own, which no other setting changes. An
+    unattended call cannot pick a model, so it is never told to name one."""
     detail = (candidate.price or {}).get("detail") if isinstance(candidate.price, dict) else None
     where = getattr(backend, "model_setting", None)
-    where = MODEL_SETTINGS[kind] if where is None else where
+    where = JOB_MODEL_SETTING if job else MODEL_SETTINGS[kind] if where is None else where
     why = (f"{candidate.model} has no known price{f' ({detail.rstrip(chr(46))})' if detail else ''}, and nothing runs "
            "without one")
     if unattended:
         choose = f"choose one in {where}" if where else "name one in a chat"
-        return (f"Generation skipped: {why} while unattended. Nothing was submitted or charged. "
-                f"Tell the user to use a model with a known price: {choose}.")
-    choose = "name one in the request" + (f", or choose one in {where}" if where else "")
+    else:
+        choose = "name one in the request" + (f", or choose one in {where}" if where else "")
     return f"Not started: {why}. Nothing was submitted or charged. Tell the user to use a model with a known price: {choose}."
 
 
@@ -666,17 +668,19 @@ class Resolver:
                     return await reoffer("remembered_unavailable")
                 raise
             total = price_total(candidate.price)
+            unpriced = "" if total is not None else unpriced_text(
+                kind, candidate, self.backend, unattended=context.unattended, job=bool(job) and choice is stored)
             if total is None and unasked:
                 # Nothing unpriced is ever submitted, a saved choice included.
                 if context.unattended:
                     return result("skipped", price=candidate.price, reason="stored_choice_unpriced", kind=kind,
-                                  choice=candidate.choice(), message=unpriced_text(kind, candidate, self.backend, unattended=True))
+                                  choice=candidate.choice(), message=unpriced)
                 return await reoffer("remembered_unpriced")
             if total is None and self._may_ask_unpriced(candidate, context):
                 return await self._run_unpriced(kind, candidate, prompt, context)
             if total is None:
                 return result("refused", price=candidate.price, reason="price_unavailable",
-                              error=unpriced_text(kind, candidate, self.backend), choice=candidate.choice())
+                              error=unpriced, choice=candidate.choice())
             if context.not_the_approved_call is not None:
                 from app.core import owner_confirm
                 from app.core.generation_confirmations import SPEND_TOOL, spend_request
