@@ -10,7 +10,7 @@ on page load, before any live ``usage_snapshot`` WS event arrives.
 import logging
 import math
 import time
-from typing import Any, Callable, List, Literal, Optional
+from typing import Any, Callable, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -697,6 +697,9 @@ class ClaudeSessionReset(BaseModel):
 class ClaudeResetsResponse(BaseModel):
     weekly: Optional[ClaudeWeeklyResets] = None
     session: Optional[ClaudeSessionReset] = None
+    # Percent used per limit (``five_hour``, ``seven_day``, ...) on this account
+    # at this read. A limit Claude did not report is left out.
+    used_percent: Dict[str, float] = {}
     # The account these resets belong to: the sign-in this read used.
     # ``account_key`` is ``account_key_for`` of it (an opaque hash of the
     # organization and the email); a claim sends it back so it cannot spend

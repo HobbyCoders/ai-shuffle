@@ -285,6 +285,9 @@ async def answer_from_chat(message: Any) -> bool:
         logger.warning("connector_permissions: claimed answer failed", exc_info=True)
         await _tell_chat(message, _NOT_CONFIRMED)
         return True
+    if result.get("needs_card"):
+        await _tell_chat(message, result["error"])
+        return True
     if not result.get("resolved"):
         # Another path answered it first, or it expired since the lookup.
         await _tell_chat(message, _closed_text(code))

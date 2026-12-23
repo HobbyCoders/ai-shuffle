@@ -129,6 +129,13 @@ describe('PermissionRequest — approve/deny + how long the answer lasts', () =>
 		expect(onRespond.mock.calls[0][0]).toMatchObject({ decision: 'allow', remember: 'none' });
 	});
 
+	it('a usage reset asks its own question and never offers an always rule', () => {
+		const title = 'Use one of your Claude usage resets? 4% of the weekly limit left.';
+		render(PermissionRequest, { props: { request: makeRequest({ tool_name: 'UsageReset', title, remember_scopes: ['none', 'profile'] }) } });
+		expect(screen.getByText(title)).toBeTruthy();
+		expect(screen.queryByRole('radio')).toBeNull();
+	});
+
 	it.each([false, true])('offers only Approve and Deny, no Defer, on a ModelSwitch prompt (relayed=%s) (#1881)', (relayed) => {
 		const provider_agent = relayed ? { remote_approval_id: 'r1', worker_name: 'DesktopWorker' } : undefined;
 		render(PermissionRequest, { props: { request: makeRequest({ tool_name: 'ModelSwitch', deferrable: false, provider_agent }) } });

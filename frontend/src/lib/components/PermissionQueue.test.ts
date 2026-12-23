@@ -265,7 +265,7 @@ describe('PermissionQueue with a watch confirmation queued', () => {
 		const view = render(PermissionQueue, { props: { requests: [subagent, watch, lookalike], onRespond } });
 		await settle();
 		vi.advanceTimersByTime(600);
-		expect(screen.getByText(/Allow All skips watches/)).toBeTruthy();
+		expect(screen.getByText(/Allow All skips watches and usage resets/)).toBeTruthy();
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Allow All' }));
 		// The subagent and a tool server's lookalike are allowed; the watch is not.
@@ -293,6 +293,28 @@ describe('PermissionQueue with a watch confirmation queued', () => {
 			['req-1', 'deny'],
 			['watch-1', 'deny']
 		]);
+	});
+});
+
+describe('PermissionQueue with a usage reset queued', () => {
+	it('Allow All skips the reset; only its own card approves it', async () => {
+		vi.useFakeTimers();
+		const title = "Use one of your Claude usage resets? 4% of the weekly limit left. A used reset can't be given back.";
+		const bash = { request_id: 'req-1', tool_name: 'Bash', tool_input: { command: 'ls' } };
+		const reset = { request_id: 'reset-1', tool_name: 'UsageReset', tool_input: { provider: 'claude' }, title, description: title };
+		const onRespond = vi.fn();
+		const view = render(PermissionQueue, { props: { requests: [bash, reset], onRespond } });
+		await settle();
+		vi.advanceTimersByTime(600);
+		await fireEvent.click(screen.getByRole('button', { name: 'Allow All' }));
+		expect(onRespond.mock.calls.map(([r]) => r.request_id)).toEqual(['req-1']);
+
+		onRespond.mockClear();
+		await view.rerender({ requests: [reset], onRespond });
+		await settle();
+		vi.advanceTimersByTime(600);
+		await fireEvent.click(screen.getByRole('button', { name: /^Approve/ }));
+		expect(onRespond.mock.calls[0][0]).toMatchObject({ request_id: 'reset-1', decision: 'allow', shown_scope: title });
 	});
 });
 
