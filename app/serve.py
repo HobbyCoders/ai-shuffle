@@ -210,8 +210,8 @@ def bind_listener(host: str, port: int) -> socket.socket:
         if sock.family == socket.AF_INET6:
             sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
         sock.bind((host, port))
-        # Close-on-exec, always: uvicorn serves these in this one process, and
-        # uvloop spawns children through libuv, which ignores close_fds. An
+        # Close-on-exec, always: uvicorn serves these in this one process, and a
+        # child started through uvloop's own spawn (macOS) ignores close_fds. An
         # inheritable listener reached every child (cloudflared, CLI
         # harnesses, MCP servers, agent shell commands), any of which could
         # then accept() owner traffic on the protected port (#2145).
@@ -313,4 +313,9 @@ def run(app, settings) -> None:
                     logging.getLogger(__name__).warning(
                         "Query finalization reached stop deadline; terminal receipts retained")
 
+        if sys.platform.startswith("linux"):
+            from app.core import event_loop
+
+            # uvicorn calls this just before it creates the loop it serves on.
+            config.setup_event_loop = event_loop.install
         StreamDrainingServer(config).run(sockets=sockets)
