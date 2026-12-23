@@ -12,12 +12,13 @@
  * refs (they only resolve against the page they were snapshotted from).
  */
 
-import type { Page, Locator, ConsoleMessage, Response, CDPSession, Dialog, Download } from "playwright-core";
+import type { Page, Frame, Locator, ConsoleMessage, Response, CDPSession, Dialog, Download } from "playwright-core";
 import { BrowserManager, BrowserRestartingError } from "./browser.js";
 import { RefRegistry, STALE_REF_REMEDY, isRefToken } from "./refs.js";
 import {
   maskSecretValues,
   renderSnapshot,
+  showsFieldValue,
   type SnapshotRenderOptions,
 } from "./snapshot.js";
 import {
@@ -100,15 +101,16 @@ export interface AppliedViewport {
  */
 /**
  * Current values of every password input in every frame (open shadow roots
- * included), for {@link maskSecretValues}. Best effort per frame: a frame that
- * is navigating or detached contributes nothing.
+ * included), for {@link maskSecretValues}. `unread` says that the page itself,
+ * or only frames inside it, did not answer. Never rejects.
  */
-export async function passwordValues(page: Page): Promise<string[]> {
-  let frames;
+export async function passwordValues(page: Page): Promise<{ values: string[]; unread?: "page" | "frames" }> {
+  let frames: Frame[];
+  let unread: "page" | "frames" | undefined;
   try {
     frames = page.frames();
   } catch {
-    return [];
+    return { values: [], unread: "page" };
   }
   const perFrame = await Promise.all(
     frames.map((frame) =>
@@ -128,10 +130,13 @@ export async function passwordValues(page: Page): Promise<string[]> {
         }),
         2000,
         "password scan timed out",
-      ).catch(() => [] as string[]),
+      ).catch((): string[] => {
+        if (unread !== "page") unread = frame === frames[0] ? "page" : "frames";
+        return [];
+      }),
     ),
   );
-  return perFrame.flat();
+  return { values: perFrame.flat(), unread };
 }
 
 export function raceWithTimeout<T>(
@@ -768,6 +773,9 @@ export class Session {
     // fails verification instead of vouching for refs it never produced.
     const documentId = await this.currentDocumentId();
 
+    // Read around the snapshot: the page may clear or replace a password while
+    // it is taken. Not awaited here, so it costs nothing without a field.
+    const passwordsBefore = passwordValues(page);
     let rawYaml: string;
     try {
       rawYaml = await scope.ariaSnapshot({ mode: "ai", boxes, timeout: 5000 });
@@ -791,9 +799,10 @@ export class Session {
       }
     }
 
-    // Only a snapshot that shows a textbox value can carry a password.
-    if (/^\s*- '?textbox\b.*: \S/m.test(rawYaml)) {
-      rawYaml = maskSecretValues(rawYaml, await passwordValues(page));
+    // Only a snapshot that shows a field's value can carry a password.
+    if (showsFieldValue(rawYaml)) {
+      const { values, unread } = await passwordValues(page);
+      rawYaml = maskSecretValues(rawYaml, [...values, ...(await passwordsBefore).values], unread);
     }
     const rendered = renderSnapshot(rawYaml, renderOpts);
     const snapshot_id = this.refs.registerSnapshot(rendered.refs, Boolean(scopeRef) && restored, documentId);

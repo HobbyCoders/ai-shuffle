@@ -1454,6 +1454,110 @@ rootDescribeSkipIf(!browserPath)("integration: core tools over CDP", () => {
     }
   });
 
+  it("masks the value of a password field with a placeholder, and keeps ordinary fields with one", async () => {
+    const page = await session.ensurePage();
+    await page.setContent('<label>User <input id="user" placeholder="Name"></label><label>Pass <input type="password" id="pw" placeholder="Your password"></label><label>Again <input type="password" id="pw2" placeholder="Repeat"></label><label>Empty <input type="password" placeholder="Unused"></label>');
+    await page.fill("#user", "alice");
+    await page.fill("#pw2", "second-Fixture9");
+    // Plain, quoted for YAML, and with whitespace the listing collapses.
+    for (const value of ["hunter2-Fixture", 'p@ss: "x" #1\\', "- dash: 'q'", "  wide \t gap  ", "12345", "true"]) {
+      await page.fill("#pw", value);
+      const { text } = await session.snapshot();
+      expect(text).toContain("- text: alice");
+      expect(text).not.toContain("second-Fixture9");
+      expect(text).toMatch(/textbox "Pass" \[active\] \[ref=e\d+\]:\n\s+- \/placeholder: Your password\n\s+- text: ••••••\n/);
+      expect(text.match(/••••••/g)).toHaveLength(2);
+      expect(text).toMatch(/textbox "Empty" \[ref=e\d+\]:\n\s+- \/placeholder: Unused$/m);
+    }
+  });
+
+  it("masks password values in every page output built from a snapshot", async () => {
+    const secret = "hunter2-Fixture";
+    // The names of the row, cell and heading around a field are computed from its value.
+    const form = '<h2>Unlock <input type="password" class="pw" placeholder="PIN"></h2><table><tr><td>User</td><td><input value="alice" placeholder="Name" aria-label="User"></td></tr><tr><td>Pass</td><td><input type="password" class="pw" aria-label="Pass" placeholder="Your password"></td></tr></table>';
+    const page = await session.ensurePage();
+    await page.goto(httpUrl);
+    await page.setContent(`<main>${form}<button onclick="for(let i=0;i<30;i++)document.body.append(document.createElement('hr'),'more')">Grow</button><iframe srcdoc="${form.replaceAll('"', "&quot;")}"></iframe></main>`);
+    const frame = page.frameLocator("iframe");
+    for (const root of [page, frame]) for (const field of await root.locator(".pw").all()) await field.fill(secret);
+
+    const outputs: Record<string, McpToolResult> = {};
+    let listing = "";
+    const requests: string[] = [];
+    const originalFetch = globalThis.fetch;
+    const mock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      if (String(url) !== "https://api.anthropic.com/v1/messages") return originalFetch(url, init);
+      requests.push(String(init?.body));
+      return new Response(JSON.stringify({ content: [{ type: "text", text: "[]" }] }), { status: 200 });
+    });
+    vi.stubEnv("ANTHROPIC_API_KEY", "fixture-not-a-real-key");
+    vi.stubEnv("ANTHROPIC_AUTH_TOKEN", "");
+    vi.stubEnv("ANTHROPIC_BASE_URL", "https://api.anthropic.com");
+    try {
+      outputs.all = await runSnapshot(session, {});
+      listing = (outputs.all.content[1] as { text: string }).text;
+      outputs.interactive = await runSnapshot(session, { filter: "interactive" });
+      const refs = [...listing.matchAll(/(?:table|row "Pass[^\n]*"|textbox "Pass") \[ref=(\w+)\]/g)].map(m => m[1]);
+      expect(refs.length).toBeGreaterThanOrEqual(5); // both documents
+      for (const scope_ref of refs) outputs[`scope ${scope_ref}`] = await runSnapshot(session, { scope_ref });
+      outputs.findDescription = await runFind(session, { query: "the row for the password" });
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toContain("Accessibility tree");
+      outputs.findCell = await runFind(session, { role: "cell" });
+      outputs.readText = await runReadText(session);
+      outputs.wait = await runWait(session, { condition: "text", text: "Unlock" });
+      outputs.batch = await runBatch(session, { actions: ['{"tool":"browser_snapshot","input":{}}', '{"tool":"browser_read_text","input":{}}'] },
+        name => TOOL_MAP.get(name) as any);
+      const grow = /button "Grow" \[ref=(\w+)\]/.exec(listing)![1];
+      outputs.act = await runAct(session, { kind: "click", ref: grow });
+      expect(JSON.parse(firstText(outputs.act))).toMatchObject({ snapshot_stale: true });
+    } finally { mock.mockRestore(); vi.unstubAllEnvs(); }
+    const leaks = Object.entries({ ...outputs, subModel: requests }).filter(([, output]) => JSON.stringify(output).includes(secret)).map(([name]) => name);
+    expect(leaks).toEqual([]);
+    expect(listing.match(/- text: alice$/gm)).toHaveLength(2);
+    expect(listing.match(/- text: ••••••$/gm)).toHaveLength(2);
+    expect(listing.match(/textbox "PIN".*: ••••••$/gm)).toHaveLength(2);
+    expect(listing.match(/row "Pass ••••••"/g)).toHaveLength(2);
+    expect(listing.match(/heading "Unlock ••••••"/g)).toHaveLength(2);
+    expect((outputs.findCell.content[1] as { text: string }).text).toContain('cell "••••••"');
+  });
+
+  it("masks a password the page changes during a snapshot or does not let us read", async () => {
+    const page = await session.ensurePage();
+    const form = '<label>User <input placeholder="Name" value="alice"></label><label>Pass <input type="password" placeholder="PIN" value="hunter2-Fixture"></label>';
+    await page.setContent(`${form}<iframe srcdoc="${form.replaceAll('"', "&quot;")}"></iframe>`);
+    await page.frameLocator("iframe").getByLabel("Pass").waitFor();
+    const inner = page.frames()[1];
+    const failReads = () => { document.querySelectorAll = () => { throw new Error("fixture"); }; };
+    await inner.evaluate(failReads);
+    const framed = (await session.snapshot()).text;
+    expect(framed.match(/- text: alice$/gm)).toHaveLength(1);
+    expect(framed).not.toContain("hunter2");
+    await page.evaluate(failReads);
+    const whole = (await session.snapshot()).text;
+    expect(whole).toContain("/placeholder: Name");
+    expect(whole).not.toMatch(/alice|hunter2/);
+
+    await page.goto("about:blank"); // a new document, without the failing read
+    await page.setContent(form);
+    const locator = page.locator.bind(page);
+    const spy = vi.spyOn(page, "locator").mockImplementation((selector, options) => {
+      const found = locator(selector, options);
+      const take = found.ariaSnapshot.bind(found);
+      found.ariaSnapshot = async (opts) => {
+        const listing = await take(opts);
+        await page.evaluate(() => { document.querySelector<HTMLInputElement>("[type=password]")!.value = ""; });
+        return listing;
+      };
+      return found;
+    });
+    try {
+      const { text } = await session.snapshot();
+      expect(text).toContain("- text: ••••••");
+      expect(text).toContain("- text: alice");
+    } finally { spy.mockRestore(); }
+  });
+
   it("prints the same nodes as the reference renderer for a real page, whole and scoped", async () => {
     const page = await session.ensurePage();
     await page.setContent(`<header><nav aria-label="Site"><ul><li><a href="#a">Fruit</a><ul><li><a href="#b">Apple</a></li></ul></li></ul></nav></header>

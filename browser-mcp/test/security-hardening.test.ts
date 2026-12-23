@@ -239,4 +239,51 @@ describe("snapshot password masking", () => {
     // Non-textbox lines are not the field's value; they are left alone.
     expect(out).toContain("- text: hunter2secret appears in prose");
   });
+
+  const inRow = (value: string, name: string, before = "") => [
+    "- main [ref=e1]:",
+    `  - row ${name} [ref=e2]:`,
+    '    - textbox "Pass" [ref=e3]:',
+    "      - /placeholder: Your password",
+    `      - text: ${value}`,
+    ...(before ? [before] : []),
+  ].join("\n");
+
+  it("masks a value on the text line under its field and in the names around it", () => {
+    for (const [secret, value, name, masked] of [
+      ["hunter2secret", "hunter2secret", '"Pass hunter2secret"', `"Pass ${MASKED_VALUE}"`],
+      ["  wide \t gap\u200b ", "wide gap", '"Pass wide gap"', `"Pass ${MASKED_VALUE}"`],
+      ['a "b" \\x41 #1', '"a \\"b\\" \\\\x41 #1"', '"Pass a \\"b\\" \\\\x41 #1"', `"Pass ${MASKED_VALUE}"`],
+      ["\u0001$&", '"\\x01$&"', '"Pass \\u0001$&"', `"Pass ${MASKED_VALUE}"`],
+      ["/a.b/", "/a.b/", "/a.b/", MASKED_VALUE],
+      // CSS text on the field follows its value; the longest password wins.
+      ["my pass", "my pass *", '"Pass my pass"', `"Pass ${MASKED_VALUE}"`],
+    ]) expect(maskSecretValues(inRow(value, name), ["my", secret])).toBe(inRow(MASKED_VALUE, masked));
+    // A field can sit inside a composite widget with a field role of its own.
+    expect(maskSecretValues('- combobox "Pass" [ref=e2]:\n  - textbox [ref=e3]: hunter2secret', ["hunter2secret"]))
+      .toBe(`- combobox "Pass" [ref=e2]:\n  - textbox [ref=e3]: ${MASKED_VALUE}`);
+    // Playwright quotes the whole key when a name holds YAML syntax, doubling its quotes.
+    const quoted = (value: string) => `- 'row "Pass: ${value}" [ref=e2]':\n  - 'textbox "Pass: x" [ref=e3]': ${value.replace("''", "'")}`;
+    expect(maskSecretValues(quoted("it''s"), ["it's"])).toBe(quoted(MASKED_VALUE));
+  });
+
+  it("leaves other text alone when it equals a short password", () => {
+    const elsewhere = [
+      '- row "1 item" [ref=e4]:', '  - cell "1" [ref=e5]', '  - textbox "Count" [ref=e6]:', "    - /placeholder: 1", "    - text: 12",
+      "- text: 1", '- paragraph [ref=e7]: "1"', '- combobox "Size" [ref=e8]:', '  - option "1" [selected]',
+    ].join("\n");
+    expect(maskSecretValues(inRow('"1"', '"Step 10 of 1"', elsewhere), ["1"]))
+      .toBe(inRow(MASKED_VALUE, `"Step 10 of ${MASKED_VALUE}"`, elsewhere));
+    expect(maskSecretValues(elsewhere, ["", "  "])).toBe(elsewhere);
+  });
+
+  it("masks every field value where the passwords could not be read", () => {
+    const framed = '- iframe [ref=e8]:\n  - row "Pass inner" [ref=f1e2]:\n    - textbox "Pass": inner';
+    const page = inRow("outer", '"Pass outer"', framed);
+    const hidden = `- iframe [ref=e8]:\n  - row "Pass ${MASKED_VALUE}" [ref=f1e2]:\n    - textbox "Pass": ${MASKED_VALUE}`;
+    expect(maskSecretValues(page, [], "frames")).toBe(inRow("outer", '"Pass outer"', hidden));
+    expect(maskSecretValues(page, [], "page")).toBe(inRow(MASKED_VALUE, `"Pass ${MASKED_VALUE}"`, hidden));
+    // A listing scoped to part of a frame has no iframe line.
+    expect(maskSecretValues('- textbox "Pass" [ref=f1e3]: inner', [], "frames")).toBe(`- textbox "Pass" [ref=f1e3]: ${MASKED_VALUE}`);
+  });
 });
