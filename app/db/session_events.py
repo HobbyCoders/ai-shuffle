@@ -93,18 +93,77 @@ def send_wake(session_id: str, max_seq: int, *, recheck_log: bool = False) -> No
     reaches this process directly and is retried once in a bounded, coalescing
     background batch. Delivery remains best effort; the periodic re-sync is
     the final fallback if the retry fails or its bounded queue is full.
+
+    A quiet worker sends at once, on this thread. While one send is under way the
+    others join the next batch, so a hundred streaming agents share a handful of
+    notify transactions instead of paying for one per event batch.
     """
+    global _wakes_sending
+    with _wake_lock:
+        if _wakes_sending:
+            _merge_wake(_wakes_waiting, session_id, max_seq, recheck_log)
+            return
+        _wakes_sending = True
+    _send_wakes({session_id: (max_seq, recheck_log)})
+    with _wake_lock:
+        if not _wakes_waiting:
+            _wakes_sending = False
+            return
+    # Not here: the caller is a turn's own write and must not drain everyone else's.
+    try:
+        threading.Thread(target=_drain_wakes, name="event-wake", daemon=True).start()
+    except RuntimeError:  # no thread to be had
+        _drain_wakes()
+
+
+_WAKE_BATCH_SECONDS = 0.01
+_wake_lock = threading.Lock()
+_wakes_sending = False
+# session_id -> (highest seq, recheck_log): one entry per session, so never more
+# than the sessions being written right now.
+_wakes_waiting: Dict[str, Tuple[int, bool]] = {}
+
+
+def _merge_wake(waiting: Dict[str, Tuple[int, bool]], session_id: str, max_seq: int,
+                recheck_log: bool) -> None:
+    """Keep a session's highest cursor and never discard a log-recheck hint."""
+    seq, recheck = waiting.get(session_id, (max_seq, False))
+    waiting[session_id] = (max(max_seq, seq), recheck_log or recheck)
+
+
+def _drain_wakes() -> None:
+    global _wakes_sending
+    while True:
+        time.sleep(_WAKE_BATCH_SECONDS)
+        with _wake_lock:
+            if not _wakes_waiting:
+                _wakes_sending = False
+                return
+            batch = dict(_wakes_waiting)
+            _wakes_waiting.clear()
+        _send_wakes(batch)
+
+
+def _wake_payload(session_id: str, max_seq: int, recheck_log: bool) -> str:
     body: Dict[str, Any] = {"session_id": session_id, "max_seq": max_seq}
     if recheck_log:
         body["recheck_log"] = True
-    payload = json.dumps(body)
+    return json.dumps(body)
+
+
+# One notify-only transaction for a whole batch: a held lock costs one 250ms
+# wait, not one per session.
+_WAKE_SQL = ("SELECT set_config('lock_timeout', '250ms', true), pg_notify(%s, payload) "
+             "FROM unnest(%s::text[]) AS wake(payload)")
+
+
+def _send_wakes(wakes: Dict[str, Tuple[int, bool]]) -> None:
+    """One notify transaction for these sessions. Never raises."""
+    payloads = [_wake_payload(sid, *wake) for sid, wake in wakes.items()]
     try:
         with get_db() as conn:
             try:
-                conn.cursor().execute(
-                    "SELECT set_config('lock_timeout', '250ms', true), pg_notify(%s, %s)",
-                    (NOTIFY_CHANNEL, payload),
-                )
+                conn.cursor().execute(_WAKE_SQL, (NOTIFY_CHANNEL, payloads))
             except psycopg2.Error:
                 raise
             except Exception:  # pg_notify is absent on the SQLite test shim
@@ -112,13 +171,14 @@ def send_wake(session_id: str, max_seq: int, *, recheck_log: bool = False) -> No
     except Exception as exc:
         logger.debug("pg_notify on %s failed (non-fatal)", NOTIFY_CHANNEL, exc_info=True)
         if isinstance(exc, psycopg2.Error):
-            _retry_wake(session_id, max_seq, recheck_log)
-            try:
-                from app.core.event_gateway import get_gateway
+            for (session_id, (max_seq, recheck_log)), payload in zip(wakes.items(), payloads):
+                _retry_wake(session_id, max_seq, recheck_log)
+                try:
+                    from app.core.event_gateway import get_gateway
 
-                get_gateway()._handle_payload(payload)
-            except Exception:
-                logger.debug("Local wake failed for %s", session_id, exc_info=True)
+                    get_gateway()._handle_payload(payload)
+                except Exception:
+                    logger.debug("Local wake failed for %s", session_id, exc_info=True)
 
 
 # A single short-lived daemon, not one timer/thread per lost event. A burst for
@@ -131,12 +191,10 @@ _wake_retry_running = False
 def _retry_wake(session_id: str, max_seq: int, recheck_log: bool) -> None:
     global _wake_retry_running
     with _wake_retry_lock:
-        previous = _wake_retries.get(session_id)
-        if previous is None and len(_wake_retries) >= 1024:
+        if session_id not in _wake_retries and len(_wake_retries) >= 1024:
             logger.warning("Wake retry queue full; readers will use periodic re-sync")
             return
-        _wake_retries[session_id] = (max(max_seq, previous[0]) if previous else max_seq,
-                                     recheck_log or bool(previous and previous[1]))
+        _merge_wake(_wake_retries, session_id, max_seq, recheck_log)
         if not _wake_retry_running:
             _wake_retry_running = True
             try:
@@ -147,23 +205,16 @@ def _retry_wake(session_id: str, max_seq: int, recheck_log: bool) -> None:
 
 
 def _resend_wakes() -> None:
-    import time
-
     global _wake_retry_running
     while True:
         time.sleep(0.5)
         with _wake_retry_lock:
             pending = dict(_wake_retries)
             _wake_retries.clear()
-        payloads = [json.dumps({"session_id": sid, "max_seq": seq, "recheck_log": recheck})
-                    for sid, (seq, recheck) in pending.items()]
+        payloads = [_wake_payload(sid, *wake) for sid, wake in pending.items()]
         try:
-            # One notify-only transaction for the whole burst: a held lock
-            # costs one 250ms wait, not 1024 consecutive waits.
             with get_db() as conn:
-                conn.cursor().execute(
-                    "SELECT set_config('lock_timeout', '250ms', true), pg_notify(%s, payload) "
-                    "FROM unnest(%s::text[]) AS wake(payload)", (NOTIFY_CHANNEL, payloads))
+                conn.cursor().execute(_WAKE_SQL, (NOTIFY_CHANNEL, payloads))
         except Exception:
             logger.warning("Wake retry failed; readers will use periodic re-sync", exc_info=True)
         with _wake_retry_lock:

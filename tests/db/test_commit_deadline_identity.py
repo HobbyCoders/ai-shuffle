@@ -103,3 +103,44 @@ def test_failed_identity_is_a_lost_connection_before_commit(monkeypatch):
     finally:
         transport.close()
         peer.close()
+
+
+def test_commits_do_not_wake_the_watchdog_but_an_earlier_deadline_does(monkeypatch):
+    """Waking its thread for every commit cost more CPU than the commits."""
+    watchdog = commit_deadline._CommitWatchdog()
+    transport, peer = socket.socketpair()
+    wakes = []
+    notify = watchdog._condition.notify
+    monkeypatch.setattr(watchdog._condition, "notify", lambda n=1: (wakes.append(n), notify(n)))
+    try:
+        for _ in range(200):
+            assert watchdog.disarm(watchdog.arm(transport.fileno(), 30.0)) is False
+        assert len(wakes) <= 2
+        time.sleep(0.05)  # the thread now sleeps towards a deadline that is gone
+        overdue = watchdog.arm(transport.fileno(), 0.05)
+        peer.settimeout(5)
+        assert peer.recv(1) == b""  # disconnected on time all the same
+        assert watchdog.disarm(overdue) is True
+        assert not watchdog._pending and not watchdog._expired
+    finally:
+        transport.close()
+        peer.close()
+
+
+def test_a_deadline_armed_after_the_thread_went_idle_still_expires(monkeypatch):
+    monkeypatch.setattr(commit_deadline, "_IDLE_SECONDS", 0.02)
+    watchdog = commit_deadline._CommitWatchdog()
+    for _ in range(2):
+        transport, peer = socket.socketpair()
+        try:
+            overdue = watchdog.arm(transport.fileno(), 0.05)
+            peer.settimeout(5)
+            assert peer.recv(1) == b""
+            assert watchdog.disarm(overdue) is True
+            idle_by = time.monotonic() + 5
+            while watchdog._looks_at != float("inf"):
+                assert time.monotonic() < idle_by
+                time.sleep(0.01)
+        finally:
+            transport.close()
+            peer.close()
