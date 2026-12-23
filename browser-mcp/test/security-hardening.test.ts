@@ -229,15 +229,14 @@ describe("snapshot password masking", () => {
     `  - 'textbox "Pass: (required)" [ref=e7]': hunter2secret`,
   ].join("\n");
 
-  it("masks plain and YAML-quoted password values on textbox lines only", () => {
+  it("masks plain and YAML-quoted password values, equal text included", () => {
     const out = maskSecretValues(yaml, ["hunter2secret", 'p@ss: "x" #1']);
     expect(out).not.toMatch(/: hunter2secret$/m);
     expect(out).toContain(`[box=260,147,185,21]: ${MASKED_VALUE}`);
     expect(out).toContain(`[box=1,1,1,1]: ${MASKED_VALUE}`);
     expect(out).not.toContain("p@ss");
     expect(out).toContain("textbox \"User\" [ref=e3] [box=42,147,185,21]: alice");
-    // Non-textbox lines are not the field's value; they are left alone.
-    expect(out).toContain("- text: hunter2secret appears in prose");
+    expect(out).toContain(`- text: ${MASKED_VALUE} appears in prose`);
   });
 
   const inRow = (value: string, name: string, before = "") => [
@@ -256,9 +255,13 @@ describe("snapshot password masking", () => {
       ['a "b" \\x41 #1', '"a \\"b\\" \\\\x41 #1"', '"Pass a \\"b\\" \\\\x41 #1"', `"Pass ${MASKED_VALUE}"`],
       ["\u0001$&", '"\\x01$&"', '"Pass \\u0001$&"', `"Pass ${MASKED_VALUE}"`],
       ["/a.b/", "/a.b/", "/a.b/", MASKED_VALUE],
-      // CSS text on the field follows its value; the longest password wins.
-      ["my pass", "my pass *", '"Pass my pass"', `"Pass ${MASKED_VALUE}"`],
+      ["my pass", "my pass", '"Pass my pass"', `"Pass ${MASKED_VALUE}"`], // the longest password wins
     ]) expect(maskSecretValues(inRow(value, name), ["my", secret])).toBe(inRow(MASKED_VALUE, masked));
+    // CSS text on the field follows its value, with or without a space.
+    for (const after of [" *", "*"]) for (const secret of ["my pass", "/", "7"]) {
+      expect(maskSecretValues(inRow(secret + after, '"Pass"'), [secret])).toBe(inRow(MASKED_VALUE + after, '"Pass"'));
+    }
+    expect(maskSecretValues("- row / [ref=e1]:\n  - cell / [ref=e2]", ["/"])).toBe(`- row ${MASKED_VALUE} [ref=e1]:\n  - cell ${MASKED_VALUE} [ref=e2]`);
     // A field can sit inside a composite widget with a field role of its own.
     expect(maskSecretValues('- combobox "Pass" [ref=e2]:\n  - textbox [ref=e3]: hunter2secret', ["hunter2secret"]))
       .toBe(`- combobox "Pass" [ref=e2]:\n  - textbox [ref=e3]: ${MASKED_VALUE}`);
@@ -267,14 +270,22 @@ describe("snapshot password masking", () => {
     expect(maskSecretValues(quoted("it''s"), ["it's"])).toBe(quoted(MASKED_VALUE));
   });
 
-  it("leaves other text alone when it equals a short password", () => {
-    const elsewhere = [
-      '- row "1 item" [ref=e4]:', '  - cell "1" [ref=e5]', '  - textbox "Count" [ref=e6]:', "    - /placeholder: 1", "    - text: 12",
-      "- text: 1", '- paragraph [ref=e7]: "1"', '- combobox "Size" [ref=e8]:', '  - option "1" [selected]',
+  it("masks a short password as a whole token, not inside words", () => {
+    const listing = (one: string) => [
+      `- row "${one} item, no 12 or a1b" [ref=e1] [box=1,1,1,1]:`, `  - cell "${one}" [ref=e11]`, '  - textbox "Count" [ref=e6]:', "    - text: 21",
+      `- text: ${one}`, `- option "${one}" [selected]`, "- heading [level=1] [ref=e7]: v10",
     ].join("\n");
-    expect(maskSecretValues(inRow('"1"', '"Step 10 of 1"', elsewhere), ["1"]))
-      .toBe(inRow(MASKED_VALUE, `"Step 10 of ${MASKED_VALUE}"`, elsewhere));
-    expect(maskSecretValues(elsewhere, ["", "  "])).toBe(elsewhere);
+    expect(maskSecretValues(listing("1"), ["1"])).toBe(listing(MASKED_VALUE));
+    expect(maskSecretValues(listing("1"), ["", "  "])).toBe(listing("1"));
+  });
+
+  it("keeps roles, refs, attributes and indentation when a password equals one of them", () => {
+    const listing = (word: (value: string) => string) => [
+      `- 'button "Go: ${word("button")} ${word("e12")}" [active] [ref=e12] [box=1,20,300,40]':`, `  - text: ${word("text")}`,
+      `  - heading ${word("/level=1/")} [level=1] [ref=e13]:`, `    - /url: https://example.com/${word("ref=e13")}`, `- checkbox [checked] [ref=e14]: ${word("[ref=e14]")}`,
+    ].join("\n");
+    expect(maskSecretValues(listing(value => value), ["button", "e12", "text", "/level=1/", "level", "ref=e13", "[ref=e14]", "checkbox", "1,20", "    ", "- "]))
+      .toBe(listing(() => MASKED_VALUE));
   });
 
   it("masks the names around several fields when one password begins with another", () => {
@@ -283,32 +294,21 @@ describe("snapshot password masking", () => {
       .toBe(row(`Old ${MASKED_VALUE} New ${MASKED_VALUE}`, [MASKED_VALUE, MASKED_VALUE]));
   });
 
-  it("masks a linked value in names everywhere, but not in text or field values", () => {
-    const listing = (name: string) => `- button "Unlock ${name}" [ref=e1]: Go\n- /a b ${name} c/ [ref=e2]\n- textbox "Note" [ref=e3]: see hunter2secret\n- text: "\\"hunter2secret\\" is text: ok"`;
-    expect(maskSecretValues(listing("hunter2secret"), ["hunter2secret"], undefined, ["hunter2secret"]))
-      .toBe(listing("hunter2secret").replace("Unlock hunter2secret", `Unlock ${MASKED_VALUE}`));
-  });
-
-  it("masks a field's line instead of failing when its value or key is malformed", () => {
-    for (const value of ['"hunter2secret', '"hunter2secret\\"', '"hunter2secret \\xZZ"', '"hunter2secret \\q"', '"\\', '"', '"hunter2secret" trailing', '"a\u0001hunter2secret"']) {
-      for (const secrets of [["hunter2secret"], ["other"]]) {
-        expect(maskSecretValues(`- textbox "Pass" [ref=e3]: ${value}`, secrets)).toBe(`- textbox "Pass" [ref=e3]: ${MASKED_VALUE}`);
-        expect(maskSecretValues(inRow(value, '"Pass hunter2secret"'), ["hunter2secret"])).toBe(inRow(MASKED_VALUE, `"Pass ${MASKED_VALUE}"`));
+  it("masks a value on a malformed line instead of failing", () => {
+    for (const value of ['"hunter2secret', '"hunter2secret\\"', '"hunter2secret \\xZZ"', '"hunter2secret \\q"', '"\\', '"', '"hunter2secret" trailing', '"a\u0001hunter2secret"', "a\u2028hunter2secret"]) {
+      for (const line of [`- textbox "Pass" [ref=e3]: ${value}`, `- textbox "Pass [ref=e3]: ${value}`, `- 'textbox "Pass: ${value}`]) {
+        for (const unread of [new Set<string>(), new Set([""])]) expect(maskSecretValues(line, ["hunter2secret"], unread)).not.toContain("hunter2");
       }
     }
-    expect(maskSecretValues('- textbox "Pass [ref=e3]: hunter2secret', ["hunter2secret"])).toBe(`- textbox "Pass [ref=e3]: ${MASKED_VALUE}`);
-    for (const line of ["", "-", "- textbox", "- textbox:", "- 'textbox \"", "- row \"", "- text:", "\t- textbox: x"]) expect(maskSecretValues(line, ["hunter2secret"], "page", ["hunter2secret"], true)).not.toContain("hunter2");
+    for (const line of ["", "-", "- textbox", "- textbox:", "- 'textbox \"", "- row \"", "- text:", "\t- textbox: x"]) expect(maskSecretValues(line, ["hunter2secret"])).toBe(line);
   });
 
-  it("masks every field value where the passwords could not be read", () => {
-    const framed = '- iframe [ref=e8]:\n  - row "Pass inner" [ref=f1e2]:\n    - textbox "Pass": inner';
-    const page = inRow("outer", '"Pass outer"', framed);
-    const hidden = `- iframe [ref=e8]:\n  - row "Pass ${MASKED_VALUE}" [ref=f1e2]:\n    - textbox "Pass": ${MASKED_VALUE}`;
-    expect(maskSecretValues(page, [], "frames")).toBe(inRow("outer", '"Pass outer"', hidden));
-    expect(maskSecretValues(page, [], "page")).toBe(inRow(MASKED_VALUE, `"Pass ${MASKED_VALUE}"`, hidden));
-    // With no reading at all, a control outside the field may be named after it.
-    expect(maskSecretValues('- button "Unlock inner" [ref=e1]', [], "page", [], true)).toBe(`- button "${MASKED_VALUE}" [ref=e1]`);
-    // A listing scoped to part of a frame has no iframe line.
-    expect(maskSecretValues('- textbox "Pass" [ref=f1e3]: inner', [], "frames")).toBe(`- textbox "Pass" [ref=f1e3]: ${MASKED_VALUE}`);
+  it("prints only the structure of a document whose passwords are not known", () => {
+    const framed = (ref: string, inner: string, name: string) => `- iframe [ref=${ref}]:\n  - row "${name}" [ref=f1e2]:\n    - group [ref=f1e3]: ${inner}\n    - text: ${inner}`;
+    const page = (outer: string, name: string, first: string, second: string) => [inRow(outer, `"${name}"`), first, second, `- button "${name}" [ref=e9]`].join("\n");
+    const plain = page("outer", "Pass", framed("e7", "inner", "Pass"), framed("e8", "inner", "Pass"));
+    const hidden = framed("e7", MASKED_VALUE, MASKED_VALUE);
+    expect(maskSecretValues(plain, [], new Set(["e7"]))).toBe(page("outer", "Pass", hidden, framed("e8", "inner", "Pass")));
+    expect(maskSecretValues(plain, [], new Set([""]))).toBe(page(MASKED_VALUE, MASKED_VALUE, hidden, framed("e8", MASKED_VALUE, MASKED_VALUE)).replace('"Pass"', `"${MASKED_VALUE}"`));
   });
 });

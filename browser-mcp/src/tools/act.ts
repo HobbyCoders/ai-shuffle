@@ -95,9 +95,9 @@ const ANSI_RE = /\x1b\[[0-9;]*m/g;
  */
 const BLOCKER_RE = /(?:intercepts pointer events|element is not \w+|element is outside of the viewport|not attached to the DOM)$/i;
 const MAX_REASON_CHARS = 240;
-/** Playwright's failures quote the HTML of the elements they name, a password input's `value` attribute included. */
+/** Playwright's failures quote the HTML of the elements they name, a password input's `value` attribute included. A quote cut at 500 characters may lack the type. */
 const hidePasswordFields = (message: string): string =>
-  message.replace(/<input\b[^\n]*\stype="password"[^\n]*\/>/gi, '<input type="password"/>');
+  message.replace(/<input\b(?:[^\n]*\stype="password"[^\n]*|[^\n]*…)\/>/gi, "<input (attributes hidden)/>");
 /** Call-log line Playwright writes just before it sends a pointer gesture's events. */
 const PERFORMING_RE = /^\s*-\s*performing \S+(?: and \S+)? action$/;
 /**

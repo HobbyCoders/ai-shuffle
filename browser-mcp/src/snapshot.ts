@@ -364,70 +364,60 @@ export function renderSnapshot(rawYaml: string, options: SnapshotRenderOptions =
 /** Replaces a password field's value in a snapshot line. */
 export const MASKED_VALUE = "••••••";
 
-const FIELD_ROLES = "(?:textbox|searchbox|combobox|spinbutton)\\b";
-/** A field's line: its key, then the value when it is printed inline. A key that does not parse ends at the first colon. */
-const FIELD_RE = new RegExp(
-  `^( *- (?:'${FIELD_ROLES}(?:[^']|'')*'|${FIELD_ROLES}(?: "(?:[^"\\\\]|\\\\.)*"| /.*?/)?(?: \\[[^\\]]*\\])*|${FIELD_ROLES}.*?)):(?: (.+))?$`);
-/** Where Playwright prints the value of a field whose placeholder has a line of its own. */
-const TEXT_RE = /^( *- text): (.+)$/;
-/** A node's name: a JSON string, or bare when it starts and ends with "/". */
-const NAME_RE = /(?<=^ *- '?[a-z]+ )(?:"(?:[^"\\]|\\.)*"|\/.*\/)/;
-
-/** The text of a printed YAML scalar, which is bare or double-quoted; undefined when it is malformed. */
-function scalarText(yaml: string): string | undefined {
-  if (!yaml.startsWith('"')) return yaml;
-  try {
-    return JSON.parse(yaml.replace(/\\(?:x(..)|.)/g, (escape, hex) => hex ? `\\u00${hex}` : escape));
-  } catch { return undefined; }
+/** Playwright's YAML double-quoted form of a value (mirrors yamlEscapeValueIfNeeded). */
+function yamlQuoted(value: string): string {
+  const escaped = value.replace(/[\\"\x00-\x1f\x7f-\x9f]/g, (c) => {
+    switch (c) {
+      case "\\": return "\\\\";
+      case '"': return '\\"';
+      case "\b": return "\\b";
+      case "\f": return "\\f";
+      case "\n": return "\\n";
+      case "\r": return "\\r";
+      case "\t": return "\\t";
+      default: return "\\x" + c.charCodeAt(0).toString(16).padStart(2, "0");
+    }
+  });
+  return `"${escaped}"`;
 }
 
-/** Mask `secret` where it stands as a whole word in the name on a node's line. */
-function maskInName(line: string, secret: string): string {
-  const json = JSON.stringify(secret).slice(1, -1);
-  const forms = [json, json.replace(/'/g, "''"), secret].map(form => form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  return line.replace(NAME_RE, name => name.replace(new RegExp(`(?<![^\\s"])(?:${forms.join("|")})(?![^\\s"])`, "g"), MASKED_VALUE));
-}
+/** A line's indent, key and value. A key never holds ": " unless it is quoted. */
+const PRINTED_RE = /^( *(?:- )?)('(?:[^']|'')*'|.*?)(:(?: .*)?)?$/s;
+/** A key's role, name and bracketed attributes. A name that starts and ends with "/" is not quoted. */
+const KEY_RE = /^('?[a-z]+ (?:"|(?=\/)))(.*?)("?(?: \[[^[\]]*\])*'?)$/s;
 
 /**
  * Mask password-field values in a raw aria snapshot.
  *
- * Playwright renders an `<input type=password>` as an ordinary field whose
- * value is the plain-text password, so an autofilled or typed password would
- * otherwise reach the model (and the browser_find sub-model) in every snapshot.
- * The value is printed on the field's line or on a text line under it, and
- * again in the names of the rows, cells and headings around it. Only those
- * places are masked, and names everywhere for a `linked` value: other text that
- * equals a password is left alone. `secrets` are the current values of the
- * page's password inputs, and `linked` those another control's name may be
- * built from. `unread` says where they could not be read; there, every field's
- * value is masked, and with `hideNames` every name.
+ * Playwright prints an `<input type=password>` with its plain-text value, and
+ * again in the names computed from it, so a typed or autofilled password would
+ * otherwise reach the model (and the browser_find sub-model). Every occurrence
+ * of a value in `secrets` is masked, in names, values and text alike, so text
+ * that equals a password is masked too. Structure (roles, refs, attributes)
+ * never changes. `unread` holds the refs of the iframes whose passwords are not
+ * known, or "" for the listing's own document: only their structure is printed.
+ *
+ * A value under 4 characters is masked as a whole token and at the start of a
+ * value, not inside a word: a name that joins it to other text still shows it.
  * Pure; the browser read lives in the session.
  */
-export function maskSecretValues(yaml: string, secrets: readonly string[], unread?: "page" | "frames", linked: readonly string[] = [], hideNames = false): string {
-  // Whitespace is collapsed as Playwright collapses it when it prints a value. Longest first.
-  const printed = (some: readonly string[]) => [...new Set(some.map(secret => secret.replace(/[\u200b\u00ad]/g, "").trim().replace(/\s+/g, " ")))]
-    .filter(Boolean).sort((a, b) => b.length - a.length);
-  const values = printed(secrets);
-  const everywhere = [...linked];
-  if (!values.length && !unread) return yaml;
-  const lines = yaml.split("\n");
-  const open: Array<{ indent: number; at: number }> = []; // the current line's ancestors
-  lines.forEach((line, at) => {
-    const indent = line.search(/\S/);
-    while (open.length && open[open.length - 1].indent >= indent) open.pop();
-    const below = open.length && FIELD_RE.test(lines[open[open.length - 1].at]) ? TEXT_RE.exec(line) : null;
-    const [, key, value] = below ?? FIELD_RE.exec(line) ?? [];
-    const unknown = unread === "page" || (unread && [...open.map(node => lines[node.at]), line].some(l => /^ *- '?iframe\b|\[ref=f\d/.test(l)));
-    const shown = value && scalarText(value);
-    // CSS ::before/::after text on the field follows its value.
-    if (value && (unknown || shown === undefined || values.some(v => shown === v || shown.startsWith(`${v} `)))) {
-      lines[at] = `${key}: ${MASKED_VALUE}`;
-      for (const node of below ? open.slice(0, -1) : open) lines[node.at] = values.reduce(maskInName, lines[node.at]);
-      if (unknown && shown) everywhere.push(shown);
-    }
-    if (unknown && hideNames) lines[at] = lines[at].replace(NAME_RE, `"${MASKED_VALUE}"`);
-    open.push({ indent, at });
-  });
-  const named = printed(everywhere);
-  return lines.map(line => named.reduce(maskInName, line)).join("\n");
+export function maskSecretValues(yaml: string, secrets: readonly string[], unread: ReadonlySet<string> = new Set()): string {
+  // Playwright collapses whitespace, then escapes names as JSON and values as YAML.
+  const forms = secrets.map(s => s.replace(/[\u200b\u00ad]/g, "").trim().replace(/\s+/g, " ")).filter(Boolean).flatMap(value =>
+    [value, yamlQuoted(value).slice(1, -1), JSON.stringify(value).slice(1, -1)].flatMap(form => [form, form.replace(/'/g, "''")])
+      .map(form => ({ form, short: value.length < 4 })));
+  if (!forms.length && !unread.size) return yaml;
+  const pattern = new RegExp(forms.sort((a, b) => b.form.length - a.form.length).map(({ form, short }) => {
+    const text = form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return short ? `(?<=^: "?)${text}|(?<![\\p{L}\\p{N}])${text}(?![\\p{L}\\p{N}])` : text;
+  }).join("|") || "(?!)", "gu");
+  const mask = (text: string) => text.replace(pattern, MASKED_VALUE);
+  let hiddenBelow = unread.has("") ? -1 : Infinity;
+  return yaml.split("\n").map(line => {
+    const [, indent, key, value = ""] = PRINTED_RE.exec(line)!;
+    if (indent.length <= hiddenBelow) hiddenBelow = unread.has(/^iframe\b.*\[ref=(\w+)\]/.exec(key)?.[1] ?? "-") ? indent.length : Infinity;
+    const hide = indent.length > hiddenBelow;
+    return indent + key.replace(KEY_RE, (_, role, name, rest) => role + (hide ? MASKED_VALUE : mask(name)) + rest) +
+      (hide && value.length > 1 && !key.startsWith("/") ? `: ${MASKED_VALUE}` : mask(value).replace(`: "${MASKED_VALUE}"`, `: ${MASKED_VALUE}`));
+  }).join("\n");
 }

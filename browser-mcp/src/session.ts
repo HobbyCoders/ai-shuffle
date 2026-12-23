@@ -100,33 +100,25 @@ export interface AppliedViewport {
  */
 /**
  * Current values of every password input in every frame (open shadow roots
- * included), for {@link maskSecretValues}; `linked` are those another control's
- * name may be built from. `unread` says that the page itself,
- * or only frames inside it, did not answer. Never rejects.
+ * included), for {@link maskSecretValues}. A frame that is navigating, detached
+ * or stuck has no entry.
  */
-export async function passwordValues(page: Page, timeoutMs = 2000): Promise<{ values: string[]; linked: string[]; unread?: "page" | "frames" }> {
-  let frames: Frame[];
-  let unread: "page" | "frames" | undefined;
+export async function passwordValues(page: Page, timeoutMs = 2000): Promise<Map<Frame, string[]>> {
+  const read = new Map<Frame, string[]>();
+  let frames;
   try {
     frames = page.frames();
   } catch {
-    return { values: [], linked: [], unread: "page" };
+    return read;
   }
-  const perFrame = await Promise.all(
+  await Promise.all(
     frames.map((frame) =>
       raceWithTimeout(
         frame.evaluate(() => {
-          const out: Array<{ value: string; linked: boolean }> = [];
+          const out: string[] = [];
           const visit = (root: Document | ShadowRoot): void => {
             for (const el of Array.from(root.querySelectorAll("input"))) {
-              if (el.type !== "password" || !el.value) continue;
-              let linked = false; // in another control's label, or in a block that names or owns an element
-              for (let up: Element | null = el; up && !linked; up = up.assignedSlot ?? up.parentElement ?? (up.getRootNode() as ShadowRoot).host) {
-                const id = CSS.escape(up.getAttribute("id") ?? "");
-                linked = (up instanceof HTMLLabelElement && up.control !== el) ||
-                  !!(id && (up.getRootNode() as ParentNode).querySelector(`[aria-labelledby~="${id}"], [aria-owns~="${id}"]`));
-              }
-              out.push({ value: el.value, linked });
+              if (el.type === "password" && el.value) out.push(el.value);
             }
             for (const el of Array.from(root.querySelectorAll("*"))) {
               if (el.shadowRoot) visit(el.shadowRoot);
@@ -137,14 +129,10 @@ export async function passwordValues(page: Page, timeoutMs = 2000): Promise<{ va
         }),
         timeoutMs,
         "password scan timed out",
-      ).catch(() => {
-        if (unread !== "page") unread = frame === frames[0] ? "page" : "frames";
-        return [];
-      }),
+      ).then((values) => read.set(frame, values), () => undefined),
     ),
   );
-  const fields = perFrame.flat();
-  return { values: fields.map(f => f.value), linked: fields.filter(f => f.linked).map(f => f.value), unread };
+  return read;
 }
 
 export function raceWithTimeout<T>(
@@ -781,9 +769,9 @@ export class Session {
     // fails verification instead of vouching for refs it never produced.
     const documentId = await this.currentDocumentId();
 
-    // Read around the snapshot: the page may clear or replace a password while
-    // it is taken.
-    const passwordsBefore = passwordValues(page);
+    // Read around the snapshot: the page may change a password while it is taken.
+    // A password that is set and gone again between two equal reads is not seen.
+    const reading = passwordValues(page);
     let rawYaml: string;
     try {
       rawYaml = await scope.ariaSnapshot({ mode: "ai", boxes, timeout: 5000 });
@@ -807,11 +795,21 @@ export class Session {
       }
     }
 
-    const before = await passwordsBefore;
-    const after = await passwordValues(page, before.unread ? 250 : undefined); // a stuck frame costs its full wait once
-    // If the readings differ, the snapshot may show a password that neither has.
-    const unread = after.unread ?? (`${before.values}` === `${after.values}` ? undefined : "page");
-    rawYaml = maskSecretValues(rawYaml, [...before.values, ...after.values], unread, [...before.linked, ...after.linked], !!(before.unread && after.unread));
+    const before = await reading;
+    const after = await passwordValues(page, before.size === page.frames().length ? undefined : 250); // wait for a stuck frame once
+    const known = (frame: Frame | null) => !!frame && before.has(frame) && JSON.stringify(before.get(frame)) === JSON.stringify(after.get(frame));
+    const unread = new Set<string>();
+    if (![...page.frames(), ...before.keys()].every(known)) {
+      const check = async (part: string, ref: string, frameOf: "contentFrame" | "ownerFrame") => {
+        const handle = await page.locator(RefRegistry.selectorFor(ref)).elementHandle({ timeout: 1000 }).catch(() => null);
+        if (!known(await handle?.[frameOf]().catch(() => null) ?? null)) unread.add(part);
+        void handle?.dispose().catch(() => undefined);
+      };
+      if (!known(page.mainFrame())) unread.add("");
+      else if (scopeRef) await check("", scopeRef, "ownerFrame");
+      await Promise.all([...rawYaml.matchAll(/^ *- iframe\b.*\[ref=(\w+)\]/gm)].map(([, ref]) => check(ref, ref, "contentFrame")));
+    }
+    rawYaml = maskSecretValues(rawYaml, [...after].flatMap(([frame, values]) => known(frame) ? values : []), unread);
     const rendered = renderSnapshot(rawYaml, renderOpts);
     const snapshot_id = this.refs.registerSnapshot(rendered.refs, Boolean(scopeRef) && restored, documentId);
     return {

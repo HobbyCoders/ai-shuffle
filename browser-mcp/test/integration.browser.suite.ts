@@ -25,6 +25,7 @@ import { renderSnapshot as reference, withoutDecoration } from "./fixtures/snaps
 import { BrowserManager } from "../src/browser.js";
 import { compilePolicy } from "../src/ssrf.js";
 import { Session, raceWithTimeout } from "../src/session.js";
+import { renderSnapshot } from "../src/snapshot.js";
 import { runNavigate } from "../src/tools/navigate.js";
 import { runSnapshot } from "../src/tools/snapshot.js";
 import { runAct, type ActInput } from "../src/tools/act.js";
@@ -1578,13 +1579,96 @@ rootDescribeSkipIf(!browserPath)("integration: core tools over CDP", () => {
       await runFind(session, { query: "Sign in" })].map(result => (result.content[1] as { text: string }).text);
     const ref = /"Sign in [^"]*" \[ref=(\w+)\]/.exec(outputs[0])![1];
     outputs.push((await runSnapshot(session, { scope_ref: ref })).content.map(part => part.type === "text" ? part.text : "").join("\n"));
-    // Text and field values elsewhere are not the password field's.
-    expect(outputs[0]).toContain("Hint hunter2-Fixture");
-    expect(outputs[0]).toContain("- text: Note hunter2-Fixture");
+    // Text that equals the password is masked too.
+    expect(outputs[0]).toContain("Hint ••••••");
+    expect(outputs[0]).toContain("- text: Note ••••••");
     for (const output of outputs) {
-      expect(output.replace(/(?:Hint|Note) hunter2-Fixture/g, "")).not.toContain("hunter2");
+      expect(output).not.toContain("hunter2");
       expect(output).toContain('"Sign in ••••••"');
     }
+  });
+
+  it.each(["group", "img", "generic", "heading"])("masks a password field with the role %s", async (role) => {
+    const page = await session.ensurePage();
+    await page.setContent(`<input type="password" role="${role}" aria-label="Pass" value="BlueFixture7"><p>Text</p>`);
+    const { text } = await session.snapshot();
+    expect(text).not.toContain("BlueFixture7");
+    expect(text).toMatch(new RegExp(`- ${role}(?: "Pass")? \\[ref=e\\d+\\]: ••••••`));
+  });
+
+  it.each(["/", "7", "BlueFixture7"])("masks the password %s when it is a whole name", async (value) => {
+    const page = await session.ensurePage();
+    await page.setContent(`<table><tr><td><input type="password" value="${value}"></td></tr></table>`);
+    expect((await session.snapshot()).text).toMatch(/- cell (?:"••••••"|••••••) \[ref=e\d+\]:\n\s+- textbox \[ref=e\d+\]: ••••••$/);
+  });
+
+  it.each(["/", "7", "BlueFixture7"])("masks the password %s when generated content follows it", async (value) => {
+    const page = await session.ensurePage();
+    await page.setContent(`<style>input{display:inline;appearance:none}input::after{content:"*"}</style><input type="password" aria-label="Pass" value="${value}">`);
+    expect((await session.snapshot()).text).toMatch(/textbox "Pass" \[ref=e\d+\]: ••••••\*$/);
+  });
+
+  it("masks a password that is present only in a name", async () => {
+    const page = await session.ensurePage();
+    await page.setContent('<fieldset><legend hidden>Sign in <input type="password" value="BlueFixture7"></legend><button>Go</button></fieldset>');
+    for (const filter of ["all", "interactive"] as const) expect((await session.snapshot({ filter })).text).toMatch(/group "Sign in ••••••"/);
+  });
+
+  it("hides a frame whose first reading fails, even when the field is cleared before the second", async () => {
+    const page = await session.ensurePage();
+    await page.setContent(`<button>Continue</button><iframe srcdoc="<label>Pass <input type='password' value='BlueFixture7'></label>"></iframe>`);
+    await page.frameLocator("iframe").getByLabel("Pass").waitFor();
+    const frame = page.frames()[1];
+    await frame.evaluate(() => {
+      const read = document.querySelectorAll;
+      document.querySelectorAll = () => { document.querySelectorAll = read; throw new Error("fixture"); };
+    });
+    const locator = page.locator.bind(page);
+    const spy = vi.spyOn(page, "locator").mockImplementation((selector, options) => {
+      const found = locator(selector, options);
+      const take = found.ariaSnapshot.bind(found);
+      found.ariaSnapshot = async (opts) => {
+        const listing = await take(opts);
+        expect(listing).toContain("BlueFixture7");
+        await frame.evaluate(() => { document.querySelector("input")!.value = ""; });
+        return listing;
+      };
+      return found;
+    });
+    try {
+      const { text } = await session.snapshot();
+      expect(text).not.toContain("BlueFixture7");
+      expect(text).toContain('button "Continue"');
+    } finally { spy.mockRestore(); }
+    expect((await session.snapshot()).text).toContain('textbox "Pass"'); // readable again
+  });
+
+  it("hides only the frame whose passwords it cannot read", async () => {
+    const page = await session.ensurePage();
+    const frame = (user: string) => `<iframe style="height:120px" srcdoc="<label>User <input value='${user}'></label><label>Pass <input type='password' value='BlueFixture7'></label><button>Continue</button><input aria-label='Next' value='Continue'>"></iframe>`;
+    await page.setContent(`<button>Continue</button>${frame("alice")}${frame("carol")}`);
+    for (const index of [0, 1]) await page.frameLocator("iframe").nth(index).getByRole("button", { name: "Continue" }).waitFor();
+    const second = (await (await page.locator("iframe").nth(1).elementHandle())!.contentFrame())!;
+    await second.evaluate(() => { document.querySelectorAll = () => { throw new Error("fixture"); }; });
+    const { text } = await session.snapshot();
+    const [main, readable, hidden] = text.split(/^ *- iframe .*\n/m);
+    expect(text).not.toContain("BlueFixture7");
+    expect(main).toContain('button "Continue"');
+    expect(readable).toContain('button "Continue"');
+    expect(readable).toContain(": alice");
+    expect(hidden).not.toMatch(/carol|Continue/);
+    // A listing scoped into a frame follows that frame.
+    const row = (part: string) => /textbox "[^"]*" \[ref=(\w+)\]/.exec(part)![1];
+    expect((await session.snapshot({ scopeRef: row(readable) })).text).toContain(": alice");
+    expect((await session.snapshot({ scopeRef: row(hidden) })).text).not.toContain("carol");
+  });
+
+  it("prints a page without password values exactly as Playwright's listing renders", async () => {
+    const page = await session.ensurePage();
+    await page.setContent(`<h1>Plans: "a" / b</h1><a href="/x?ref=e1">it's</a><label>User <input placeholder="Name: x" value="- 'alice'"></label><input type="password" aria-label="Pass" placeholder="PIN"><table><tr><td>/a/</td><td>1</td></tr></table><iframe srcdoc="<p>Framed: text</p>"></iframe>`);
+    await page.frameLocator("iframe").getByText("Framed").waitFor();
+    const raw = await page.locator("body").ariaSnapshot({ mode: "ai" });
+    for (const filter of ["all", "interactive"] as const) expect((await session.snapshot({ filter })).text).toBe(renderSnapshot(raw, { filter }).text);
   });
 
   it("masks password values in the listing after a navigation and after a stale ref", async () => {
@@ -1606,7 +1690,7 @@ rootDescribeSkipIf(!browserPath)("integration: core tools over CDP", () => {
     const page = await session.ensurePage();
     // The field covers the button as the pointer arrives, so the failure names it.
     await page.setContent(`<input type="password" aria-label="Pass" oninput="this.value='hunter2-Fixture'"><input aria-label="Count" oninput="this.value='123'"><button onmouseenter="cover.style.display='block'">Under</button><input id="cover" type="password" value='hunter2 "/> Fixture' style="display:none;position:fixed;inset:0;width:100%;height:100%">`);
-    const { text } = await session.snapshot();
+    let { text } = await session.snapshot();
     const act = async (input: Partial<ActInput>, name: string) => firstText(await runAct(session, {
       ...input, ref: new RegExp(`"${name}"(?: \\[[^\\]]*\\])*? \\[ref=(\\w+)\\]`).exec(text)![1] } as ActInput));
     const shown = await act({ kind: "fill", value: "typed" }, "Pass");
@@ -1616,6 +1700,12 @@ rootDescribeSkipIf(!browserPath)("integration: core tools over CDP", () => {
     const blocked = await act({ kind: "click" }, "Under");
     expect(blocked).toContain("intercepts pointer events");
     expect(blocked).not.toMatch(/hunter2|Fixture/);
+    // Playwright cuts a long quote before the type; the reason after it stays.
+    await page.setContent(`<button onmouseenter="cover.style.display='block'">Under</button><input id="cover" type="password" value="Q7" ${Array.from({ length: 60 }, (_, i) => `data-${i}="1"`).join(" ")} style="display:none;position:fixed;inset:0;width:100%;height:100%">`);
+    text = (await session.snapshot()).text;
+    const cut = await act({ kind: "click" }, "Under");
+    expect(cut).not.toContain("Q7");
+    expect(cut).toContain("intercepts pointer events");
   }, 10000);
 
   it("prints the same nodes as the reference renderer for a real page, whole and scoped", async () => {
