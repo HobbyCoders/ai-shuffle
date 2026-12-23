@@ -1,4 +1,5 @@
 """Exercise the real audit subprocess boundary without contacting PyPI."""
+import datetime
 import json
 from pathlib import Path
 import sys
@@ -111,3 +112,29 @@ def test_strict_local_audit_uses_real_retrying_subprocess(scenario, monkeypatch,
     # Existing local reports intentionally redact raw registry diagnostics.
     assert READ_TIMEOUT not in output
     assert json.loads(state.read_text())["attempts"] == attempts
+
+
+@pytest.mark.parametrize("today,skipped", [("2027-01-15", True), ("2027-01-16", False)])
+def test_cli_skips_a_listed_advisory_only_until_it_expires(scenario, tmp_path, monkeypatch, capfd, today, skipped):
+    exceptions = tmp_path / "exceptions.json"
+    exceptions.write_text(json.dumps([
+        {"id": "GHSA-test", "packages": ["example"], "reason": "no fixed release", "expires": "2027-01-15"}]))
+    monkeypatch.setattr(audit, "EXCEPTIONS", exceptions)
+    state = scenario([{"stdout": FINDINGS, "code": 1}])
+    # Anything pip-audit still reports blocks, exception or not.
+    assert audit.main(["--skip-editable"], today=datetime.date.fromisoformat(today)) == 1
+    [argv] = json.loads(state.read_text())["argv"]
+    assert argv[0] == "--skip-editable"
+    assert (["--ignore-vuln", "GHSA-test"] == argv[1:3]) is skipped
+    assert ("--ignore-vuln" in argv) is skipped
+    assert ("Excepted until 2027-01-15" in capfd.readouterr().out) is skipped
+
+
+def test_an_incomplete_exception_fails_before_the_audit(scenario, tmp_path, monkeypatch):
+    exceptions = tmp_path / "exceptions.json"
+    exceptions.write_text(json.dumps([{"id": "GHSA-test", "packages": ["example"], "expires": "2027-01-15"}]))
+    monkeypatch.setattr(audit, "EXCEPTIONS", exceptions)
+    state = scenario([{"stdout": CLEAN}])
+    with pytest.raises(ValueError, match="incomplete"):
+        audit.main([])
+    assert json.loads(state.read_text())["attempts"] == 0

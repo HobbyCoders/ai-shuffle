@@ -89,9 +89,12 @@ beforeEach(() => {
 	);
 });
 
-afterEach(() => {
+afterEach(async () => {
 	teardown?.();
 	teardown = null;
+	// An owner that goes away with its dialog open pops its entry a little later;
+	// let that land here, not in the next test.
+	await settled();
 	vi.restoreAllMocks();
 });
 
