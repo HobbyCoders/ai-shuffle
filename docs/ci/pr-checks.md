@@ -705,6 +705,10 @@ subprocess/backoff budget and a 30s HTTP timeout. Timed-out resolver descendants
 are terminated too, with separate bounded cleanup (up to 30s on Windows).
 Findings, other errors, exhausted retries and process deadlines fail the job;
 both output streams are preserved.
+The CI audits skip an advisory listed in `scripts/pip_audit_exceptions.json` until its
+expiry date, then block on it again; every other advisory still blocks. An entry is
+only for an advisory with no fixed release, and records the reason. When a fix ships,
+lock it and delete the entry. The local dependency report skips nothing.
 
 The blocking JavaScript audits (frontend, tools and browser-mcp, in their CI jobs
 and again in `supply-chain`) run `scripts/npm_audit_gate.py` from the package
