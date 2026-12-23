@@ -21,7 +21,7 @@ from typing import Any
 import psycopg2
 import pytest
 
-from app.core import session_runtime, start_admission
+from app.core import session_runtime
 from app.db import backend_probe, base, commit_deadline, database, history_indexing
 from app.db import turns as turns_db
 from app.db.schema_postgres import create_postgres_schema
@@ -33,16 +33,14 @@ pytestmark = pytest.mark.skipif(os.name == "nt", reason="replaces raw socket des
 
 
 @pytest.fixture
-def quick_gate(monkeypatch: pytest.MonkeyPatch) -> start_admission.StartAdmission:
-    """The real gate on real pool counters; only its timers are shortened."""
-    for key, value in {
-        "sustain_seconds": 0.05, "recovery_seconds": 0.05,
-        "interval_seconds": 0.01, "poll_seconds": 0.01, "wait_seconds": 8.0,
-    }.items():
-        monkeypatch.setattr(start_admission.settings, "db_start_" + key, value)
+def quick_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real pool and its counters; only its timers are shortened."""
     monkeypatch.setattr(commit_deadline, "COMMIT_TIMEOUT_SECONDS", 0.2)
     monkeypatch.setattr(base, "_HOLD_RECHECK_SECONDS", 0.05)
-    return start_admission.StartAdmission()
+
+
+def _oldest_live() -> float:
+    return base.pressure_stats()["oldest_live_hold_seconds"]
 
 
 class _Wedge:
@@ -103,10 +101,6 @@ def wedge(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Wedge]:
         stuck.release()
 
 
-async def _admit(gate: start_admission.StartAdmission, turn: str) -> str:
-    return await asyncio.wait_for(gate.wait(turn, turn, lambda: False), 10)
-
-
 async def _until(condition: Callable[[], Any], seconds: float = 5.0) -> None:
     """Read the pool's stats while waiting: reading them is what asks PostgreSQL."""
     deadline = time.monotonic() + seconds
@@ -135,12 +129,12 @@ def _serve_healthy_reads() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Admission recovers with the checkout still gone
+# A checkout that is gone stops counting as database work
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_new_turn_starts_while_one_checkout_is_retained_forever(
-    private_pool, quick_gate, wedge, monkeypatch, caplog,  # noqa: F811
+async def test_one_checkout_retained_forever_is_named_and_stops_counting(
+    private_pool, quick_checks, wedge, monkeypatch, caplog,  # noqa: F811
 ) -> None:
     """The incident's state: one held, others idle, no waiters, turns must still run."""
     caplog.set_level(logging.WARNING, logger="app.db")
@@ -148,14 +142,11 @@ async def test_new_turn_starts_while_one_checkout_is_retained_forever(
     wedge.steal(libpq_fd=True, duplicate=True)
     wedge.start()
 
-    # While the hold can still be a stalled operation the gate keeps its protection.
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline and not quick_gate._pressured(time.monotonic()):
-        await asyncio.sleep(0.01)
-    assert quick_gate._pressured(time.monotonic())
+    # While the hold can still be a stalled operation it counts as one.
+    await _until(lambda: _oldest_live() > 0.05)
 
     # It stays stuck past its deadline: nothing can wake a poll on the wrong socket.
-    assert await _admit(quick_gate, "turn-1") == "ready"
+    await _until(lambda: _oldest_live() == 0)
     assert not wedge.finished.is_set()
     await asyncio.to_thread(_serve_healthy_reads)
     pressure = base.pressure_stats()
@@ -178,18 +169,17 @@ async def test_new_turn_starts_while_one_checkout_is_retained_forever(
 
 
 @pytest.mark.asyncio
-async def test_a_younger_stuck_checkout_keeps_turns_queued(
-    private_pool, quick_gate, monkeypatch,  # noqa: F811
+async def test_a_younger_stuck_checkout_still_counts(
+    private_pool, quick_checks, monkeypatch,  # noqa: F811
 ) -> None:
     """Real pressure beside an abandoned hold is still real pressure."""
     monkeypatch.setattr(base, "_HOLD_CHECK_SECONDS", 0.5)
     forgotten = private_pool.getconn()  # Its thread never touches it: backend stays idle.
     await _until(lambda: base.pressure_stats()["retained_holds"] == 1)
-    assert start_admission.snapshot()["oldest"] == 0
+    assert _oldest_live() == 0
     young = private_pool.getconn()
     await asyncio.sleep(0.08)
-    assert start_admission.snapshot()["oldest"] >= 0.05
-    assert quick_gate._pressured(time.monotonic())
+    assert _oldest_live() >= 0.05
     private_pool.putconn(young)
     private_pool.putconn(forgotten)
 
@@ -199,8 +189,8 @@ async def test_a_younger_stuck_checkout_keeps_turns_queued(
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_a_progressing_transaction_keeps_turns_queued_past_the_check_age(
-    private_pool, quick_gate, monkeypatch, caplog,  # noqa: F811
+async def test_a_progressing_transaction_counts_past_the_check_age(
+    private_pool, quick_checks, monkeypatch, caplog,  # noqa: F811
 ) -> None:
     """statement_timeout bounds each statement: the transaction can outlive any total."""
     caplog.set_level(logging.WARNING, logger="app.db")
@@ -220,8 +210,8 @@ async def test_a_progressing_transaction_keeps_turns_queued_past_the_check_age(
     await _until(lambda: "still counted" in caplog.text)
     assert not committed.is_set()
     assert base.pressure_stats()["oldest_hold_seconds"] >= 0.4
-    assert await _admit(quick_gate, "turn-1") == "ready"
-    assert committed.is_set(), "a turn started while the transaction was still working"
+    await _until(lambda: _oldest_live() == 0)
+    assert committed.is_set(), "it stopped counting while the transaction was still working"
     assert base.pressure_stats()["retained_holds"] == 0
     assert "connection retained" not in caplog.text
     worker.join(5)
@@ -229,7 +219,7 @@ async def test_a_progressing_transaction_keeps_turns_queued_past_the_check_age(
 
 @pytest.mark.asyncio
 async def test_one_running_statement_counts_however_old_and_reports_its_wait(
-    private_pool, quick_gate, monkeypatch, caplog,  # noqa: F811
+    private_pool, quick_checks, monkeypatch, caplog,  # noqa: F811
 ) -> None:
     caplog.set_level(logging.WARNING, logger="app.db")
     monkeypatch.setattr(base, "_HOLD_CHECK_SECONDS", 0.2)
@@ -244,7 +234,7 @@ async def test_one_running_statement_counts_however_old_and_reports_its_wait(
     await _until(lambda: "still counted" in caplog.text)
     await asyncio.sleep(0.5)  # Well past the check age, and rechecked since.
     base.pressure_stats()
-    assert start_admission.snapshot()["oldest"] >= 0.5
+    assert _oldest_live() >= 0.5
     assert base.pressure_stats()["retained_holds"] == 0
     assert "state=active wait=Timeout:PgSleep" in caplog.text
     assert "long-statement" in caplog.text and secret not in caplog.text
@@ -253,7 +243,7 @@ async def test_one_running_statement_counts_however_old_and_reports_its_wait(
 
 @pytest.mark.asyncio
 async def test_a_backend_that_exited_is_final_and_never_asked_about_again(
-    private_pool, quick_gate, monkeypatch,  # noqa: F811
+    private_pool, quick_checks, monkeypatch,  # noqa: F811
 ) -> None:
     """Its pid can be reused by another backend, whose work is not this checkout's."""
     monkeypatch.setattr(base, "_HOLD_CHECK_SECONDS", 0.2)
@@ -300,41 +290,23 @@ def schema_pool(
 
 @pytest.mark.asyncio
 async def test_a_producing_turn_runs_on_the_real_pool_beside_a_wedged_checkout(
-    schema_pool, quick_gate, wedge, monkeypatch,
+    schema_pool, quick_checks, wedge, monkeypatch,
 ) -> None:
     """#1020 at the level it hurt: lease, turn store and events on real PostgreSQL."""
     monkeypatch.setattr(base, "_HOLD_CHECK_SECONDS", 1.0)
-    monkeypatch.setattr(start_admission, "admission", quick_gate)
-    # PostgreSQL's answer waits for the test: the gate's order is then fixed, not timed.
-    may_answer = threading.Event()
-    probe = base._pg_pool._backend_probe
-    real_read = probe.read
-
-    def read_when_allowed(*args: Any) -> dict:
-        assert may_answer.wait(15)
-        return real_read(*args)
-
-    monkeypatch.setattr(probe, "read", read_when_allowed)
     wedge.steal(libpq_fd=True, duplicate=True)
     wedge.start()
     await asyncio.sleep(0.1)
-    assert quick_gate._pressured(time.monotonic())
     with _runtime_env(pump=make_pump([{"type": "done"}])):
         with base.get_db() as conn:
             conn.cursor().execute("INSERT INTO sessions (id) VALUES ('retained-pg')")
         turn = turns_db.enqueue_turn("retained-pg", "user", prompt="hello")
-        running = asyncio.create_task(session_runtime.SessionRuntime(turn).execute())
-        await asyncio.sleep(1.3)  # Past the check age, so only the answer can release it.
-        assert not running.done(), "the gate must protect until PostgreSQL has answered"
-        assert base.pressure_stats()["retained_holds"] == 0
-        may_answer.set()
-        assert await asyncio.wait_for(running, 15) == "completed"
+        assert await asyncio.wait_for(session_runtime.SessionRuntime(turn).execute(), 15) == "completed"
     assert turns_db.get_turn(turn["id"])["state"] == "completed"
-    assert base.pressure_stats()["retained_holds"] == 1
     assert not wedge.finished.is_set()
 
 
-def test_declared_maintenance_does_not_hold_new_turns(
+def test_declared_maintenance_does_not_count_as_a_stall(
     schema_pool, monkeypatch,
 ) -> None:
     declared: list[Any] = []
@@ -343,7 +315,7 @@ def test_declared_maintenance_does_not_hold_new_turns(
     def exempt(conn: Any) -> None:
         real(conn)
         declared.append(base.pressure_stats()["maintenance_holds"])
-        assert start_admission.snapshot()["oldest"] == 0
+        assert _oldest_live() == 0
 
     monkeypatch.setattr(schema_pool, "exempt_hold", exempt)
     database.run_database_maintenance()
@@ -538,10 +510,10 @@ def test_a_deadline_with_a_retained_borrower_names_it_without_private_values(
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_a_failed_thread_start_holds_the_turn_in_that_same_admission_call(
-    private_pool, quick_gate, monkeypatch,  # noqa: F811
+async def test_a_failed_thread_start_counts_the_checkout_in_that_same_read(
+    private_pool, quick_checks, monkeypatch,  # noqa: F811
 ) -> None:
-    """A real resumed query with an old idle answer: the failure must not admit from it."""
+    """A real resumed query with an old idle answer: the failure must not use it."""
     monkeypatch.setattr(base, "_HOLD_CHECK_SECONDS", 0.1)
     resumed = private_pool.getconn()
     await _until(lambda: base.pressure_stats()["retained_holds"] == 1)
@@ -556,12 +528,11 @@ async def test_a_failed_thread_start_holds_the_turn_in_that_same_admission_call(
         attempts.append(1)
         raise RuntimeError("can't start new thread")
 
-    monkeypatch.setattr(start_admission.settings, "db_start_wait_seconds", 0.2)
     private_pool._next_hold_check = 0.0
     with monkeypatch.context() as broken:
         broken.setattr(base.threading.Thread, "start", refuse)
         assert private_pool._holds[id(resumed)].silent(time.monotonic()), "old idle answer"
-        assert await _admit(quick_gate, "t-launch-failed") == "deferred"
+        assert _oldest_live() > 0
     assert len(attempts) == 1, "the fifteen-second backoff still holds"
     assert private_pool._next_hold_check > time.monotonic()
     assert worker.is_alive(), "the query was still running through that call"
@@ -588,7 +559,7 @@ def test_the_probe_reads_real_backends_through_its_own_process(
 
 @pytest.mark.asyncio
 async def test_a_failed_recheck_ends_an_idle_answer_for_a_checkout_that_resumed(
-    private_pool, quick_gate, monkeypatch,  # noqa: F811
+    private_pool, quick_checks, monkeypatch,  # noqa: F811
 ) -> None:
     monkeypatch.setattr(base, "_HOLD_CHECK_SECONDS", 0.2)
     resumed = private_pool.getconn()
@@ -603,8 +574,7 @@ async def test_a_failed_recheck_ends_an_idle_answer_for_a_checkout_that_resumed(
     worker.start()
     await _until(lambda: base.pressure_stats()["retained_holds"] == 0)
     assert worker.is_alive(), "the statement was still running when it counted again"
-    assert start_admission.snapshot()["oldest"] >= 0.2
-    assert quick_gate._pressured(time.monotonic())
+    assert _oldest_live() >= 0.2
     worker.join(5)
     resumed.rollback()
     private_pool.putconn(resumed)
@@ -616,12 +586,12 @@ async def test_a_failed_recheck_ends_an_idle_answer_for_a_checkout_that_resumed(
 
 @pytest.mark.asyncio
 async def test_a_pid_reused_before_any_absence_is_seen_is_not_charged_to_the_dead_checkout(
-    private_pool, quick_gate, monkeypatch, caplog,  # noqa: F811
+    private_pool, quick_checks, monkeypatch, caplog,  # noqa: F811
 ) -> None:
     """A real busy backend's real row, reported under the dead pid: the OS cannot be forced.
 
     Every probe sees the pid present, so no absence is ever observed. Its work must
-    not keep this checkout, and with it every new turn, counted.
+    not keep this checkout counted.
     """
     caplog.set_level(logging.WARNING, logger="app.db")
     monkeypatch.setattr(base, "_HOLD_CHECK_SECONDS", 0.2)

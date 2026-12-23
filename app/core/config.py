@@ -275,15 +275,6 @@ class Settings(BaseSettings):
     # Most connections background work (sync scans, cleanup, maintenance) may hold at
     # once. The rest stay free for turns: see base.background_database_work.
     db_pool_background: ClassVar[int] = 8
-    # New-turn admission only: existing pumps and reserved lease slots never wait here.
-    db_start_utilization: float = Field(default=0.85, gt=0, le=1)
-    db_start_latency_seconds: float = Field(default=0.5, gt=0)
-    db_start_sustain_seconds: float = Field(default=2.0, ge=0)
-    db_start_recovery_seconds: float = Field(default=3.0, ge=0)
-    db_start_interval_seconds: float = Field(default=0.5, gt=0)
-    db_start_poll_seconds: float = Field(default=0.25, gt=0)
-    db_start_max_waiters: int = Field(default=128, ge=1)
-    db_start_wait_seconds: float = Field(default=300.0, gt=0)
     # Several thread pools share this pool: the asyncio default executor,
     # AnyIO sync dependencies, and Git workers. Agents borrow connections for
     # short operations rather than holding one for their entire turn.
@@ -565,14 +556,11 @@ class Settings(BaseSettings):
     # subagent_max_concurrent_per_session, and sdk_native_session_soft_cap.
     sdk_session_pool_size: int = 4
 
-    # Safety valve for the NATIVE lane: the most in-process sessions the pool
-    # will admit. Deliberately generous — a native session costs Python objects,
-    # not a process, so this exists to stop a runaway fan-out from growing
-    # without any bound at all, not to shape normal use. The RSS/host-memory
-    # guards above are the ceiling that actually reflects cost; this one just
-    # fails earlier and more legibly. 0 disables it.
-    # Override via SDK_NATIVE_SESSION_SOFT_CAP.
-    sdk_native_session_soft_cap: int = 64
+    # Optional ceiling on in-process (native lane) sessions; 0, the default, means
+    # none. It counts IDLE warm sessions too, so any fixed number eventually refuses
+    # a new chat on a machine with nothing running. The memory guards below are the
+    # ceiling that reflects cost. Override via SDK_NATIVE_SESSION_SOFT_CAP.
+    sdk_native_session_soft_cap: int = 0
 
     # HOT tier size: how many most-recently-used sessions keep the long idle
     # timeout below. These are the ones a user realistically comes back to
@@ -752,7 +740,7 @@ class Settings(BaseSettings):
     # PR 2: migrate this area-owned legacy behaviour field.
     task_tool_max_depth: int = 5
     # PR 2: migrate this area-owned legacy behaviour field.
-    task_tool_max_workers: int = 64
+    task_tool_max_workers: int = 256
 
     # The most permissive mode a subagent another worker of this account starts
     # here may run in (default, acceptEdits, auto or bypassPermissions). It is
@@ -771,7 +759,7 @@ class Settings(BaseSettings):
     # to finish before refusing with a retryable capacity error. 0 disables it.
     # Override via SUBAGENT_MAX_CONCURRENT_PER_SESSION.
     # PR 2: migrate this area-owned legacy behaviour field.
-    subagent_max_concurrent_per_session: int = 64
+    subagent_max_concurrent_per_session: int = 256
 
     # ── Task worker lifecycle ────────────────────────────────────────────
     # A worker has no wall-clock ceiling by design — a subagent may legitimately

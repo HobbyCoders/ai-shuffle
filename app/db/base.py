@@ -6,6 +6,7 @@ Uses PostgreSQL via psycopg2 with a threaded connection pool.
 All domain modules import from here. Do NOT import domain modules from this file.
 """
 
+import asyncio
 import functools
 import inspect
 import json
@@ -249,7 +250,7 @@ class _RetainingThreadedConnectionPool(psycopg2.pool.ThreadedConnectionPool):
         wait_seconds = _pool_acquire_wait.get()
         if wait_seconds is None:
             wait_seconds = (_BACKGROUND_ACQUIRE_MAX_WAIT_SECONDS if background
-                            else _POOL_ACQUIRE_MAX_WAIT_SECONDS)
+                            else _default_acquire_wait())
         deadline = start + wait_seconds
         ticket = object()
         # Each class queues apart, so a full background share never holds up the
@@ -819,9 +820,8 @@ def _report_long_hold(silent, age, owner, backend_pid, backend, background=False
 def exempt_from_start_pressure(conn) -> None:
     """Declare a maintenance checkout (VACUUM, online index build) not a stall.
 
-    It runs for minutes on purpose under its own raised limits, so holding new
-    turns for its age relieves nothing. Slow interval latency still blocks starts
-    if it really does load the database, and its slot still counts in utilization.
+    It runs for minutes on purpose under its own raised limits, so its age says
+    nothing about the database. Its slot still counts in utilization.
     """
     pool = _pg_pool
     if isinstance(pool, _RetainingThreadedConnectionPool):
@@ -834,6 +834,29 @@ _POOL_ACQUIRE_MAX_WAIT_SECONDS = 2.0
 # They share the ordinary FIFO and cannot consume the lease-only reservation.
 _TURN_POOL_ACQUIRE_MAX_WAIT_SECONDS = 20.0
 _pool_acquire_wait: ContextVar[Optional[float]] = ContextVar("db_acquire_wait", default=None)
+_patient_checkouts: ContextVar[bool] = ContextVar("db_patient_checkouts", default=False)
+
+
+@contextmanager
+def patient_checkouts() -> Iterator[None]:
+    """Let everything a turn does wait as long for a connection as its writes do.
+
+    A burst of agents fills the pool for a moment. Two seconds is right for a page
+    load, which can be repeated, but would end a turn over one slow moment. Applies
+    to the threads and tasks started inside, never on an event loop's own thread:
+    waiting there would stop every other turn as well.
+    """
+    token = _patient_checkouts.set(True)
+    try:
+        yield
+    finally:
+        _patient_checkouts.reset(token)
+
+
+def _default_acquire_wait() -> float:
+    if _patient_checkouts.get() and asyncio._get_running_loop() is None:
+        return _TURN_POOL_ACQUIRE_MAX_WAIT_SECONDS
+    return _POOL_ACQUIRE_MAX_WAIT_SECONDS
 # Background work is patient: it waits for its own share instead of failing a
 # whole scan or maintenance pass on a two-second deadline.
 _BACKGROUND_ACQUIRE_MAX_WAIT_SECONDS = 10.0
@@ -854,9 +877,8 @@ def background_database_work(function):
     For work no turn is waiting on: sync scans, sync-log cleanup and
     maintenance. Its checkouts are limited to ``settings.db_pool_background``
     connections at once, so they cannot take the pool from turns, and they are
-    counted apart from the pressure that queues new turns (``start_admission``):
-    a scan that holds a connection for 30 seconds is not a slow database. If it
-    really does slow the database, the turns' own checkouts show it.
+    counted apart from the turns' own: a scan that holds a connection for 30
+    seconds is not a slow database.
 
     The mark covers checkouts made on the calling thread only. Lease checkouts
     inside it keep their reserved slots.

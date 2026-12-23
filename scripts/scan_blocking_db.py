@@ -81,6 +81,8 @@ ALLOWLIST_NAMES = frozenset(
 # the same function name must still be scanned as possible database calls.
 PURE_DB_CALLS = frozenset({
     "app.db.base.parse_jsonb",
+    # Sets how long later checkouts may wait; it takes no connection itself.
+    "app.db.base.patient_checkouts",
     # Read who entered a turn from a row or carried value already in hand.
     "app.db.turns.person_entered",
     "app.db.turns.entry_provenance",
