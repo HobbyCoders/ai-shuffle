@@ -183,13 +183,13 @@ signal.signal(signal.SIGINT, signal.default_int_handler)
 _runner._boot({}, lambda *a, **k: None)
 hit, long = "print('ok\\n' * 5000 + 'ERROR: job failed\\n' + 'ok\\n' * 5000)", "print('f' * 100_000)"
 run = lambda code: _runner._dispatch("exec", {"code": code})
-replies = [run(hit), run(long)]
+replies = [run(long), run(hit)]
 scan, interrupt = _runner.truncate.failure_line, signal.raise_signal
 def interrupted(*args):
     interrupt(signal.SIGINT)
     return scan(*args)
 _runner.truncate.failure_line = interrupted
-replies += [run(hit), run(long)]
+replies += [run(long), run(hit)]
 _runner.truncate.failure_line = scan
 replies.append(run(hit))
 print(json.dumps(replies))
@@ -198,9 +198,10 @@ print(json.dumps(replies))
 
 def test_an_interrupted_scan_costs_the_hint_and_nothing_else() -> None:
     root = Path(truncate.__file__).parents[2]
-    done = subprocess.run([sys.executable, "-c", _INTERRUPTED], cwd=root, capture_output=True, text=True, timeout=60)
+    done = subprocess.run([sys.executable, "-c", _INTERRUPTED], cwd=root, capture_output=True, text=True,
+                          timeout=60, check=False)
     assert done.returncode == 0, done.stderr
-    hit, long, hit_cut_short, long_cut_short, after = json.loads(done.stdout)
+    long, hit, long_cut_short, hit_cut_short, after = json.loads(done.stdout)
     assert (hit["stdout_failure_line"], long["stdout_failure_line"]) == (5_001, 0)
     # Never the line of the cell before, and the output as if nothing happened.
     assert hit_cut_short == hit | {"stdout_failure_line": 0}
