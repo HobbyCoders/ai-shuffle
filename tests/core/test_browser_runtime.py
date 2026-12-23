@@ -316,10 +316,10 @@ async def test_watch_registered_as_observation_and_preserves_mcp_media():
     from mcp.types import CallToolResult
 
     from app.core.background_permissions import LOW, TOOL_LEVELS
-    from app.core.generation.tool_mapping import TOOL_CATEGORIES
+    from app.core.generation.tool_mapping import BROWSER_TOOLS
 
     assert "browser_watch" in runtime.TOOL_NAMES
-    assert TOOL_CATEGORIES["browser"] == ["mcp__browser__*"]
+    assert "mcp__browser__browser_watch" in BROWSER_TOOLS
     assert TOOL_LEVELS["mcp__browser__browser_watch"] == LOW
     payload = {
         "content": [

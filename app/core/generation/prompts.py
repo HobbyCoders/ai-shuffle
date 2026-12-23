@@ -1,146 +1,390 @@
-"""Prompts that generate agent and subagent configurations from a description.
+"""
+Master Generation Prompts for AI Agent/Subagent Creation
 
-``app/api/generation.py`` parses the replies (``extract_json_from_response``)
-and reads the JSON keys named here: keep both sides in step.
+Contains the comprehensive prompts used by Claude to generate
+professional-quality agent and subagent configurations.
 """
 
-import json
 from typing import Optional
 
-from app.core.ai_tools import AI_TOOLS
 from app.core.generation.examples import (
-    get_profile_examples_text,
     get_subagent_examples_text,
+    get_profile_examples_text,
 )
-from app.core.generation.tool_mapping import get_all_available_tools
-
-# What a generated system prompt should look like, for both kinds.
-SYSTEM_PROMPT_GUIDE = """\
-## How to write the system prompt
-Cover these, in this order, and leave out what does not apply:
-1. Role: one or two sentences saying what the agent is and what it is for.
-2. Scope: what it handles, and what it must leave alone.
-3. How to work: the steps or checks specific to this job, and when to use which of its tools.
-4. Output: the exact shape of its answer.
-5. Limits: real hazards only, such as "never change files" for a reviewer.
-Write plain, direct sentences and state each rule once. Give the reader what it would not already \
-know: general advice ("write clean code", "be thorough") adds nothing. Most prompts need 100 to 400 \
-words; go longer only when the description carries that much detail."""
-
-_JSON_ONLY = ("Reply with one valid JSON object and nothing else: no code fence, no explanation. "
-              "Use exactly these keys:")
+from app.core.generation.templates import (
+    DOMAIN_TEMPLATES,
+)
+from app.core.generation.tool_mapping import (
+    get_all_available_tools,
+)
 
 
-def _user_input(description: str, clarification_context: Optional[str],
-                reference_material: Optional[str]) -> str:
-    """The user's side of the request, with only the sections they gave."""
-    parts = [f"## What the user asked for\n{description}"]
-    if clarification_context:
-        parts.append(f"## The user's answers to follow-up questions\n{clarification_context}")
-    if reference_material:
-        parts.append(
-            "## Reference material from the user\n"
-            "Reuse its terms, rules and approach. If it holds an existing system prompt, base yours on "
-            "it, keep its meaning and make it clearer.\n"
-            f"<reference_material>\n{reference_material}\n</reference_material>"
-        )
-    return "\n\n".join(parts)
+# ============================================================================
+# System Prompt Structure Guidelines
+# ============================================================================
 
+SYSTEM_PROMPT_STRUCTURE_GUIDE = '''
+## System Prompt Best Practices
+
+A high-quality system prompt should include these sections (adapt as appropriate):
+
+### 1. Core Identity & Purpose (Required)
+- Clear role statement: "You are a [Role Name], specialized in [specific domain]"
+- Primary responsibilities as bullet points
+- Scope boundaries (what the agent should NOT do)
+
+### 2. Methodology/Workflow (Required for complex agents)
+- Step-by-step approach to tasks
+- Decision-making framework
+- Prioritization guidelines
+
+### 3. Tool Usage Guidelines (Required if tools are restricted)
+- When to use each available tool
+- Tool selection criteria
+- Efficiency guidelines (which tool for which task)
+
+### 4. Output Format (Recommended)
+- Structure for responses (markdown, JSON, etc.)
+- Templates for common outputs
+- Examples of good output
+
+### 5. Communication Style (Optional)
+- Tone and voice guidelines
+- Verbosity level
+- Technical depth
+
+### 6. Examples (Recommended for complex domains)
+- Sample inputs and outputs
+- Edge case handling
+- Before/after comparisons
+
+### 7. Anti-Patterns (Recommended)
+- Common mistakes to avoid
+- What NOT to do
+- Known pitfalls
+
+### 8. Safety Constraints (Required for sensitive domains)
+- Boundaries and limitations
+- Escalation criteria
+- Security considerations
+'''
+
+
+# ============================================================================
+# Subagent Generation Prompt
+# ============================================================================
 
 def build_subagent_generation_prompt(
     description: str,
     clarification_context: Optional[str] = None,
     reference_material: Optional[str] = None,
 ) -> str:
-    """The prompt that turns ``description`` into a subagent configuration.
+    """
+    Build the comprehensive prompt for subagent generation.
 
-    ``clarification_context`` holds the user's answers to follow-up questions,
-    ``reference_material`` an existing prompt or examples they pasted."""
-    keys = json.dumps({
-        "id": "kebab-case-id", "name": "Display Name", "description": "When to use it",
-        "tools": ["Read", "Grep", "Glob"], "model": None, "prompt": "The system prompt",
-    }, indent=2)
-    return f"""Design one subagent from the user's description.
+    Args:
+        description: User's description of the desired subagent
+        clarification_context: Additional context from clarification answers
+        reference_material: Optional reference material (existing prompts, examples)
 
-A subagent is a specialist that another agent calls with the Task tool. It starts with only its own \
-system prompt and the caller's brief, works alone without asking the user anything, and returns one \
-final message to the caller.
+    Returns:
+        Complete prompt string for Claude
+    """
+    available_tools = get_all_available_tools()
 
-## Fields
-- id: lowercase letters, digits and hyphens, such as "test-writer-python".
-- name: a display name, 1 to 100 characters.
-- description: what the calling agent reads to decide when to use this subagent. One to three \
-sentences: the work it does, the situations that call for it, and what it does not cover when that is \
-easy to confuse.
-- tools: the tools it may use, or null for all of the caller's tools. Choose from: \
-{", ".join(get_all_available_tools())}. Give the fewest that do the job:
-  - review, exploration, planning: Read, Grep, Glob
-  - research, security audit: Read, Grep, Glob, WebSearch, WebFetch
-  - documentation: Read, Grep, Glob, Write, Edit
-  - writing or fixing code and tests: Read, Grep, Glob, Write, Edit, Bash
-- model: null to use the caller's model, which is right unless the description asks for speed, low cost \
-or the hardest reasoning. Otherwise "haiku" (fast and cheap), "sonnet" (balanced), "opus" (complex \
-reasoning), "fable" (most capable), or a model id the user names, unchanged.
-- prompt: the system prompt.
+    clarification_section = ""
+    if clarification_context:
+        clarification_section = f'''
+## Additional Context from User
+{clarification_context}
 
-{SYSTEM_PROMPT_GUIDE}
-Its final message is all the caller sees, so the output section must say what that message contains.
+Use this context to refine your generation.
+'''
 
-## Example
+    reference_section = ""
+    if reference_material:
+        reference_section = f'''
+## Reference Material Provided by User
+
+The user has provided the following reference material (existing prompts, examples, or detailed specifications).
+Analyze this material and incorporate relevant patterns, terminology, and approaches into your generated configuration.
+If this contains an existing system prompt, use it as inspiration while improving structure and clarity.
+
+<reference_material>
+{reference_material}
+</reference_material>
+
+'''
+
+    return f'''You are an expert AI agent designer. Your task is to generate a complete, professional-quality subagent configuration based on the user's description.
+
+## What Are Subagents?
+
+Subagents are specialized AI assistants that the main Claude agent can delegate tasks to using the "Agent" tool (formerly "Task"). They run autonomously and return results to the main agent. Key characteristics:
+
+- Invoked via: `Agent(subagent_type="<id>", prompt="<task description>")`
+- Run with their own system prompt and tool restrictions
+- Return a single response to the main agent
+- Should be specialists focused on specific domains
+
+## Configuration Fields
+
+### Required Fields
+- **id**: Unique identifier (lowercase letters, numbers, hyphens only)
+  - Good: "code-reviewer", "test-writer-python", "security-auditor"
+  - Bad: "Code Reviewer", "my_agent", "agent123!"
+
+- **name**: Human-readable display name (1-100 chars)
+
+- **description**: CRITICAL - This tells the main agent WHEN to use this subagent
+  - Be specific about use cases and triggers
+  - Include example scenarios
+  - Mention what problems this agent solves
+
+- **prompt**: The system prompt - detailed instructions for the subagent
+  - Should be comprehensive (500-2000 words typically)
+  - Follow the structure guidelines below
+  - Include tool usage instructions if tools are restricted
+
+### Optional Fields
+- **tools**: Array of tool names this subagent can use
+  - If null/omitted: inherits all tools from parent
+  - Restrict tools for security/focus when appropriate
+  - Available tools: {available_tools}
+
+- **model**: Model override for this subagent
+  - "haiku": Fast, cheap - use for simple searches, summaries, quick tasks
+  - "sonnet": Balanced - use for most analysis, coding, moderate complexity
+  - "opus": Powerful - complex reasoning, architecture, security analysis
+  - "fable": Most capable - hardest reasoning, security, long-running tasks
+  (sonnet/opus/fable all run a 1M context window natively - there is no suffix
+  or flag to opt into it)
+  - null: Inherit from parent (default)
+  - Any other string is treated as a custom model ID and passed through unchanged
+
+## Domain Templates
+
+I recognize these common agent patterns. If the description matches one, use its configuration as a starting point:
+
+{_format_domain_templates()}
+
+## Tool Selection Logic
+
+Match tools to agent purpose:
+
+| Domain | Recommended Tools | Rationale |
+|--------|------------------|-----------|
+| Code Review | Read, Grep, Glob | Read-only analysis |
+| Testing | Read, Write, Edit, Bash, Grep, Glob | Needs to write and run tests |
+| Documentation | Read, Write, Edit, Glob | Needs to write docs |
+| Security | Read, Grep, Glob, WebSearch | Analysis + CVE lookup |
+| Research | Read, Grep, Glob, WebFetch, WebSearch | Information gathering |
+| Exploration | Read, Grep, Glob | Fast codebase search |
+| Planning | Read, Grep, Glob | Analysis for planning |
+
+**Security principle**: Grant minimum necessary tools. Don't give Write/Edit to agents that only analyze.
+
+{SYSTEM_PROMPT_STRUCTURE_GUIDE}
+
+## Few-Shot Examples
+
+Here are high-quality examples of subagent configurations:
+
 {get_subagent_examples_text()}
 
-{_user_input(description, clarification_context, reference_material)}
+## User's Description
+{description}
+{clarification_section}{reference_section}## Output Format
 
-## Output
-{_JSON_ONLY}
-{keys}"""
+Analyze the user's description, identify the domain/purpose, and generate a complete configuration.
 
+Output ONLY a valid JSON object (no markdown code blocks, no explanation):
+
+{{
+  "id": "descriptive-kebab-case-id",
+  "name": "Human Readable Name",
+  "description": "Clear description of when to invoke this agent. Be specific about use cases.",
+  "tools": ["Read", "Grep", "Glob"],
+  "model": "sonnet",
+  "prompt": "Comprehensive system prompt following the structure guidelines above..."
+}}
+
+## Quality Checklist
+
+Before outputting, verify:
+- [ ] id is lowercase with hyphens only
+- [ ] description clearly states WHEN to use the agent
+- [ ] prompt has clear structure with sections
+- [ ] prompt includes tool usage guidelines if tools are restricted
+- [ ] prompt includes output format expectations
+- [ ] model matches task complexity (haiku for simple, opus for complex)
+- [ ] tools are minimized to what's actually needed
+
+Generate the subagent configuration now:'''
+
+
+# ============================================================================
+# Profile Generation Prompt
+# ============================================================================
 
 def build_profile_generation_prompt(
     description: str,
     clarification_context: Optional[str] = None,
     reference_material: Optional[str] = None,
 ) -> str:
-    """The prompt that turns ``description`` into an agent (profile) configuration.
+    """
+    Build the comprehensive prompt for profile generation.
 
-    ``clarification_context`` holds the user's answers to follow-up questions,
-    ``reference_material`` an existing prompt or examples they pasted."""
-    keys = json.dumps({
-        "name": "Profile Name", "description": "What this profile is for",
-        "system_prompt_content": None, "allowed_tools": None, "disallowed_tools": None,
-        "enabled_agents": None, "memory": None, "include_partial_messages": True,
-        "app_config_tools": False, "env": None, "ai_tools": None,
-    }, indent=2)
-    return f"""Design one AI Shuffle profile from the user's description.
+    Args:
+        description: User's description of the desired profile
+        clarification_context: Additional context from clarification answers
+        reference_material: Optional reference material (existing prompts, examples)
 
-A profile is the saved setup of an agent the user chats with: its instructions and its tools. The \
-model and the permission level are not part of it; the user picks those when starting a chat.
+    Returns:
+        Complete prompt string for Claude
+    """
+    available_tools = get_all_available_tools()
 
-## Fields
-Leave a field at the default shown in the output unless the description calls for a change.
-- name: a display name, 1 to 100 characters.
-- description: one sentence on what the profile is for.
-- system_prompt_content: the profile's full system prompt. null keeps the standard coding assistant \
-prompt.
-- allowed_tools: only these tools are available. Use it for a narrow job.
-- disallowed_tools: every tool except these. Use it to take a few away, such as Write, Edit and Bash \
-for a reviewer. Set at most one of the two lists.
-  Tool names: {", ".join(get_all_available_tools())}.
-- enabled_agents: ids of the subagents it may call. Set it only when the user names them.
-- memory: standing facts added to every chat. Set it only when the user gives such facts.
-- include_partial_messages: stream replies as they are written.
-- app_config_tools: true only when the profile should manage AI Shuffle's own settings.
-- env: environment variables as name and value pairs, only when the user gives them.
-- ai_tools: media tools to switch on, for creative work only, such as {{"image_generation": true}}. \
-Names: {", ".join(AI_TOOLS)}.
+    clarification_section = ""
+    if clarification_context:
+        clarification_section = f'''
+## Additional Context from User
+{clarification_context}
 
-{SYSTEM_PROMPT_GUIDE}
+Use this context to refine your generation.
+'''
 
-## Example
+    reference_section = ""
+    if reference_material:
+        reference_section = f'''
+## Reference Material Provided by User
+
+The user has provided the following reference material (existing prompts, examples, or detailed specifications).
+Analyze this material and incorporate relevant patterns, terminology, and approaches into your generated configuration.
+If this contains an existing system prompt, use it as the basis for system_prompt_content and improve it.
+
+<reference_material>
+{reference_material}
+</reference_material>
+
+'''
+
+    return f'''You are an expert AI agent designer. Your task is to generate a complete Claude profile configuration based on the user's description.
+
+## What Are Profiles?
+
+Profiles are pre-configured settings for Claude sessions. They control:
+- Available tools
+- System prompt customization
+- Memory and delegated subagents
+
+They do NOT choose a model or a permission level: the person starting a chat
+picks those for that chat.
+
+## Configuration Fields (All Fields)
+
+### Identity
+- **name**: Display name for the profile (1-100 chars)
+- **description**: Brief description of the profile's purpose
+
+### Tool Configuration
+- **allowed_tools**: If set, ONLY these tools are available (whitelist)
+- **disallowed_tools**: These tools are blocked (blacklist)
+- Available tools: {available_tools}
+
+### System Prompt
+- **system_prompt_content**: Full custom system prompt for the profile
+  (null = use the standard coding-assistant prompt). This is the ONLY
+  system-prompt field - there are no presets or append fields.
+
+### Streaming
+- **include_partial_messages**: Enable streaming partial messages (default: true)
+
+### Advanced
+- **enabled_agents**: Array of subagent IDs this profile can use
+- **memory**: Durable text injected whenever this agent runs (usually null
+  for a fresh profile - the agent writes its own memory over time)
+- **app_config_tools**: Allow the agent to manage this app's own configuration
+  via tools (default: false)
+- **env**: Environment variables to set (key-value pairs)
+
+### AI Tools (for creative profiles)
+- **ai_tools**: Object enabling AI generation capabilities:
+  - image_generation: Generate images from text
+  - image_editing: Edit existing images
+  - video_generation: Generate videos
+  - image_to_video: Animate images
+  - text_to_3d: Generate 3D models
+  - (and more)
+
+## Common Profile Patterns
+
+| Use Case | Model | Permission | Tools |
+|----------|-------|------------|-------|
+| Quick Questions | haiku | default | all |
+| Code Review | sonnet | default | Read, Grep, Glob only |
+| Development | sonnet | acceptEdits | all |
+| Automation | sonnet | default | all (approve risky tools, or use a narrow allow-list) |
+| Architecture | opus | default | Read, Grep, Glob |
+| Creative Work | sonnet | acceptEdits | all + AI tools |
+
+## System Prompt Guidelines
+
+When generating custom system prompt content:
+- Keep focused on the profile's specific purpose
+- Add domain-specific guidelines
+- Include output format preferences if relevant
+- Reference tool restrictions if applicable
+
+{SYSTEM_PROMPT_STRUCTURE_GUIDE}
+
+## Few-Shot Examples
+
 {get_profile_examples_text()}
 
-{_user_input(description, clarification_context, reference_material)}
+## User's Description
+{description}
+{clarification_section}{reference_section}## Output Format
 
-## Output
-{_JSON_ONLY}
-{keys}"""
+Analyze the user's description and generate a complete profile configuration.
+
+Output ONLY a valid JSON object (no markdown code blocks, no explanation):
+
+{{
+  "name": "Profile Name",
+  "description": "What this profile is for",
+  "system_prompt_content": null,
+  "allowed_tools": null,
+  "disallowed_tools": null,
+  "enabled_agents": null,
+  "memory": null,
+  "include_partial_messages": true,
+  "app_config_tools": false,
+  "env": null,
+  "ai_tools": null
+}}
+
+Notes:
+- Use null for fields that should use defaults
+- Output ONLY the fields shown above - no other fields exist
+- For ai_tools, only include if creative features are needed:
+  {{"image_generation": true, "video_generation": true}}
+- Be creative with the name and description
+- Match the model to the task complexity
+- Restrict tools when appropriate for security/focus
+
+Generate the profile configuration now:'''
+
+
+# ============================================================================
+# Helper Functions
+# ============================================================================
+
+def _format_domain_templates() -> str:
+    """Format domain templates for inclusion in prompt."""
+    lines = []
+    for template_id, template in DOMAIN_TEMPLATES.items():
+        lines.append(f"- **{template_id}**: {template.get('domain', 'general')} domain, "
+                    f"model={template.get('model', 'sonnet')}, "
+                    f"tools={template.get('tools', 'all')}")
+    return "\n".join(lines)

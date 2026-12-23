@@ -2,14 +2,20 @@
 AI Generation Module
 
 Provides intelligent generation of agent and subagent configurations
-with a list of real tool names and interactive clarification.
+with domain awareness, smart tool mapping, and interactive clarification.
 """
 
 from app.core.generation.tool_mapping import (
     TOOL_CATEGORIES,
 )
 
+from app.core.generation.templates import (
+    DOMAIN_TEMPLATES,
+)
+
 from app.core.generation.examples import (
+    SUBAGENT_EXAMPLES,
+    PROFILE_EXAMPLES,
     get_subagent_examples_text,
     get_profile_examples_text,
 )
@@ -28,7 +34,11 @@ from app.core.generation.clarification import (
 __all__ = [
     # Tool mapping
     "TOOL_CATEGORIES",
+    # Templates
+    "DOMAIN_TEMPLATES",
     # Examples
+    "SUBAGENT_EXAMPLES",
+    "PROFILE_EXAMPLES",
     "get_subagent_examples_text",
     "get_profile_examples_text",
     # Prompts
