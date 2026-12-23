@@ -8,7 +8,9 @@ result must still be that text, byte for byte.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -133,6 +135,24 @@ async def test_over_the_saved_size_only_a_saved_line_is_named(tmp_path, before, 
         assert f". {HINT}.]" in text
 
 
+@pytest.mark.parametrize("line, word", [
+    ("ERROR: failed", "ERROR"), ("error: failed", "error: "), ("12 failed", "12 failed")])
+@pytest.mark.parametrize("where", ["saved head ends", "saved tail starts"])
+def test_a_failure_the_saved_file_holds_only_in_part_gets_no_number(line, word, where) -> None:
+    half, seen = truncate.FULL_STDOUT_MAX // 2, []
+    for inside in range(-20, 21):  # chars of the line before the edge
+        if where == "saved head ends":
+            text = "x\n" * (half // 2 - 20) + "y" * (39 - inside) + f"\n{line}\n" + "ok\n" * 600_000
+        else:
+            text = "ok\n" * 600_000 + f"{line}\n"
+            text += "z" * (half - len(line) - 1 + inside)
+        saved = truncate.bounded_full_stdout(text)
+        number = truncate.failure_line(text, [(9, len(text) - 9)], saved)
+        assert number == -1 or saved.split("\n")[number - 1].startswith(word), (inside, number)
+        seen.append(number > 0)
+    assert True in seen and False in seen
+
+
 async def test_without_a_saved_file_no_line_or_file_is_named(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(spill, "write_spill", lambda *_a, **_k: None)
     text = await _cell(tmp_path, _LOOP)
@@ -152,6 +172,40 @@ async def test_a_cell_that_ran_out_of_time_gets_the_hint_too(tmp_path) -> None:
     finally:
         await session.aclose()
     assert "exceeded 1.0s" in outcome.text and AT.search(outcome.text)[1] == "701"
+
+
+# The kernel's own code in a process of its own: it locks its process down. A
+# real SIGINT, as the host sends at a cell's deadline, lands inside the scan.
+_INTERRUPTED = r"""
+import json, signal, sys
+from fluid.codemode import _runner
+signal.signal(signal.SIGINT, signal.default_int_handler)
+_runner._boot({}, lambda *a, **k: None)
+hit, long = "print('ok\\n' * 5000 + 'ERROR: job failed\\n' + 'ok\\n' * 5000)", "print('f' * 100_000)"
+run = lambda code: _runner._dispatch("exec", {"code": code})
+replies = [run(hit), run(long)]
+scan, interrupt = _runner.truncate.failure_line, signal.raise_signal
+def interrupted(*args):
+    interrupt(signal.SIGINT)
+    return scan(*args)
+_runner.truncate.failure_line = interrupted
+replies += [run(hit), run(long)]
+_runner.truncate.failure_line = scan
+replies.append(run(hit))
+print(json.dumps(replies))
+"""
+
+
+def test_an_interrupted_scan_costs_the_hint_and_nothing_else() -> None:
+    root = Path(truncate.__file__).parents[2]
+    done = subprocess.run([sys.executable, "-c", _INTERRUPTED], cwd=root, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    hit, long, hit_cut_short, long_cut_short, after = json.loads(done.stdout)
+    assert (hit["stdout_failure_line"], long["stdout_failure_line"]) == (5_001, 0)
+    # Never the line of the cell before, and the output as if nothing happened.
+    assert hit_cut_short == hit | {"stdout_failure_line": 0}
+    assert long_cut_short == long and long["stdout"].startswith("fff")
+    assert after == hit
 
 
 # ── what counts, and where ─────────────────────────────────────────────────
@@ -189,6 +243,31 @@ def test_the_recorded_cuts_are_what_the_result_lacks(prints) -> None:
     assert truncate.failure_line(text, cuts, text) == 0
 
 
+@pytest.mark.parametrize("many", [False, True])
+@pytest.mark.parametrize("side", ["head", "tail"])
+def test_a_cut_moved_for_a_url_password_is_the_cut_that_counts(side, many) -> None:
+    """A cut keeps a URL password whole, so text beside it changes sides."""
+    url = "db://user:" + "ERROR-" * 40 + "@host/x"
+    moved = 0
+    for shift in range(0, 400, 7):
+        # The only failure-like text is in the password, across either edge.
+        rows = [f"row {i:05d}\n" for i in range(4_000)]
+        if many:
+            rows[290 if side == "head" else -446] = f"{'a' * shift} {url} {'a' * (400 - shift)}\n"
+        else:
+            fill = "a" * (3_000 + shift) if side == "head" else "a" * (4_600 + shift)
+            rows = [f"{fill} {url} {'b' * 30_000}\n" if side == "head" else f"{'b' * 30_000} {url} {fill}\n"]
+        text, cuts = "".join(rows), []
+        out = truncate.fair_share_stdout(rows, cuts=cuts)
+        shown = out.rpartition("…[stdout")[0]
+        in_view = shown.count("ERROR-")
+        [(start, end)] = cuts
+        assert in_view == text[:start].count("ERROR-") + text[end:].count("ERROR-")
+        assert (truncate.failure_line(text, cuts, text) > 0) == (in_view < 40), (shift, in_view)
+        moved += bool(re.search(r"db://user:\n?…|\n@host", shown))
+    assert moved  # some of these cuts would have split the password
+
+
 def test_only_text_the_cut_takes_counts() -> None:
     text = "ok\n" * 40 + "FAILED a\n" + "ok\n" * 40
     at = text.index("FAILED")
@@ -201,6 +280,6 @@ def test_a_large_output_is_searched_quickly_and_a_larger_one_not(unit) -> None:
     text = unit * (truncate._FAILURE_SCAN_MAX // len(unit) - 9) + "\nFAILED"
     began = time.perf_counter()
     assert truncate.failure_line(text, [(9, len(text))], truncate.bounded_full_stdout(text)) > 0
-    # Well under a second; a cell out of time has two to hand over its output.
-    assert time.perf_counter() - began < 5
+    # 0.2 s at worst here; the time is the cell's own.
+    assert time.perf_counter() - began < 3
     assert truncate.failure_line(text + "\n" * 99, [(9, len(text))], "") == 0

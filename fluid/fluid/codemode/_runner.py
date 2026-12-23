@@ -1089,7 +1089,6 @@ def _finish_stdout(buf: "_SegmentedStdout") -> str:
         refs = _cell_refs(truncated)
         cuts = []
         out = truncate.fair_share_stdout(segments, _STDOUT_CAP, refs=refs, cuts=cuts)
-        _FAILURE_LINE[0] = truncate.failure_line(whole, cuts, _FULL_STDOUT[0])
         if not truncated:
             # A truncated cell's notice already names the handles; an untruncated
             # one said nothing at all, which is how a model ends up guessing which
@@ -1098,7 +1097,14 @@ def _finish_stdout(buf: "_SegmentedStdout") -> str:
             if footer:
                 out = out.rstrip("\n")
                 out = f"{out}\n{footer}" if out else footer
-        return _plain_str(out)
+        out = _plain_str(out)
+        try:
+            _FAILURE_LINE[0] = truncate.failure_line(whole, cuts, _FULL_STDOUT[0])
+        except BaseException:
+            # The host's interrupt at the cell's deadline. The cell has already
+            # ended and the host reports the timeout: only the hint is given up.
+            pass
+        return out
     except BaseException:
         return _UNREPRESENTABLE
 
@@ -1478,6 +1484,7 @@ def _dispatch(kind, frame: dict) -> dict:
     try:
         if kind == "exec":
             _FULL_STDOUT[:] = ["", 0]
+            _FAILURE_LINE[0] = 0
             _FULL_ERROR[:] = ["", ""]
             out, value_repr, err = _run_cell(frame.get("code", ""))
             done = {"kind": "done", "stdout": out, "value_repr": value_repr, "error": err}

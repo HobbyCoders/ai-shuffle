@@ -278,21 +278,28 @@ _FAILURE_RE = re.compile(
     r"|Segmentation fault|command not found|\u2715|\u2716|\u2717|\u2718"
 )
 _FAILURE_REACH = 80  # chars, more than the longest match
-_FAILURE_SCAN_MAX = 16 * 1024 * 1024  # a longer text is not searched
+# A longer text is not searched: the time comes out of the cell's own, and a cell
+# that runs over loses the kernel. This much takes 0.05 s, at worst 0.2 s.
+_FAILURE_SCAN_MAX = 4 * 1024 * 1024
 
 
 def failure_line(text: str, cuts: Sequence[tuple[int, int]], saved: str) -> int:
     """The line of the first text in ``cuts`` that looks like a failure, as Read
     numbers the lines of ``saved`` (:func:`bounded_full_stdout` of ``text``); -1
-    when ``saved`` lacks it, 0 when there is none."""
+    when ``saved`` lacks it or holds only a part, 0 when there is none."""
     half = FULL_STDOUT_MAX // 2
     for start, end in cuts if len(text) <= _FAILURE_SCAN_MAX else ():
         near = _FAILURE_RE.finditer(text, max(0, start - _FAILURE_REACH), end + _FAILURE_REACH)
-        at = next((hit.start() for hit in near if hit.end() > start), end)
-        if at < end:
-            if half <= at < len(text) - half:
-                return -1
-            before = saved[:at if at < half else at - len(text) + len(saved)].replace("\r\n", "\n")
+        hit = next((hit for hit in near if hit.end() > start), None)
+        if hit and hit.start() < end:
+            at = hit.start()
+            if len(text) > FULL_STDOUT_MAX and hit.end() > half:
+                # Past the saved head: the line must begin in the saved tail.
+                tail = len(text) - half
+                if max(text.rfind("\n", tail - 1, at), text.rfind("\r", tail - 1, at)) < 0:
+                    return -1
+                at -= len(text) - len(saved)
+            before = saved[:at].replace("\r\n", "\n")
             return before.count("\n") + before.count("\r") + 1
     return 0
 
