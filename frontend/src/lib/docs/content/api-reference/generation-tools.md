@@ -550,4 +550,5 @@ Default models. A remembered or last-used generation pick never changes it.
   price and do not count toward the limit.
 
 Results use the generation envelope: `status`, `price` and `choice`, with the
-tool's own output in `result`.
+tool's own output in `result`. An edit on the ChatGPT plan returns the tool's
+output directly, without the envelope.
