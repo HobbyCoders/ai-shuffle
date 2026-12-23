@@ -1,5 +1,5 @@
 {
-  "_comment": "The fal request each media tool really builds for a picked endpoint. Pinned on both sides: tools/tests/generation-tool-requests.test.mjs runs the Node tools against it, tests/core/test_generation_tool_requests.py runs app/core/generation_operations.tool_request. `declared` is the endpoint's published Input properties, `required` its required list; `sends` the exact input keys of the request (no optional inputs given); `refused` means the tool never calls fal.",
+  "_comment": "The fal request each media tool really builds for a picked endpoint. Pinned on both sides: tools/tests/generation-tool-requests.test.mjs runs the Node tools against it, tests/core/test_generation_tool_requests.py runs app/core/generation_operations.tool_request. `declared` is the endpoint's published Input properties, `required` its required list; `sends` the exact input keys of the request (no optional inputs given); `refused` means the tool never calls fal; `references` is how many source images the call gives (default 1).",
   "cases": [
     {"operation": "edit-image", "tool": "editImage", "model": "fal-ai/flux-pro/kontext", "declared": ["prompt", "image_url"], "required": ["prompt", "image_url"],
      "endpoint": "fal-ai/flux-pro/kontext", "sends": ["image_url", "prompt"], "compatible": true,
@@ -26,6 +26,9 @@
     {"operation": "reference-to-image", "tool": "generateWithReference", "model": "fal-ai/flux-pro/kontext/max/multi", "declared": ["prompt", "image_urls"], "required": ["prompt", "image_urls"],
      "endpoint": "fal-ai/flux-pro/kontext/max/multi", "sends": ["image_url", "prompt"], "compatible": false,
      "_why": "referenceRoute: kontext with one reference sends image_url"},
+    {"operation": "reference-to-image", "tool": "generateWithReference", "model": "fal-ai/flux-pro/kontext", "references": 2, "declared": ["prompt", "image_url"], "required": ["prompt", "image_url"],
+     "endpoint": "fal-ai/flux-pro/kontext/multi", "sends": ["image_urls", "prompt"], "compatible": true,
+     "_why": "referenceRoute: kontext with several references runs the multi endpoint; compatible is judged for one"},
     {"operation": "reference-to-image", "tool": "generateWithReference", "model": "fal-ai/ideogram/character", "declared": ["prompt", "reference_image_urls", "image_urls"], "required": ["prompt", "reference_image_urls"],
      "endpoint": "fal-ai/ideogram/character", "sends": ["image_urls", "prompt"], "compatible": false,
      "_why": "referenceRoute fills image_urls only; a required reference_image_urls stays empty"},

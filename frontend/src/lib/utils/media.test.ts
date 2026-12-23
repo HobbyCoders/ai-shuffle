@@ -14,6 +14,7 @@ import {
 } from './media';
 import { chatFileUrl } from './chat-files';
 import { renderChatMarkdown } from './chat-markdown';
+import editResult from '../../../../tests/fixtures/media_edit_result.json';
 
 // The chat reply's render: media markdown becomes players in marked's own
 // image and link renderers (#1619).
@@ -127,6 +128,13 @@ describe('toolResultMedia', () => {
 	const unified = (output: Record<string, unknown>) =>
 		JSON.stringify({ status: 'completed', success: true, price, choice, result: output }, null, 2);
 	const art = (hash: string, suffix = '') => `/api/v1/artifacts/${hash}${suffix}?session_id=s-1`;
+
+	it('reads the player from an edit whose source was inline audio', () => {
+		// Written by tests/core/test_media_edit_spend_gate.py from a 64 KiB data: URI.
+		expect(toolResultMedia(JSON.stringify(editResult, null, 2))).toEqual([
+			{ kind: 'audio', src: '/api/generated-audio/by-path?path=out.wav', filename: 'out.wav' }
+		]);
+	});
 
 	it('reads the old top-level shape for every kind', () => {
 		expect(toolResultMedia('{"success":true,"image_url":"/w/a.png","filename":"a.png"}')).toEqual([

@@ -445,7 +445,8 @@ and it never accepts a receipt issued to an earlier interactive turn.
 
 Every result has a `price` object. USD amounts are decimal strings, not floats.
 `estimated` is not an invoice. `unknown` has null amounts, never zero. An unknown
-price returns `refused` with `reason: "price_unavailable"`, even when confirmed.
+price returns `refused` with `reason: "price_unavailable"`, even when confirmed;
+`error` says why the price is missing and where a priced model is chosen.
 Every failed or unknown-outcome submission, local or on a peer, says "Do not
 call again without the user's go-ahead." Expired unused receipts are deleted
 when the next one is issued.
@@ -455,6 +456,10 @@ when the next one is issued.
 A durable reservation applies the existing daily spending limit (Settings >
 Usage) before submission. Reservations remain counted after errors, cancellations or unknown
 outcomes, until the next day; they are conservative estimates, not invoices.
+A run that would pass the limit returns `reason: "daily_cap"`. Its `error` gives
+the estimate, what the day has used, when the limit resets (midnight in the
+owner's time zone) and the setting: **Limit per day** in **Settings > Usage >
+Spending**, on the founder when workers are networked.
 Networked generation reserves on the network founder so two account-holding
 workers cannot independently spend the same generation budget. Spending by
 coordination chats and the work they start is included using the existing
@@ -521,6 +526,16 @@ Default models. A remembered or last-used generation pick never changes it.
 
 - The price is fal's current rate for the endpoint the tool really calls, which
   can be the edit or image-to-video version of the chosen model.
+- The call that is priced is the call that is sent. An argument the tool does
+  not take, or a length the model does not declare, is refused rather than
+  dropped. `imageToVideo` takes whole seconds; Kling runs 5 or 10, and the price
+  is for that length.
+- Approval covers the contents of local source files. If one changes before the
+  run starts, the run is refused and must be priced again. For a web address,
+  approval covers the address only, not what it serves. Inline audio is shown as
+  a short hash.
+- The models chosen in Settings apply from your next message, also in a chat that
+  is already open.
 - A price that is not known behaves as it does for generating: refused, or run
   once with your approval when fal bills by usage.
 - An unattended run uses only the model chosen in Settings and skips an edit

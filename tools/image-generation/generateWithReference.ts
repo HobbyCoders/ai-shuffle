@@ -39,6 +39,9 @@ export interface ReferenceImage {
 }
 
 export interface GenerateWithReferenceInput {
+  /** Model options the caller priced. Set, they replace the ones saved in the environment. */
+  extra_params?: Record<string, unknown>;
+
   /**
    * The text prompt describing the image to generate.
    * Reference your images by their labels or position.
@@ -233,7 +236,7 @@ export async function generateWithReference(input: GenerateWithReferenceInput): 
         image_size: input.image_size,
         number_of_images: input.number_of_images,
         person_generation: input.person_generation,
-        extra_params: parseModelParamsEnv('IMAGE_EDIT_MODEL_PARAMS')
+        extra_params: input.extra_params ?? parseModelParamsEnv('IMAGE_EDIT_MODEL_PARAMS')
       },
       credentials,
       modelId

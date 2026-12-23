@@ -86,8 +86,11 @@ class _GuardedEditWorker:
         request, admission = edit.admission()
         output = await Resolver(edit).generate(edit.op.kind, request, admission)
         if output.get("reason") == "no_stored_choice":
-            output["message"] = (f"{tool_name} skipped: this run is unattended and no model is saved for it in "
-                                 "Settings > Default models. Nothing was submitted.")
+            output["message"] = (f"{tool_name} skipped: an unattended run uses only a saved model, and none is saved. "
+                                 "Nothing was submitted. Tell the user to " + (
+                                     f"choose one in {edit.model_setting}." if edit.model_setting else "ask for it in a chat."))
+        if retry := output.get("retry"):  # only what this tool takes, so it can be sent back whole
+            output["retry"] = {key: retry[key] for key in ("model", "confirmed", "confirmation_token")}
         return output
 
 

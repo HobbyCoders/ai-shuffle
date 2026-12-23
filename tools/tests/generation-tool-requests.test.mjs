@@ -28,7 +28,7 @@ writeFileSync(audio, Buffer.from('52494646', 'hex'));
 
 const RUN = {
   editImage: (model) => editImage({ image_path: image, prompt: 'make it blue', model }),
-  generateWithReference: (model) => generateWithReference({ prompt: 'the same cat', reference_images: [image], model }),
+  generateWithReference: (model, count = 1) => generateWithReference({ prompt: 'the same cat', reference_images: Array(count).fill(image), model }),
   imageToVideo: (model) => imageToVideo({ image_path: image, prompt: 'it moves', model }),
   extendVideo: (model) => extendVideo({ video_path: video, model }),
   audioToAudio: (model) => audioToAudio({ audio_path: audio, model }),
@@ -50,7 +50,7 @@ beforeEach(() => {
     delete process.env[name];
   }
   fal.subscribe = async (endpoint, options) => {
-    calls.push({ endpoint, keys: Object.keys(options.input).sort() });
+    calls.push({ endpoint, input: options.input });
     throw new Error('stubbed: nothing is submitted');
   };
   // The published schema of the endpoint under test, as catalogOpenapi reads it.
@@ -71,11 +71,43 @@ afterEach(() => {
 for (const c of cases) {
   test(`${c.tool} sends ${c.refused ? 'nothing' : c.sends.join(', ')} for ${c.model}`, async () => {
     current = c;
-    await RUN[c.tool](c.model);
+    await RUN[c.tool](c.model, c.references);
     if (c.refused) {
       assert.deepEqual(calls, []);
       return;
     }
-    assert.deepEqual(calls, [{ endpoint: c.endpoint, keys: [...c.sends].sort() }]);
+    // The worker passes the endpoint it priced: naming it must run the same one.
+    if (c.references) await RUN[c.tool](c.endpoint, c.references);
+    assert.equal(calls.length, c.references ? 2 : 1);
+    for (const { endpoint, input } of calls) {
+      assert.equal(endpoint, c.endpoint);
+      assert.deepEqual(Object.keys(input).sort(), [...c.sends].sort());
+      if (c.references) assert.equal(input.image_urls.length, c.references);
+    }
   });
 }
+
+test('the options the caller priced replace the saved ones', async () => {
+  current = { declared: ['prompt', 'image_url'], required: ['image_url'] };
+  const saved = JSON.stringify({ seed: 1, num_images: 4 });
+  for (const name of ['IMAGE_EDIT_MODEL_PARAMS', 'I2V_MODEL_PARAMS', 'AUDIO_TO_AUDIO_MODEL_PARAMS', 'IMAGE_TO_3D_MODEL_PARAMS']) {
+    process.env[name] = saved;
+  }
+  for (const extra_params of [{ seed: 2 }, {}]) {
+    calls = [];
+    await editImage({ image_path: image, prompt: 'x', model: 'fal-ai/flux-pro/kontext', extra_params });
+    await generateWithReference({ reference_images: [image], prompt: 'x', model: 'fal-ai/flux-pro/kontext', extra_params });
+    await imageToVideo({ image_path: image, prompt: 'x', model: 'fal-ai/example/image-to-video', extra_params });
+    await audioToAudio({ audio_path: audio, model: 'fal-ai/demucs', extra_params });
+    await imageTo3D({ image_path: image, model: 'fal-ai/trellis', extra_params });
+    assert.deepEqual(calls.map(({ input }) => [input.seed, input.num_images]), Array(5).fill([extra_params.seed, undefined]));
+  }
+});
+
+test('imageToVideo sends Kling the length that was priced', async () => {
+  current = { declared: ['prompt', 'image_url', 'duration'], required: ['image_url'] };
+  for (const duration of [5, 10]) {
+    await imageToVideo({ image_path: image, prompt: 'x', model: 'fal-ai/kling-video/v3/image-to-video', duration });
+  }
+  assert.deepEqual(calls.map(({ input }) => input.duration), ['5', '10']);
+});

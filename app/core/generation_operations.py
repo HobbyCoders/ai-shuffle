@@ -103,7 +103,7 @@ class ToolRequest:
     media: str | None = None
 
 
-def _image_route(model: str, declared: set[str], *, edit: bool, sources: int = 1) -> ToolRequest | str:
+def _image_route(model: str, declared: set[str] | None, *, edit: bool, sources: int = 1) -> ToolRequest | str | None:
     # tools/providers/image/fal-ai.ts: knownEditRoute + catalogEditRoute +
     # buildEditInput (editImage), referenceRoute (generateWithReference).
     # Kontext gets one ``image_url``; with two or more references it is sent
@@ -116,6 +116,8 @@ def _image_route(model: str, declared: set[str], *, edit: bool, sources: int = 1
         return ToolRequest("fal-ai/nano-banana-2/edit", ("prompt", "image_urls"), "image_urls")
     if "nano-banana" in model:
         return ToolRequest("fal-ai/nano-banana-pro/edit", ("prompt", "image_urls"), "image_urls")
+    if declared is None:
+        return None
     # editImageFieldFromOpenapi: a declared list field wins over a single one.
     for field in ("image_urls", "image_url"):
         if field in declared:
@@ -125,9 +127,10 @@ def _image_route(model: str, declared: set[str], *, edit: bool, sources: int = 1
     return "This model does not take a source image." if edit else "This model does not take a reference image."
 
 
-def tool_request(op: Operation, model: str, declared: set[str], sources: int = 1) -> ToolRequest | str:
+def tool_request(op: Operation, model: str, declared: set[str] | None, sources: int = 1) -> ToolRequest | str | None:
     """The request ``op``'s tool builds for fal ``model`` and that many source
-    files, or why it cannot.
+    files, or why it cannot. With ``declared`` None: None when the route depends
+    on what the model declares.
 
     Mirrors the Node builders exactly, id-based routing included;
     tools/tests/fixtures/generation-tool-requests.json pins both sides.

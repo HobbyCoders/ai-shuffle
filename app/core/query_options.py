@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import contextvars
 import hashlib
+import json
 import logging
 import threading
 import time
@@ -221,16 +222,18 @@ def computer_use_virtual_size(cfg: Any) -> tuple[int, int]:
 
 
 def _ai_tools_credential_fingerprint(tool_env: Optional[Dict[str, str]]) -> Optional[str]:
-    """Return a non-secret identity for the fal credential carried by tools.
+    """Return a non-secret identity for the fal credential and edit settings.
 
     The persistent ``ai-tools`` Node worker captures its environment at spawn
-    time. A fingerprint lets the session pool detect credential rotation or
-    first configuration without storing or comparing the secret itself.
+    time. A fingerprint lets the session pool detect credential rotation, first
+    configuration or another edit model without storing or comparing the secret.
     """
-    key = (tool_env or {}).get("FAL_KEY")
-    if not isinstance(key, str) or not key:
+    from app.services.generation_sources import EDIT_SETTINGS
+
+    values = {name: value for name, value in (tool_env or {}).items() if value and name in {"FAL_KEY", *EDIT_SETTINGS}}
+    if not values:
         return None
-    return hashlib.sha256(key.encode("utf-8")).hexdigest()
+    return hashlib.sha256(json.dumps(values, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def _ai_tools_credential_config(

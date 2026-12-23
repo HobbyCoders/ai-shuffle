@@ -13,6 +13,7 @@ from app.services.fal_schema import ModelSchema, ParamField
 
 FIXTURE = Path(__file__).resolve().parents[2] / "tools" / "tests" / "fixtures" / "generation-tool-requests.json"
 CASES = json.loads(FIXTURE.read_text())["cases"]
+IDS = [f"{c['tool']}:{c['model']}:{c.get('references', 1)}" for c in CASES]
 
 
 def _schema(case: dict) -> ModelSchema:
@@ -25,11 +26,11 @@ def _schema(case: dict) -> ModelSchema:
                                      "required": case["required"]})
 
 
-@pytest.mark.parametrize("case", CASES, ids=[f"{c['tool']}:{c['model']}" for c in CASES])
+@pytest.mark.parametrize("case", CASES, ids=IDS)
 def test_tool_request_matches_the_node_tool(case):
     op = ops.OPERATIONS[case["operation"]]
     assert case["tool"] in op.tools
-    route = ops.tool_request(op, case["model"], set(case["declared"]))
+    route = ops.tool_request(op, case["model"], set(case["declared"]), case.get("references", 1))
     if case.get("refused"):
         assert isinstance(route, str)
         return
@@ -37,7 +38,38 @@ def test_tool_request_matches_the_node_tool(case):
     assert sorted(route.sends) == sorted(case["sends"])
 
 
-@pytest.mark.parametrize("case", CASES, ids=[f"{c['tool']}:{c['model']}" for c in CASES])
+async def test_the_quote_counts_every_reference(monkeypatch, tmp_path):
+    """The priced request holds as many images as the Node tool sends."""
+    from types import SimpleNamespace
+
+    from app.core.generation_resolver import Candidate, RunContext
+    from app.services.fal_schema import schema_service
+    from app.services.generation_sources import EditSource
+
+    case = next(c for c in CASES if c.get("references"))
+    twin = _schema({**case, "model": case["endpoint"], "declared": case["sends"], "required": case["sends"]})
+
+    async def get_schema(model, *_):
+        return twin if model == case["endpoint"] else None
+
+    quoted = []
+
+    async def fal_price(model, options, **_):
+        quoted.append((model, len(options["image_urls"])))
+
+    monkeypatch.setattr(schema_service, "get_schema", get_schema)
+    images = [f"{n}.png" for n in range(case["references"])]
+    for name in images:
+        (tmp_path / name).write_bytes(b"x")
+    edit = EditSource(SimpleNamespace(), RunContext(session_id="s"), case["tool"], {"prompt": "x", "reference_images": images},
+                      env={"FAL_KEY": "fake"}, cwd=str(tmp_path))
+    monkeypatch.setattr(edit, "fal_price", fal_price)
+    prepared = await edit.prepare(Candidate("fal", "fal-ai", "w", case["model"], "image", False), {}, "x")
+    assert quoted == [(case["endpoint"], case["references"])]
+    assert prepared.model == edit.run["model"] == case["endpoint"] and edit.run["reference_images"] == images
+
+
+@pytest.mark.parametrize("case", CASES, ids=IDS)
 def test_compatible_only_when_the_real_request_fits(case):
     problem = ops.input_problem(ops.OPERATIONS[case["operation"]], _schema(case))
     assert (problem is None) is case["compatible"], problem

@@ -32,8 +32,13 @@ REMEMBERED_MESSAGE = ("Used the user's remembered choice. They can change it fro
                       "in Settings > Default models, or by naming another source or model.")
 JOB_CHOICE_MESSAGE = ("Used this job's stored choice. Unattended runs ignore any source, account, model or worker "
                       "named in the call; declared options in the call still apply.")
-UNPRICED_SKIP_MESSAGE = ("Generation skipped: the user's saved choice has no known price right now, and nothing unpriced "
-                         "runs unattended. They can pick a priced option again in Settings > Default models.")
+# Where the user picks the model a kind's generation tool uses.
+MODEL_SETTINGS = {"image": "Settings > Default models > Images", "video": "Settings > Default models > Video",
+                  "audio": "Settings > Default models > Audio and sound", "3d": "Settings > Default models > 3D models"}
+# Used only when the figures (generation_budget.refusal) cannot be read.
+DAILY_CAP_MESSAGE = ("Not started: the daily spending cap was reached. Nothing was submitted or charged. Tell the user they can "
+                     "wait for the reset at midnight in their time zone, or change Limit per day in Settings > Usage > Spending. "
+                     "Do not call again before then unless they say the limit was changed.")
 UNREADABLE_SKIP_MESSAGE = ("Generation skipped: the user's saved generation choices could not be read, so this "
                            "unattended run has no known choice to use. Nothing was submitted.")
 UNREADABLE_CHOOSE_MESSAGE = (" The user's saved generation choices could not be read, so none was used; "
@@ -356,6 +361,26 @@ def result(status, *, price=None, **values):
     return {"status": status, "success": status in ("completed", "catalog"), "price": dict(price or UNKNOWN_PRICE), **values}
 
 
+class DailyCapReached(ValueError):
+    """The daily cap refused a reservation; the text is for the agent."""
+
+
+def unpriced_text(kind, candidate, backend, *, unattended=False) -> str:
+    """Why an unpriced run was refused and where a priced model is chosen.
+    ``backend.model_setting`` names an edit tool's own control, "" for none."""
+    detail = (candidate.price or {}).get("detail") if isinstance(candidate.price, dict) else None
+    where = getattr(backend, "model_setting", None)
+    where = MODEL_SETTINGS[kind] if where is None else where
+    why = (f"{candidate.model} has no known price{f' ({detail.rstrip(chr(46))})' if detail else ''}, and nothing runs "
+           "without one")
+    if unattended:
+        choose = f"choose one in {where}" if where else "name one in a chat"
+        return (f"Generation skipped: {why} while unattended. Nothing was submitted or charged. "
+                f"Tell the user to use a model with a known price: {choose}.")
+    choose = "name one in the request" + (f", or choose one in {where}" if where else "")
+    return f"Not started: {why}. Nothing was submitted or charged. Tell the user to use a model with a known price: {choose}."
+
+
 def no_active_turn_result():
     return result("skipped", reason="no_active_turn", message=NO_ACTIVE_TURN_MESSAGE)
 
@@ -444,10 +469,12 @@ class Resolver:
             return changed
         try:
             reserved = await self.backend.reserve_amount(Decimal(str(candidate.price["rate"]["amount"])))
+        except DailyCapReached as exc:
+            return result("refused", price=candidate.price, reason="daily_cap", error=str(exc))
         except (ValueError, InvalidOperation, KeyError) as exc:
             return result("refused", price=candidate.price, reason="budget_unavailable", error=str(exc))
         if not reserved:
-            return result("refused", price=candidate.price, reason="daily_cap", error="The daily spending cap would be exceeded.")
+            return result("refused", price=candidate.price, reason="daily_cap", error=DAILY_CAP_MESSAGE)
         output = await self.backend.execute(candidate, prompt, context)
         if not isinstance(output, dict) or not output.get("success"):
             output = no_retry(output)
@@ -643,15 +670,13 @@ class Resolver:
                 # Nothing unpriced is ever submitted, a saved choice included.
                 if context.unattended:
                     return result("skipped", price=candidate.price, reason="stored_choice_unpriced", kind=kind,
-                                  choice=candidate.choice(), message=UNPRICED_SKIP_MESSAGE)
+                                  choice=candidate.choice(), message=unpriced_text(kind, candidate, self.backend, unattended=True))
                 return await reoffer("remembered_unpriced")
             if total is None and self._may_ask_unpriced(candidate, context):
                 return await self._run_unpriced(kind, candidate, prompt, context)
             if total is None:
-                detail = candidate.price.get("detail") if isinstance(candidate.price, dict) else None
                 return result("refused", price=candidate.price, reason="price_unavailable",
-                              error=f"A reliable price is unavailable{f' ({detail.rstrip(chr(46))})' if detail else ''}; "
-                                    "generation was not submitted.", choice=candidate.choice())
+                              error=unpriced_text(kind, candidate, self.backend), choice=candidate.choice())
             if context.not_the_approved_call is not None:
                 from app.core import owner_confirm
                 from app.core.generation_confirmations import SPEND_TOOL, spend_request
@@ -700,11 +725,13 @@ class Resolver:
                                          "options": candidate.options, "confirmed": True, "confirmation_token": token})
             try:
                 reserved = await self.backend.reserve(candidate, context)
+            except DailyCapReached as exc:
+                return result("refused", price=candidate.price, reason="daily_cap", error=str(exc))
             except ValueError as exc:
                 # The cap could not be checked; that is never a reason to submit elsewhere.
                 return result("refused", price=candidate.price, reason="budget_unavailable", error=str(exc))
             if not reserved:
-                return result("refused", price=candidate.price, reason="daily_cap", error="The daily spending cap would be exceeded.")
+                return result("refused", price=candidate.price, reason="daily_cap", error=DAILY_CAP_MESSAGE)
             output = await self.backend.execute(candidate, prompt, context)
             if not isinstance(output, dict) or not output.get("success"):
                 output = no_retry(output)

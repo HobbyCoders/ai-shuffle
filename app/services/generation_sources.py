@@ -7,12 +7,15 @@ visible but unavailable; discovering a text model is not media verification.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import re
 from dataclasses import replace
 from decimal import Decimal
+from pathlib import Path
 from urllib.parse import urlencode
 
-
+from app.core.generation_confirmations import Confirmations
 from app.core.generation_resolver import Candidate, DO_NOT_RETRY, INCLUDED_PRICE, RunContext, UNKNOWN_PRICE, price_total
 from app.db.async_database import run_sync
 
@@ -42,7 +45,6 @@ class Sources:
         self.local_only = local_only
         # True while executing for another worker: its paths are not ours to share.
         self.serve_peer = serve_peer
-        from app.core.generation_confirmations import Confirmations
         self.confirmations = Confirmations()
 
     def local_worker(self):
@@ -337,13 +339,20 @@ class Sources:
             # The receiving worker must reserve the freshly checked quote;
             # reserving here too would count the same remote submission twice.
             return True
-        from app.network.generation import reserve
-        return await reserve(price_total(candidate.price))
+        total = price_total(candidate.price)
+        return await self._reserve(total, estimate=total)
 
     async def reserve_amount(self, amount):
         """Reserve a stated amount on this worker (an owner-approved unpriced run)."""
-        from app.network.generation import reserve
-        return await reserve(amount)
+        return await self._reserve(amount)
+
+    @staticmethod
+    async def _reserve(amount, *, estimate=None):
+        from app.core.generation_resolver import DailyCapReached
+        from app.network import generation
+        if not await generation.reserve(amount):
+            raise DailyCapReached(await generation.cap_refusal(estimate))
+        return True
 
     async def execute(self, candidate, prompt, context):
         try:
@@ -358,7 +367,6 @@ class Sources:
 
     @staticmethod
     def _artifact_result(output, kind, session_id, with_paths=False):
-        from pathlib import Path
         from app.core.artifact_store import store_bytes
 
         files = output.get("outputs") or [output]
@@ -461,36 +469,81 @@ class Sources:
 
 
 # How each edit tool's Node handler (tools/) reads a call: the argument with its
-# source media, the settings naming its model, that handler's built-in default
-# and the setting with the model's saved options.
+# source media, the settings naming its model, that handler's built-in default,
+# the setting with the model's saved options, what else it accepts and the name
+# its model is pinned under in the Generation catalog (None: no setting).
 EDIT_TOOLS = {
-    "editImage": ("image_path", ("IMAGE_EDIT_MODEL", "IMAGE_MODEL"), "fal-ai/flux-pro/kontext", "IMAGE_EDIT_MODEL_PARAMS"),
+    "editImage": ("image_path", ("IMAGE_EDIT_MODEL", "IMAGE_MODEL"), "fal-ai/flux-pro/kontext", "IMAGE_EDIT_MODEL_PARAMS",
+                  (), "image editing"),
     "generateWithReference": ("reference_images", ("IMAGE_EDIT_MODEL", "IMAGE_MODEL"), "fal-ai/flux-pro/kontext",
-                              "IMAGE_EDIT_MODEL_PARAMS"),
-    "imageToVideo": ("image_path", ("I2V_MODEL", "VIDEO_MODEL"), "fal-ai/kling-video/o3/pro/image-to-video", "I2V_MODEL_PARAMS"),
-    "extendVideo": ("video_path", ("VIDEO_MODEL",), "fal-ai/kling-video/o3/standard/extend", None),
-    "audioToAudio": ("audio_path", ("AUDIO_TO_AUDIO_MODEL",), None, "AUDIO_TO_AUDIO_MODEL_PARAMS"),
-    "imageTo3D": ("image_path", ("IMAGE_TO_3D_MODEL", "MODEL3D_MODEL"), "fal-ai/hunyuan-3d/v2/turbo", "IMAGE_TO_3D_MODEL_PARAMS"),
+                              "IMAGE_EDIT_MODEL_PARAMS", (), "image editing"),
+    "imageToVideo": ("image_path", ("I2V_MODEL", "VIDEO_MODEL"), "fal-ai/kling-video/o3/pro/image-to-video", "I2V_MODEL_PARAMS",
+                     ("duration", "aspect_ratio"), "image to video"),
+    "extendVideo": ("video_path", ("VIDEO_MODEL",), "fal-ai/kling-video/o3/standard/extend", None, (), None),
+    "audioToAudio": ("audio_path", ("AUDIO_TO_AUDIO_MODEL",), None, "AUDIO_TO_AUDIO_MODEL_PARAMS", (), "audio to audio"),
+    "imageTo3D": ("image_path", ("IMAGE_TO_3D_MODEL", "MODEL3D_MODEL"), "fal-ai/hunyuan-3d/v2/turbo", "IMAGE_TO_3D_MODEL_PARAMS",
+                  ("topology", "enable_pbr", "wait_for_completion"), "image to 3D"),
 }
+# Settings an edit reads from its worker's environment, fixed when the session
+# connected (query_options reconnects when one changes).
+EDIT_SETTINGS = frozenset({"VIDEO_DURATION", "VIDEO_ASPECT_RATIO"} | {
+    name for _, models, _, params, *_ in EDIT_TOOLS.values() for name in (*models, params) if name})
+
+
+def _whole_seconds(value) -> int:
+    text = str(value).strip()
+    if isinstance(value, bool) or not re.fullmatch(r"[1-9]\d{0,4}(\.0+)?", text):
+        raise ValueError("duration must be a whole number of seconds, 1 or more.")
+    return int(float(text))
+
+
+def _digest(data) -> str:
+    return hashlib.sha256(data).hexdigest()[:32]
+
+
+def _file_digest(path) -> str:
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()[:32]
+
+
+class EditReceipts(Confirmations):
+    """Receipts that also say when the approved source files changed."""
+
+    def __init__(self, edit):
+        self.edit = edit
+
+    async def issue(self, fingerprint):
+        return await super().issue(":".join((fingerprint, *self.edit.identity)))
+
+    async def consume(self, token, fingerprint):
+        request, sources = self.edit.identity
+        stored = (await self.take(token) or "").split(":")
+        if len(stored) == 3 and stored[1] == request and stored[2] != sources:
+            raise ValueError(self.edit.changed_text())
+        return stored == [fingerprint, request, sources]
 
 
 class EditSource(Sources):
     """One edit, animate, extend or transform call, as the resolver's backend.
 
-    It offers the one fal model the call uses, quotes the request the tool's
-    Node handler builds for it and runs that handler. The resolver keeps every
-    rule: price, approval, threshold, cap. ``env`` and ``cwd`` are the Node
-    worker's own, so the quote reads the key and settings the run uses.
+    ``prepare`` builds the one request (``run``) that is both quoted and sent
+    to the tool's Node handler. The resolver keeps every rule: price, approval,
+    threshold, cap. ``env`` and ``cwd`` are the Node worker's own.
     """
 
     def __init__(self, worker, context: RunContext, tool, args, *, env, cwd):
         from app.core import generation_operations
 
         super().__init__(worker, context, local_only=True)
-        self.tool, self.args, self.env, self.cwd = tool, args, env, cwd
+        self.confirmations = EditReceipts(self)
+        self.tool, self.env, self.cwd = tool, env, cwd
+        self.args = {k: v for k, v in args.items() if v is not None and v != ""}
         self.op = generation_operations.for_tool(tool)
-        self.media_arg, settings, self.default, self.params = EDIT_TOOLS[tool]
+        self.media_arg, settings, self.default, self.params, self.extra, pinned = EDIT_TOOLS[tool]
         self.chosen = next((env[name] for name in settings if env.get(name)), None)
+        self.model_setting = (f"Settings > Default models > Generation catalog > fal.ai models (pin one for {pinned})"
+                              if pinned else "")
+        self.run: dict = {}
 
     def admission(self):
         """The resolver's arguments and context for this call. The model chosen
@@ -510,67 +563,99 @@ class EditSource(Sources):
         return self.env.get("FAL_KEY")
 
     async def catalog(self, kind, *, model=None, **_):
-        if not model:
-            raise ValueError(f"No model is chosen for {self.tool}. Pick one in Settings > Default models, or name one.")
+        accepted = ("prompt", self.media_arg, "model", *self.extra)
+        if unknown := sorted(self.args.keys() - {*accepted, "confirmed", "confirmation_token"}):
+            # Never dropped quietly: it would not be in the price the owner sees.
+            raise ValueError(f"{self.tool} does not take {', '.join(unknown)}. It takes {', '.join(accepted)}.")
+        if not isinstance(model, str) or not model:
+            raise ValueError(f"No model is chosen for {self.tool}. Name one in the request"
+                             + (f", or choose one in {self.model_setting}." if self.model_setting else "."))
         return [Candidate("fal", "fal-ai", self.local_worker(), model, kind, False)]
 
-    def _source_count(self):
-        """How many source files the call names. A missing one is refused here,
-        before anyone approves or reserves a run that cannot start."""
-        from pathlib import Path
-
+    async def _sources(self):
+        """Each source file as approvals and results show it: a local path with
+        the hash of its contents, a web address as given, inline audio by hash
+        alone. A missing file is refused before anyone approves the run."""
         given = self.args.get(self.media_arg)
         paths = [p.get("path") if isinstance(p, dict) else p for p in (given if isinstance(given, list) else [given])]
         if not paths or not all(isinstance(p, str) and p for p in paths):
             raise ValueError(f"{self.media_arg} is required.")
+        found = []
         for path in paths:
-            if self.tool == "audioToAudio" and path.startswith(("http", "data:")):
-                continue
-            if not Path(self.cwd or ".", path).is_file():
+            if self.tool == "audioToAudio" and path.startswith("data:"):
+                found.append(f"inline audio sha256:{_digest(path.encode())}")
+            elif self.tool == "audioToAudio" and path.startswith("http"):
+                found.append(path)
+            elif not (file := Path(self.cwd or ".", path)).is_file():
                 raise ValueError(f"Source file not found: {path}")
-        return len(paths)
+            else:
+                found.append(f"{path} sha256:{await asyncio.to_thread(_file_digest, file)}")
+        return found if isinstance(given, list) else found[0]
+
+    def changed_text(self):
+        given = self.args[self.media_arg]
+        names = [p.get("path") if isinstance(p, dict) else p for p in (given if isinstance(given, list) else [given])]
+        return (f"Not started: a source file changed after this run was priced ({', '.join(names)}). Nothing was submitted. "
+                "Call again to price and approve the file as it is now.")
 
     async def _schema(self, model):
         from app.services.fal_schema import schema_service
 
         schema = await schema_service.get_schema(model, await self.fal_key())
         if schema is None:
-            raise ValueError("The model's declared options are unavailable.")
-        return schema
+            raise ValueError(f"The declared options of {model} are unavailable.")
+        return schema, {f.name for f in schema.fields} - {schema.primary_text_field}
 
     async def prepare(self, candidate, options, prompt):
         from app.core.generation_operations import tool_request
 
         if not await self.fal_key():
             raise ValueError("fal.ai is disabled or its account is unavailable.")
-        count = self._source_count()
-        schema = await self._schema(candidate.model)
-        route = tool_request(self.op, candidate.model, {f.name for f in schema.fields}, count)
-        if isinstance(route, str):
+        shown = await self._sources()
+        if options.get(self.media_arg, shown) != shown:  # approved for other contents
+            raise ValueError(self.changed_text())
+        count = len(shown) if isinstance(shown, list) else 1
+        route = tool_request(self.op, candidate.model, None, count)
+        if route is None:
+            route = tool_request(self.op, candidate.model, (await self._schema(candidate.model))[1], count)
+        if not hasattr(route, "endpoint"):
             raise ValueError(route)
-        if route.endpoint != candidate.model:
-            schema = await self._schema(route.endpoint)
-        declared = {f.name for f in schema.fields} - {schema.primary_text_field}
+        schema, declared = await self._schema(route.endpoint)
         if route.media not in declared:
             raise ValueError(f"{route.endpoint} does not take the {route.media} {self.tool} sends.")
-        # The Node handler sends the saved options under what the call sets.
+        saved, call, kling = self._saved_options(), {}, "kling-video" in route.endpoint
+        if self.tool == "imageToVideo":
+            if undeclared := {"duration", "aspect_ratio"} & self.args.keys() - declared:
+                raise ValueError(f"{route.endpoint} does not declare {', '.join(sorted(undeclared))}.")
+            seconds = _whole_seconds(self.args.get("duration", self.env.get("VIDEO_DURATION") or 5))
+            # Kling makes 5 or 10 seconds; the Node handler rounds the same way.
+            call = {"duration": (5 if seconds <= 5 else 10) if kling else seconds,
+                    "aspect_ratio": str(self.args.get("aspect_ratio") or self.env.get("VIDEO_ASPECT_RATIO") or "16:9")}
+        saved = {k: v for k, v in saved.items() if k in declared and k != route.media and k not in call}
+        self.run = {**{k: v for k, v in self.args.items() if k not in ("confirmed", "confirmation_token")}, **call,
+                    "model": route.endpoint, **({"extra_params": saved} if self.params else {})}
+        chosen = {**saved, **{k: v for k, v in call.items() if k in declared}}
+        sample = "https://example.invalid/input"
+        # fal fills an unset option with its declared default, so the quote does too.
+        quoted = {**{f.name: f.default for f in schema.fields if f.name in declared and f.default is not None}, **chosen,
+                  route.media: [sample] * count if route.media.endswith("s") else sample}
+        if kling and "duration" in quoted:
+            quoted["duration"] = str(quoted["duration"])  # as the Node handler sends it
+        price = await self.fal_price(route.endpoint, quoted, prompt=self.args.get("prompt"), fresh=True)
+        self.identity = (_digest(json.dumps([self.tool, self.run], sort_keys=True).encode()), _digest(json.dumps(shown).encode()))
+        return replace(candidate, model=route.endpoint, price=price, options={**chosen, self.media_arg: shown})
+
+    def _saved_options(self):
         try:
             values = json.loads(self.env.get(self.params) or "{}") if self.params else {}
         except ValueError:
-            values = {}
-        values = {k: v for k, v in values.items() if v not in (None, "")} if isinstance(values, dict) else {}
-        if self.tool == "imageToVideo":
-            seconds = int(self.args.get("duration") or self.env.get("VIDEO_DURATION") or 5)
-            values["duration"] = ("5" if seconds <= 5 else "10") if "kling-video" in route.endpoint else seconds
-            values["aspect_ratio"] = self.args.get("aspect_ratio") or self.env.get("VIDEO_ASPECT_RATIO") or "16:9"
-        values = {k: v for k, v in values.items() if k in declared and k != route.media}
-        sample = "https://example.invalid/input"
-        # fal fills an unset option with its declared default, so the quote does too.
-        quoted = {**{f.name: f.default for f in schema.fields if f.name in declared and f.default is not None}, **values,
-                  route.media: [sample] * count if route.media.endswith("s") else sample}
-        price = await self.fal_price(route.endpoint, quoted, prompt=self.args.get("prompt"), fresh=True)
-        # The source file is part of what the owner approves.
-        return replace(candidate, model=route.endpoint, price=price, options={**values, self.media_arg: self.args[self.media_arg]})
+            return {}
+        return {k: v for k, v in values.items() if v not in (None, "")} if isinstance(values, dict) else {}
+
+    async def execute(self, candidate, prompt, context):
+        if await self._sources() != candidate.options[self.media_arg]:
+            raise ValueError(self.changed_text())  # a refusal, not a failed run
+        return await super().execute(candidate, prompt, context)
 
     async def execute_local(self, candidate, prompt, context):
-        return await self.node.call(self.tool, {**self.args, "model": candidate.model})
+        return await self.node.call(self.tool, self.run)
