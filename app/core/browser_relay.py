@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import sys
+import threading
 import time
-from http.client import HTTPConnection, HTTPSConnection
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from urllib.parse import urlsplit
 
 TYPE_CHECKING = False  # ``typing`` itself costs memory in every agent
@@ -88,50 +90,65 @@ def rpc_target(register_url: str) -> tuple[str, str, int | None, str, str]:
     return url.scheme, url.hostname, url.port, path, origin
 
 
+def cut(sock: socket.socket) -> None:
+    """End the connection under whoever is reading it."""
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass  # finished in the meantime
+
+
+def exchange(target: tuple[str, str, int | None, str, str], body: bytes) -> tuple[int, bytes]:
+    """Status and body of one POST, all of it within ``TIMEOUT_SECONDS``."""
+    scheme, host, port, path, origin = target
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+    connect = HTTPSConnection if scheme == "https" else HTTPConnection
+    connection = connect(host, port, timeout=TIMEOUT_SECONDS)
+    connection.connect()
+    # A socket's own timeout starts again with every read, so a timer ends the exchange.
+    timer = threading.Timer(deadline - time.monotonic(), cut, (connection.sock,))
+    timer.daemon = True
+    timer.start()
+    try:
+        connection.request("POST", path, body, {"content-type": "application/json", "origin": origin})
+        response = connection.getresponse()
+        limit = MAX_RESPONSE if 200 <= response.status < 300 else MAX_REFUSAL
+        raw = bytearray()
+        try:
+            while not response.isclosed():
+                chunk = response.read1(65536)
+                raw += chunk
+                if len(raw) > limit or not chunk and response.length:
+                    raise ValueError("Too large, or cut short")
+        except (OSError, HTTPException, ValueError):
+            raw.clear()  # a refusal's status is still worth having
+        if time.monotonic() >= deadline:
+            raise TimeoutError
+        return response.status, bytes(raw)
+    finally:
+        timer.cancel()
+        connection.close()
+
+
 def forward(name: str, arguments: dict[str, Any], env: Any) -> dict[str, Any]:
     """One call to the app, sent once: a call that failed may still have run."""
     try:
-        scheme, host, port, path, origin = rpc_target(env["AIS_PANEL_REGISTER_URL"])
         body = json.dumps(
             {"session_id": env["AIS_SESSION_ID"], "token": env["AIS_PANEL_TOKEN"],
              "tool": name, "arguments": arguments},
             ensure_ascii=False, separators=(",", ":"),
-        ).encode("utf-8", "surrogatepass")
+        ).encode("utf-8", "backslashreplace")  # half a surrogate pair stays the JSON escape it was
         if len(body) > MAX_PAYLOAD:
             return error("Browser payload too large")
-        deadline = time.monotonic() + TIMEOUT_SECONDS
-        connect = HTTPSConnection if scheme == "https" else HTTPConnection
-        connection = connect(host, port, timeout=TIMEOUT_SECONDS)
-        try:
-            connection.connect()
-            sock = connection.sock  # http.client drops its own reference early
-
-            def read(limit: int) -> bytes:
-                raw = bytearray()
-                while not response.isclosed():  # closed once read whole, its socket too
-                    sock.settimeout(max(0.001, deadline - time.monotonic()))
-                    chunk = response.read1(65536)
-                    raw += chunk
-                    if len(raw) > limit:
-                        raise ValueError("Response too large")
-                    if not chunk and response.length:
-                        raise EOFError("Response cut short")
-                return bytes(raw)
-
-            connection.request("POST", path, body, {"content-type": "application/json", "origin": origin})
-            response = connection.getresponse()
-            if not 200 <= response.status < 300:  # redirects too: never followed
-                try:
-                    raw = read(MAX_REFUSAL) if response.status == 503 else b""
-                except Exception:  # noqa: BLE001 - the status is still worth having
-                    raw = b""
-                return error(unavailable(response.status, raw))
-            result = json.loads(read(MAX_RESPONSE))
-            if not isinstance(result, dict):
-                raise TypeError("Invalid MCP response")
-            return result
-        finally:
-            connection.close()
+        status, raw = exchange(rpc_target(env["AIS_PANEL_REGISTER_URL"]), body)
+        if status in (301, 302, 303, 307, 308):
+            return error(UNAVAILABLE)  # never followed
+        if not 200 <= status < 300:
+            return error(unavailable(status, raw))
+        result = json.loads(raw)
+        if not isinstance(result, dict):
+            raise TypeError("Invalid MCP response")
+        return result
     except Exception:  # noqa: BLE001 - never show addresses, tokens or response bodies
         return error(UNAVAILABLE)
 

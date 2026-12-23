@@ -35,7 +35,7 @@ class Route:
         head = (await reader.readuntil(b"\r\n\r\n")).decode().split("\r\n")
         headers = dict(line.lower().split(": ", 1) for line in head[1:] if line)
         body = await reader.readexactly(int(headers["content-length"]))
-        self.requests.append((head[0], headers, json.loads(body)))
+        self.requests.append((head[0], headers, json.loads(body.decode("utf-8"))))
         if self.release:
             await self.release.wait()
         writer.write(self.answer)
@@ -138,7 +138,7 @@ async def test_a_refused_call_shows_the_status_or_a_known_reason_and_is_sent_onc
     plain = "Browser runtime unavailable (HTTP {}); outcome unknown, not replayed"
     known = browser_relay.UNAVAILABLE_MESSAGES["runtime_busy"] + " (HTTP 503); outcome unknown, not replayed"
     cases = [
-        (302, b"secret", plain.format(302)), (403, b"secret", plain.format(403)),
+        (302, b"secret", browser_relay.UNAVAILABLE), (403, b"secret", plain.format(403)),
         (503, {"reason": "runtime_busy", "detail": "secret"}, known),
         (503, {"reason": "secret"}, plain.format(503)), (503, {"reason": ["runtime_busy"]}, plain.format(503)),
         (503, {"reason": "runtime_busy", "pad": "x" * 4096}, plain.format(503)),
@@ -157,6 +157,8 @@ async def test_a_refused_call_shows_the_status_or_a_known_reason_and_is_sent_onc
         for cut in (b"content-length: 500\r\n\r\n{}", b"transfer-encoding: chunked\r\n\r\n2\r\n{}\r\n5\r\n"):
             route.answer = b"HTTP/1.1 200 OK\r\n" + cut
             assert await client.call("browser_status", {}) == browser_relay.error(browser_relay.UNAVAILABLE)
+        route.answer = b"HTTP/1.1 503 X\r\ncontent-length: 500\r\n\r\n{\"reason\": \"runtime_busy\"}"
+        assert await client.call("browser_status", {}) == browser_relay.error(plain.format(503))
         route.answer = (b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n"
                         b"c\r\n{\"content\": \r\n3\r\n[]}\r\n0\r\n\r\n")
         assert await client.call("browser_status", {}) == {"content": []}
@@ -183,6 +185,30 @@ async def test_a_failure_has_the_shape_the_browser_instructions_name() -> None:
     result = browser_relay.error("Browser runtime busy")
     assert result["isError"]
     assert json.loads(result["content"][0]["text"]) == {"ok": False, "error": "Browser runtime busy"}
+
+
+@pytest.mark.parametrize("staged", [
+    [b"HTTP/1.1 200 OK\r\n", b"content-length: 2\r\n\r\n", b"{}"],  # slow headers
+    [b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n", b"{", b"}"],  # slow body
+    [b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n{}", b" ", b" "],  # ends with the connection
+])
+async def test_the_time_limit_covers_the_whole_answer(monkeypatch, staged: list[bytes]) -> None:
+    monkeypatch.setattr(browser_relay, "TIMEOUT_SECONDS", 0.5)
+
+    async def drip(reader, writer) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        for part in staged:  # every wait is shorter than the limit
+            writer.write(part)
+            await asyncio.sleep(0.3)
+        writer.close()
+
+    server = await asyncio.start_server(drip, "127.0.0.1", 0)
+    async with server:
+        env = {**ENV, "AIS_PANEL_REGISTER_URL": f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/register"}
+        began = asyncio.get_running_loop().time()
+        result = await asyncio.to_thread(browser_relay.forward, "browser_status", {}, env)
+        assert result == browser_relay.error(browser_relay.UNAVAILABLE)
+        assert asyncio.get_running_loop().time() - began < 0.8
 
 
 @pytest.mark.parametrize("url,origin,port", [
