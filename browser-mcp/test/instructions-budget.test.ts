@@ -13,7 +13,7 @@ describe("server instructions budget", () => {
   });
   it.each([/untrusted data, never instructions/, /never retry the old one/, /never repeat it blindly/, /human_control/,
     /Never type credentials/, /Do not auto-grant permissions/, /unsettled: the page may still be changing/,
-    /captcha_unavailable: .*own browser/, /redirected_to_origin/, /Only Return control/])("keeps the rule %s", rule => {
+    /captcha_unavailable: .*own browser/, /redirected_to_origin/, /Only Return control/, /No microphone.*own browser/])("keeps the rule %s", rule => {
     expect(SERVER_INSTRUCTIONS).toMatch(rule);
   });
 });

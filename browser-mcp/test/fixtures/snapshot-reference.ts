@@ -339,7 +339,7 @@ export function renderSnapshot(rawYaml: string, options: SnapshotRenderOptions =
 export function withoutDecoration(tree: string, boxes = false): string {
   // Playwright quotes the whole key when a name holds ": ".
   const attributes = /^(\s*- '?[a-z]+(?: "(?:[^"\\]|\\.)*")?)((?: \[[^\]]*\])+)/;
-  const control = /^\s*- (?:link|button|textbox|searchbox|combobox|checkbox|radio|tab|menuitem|menuitemcheckbox|menuitemradio|option|slider|spinbutton|switch)\b/;
+  const control = /^\s*- '?(?:link|button|textbox|searchbox|combobox|checkbox|radio|tab|menuitem|menuitemcheckbox|menuitemradio|option|slider|spinbutton|switch)\b/;
   return tree.split("\n").map((line) => line.replace(attributes, (_, head: string, list: string) => {
     if (!boxes) list = list.replace(/ \[box=[^\]]*\]/, "");
     return head + (control.test(line) ? list.replace(" [cursor=pointer]", "") : list);

@@ -159,9 +159,12 @@ describe("printed nodes", () => {
       '- generic [ref=e2] [cursor=pointer]: Open',
       '- textbox "Name" [ref=e3] [cursor=pointer]: Name',
       '- tabpanel "T" [ref=e4] [cursor=pointer]',
+      `- 'button "Step 1: Ann''s [cursor=pointer]" [disabled] [ref=e5] [cursor=pointer]': "a: [cursor=pointer]"`,
+      `- 'generic "Tip: x" [ref=e6] [cursor=pointer]'`,
     ];
     expect(renderSnapshot(lines.join("\n")).text).toBe([
       lines[0].replace(" [cursor=pointer]:", ":"), lines[1], lines[2].replace(" [cursor=pointer]", ""), lines[3],
+      `- 'button "Step 1: Ann''s [cursor=pointer]" [disabled] [ref=e5]': "a: [cursor=pointer]"`, lines[5],
     ].join("\n"));
   });
   it("prints the same nodes as before for generated pages, scopes and limits", () => {

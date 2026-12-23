@@ -91,10 +91,11 @@ export const INTERACTIVE_ROLES = new Set<string>([
 
 /**
  * `[cursor=pointer]` on a control, which is clickable by its role. Elsewhere it
- * stays: there it is the only sign that the element can be clicked.
+ * stays: there it is the only sign that the element can be clicked. Playwright
+ * quotes the whole key when the name holds YAML syntax, hence the `'?`.
  */
 const CONTROL_CURSOR_RE = new RegExp(
-  "^(\\s*- (?:link|button|textbox|searchbox|combobox|checkbox|radio|tab|menuitem|menuitemcheckbox|menuitemradio|option|slider|spinbutton|switch)" +
+  "^(\\s*- '?(?:link|button|textbox|searchbox|combobox|checkbox|radio|tab|menuitem|menuitemcheckbox|menuitemradio|option|slider|spinbutton|switch)" +
     '(?: "(?:[^"\\\\]|\\\\.)*")?(?: \\[[^\\]]*\\])*?) \\[cursor=pointer\\]',
   "gm",
 );
