@@ -4,8 +4,12 @@ The table test below is the contract every runtime path now reads through:
 ``tool_selection_mode`` decides, and an empty list is never "unrestricted".
 """
 
+import json
+import re
+
 import pytest
 
+from app.core.generation.examples import get_profile_examples_text
 from app.core.tool_access import (
     DENY_ALL,
     ToolAccess,
@@ -81,6 +85,20 @@ def test_resolve_tool_access_modes(config, expected):
 )
 def test_legacy_inference_matches_the_old_editor(config, mode):
     assert infer_tool_selection_mode(config) == mode
+
+
+def test_the_generated_reviewer_example_can_only_read():
+    """The model copies these two lines for a new reviewer profile. Blocking
+    Write, Edit and Bash left Monitor, which runs commands, and Task."""
+    shown = get_profile_examples_text().split('"name": "Deep Code Review"')[1].split("```")[0]
+    config = {key: json.loads(value) for key, value in
+              re.findall(r'"((?:dis)?allowed_tools)": (.*),\n', shown)}
+    assert set(config) == {"allowed_tools", "disallowed_tools"}
+    access = resolve_tool_access(config)
+    offered = [name for name in ("Read", "Grep", "Glob", "Write", "Edit", "Bash", "Monitor", "Task",
+                                 "mcp__builtins__Monitor", "mcp__builtins__Task")
+               if tool_permitted(name, access.allowed, access.disallowed)]
+    assert offered == ["Read", "Grep", "Glob"]
 
 
 def test_legacy_aliases_still_apply():
