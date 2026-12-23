@@ -153,7 +153,10 @@ restart. Older sessions/peers without this pair read as `null`.
 
 Mark Needs you when the question sequence and epoch are non-null, the epoch is
 the current session log epoch, and either the user sequence is null or the user
-epoch matches and the question sequence is greater than the user sequence.
+epoch matches and the question sequence is greater than the user sequence. Skip
+this for the always-on agent's conversation (`conversation_session_id` of
+`GET /api/v1/owner/agent`): the row carries the pair, but a typed question there
+is not a wait.
 Epochs are opaque: never compare sequence numbers from different epochs.
 Clearing resets **both** revision pairs to `null`. Rewind removes user anchors
 in the discarded branch and recomputes the question from surviving prose in the

@@ -5,6 +5,7 @@ const post = vi.hoisted(() => vi.fn());
 const del = vi.hoisted(() => vi.fn());
 vi.mock('$lib/api/client', () => ({ api: { get, post, delete: del } }));
 
+import { resourceSync } from '$lib/services/resource-sync';
 import { ownerAgent } from './agent.svelte';
 
 const agent = {
@@ -123,5 +124,19 @@ describe('ownerAgent store (#2261)', () => {
 		stopB();
 		await vi.advanceTimersByTimeAsync(120_000);
 		expect(get).toHaveBeenCalledTimes(3);
+	});
+
+	it('reads the agent again when a worker says it changed, while watched', async () => {
+		vi.useFakeTimers();
+		get.mockResolvedValue(null);
+		const stop = ownerAgent.watch();
+		await vi.advanceTimersByTimeAsync(0);
+		resourceSync.invalidate(['owner_agent']);
+		await vi.advanceTimersByTimeAsync(200);
+		expect(get).toHaveBeenCalledTimes(2);
+		stop();
+		resourceSync.invalidate(['owner_agent']);
+		await vi.advanceTimersByTimeAsync(200);
+		expect(get).toHaveBeenCalledTimes(2);
 	});
 });

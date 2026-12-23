@@ -16,7 +16,10 @@ export const AGENT_NAME = 'Journey agent';
 
 /**
  * Make the page see an owner agent whose conversation is seeded chat
- * `conversation`. Call before the page loads.
+ * `conversation`, or the chat `conversationId`. Call before the page loads.
+ *
+ * `waiting` is the count of actions waiting for the owner; `needsReply` says a
+ * post waits for the owner's answer. `setSimulatedAgent` changes either later.
  *
  * `actions` (optional): the agent's pending actions, answered by the actions
  * API in the page (`GET .../owner/agent/actions`, `POST .../{id}/decide`) the
@@ -24,10 +27,10 @@ export const AGENT_NAME = 'Journey agent';
  * approval with an edit sends the edited body. Each decision is recorded in
  * `window.__agentDecisions`. Without it those calls reach the real server.
  */
-export async function simulateOwnerAgent(page, status, { conversation, waiting = 0, state = 'idle', actions = null }) {
-	const id = seededChatId(status, conversation);
+export async function simulateOwnerAgent(page, status, { conversation, conversationId = null, waiting = 0, needsReply = false, state = 'idle', actions = null }) {
+	const id = conversationId ?? seededChatId(status, conversation);
 	await page.addInitScript(
-		({ id, name, waiting, state, actions }) => {
+		({ id, name, waiting, needsReply, state, actions }) => {
 			const original = window.fetch.bind(window);
 			const encoder = new TextEncoder();
 			window.__agentFeeds = [];
@@ -40,8 +43,9 @@ export async function simulateOwnerAgent(page, status, { conversation, waiting =
 			};
 			const agent = {
 				id: 'journey-agent', name, conversation_session_id: id, home_device_id: null,
-				status: state, waiting_count: waiting
+				status: state, waiting_count: waiting, needs_reply: needsReply
 			};
+			window.__simulatedAgent = agent;
 			window.__deliverAgentPost = (event) => {
 				// No `id:` line: the feed's resume cursor stays on the real log.
 				const frame = encoder.encode(`event: system.note\ndata: ${JSON.stringify(event)}\n\n`);
@@ -139,9 +143,17 @@ export async function simulateOwnerAgent(page, status, { conversation, waiting =
 				return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
 			};
 		},
-		{ id, name: AGENT_NAME, waiting, state, actions }
+		{ id, name: AGENT_NAME, waiting, needsReply, state, actions }
 	);
 	return id;
+}
+
+/** Change the simulated agent's answer (`waiting_count`, `needs_reply`, …) and have the page ask again now. */
+export function setSimulatedAgent(page, change) {
+	return page.evaluate((change) => {
+		Object.assign(window.__simulatedAgent, change);
+		document.dispatchEvent(new Event('visibilitychange'));
+	}, change);
 }
 
 /** Append one agent post to the conversation's open feed; the number of feeds it reached. */

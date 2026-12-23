@@ -21,10 +21,11 @@ from pytest import MonkeyPatch
 
 from app.core import agent_poster, owner_agent, watch_placement
 from app.core.config import settings
-from app.db import agent_posts, database, owner_agents, turns
+from app.db import agent_actions, agent_posts, database, owner_agents, turns
 from app.db.base import get_db
 from app.network import engine, policy
 from app.services import attention_dispatcher
+from tests.core.helpers import take_alert
 
 
 @pytest.fixture
@@ -33,7 +34,7 @@ def agent_env(monkeypatch: MonkeyPatch) -> Iterator[AsyncMock]:
     database.create_profile("owner-agent-profile", "Owner agent", "custom", {})
     # Place on this worker; default placement has its own two-worker coverage.
     database.set_system_setting(watch_placement.PREFERENCE, settings.effective_instance_id)
-    attention = AsyncMock(return_value={"sent": False})
+    attention = AsyncMock(side_effect=take_alert)
     monkeypatch.setattr(attention_dispatcher.dispatcher, "reconcile", attention)
     yield attention
 
@@ -159,6 +160,8 @@ async def test_display_copy_is_published_as_a_shared_device_setting(
         "home_device_id": agent["home_device_id"], "created_at": agent["created_at"],
         # Actions waiting for the owner (phase 2); a queued post is not one.
         "status": "idle", "waiting_count": 0,
+        # No delivered post asks for the owner's answer.
+        "needs_reply": False,
     }]
     assert owner_agent.posts_waiting_count(agent) == 1
     assert agent["created_at"]
@@ -201,7 +204,7 @@ async def test_post_is_delivered_once_by_its_stable_id_without_a_turn(
     post_id = agent_poster.enqueue_post(
         agent["id"], "Two new pull requests need review.", post_id="run-1",
         watch_id="watch-1", run_session_id="run-session-1", trigger="schedule",
-        duration_ms=1200, cost_usd=0.02,
+        duration_ms=1200, cost_usd=0.02, needs_reply=True,
     )
     # A retried run enqueues the same outcome again: still one post.
     assert agent_poster.enqueue_post(agent["id"], "duplicate", post_id="run-1") == post_id
@@ -221,7 +224,7 @@ async def test_post_is_delivered_once_by_its_stable_id_without_a_turn(
     assert post["status"] == "posted" and post["session_id"] == sid and post["posted_at"]
     assert post["text"] == "Two new pull requests need review."
     assert _turn_count(sid) == turns_before == 0
-    agent_env.assert_awaited_once_with(sid, explicit_id="agent-post:run-1")
+    agent_env.assert_awaited_once_with(sid, explicit_id="agent-post:run-1", fresh=False)
 
 
 @pytest.mark.asyncio
@@ -356,13 +359,13 @@ async def test_a_queued_row_that_strips_to_nothing_is_posted_without_a_card_or_a
     _no_quiet(agent["id"])
     sid = agent["conversation_session_id"]
     blank = agent_posts.insert(agent["id"], _reminder_block(), post_id="old-blank")
-    agent_poster.enqueue_post(agent["id"], "Main is green.", post_id="after-blank")
+    agent_poster.enqueue_post(agent["id"], "Which build should I use?", post_id="after-blank", needs_reply=True)
     assert await agent_poster.run_once() == 1
     notes = [e["id"] for e in _events(sid) if e["event_type"] == "system.note"]
     assert notes == ["agent-post:after-blank"]
     row = agent_posts.get(blank)
     assert row["status"] == "posted" and row["session_id"] == sid
-    agent_env.assert_awaited_once_with(sid, explicit_id="agent-post:after-blank")
+    agent_env.assert_awaited_once_with(sid, explicit_id="agent-post:after-blank", fresh=False)
     assert agent_poster.deliver(blank, sid) is True  # A retry stays a no-op.
     assert await agent_poster.run_once() == 0
 
@@ -474,7 +477,16 @@ async def test_quiet_hours_hold_posts_and_release_them_afterwards(
     assert await agent_poster.run_once() == 2
     assert [e["payload"]["data"]["text"] for e in _events(sid)] == ["Overnight one", "Overnight two"]
     assert _turn_count(sid) == 0
-    agent_env.assert_awaited()
+    agent_env.assert_not_awaited()  # Plain posts are information.
+
+
+def _with_action(agent_id: str, post_id: str, code: str, kind: str, summary: str) -> list[dict[str, Any]]:
+    """An undecided action of post ``post_id``, stored as ``agent_actions.prepare`` stores it."""
+    row, _created = agent_actions.insert({
+        "id": "act-" + post_id, "agent_id": agent_id, "idem_key": post_id, "post_id": post_id, "kind": kind,
+        "provider": "owner", "payload": {}, "payload_hash": "0" * 64, "summary": summary, "rule": "ask",
+        "status": agent_actions.WAITING})
+    return [{"action_id": row["id"], "code": code, "kind": kind, "summary": summary}]
 
 
 @pytest.mark.asyncio
@@ -487,8 +499,8 @@ async def test_quiet_hours_draw_an_action_card_at_once_and_hold_only_its_alert(
     agent = await owner_agent.ensure()
     sid = agent["conversation_session_id"]
     _quiet_around_now(agent["id"], inside=True)
-    card = agent_poster.enqueue_post(agent["id"], "Pay the plumber's invoice INV-7", proposed_actions=[
-        {"action_id": "a-1", "code": "3450", "kind": "money.pay", "summary": "Pay INV-7"}])
+    card = agent_poster.enqueue_post(agent["id"], "Pay the plumber's invoice INV-7", post_id="pay",
+                                     proposed_actions=_with_action(agent["id"], "pay", "3450", "money.pay", "Pay INV-7"))
     plain = agent_poster.enqueue_post(agent["id"], "Overnight note")
     assert await agent_poster.run_once() == 1
     assert agent_posts.get(card)["status"] == "posted"
@@ -510,9 +522,9 @@ async def test_a_morning_brief_with_a_card_is_drawn_in_quiet_hours_and_alerts_on
     agent = await owner_agent.ensure()
     sid = agent["conversation_session_id"]
     _quiet_around_now(agent["id"], inside=True)
-    brief = agent_poster.enqueue_post(agent["id"], "This morning: one reply drafted", kind=agent_posts.KIND_BRIEF,
-                                      proposed_actions=[{"action_id": "a-2", "code": "4821", "kind": "mail.reply",
-                                                         "summary": "Reply to Dana"}])
+    brief = agent_poster.enqueue_post(
+        agent["id"], "This morning: one reply drafted", kind=agent_posts.KIND_BRIEF, post_id="brief",
+        proposed_actions=_with_action(agent["id"], "brief", "4821", "mail.reply", "Reply to Dana"))
     assert await agent_poster.run_once() == 1
     assert agent_posts.get(brief)["status"] == "posted"
     assert [e["id"] for e in _events(sid)] == [agent_posts.event_id_for(brief)]
@@ -1111,7 +1123,7 @@ async def test_quiet_hours_starting_mid_backlog_hold_the_rest(
     # S3: quiet hours begin after the first post of a three-post backlog.
     agent = await owner_agent.ensure()
     sid = agent["conversation_session_id"]
-    posts = [agent_poster.enqueue_post(agent["id"], f"Backlog {n}") for n in range(3)]
+    posts = [agent_poster.enqueue_post(agent["id"], f"Backlog {n}", needs_reply=True) for n in range(3)]
     answers = iter([False, False])
     monkeypatch.setattr(owner_agent, "in_quiet_hours", lambda *_a, **_k: next(answers, True))
     assert await agent_poster.run_once() == 1

@@ -4,13 +4,15 @@
  * greeting all read it.
  *
  * `GET /owner/agent` is asked when the sidebar mounts, every minute while
- * the page is visible, when it becomes visible again, and when the "Runs on"
- * menu opens. Another worker learns about a new agent from the
- * `agent_directory:` copy that worker publishes, so the row turns up there
- * within a minute. A failed request keeps the last answer: a blip must not
- * make the row vanish or bring the start entry back.
+ * the page is visible, when it becomes visible again, when the "Runs on" menu
+ * opens, and when a worker says the agent changed (the `owner_agent` live-sync
+ * name: a post arrived or an action was decided). Another worker learns about
+ * a new agent from the `agent_directory:` copy that worker publishes, so the
+ * row turns up there within a minute. A failed request keeps the last answer:
+ * a blip must not make the row vanish or bring the start entry back.
  */
 import { getOwnerAgent, retireOwnerAgent, startOwnerAgent, type OwnerAgent } from '$lib/api/owner-agent';
+import { resourceSync } from '$lib/services/resource-sync';
 
 const POLL_MS = 60_000;
 
@@ -86,7 +88,9 @@ function beginWatching(): () => void {
 		if (document.visibilityState === 'visible') void refresh();
 	};
 	document.addEventListener('visibilitychange', onVisible);
+	const unsubscribe = resourceSync.subscribe(['owner_agent'], refresh);
 	return () => {
+		unsubscribe();
 		clearInterval(timer);
 		document.removeEventListener('visibilitychange', onVisible);
 	};

@@ -106,7 +106,8 @@
 	import { groups as userGroups, organizeByGroups } from '$lib/stores/groups.svelte';
 	import { activeSession, streamingSessions, compactingSessions, backgroundPermissions } from '$lib/stores/active-session';
 	import { vaultPending } from '$lib/stores/vault';
-	import { isTranscriptProseDismissed, proseQuestionDismissals, proseQuestionSessions, withoutSession } from '$lib/stores/session/prose-questions';
+	import { proseQuestionDismissals, proseQuestionSessions, withoutSession } from '$lib/stores/session/prose-questions';
+	import { openProseSetAside, waitingProseSessions } from '$lib/stores/session/prose-waits';
 	import { chatPreferences } from '$lib/stores/chatPreferences.svelte';
 	import { activeView, layout, viewPanelTitles } from '$lib/stores/layout.svelte';
 	import { viewPanel } from '$lib/stores/view-panel.svelte';
@@ -325,11 +326,12 @@
 	// object is reference-stable, so a streaming fold that changes none of it
 	// leaves the rows be.
 	const groupToolCalls = $derived(chatPreferences.current?.groupToolCalls !== false);
+	const proseWaits = $derived(waitingProseSessions($proseQuestionSessions));
 	const openNeedsNow = $derived(openSessionNeeds(
 		$activeSession,
 		groupToolCalls,
-		!!activeId && $proseQuestionSessions.has(activeId),
-		isTranscriptProseDismissed($proseQuestionDismissals, activeId, $activeSession.messages)
+		!!activeId && proseWaits.has(activeId),
+		openProseSetAside($proseQuestionDismissals, activeId, $activeSession.messages)
 	));
 	// Null while the open session waits on nothing, so switching sessions does
 	// not re-derive every row.
@@ -338,7 +340,7 @@
 	);
 	// Prose questions remembered for sessions that are not open; the open one
 	// reads its own transcript instead.
-	const rememberedProse = $derived(withoutSession($proseQuestionSessions, activeId));
+	const rememberedProse = $derived(withoutSession(proseWaits, activeId));
 	const streamingMap = $derived($streamingSessions);
 	// The open chat reads its compaction from its own feed; every other chat
 	// from the server's compaction frames.
@@ -678,8 +680,9 @@
 			? agentRowState(agent, everyRow.find((r) => r.session.id === agentChatId)?.status)
 			: null
 	);
-	// A post or a turn moves the conversation's row: re-read the count and
-	// status then, rather than at the next minute's poll.
+	// A turn moves the conversation's row: re-read the agent's status then,
+	// rather than at the next minute's poll. (A post or a decided action
+	// announces itself: the `owner_agent` live-sync name.)
 	let agentChatTs: number | null = null;
 	$effect(() => {
 		const ts = agentChatId ? (everyRow.find((r) => r.session.id === agentChatId)?.ts ?? null) : null;

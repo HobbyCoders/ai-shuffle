@@ -20,6 +20,9 @@ export interface OwnerAgent {
 	home_device_id: string | null;
 	status: OwnerAgentStatus | string;
 	waiting_count: number;
+	/** It waits for the owner to write back: a post asked, or its own NotifyDevices request stands.
+	 *  Absent (an older worker): no. */
+	needs_reply?: boolean;
 	/** Set when this worker only shows another worker's agent. */
 	remote?: boolean;
 }

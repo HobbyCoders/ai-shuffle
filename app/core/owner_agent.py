@@ -36,6 +36,8 @@ from app.db.async_database import run_sync
 logger = logging.getLogger(__name__)
 
 DIRECTORY_PREFIX = "agent_directory:"
+#: The live-sync name the sidebar re-reads the agent on.
+RESOURCE = "owner_agent"
 CONTROL_ACTION = "owner-agent"
 STATUS_IDLE = "idle"
 STATUS_WORKING = "working"
@@ -424,6 +426,19 @@ def waiting_count(agent: dict[str, Any]) -> int:
     return actions_store.count(agent["id"], actions_store.NEEDS_OWNER)
 
 
+def needs_reply(agent: dict[str, Any]) -> bool:
+    """Whether the agent waits for the owner to write back in its conversation:
+    a post asked for his answer, or its own ``NotifyDevices`` request stands.
+
+    With :func:`waiting_count` and the cards in the conversation this is why
+    the sidebar row says "Needs you", the same waits the phone's alert follows.
+    """
+    from app.services.attention_dispatcher import standing_request
+
+    sid = agent.get("conversation_session_id")
+    return bool(sid) and (posts_store.needs_reply(agent["id"], sid) or standing_request(sid))
+
+
 def posts_waiting_count(agent: dict[str, Any]) -> int:
     """Posts kept back for the owner (held in quiet hours or not yet delivered)."""
     return (posts_store.count(agent["id"], posts_store.HELD)
@@ -440,6 +455,8 @@ def directory_entry(agent: dict[str, Any]) -> dict[str, Any]:
         "created_at": _stamp(agent.get("created_at")),
         "status": status(agent),
         "waiting_count": waiting_count(agent),
+        # Absent from an older worker's copy, which readers take as false.
+        "needs_reply": needs_reply(agent),
     }
 
 
@@ -452,7 +469,8 @@ def view(agent: dict[str, Any]) -> dict[str, Any]:
     out["created_at"] = entry["created_at"]
     updated = agent.get("updated_at")
     out["updated_at"] = updated.isoformat() if isinstance(updated, datetime) else updated
-    out.update(status=entry["status"], waiting_count=entry["waiting_count"])
+    out.update(status=entry["status"], waiting_count=entry["waiting_count"],
+               needs_reply=entry["needs_reply"])
     return out
 
 
@@ -481,6 +499,21 @@ def publish() -> None:
     value = json.dumps([directory_entry(agent)], sort_keys=True)
     if current != value:
         database.set_system_setting(key, value)
+
+
+def announce_change() -> None:
+    """Have the owner's open screens read the agent again now.
+
+    A post or a decided action changes whether it needs the owner without
+    moving its chat's row, so the sidebar would lag the phone until its next
+    poll. Never raises.
+    """
+    from app.core.global_events import global_events
+
+    try:
+        global_events.resources_changed(RESOURCE)
+    except Exception:  # noqa: BLE001 - the sidebar also polls
+        logger.debug("Agent change announcement failed", exc_info=True)
 
 
 def cached_entries() -> list[dict[str, Any]]:

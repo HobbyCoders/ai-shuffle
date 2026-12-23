@@ -322,7 +322,8 @@ It is chosen by the request alone, so it behaves the same after restarts:
 * Plain messages get a short streamed echo of what you wrote.
 * `[script:NAME]` anywhere in your message plays `scripts/devloop/scenarios/NAME.json`:
   `default`, `long`, `slow`, `tool-bash`, `tool-multi`, `tool-background-stream`, `error-500`,
-  `rate-limit-429`, `cut`, `ask-question` and `ask-questions` (below), and
+  `rate-limit-429`, `cut`, `ask-question` and `ask-questions` (below), `trailing-question` (a
+  reply whose text ends in a question, with no question card), and
   for voice calls `voice-reply` (a three-paragraph reply) and `voice-wait`
   (an update, a background job and a wait; the job's output tags its wake
   turn `voice-wait-done`). Unknown names reply with the list.

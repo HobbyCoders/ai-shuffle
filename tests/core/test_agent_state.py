@@ -26,6 +26,7 @@ from app.db import watches as store
 from app.db.base import get_db
 from app.services import attention_dispatcher
 from tests.core import test_native_scripted_provider_app as native_fixture
+from tests.core.helpers import take_alert
 from tests.core.helpers import user_text as _user_text
 from tests.core.test_delegated_leg import FAKE, _ArgvLoop, _preset_options, _run_turn
 from tests.core.test_native_scripted_provider_app import (  # noqa: F401 — fixtures
@@ -49,7 +50,7 @@ def agent_env(monkeypatch: MonkeyPatch) -> Iterator[None]:
     database.create_profile("owner-agent-profile", "Owner agent", "custom", {})
     database.set_system_setting(watch_placement.PREFERENCE, settings.effective_instance_id)
     monkeypatch.setattr(attention_dispatcher.dispatcher, "reconcile",
-                        AsyncMock(return_value={"sent": False}))
+                        AsyncMock(side_effect=take_alert))
     yield
 
 

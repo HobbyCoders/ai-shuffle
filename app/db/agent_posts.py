@@ -11,8 +11,16 @@ conversation or watch must not block saving a post.
 ``progress`` (a long task's one progress line, id ``task-progress:<task>``).
 Held posts leave ``held`` only through :func:`release`, which gives them one
 ``agent_post_releases`` row: they are delivered brief first, then in the
-order they were made, and the release's one phone alert is raised once all
-of them are posted (``announced_at``).
+order they were made, and the release closes (``announced_at``) once all of
+them are posted: with its one phone alert if one of them needs the owner,
+silently if not.
+
+A post is information unless it needs the owner (:func:`_waiting_posts`, the
+one definition): it says the duty cannot go on until he answers
+(``needs_reply``), or it carries an action he has not dealt with
+(``agent_actions.NEEDS_OWNER``). Only such a post raises a phone alert
+(:func:`alerts_due`), and only such posts keep the conversation in "Needs
+you" (:func:`waiting`), until he writes back or decides the action.
 
 A post changed after it was made (a progress update, files attached) is
 re-armed (:func:`_rearm`): its ``revision`` goes up, its ``event_id`` becomes
@@ -20,8 +28,9 @@ that revision's (``agent-post:<id>:<revision>``) and it is delivered again
 as a new event carrying the same ``post_id``, which the transcript reducer
 draws in place of the first. Revision 0 keeps the plain ``agent-post:<id>``,
 so posts that never change look exactly as before. ``alerted_at`` records
-that the post's phone alert was raised (a progress line alerts only once
-``done``), so a re-armed post never alerts twice.
+that a phone alert covered the post (its own, or its release's), written in
+the transaction that raised it, so neither a restart nor a re-armed post
+alerts twice.
 """
 
 from __future__ import annotations
@@ -32,6 +41,7 @@ from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any
 
+from app.db import agent_actions
 from app.db.base import get_db, parse_jsonb, row_to_dict
 
 PENDING = "pending"
@@ -43,6 +53,8 @@ KIND_BRIEF = "brief"
 KIND_PROGRESS = "progress"
 EVENT_ID_PREFIX = "agent-post:"
 PROGRESS_ID_PREFIX = "task-progress:"
+#: The attention request id of a release's one phone alert.
+RELEASE_ALERT_PREFIX = "agent-release:"
 MAX_TEXT_CHARS = 20000
 #: Files one post may carry (``files``: ``[{hash, name, size, mime}]``).
 MAX_FILES = 5
@@ -81,6 +93,8 @@ def create_schema(cursor: Any) -> None:
     cursor.execute("ALTER TABLE agent_posts ADD COLUMN IF NOT EXISTS files JSONB")
     cursor.execute("ALTER TABLE agent_posts ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ")
     cursor.execute("ALTER TABLE agent_posts ADD COLUMN IF NOT EXISTS alerted_at TIMESTAMPTZ")
+    # A post that waits for the owner's answer; posts from before it read as false.
+    cursor.execute("ALTER TABLE agent_posts ADD COLUMN IF NOT EXISTS needs_reply BOOLEAN NOT NULL DEFAULT FALSE")
     cursor.execute("""CREATE TABLE IF NOT EXISTS agent_post_releases (
         id TEXT PRIMARY KEY,
         agent_id TEXT NOT NULL,
@@ -106,8 +120,9 @@ def parse(row: Any) -> dict[str, Any] | None:
         for key in ("proposed_actions", "files"):
             if row.get(key) is not None:
                 row[key] = parse_jsonb(row[key])
-        if "done" in row:
-            row["done"] = bool(row["done"])
+        for key in ("done", "needs_reply"):
+            if key in row:
+                row[key] = bool(row[key])
     return row
 
 
@@ -116,6 +131,7 @@ def insert(
     run_session_id: str | None = None, trigger: str | None = None,
     duration_ms: int | None = None, cost_usd: float | None = None,
     proposed_actions: Any = None, task_id: str | None = None, kind: str = KIND_POST,
+    needs_reply: bool = False,
 ) -> str:
     """Save a post; the same ``post_id`` twice keeps the first one.
 
@@ -131,13 +147,13 @@ def insert(
     with get_db() as conn:
         conn.cursor().execute(
             "INSERT INTO agent_posts (id,agent_id,watch_id,run_session_id,trigger,text,"
-            "duration_ms,cost_usd,proposed_actions,task_id,event_id,created_at,kind,status) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+            "duration_ms,cost_usd,proposed_actions,task_id,event_id,created_at,kind,status,needs_reply) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
             (pid, agent_id, watch_id, run_session_id, trigger, text[:MAX_TEXT_CHARS],
              duration_ms, cost_usd,
              None if proposed_actions is None else json.dumps(proposed_actions),
              task_id, event_id_for(pid), created_at, kind,
-             HELD if kind == KIND_BRIEF else PENDING),
+             HELD if kind == KIND_BRIEF else PENDING, bool(needs_reply)),
         )
     return pid
 
@@ -256,28 +272,198 @@ def attach(post_id: str, files: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return _rearm(c, post, files=current + added)["files"]
 
 
-def mark_alerted(post_id: str) -> None:
-    """Record that the post's phone alert was raised."""
+def mark_alerted(post_ids: list[str]) -> None:
+    """Give up on these posts' alert: this worker cannot raise one for their chat."""
     with get_db() as conn:
-        conn.cursor().execute(
-            "UPDATE agent_posts SET alerted_at=NOW() WHERE id=%s AND alerted_at IS NULL", (post_id,))
+        _cover(conn.cursor(), post_ids, datetime.now(timezone.utc))
 
 
-def completions_to_alert(agent_id: str) -> list[dict[str, Any]]:
-    """Finished progress lines delivered outside a release whose alert is not raised.
+def _cover(cursor: Any, post_ids: list[str], now: datetime) -> None:
+    cursor.execute(
+        f"UPDATE agent_posts SET alerted_at=%s WHERE alerted_at IS NULL AND id IN ({_marks(post_ids)})",
+        (now, *post_ids))
 
-    Read after every pass, so a restart between a delivery and its alert
-    still alerts (under the same explicit id, which the attention
-    dispatcher's receipts never alert twice).
+
+def _marks(values: Any) -> str:
+    return ",".join(["%s"] * len(values))
+
+
+_OPEN_ACTIONS = agent_actions.NEEDS_OWNER
+_WAITING_COLUMNS = "p.id, p.revision, p.status, p.release_id, p.alerted_at, p.posted_at, p.created_at"
+
+
+def _waiting_posts(cursor: Any, agent_id: str, session_id: str) -> list[tuple[str, dict[str, Any]]]:
+    """``(need, post)`` for everything a post keeps waiting on the owner now.
+
+    The one definition the alerts, the phone's standing need and the sidebar
+    share. ``action:<id>``: an action he has not dealt with. It waits even when
+    its card went with a rewind or a replaced conversation: the waiting strip
+    still counts it, and he can decide it by telling the agent
+    (``DecideAction``). ``reply:<post>``: a post in this
+    conversation that asked for his answer, still shown there, and not
+    followed by a message of his.
+    """
+    cursor.execute(
+        f"SELECT a.id AS action_id, {_WAITING_COLUMNS} FROM agent_actions a JOIN agent_posts p ON p.id=a.post_id"
+        f" WHERE a.agent_id=%s AND a.status IN ({_marks(_OPEN_ACTIONS)}) ORDER BY p.created_at, p.id, a.id",
+        (agent_id, *_OPEN_ACTIONS),
+    )
+    rows = [("action:" + row["action_id"], row) for row in map(row_to_dict, cursor.fetchall())]
+    cursor.execute(
+        f"SELECT {_WAITING_COLUMNS}, s.last_user_message_seq AS user_seq"
+        " FROM agent_posts p JOIN sessions s ON s.id=p.session_id"
+        " WHERE p.agent_id=%s AND p.session_id=%s AND p.needs_reply"
+        # Cheap first cut: he wrote after its newest event, so after its first.
+        " AND NOT EXISTS (SELECT 1 FROM session_events e WHERE e.id=p.event_id"
+        " AND e.seq <= s.last_user_message_seq) ORDER BY p.created_at, p.id",
+        (agent_id, session_id),
+    )
+    asked = [row_to_dict(row) for row in cursor.fetchall()]
+    if asked:
+        cuts = _rewinds(cursor, session_id)
+        rows += [("reply:" + post["id"], post) for post in asked if _unanswered(cursor, session_id, post, cuts)]
+    return rows
+
+
+def _rewinds(cursor: Any, session_id: str) -> list[tuple[int, int]]:
+    """``(seq, from_seq)`` of every rewind of the conversation."""
+    cursor.execute(
+        "SELECT seq, payload FROM session_events WHERE session_id=%s AND event_type='transcript.rewound'",
+        (session_id,),
+    )
+    cuts = [(int(row["seq"]), (parse_jsonb(row["payload"]) or {}).get("from_seq")) for row in cursor.fetchall()]
+    return [(seq, cut) for seq, cut in cuts if isinstance(cut, int) and not isinstance(cut, bool)]
+
+
+def _unanswered(cursor: Any, session_id: str, post: dict[str, Any], cuts: list[tuple[int, int]]) -> bool:
+    """Whether the transcript still shows ``post`` and the owner has not written since it first came.
+
+    As in the transcript reducer, a rewind removes the card when every event
+    of it was cut; a revision delivered after the cut shows it again. It
+    counts from its first event, so a revision (files attached) does not ask
+    again. A rewind forgets the position of his last message but not its
+    time, so it does not bring back a post he had answered.
+    """
+    ids = [event_id_for(post["id"], revision) for revision in range(int(post.get("revision") or 0) + 1)]
+    cursor.execute(
+        "SELECT e.seq, s.last_user_message_at > e.created_at AS written_since"
+        " FROM session_events e JOIN sessions s ON s.id=e.session_id"
+        f" WHERE e.session_id=%s AND e.id IN ({_marks(ids)}) ORDER BY e.seq",
+        (session_id, *ids),
+    )
+    events = [row_to_dict(row) for row in cursor.fetchall()]
+    if not any(all(cut > e["seq"] or seq < e["seq"] for seq, cut in cuts) for e in events):
+        return False
+    first = events[0]
+    return first["seq"] > post["user_seq"] if post["user_seq"] is not None else not first["written_since"]
+
+
+def needs_reply(agent_id: str, session_id: str | None) -> bool:
+    """Whether a delivered post waits for the owner's answer in the conversation."""
+    if not session_id:
+        return False
+    with get_db() as conn:
+        return any(need.startswith("reply:") for need, _post in _waiting_posts(conn.cursor(), agent_id, session_id))
+
+
+def is_post_alert(explicit_id: Any) -> bool:
+    """Whether an attention request came from a post or a release, not from ``NotifyDevices``."""
+    return isinstance(explicit_id, str) and explicit_id.startswith((EVENT_ID_PREFIX, RELEASE_ALERT_PREFIX))
+
+
+def _open_releases(cursor: Any, agent_id: str) -> dict[str, bool]:
+    """Releases not closed yet, oldest first: whether every post of each is posted."""
+    cursor.execute(
+        "SELECT r.id, EXISTS (SELECT 1 FROM agent_posts p WHERE p.release_id=r.id AND p.status <> 'posted') AS busy"
+        " FROM agent_post_releases r WHERE r.agent_id=%s AND r.announced_at IS NULL ORDER BY r.created_at, r.id",
+        (agent_id,),
+    )
+    return {row["id"]: not row["busy"] for row in cursor.fetchall()}
+
+
+def _due(waits: list[tuple[str, dict[str, Any]]], releases: dict[str, bool]) -> list[tuple[str, list[str]]]:
+    """``(alert id, the posts it covers)`` for every alert to raise now, in order.
+
+    Posts that wait, are shown, and that no alert covered yet. Those of
+    releases that finished share one alert, under the oldest such release's
+    id; any other alerts on its own, as does a post whose release closed
+    silently and that needs the owner only since (its action turned unsure).
+    A release still being delivered keeps its posts back.
+    """
+    posts = {post["id"]: post for _need, post in waits if post["status"] == POSTED and not post["alerted_at"]}
+    held = [release for release, finished in releases.items()
+            if finished and any(post["release_id"] == release for post in posts.values())]
+    alerts = [(RELEASE_ALERT_PREFIX + held[0], [post["id"] for post in posts.values() if post["release_id"] in held])] \
+        if held else []
+    own = sorted((post for post in posts.values() if post["release_id"] not in releases),
+                 key=lambda post: (post["posted_at"], post["created_at"], post["id"]))
+    return alerts + [(event_id_for(post["id"]), [post["id"]]) for post in own]
+
+
+def alerts_due(agent_id: str, session_id: str) -> list[tuple[str, list[str]]]:
+    """The phone alerts the agent's posts still have to raise (:func:`_due`).
+
+    Read from the rows after every pass, so a restart between a delivery and
+    its alert still alerts, once: raising it marks what it covered.
     """
     with get_db() as conn:
         c = conn.cursor()
-        c.execute(
-            "SELECT * FROM agent_posts WHERE agent_id=%s AND kind=%s AND done AND status='posted'"
-            " AND alerted_at IS NULL AND release_id IS NULL ORDER BY created_at, id",
-            (agent_id, KIND_PROGRESS),
-        )
-        return [parse(row) for row in c.fetchall()]
+        return _due(_waiting_posts(c, agent_id, session_id), _open_releases(c, agent_id))
+
+
+def close_silent_releases(agent_id: str, session_id: str) -> None:
+    """Close every finished release that has no alert to raise.
+
+    It is not this morning's alert (``announced_since``). A release whose
+    alert could not be raised stays open and is tried again.
+    """
+    with get_db() as conn:
+        c = conn.cursor()
+        releases = _open_releases(c, agent_id)
+        if not any(releases.values()):
+            return
+        due = {pid for _alert, ids in _due(_waiting_posts(c, agent_id, session_id), releases) for pid in ids}
+        for release_id, finished in releases.items():
+            if not finished:
+                continue
+            c.execute("SELECT id FROM agent_posts WHERE release_id=%s", (release_id,))
+            if due.isdisjoint(row["id"] for row in c.fetchall()):
+                c.execute("UPDATE agent_post_releases SET announced_at=NOW(), alerted=FALSE"
+                          " WHERE id=%s AND announced_at IS NULL", (release_id,))
+
+
+def waiting(cursor: Any, session_id: str, alert_id: Any = None) -> tuple[set[str], bool] | None:
+    """What the agent's posts keep waiting on the owner, or None for any other chat.
+
+    ``(needs, raised)``: the needs of the posts an alert covered. ``alert_id``
+    raises one of :func:`alerts_due` now, in the caller's transaction: its
+    posts are marked alerted and their releases closed as alerted, so the
+    alert and its receipt commit together or not at all. ``raised`` is False
+    when nothing it covers waits any more. A post still waiting for its alert
+    (quiet hours) is left out. Read from the rows each time, so deciding the
+    last action, or answering, ends the wait on its own. The attention
+    dispatcher calls this for every chat it looks at: one small lookup when
+    the chat is not the active agent's.
+    """
+    cursor.execute(
+        "SELECT id FROM owner_agents WHERE conversation_session_id=%s AND set_aside_at IS NULL", (session_id,))
+    agent = cursor.fetchone()
+    if agent is None:
+        return None
+    waits = _waiting_posts(cursor, agent["id"], session_id)
+    covered: list[str] = []
+    if alert_id:
+        releases = _open_releases(cursor, agent["id"])
+        covered = dict(_due(waits, releases)).get(alert_id, [])
+    if covered:
+        now = datetime.now(timezone.utc)  # One time for all of it: ``alerted_with`` reads it back.
+        _cover(cursor, covered, now)
+        closing = list({post["release_id"] for _need, post in waits
+                        if post["id"] in covered and post["release_id"] in releases})
+        if closing:
+            cursor.execute("UPDATE agent_post_releases SET announced_at=%s, alerted=TRUE"
+                           f" WHERE id IN ({_marks(closing)})", (now, *closing))
+    return {need for need, post in waits if post["alerted_at"] or post["id"] in covered}, bool(covered)
 
 
 #: Delivery order: released posts before unreleased ones, earlier releases
@@ -286,6 +472,27 @@ DELIVERY_ORDER = (
     "CASE WHEN released_at IS NULL THEN 1 ELSE 0 END, released_at, release_id, "
     "CASE WHEN kind='brief' THEN 0 ELSE 1 END, created_at, id"
 )
+
+
+def alerted_with(cursor: Any, agent_id: str, session_id: str, alert_id: Any) -> list[dict[str, Any]]:
+    """The posts in this conversation that the alert ``alert_id`` covered, in delivery order.
+
+    A release's alert covers every finished release's posts that waited then,
+    not only its own: they were marked at the time that release closed.
+    """
+    if not is_post_alert(alert_id):
+        return []
+    if alert_id.startswith(RELEASE_ALERT_PREFIX):
+        covered, value = ("alerted_at=(SELECT announced_at FROM agent_post_releases WHERE id=%s)",
+                          alert_id[len(RELEASE_ALERT_PREFIX):])
+    else:
+        covered, value = "id=%s", alert_id[len(EVENT_ID_PREFIX):]
+    cursor.execute(
+        f"SELECT * FROM agent_posts WHERE {covered} AND agent_id=%s AND session_id=%s AND status='posted'"
+        f" AND EXISTS (SELECT 1 FROM session_events e WHERE e.id=agent_posts.event_id) ORDER BY {DELIVERY_ORDER}",
+        (value, agent_id, session_id),
+    )
+    return [parse(row) for row in cursor.fetchall()]
 
 
 def undelivered(agent_id: str, status: str = PENDING, limit: int = 32) -> list[dict[str, Any]]:
@@ -348,7 +555,7 @@ def release(agent_id: str, post_ids: list[str] | None = None) -> str | None:
     if post_ids is not None and not post_ids:
         return None
     release_id = str(uuid.uuid4())
-    # To the microsecond, as posts are: ``releases_to_announce`` orders by it.
+    # To the microsecond, as posts are: ``_open_releases`` orders by it.
     now = datetime.now(timezone.utc)
     only = "" if post_ids is None else f" AND id IN ({','.join(['%s'] * len(post_ids))})"
     with get_db() as conn:
@@ -368,69 +575,6 @@ def release(agent_id: str, post_ids: list[str] | None = None) -> str | None:
             (release_id, agent_id, now),
         )
     return release_id
-
-
-def releases_to_announce(agent_id: str) -> list[dict[str, Any]]:
-    """Releases not announced yet whose every post is posted, oldest first.
-
-    Each with ``shown`` (posts that put a card in the conversation, i.e. have
-    an event, and alert: not alerted before, and a progress line only once it
-    is done) and ``brief`` (whether one of them is the morning brief).
-    """
-    with get_db() as conn:
-        c = conn.cursor()
-        c.execute(
-            "SELECT r.id FROM agent_post_releases r WHERE r.agent_id=%s AND r.announced_at IS NULL"
-            " AND NOT EXISTS (SELECT 1 FROM agent_posts p WHERE p.release_id=r.id"
-            " AND p.status <> 'posted') ORDER BY r.created_at, r.id",
-            (agent_id,),
-        )
-        ids = [row["id"] for row in c.fetchall()]
-        result = []
-        for release_id in ids:
-            c.execute(
-                "SELECT p.kind FROM agent_posts p JOIN session_events e ON e.id=p.event_id"
-                f" WHERE p.release_id=%s AND {_alerts('p.')}",
-                (release_id, KIND_PROGRESS),
-            )
-            kinds = [row["kind"] for row in c.fetchall()]
-            result.append({"id": release_id, "shown": len(kinds), "brief": KIND_BRIEF in kinds})
-        return result
-
-
-def mark_announced(release_ids: list[str]) -> None:
-    """Close these releases together: a restart finds all of them open or none.
-
-    Each records whether it alerted (it showed a post that alerts, as
-    ``releases_to_announce`` counts them), read before its posts are marked
-    below: a silent release (progress updates only) is closed but is not this
-    morning's alert (``announced_since``). Their posts that alert count as
-    alerted (the release's one alert covered them), in the same transaction,
-    so a post re-armed later never alerts again.
-    """
-    if not release_ids:
-        return
-    marks = ",".join(["%s"] * len(release_ids))
-    with get_db() as conn:
-        c = conn.cursor()
-        c.execute(
-            "UPDATE agent_post_releases SET announced_at=NOW(), alerted=EXISTS(SELECT 1 FROM"
-            " agent_posts p JOIN session_events e ON e.id=p.event_id"
-            f" WHERE p.release_id=agent_post_releases.id AND {_alerts('p.')})"
-            f" WHERE id IN ({marks}) AND announced_at IS NULL",
-            (KIND_PROGRESS, *release_ids),
-        )
-        c.execute(
-            f"UPDATE agent_posts SET alerted_at=NOW() WHERE release_id IN ({marks})"
-            f" AND status='posted' AND {_alerts()}",
-            (*release_ids, KIND_PROGRESS),
-        )
-
-
-def _alerts(table: str = "") -> str:
-    """Posts whose delivery alerts the phone: not alerted yet, and a progress
-    line only once its task is done. Takes ``KIND_PROGRESS`` as its parameter."""
-    return f"{table}alerted_at IS NULL AND ({table}kind <> %s OR {table}done)"
 
 
 def announced_since(agent_id: str, since: datetime) -> bool:

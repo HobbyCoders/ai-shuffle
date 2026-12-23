@@ -26,6 +26,7 @@ from app.core.session_modes import work_scratch_dir
 from app.db import agent_posts, database, sessions
 from app.db.base import get_db
 from app.services import attention_dispatcher
+from tests.core.helpers import take_alert
 
 TASK = "task-1"
 POST = "task-progress:task-1"
@@ -39,7 +40,7 @@ def agent_env(monkeypatch: MonkeyPatch, tmp_path: Path) -> Iterator[AsyncMock]:
     monkeypatch.setitem(config._runtime_overrides, "workspace_dir", tmp_path / "workspace")
     database.create_profile("owner-agent-profile", "Owner agent", "custom", {})
     database.set_system_setting(watch_placement.PREFERENCE, settings.effective_instance_id)
-    attention = AsyncMock(return_value={"sent": False})
+    attention = AsyncMock(side_effect=take_alert)
     monkeypatch.setattr(attention_dispatcher.dispatcher, "reconcile", attention)
     yield attention
 
@@ -81,7 +82,7 @@ async def _agent() -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_each_update_is_a_new_event_of_the_same_post_and_only_done_alerts(
+async def test_each_update_is_a_new_event_of_the_same_post_and_none_alerts(
     agent_env: AsyncMock,
 ) -> None:
     agent = await _agent()
@@ -99,15 +100,12 @@ async def test_each_update_is_a_new_event_of_the_same_post_and_only_done_alerts(
     assert [d["revision"] for d in datas] == [1, 2, 3]
     assert all(d["kind"] == "progress" and d["done"] is False and d["task_id"] == TASK for d in datas)
     assert datas[2]["text"] == "Step 3 of 3: comparing" and datas[2]["updated_at"]
-    agent_env.assert_not_awaited()  # Never told per update.
 
     agent_poster.upsert_progress(agent["id"], TASK, "Done: the cheapest quote is B", done=True)
     assert await agent_poster.run_once() == 1
     assert _notes(sid)[-1]["payload"]["data"]["done"] is True
-    agent_env.assert_awaited_once_with(sid, explicit_id=f"agent-post:{POST}")
-    assert agent_posts.get(POST)["alerted_at"]
     assert await agent_poster.run_once() == 0
-    agent_env.assert_awaited_once()
+    agent_env.assert_not_awaited()  # Neither an update nor the finished line: it is news.
 
     # Done is final: a late or retried run changes nothing.
     agent_poster.upsert_progress(agent["id"], TASK, "Step 2 of 3: comparing")
@@ -154,23 +152,22 @@ async def test_a_delivery_cut_off_by_a_restart_delivers_the_update_once(
 
 
 @pytest.mark.asyncio
-async def test_a_completion_alert_cut_off_by_a_restart_is_raised_once_by_the_next_pass(
+async def test_an_alert_cut_off_by_a_restart_is_raised_once_by_the_next_pass(
     agent_env: AsyncMock, monkeypatch: MonkeyPatch,
 ) -> None:
     agent = await _agent()
     sid = agent["conversation_session_id"]
-    agent_poster.upsert_progress(agent["id"], TASK, "All done", done=True)
-    real = agent_posts.mark_alerted
-    monkeypatch.setattr(agent_posts, "mark_alerted",
-                        lambda post_id: (_ for _ in ()).throw(RuntimeError("stopped")))
-    with pytest.raises(RuntimeError):
-        await agent_poster.run_once()
-    assert agent_posts.get(POST)["status"] == "posted"
-    monkeypatch.setattr(agent_posts, "mark_alerted", real)
+    agent_poster.enqueue_post(agent["id"], "Which vendor should I use?", post_id="asks", needs_reply=True)
+    real = agent_posts._cover
+    monkeypatch.setattr(agent_posts, "_cover",
+                        lambda *a: (_ for _ in ()).throw(RuntimeError("stopped")))
+    await agent_poster.run_once()
+    assert agent_posts.get("asks")["status"] == "posted" and not agent_posts.get("asks")["alerted_at"]
+    monkeypatch.setattr(agent_posts, "_cover", real)
     assert await agent_poster.run_once() == 0
-    # The same explicit id twice: the dispatcher's receipts drop the repeat.
-    assert [c.kwargs["explicit_id"] for c in agent_env.await_args_list] == [f"agent-post:{POST}"] * 2
-    assert agent_posts.get(POST)["alerted_at"]
+    # Tried again under the same id: the first alert and its receipt rolled back together.
+    assert [c.kwargs["explicit_id"] for c in agent_env.await_args_list] == ["agent-post:asks"] * 2
+    assert agent_posts.get("asks")["alerted_at"]
     assert await agent_poster.run_once() == 0
     assert agent_env.await_count == 2
     assert len(_notes(sid)) == 1
@@ -199,7 +196,7 @@ async def test_quiet_hours_hold_updates_and_a_morning_release_of_updates_alone_i
 
 
 @pytest.mark.asyncio
-async def test_a_task_finished_in_quiet_hours_alerts_once_with_the_morning_release(
+async def test_a_task_finished_in_quiet_hours_is_delivered_once_in_the_morning_and_silent(
     agent_env: AsyncMock,
 ) -> None:
     agent = await _agent()
@@ -210,11 +207,8 @@ async def test_a_task_finished_in_quiet_hours_alerts_once_with_the_morning_relea
     assert await agent_poster.run_once() == 0
     _quiet(agent["id"], inside=False)
     assert await agent_poster.run_once() == 1
-    [call] = agent_env.await_args_list
-    assert call.kwargs["explicit_id"].startswith(agent_poster.RELEASE_ALERT_PREFIX)
-    assert agent_posts.get(POST)["alerted_at"]  # The release's alert covered it.
     assert await agent_poster.run_once() == 0
-    assert agent_env.await_count == 1
+    agent_env.assert_not_awaited()
     assert [n["id"] for n in _notes(sid)] == [f"agent-post:{POST}:2"]
 
 
@@ -255,7 +249,7 @@ async def test_an_ordinary_post_is_unchanged_and_never_carries_progress_keys(
     assert await agent_poster.run_once() == 1
     data = _notes(agent["conversation_session_id"])[0]["payload"]["data"]
     assert not {"revision", "kind", "files", "session_id", "done"} & set(data)
-    assert agent_posts.get("plain-1")["alerted_at"]
+    agent_env.assert_not_awaited()  # Information: shown in the conversation, no alert.
 
 
 # ---------------------------------------------------------------------------

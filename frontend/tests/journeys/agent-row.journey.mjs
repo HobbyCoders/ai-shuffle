@@ -13,19 +13,149 @@
 // retiring without asking, the row staying after a retire, the retired
 // conversation still refusing Delete.
 //
+// `typed-question`: the row says "Needs you" only when the agent cannot go on
+// without the owner (#2261). A reply that merely ends in a question leaves the
+// row idle, the Chats badge and the tab title without a count, with the
+// conversation closed and open; a question card, a waiting action and a post
+// that needs an answer each say Needs you, and count once in the badge and the
+// title, until they are dealt with. The same chat counts as an ordinary chat
+// before the page sees the agent.
+//
 // The agent is simulated in the page (lib/owner-agent.mjs): a real one would
 // change every later journey on the shared instance. Its
-// conversation is the seeded cleared chat, which has no messages. The start
+// conversation is the seeded cleared chat, which has no messages (for
+// `typed-question`, a chat the case makes). The start
 // entry (Runs on menu) and a real agent are checked by hand on a dev instance.
 import { runJourney } from './runner.mjs';
-import { composer, expect, gotoApp, showSidebar, waitChat } from './lib/app.mjs';
+import {
+	PROJECT, chatIdByToken, composer, expect, gotoApp, openNewChat, pickAccess, scriptTag, seededChatId, showSidebar, typeAndSend, uniq,
+	waitChat, waitTurnSettled
+} from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
-import { AGENT_NAME, agentRow, simulateOwnerAgent } from './lib/owner-agent.mjs';
+import { AGENT_NAME, agentRow, setSimulatedAgent, simulateOwnerAgent } from './lib/owner-agent.mjs';
 
 const STARTER = 'Watch CI and tell me when main breaks';
 const GREETING = `I am ${AGENT_NAME}. Tell me what to keep up with and I will get on with it. I ask before I send, post or delete anything.`;
 
 const inLanes = (page, id) => page.evaluate((id) => !!document.querySelector(`[data-session-card="${id}"]`), id);
+
+/** How many things the tab title says are waiting on the owner. */
+const titleCount = async (page) => Number((await page.title()).match(/^\((\d+)\)/)?.[1] ?? 0);
+
+/** Wait until the title's count is `want`, and still is a moment later. */
+async function expectTitleCount(page, want, what) {
+	await page.waitForFunction((want) => Number(document.title.match(/^\((\d+)\)/)?.[1] ?? 0) === want, want, { timeout: 15_000 })
+		.catch(() => {});
+	await page.waitForTimeout(800);
+	const got = await titleCount(page);
+	expect(got === want, `${what}: the tab title counts ${want}, got ${got}`);
+}
+
+/** The chats that need the owner, as the Chats badge tells a screen reader (the drawn one stops at 9+). */
+const badgeCount = async (page) => {
+	await showSidebar(page);
+	const told = await page.evaluate(() => document.getElementById('rail-chats-workload')?.textContent ?? '');
+	return Number(told.match(/(\d+) needs? you/)?.[1] ?? 0);
+};
+
+/** Put the phone's drawer away; beside the chat on a desktop, the list stays. */
+async function closeDrawer(page) {
+	const scrim = page.locator('.sidebar-scrim');
+	if (!(await scrim.isVisible())) return;
+	const box = await scrim.boundingBox();
+	await scrim.click({ position: { x: box.width - 6, y: box.height / 2 } });
+	await scrim.waitFor({ state: 'hidden', timeout: 10_000 });
+}
+
+/**
+ * The agent row's name for a screen reader becomes `want`, and stays. The Chats
+ * badge counts the agent once while that name says Needs you: `idleBadge` is
+ * its count without the agent.
+ */
+async function expectRow(page, want, what, idleBadge = null) {
+	const row = agentRow(await showSidebar(page));
+	await row.waitFor({ timeout: 30_000 });
+	await page.waitForFunction((want) => document.querySelector('[data-agent-row]')?.getAttribute('aria-label') === want, want, { timeout: 15_000 })
+		.catch(() => {});
+	await page.waitForTimeout(800);
+	const got = await row.getAttribute('aria-label');
+	expect(got === want, `${what}: the agent row says ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
+	if (idleBadge !== null) {
+		const badge = idleBadge + (want.includes('Needs you') ? 1 : 0);
+		const counted = await badgeCount(page);
+		expect(counted === badge, `${what}: the Chats badge counts ${badge}, got ${counted}`);
+	}
+	return row;
+}
+
+const ASKS = 'the agent asks with a question card';
+
+const typedQuestion = {
+	name: 'typed-question',
+	expectShift: [{
+		step: ASKS,
+		moved: /^(div\.input-slot in ChatView|span\.\S+ in MessageArea)$/,
+		maxValue: 0.3,
+		reason: 'the agent asks its question, not input on this page: the question tray opens above the composer'
+	}],
+	async setup(ctx) {
+		const { page, status, variant } = ctx;
+		await openNewChat(ctx, { project: PROJECT });
+		// Bypass: the question tool runs from a code-mode cell (see pickAccess).
+		await pickAccess(page, 'Bypass');
+		const token = `ask-${uniq()}`;
+		await typeAndSend(page, `list ${token} ${scriptTag(variant, 'trailing-question')}`);
+		await waitTurnSettled(page, { text: 'Do you want me to sort them as well?' });
+		ctx.conversation = await chatIdByToken(page, token);
+		// An ordinary chat that ends in a question waits on the owner.
+		ctx.ordinary = await titleCount(page);
+		expect(ctx.ordinary >= 1, `an ordinary chat ending in a question counts in the title, got ${ctx.ordinary}`);
+		await simulateOwnerAgent(page, status, { conversationId: ctx.conversation });
+		// A reload with the agent in the page, then away from its conversation.
+		await gotoApp(page, status, `/?session=${encodeURIComponent(seededChatId(status, 'cleared'))}`);
+		await page.getByText('Conversation cleared').first().waitFor({ timeout: 60_000 });
+	},
+	async act({ page, mark, variant, ordinary }) {
+		const others = ordinary - 1;
+		await mark('the reply ended in a question; the conversation is closed');
+		const row = await expectRow(page, `${AGENT_NAME}, Idle`, 'closed, after a typed question');
+		await expectTitleCount(page, others, 'closed, after a typed question');
+		const badge = await badgeCount(page);
+
+		await mark('open the conversation');
+		await row.click();
+		await waitTurnSettled(page, { text: 'Do you want me to sort them as well?' });
+		await expectTitleCount(page, others, 'open, after a typed question');
+		await expectRow(page, `${AGENT_NAME}, Idle`, 'open, after a typed question', badge);
+		await closeDrawer(page);
+
+		await mark(ASKS);
+		await typeAndSend(page, `decide ${scriptTag(variant, 'ask-question')}`);
+		const form = page.getByRole('form', { name: 'Answer questions' });
+		await form.waitFor({ timeout: 90_000 });
+		await expectTitleCount(page, others + 1, 'a question card waits');
+		await expectRow(page, `${AGENT_NAME}, Needs you`, 'a question card waits', badge);
+
+		await mark('answer it');
+		await closeDrawer(page);
+		await form.getByRole('radio', { name: /^Amber/ }).check();
+		await form.getByRole('button', { name: 'Send answer', exact: true }).click();
+		await waitTurnSettled(page, { text: 'Thanks. I received:' });
+		await expectTitleCount(page, others, 'the question is answered');
+		await expectRow(page, `${AGENT_NAME}, Idle`, 'the question is answered', badge);
+
+		await mark('an action waits, then a post needs an answer');
+		await setSimulatedAgent(page, { waiting_count: 2 });
+		await expectRow(page, `${AGENT_NAME}, Needs you, 2 waiting for you`, 'action cards wait', badge);
+		await expectTitleCount(page, others + 1, 'action cards wait');
+		await setSimulatedAgent(page, { waiting_count: 0, needs_reply: true });
+		await expectRow(page, `${AGENT_NAME}, Needs you`, 'a post needs an answer', badge);
+		await expectTitleCount(page, others + 1, 'a post needs an answer');
+		await setSimulatedAgent(page, { needs_reply: false });
+		await expectRow(page, `${AGENT_NAME}, Idle`, 'nothing waits any more', badge);
+		await expectTitleCount(page, others, 'nothing waits any more');
+	}
+};
 
 await runJourney({
 	name: 'agent-row',
@@ -45,7 +175,7 @@ await runJourney({
 				const row = agentRow(sessions);
 				await row.waitFor({ timeout: 30_000 });
 				const label = await row.getAttribute('aria-label');
-				expect(label === `${AGENT_NAME}, Idle, 2 waiting for you`, `the row says name, status and count, got ${JSON.stringify(label)}`);
+				expect(label === `${AGENT_NAME}, Needs you, 2 waiting for you`, `the row says name, status and count, got ${JSON.stringify(label)}`);
 				expect(!(await inLanes(page, conversation)), 'the agent conversation is not also a lane row');
 				// A chat row's actions (settle, snooze, its menu) are not offered on the agent's row.
 				expect((await row.locator('xpath=..').getByRole('button', { name: /^(Settle|Snooze|More|Chat actions)/ }).count()) === 0,
@@ -112,7 +242,8 @@ await runJourney({
 				await page.keyboard.press('Escape');
 				await actions.waitFor({ state: 'detached', timeout: 10_000 });
 			}
-		}
+		},
+		typedQuestion
 	],
 	allow: [...DEV_INSTANCE_NOISE]
 });

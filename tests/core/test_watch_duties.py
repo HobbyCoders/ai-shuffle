@@ -13,6 +13,7 @@ from app.core.agent_types import PermissionResultAllow, PermissionResultDeny
 from app.core.permission_handler import permission_handler
 from app.core.model_registry import get_model
 from app.db import agent_duties, database, notifications, watches as store
+from tests.core.helpers import take_alert
 from tests.core.test_watches import make_watch as make_watch, owner as owner
 
 INBOX = {
@@ -40,7 +41,7 @@ async def chat(owner: dict[str, Any], monkeypatch: MonkeyPatch) -> dict[str, Any
     from app.services import attention_dispatcher
 
     monkeypatch.setattr(attention_dispatcher.dispatcher, "reconcile",
-                        AsyncMock(return_value={"sent": False}))
+                        AsyncMock(side_effect=take_alert))
     agent = await owner_agent.ensure()
     return database.get_session(agent["conversation_session_id"])
 

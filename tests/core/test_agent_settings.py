@@ -32,6 +32,7 @@ from app.core.permission_handler import permission_handler
 from app.db import database, owner_agents
 from app.network import engine
 from app.services import attention_dispatcher
+from tests.core.helpers import take_alert
 
 EMAIL = "owner@example.invalid"
 SIGNED_IN = claude_cli_status.ClaudeCliStatus(installed=True, signed_in=True, email=EMAIL,
@@ -79,7 +80,7 @@ def agent_env(monkeypatch: MonkeyPatch) -> Iterator[None]:
     database.create_profile("owner-agent-profile", "Owner agent", "custom", {})
     database.set_system_setting(watch_placement.PREFERENCE, settings.effective_instance_id)
     monkeypatch.setattr(attention_dispatcher.dispatcher, "reconcile",
-                        AsyncMock(return_value={"sent": False}))
+                        AsyncMock(side_effect=take_alert))
     yield
 
 

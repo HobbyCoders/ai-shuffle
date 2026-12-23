@@ -90,11 +90,12 @@ async def fire_brief(watch: dict[str, Any]) -> dict[str, Any]:
 
 
 async def finish_brief(watch: dict[str, Any], ev: dict[str, Any], outcome: str = "post",
-                       text: str = "Good morning: two things came in overnight.") -> None:
+                       text: str = "Good morning: two things came in overnight.",
+                       needs_reply: bool = False) -> None:
     turn = run_turn(ev)
     tools = outcome_tool(ev, store.get(watch["id"]))
     args = {"outcome": outcome, "text": text} if outcome == "post" else {"outcome": outcome}
-    await tools[duty_runs.OUTCOME_TOOL].handler(args)
+    await tools[duty_runs.OUTCOME_TOOL].handler(dict(args, needs_reply=True) if needs_reply else args)
     book(work_session_id(ev["id"]), turn, 0.01)
     end(turn)
     await manager.WatchManager().run_once()
@@ -116,8 +117,10 @@ def alerts() -> list[Any]:
     return list(dispatcher.reconcile.call_args_list)
 
 
-async def hold_two() -> list[str]:
-    ids = [agent_poster.enqueue_post(agent()["id"], text) for text in ("Overnight one", "Overnight two")]
+async def hold_two(needs_reply: bool = True) -> list[str]:
+    """Two held posts, by default ones the owner has to answer, so their release alerts."""
+    ids = [agent_poster.enqueue_post(agent()["id"], text, needs_reply=needs_reply)
+           for text in ("Overnight one", "Overnight two")]
     assert await agent_poster.run_once() == 0
     assert {agent_posts.get(p)["status"] for p in ids} == {"held"}
     return ids
@@ -299,9 +302,9 @@ async def test_no_brief_releases_at_the_end_of_quiet_hours_with_one_alert(
     [call] = alerts()
     assert call.kwargs["fresh"] is True
     # A post later in the day is its own alert, as before.
-    agent_poster.enqueue_post(agent()["id"], "Daytime")
+    agent_poster.enqueue_post(agent()["id"], "Daytime", needs_reply=True)
     assert await agent_poster.run_once() == 1
-    assert alerts()[-1].kwargs == {"explicit_id": alerts()[-1].kwargs["explicit_id"]}
+    assert alerts()[-1].kwargs["fresh"] is False
     assert alerts()[-1].kwargs["explicit_id"].startswith(agent_posts.EVENT_ID_PREFIX)
 
 
@@ -337,7 +340,7 @@ async def test_a_post_made_while_a_turn_pauses_the_release_comes_after_its_one_a
     monkeypatch.setattr(agent_poster, "deliver", live_turn_on_second)
     assert await agent_poster.run_once() == 1  # The owner's turn pauses the rest.
     assert alerts() == []
-    daytime = agent_poster.enqueue_post(agent()["id"], "Came in during the turn")
+    daytime = agent_poster.enqueue_post(agent()["id"], "Came in during the turn", needs_reply=True)
     monkeypatch.setattr(agent_poster, "deliver", real)
     assert await agent_poster.run_once() == 2
     ids = [call.kwargs["explicit_id"] for call in alerts()]
@@ -382,7 +385,7 @@ async def test_a_release_larger_than_one_pass_alerts_once_when_it_is_all_deliver
 ) -> None:
     quiet_now()
     for i in range(34):
-        agent_poster.enqueue_post(agent()["id"], f"Overnight {i}")
+        agent_poster.enqueue_post(agent()["id"], f"Overnight {i}", needs_reply=i == 0)
     assert await agent_poster.run_once() == 0
     morning(this_morning())
     assert await agent_poster.run_once() == 32
@@ -411,14 +414,16 @@ async def test_two_releases_finishing_together_raise_one_alert_across_a_restart(
     agent_poster.enqueue_post(agent()["id"], "Second quiet spell")
     await agent_poster.run_once()
     morning(this_morning(minutes=1))
-    mark = agent_posts.mark_announced
-    monkeypatch.setattr(agent_posts, "mark_announced", lambda ids: (_ for _ in ()).throw(RuntimeError()))
+    close = agent_posts.close_silent_releases
+    monkeypatch.setattr(agent_posts, "close_silent_releases", lambda *a: (_ for _ in ()).throw(RuntimeError()))
     with pytest.raises(RuntimeError):
         await agent_poster.run_once()
-    assert len(open_releases()) == 2
-    monkeypatch.setattr(agent_posts, "mark_announced", mark)
+    # The alert closed the release it covered with itself; the plain one is still open.
+    assert len(open_releases()) == 1
+    monkeypatch.setattr(agent_posts, "close_silent_releases", close)
     await agent_poster.run_once()
-    # Raised twice under one id (the oldest release's), which the dispatcher drops.
+    # Under the oldest release's id, and not again after the restart.
+    assert len(alerts()) == 1
     assert {call.kwargs["explicit_id"] for call in alerts()} == {
         agent_poster.RELEASE_ALERT_PREFIX + agent_posts.get(held[0])["release_id"]}
     assert open_releases() == []
@@ -435,7 +440,7 @@ async def test_a_brief_arriving_after_the_grace_does_not_start_a_second_morning_
     ev = await fire_brief(brief)
     monkeypatch.setattr(agent_poster, "_now", lambda: ended + agent_poster.RELEASE_GRACE)
     assert await agent_poster.run_once() == 2  # The grace: released without the brief.
-    await finish_brief(brief, ev)  # The brief finally reports.
+    await finish_brief(brief, ev, needs_reply=True)  # The brief finally reports, with a question.
     assert await agent_poster.run_once() == 1
     shown = cards(agent()["conversation_session_id"])
     assert [c.get("kind") for c in shown] == [None, None, "brief"]
@@ -460,10 +465,36 @@ async def test_a_morning_of_progress_updates_alone_leaves_the_late_brief_its_fre
     monkeypatch.setattr(agent_poster, "_now", lambda: ended + agent_poster.RELEASE_GRACE)
     assert await agent_poster.run_once() == 1  # The grace: the update, silently.
     assert alerts() == [] and open_releases() == []
-    await finish_brief(brief, ev)
+    await finish_brief(brief, ev, needs_reply=True)
     assert await agent_poster.run_once() == 1
     [call] = alerts()
     assert call.kwargs["fresh"] is True
+
+
+async def test_a_morning_of_news_alone_is_silent_and_is_not_the_mornings_alert(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock,
+) -> None:
+    """A brief and plain posts are information: the release closes without an alert,
+    and a later release that needs the owner is still this morning's fresh alert."""
+    ended = this_morning()
+    quiet_now()
+    brief = await make_brief(chat, at=ended)
+    await hold_two(needs_reply=False)
+    morning(ended)
+    ev = await fire_brief(brief)
+    await finish_brief(brief, ev)
+    assert await agent_poster.run_once() == 3
+    assert alerts() == [] and open_releases() == []
+    assert not agent_posts.announced_since(agent()["id"], ended)
+    # Quiet hours come back for a while and hold a post he has to answer.
+    quiet_now()
+    asks = agent_poster.enqueue_post(agent()["id"], "Which account should I use?", needs_reply=True)
+    assert await agent_poster.run_once() == 0
+    morning(this_morning(minutes=1))
+    assert await agent_poster.run_once() == 1
+    [call] = alerts()
+    assert call.kwargs == {
+        "explicit_id": agent_poster.RELEASE_ALERT_PREFIX + agent_posts.get(asks)["release_id"], "fresh": True}
 
 
 async def test_a_brief_that_starts_on_a_later_day_does_not_hold_this_morning(
@@ -524,19 +555,17 @@ async def test_a_restart_in_the_middle_of_a_release_delivers_each_post_once(
     assert [agent_posts.get(p)["status"] for p in held] == ["posted", "pending"]
     assert alerts() == []  # Not announced until the whole release is posted.
     monkeypatch.setattr(agent_poster, "deliver", real)
-    # Crash again between the alert and marking it announced.
-    mark = agent_posts.mark_announced
-    monkeypatch.setattr(agent_posts, "mark_announced", lambda rid: (_ for _ in ()).throw(RuntimeError()))
+    # Crash again right after the alert.
+    close = agent_posts.close_silent_releases
+    monkeypatch.setattr(agent_posts, "close_silent_releases", lambda *a: (_ for _ in ()).throw(RuntimeError()))
     with pytest.raises(RuntimeError):
         await agent_poster.run_once()
-    monkeypatch.setattr(agent_posts, "mark_announced", mark)
+    monkeypatch.setattr(agent_posts, "close_silent_releases", close)
     assert await agent_poster.run_once() == 0
     assert [c["text"] for c in cards(agent()["conversation_session_id"])] == [
         "Overnight one", "Overnight two"]
-    # Raised again after the crash under the same id, which the dispatcher drops.
-    assert len({call.kwargs["explicit_id"] for call in alerts()}) == 1 and len(alerts()) == 2
     await agent_poster.run_once()
-    assert len(alerts()) == 2
+    assert len(alerts()) == 1  # Its receipt was stored with it.
 
 
 async def test_retiring_the_agent_drops_the_held_posts(

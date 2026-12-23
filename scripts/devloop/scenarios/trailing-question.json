@@ -1,0 +1,8 @@
+{
+  "description": "One short reply whose last sentence is a question, typed in the text and asked with no question card.",
+  "steps": [
+    {
+      "text": "The list is ready: three entries, all filed. Do you want me to sort them as well?"
+    }
+  ]
+}

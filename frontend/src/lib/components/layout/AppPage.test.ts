@@ -11,7 +11,7 @@ type ActiveView = { type: ViewType; sessionId?: string | null };
 const mocks = vi.hoisted(() => ({
  init: vi.fn(), newChat: vi.fn(), resolveComposerDefaultsAfterCatalog: vi.fn(), destroy: vi.fn(), reconcileSessionMode: vi.fn(), reconcileDraftAgent: vi.fn(),
  load: vi.fn(), openFeaturePage: vi.fn(), openChat: vi.fn(), openSession: vi.fn(), initGlobalStt: vi.fn(),
- openSettingsAddress: vi.fn(),
+ openSettingsAddress: vi.fn(), getOwnerAgent: vi.fn(),
 }));
 vi.mock('$lib/stores/auth.svelte', async () => {
  const { writable } = await import('svelte/store');
@@ -39,9 +39,10 @@ vi.mock('$lib/services/session-navigation', () => ({ openSession: mocks.openSess
 vi.mock('$lib/navigation/overlay-history.svelte', () => ({ installOverlayHistory: () => () => {}, openSettingsAddress: mocks.openSettingsAddress }));
 vi.mock('$lib/services/keyboard', () => ({ NOT_HANDLED: Symbol('not-handled'), registerShortcut: vi.fn(() => ({ unregister: vi.fn() })) }));
 vi.mock('$lib/services/watch-resources', () => ({ watchResources: vi.fn() }));
-vi.mock('$lib/services/resource-sync', () => ({ resourceSync: { invalidate: vi.fn() } }));
+vi.mock('$lib/services/resource-sync', () => ({ resourceSync: { invalidate: vi.fn(), subscribe: vi.fn(() => () => {}) } }));
 vi.mock('$lib/services/globalStt', () => ({ initGlobalStt: mocks.initGlobalStt }));
 vi.mock('$lib/api/client', () => ({ getTags: vi.fn().mockResolvedValue([]) }));
+vi.mock('$lib/api/owner-agent', () => ({ getOwnerAgent: mocks.getOwnerAgent, startOwnerAgent: vi.fn(), retireOwnerAgent: vi.fn() }));
 // These are unrelated shell peripherals. The production AppPage lifecycle and
 // its actual shell callback wiring below remain mounted and exercised.
 vi.mock('$lib/components/voice/ActiveVoiceCallBar.svelte', () => ({ default: () => ({}) }));
@@ -73,7 +74,7 @@ const shell = createRawSnippet<[AppShellProps]>(props => ({
 const boot = async () => { render(AppPage, { shell }); await waitFor(() => expect(mocks.initGlobalStt).toHaveBeenCalledOnce()); };
 const emptyView: ActiveView = { type: 'session', sessionId: null };
 beforeEach(() => {
- vi.clearAllMocks(); window.history.replaceState({}, '', '/');
+ vi.clearAllMocks(); window.history.replaceState({}, '', '/'); mocks.getOwnerAgent.mockResolvedValue(null);
  admin.set(true); active.set({ sessionId: null, draft: '', project: null }); views.set(emptyView);
  collapsed.set(false); overlay.set(false);
  mocks.init.mockResolvedValue(undefined); mocks.load.mockResolvedValue(undefined);
@@ -296,6 +297,32 @@ describe('AppPage tab title', () => {
   list.set([{ id: 'work', status: 'active', ...rev(6) }, { id: 'other', status: 'active' }]);
   await waitFor(() => expect(document.title).toBe('AI Shuffle'));
   expect(get(proseQuestionSessions).has('work')).toBe(false);
+ });
+
+ it('counts the agent once while its row says Needs you, whatever waits there', async () => {
+  const agent = { id: 'agent-1', name: 'Agent', conversation_session_id: 'conv', home_device_id: null, status: 'idle', waiting_count: 0, needs_reply: false };
+  const told = async (change: object, title: string) => {
+   mocks.getOwnerAgent.mockResolvedValue({ ...agent, ...change });
+   document.dispatchEvent(new Event('visibilitychange'));
+   await waitFor(() => expect(document.title).toBe(title));
+  };
+  mocks.getOwnerAgent.mockResolvedValue({ ...agent, waiting_count: 3 });
+  list.set([{ id: 'conv', status: 'active' }, { id: 'other', status: 'active' }]);
+  await boot();
+  await waitFor(() => expect(document.title).toBe('(1) AI Shuffle'));  // One agent, not three actions.
+  // A question card beside the actions, and two of them: still one.
+  attention.set(new Map([['conv', { count: 2, kind: 'question' }]])); await tick();
+  expect(document.title).toBe('(1) AI Shuffle');
+  await told({}, '(1) AI Shuffle');
+  attention.set(new Map([['other', { count: 2, kind: 'question' }]]));  // An ordinary chat counts as before.
+  await waitFor(() => expect(document.title).toBe('(2) AI Shuffle'));
+  await told({ needs_reply: true }, '(3) AI Shuffle');
+  await told({}, '(2) AI Shuffle');
+  attention.set(new Map());
+  await waitFor(() => expect(document.title).toBe('AI Shuffle'));
+  // Not in this list yet: the row, and so the title, go by the agent alone.
+  list.set([]);
+  await told({ waiting_count: 1 }, '(1) AI Shuffle');
  });
 });
 

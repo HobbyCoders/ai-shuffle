@@ -11,10 +11,10 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from app.db import agent_posts, database
+from app.db import agent_posts, database, watches
 from tests.db.migration_helpers import column_names
 
-NEW_COLUMNS = {"revision", "done", "files", "updated_at", "alerted_at"}
+NEW_COLUMNS = {"revision", "done", "files", "updated_at", "alerted_at", "needs_reply"}
 
 
 def _previous_build_table(conn) -> None:
@@ -61,6 +61,7 @@ def test_an_existing_table_gains_the_columns_and_keeps_its_posts(mock_db) -> Non
     assert (old["text"], old["status"], old["revision"], old["done"]) == (
         "Delivered before the upgrade", "posted", 0, False)
     assert old["files"] is None and old["alerted_at"] is None
+    assert old["needs_reply"] is False  # A post from before the flag never waits for an answer.
     # The upgraded table takes a progress line and its updates.
     agent_posts.upsert_progress("agent-1", "task-progress:t", "Step 1", task_id="t")
     agent_posts.upsert_progress("agent-1", "task-progress:t", "Step 2", task_id="t")
@@ -68,6 +69,23 @@ def test_an_existing_table_gains_the_columns_and_keeps_its_posts(mock_db) -> Non
     assert (row["revision"], row["event_id"], row["text"]) == (2, "agent-post:task-progress:t:2", "Step 2")
     database.init_database()  # A second boot is a no-op.
     assert agent_posts.get("old-1")["revision"] == 0
+
+
+def test_a_run_outcome_from_before_the_upgrade_asks_for_no_answer(mock_db) -> None:
+    conn = mock_db
+    database.init_database()
+    conn.execute("DROP TABLE work_outcomes")
+    conn.execute("CREATE TABLE work_outcomes (event_id TEXT PRIMARY KEY, kind TEXT NOT NULL, text TEXT,"
+                 " created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+    conn.execute("INSERT INTO work_outcomes (event_id,kind,text) VALUES ('ev-1','post','Recorded before')")
+    conn.execute("UPDATE system_settings SET value='from-the-previous-build' WHERE key=?",
+                 (database.MIGRATIONS_FINGERPRINT_KEY,))
+    conn.commit()
+
+    database.init_database()
+
+    kept = watches.outcome("ev-1")
+    assert (kept["kind"], kept["text"], bool(kept["needs_reply"])) == ("post", "Recorded before", False)
 
 
 def test_the_post_table_source_is_part_of_the_migration_fingerprint(monkeypatch) -> None:

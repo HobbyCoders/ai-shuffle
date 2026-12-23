@@ -297,12 +297,26 @@ def _post_for(row: dict[str, Any]) -> None:
 
 
 async def _published() -> None:
+    """An action changed: publish the waiting count, and have the phone's alert
+    follow it now (deciding the last card clears it) rather than at the next scan.
+
+    Never raises: the change is saved, and each step has a later pass of its own.
+    """
     from app.core import owner_agent
+    from app.services.attention_dispatcher import wake
 
     try:
         await run_sync(owner_agent.publish)
     except Exception:  # noqa: BLE001 - the copy is published again every loop pass
         logger.warning("Agent display copy publish failed", exc_info=True)
+    try:
+        agent = await run_sync(owner_agent.local_active)
+        if agent is not None:
+            owner_agent.announce_change()
+            if agent.get("conversation_session_id"):
+                wake(agent["conversation_session_id"])
+    except Exception:  # noqa: BLE001 - the dispatcher scans, and the sidebar polls
+        logger.warning("Agent change was not announced", exc_info=True)
 
 
 async def prepare(

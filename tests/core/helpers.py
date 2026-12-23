@@ -12,6 +12,7 @@ import sys
 import tempfile
 import uuid
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -249,3 +250,12 @@ def workspace_root(tmp_path, monkeypatch):
     root.mkdir()
     monkeypatch.setitem(config._runtime_overrides, "workspace_dir", root)
     return root
+
+
+async def take_alert(session_id: str, explicit_id: str | None = None, *, fresh: bool = False) -> dict[str, Any]:
+    """The attention dispatcher without a relay: an alert records what it covers, as its transaction does."""
+    from app.db import agent_posts
+
+    with get_db() as conn:
+        agent_posts.waiting(conn.cursor(), session_id, explicit_id)
+    return {"sent": False}

@@ -45,7 +45,8 @@
 	import { sessionEphemeralCache } from '$lib/stores/session-cache';
 	import { createScrollTopPersist, readLeavingScrollTop } from './scroll-top-persist';
 	import { vaultPending } from '$lib/stores/vault';
-	import { isTranscriptProseDismissed, proseQuestionDismissals, proseQuestionSessions } from '$lib/stores/session/prose-questions';
+	import { proseQuestionDismissals, proseQuestionSessions } from '$lib/stores/session/prose-questions';
+	import { openProseSetAside, waitingProseSessions } from '$lib/stores/session/prose-waits';
 	import { needsYouCount, openSessionNeeds } from '$lib/components/layout/session-card-data';
 	import { swarms } from '$lib/stores/swarms';
 	import type { SwarmSnapshot } from '$lib/utils/swarm';
@@ -786,8 +787,8 @@
 	const openNeeds = $derived(openSessionNeeds(
 		$activeSession,
 		chatPrefs?.groupToolCalls !== false,
-		!!openSessionId && $proseQuestionSessions.has(openSessionId),
-		isTranscriptProseDismissed($proseQuestionDismissals, openSessionId, $activeSession.messages)
+		!!openSessionId && waitingProseSessions($proseQuestionSessions).has(openSessionId),
+		openProseSetAside($proseQuestionDismissals, openSessionId, $activeSession.messages)
 	));
 	const openNeedsYou = $derived(
 		openSessionId

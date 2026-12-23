@@ -441,6 +441,7 @@
 				"frontend/src/lib/components/deck/cards/card-design-system.css",
 				"frontend/src/lib/api/owner-agent.ts",
 				"frontend/src/lib/stores/agent.svelte.ts",
+				"frontend/src/lib/stores/session/prose-waits.ts",
 				"frontend/src/lib/components/layout/sidebar/AgentRow.svelte",
 				"frontend/src/lib/components/layout/sidebar/agent-row.ts",
 				"frontend/src/lib/components/layout/AgentGreeting.svelte",
