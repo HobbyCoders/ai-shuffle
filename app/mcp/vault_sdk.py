@@ -202,14 +202,15 @@ def create_vault_server(session_id: str):
     @tool("ChatHttpRequest", (
         "Send an HTTPS request to a granted API service; the worker attaches the private "
         "credential, which you never see. path starts with / and stays under the granted address "
-        "(query allowed). Read-only grants allow GET/HEAD only; other methods need a writable "
-        "grant and, outside bypass permission mode, one-shot approval. Redirects are not followed; "
-        "the body is bounded to 64 KiB with known encodings of the credential redacted. "
-        "Independent requests go in requests (1-8): they run concurrently and return {results: "
-        "[{index, ok, result or error}]} in order once all finish; one failure does not stop the "
-        "others. capture (a JSON field path, such as result.value) holds that one-line field of a "
-        "2xx response, such as a new token, for ChatCopySecret as capture.secret_id; you get only "
-        "the response's shape, never its values."), HTTP_SCHEMA)
+        "(query allowed); pass body and content_type as empty strings when unused. Read-only "
+        "grants allow GET/HEAD only; other methods need a writable grant and, outside bypass "
+        "permission mode, one-shot approval. Redirects are not followed; the body is bounded to "
+        "64 KiB with known encodings of the credential redacted. Independent requests go in "
+        "requests (1-8): they run concurrently and return {results: [{index, ok, result or "
+        "error}]} in order once all finish; one failure does not stop the others. capture (a "
+        "JSON field path, such as result.value) "
+        "holds that one-line field of a 2xx response, such as a new token, for ChatCopySecret as "
+        "capture.secret_id; you get only the response's shape, never its values."), HTTP_SCHEMA)
     async def http(args):
         try:
             batch = vault_http_batch.items(args)

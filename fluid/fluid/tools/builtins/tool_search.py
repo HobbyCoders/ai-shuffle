@@ -186,7 +186,7 @@ SPEC = ToolSpec(
         "Find and load deferred tools (e.g. MCP server tools) so they can be "
         "called; their schemas stay out of context until loaded here. "
         "'select:<name>[,<name>...]' loads those exact tools, by full wire name "
-        "(mcp__browser__browser_navigate) or leaf name (browser_navigate); an "
+        "(mcp__browser__browser_navigate) or the leaf name (browser_navigate) search_tools prints; an "
         "unknown name is reported with its closest match and the rest still "
         "load. Any other text is a keyword search over names + descriptions. "
         "Once a tool's schema appears in the result, it is callable from your "

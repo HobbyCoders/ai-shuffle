@@ -53,7 +53,7 @@ SPEC = ToolSpec(
         "goal/done_when acceptance. Start at revision 0; updates need expected_revision "
         "and a unique request_id: retry verbatim (last 64 receipts), on conflict get before "
         "editing. The first update and a rollover (history is kept) need goal, "
-        "done_when and tasks. "
+        "done_when and tasks; max 50 tasks per generation, 16KiB payload. "
         "Dependencies must exist, be acyclic and completed before dependents complete. "
         "Evidence and execution references are optional, not proof. Batch meaningful "
         "transitions; keep blockers visible. Never starts workers, polls or schedules wakes. "
@@ -69,8 +69,8 @@ SPEC = ToolSpec(
         "goal": {"type": "string", "maxLength": GOAL_CHARS, "description": f"Goal, <={GOAL_CHARS} chars."},
         "done_when": {"type": "string", "maxLength": DONE_WHEN_CHARS, "description": f"Acceptance, <={DONE_WHEN_CHARS} chars."},
         "tasks": {"type": "array", "maxItems": MAX_TASKS, "items": TASK_SCHEMA, "description": (
-            "Max 50 per generation, 16KiB payload. Required: id (1-64 letters, digits, _ or -, "
-            "starting with a letter or digit; stable per generation), "
+            "Required: id (1-64 ASCII letters, digits, _ or -, "
+            "starting with an ASCII letter or digit; stable per generation), "
             "status (pending/in_progress/blocked/completed/cancelled); "
             f"title (<={TITLE_CHARS} chars) for new IDs, omit to keep. "
             f"Optional: depends_on (<=10 IDs), blocked_reason (<={BLOCKED_CHARS} chars, required when "

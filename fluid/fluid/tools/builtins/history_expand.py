@@ -28,8 +28,9 @@ SPEC = ToolSpec(
         "store. Compacted history (digest lines, epoch stubs, trimmed-result "
         "placeholders, large-attachment stubs) carries refs like "
         '"node_ab12cd34ef56" or "node_a..node_b"; pass one to recover the '
-        "original, exact text. Text only: images (screenshots, image Reads) cannot "
-        "be restored; a node that carried one names the path to Read again."
+        "original, exact text; offset continues long content. Text only: images "
+        "(screenshots, image Reads) cannot be restored; a node that carried one "
+        "names the path to Read again."
     ),
     input_schema={
         "type": "object",
@@ -40,7 +41,7 @@ SPEC = ToolSpec(
             },
             "offset": {
                 "type": "integer",
-                "description": "Character to start from, to continue long content (default 0).",
+                "description": "Character offset to start reading from (default 0).",
             },
             "max_chars": {
                 "type": "integer",

@@ -179,8 +179,8 @@ def _monitor_description(*, park_in_prompt: bool = False) -> str:
         "\n"
         "The command must exit for a completion to fire: give a watch its own "
         f"end condition and time budget. {CI_WAIT_GUIDANCE} A non-zero exit is "
-        "an ordinary result (failed: true), not a tool error. User Stop ends the "
-        "session's background work, including serving tasks."
+        "an ordinary result with failed: true and exit_code, not a tool error. "
+        "User Stop ends the session's background work, including serving tasks."
     )
 
 
@@ -1980,11 +1980,12 @@ def create_builtin_tools_server(
     @tool(
         "ScheduleWakeup",
         "Schedule this session to resume after a delay by re-firing a prompt (the /loop "
-        "input) on wake-up. Use when you want to stop now and continue work later on a timer.",
+        "input) on wake-up. Use when you want to stop now and continue work later on a timer. "
+        "delaySeconds is clamped to 60-3600.",
         {
             "type": "object",
             "properties": {
-                "delaySeconds": {"type": "number", "description": "Seconds from now, clamped to 60-3600."},
+                "delaySeconds": {"type": "number", "description": "Seconds from now (60-3600)."},
                 "prompt": {"type": "string", "description": "Prompt to fire on wake-up."},
                 "reason": {"type": "string", "description": "Short explanation of the chosen delay."},
             },
@@ -2460,12 +2461,13 @@ def create_builtin_tools_server(
         "TaskOutput",
         "Read the tail of a background Monitor task's buffered stdout/stderr output: the last "
         f"{_TASK_OUTPUT_DEFAULT_LINES} lines by default. Pass lines=N or full=true (the whole "
-        "buffer) only when the exit code and the summary did not already answer you.",
+        "buffer) only when the exit code and the summary did not already answer you. "
+        "since_line returns only lines after that index.",
         {
             "type": "object",
             "properties": {
                 "task_id": {"type": "string"},
-                "since_line": {"type": "integer", "description": "Only lines after this index."},
+                "since_line": {"type": "integer", "description": "Line index to start from (exclusive)."},
                 "lines": {"type": "integer", "description": f"How many newest lines (default {_TASK_OUTPUT_DEFAULT_LINES})."},
                 "full": {"type": "boolean", "description": "Every buffered line; overrides lines."},
                 "tail": {"type": "integer", "description": "Older spelling of lines."},
@@ -2695,7 +2697,7 @@ def create_builtin_tools_server(
     # ------------------------------------------------------------------
     @tool(
         "TaskGet",
-        "Get the details of ONE background task (agent task or Monitor shell command); "
+        "Get the details of ONE background task by task_id (agent task or Monitor shell command); "
         "TaskList has the ids. A completed agent task returns report_head (the start of "
         "the worker's report), report_chars and report_path (the full report: Read it only "
         "if the head does not answer your question; null when no report file is readable). "
@@ -2855,8 +2857,8 @@ def create_builtin_tools_server(
     @tool(
         "GetAppErrors",
         "Read AI Shuffle's durable error log (frontend, backend, API, WebSocket) to debug "
-        "what the user just hit. Newest first, with occurrence_count, detail (stack trace), "
-        "url and status_code when available.\n"
+        "what the user just hit. Newest first; entries carry source, level, message, "
+        "occurrence_count, detail (stack trace), url and status_code when available.\n"
         "Empty does not mean nothing went wrong: many real failures log at WARNING, so retry with "
         "min_level WARNING before calling the app healthy. `truncated` flags clipped traces "
         "or omitted entries: page a clipped trace with error_id, offset and max_chars; for "

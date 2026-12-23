@@ -5,6 +5,10 @@ same order and tier, with the same inputs. ``tests/fixtures/tool_catalog.json``
 freezes that for the native, Claude and Antigravity engines with all description
 text removed.
 
+``tool_identifiers.json`` lists the parameter names and other identifiers each
+description named at that point: an agent searches for them, and a search never
+reads parameters.
+
 A tool or an input that changes on purpose changes the fixture too: a failing
 run writes the current catalog to the temp folder and names it, ready to copy.
 """
@@ -28,6 +32,7 @@ from tests.core.test_delegated_bridge_tiers import (  # noqa: F401
 )
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "tool_catalog.json"
+IDENTIFIERS = FIXTURE.with_name("tool_identifiers.json")
 
 
 @pytest.fixture(autouse=True)
@@ -72,8 +77,9 @@ async def _native_registry(tmp_path):
     return await ha.HarnessAdapter()._build_registry(options, native=True)
 
 
-async def _catalog(tmp_path):
-    """``{engine: rows}``, in the order each engine lists its tools."""
+async def _catalog(tmp_path, texts=None):
+    """``{engine: rows}``, in the order each engine lists its tools. ``texts``,
+    when given, collects ``{engine: {name: description}}``."""
     native = await _native_registry(tmp_path)
     deferred = {spec.name for spec in native.deferred_tools()}
     _, _, claude = await _bridge(tmp_path)
@@ -82,12 +88,17 @@ async def _catalog(tmp_path):
                    for spec in native.list_tools(loaded_only=False)],
         "claude": [_bridge_row(tool) for tool in claude],
     }
+    texts = {} if texts is None else texts
+    texts["native"] = {spec.name: spec.description for spec in native.list_tools(loaded_only=False)}
+    texts["claude"] = {tool["name"]: tool["description"] for tool in claude}
     for lane in ("code", "chat"):
         options = _options(tmp_path, lane)
         listed = await _listing(tmp_path, options, ha._acp_bridge_deferral(options))
         reachable = await _listing(tmp_path, options, None)
         rows[f"antigravity-{lane}"] = [_bridge_row(tool) for tool in listed.values()]
         rows[f"antigravity-{lane}-reachable"] = [_bridge_row(tool) for tool in reachable.values()]
+        texts[f"antigravity-{lane}"] = {name: tool["description"] for name, tool in listed.items()}
+        texts[f"antigravity-{lane}-reachable"] = {name: tool["description"] for name, tool in reachable.items()}
     return rows
 
 
@@ -135,6 +146,24 @@ async def test_every_engine_registers_the_frozen_tools(tmp_path):
             assert json.dumps(got) == json.dumps(want), (engine, want["name"], hint)
 
 
+@pytest.mark.asyncio
+async def test_descriptions_still_name_their_identifiers(tmp_path):
+    """Each row: a tool, the identifiers on the first line of its description
+    (all that code mode's search reads), those further down, and the engines."""
+    texts = {}
+    await _catalog(tmp_path, texts)
+    lost, seen = [], set()
+    for name, first, rest, engines in json.loads(IDENTIFIERS.read_text(encoding="utf-8")):
+        for engine in engines:
+            seen.add((engine, name))
+            text = texts[engine][name].lower().strip()
+            line = text.splitlines()[0]
+            lost += [(engine, name, word) for word in first.split() if word.lower() not in line]
+            lost += [(engine, name, word) for word in rest.split() if word.lower() not in text]
+    assert not lost
+    assert {engine for engine, _ in seen} == set(texts)
+
+
 # What a user or an agent types to find a tool, and the tool main answered with.
 # ToolSearch and LoadTools read only names and top-level descriptions, so a word
 # moved into a parameter's description is lost to them.
@@ -163,7 +192,7 @@ SEARCHES = [
     ("trigger automation immediately", "RemoteTrigger"), ("wake-up timer", "ScheduleWakeup"),
     ("resume later loop", "ScheduleWakeup"), ("notify owner push", "NotifyDevices"),
     ("background output tail", "TaskOutput"), ("stdout stderr", "TaskOutput"),
-    ("stop subagent", "TaskStop"), ("task finished", "TaskList"), ("what is running", "TaskList"),
+    ("stop background task", "TaskStop"), ("task finished", "TaskList"), ("what is running", "TaskList"),
     ("inspect task report", "TaskGet"), ("exit code shell task", "TaskGet"),
     ("app version update channel", "DeployStatus"), ("is pr live deploy", "DeployStatus"),
     ("runtime revision", "DeployStatus"), ("android play build", "DeployStatus"),
@@ -173,7 +202,11 @@ SEARCHES = [
     ("oauth sign-in", "RequestChatAccess"), ("api token expiry", "RequestChatAccess"),
     ("opaque resource handles", "ChatResources"), ("run ssh command", "ChatRunCommand"),
     ("https request api credential", "ChatHttpRequest"), ("capture token json", "ChatHttpRequest"),
+    ("delaySeconds", "ScheduleWakeup"), ("since_line", "TaskOutput"), ("task_id", "TaskGet"),
 ]
+# Code mode's search reads only the first line of a description. On main that
+# line did not put these among the first five either.
+NOT_ON_THE_FIRST_LINE = {"resume finished subagent", "oauth sign-in", "api token expiry"}
 
 
 @pytest.mark.asyncio
@@ -183,16 +216,31 @@ async def test_a_search_loads_the_tool_it_always_loaded(tmp_path):
 
     registry = await _native_registry(tmp_path)
     names = {spec.name.rsplit("__", 1)[-1]: spec.name for spec in registry.list_tools(loaded_only=False)}
+    deferred = [spec.name for spec in registry.deferred_tools()]
     missed = []
     for query, leaf in SEARCHES:
-        # ``leaf`` is on the surface, or the pair would prove nothing.
-        name = names[leaf]
-        registry.defer_schema(name)
+        # As in a fresh session: a tool an earlier query loaded no longer
+        # competes for a place. ``leaf`` is deferred in any case, or a tool
+        # this lane keeps loaded would prove nothing.
+        for name in (*deferred, names[leaf]):
+            registry.defer_schema(name)
         ctx = ToolCtx(cwd=str(tmp_path))
         ctx.extra["tool_registry"] = registry
         await tool_search.handler({"query": query}, ctx)
-        if name in {spec.name for spec in registry.deferred_tools()}:
+        if names[leaf] in {spec.name for spec in registry.deferred_tools()}:
             missed.append((query, leaf))
+    assert not missed
+
+
+@pytest.mark.asyncio
+async def test_a_code_mode_search_finds_the_same_tool(tmp_path):
+    from fluid.codemode.projection import Projection
+
+    registry = await _native_registry(tmp_path)
+    projection = Projection(registry.list_tools(loaded_only=False),
+                            deferred={spec.name for spec in registry.deferred_tools()})
+    missed = [(query, leaf) for query, leaf in SEARCHES if query not in NOT_ON_THE_FIRST_LINE
+              and leaf not in [found for found, _ in projection.search(query)[:5]]]
     assert not missed
 
 

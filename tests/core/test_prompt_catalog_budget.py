@@ -74,7 +74,7 @@ def test_vault_guidance_has_one_owner(native):
 # varies by install. A description that grows past one is a cost every request
 # (eager/loaded tiers) or every load (deferred docs) pays: trim, don't raise.
 NATIVE_EAGER_TOOLS_BUDGET = 20_150  # measured 19,802; was 20,593
-DELEGATED_LOADED_TOOLS_BUDGET = 5_900  # measured 5,714 JSON chars; was 5,815
+DELEGATED_LOADED_TOOLS_BUDGET = 5_900  # measured 5,731 JSON chars; was 5,815
 # Native rendered docs of the descriptions this diet shortened; was 30,512 total.
 DEFERRED_DOC_BUDGETS = {
     "mcp__chat-access__RequestChatAccess": 4_190,
@@ -205,7 +205,7 @@ TOOL_RULE_PHRASES = {
     "Glob": ("an error naming the construct",),
     "Edit": ("A uniform indentation offset or copied line-number prefix is corrected and reported",
              "other mismatches fail with a diagnostic"),
-    "Plan": ("1-64 letters, digits, _ or -, starting with a letter or digit",
+    "Plan": ("1-64 ASCII letters, digits, _ or -, starting with an ASCII letter or digit",
              "required when blocked", "last 64 receipts"),
     "WebFetch": ("the first fetch to a new domain may ask the user",
                  "an always-allow covers that domain for the session"),

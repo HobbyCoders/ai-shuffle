@@ -99,15 +99,17 @@ def proxy_tools(deferred: Iterable[str]) -> list[dict[str, Any]]:
         {
             "name": CALL_TOOL,
             "description": (
-                f"Run a tool listed by {LOAD_TOOL}. Load its schema first unless "
-                "you already have it. The call is checked and approved exactly as "
-                "a direct call of that tool."
+                f"Run a tool listed by {LOAD_TOOL}: `name` is its full name "
+                "(mcp__<server>__<tool>, or a core tool's bare name), `input` the "
+                "object its schema describes. Load the schema first unless you "
+                "already have it. The call is checked and approved exactly as a "
+                "direct call of that tool."
             ),
             "input_schema": {
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string", "description": "Full name: mcp__<server>__<tool>, or a core tool's bare name."},
-                    "input": {"type": "object", "description": "The object its schema describes."},
+                    "name": {"type": "string"},
+                    "input": {"type": "object"},
                 },
                 "required": ["name", "input"],
             },

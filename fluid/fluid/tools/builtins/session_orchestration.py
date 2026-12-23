@@ -41,7 +41,8 @@ def _management_tool(name, action, description, *, filter_text=""):
         "Use exact IDs from ListSessions (state='all' includes settled and remote chats); "
         "the current chat ID is also allowed. Only same-owner top-level chats are accessible; "
         "hidden, voice and subagent chats are refused. Bulk calls check each chat on its own and "
-        "return counts, listing only refused and failed chats with reasons. Repeating a call is safe. "
+        "return counts (changed, already_in_state, refused, failed), listing only refused and "
+        "failed chats with reasons. Repeating a call is safe. "
         "Use only when the user requests session organization."),
         input_schema={"type": "object", "properties": properties, "additionalProperties": False},
         risk="write", requires_extra=("session_orchestration",)), _handler(action))
@@ -130,7 +131,8 @@ SPECS = (
         "management and adds stopped chats: message only chats found with state='active'. "
         "Snoozed chats (snoozed_until) return to Active on their own; 'settled' omits them, "
         "'all' includes them. Follow next_offset when present; an empty filtered page may have "
-        "more. Follow MessageSession's peer-coordination rules."), input_schema={"type": "object", "properties": {
+        "more. Settle or unsettle several chats in one session_ids call. Follow "
+        "MessageSession's peer-coordination rules."), input_schema={"type": "object", "properties": {
             "scope": {"type": "string", "enum": ["project", "all"]},
             "state": {"type": "string", "enum": ["active", "settled", "all"]},
             "offset": {"type": "integer", "minimum": 0}}, "additionalProperties": False},
