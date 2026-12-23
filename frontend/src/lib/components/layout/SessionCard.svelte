@@ -590,21 +590,23 @@
 		if (pointerType !== 'mouse') pressing = true;
 		clearLongPress();
 		if (onLongPress) {
-			longTimer = setTimeout(() => {
-				longTimer = null;
-				if (pointerId === null || axis) return;
-				pressing = false;
-				suppressNextClick = true;
-				// A finger may go on to move the row, so selection waits for the lift.
-				if (movable && pointerType !== 'mouse') {
-					held = true;
-					navigator.vibrate?.(10);
-					return;
-				}
-				pointerId = null;
-				onLongPress?.(session.id);
-			}, LONG_PRESS_MS);
+			longTimer = setTimeout(reachHold, LONG_PRESS_MS);
 		}
+	}
+
+	function reachHold() {
+		longTimer = null;
+		if (pointerId === null || axis) return;
+		pressing = false;
+		suppressNextClick = true;
+		// A finger may go on to move the row, so selection waits for the lift.
+		if (movable && pointerType !== 'mouse') {
+			held = true;
+			navigator.vibrate?.(10);
+			return;
+		}
+		pointerId = null;
+		onLongPress?.(session.id);
 	}
 
 	/** Hand the pointer to the sidebar, which moves the row from here on. */
@@ -684,6 +686,16 @@
 
 	function finishPointer(event: PointerEvent) {
 		if (pointerId !== event.pointerId) return;
+		// A busy page can deliver the lift before the hold's own timer runs. The
+		// events carry their real times, so a long hold is never taken for a tap.
+		if (
+			longTimer && event.timeStamp - startT >= LONG_PRESS_MS &&
+			Math.max(Math.abs(event.clientX - startX), Math.abs(event.clientY - startY)) < AXIS_LOCK
+		) {
+			clearLongPress();
+			reachHold();
+			if (pointerId === null) return;
+		}
 		clearLongPress();
 		pressing = false;
 		pointerId = null;
@@ -785,6 +797,8 @@
 	let lastPressType = '';
 
 	function handleContextMenu(event: MouseEvent) {
+		// A browser's own long-press menu would take the touch away.
+		if (held) event.preventDefault();
 		if (!onContextMenu || selecting || platform.isMobile || slideX !== null) return;
 		// A touch or pen long press is the row's own gesture (it starts selection).
 		const type = (event as PointerEvent).pointerType || lastPressType;

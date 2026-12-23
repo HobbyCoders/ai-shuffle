@@ -507,6 +507,66 @@ describe('SessionCard swipe gestures', () => {
 		expect(screen.getByTitle('Settle chat')).toBeTruthy();
 	});
 
+	it('lifts a movable row at the hold: a drag moves it, letting go in place selects it', async () => {
+		const onLongPress = vi.fn();
+		const onMoveStart = vi.fn();
+		const { container, onOpen } = renderCard({}, { movable: true, onLongPress, onMoveStart });
+		const { frame, card } = parts(container);
+		await down(card, { x: 20, y: 20 });
+		await vi.advanceTimersByTimeAsync(500);
+		expect(frame.classList.contains('held')).toBe(true);
+		expect(onLongPress).not.toHaveBeenCalled();
+		await move(frame, { x: 20, y: 60 });
+		expect(onMoveStart).toHaveBeenCalledExactlyOnceWith('session-a', expect.anything(), 20);
+		await up(frame, { x: 20, y: 60 });
+		expect(onLongPress).not.toHaveBeenCalled();
+
+		await down(card, { x: 20, y: 20 });
+		await vi.advanceTimersByTimeAsync(500);
+		await up(frame, { x: 20, y: 20 });
+		expect(onLongPress).toHaveBeenCalledExactlyOnceWith('session-a');
+		expect(onMoveStart).toHaveBeenCalledOnce();
+
+		// On a busy page the lift can arrive before the timer: its time still says
+		// it was a hold, so it selects and does not open the chat.
+		const press = new Event('pointerdown', { bubbles: true });
+		const lift = new Event('pointerup', { bubbles: true });
+		for (const [event, at] of [[press, 1000], [lift, 1600]] as const) {
+			Object.defineProperty(event, 'timeStamp', { value: at });
+			Object.assign(event, { pointerId: 1, isPrimary: true, button: 0, pointerType: 'touch', clientX: 20, clientY: 20 });
+		}
+		await fireEvent(card, press);
+		await fireEvent(card, lift);
+		expect(onLongPress).toHaveBeenCalledTimes(2);
+		await fireEvent.click(card, { detail: 1 });
+		expect(onOpen).not.toHaveBeenCalled();
+		onLongPress.mockClear();
+
+		// A finger that moves before the hold is scrolling.
+		await down(card, { x: 20, y: 20 });
+		await move(frame, { x: 20, y: 60 });
+		await vi.advanceTimersByTimeAsync(500);
+		await up(frame, { x: 20, y: 60 });
+		expect(onLongPress).not.toHaveBeenCalled();
+		expect(onMoveStart).toHaveBeenCalledOnce();
+		expect(onOpen).not.toHaveBeenCalled();
+	});
+
+	it('moves a row by a vertical mouse drag, only when it can be moved', async () => {
+		platform.set('desktop');
+		const onMoveStart = vi.fn();
+		const { container, rerender } = renderCard({}, { onMoveStart });
+		const { frame, card } = parts(container);
+		await down(card, { x: 20, y: 20, type: 'mouse' });
+		await move(frame, { x: 22, y: 60, type: 'mouse' });
+		expect(onMoveStart).not.toHaveBeenCalled();
+		await up(frame, { x: 22, y: 60, type: 'mouse' });
+		await rerender({ movable: true });
+		await down(card, { x: 20, y: 20, type: 'mouse' });
+		await move(frame, { x: 22, y: 60, type: 'mouse' });
+		expect(onMoveStart).toHaveBeenCalledExactlyOnceWith('session-a', expect.anything(), 20);
+	});
+
 	it('toggles the checkmark on tap while selecting, and does not swipe', async () => {
 		const onSelectToggle = vi.fn();
 		const { container, onOpen } = renderCard({}, { selecting: true, selected: true, onSelectToggle });

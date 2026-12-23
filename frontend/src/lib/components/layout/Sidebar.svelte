@@ -698,9 +698,9 @@
 	// if the server still reports a wait.
 	// A snoozed row has its own lane, soonest wake first, until its time passes.
 	// Changing lane is the only way a row in Needs you or Active moves: inside
-	// the lane it sits by when it was started, or where the user put it. Between those two it waits while
-	// the user is interacting with the row. Selection alone keeps retries
-	// steady but must not pin a resolved prompt in Needs you.
+	// the lane it sits by when it was started, or where the user put it. Between
+	// those two it waits while the user is interacting with the row. Selection
+	// alone keeps retries steady but must not pin a resolved prompt in Needs you.
 	const laneOf = (r: CardRow) => sidebarGroup(r.status, rowActive(r.session), rowSnoozed(r.session));
 	// A lane with no project headers still needs its rows to say where they
 	// belong, unless the whole list is one project and it goes without saying.

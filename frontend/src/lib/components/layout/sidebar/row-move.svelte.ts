@@ -119,8 +119,11 @@ export class RowMove {
 		const byId = new Map(rowsIn(list).map((el) => [el.dataset.sessionCard!, el]));
 		const slots: Slot[] = [];
 		for (const other of ids) {
-			const rect = byId.get(other)?.getBoundingClientRect();
-			if (!rect) return;
+			const el = byId.get(other);
+			if (!el) return;
+			// A row still gliding from the last move is measured where it ends up.
+			for (const glide of el.getAnimations?.() ?? []) glide.finish();
+			const rect = el.getBoundingClientRect();
 			slots.push({ id: other, top: rect.top - origin, height: rect.height });
 		}
 		const from = ids.indexOf(id);

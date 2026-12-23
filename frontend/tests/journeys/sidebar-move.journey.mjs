@@ -3,7 +3,7 @@
 // Needs you and Active list a project's chats in the order they were started.
 // The user can move one: drag it with a mouse, press Alt and an arrow key, or
 // on touch hold it until it lifts and drag. The row follows the pointer, the
-// rows it passes step aside, and the order holds through a reload.
+// rows it passes step aside, and the order is kept with the account.
 //
 // Guards: the drag also opens the chat it moved, the row does not follow the
 // pointer, letting go drops it somewhere other than where it was drawn, Escape
@@ -157,17 +157,40 @@ await runJourney({
 				await expectOrder(page, [a, c, b], 'Alt+Up moves it back up');
 				await expectRest(page);
 			},
-			async verify({ page, status }) {
-				const [a, b, c] = page.__chats;
-				// The order holds through a reload.
-				await openApp(page, status);
-				await showChats(page);
-				await page.locator(CARD(a)).waitFor({ timeout: 30_000 });
-				await expectOrder(page, [a, c, b], 'the order after a reload');
-
+			async verify({ page }) {
 				// A plain click still opens the chat.
-				await page.locator(`${CARD(c)} .scard`).click();
+				await page.locator(`${CARD(page.__chats[2])} .scard`).click();
 				await waitChat(page, { session: /^s:/ });
+			}
+		},
+		{
+			// A preview grant cannot write account preferences, so this case signs in
+			// as the dev instance's own owner, whose port serves the stamped build.
+			name: 'kept-with-the-account',
+			viewports: ['desktop'],
+			throttles: ['fast'],
+			async setup(ctx) {
+				const port = ctx.status.app?.local_port;
+				expect(Number.isInteger(port), 'the dev instance reports its local-owner port');
+				await setupChats({ ...ctx, status: { ...ctx.status, urls: { ui: `http://localhost:${port}/` } } }, 3);
+			},
+			async act({ page, mark }) {
+				const [a, b, c] = page.__chats;
+				await mark('drag the last chat above the first');
+				await mouseDrag(page, c, a);
+				await expectOrder(page, [c, a, b], 'the dragged chat is first');
+				await expectRest(page);
+			},
+			async verify({ page }) {
+				const [a, b, c] = page.__chats;
+				const saved = async () => (await api(page, 'GET', '/preferences/all')).preferences['ui:sidebar_chat_places'] ?? [];
+				for (let attempt = 0; attempt < 40 && !(await saved()).some(([id]) => id === c); attempt++) await page.waitForTimeout(250);
+				expect((await saved()).some(([id]) => id === c), 'the move was saved to the account');
+				// Without this browser's cache the order can only come from the account.
+				await page.evaluate(() => localStorage.clear());
+				await page.reload();
+				await page.locator(CARD(a)).waitFor({ timeout: 30_000 });
+				await expectOrder(page, [c, a, b], 'the order in a browser that never saw the move');
 			}
 		},
 		{
