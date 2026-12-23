@@ -859,7 +859,7 @@ def session_idle_seconds(session_id: Optional[str]) -> Optional[float]:
 
     A session with a live turn is in use, however long that turn runs:
     ``sessions.updated_at`` does not move during a turn (#2358). Otherwise idle
-    time counts from the later of that stamp and the end of the last turn. A
+    time counts from the later of that stamp and the last turn's end. A
     session whose wake died moves neither. None (unknown) always means "leave
     the task alone".
     """
@@ -880,11 +880,11 @@ def session_idle_seconds(session_id: Optional[str]) -> Optional[float]:
         )
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=timezone.utc)
-        live, last_ended = turns.session_turn_activity(session_id)
+        live, last_live = turns.session_turn_activity(session_id)
         if live:
             return 0.0
-        if last_ended is not None:
-            parsed = max(parsed, last_ended)
+        if last_live is not None:
+            parsed = max(parsed, last_live)
         return max(0.0, (datetime.now(timezone.utc) - parsed).total_seconds())
     except Exception:  # noqa: BLE001 — an unreadable row is simply unknown
         logger.debug("monitor_spawn: session idle read failed", exc_info=True)

@@ -358,7 +358,8 @@ def test_a_session_with_a_live_turn_is_never_idle(mock_db, session_factory, stat
 
 @pytest.mark.parametrize("end", ["release", "expire"])
 def test_a_turn_outside_the_scheduler_is_use_while_its_run_lives(mock_db, session_factory, end):
-    """An API or automation turn has no turn row until it is over."""
+    """An API or automation turn has no turn row until a little after its run is
+    released, so idle time starts at the release, not at the old session stamp."""
     from app.db import runs
 
     session_factory("s-api")
@@ -369,8 +370,13 @@ def test_a_turn_outside_the_scheduler_is_use_while_its_run_lives(mock_db, sessio
     if end == "release":
         assert runs.release_run(run["id"], run["fence_token"])
     else:
-        mock_db.execute("UPDATE runs SET lease_expires_at=datetime('now', '-5 minutes') WHERE id=?", (run["id"],))
+        mock_db.execute("UPDATE runs SET lease_expires_at=datetime('now', '-1 second') WHERE id=?", (run["id"],))
         mock_db.commit()
+    assert 0.0 < ms.session_idle_seconds("s-api") < 60
+
+    mock_db.execute("UPDATE runs SET lease_expires_at=datetime('now', '-2 hours'), "
+                    "updated_at=datetime('now', '-2 hours') WHERE id=?", (run["id"],))
+    mock_db.commit()
     assert ms.session_idle_seconds("s-api") > 7000
 
 

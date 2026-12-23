@@ -2638,12 +2638,14 @@ def get_live_turn(session_id: str, *, _conn=None) -> Optional[Dict[str, Any]]:
 
 
 def session_turn_activity(session_id: str) -> tuple[bool, Optional[datetime]]:
-    """Whether a turn is live in this session, and when its last one ended.
+    """Whether a turn is live in this session, and when one last was.
 
     Live is the busy rule of ``streaming_status``: a live turn row, or a
     lease-valid run. A turn outside the scheduler (API, automation) holds only
-    a run until it ends. One statement, so a turn that ends or resumes
-    meanwhile is seen in one state or the other. ``started_at`` is no substitute for the state: a turn
+    a run while it works, and its turn row is written a little after the run is
+    released, so the run's last renewal or release counts as well as the turn's
+    end. One statement, so a turn that ends or resumes meanwhile is seen in one
+    state or the other. ``started_at`` is no substitute for the state: a turn
     that parks and resumes keeps its row and is stamped afresh. A row that
     never ran (still queued, or removed from the queue) counts as neither.
     """
@@ -2651,14 +2653,16 @@ def session_turn_activity(session_id: str) -> tuple[bool, Optional[datetime]]:
         cursor = conn.cursor()
         cursor.execute(
             "SELECT MAX(CASE WHEN state IN ('running','interrupting','draining') THEN 1 ELSE 0 END) AS live, "
-            "MAX(CASE WHEN started_at IS NOT NULL THEN ended_at END) AS last_ended, "
+            "MAX(CASE WHEN started_at IS NOT NULL THEN ended_at END) AS turn_ended, "
             "EXISTS (SELECT 1 FROM runs WHERE session_id=%s AND state='active' "
-            "AND lease_expires_at >= NOW()) AS leased "
+            "AND lease_expires_at >= NOW()) AS leased, "
+            "(SELECT MAX(updated_at) FROM runs WHERE session_id=%s) AS run_seen "
             "FROM turns WHERE session_id=%s",
-            (session_id, session_id),
+            (session_id, session_id, session_id),
         )
         row = cursor.fetchone()
-    return bool(row["live"] or row["leased"]), _to_utc(row["last_ended"])
+    ends = [end for end in (_to_utc(row["turn_ended"]), _to_utc(row["run_seen"])) if end is not None]
+    return bool(row["live"] or row["leased"]), max(ends, default=None)
 
 
 def get_latest_turn(session_id: str) -> Optional[Dict[str, Any]]:
