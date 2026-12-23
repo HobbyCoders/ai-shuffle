@@ -224,7 +224,7 @@ async def test_true_does_not_cancel_request_one() -> None:
 @pytest.mark.parametrize("line", [
     b"not json\n", b"[]\n", b'"x"\n', b'{"id": 1}\n', b"\n", b"[" * 100_000 + b"\n",
     b'{"id": [1], "method": "tools/call", "params": {"name": "Echo"}}\n',
-    b'{"id": null, "method": "ping"}\n', b'{"id": true, "method": "ping"}\n',
+    b'{"id": null, "method": "ping"}\n', b'{"id": false, "method": "ping"}\n',
     b'{"method": "notifications/cancelled", "params": [1]}\n',
     b'{"method": "notifications/cancelled", "params": {"requestId": [1]}}\n',
 ])
