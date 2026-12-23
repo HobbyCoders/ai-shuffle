@@ -186,20 +186,45 @@ async def test_a_module_in_the_working_directory_is_not_loaded(tmp_path: Path) -
 
 @pytest.mark.parametrize("message", [
     {"method": "initialize", "params": [1]},
+    {"method": "tools/list", "params": []},
+    {"method": "tools/call", "params": {}},
+    {"method": "tools/call", "params": {"name": "Echo", "arguments": []}},
+    {"method": "tools/call", "params": {"name": "Echo", "arguments": False}},
     {"method": "tools/list", "params": "x"},
     {"method": "tools/call", "params": {"name": ["Echo"]}},
     {"method": "tools/call", "params": {"name": "Echo", "arguments": [1]}},
 ])
 async def test_a_request_of_the_wrong_shape_is_refused_and_the_child_goes_on(message: dict) -> None:
-    async with serving(echo) as child:
+    async def handler(args: dict, ctx: ToolCtx) -> ToolOutcome:
+        assert args, "a refused call ran"
+        return await echo(args, ctx)
+
+    async with serving(handler) as child:
         assert (await child.request(message["method"], message["params"]))["error"]["code"] == -32602
         assert (await child.call("Echo", {"text": "next"}))["content"][0]["text"] == "next"
+
+
+async def test_true_does_not_cancel_request_one() -> None:
+    release = asyncio.Event()
+
+    async def handler(args: dict, ctx: ToolCtx) -> ToolOutcome:
+        await release.wait()
+        return ToolOutcome(text="ran")
+
+    async with serving(handler) as child:
+        asked = child.ask("tools/call", {"name": "Echo", "arguments": {"text": "x"}})
+        assert asked == 1
+        child.tell("notifications/cancelled", {"requestId": True})
+        ping = child.ask("ping")
+        assert (await child.reply())["id"] == ping  # the call is still open
+        release.set()
+        assert await child.reply_to(asked) == "ran"
 
 
 @pytest.mark.parametrize("line", [
     b"not json\n", b"[]\n", b'"x"\n', b'{"id": 1}\n', b"\n", b"[" * 100_000 + b"\n",
     b'{"id": [1], "method": "tools/call", "params": {"name": "Echo"}}\n',
-    b'{"id": null, "method": "ping"}\n',
+    b'{"id": null, "method": "ping"}\n', b'{"id": true, "method": "ping"}\n',
     b'{"method": "notifications/cancelled", "params": [1]}\n',
     b'{"method": "notifications/cancelled", "params": {"requestId": [1]}}\n',
 ])

@@ -28,14 +28,14 @@ class Child:
         self.process = process
         self._asked = 0
 
-    def tell(self, method: str, params: dict[str, Any], **extra: Any) -> None:
+    def tell(self, method: str, params: Any, **extra: Any) -> None:
         assert self.process.stdin is not None
         message = {"jsonrpc": "2.0", "method": method, "params": params, **extra}
         self.process.stdin.write(json.dumps(message).encode() + b"\n")
 
     def ask(self, method: str, params: dict[str, Any] | None = None) -> int:
         self._asked += 1
-        self.tell(method, params or {}, id=self._asked)
+        self.tell(method, {} if params is None else params, id=self._asked)
         return self._asked
 
     async def reply(self) -> dict[str, Any]:

@@ -90,7 +90,12 @@ def call_result(reply: dict[str, Any]) -> dict[str, Any]:
 
 
 def is_id(value: Any) -> bool:
-    return isinstance(value, (str, int))
+    return type(value) in (str, int)  # not a bool, which equals 0 or 1
+
+
+def an_object(value: Any) -> Any:
+    """``value``, or an empty object where the client left it out."""
+    return {} if value is None else value
 
 
 class Bridge:
@@ -113,9 +118,10 @@ class Bridge:
             return
         if not isinstance(message, dict) or "method" not in message:
             return
-        method, params = message["method"], message.get("params") or {}
+        method, params = message["method"], an_object(message.get("params"))
         fits = isinstance(params, dict) and (method != "tools/call" or (
-            isinstance(params.get("name"), str) and isinstance(params.get("arguments") or {}, dict)))
+            isinstance(params.get("name"), str)
+            and isinstance(an_object(params.get("arguments")), dict)))
         if "id" not in message:
             if method == "notifications/cancelled" and fits and is_id(params.get("requestId")):
                 self.cancel(params["requestId"])
@@ -150,8 +156,8 @@ class Bridge:
                     raise ConnectionError(listed.get("error") or NO_LIST)
                 reply = {"result": {"tools": [tool_entry(spec) for spec in listed["tools"]]}}
             else:
-                request = {"op": "call", "name": params.get("name", ""),
-                           "arguments": params.get("arguments") or {}}
+                request = {"op": "call", "name": params["name"],
+                           "arguments": an_object(params.get("arguments"))}
                 meta = params.get("_meta")
                 tool_use_id = meta.get(TOOL_USE_ID_META_KEY) if isinstance(meta, dict) else None
                 if tool_use_id and isinstance(tool_use_id, str):
