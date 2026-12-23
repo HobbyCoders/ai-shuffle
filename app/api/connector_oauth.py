@@ -6,8 +6,8 @@ never to the one the client happened to be saved at.
 
 Google refuses its sign-in in embedded browsers. In the desktop app the
 sign-in window therefore shows a one-time link (:data:`HANDOFF`) that opens in
-the system browser, as ``app.api.google_signin`` does, and waits for the
-outcome at ``/result`` to hand it to the page that opened it.
+the system browser, as ``app.api.google_signin`` does, and the page that
+started the sign-in reads its outcome from ``/result``.
 """
 from __future__ import annotations
 
@@ -36,7 +36,6 @@ router = APIRouter(prefix="/oauth/google", tags=["Connectors"])
 CALLBACK = "/api/v1/connectors/oauth/google/callback"
 DESKTOP = "/api/v1/connectors/oauth/google/desktop"
 HANDOFF = "/api/v1/connectors/oauth/google/handoff"
-RESULT = "/api/v1/connectors/oauth/google/result"
 SCOPE = "https://www.googleapis.com/auth/gmail.modify"
 SETTING = "connector_google_oauth"
 TTL = 600
@@ -44,7 +43,7 @@ EXPIRED = "This Google sign-in has expired or belongs to another browser. Start 
 INSECURE = ("Google only accepts a sign-in from a secure address. Open AI Shuffle at its HTTPS address, or in the "
             "desktop app, and connect Gmail there.")
 _pending: dict[str, dict] = {}
-# Outcomes the desktop app's window has yet to read: state -> {"expires",
+# Outcomes the desktop app has yet to read: state -> {"expires",
 # "message"}; "message" is None while the callback is still saving.
 _results: dict[str, dict] = {}
 
@@ -173,7 +172,7 @@ async def start(data: StartAccount, request: Request, token: str = Depends(requi
         "scope": SCOPE, "access_type": "offline", "prompt": "consent", "include_granted_scopes": "true",
         "state": state, "code_challenge": challenge, "code_challenge_method": "S256"})
     if pending["desktop"]:
-        response = JSONResponse({"authorization_url": f"{DESKTOP}?state={state}", "flow_id": state})
+        response = JSONResponse({"authorization_url": f"{DESKTOP}?state={state}", "flow_id": state, "desktop": True})
     else:
         response = JSONResponse({"authorization_url": pending["url"], "flow_id": state})
         _bind_browser(response, state, pending)
@@ -205,10 +204,14 @@ def _script_json(value) -> str:
 @router.get("/desktop")
 async def desktop_page(request: Request, state: str = "", token: str = Depends(require_admin)):
     """The desktop app's sign-in window: a one-time link for the system
-    browser. It polls for the outcome and passes it to the page that opened it."""
+    browser. Rendering it replaces the link, so only the app's own window at
+    the flow's address may: owner access alone also admits a read-only preview."""
+    if not _desktop_app(request):
+        raise HTTPException(403, "This page opens only in the AI Shuffle desktop app.")
     now = time.monotonic()
     pending = _pending.get(state)
-    if not pending or not pending["desktop"] or pending["browser"] is not None or pending["expires"] <= now:
+    if (not pending or not pending["desktop"] or pending["browser"] is not None or pending["expires"] <= now
+            or request_origin(request) != _origin(pending["app"]["redirect_uri"])):
         return _page("Google sign-in", f"<p>{html.escape(EXPIRED)}</p>", status=400)
     ticket = secrets.token_urlsafe(32)
     pending["ticket"], pending["ticket_expires"] = _digest(ticket), now + TICKET_TTL
@@ -216,13 +219,7 @@ async def desktop_page(request: Request, state: str = "", token: str = Depends(r
                  "<p>Google does not allow its sign-in inside apps, so it continues in your web browser.</p>"
                  f'<p><a class="button" href="{html.escape(f"{HANDOFF}?ticket={ticket}")}" target="_blank" '
                  'rel="noopener noreferrer">Open Google sign-in in your browser</a></p>'
-                 "<p>The link works once, for a few minutes. This window closes by itself when you have signed in.</p>"
-                 "<script>(async()=>{for(;;){await new Promise(r=>setTimeout(r,1500));let result=null;"
-                 f"try{{const r=await fetch({_script_json(f'{RESULT}?state={state}')},{{cache:'no-store'}});"
-                 "if(r.ok)result=(await r.json()).result;}catch{}"
-                 "if(result){if(window.opener)window.opener.postMessage(result,location.origin);"
-                 # The opener closes this window; the timer covers one that is gone.
-                 "setTimeout(()=>window.close(),1000);return;}}})();</script>")
+                 "<p>The link works once, for a few minutes. This window closes by itself when you have signed in.</p>")
 
 
 @router.get("/handoff")
@@ -255,8 +252,8 @@ async def handoff(request: Request, ticket: str = ""):
 
 @router.get("/result")
 async def result(state: str = "", token: str = Depends(require_admin)):
-    """The outcome of a desktop sign-in for the app's window, ``null`` until
-    there is one. Never a secret."""
+    """The outcome of a desktop sign-in for the page that started it, ``null``
+    until there is one. Never a secret."""
     now = time.monotonic()
     waiting = _results.get(state) or _pending.get(state)
     if not waiting or waiting["expires"] <= now:
@@ -289,7 +286,7 @@ def _callback_page(state: str, origin: str, *, connector_id: str | None = None, 
     message = _message(state, connector_id, error)
     back = '<a href="/">Return to AI Shuffle</a>'
     if state in _results:
-        # Started in the desktop app: its window is waiting for the outcome,
+        # Started in the desktop app: its page is waiting for the outcome,
         # and its worker does not serve the app to this browser.
         _results[state]["message"] = message
         back = ""

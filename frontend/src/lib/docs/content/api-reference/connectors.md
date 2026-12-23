@@ -427,7 +427,7 @@ curl -X PUT http://localhost:8000/api/v1/connectors/oauth/google/app \
 
 Start a sign-in. Returns `{"authorization_url": "...", "flow_id": "..."}` and sets a short-lived cookie that ties the sign-in to this browser. Open `authorization_url` in the same browser within 10 minutes. Google returns to the address the request was made to.
 
-In the desktop app no cookie is set and `authorization_url` is a page of the app itself, with a one-time link that continues in the system browser.
+In the desktop app no cookie is set and `authorization_url` is a page of the app itself, with a one-time link that continues in the system browser. The response then also has `"desktop": true`, and `GET /api/v1/connectors/oauth/google/result?state=<flow_id>` (owner only) returns `{"result": null}` until the sign-in ends, then its `connector_id` or `error`.
 
 **Auth:** Owner only
 

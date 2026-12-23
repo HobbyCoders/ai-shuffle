@@ -317,6 +317,13 @@ def test_desktop_app_signs_in_through_the_system_browser(desktop):
     flow, link = desktop.begin()
     window, browser = desktop.window(), desktop.browser()
     assert window.get(RESULT, params={"state": flow}).json() == {"result": None}
+    # A read-only preview passes the owner check and the listener gate on GETs.
+    # It must not mint a link, which would also kill the owner's.
+    with pytest.MonkeyPatch.context() as preview:
+        from app.core import preview_access
+        preview.setattr(preview_access, "grant", lambda conn: object())
+        page = desktop.browser().get(oauth.DESKTOP, params={"state": flow})
+        assert page.status_code == 403 and "ticket=" not in page.text
     # Inside the app the link is refused, and keeps working for the browser.
     assert window.get(link).status_code == 409
     # Another loopback name is another origin: refused without spending it.
