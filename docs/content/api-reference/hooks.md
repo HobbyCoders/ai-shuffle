@@ -15,7 +15,7 @@ Every endpoint on this page needs owner access. API-user keys (`aih_...`) get `4
 > - `Stop` — bash and webhook hooks. A bash hook's stdout or a webhook's 2xx JSON response body can keep the agent working with `{"decision": "block"}`.
 > - `PostToolUse`, `UserPromptSubmit`, `SessionStart`, `SessionEnd`, `SubagentStop`, `PreCompact`, `Notification` — bash and webhook hooks run in the background. They cannot block or change anything.
 >
-> `PreToolUse` and `Stop` hooks run only in sessions that belong to a project. Hooks on the other seven events also run in sessions with no project (app-level hooks). Hooks contributed by plugins are not affected by these limits.
+> App-level hooks run in every session, with or without a project, except `Stop` hooks, which run only in sessions that belong to a project. A hook scoped to a project runs only in that project's sessions. Hooks contributed by plugins are not affected by these limits.
 >
 > `timeout` applies to each hook on its own. Hooks that match the same event run one after another, each with its full timeout. Together they have a deadline of the sum of their timeouts plus 5 s per hook (at least 60 s); `PreToolUse` hooks that pass it deny the call.
 >
@@ -58,7 +58,7 @@ for webhook HMAC signing.
 
 ### GET /api/v1/hooks/app
 
-List all app-level hooks (not scoped to any project). These fire for all sessions.
+List all app-level hooks (not scoped to any project). These fire for all sessions, except `Stop` hooks, which need a session that belongs to a project.
 
 **Auth:** Owner only
 
@@ -80,7 +80,7 @@ curl http://localhost:8000/api/v1/hooks/project/proj_abc123 \
 
 ### POST /api/v1/hooks/app
 
-Create a new app-level hook (fires for all sessions).
+Create a new app-level hook (fires for all sessions; a `Stop` hook only for sessions that belong to a project).
 
 **Auth:** Owner only
 

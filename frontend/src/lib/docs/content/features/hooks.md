@@ -20,7 +20,7 @@ A hook belongs either to one project or to the whole app.
 | Stop (`Stop`) | The agent finishes its turn | Keep the agent working, or just get told |
 | `PostToolUse`, `UserPromptSubmit`, `SessionStart`, `SessionEnd`, `SubagentStop`, `PreCompact`, `Notification` | After a tool, when you send a message, when a chat starts or ends, and so on | Get told. These run in the background and cannot change anything |
 
-- Before-a-tool and Stop hooks run only in chats that belong to a project.
+- App hooks run in every chat, with or without a project. The exception is Stop: Stop hooks run only in chats that belong to a project.
 - `Notification` fires when the chat stops to wait for you, for example on a permission prompt.
 - Webhook hooks are not used for the before-a-tool event.
 
