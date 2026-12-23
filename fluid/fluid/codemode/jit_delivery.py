@@ -15,8 +15,9 @@ the session rules around it:
   identity, superseded, conflicted, rule or Recall-only facts), visible on
   this worker, unexpired, in the session's scope (global plus its project),
   not a setup receipt for another checkout (the index's own filter,
-  ``skills.other_checkout_receipt``), whose text and when-line pass the
-  injection screen.
+  ``skills.other_checkout_receipt``) unless the owner asked to keep it and
+  its delivered line passes the injection screen whole, whose text and
+  when-line pass the injection screen.
 - **How much.** At most MAX_FACTS facts, and the whole rendered block
   (heading, facts and the overflow line) within MAX_CHARS. Each fact once
   per session until compaction may have dropped it
@@ -131,7 +132,8 @@ def _build(store: Any, project: str | None, checkout: str | None, stamp: tuple) 
         text = str(e.get("text") or "")
         if screen_findings(text) or screen_findings(str(e.get("when") or "")):
             continue
-        if other_checkout_receipt(text, e.get("provenance"), e.get("key"), checkout):
+        if other_checkout_receipt(text, e.get("provenance"), e.get("key"), checkout) and not (
+                e.get("protected") and _joined_clean(e)):
             continue
         entries.append(e)
     return _Prepared(stamp, tuple(trig.prepare(entries)), {str(e["id"]): e for e in entries},
@@ -411,6 +413,15 @@ def _line(entry: Mapping[str, Any]) -> str:
     when = when_line(entry)
     rev = entry.get("revision", 1)
     return f"- [{entry['id']} r{rev}] {when}: {text}" if when else f"- [{entry['id']} r{rev}] {text}"
+
+
+def _joined_clean(entry: Mapping[str, Any]) -> bool:
+    """The delivered line reads clean as a whole, also without the closing
+    punctuation of its when-line, which would hide a directive split in two."""
+    from fluid.codemode.facts import when_line
+    from fluid.context.screening import screen_findings
+    bare = f"{when_line(entry).rstrip(' .:;')}: {entry.get('text') or ''}"
+    return not (screen_findings(_line(entry)) or screen_findings(" ".join(bare.split())))
 
 
 # ─── local record ────────────────────────────────────────────────────────

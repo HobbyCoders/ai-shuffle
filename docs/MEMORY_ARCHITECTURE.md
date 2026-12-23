@@ -196,7 +196,9 @@ revision; an older worker keeps the key untouched and an empty summary clears
 it. Without one, the line uses `facts.derived_summary`: the text's first
 sentence (a leading `- ` or `* ` bullet dropped; no break after e.g., i.e.,
 etc. or vs.; capitals in any script and the CJK terminators 。！？ count), cut
-at a word boundary to 140 characters, with no model call. Remember's receipt for an act-time fact
+at a word boundary to 140 characters, with no model call; `…` marks text left
+out. A written when-line is printed in front of it as stored, closing
+punctuation included. Remember's receipt for an act-time fact
 saved without a summary shows the derived line and asks for `summary=` with
 the memory ID to correct it. Facts reflection learns carry a `summary` too.
 
@@ -248,7 +250,8 @@ Only delivery candidates are delivered: not ALWAYS, identity, superseded,
 conflicted, behaviour-rule or Recall-only facts. Facts outside the session's
 scope (global plus its project), facts not `visible_on` this worker, and facts
 failing the injection screen are also left out, as are setup receipts for
-another checkout of the project (the index's own filter). Each event carries
+another checkout of the project (the index's own filter) unless the owner
+asked to keep them and the delivered line passes the injection screen whole. Each event carries
 at most 3 facts, and the whole block, the line naming further matches
 included, stays within 1,500 characters; further matches are named by ID for
 Recall as far as they fit, then counted. Each fact is delivered once per

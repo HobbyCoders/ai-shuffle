@@ -42,9 +42,9 @@ parking is likewise distinct from a final assignment report (see
 [background-tasks.md](background-tasks.md)).
 
 AI Shuffle's per-turn memory snapshot can omit recognizable branch-prefixed
-setup receipts for other checkouts. Explicit user/profile facts and general
-conventions remain; omitted receipts are not deleted and Recall still finds
-them. Receipt matching uses the complete canonical checkout-directory slug,
+setup receipts for other checkouts. Facts the owner asked to keep, explicit
+user/profile facts and general conventions remain; omitted receipts are not
+deleted and Recall still finds them. Receipt matching uses the complete canonical checkout-directory slug,
 not a substring in a sibling or ancestor path; dots and underscores remain
 identity-bearing. The startup workspace card is an initial baseline: fresh checkout/setup
 receipts supersede it. Mobile's lockless package uses its documented same-checkout

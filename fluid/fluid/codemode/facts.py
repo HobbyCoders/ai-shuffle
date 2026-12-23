@@ -201,13 +201,16 @@ def _first_sentence(text: str) -> str:
     return text
 
 
+def _summary_source(text: object) -> str:
+    return re.sub(r"^[-*]\s+", "", " ".join(str(text or "").split()))
+
+
 def derived_summary(text: object) -> str:
     """An act-time rule's index line for a fact saved without a summary: its
     first sentence, cut at a word boundary to MAX_SUMMARY_CHARS (an ellipsis
     marks a cut). Deterministic, no model call; render-time only, never
     stored."""
-    text = re.sub(r"^[-*]\s+", "", " ".join(str(text or "").split()))
-    first = _first_sentence(text)
+    first = _first_sentence(_summary_source(text))
     if len(first) <= MAX_SUMMARY_CHARS:
         return first
     cut = first[:MAX_SUMMARY_CHARS - 1]
@@ -215,24 +218,35 @@ def derived_summary(text: object) -> str:
     return cut.rstrip(" ,;:-") + "…"
 
 
-def summary_line(entry: "dict | Any") -> str:
-    """The fact's written summary, or one derived from its text."""
-    if isinstance(entry, dict):
-        return entry.get("summary") or derived_summary(entry.get("text"))
-    return getattr(entry, "summary", None) or derived_summary(getattr(entry, "text", None))
+def summary_line(entry: "dict | Any", *, bare: bool = False) -> str:
+    """The fact's written summary, or one derived from its text. An ellipsis
+    marks text left out of a derived one (the next sentence may be the
+    exception), unless ``bare``."""
+    get = entry.get if isinstance(entry, dict) else (lambda k: getattr(entry, k, None))
+    if get("summary"):
+        return get("summary")
+    summary = derived_summary(get("text"))
+    whole = bare or summary.endswith("…") or summary == _summary_source(get("text"))
+    return summary if whole else f"{summary} …"
 
 
-def act_line(entry: "dict | Any") -> str:
+def act_line(entry: "dict | Any", *, bare: bool = False) -> str:
     """An act-time rule's index line after its label: ``<when-line>:
     <summary>``. Without a written when-line or summary both would be the
-    first sentence, so it is listed once."""
+    first sentence, so it is listed once. A written when-line is printed as
+    stored: its closing punctuation can be part of it (``git add .``).
+
+    ``bare`` leaves out that punctuation and the mark for text left out. It is
+    the form that is charged, and screened too: a full stop between the two
+    halves of a directive hides it from the screen."""
     if isinstance(entry, dict):
         written, summary = written_when(entry), entry.get("summary")
     else:
         written, summary = getattr(entry, "when", None), getattr(entry, "summary", None)
     if not written and not summary:
-        return summary_line(entry)
-    return f"{when_line(entry).rstrip(' .:;')}: {summary_line(entry)}"
+        return summary_line(entry, bare=bare)
+    when = written if written and not bare else when_line(entry).rstrip(" .:;")
+    return f"{when}: {summary_line(entry, bare=bare)}"
 
 
 def validate_summary(summary: object) -> str:
@@ -1407,7 +1421,7 @@ class FactStore:
                 from fluid.context.screening import screen_findings
                 rule = {"text": text, "summary": rule_summary,
                         "when": when if when is not None else written_when(old or {})}
-                if screen_findings(act_line(rule)):
+                if screen_findings(act_line(rule)) or screen_findings(act_line(rule, bare=True)):
                     raise ValueError("summary matches an injection pattern")
             now = time.time()
             # A behaviour rule moved to another model family keeps its text but
