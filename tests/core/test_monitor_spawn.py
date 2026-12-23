@@ -384,6 +384,34 @@ async def test_a_command_that_finishes_in_the_wait_settles_inline(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("wait", [30, 0], ids=["inline", "background"])
+async def test_a_long_log_tail_is_still_scrubbed(spawner_harness, tmp_path, monkeypatch, wait):
+    import asyncio
+
+    from app.core.scrub import scrub_url_credentials_text
+
+    monkeypatch.setattr(ms, "_WATCH_POLL_SECONDS", 0.01)
+    task, frames = spawner_harness
+    task.exit_code = 0
+    task._running = not wait
+    tail = "ampleCase@db/app ready\n"
+    (tmp_path / "run.log").write_text(
+        "q" * 9000 + " pg://bob:Ex" + tail + "s" * (ms._LOG_TAIL_BYTES - len(tail)), encoding="utf-8")
+
+    outcome = await ms.make_fluid_monitor_spawner("s-spawn")(
+        {"command": "run > run.log", "wait_seconds": wait}, _Ctx(cwd=str(tmp_path)))
+    task._running = False
+    for _ in range(200):
+        if wait or frames:
+            break
+        await asyncio.sleep(0.01)
+    stored = scrub_url_credentials_text(outcome.text if wait else frames[0]["summary"])
+
+    assert "earlier lines omitted" in stored and "@db/app ready" in stored
+    assert "ample" not in stored and "Case" not in stored
+
+
+@pytest.mark.asyncio
 async def test_an_inline_failure_is_reported_as_one(spawner_harness):
     task, _frames = spawner_harness
     task._running = False

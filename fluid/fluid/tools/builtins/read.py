@@ -190,6 +190,8 @@ def _read_text(path: Path, offset: int, limit: int | None) -> tuple[str, bool, i
     whatever the file's line lengths; this blocks, so callers run it on a
     worker thread.
     """
+    from fluid.codemode.truncate import CUT_WINDOW, safe_end
+
     window_len = int(limit) if limit else DEFAULT_LINE_LIMIT
     out: list[str] = []
     chars = 0
@@ -198,10 +200,10 @@ def _read_text(path: Path, offset: int, limit: int | None) -> tuple[str, bool, i
         # Skipped lines keep nothing; shown lines keep enough to be cut.
         for _ in islice(_bounded_lines(fh, 0), offset - 1):
             pass
-        lines = _bounded_lines(fh, MAX_LINE_CHARS)
+        lines = _bounded_lines(fh, MAX_LINE_CHARS + CUT_WINDOW)
         for i, line in enumerate(islice(lines, window_len)):
             if len(line) > MAX_LINE_CHARS:
-                line = line[:MAX_LINE_CHARS] + "… [line truncated]"
+                line = line[:safe_end(line, MAX_LINE_CHARS)] + "… [line truncated]"
             numbered_line = f"{offset + i}\t{line}"
             size = len(numbered_line) + bool(out)
             if out and chars + size > MAX_TEXT_CHARS:

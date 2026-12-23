@@ -324,7 +324,9 @@ def scrub_error_text(text: str) -> str:
     """Bound and de-frame error text before it enters context."""
     cleaned = _FRAMING_RE.sub(" ", text)
     if len(cleaned) > MAX_ERROR_CHARS:
-        cleaned = cleaned[:MAX_ERROR_CHARS].rstrip() + " … [truncated]"
+        from fluid.codemode.truncate import safe_end
+
+        cleaned = cleaned[:safe_end(cleaned, MAX_ERROR_CHARS)].rstrip() + " … [truncated]"
     return cleaned
 
 

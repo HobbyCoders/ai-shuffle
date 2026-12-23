@@ -8,6 +8,8 @@ before sending them to the frontend via WebSocket.
 import logging
 from typing import Any, Optional
 
+from fluid.codemode.truncate import safe_end
+
 from app.core.config import settings
 from app.core.generation_operations import MEDIA_TOOLS
 
@@ -190,6 +192,7 @@ def truncate_large_payload(
     # Convert to string for size checking
     content_str = str(content) if not isinstance(content, str) else content
     content_len = len(content_str)
+    display_size = safe_end(content_str, display_size)
 
     # If it's small enough, return as-is (truncated for display)
     if content_len <= max_size:

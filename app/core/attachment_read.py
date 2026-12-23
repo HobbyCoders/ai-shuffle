@@ -50,7 +50,9 @@ async def read_attachment(arguments, ctx, *, root=None):
             for number, line in enumerate(islice(lines, offset - 1, offset - 1 + limit), offset):
                 line = line.rstrip('\r\n')
                 if len(line) > MAX_LINE_CHARS:
-                    line = line[:MAX_LINE_CHARS] + '… [line truncated]'
+                    from fluid.codemode.truncate import safe_end
+
+                    line = line[:safe_end(line, MAX_LINE_CHARS)] + '… [line truncated]'
                 result.append(f'{number}\t{line}')
             if next(lines, None) is not None:
                 result.append(f'... [output limited to {limit} lines — continue with offset={offset + limit}]')

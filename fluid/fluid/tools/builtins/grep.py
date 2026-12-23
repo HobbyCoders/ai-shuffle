@@ -273,7 +273,9 @@ def _absolutize_line(line: str, run_dir: Path, target: str) -> str:
 def _clip(line: str) -> str:
     """One result line cut to :data:`MAX_LINE_CHARS`, marked like Read's."""
     if len(line) > MAX_LINE_CHARS:
-        return line[:MAX_LINE_CHARS] + "… [line truncated]"
+        from fluid.codemode.truncate import safe_end
+
+        return line[:safe_end(line, MAX_LINE_CHARS)] + "… [line truncated]"
     return line
 
 
