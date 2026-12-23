@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { holdLanes, placeRows, type Lane } from './lanes';
 
-interface Row { session: { id: string }; started: number; lane: Lane; wake?: number }
-const row = (id: string, started: number, lane: Lane, wake?: number): Row => ({ session: { id }, started, lane, wake });
+interface Row { session: { id: string }; place: number; lane: Lane; wake?: number }
+const row = (id: string, place: number, lane: Lane, wake?: number): Row => ({ session: { id }, place, lane, wake });
 const ids = (rows: Row[]) => rows.map((r) => r.session.id);
 const place = (rows: Row[], held: string[] = [], shown?: Map<string, Lane>) =>
 	placeRows(rows, { laneOf: (r) => r.lane, snoozeUntil: (r) => r.wake ?? null, held: new Set(held), shown });
 
 describe('placeRows', () => {
-	it('splits rows into lanes, in start order for Needs you and Active and wake order for Snoozed', () => {
+	it('splits rows into lanes, in place order for Needs you and Active and wake order for Snoozed', () => {
 		const out = place([
 			row('late', 3, 'active'),
 			row('early', 1, 'active'),

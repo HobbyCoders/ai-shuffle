@@ -6,7 +6,7 @@
  * Needs you and Active list chats in the order they were started, oldest on
  * top, so a new chat joins the bottom of its project and nothing above it
  * moves. A row keeps that place: a reply, a finished turn or a tool call never
- * moves it. Snoozed is in wake order, soonest first. Settled is history, in the
+ * moves it. Only the user does, by dragging it (see chat-order.ts). Snoozed is in wake order, soonest first. Settled is history, in the
  * order the caller hands it over (last activity, newest first).
  *
  * A row changes lane when it starts or stops waiting on the user, fails, or is
@@ -20,14 +20,15 @@ export type Lane = 'needs' | 'active' | 'snoozed' | 'settled';
 
 export interface LaneRow {
 	session: { id: string };
-	/** When the chat was started (ms). Its place in Needs you and Active. */
-	started: number;
+	/** Its place in Needs you and Active, lowest on top: when the chat was
+	 *  started (ms), unless the user moved it. */
+	place: number;
 }
 
-/** Started order, oldest first. Ties fall to the id, so the store handing over
+/** Place order, lowest first. Ties fall to the id, so the store handing over
  *  the same rows in another order cannot swap two of them. */
-export function byStart(a: LaneRow, b: LaneRow): number {
-	return a.started - b.started || (a.session.id < b.session.id ? -1 : a.session.id > b.session.id ? 1 : 0);
+export function byPlace(a: LaneRow, b: LaneRow): number {
+	return a.place - b.place || (a.session.id < b.session.id ? -1 : a.session.id > b.session.id ? 1 : 0);
 }
 
 /** The lanes a row may be held in while the user is on it. */
@@ -94,8 +95,8 @@ export function placeRows<R extends LaneRow>(
 	for (const [id, lane] of placed) if (visible(id, lane)) shown.set(id, lane);
 	const out: PlacedLanes<R> = { needs: [], active: [], snoozed: [], settled: [], shown };
 	for (const row of rows) out[placed.get(row.session.id)!].push(row);
-	out.needs.sort(byStart);
-	out.active.sort(byStart);
+	out.needs.sort(byPlace);
+	out.active.sort(byPlace);
 	out.snoozed.sort((a, b) => (opts.snoozeUntil(a) ?? 0) - (opts.snoozeUntil(b) ?? 0));
 	return out;
 }

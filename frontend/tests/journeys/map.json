@@ -256,6 +256,19 @@
 			]
 		},
 		{
+			"why": "putting the sidebar's chats in an order of your own: mouse drag, Alt and an arrow key, and hold then drag on touch, without opening, selecting or scrolling instead",
+			"journeys": ["sidebar-move"],
+			"globs": [
+				"frontend/tests/journeys/sidebar-move.journey.mjs",
+				"frontend/src/lib/components/layout/Sidebar.svelte",
+				"frontend/src/lib/components/layout/SessionCard*",
+				"frontend/src/lib/components/layout/sidebar/chat-order*",
+				"frontend/src/lib/components/layout/sidebar/lanes*",
+				"frontend/src/lib/components/layout/sidebar/row-move*",
+				"frontend/src/lib/stores/sidebar-chat-places*"
+			]
+		},
+		{
 			"why": "what a sidebar row says is true: one row's failed change undoes only that change, a failed turn reads Failed on every producer, a project is listed once in the Filter",
 			"journeys": ["sidebar-truth"],
 			"globs": [
