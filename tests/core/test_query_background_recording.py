@@ -559,6 +559,9 @@ class _TurnContextAdapter:
     def set_turn_person_entered(self, entered):
         self._calls.append(("set_turn_person_entered", entered))
 
+    def set_rules_profile(self, profile_id):
+        self._calls.append(("set_rules_profile", profile_id))
+
     def set_owner_receipt(self, receipt):
         self._calls.append(("set_owner_receipt", receipt))
 
@@ -570,6 +573,7 @@ _TURN_CONTEXT_OPTIONS = SimpleNamespace(
     aih_background_task_completions=[{"task_id": "t1"}],
     aih_turn_source="wakeup",
     aih_turn_person_entered=True,
+    aih_profile_id="agent-2",
     aih_owner_receipt={"id": "r1"},
     aih_emergency_compaction=1,
 )
@@ -584,6 +588,7 @@ async def test_apply_turn_context_hands_every_value_over_in_order(async_prepare)
         ("prepare_background_completions", [{"task_id": "t1"}]),
         ("set_turn_source", "wakeup"),
         ("set_turn_person_entered", True),
+        ("set_rules_profile", "agent-2"),
         ("set_owner_receipt", {"id": "r1"}),
         ("set_emergency_compaction", True),
     ]
@@ -598,5 +603,6 @@ async def test_apply_turn_context_skips_missing_setters_and_options():
         ("prepare_background_completions", None),
         ("set_turn_source", None),
         ("set_turn_person_entered", None),
+        ("set_rules_profile", None),
         ("set_emergency_compaction", False),
     ]

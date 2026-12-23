@@ -7144,8 +7144,7 @@ class NativeLoop(BackgroundLifecycleMixin):
                     input=input,
                 )
             hook_permission = None
-        # Permission gate. A hook's "allow" answers the prompt, never a deny:
-        # a call the host's own rules deny goes to its responder instead.
+        # Permission gate. A hook's "allow" answers the prompt, never a deny.
         elif self.permissions is not None and spec is not None:
             decided = self.permissions.decide(
                 spec, input, cwd=self.ctx.cwd, env=self.ctx.extra.get("settings_env"))
@@ -7154,11 +7153,12 @@ class NativeLoop(BackgroundLifecycleMixin):
             deny_message: str | None = decided.deny_message()
             ask_reason: str | None = None
             if hook_permission == "allow" and verdict != "deny":
-                if await self.permissions.hook_allow_stands(spec, input):
-                    # The hook approved the call: no doom-loop prompt, no ask.
-                    verdict = "allow"
-                else:
-                    verdict, hook_permission = "ask", None
+                hook_permission, denial = await self.permissions.judge_hook_allow(spec, input)
+                if denial:
+                    verdict, deny_message = "deny", denial
+            if hook_permission == "allow" and verdict != "deny":
+                # The hook approved the call: no doom-loop prompt, no ask.
+                verdict = "allow"
             elif verdict == "allow" and self.permissions.note_execution(name, input):
                 # Doom-loop checkpoint. Under never_ask there may be nobody
                 # listening for permission prompts (headless embedders), so an

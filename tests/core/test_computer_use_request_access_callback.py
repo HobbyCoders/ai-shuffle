@@ -140,24 +140,3 @@ async def test_other_computer_use_actions_record_nothing(tmp_path):
     await callback("mcp__computer-use__left_click", {"coordinate": [1, 1]},
                    SimpleNamespace(tool_use_id="t", agent_id=None))
     assert not access.consume_request_approval(SID)
-
-
-async def test_a_saved_deny_leaves_a_hook_approved_first_use_to_a_person(tmp_path):
-    """The Deny takes the hook's allow away; it does not answer a prompt that
-    skips saved rules."""
-    from app.core.provider.harness_adapter import HarnessAdapter
-    from app.core.provider.types import SessionOptions
-
-    adapter = HarnessAdapter()
-    adapter._options = SessionOptions(model="m", permission_mode="default")
-    adapter._saved_rule_decision = AsyncMock(return_value="deny")
-    gate = adapter._build_permissions(adapter._options)
-    data = {"apps": ["Notepad"]}
-    assert not await gate.hook_allow_stands(SimpleNamespace(name=TOOL), data)
-
-    callback = await _callback(tmp_path, "default")
-    prompt = AsyncMock(return_value=PermissionResultAllow())
-    with patch("app.core.provider_agent_approvals.route_permission", new=prompt):
-        result = await callback(TOOL, data, SimpleNamespace(tool_use_id="t", agent_id=None))
-    assert type(result).__name__ == "PermissionResultAllow"
-    assert prompt.await_args.args[0]["skip_saved_rules"] is True
