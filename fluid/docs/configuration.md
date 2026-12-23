@@ -965,7 +965,10 @@ Three things keep a cell's output honest:
   every print (a loop printing hundreds of lines), the cell instead shows its
   first and last lines whole with one `…[N lines cut, M chars]…` marker between
   them. A cut cell's whole stdout is also written to a spill file
-  (see "Spill files" below) and the result names it. The cap is stated in
+  (see "Spill files" below) and the result names it. When the part left out has
+  a line that looks like a failure, the result says so and gives the number of
+  the first such line in the file; what Bash had already cut before the cell
+  received it is not covered. The cap is stated in
   `run_python`'s own description.
 - **Committed-call manifest.** A tool error aborts the whole cell, so a cell
   that edited three files before failing would otherwise show only a traceback.

@@ -58,6 +58,7 @@ _STDOUT_CAP = truncate.DEFAULT_STDOUT_CAP
 # ("" otherwise), held to truncate.FULL_STDOUT_MAX, and its true length; sent
 # once on the done frame, then cleared.
 _FULL_STDOUT = ["", 0]
+_FAILURE_LINE = [0]  # that cell's truncate.failure_line, sent with it
 # The last failed cell's error for the host, sent once on the done frame:
 # the whole text when the model-facing ``error`` was clipped or cut ("" when
 # not; held to truncate.FULL_STDOUT_MAX), and a one-line "Type: message"
@@ -1083,7 +1084,9 @@ def _finish_stdout(buf: "_SegmentedStdout") -> str:
         whole = "".join(segments) if truncated else ""
         _FULL_STDOUT[:] = [truncate.bounded_full_stdout(whole) if truncated else "", len(whole)]
         refs = _cell_refs(truncated)
-        out = truncate.fair_share_stdout(segments, _STDOUT_CAP, refs=refs)
+        cuts = []
+        out = truncate.fair_share_stdout(segments, _STDOUT_CAP, refs=refs, cuts=cuts)
+        _FAILURE_LINE[0] = truncate.failure_line(whole, cuts, _FULL_STDOUT[0])
         if not truncated:
             # A truncated cell's notice already names the handles; an untruncated
             # one said nothing at all, which is how a model ends up guessing which
@@ -1479,6 +1482,7 @@ def _dispatch(kind, frame: dict) -> dict:
             if full:
                 done["stdout_full"] = full
                 done["stdout_total"] = total
+                done["stdout_failure_line"] = _FAILURE_LINE[0]
             (error_full, summary), _FULL_ERROR[:] = _FULL_ERROR, ["", ""]
             if error_full:
                 done["error_full"] = error_full
