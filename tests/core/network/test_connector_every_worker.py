@@ -3,6 +3,8 @@
 Same real routes, sync apply, reconcile and ``ConnectorManager`` as
 ``test_connector_routes_owner``; only the platform client is a stand-in.
 """
+import json
+
 import pytest
 
 from app.api import connectors as connectors_api
@@ -147,3 +149,70 @@ async def test_the_agent_tools_are_offered_on_both_workers(net, monkeypatch):  #
         with worker.active():
             names = {t.name for t in connector_gateway_sdk.build_gateway_tools("chat-1")}
         assert {"gmail_actions", "gmail_invoke"} <= names
+
+
+async def test_two_accounts_are_never_mixed_up(net, monkeypatch):  # noqa: F811
+    """Each worker signed in to its own mailbox; now both run on both. The one
+    that started first must not be the one a chat silently reads or writes."""
+    from app.core.connectors.base import ConnectorStatus
+    from app.core.connectors.gmail import GmailConnector
+    from app.mcp import connector_gateway_sdk
+
+    a, b, _low, _high, managers, scheduled = net
+
+    async def connect(self):
+        self._status = ConnectorStatus.CONNECTED
+        return True
+
+    async def execute(self, action_id, params, context=None):
+        return {"success": True, "mailbox": self.config["email_address"]}
+
+    monkeypatch.setattr(GmailConnector, "connect", connect)
+    monkeypatch.setattr(GmailConnector, "execute_action", execute)
+    monkeypatch.setattr(manager_mod, "get_connector_class", lambda kind: GmailConnector)
+    ids = {}
+    for worker, other, name in ((a, b, "Personal"), (b, a, "Work")):
+        with worker.active():
+            config = {**CONFIGS["gmail"], "email_address": f"{name.lower()}@example.com"}
+            created = await connectors_api.create_connector_endpoint(
+                ConnectorCreate(name=name, type="gmail", config=config, events=[]), "owner")
+            ids[name] = created["id"]
+            await connectors_api.activate_connector(created["id"], "owner")
+        _sync(worker, other)
+        await _drain(scheduled)
+
+    with a.active():
+        invoke = next(t for t in connector_gateway_sdk.build_gateway_tools("chat-1") if t.name == "gmail_invoke")
+
+        async def ask(**account):
+            return json.loads((await invoke.handler({"action": "get_profile", **account}))["content"][0]["text"])
+
+        for _ in range(2):  # before and after a restart changes the running order
+            unnamed = await ask()
+            assert not unnamed["success"]
+            assert {row["id"]: row["name"] for row in unnamed["accounts"]} == {v: k for k, v in ids.items()}
+            assert (await ask(account="personal"))["mailbox"] == "personal@example.com"
+            assert (await ask(account=ids["Work"]))["mailbox"] == "work@example.com"
+            assert (await ask(account="Work@Example.com"))["mailbox"] == "work@example.com"
+            assert not (await ask(account="someone else"))["success"]
+            await connectors_api.restart_connector(ids["Personal"], "owner")
+
+        await connectors_api.deactivate_connector(ids["Work"], "owner")
+        assert (await ask())["mailbox"] == "personal@example.com"  # one account: nothing to choose
+        assert not (await ask(account="work"))["success"]
+
+
+async def test_restart_does_not_bring_back_a_login_that_is_off(net):  # noqa: F811
+    from fastapi import HTTPException
+
+    a, b, _low, _high, managers, scheduled = net
+    cid = await _signed_in("gmail", b, a, scheduled)
+    with b.active():
+        await connectors_api.deactivate_connector(cid, "owner")
+    _sync(b, a)
+    await _drain(scheduled)
+    for worker in (a, b):
+        with worker.active(), pytest.raises(HTTPException) as refused:
+            await connectors_api.restart_connector(cid, "owner")
+        assert refused.value.status_code == 409
+        assert managers[worker.name].get_running_instance(cid) is None

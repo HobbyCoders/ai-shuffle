@@ -81,7 +81,7 @@ You can also enter a client ID, client secret and refresh token yourself under *
 
 ## What your agent can do
 
-While Gmail is on, every chat can use it. See [How AI actions work](/docs/connectors#how-ai-actions-work).
+While Gmail is on, every chat can use it. See [How AI actions work](/docs/connectors#how-ai-actions-work). With more than one account connected, tell your agent which one to use; it has to pick one before it can read or send.
 
 - **Write:** send, reply in the same thread and save drafts. Email is sent as plain text.
 - **Read:** search with Gmail search terms such as `from:alice is:unread newer_than:7d`, and read whole messages.

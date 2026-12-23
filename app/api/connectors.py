@@ -534,6 +534,11 @@ async def restart_connector(connector_id: str, token: str = Depends(require_admi
         if not connector:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Connector not found: {connector_id}")
 
+        # Starting it here would run an account the owner switched off.
+        if not connector.get("is_active"):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                                detail="This connector is off. Turn it on instead of restarting it.")
+
         # Only restart the live client here if this worker runs the connector.
         # Otherwise do nothing locally and report who runs it: a restart changes
         # no synced field, so it is made on that worker.

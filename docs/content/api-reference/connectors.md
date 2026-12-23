@@ -252,7 +252,7 @@ Stop and disable the connector. `409` while an enabled automation uses it.
 
 ### POST /api/v1/connectors/{connector_id}/restart
 
-Restart the connector (deactivate then activate).
+Restart a running connector: stop its client and start it again. Returns `409` if the connector is off.
 
 **Auth:** Owner only
 
