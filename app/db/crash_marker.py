@@ -66,7 +66,7 @@ def check(conn: Any) -> None:
     """
     if not isinstance(conn, psycopg2.extensions.connection):  # unit-test doubles
         return
-    with conn.cursor() as cur:
+    with conn.cursor(cursor_factory=psycopg2.extensions.cursor) as cur:  # whatever rows the caller reads
         cur.execute("SELECT to_regclass('crash_marker')")
         if cur.fetchone()[0] is not None:
             # A second connection waits here until the first one's update commits.
