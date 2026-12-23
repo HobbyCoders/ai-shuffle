@@ -499,6 +499,8 @@ def _log_tail(command: str, cwd: Optional[str]) -> str:
     monitor can know without guessing, so that is all this reads — the LAST one
     named (the command's own final sink) that exists and is readable.
     """
+    from fluid.codemode.truncate import CUT_WINDOW, safe_start
+
     targets = _redirect_targets(command)
     for path in reversed(targets):
         candidate = path if os.path.isabs(path) else os.path.join(cwd or "", path)
@@ -506,13 +508,17 @@ def _log_tail(command: str, cwd: Optional[str]) -> str:
             if not os.path.isfile(candidate):
                 continue
             size = os.path.getsize(candidate)
+            edge = max(0, size - _LOG_TAIL_BYTES)
             with open(candidate, "rb") as fh:
-                if size > _LOG_TAIL_BYTES:
-                    fh.seek(size - _LOG_TAIL_BYTES)
-                raw = fh.read()
+                fh.seek(max(0, edge - CUT_WINDOW))
+                before = fh.read(edge - fh.tell()).decode("utf-8", errors="replace")
+                raw = fh.read().decode("utf-8", errors="replace")
         except OSError:
             continue
-        text = _strip_ansi(raw.decode("utf-8", errors="replace")).strip()
+        text, joined = _strip_ansi(raw), _strip_ansi(before + raw)
+        start = len(joined) - len(text)
+        moved = safe_start(joined, start)
+        text = (text if moved == start else joined[moved:]).strip()
         if not text:
             continue
         prefix = "" if size <= _LOG_TAIL_BYTES else "... [earlier lines omitted] ...\n"

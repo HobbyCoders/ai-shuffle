@@ -23,8 +23,9 @@ from fluid.tools.builtins import grep, read
 from fluid.tools.registry import ToolCtx
 from fluid.tools.spill import cut
 
-from app.core import monitor_spawn, scrub
+from app.core import coordinator_files, monitor_spawn, scrub
 from app.core.attachment_read import read_attachment
+from app.core.query_streaming import truncate_large_payload
 from app.core.scrub import scrub_url_credentials_text
 from app.mcp import builtin_tools
 
@@ -69,6 +70,7 @@ CUTS = {
     "grep_line": grep._clip,
     "monitor": lambda t: monitor_spawn._summarize([t], budget=2000),
     "app_logs": lambda t: builtin_tools._clip(t, 2000),
+    "display": truncate_large_payload,
 }
 
 
@@ -152,6 +154,47 @@ async def test_a_long_line_in_a_read_file_is_scrubbed(tmp_path):
         for shown in (read._read_text(path, 1, None)[0], attached.text):
             assert "[line truncated]" in shown and "2\tnext" in shown
             assert _leftover(shown, "ExampleCase") == ""
+
+
+def test_a_long_line_found_by_a_project_search_is_scrubbed(tmp_path, monkeypatch):
+    monkeypatch.setattr(coordinator_files, "authorized_path", lambda raw: (tmp_path, tmp_path))
+    for lead in range(1973, 2002):
+        (tmp_path / "config.txt").write_text("q" * lead + " pg://bob:ExampleCase@db/app\n", encoding="utf-8")
+        shown = coordinator_files._search("Grep", {"pattern": "qqq"}).text
+        assert "config.txt:1:qqq" in shown
+        assert _leftover(shown, "ExampleCase") == ""
+
+
+def _log_summary(tmp_path, content: bytes) -> str:
+    (tmp_path / "run.log").write_bytes(content)
+    return monitor_spawn.settle_monitor_task(
+        exit_code=0, lines=[], command="run > run.log", cwd=str(tmp_path),
+        session_id=None, task_id="t", serves=False,
+    )[1]
+
+
+@pytest.mark.parametrize("password", [*PASSWORDS.values(), "Ex\x1b[1mamp\x1b[0mle", "Exéé€mple"],
+                         ids=[*PASSWORDS, "colored", "multi_byte"])
+@pytest.mark.parametrize("user", ["bob", ""])
+def test_the_end_of_a_command_log_is_scrubbed(tmp_path, user, password):
+    url = f" pg://{user}:{password}@db/app ".encode()
+    for inside in range(len(url) + 1):
+        tail = url[inside:] + b"s" * (monitor_spawn._LOG_TAIL_BYTES - len(url) + inside)
+        shown = _log_summary(tmp_path, b"q" * 9000 + url[:inside] + tail)
+        assert "earlier lines omitted" in shown and shown.endswith("sss")
+        assert _leftover(shown, re.sub(r"\x1b\[\d*m", "", password)) == "", inside
+
+
+def test_the_end_of_an_ordinary_command_log_is_shown_as_before(tmp_path):
+    size = monitor_spawn._LOG_TAIL_BYTES
+    url = "pg://bob:ExampleCase@db/app"
+    for text in ("é€😀" * 900, "row 1\n" * 900, "x" * 9000, f"{'row 1 ' * 900}{url} ", "short", f"{url}\n"):
+        for pad in range(12):
+            raw = text.encode() + b"s" * pad
+            before = raw[-size:].decode("utf-8", errors="replace").strip()
+            prefix = "... [earlier lines omitted] ...\n" if len(raw) > size else ""
+            shown = _log_summary(tmp_path, raw)
+            assert shown == f"(no buffered output; tail of run.log)\n{prefix}{before}"
 
 
 # ── what stays exactly as it was ─────────────────────────────────────────────

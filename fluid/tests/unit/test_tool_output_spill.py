@@ -87,6 +87,32 @@ def test_over_the_cap_spills_the_full_text_and_names_it(tmp_path) -> None:
     assert spill.session_stats(ctx)["spilled"] == {"Bash": 1}
 
 
+def test_the_cut_range_includes_a_line_whose_start_was_cut(tmp_path) -> None:
+    ctx = _ctx(tmp_path)
+    url = "pg://bob:ExampleCase@db/app"
+    rows = "".join(f"row {i:04d}\n" for i in range(1, 501))
+    corrected = 0
+    for end in ("\n", ""):
+        for pad in range(1290, 1345):
+            text = rows + "q" * 500 + f" {url} " + "s" * pad + end
+            out = spill.cut(text, 2_000, ctx=ctx, tool="Bash")
+            first, last, total = map(int, re.search(r"cut lines (\d+)-(\d+) of (\d+)", out).groups())
+            tail = out.partition("] ...\n")[2]
+            assert total == 501
+            assert out.startswith("row 0001\n") and f"row {first - 1:04d}\n..." in out
+            if tail.startswith("@db/app") and len(tail) < 2_000 - 666:  # moved
+                assert last == 501
+                corrected += 1
+            else:  # any other tail keeps the number it always had
+                assert last == 500
+    assert corrected
+    # One line that begins in the head and ends in the tail is the whole range.
+    text = "q" * 5_000 + f" {url} " + "s" * 1_320
+    out = spill.cut(text, 2_000, ctx=ctx, tool="Bash")
+    assert out.partition("] ...\n")[2].startswith("@db/app")
+    assert "[cut lines 1-1 of 1, " in out
+
+
 def test_same_output_maps_to_the_same_file(tmp_path) -> None:
     ctx = _ctx(tmp_path)
     text = "x" * 50_000
