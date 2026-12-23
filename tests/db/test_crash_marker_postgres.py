@@ -7,8 +7,8 @@ import psycopg2
 import pytest
 
 from app.api.events import _resume_check
-from app.db import base, session_events
-from app.db.schema_postgres import create_postgres_schema
+from app.db import base, crash_marker, session_events
+from app.db.database import init_database
 from tests.db import schema_lifecycle_helpers as lifecycle
 
 SID = "crash-marker"
@@ -53,14 +53,39 @@ def crash(cluster):
     pytest.fail("PostgreSQL did not come back")
 
 
+def token():
+    with base.get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT rewrite_token FROM session_event_counters WHERE session_id = 'before'")
+        return cur.fetchone()["rewrite_token"]
+
+
+def test_an_older_database_opens_migrates_and_keeps_its_readers(cluster, monkeypatch):
+    """Runs first: the counters as every release before the rewrite token left them."""
+    raw = lifecycle.pg_connect(cluster)
+    with raw:
+        raw.cursor().execute("CREATE TABLE session_event_counters "
+                             "(session_id TEXT PRIMARY KEY, next_seq BIGINT NOT NULL DEFAULT 0)")
+        raw.cursor().execute("INSERT INTO session_event_counters VALUES ('before', 7)")
+    raw.close()
+    pool = open_pool(cluster, monkeypatch)
+    try:
+        init_database()
+        for _ in range(2):  # every start runs it
+            with base.get_db() as conn:
+                crash_marker.install(conn)
+            pool.closeall()
+            pool = open_pool(cluster, monkeypatch)
+        assert token() is None, "nothing was lost, so nobody reloads"
+    finally:
+        pool.closeall()
+
+
 def test_a_reader_reloads_when_a_crash_took_back_what_it_was_shown(cluster, monkeypatch):
     pool = open_pool(cluster, monkeypatch)
     try:
         with base.get_db() as conn:
-            create_postgres_schema(conn.cursor())
             conn.cursor().execute("INSERT INTO sessions(id) VALUES (%s)", (SID,))
-        pool.closeall()
-        pool = open_pool(cluster, monkeypatch)  # the first connection that finds a schema
         append("kept")
         with base.get_db() as conn:  # an ordinary commit saves everything before it
             conn.cursor().execute("UPDATE sessions SET title = 'x' WHERE id = %s", (SID,))
@@ -80,6 +105,19 @@ def test_a_reader_reloads_when_a_crash_took_back_what_it_was_shown(cluster, monk
         pool.closeall()
         pool = open_pool(cluster, monkeypatch)
         assert _resume_check(SID, shown, current) == (current, None), "one reload is enough"
+    finally:
+        pool.closeall()
+
+
+def test_a_tool_call_survives_a_crash_right_after_it(cluster, monkeypatch):
+    pool = open_pool(cluster, monkeypatch)
+    try:
+        append("before it")
+        kept = session_events.append_events(SID, [{"type": "tool.use", "payload": {"id": "t"}}])[-1]
+        crash(cluster)
+        pool.closeall()
+        pool = open_pool(cluster, monkeypatch)
+        assert append("after") == kept + 1
     finally:
         pool.closeall()
 
