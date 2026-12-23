@@ -45,30 +45,35 @@
 	);
 	let disposed = false;
 	let lastRead = 0;
+	/** The newest read or key change; an older read's answer is dropped. */
+	let latest = 0;
 	let reread: ReturnType<typeof setTimeout> | undefined;
 
 	async function refresh() {
+		const mine = ++latest;
 		lastRead = Date.now();
-		const value = await getProviderBalance(providerId);
-		if (disposed) return;
+		let value: ProviderBalance;
+		try {
+			value = await getProviderBalance(providerId);
+		} catch (e) {
+			if (!disposed && mine === latest) error = getErrorMessage(e);
+			return;
+		}
+		if (disposed || mine !== latest) return;
 		now = Date.now();
 		status = value;
 		error = '';
 		clearTimeout(reread);
-		if (value.refreshing) reread = setTimeout(load, 1000);
-	}
-
-	function load() {
-		refresh().catch((e) => { if (!disposed) error = getErrorMessage(e); });
+		if (value.refreshing) reread = setTimeout(refresh, 1000);
 	}
 
 	function tick() {
 		now = Date.now();
-		if (status?.configured && !reading && !refused && !busy && !document.hidden && now - lastRead >= REREAD_MS) load();
+		if (status?.configured && !reading && !refused && !busy && !document.hidden && now - lastRead >= REREAD_MS) void refresh();
 	}
 
 	onMount(() => {
-		load();
+		void refresh();
 		const clock = setInterval(tick, 10_000);
 		return () => { disposed = true; clearInterval(clock); clearTimeout(reread); };
 	});
@@ -77,6 +82,8 @@
 		if (busy || access.readOnly) return;
 		busy = true;
 		error = '';
+		latest++; // A read already on its way describes the previous key.
+		clearTimeout(reread);
 		try {
 			status = await request();
 			await refresh();
@@ -88,15 +95,16 @@
 		}
 	}
 
+	/** Answers at once, so the row clears the write-only key on dispatch, even if the save then fails. */
 	async function save(key: string) {
-		await change(() => saveProviderBalance(providerId, key));
-		return true; // Never keep the write-only key after dispatch, even on failure.
+		void change(() => saveProviderBalance(providerId, key));
+		return true;
 	}
 </script>
 
 <RowGroup title="Balance">
 	{#snippet actions()}
-		<button type="button" class="st-btn icon ghost sm" aria-label="Refresh balance" title="Refresh balance" disabled={busy} onclick={load}>
+		<button type="button" class="st-btn icon ghost sm" aria-label="Refresh balance" title="Refresh balance" disabled={busy} onclick={refresh}>
 			<RefreshCw />
 		</button>
 	{/snippet}

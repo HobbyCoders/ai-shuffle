@@ -39,6 +39,32 @@ it('a refused save clears the typed management key and says why', async () => {
  expect((await screen.findByRole('alert')).textContent).toBe('Enter a key without whitespace');
  await waitFor(() => expect(input.value).toBe(''));
 });
+it('clears the management key as it is sent, before the save answers', async () => {
+ mocks.get.mockResolvedValue({ ...status, configured: false, credits: null });
+ mocks.save.mockReturnValue(new Promise(() => {}));
+ render(ProviderBalance, { providerId: 'p1' });
+ const input = await screen.findByLabelText('Management key') as HTMLInputElement;
+ await fireEvent.input(input, { target: { value: 'management-test-only' } });
+ await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+ expect(mocks.save).toHaveBeenCalledWith('p1', 'management-test-only');
+ await waitFor(() => expect(input.value).toBe(''));
+});
+it.each(['answers', 'fails'])('a read sent before the key was saved changes nothing when it %s late', async (how) => {
+ let late!: { resolve: (v: unknown) => void; reject: (e: Error) => void };
+ const none = { ...status, configured: false, credits: null };
+ mocks.get.mockResolvedValueOnce(none).mockReturnValueOnce(new Promise((resolve, reject) => { late = { resolve, reject }; })).mockResolvedValue(status);
+ mocks.save.mockResolvedValue(status);
+ render(ProviderBalance, { providerId: 'p1' });
+ const input = await screen.findByLabelText('Management key');
+ await fireEvent.click(screen.getByRole('button', { name: 'Refresh balance' }));
+ await fireEvent.input(input, { target: { value: 'management-test-only' } });
+ await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+ await screen.findByText('$12.34');
+ if (how === 'answers') late.resolve(none); else late.reject(new Error('Late failure'));
+ await new Promise((r) => setTimeout(r, 0));
+ expect(screen.getByText('$12.34')).toBeTruthy();
+ expect(screen.queryByText('Late failure')).toBeNull();
+});
 it('refused xAI management access hides the stale amount and asks for a replacement key', async () => {
  mocks.get.mockResolvedValue({ ...status, credits: null, needs_reauth: true, status: 'unavailable' });
  render(ProviderBalance, { providerId: 'p1' });
