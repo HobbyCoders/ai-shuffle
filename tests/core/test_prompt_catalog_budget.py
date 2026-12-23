@@ -6,7 +6,7 @@ from scripts.measure_prompt_catalog import compile_fixture
 
 
 @pytest.mark.parametrize("native,model,project_max,scratch_max", [
-    (True, "gpt-6-luna", 39500, 39150),
+    (True, "gpt-6-luna", 38700, 38350),
     (False, "claude-haiku-4-5", 15950, 15600),
 ])
 def test_profile_cost_and_scope(native, model, project_max, scratch_max):
@@ -73,16 +73,16 @@ def test_vault_guidance_has_one_owner(native):
 # sends; each ceiling is the measured size plus a small allowance for text that
 # varies by install. A description that grows past one is a cost every request
 # (eager/loaded tiers) or every load (deferred docs) pays: trim, don't raise.
-NATIVE_EAGER_TOOLS_BUDGET = 20_900  # measured 20,452; was 25,750
-DELEGATED_LOADED_TOOLS_BUDGET = 6_000  # measured 5,815 JSON chars; was 7,141
+NATIVE_EAGER_TOOLS_BUDGET = 20_150  # measured 19,802; was 20,593
+DELEGATED_LOADED_TOOLS_BUDGET = 5_900  # measured 5,714 JSON chars; was 5,815
 # Native rendered docs of the descriptions this diet shortened; was 30,512 total.
 DEFERRED_DOC_BUDGETS = {
-    "mcp__chat-access__RequestChatAccess": 4_550,
-    "mcp__chat-access__ChatHttpRequest": 1_550,
-    "StartSession": 3_250, "Swarm": 2_450, "SendMessage": 2_150,
-    "MessageSession": 1_650, "ListSessions": 1_450, "SessionSearch": 1_550,
-    "SessionView": 1_620, "Ledger": 1_280,
-    "mcp__builtins__GetAppErrors": 1_850, "mcp__builtins__GetAppLogs": 1_720,
+    "mcp__chat-access__RequestChatAccess": 4_190,
+    "mcp__chat-access__ChatHttpRequest": 1_500,
+    "StartSession": 3_200, "Swarm": 2_300, "SendMessage": 1_980,
+    "MessageSession": 1_580, "ListSessions": 1_360, "SessionSearch": 1_450,
+    "SessionView": 1_390, "Ledger": 1_280,
+    "mcp__builtins__GetAppErrors": 1_650, "mcp__builtins__GetAppLogs": 1_550,
 }
 
 
@@ -151,7 +151,8 @@ TOOL_RULE_PHRASES = {
     "MessageSession": ("verified-delegation rules", "no parallel recipient turn starts",
                        "next eligible normal steering boundary", "pinned Agent cannot receive peer messages",
                        "Use a stable request_id for this message and reuse it on retries"),
-    "ListSessions": ("return to Active on their own",),
+    "ListSessions": ("Snoozed chats (snoozed_until) return to Active on their own",
+                     "'settled' omits them"),
     "RequestChatAccess": (
         "never private connection details",
         "machine hints use only host/port/username",
@@ -202,6 +203,17 @@ TOOL_RULE_PHRASES = {
     ("Grep", "native"): ("Always prefer it over grep/rg through Bash",),
     ("Write", "native"): ("do not leave the content only in reasoning",),
     "Glob": ("an error naming the construct",),
+    "Edit": ("A uniform indentation offset or copied line-number prefix is corrected and reported",
+             "other mismatches fail with a diagnostic"),
+    "Plan": ("1-64 letters, digits, _ or -, starting with a letter or digit",
+             "required when blocked", "last 64 receipts"),
+    "WebFetch": ("the first fetch to a new domain may ask the user",
+                 "an always-allow covers that domain for the session"),
+    "WebSearch": ("the query goes to DuckDuckGo",),
+    "CreateWatch": ("A duty stays on this worker", "A watch has no budget of its own"),
+    "DeployStatus": ("source_checkouts are this worker's local checkouts",
+                     "with the TARGET worker's runtime revision"),
+    "TaskOutput": ("full=true (the whole buffer)",),
     "Ledger": ("(section + text)",),
     "GetAppErrors": ("url and status_code when available",
                      "`truncated` flags clipped traces or omitted entries",
@@ -230,4 +242,4 @@ def test_shortened_tool_descriptions_keep_their_rules(native):
             assert phrase in texts[name], (leg, name, phrase)
     # Both legs send most of these; a fixture change that silently drops
     # them would otherwise pass this test by checking nothing.
-    assert checked >= (18 if native else 14), checked
+    assert checked >= (26 if native else 18), checked

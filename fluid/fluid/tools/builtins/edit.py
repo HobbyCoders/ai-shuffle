@@ -47,22 +47,21 @@ def describe(tools: frozenset[str] | None = None) -> str:
     verify_clause = (
         f"- After a successful Edit, {NO_VERIFY_READBACK}"
         if has("Read")
-        else "- A successful Edit is confirmed by its result; a failed match "
-        "would have returned an error instead."
+        else "- A failed match returns an error; no error means it landed."
     )
     return (
         "Exact string replacement in an existing file; when you say you will "
         "edit file content, invoke Edit immediately.\n"
         + read_gate +
         "- old_string must match byte-for-byte (indentation, line breaks)"
-        + prefix_clause + ", and be unique unless replace_all=true. Keep it "
-        "minimal: the changed lines plus enough context to be unique.\n"
+        + prefix_clause + ", and be unique unless replace_all=true: the changed "
+        "lines plus just enough context.\n"
         "- A uniform indentation offset or copied line-number prefix is "
         "corrected and reported; other mismatches fail with a diagnostic.\n"
         "- In code mode a triple-quoted old_string must start at column 0; the "
         "cell's indentation and the newline before the closing quotes count.\n"
         "- A .py edit that would stop the file parsing is rejected, the file "
-        "untouched, the error naming the line.\n"
+        "untouched.\n"
         + verify_clause
     )
 
@@ -72,21 +71,12 @@ SPEC = ToolSpec(
     input_schema={
         "type": "object",
         "properties": {
-            "file_path": {
-                "type": "string",
-                "description": "Absolute or cwd-relative path.",
-            },
-            "old_string": {
-                "type": "string",
-                "description": "The exact existing text to replace.",
-            },
-            "new_string": {
-                "type": "string",
-                "description": "The replacement text (must differ from old_string).",
-            },
+            "file_path": {"type": "string", "description": "Absolute or cwd-relative path."},
+            "old_string": {"type": "string", "description": "The exact existing text to replace."},
+            "new_string": {"type": "string", "description": "The replacement text (must differ)."},
             "replace_all": {
                 "type": "boolean",
-                "description": "Replace every occurrence (default false).",
+                "description": "Replace every match (default false).",
             },
         },
         "required": ["file_path", "old_string", "new_string"],

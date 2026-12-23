@@ -83,12 +83,10 @@ def describe(tools: frozenset[str] | None = None) -> str:
     # Bash's description routes cat/head/tail here.
     return (
         f"Read a file. {line_prefix}.\n"
-        f"- Defaults to {DEFAULT_LINE_LIMIT} lines from line 1. Page cap: {MAX_TEXT_CHARS:,} characters. "
-        "Use offset/limit; the marker gives the next offset. "
+        f"- A page ends at `limit` or {MAX_TEXT_CHARS:,} characters; the marker gives the next offset. "
         f"Lines over {MAX_LINE_CHARS} characters are marked and cut.\n"
         f"- Shows png/jpg/gif/webp. Crop or downscale above {MAX_IMAGE_BYTES:,} bytes.\n"
-        "- Audio/video clips: timed frames and/or sound where supported.\n"
-        "- Reports missing paths and unsupported binaries."
+        "- Audio/video clips: timed frames and/or sound where supported."
     )
 
 SPEC = ToolSpec(
@@ -100,11 +98,11 @@ SPEC = ToolSpec(
             "file_path": {"type": "string", "description": "Absolute or cwd-relative path."},
             "offset": {
                 "type": "integer",
-                "description": "1-based line number to start reading from (default 1).",
+                "description": "First line, 1-based (default 1).",
             },
             "limit": {
                 "type": "integer",
-                "description": f"Maximum lines to return (default {DEFAULT_LINE_LIMIT}).",
+                "description": f"Maximum lines (default {DEFAULT_LINE_LIMIT}).",
             },
             "start_seconds": {"type": "number", "description": "Clip start (default 0)."},
             "duration_seconds": {"type": "number", "description": "Clip length (default/max 12)."},

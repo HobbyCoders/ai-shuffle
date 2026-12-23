@@ -28,29 +28,24 @@ def describe(tools: frozenset[str] | None = None) -> str:
     """ListAgents' description, specialized to the session's tool surface."""
     has = (lambda name: tools is None or name in tools)
     send_route = (
-        " Send to one with SendMessage, using the row's name as `to` — a "
+        " Send to one with SendMessage, using the row's name as `to`; a "
         "finished agent is reachable too, and a message resumes it."
         if has("SendMessage")
         else ""
     )
     spawn_route = (
-        " Agents appear here once Task starts them; a roster with nothing but "
-        "`main` in it means nothing has been delegated yet."
+        " Agents appear here once Task starts them; only `main` means nothing "
+        "has been delegated yet."
         if has("Task")
         else ""
     )
     return (
-        "List the agents this session can reach: the subagents it started and "
-        "the parent conversation, with what each is working on and whether it "
-        "is running right now." + send_route + "\n"
-        "\n"
-        "Each row leads with the agent's `name [ref]`. The NAME is the "
-        "address — send the bare name, and append the ` [ref]` only when two "
-        "rows share a name or an error asks you to disambiguate." + spawn_route + "\n"
-        "\n"
-        "This is a snapshot, not a subscription. A running agent's completion "
-        "is pushed to you in a later turn; never call this in a loop to watch "
-        "for it."
+        "List the agents this session can reach, the subagents it started and "
+        "the parent conversation, with what each is working on and whether it is "
+        "running right now." + send_route + " Each row leads with `name [ref]`: the "
+        "NAME is the address; add ` [ref]` only when two rows share a name or an "
+        "error asks for it." + spawn_route + " This is a snapshot: a running agent's completion is "
+        "pushed to you in a later turn, so never call this in a loop to watch for it."
     )
 
 
@@ -62,10 +57,7 @@ SPEC = ToolSpec(
         "properties": {
             "running_only": {
                 "type": "boolean",
-                "description": (
-                    "List only agents still working (default false: finished "
-                    "ones are listed too, and can be messaged)."
-                ),
+                "description": "Only agents still working (default false: finished ones too).",
             },
         },
     },

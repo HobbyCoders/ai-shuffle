@@ -36,14 +36,12 @@ def _management_tool(name, action, description, *, filter_text=""):
         properties["all_settled"] = {"type": "boolean"}
         properties["scope"] = {"type": "string", "enum": ["project", "all"]}
     return (ToolSpec(name=name, discoverable=action != "archive", description=description + (
-        f" Pass exactly one of {selectors}. session_id changes one chat; session_ids changes up to "
-        f"{MAX_SESSIONS_PER_CALL} chats in one call (duplicates ignored). For a group, prefer one "
-        "session_ids call over one call per chat. " + filter_text +
+        f" Pass exactly one of {selectors}: session_ids takes up to {MAX_SESSIONS_PER_CALL} chats "
+        "(duplicates ignored); for a group, prefer one such call over one per chat. " + filter_text +
         "Use exact IDs from ListSessions (state='all' includes settled and remote chats); "
-        "the current chat ID is also allowed. Only same-owner top-level chats are accessible. "
-        "Hidden, voice and subagent chats are refused. Bulk calls check each chat on its own, so one refusal or failure does not stop "
-        "the rest, and return counts (changed, already_in_state, refused, failed) listing only "
-        "refused and failed chats with reasons. Repeating a call is safe. "
+        "the current chat ID is also allowed. Only same-owner top-level chats are accessible; "
+        "hidden, voice and subagent chats are refused. Bulk calls check each chat on its own and "
+        "return counts, listing only refused and failed chats with reasons. Repeating a call is safe. "
         "Use only when the user requests session organization."),
         input_schema={"type": "object", "properties": properties, "additionalProperties": False},
         risk="write", requires_extra=("session_orchestration",)), _handler(action))
@@ -76,8 +74,8 @@ MODEL_OVERRIDE_RULE = (
     "Only when this chat's user named the model for this work or saved owner "
     "model-routing memory directs it; otherwise omit. The host verifies chat/memory "
     "or asks the owner; a refusal starts nothing. Never invent ids or substitute after a refusal. "
-    "Native Claude: haiku, sonnet or opus only (no version pins, legacy ids or [1m]); "
-    "families select runtime aliases. Provider models: id or display name (case, spaces "
+    "Native Claude: haiku, sonnet or opus only (no version pins, legacy ids or [1m]). "
+    "Provider models: id or display name (case, spaces "
     "and dashes ignored); unknown names start nothing and return the real choices; an "
     "ambiguous name needs an exact model id. prov:<providerId>:<modelId> works; explicit "
     "providers stay scoped. A switch may cross providers for this start only. Remote "
@@ -129,26 +127,25 @@ SPECS = (
         "scope='all' for relevant cross-project work. state='active' (default) includes idle "
         "chats and, on the first page, the owner's chats on other online workers (worker, "
         "owner_device_id; MessageSession relays to them). state='settled' or 'all' is for sidebar "
-        "management and adds stopped chats, which are not messaging targets: message chats found "
-        "with state='active'. Snoozed chats (snoozed_until) return to Active on their own; "
-        "'settled' omits them, 'all' includes them. Follow next_offset "
-        "when present; an empty filtered page may have more. Settle or unsettle several chats in "
-        "one session_ids call. Follow MessageSession's peer-coordination rules."), input_schema={"type": "object", "properties": {
+        "management and adds stopped chats: message only chats found with state='active'. "
+        "Snoozed chats (snoozed_until) return to Active on their own; 'settled' omits them, "
+        "'all' includes them. Follow next_offset when present; an empty filtered page may have "
+        "more. Follow MessageSession's peer-coordination rules."), input_schema={"type": "object", "properties": {
             "scope": {"type": "string", "enum": ["project", "all"]},
             "state": {"type": "string", "enum": ["active", "settled", "all"]},
             "offset": {"type": "integer", "minimum": 0}}, "additionalProperties": False},
         risk="safe", requires_extra=("session_orchestration",)), _handler("list")),
     (ToolSpec(name="MessageSession", description=(
-        "Queue a clearly attributed peer message in an active top-level session from ListSessions, "
-        "by exact session_id, never a title. A busy peer gets it at its next eligible normal "
+        "Queue an attributed peer message in an active top-level session from ListSessions, by "
+        "exact session_id, never a title. A busy peer gets it at its next eligible normal "
         "steering boundary as peer-authored context, never authoritative user input; in-flight tools are "
-        "not interrupted and no parallel recipient turn starts. Without eligible steering the "
-        "normal queued-turn drain is used: an idle peer wakes, but kind=progress rides its next "
-        "wake. Stopped, settled, hidden, subagent and foreign-owner sessions are refused. A chat "
-        "on another of the owner's workers is relayed and checked again there; only the owner's "
-        "chats message across workers, and an offline worker's chat is refused. Queued is not "
-        "delivered. No automatic reply. Peers can reply to your sender ID, except the pinned Agent "
-        "cannot receive peer messages. Use a stable request_id for this message and reuse it on retries. "
+        "not interrupted and no parallel recipient turn starts. An idle peer wakes, but "
+        "kind=progress rides its next wake. Stopped, settled, hidden, subagent and foreign-owner "
+        "sessions are refused. A chat on another of the owner's workers is relayed and checked "
+        "again there; only the owner's chats message across workers, and an offline worker's chat "
+        "is refused. Queued is not delivered. No automatic reply. Peers can reply to your sender ID, "
+        "except the pinned Agent cannot receive peer messages. Use a stable request_id for this "
+        "message and reuse it on retries. "
         + _COMMON), input_schema={"type": "object", "properties": {
             "session_id": {"type": "string"}, "message": {"type": "string", "maxLength": 8000},
             "request_id": {"type": "string", "maxLength": 120},

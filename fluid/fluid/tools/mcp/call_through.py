@@ -83,41 +83,31 @@ def proxy_tools(deferred: Iterable[str]) -> list[dict[str, Any]]:
         {
             "name": LOAD_TOOL,
             "description": (
-                "Load the full schema of tools that are not in your tool list. "
-                "They are announced here by name only; call them with "
-                f"{CALL_TOOL} after reading the schema. Pass exact names in "
-                "`names` (the full mcp__<server>__<tool> form, or a core tool's "
-                "bare name) or words in `query` to find tools by purpose.\n\n"
-                f"Tools available through {CALL_TOOL}, by server:\n{rows}"
+                "Load the full schemas of the tools below, which are not in your "
+                f"tool list, then call them with {CALL_TOOL}. `names`: exact names "
+                "(mcp__<server>__<tool>, or a core tool's bare name). `query`: words "
+                f"to find tools by purpose.\n\n{rows}"
             ),
             "input_schema": {
                 "type": "object",
                 "properties": {
-                    "names": {
-                        "type": "array", "items": {"type": "string"},
-                        "description": "Exact tool names to load.",
-                    },
-                    "query": {
-                        "type": "string",
-                        "description": "Words to search tool names and descriptions for.",
-                    },
+                    "names": {"type": "array", "items": {"type": "string"}},
+                    "query": {"type": "string"},
                 },
             },
         },
         {
             "name": CALL_TOOL,
             "description": (
-                f"Run a tool listed by {LOAD_TOOL}. `name` is its full name "
-                "(mcp__<server>__<tool>, or a core tool's bare name); `input` "
-                "is the object its schema describes. Load the schema first "
-                "unless you already have it. The call is checked and approved "
-                "exactly as a direct call of that tool."
+                f"Run a tool listed by {LOAD_TOOL}. Load its schema first unless "
+                "you already have it. The call is checked and approved exactly as "
+                "a direct call of that tool."
             ),
             "input_schema": {
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string", "description": "The tool's full name."},
-                    "input": {"type": "object", "description": "The tool's arguments."},
+                    "name": {"type": "string", "description": "Full name: mcp__<server>__<tool>, or a core tool's bare name."},
+                    "input": {"type": "object", "description": "The object its schema describes."},
                 },
                 "required": ["name", "input"],
             },

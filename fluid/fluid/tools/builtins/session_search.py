@@ -65,14 +65,13 @@ def describe(tools: frozenset[str] | None = None) -> str:
     )
     return (
         "Search past sessions across the owner's workers (remote ones marked [on <worker>]). "
-        "With a query: keyword snippets with session IDs and titles, ranked by query terms "
-        "co-occurring in one message, then total hits. Without: recent sessions, newest first, "
-        "with titles and last-reply previews; start there for 'what were we working on?'. "
-        "Search before asking the user to repeat earlier work. This is recall, not live state: "
-        "verify current files before acting. The header gives matched/shown counts; a large raw "
-        "hit count is no reason to change keywords; raise limit to continue the ranking. "
-        "Scoped to this project by default (legacy project-less sessions follow its hits); "
-        "other projects are hidden unless scope='all'."
+        "With a query: keyword snippets with session IDs and titles, best match (most query terms in one message) first. Without: "
+        "recent sessions, newest first, with titles and last-reply previews; start there for "
+        "'what were we working on?'. Search before asking the user to repeat earlier work. "
+        "The header gives matched/shown counts: a large count is no reason to change keywords; "
+        "raise limit to continue the ranking. Scoped to this project by default; other projects "
+        "are hidden unless scope='all'. This is recall, not live state: verify current files "
+        "before acting."
         + open_route + recall_route
     )
 
@@ -86,8 +85,8 @@ SPEC = ToolSpec(
             "query": {
                 "type": "string",
                 "description": (
-                    "Keywords (matched case-insensitively, best matches "
-                    "first). Omit to list recent sessions instead."
+                    "Case-insensitive keywords; sessions with more of them in "
+                    "one message rank first. Omit to list recent sessions."
                 ),
             },
             "limit": {
@@ -98,9 +97,8 @@ SPEC = ToolSpec(
                 "type": "string",
                 "enum": ["project", "all"],
                 "description": (
-                    "'project' (default) searches this project's sessions "
-                    "plus older ones with no project recorded; 'all' searches "
-                    "every stored session, including other projects'."
+                    "'project' (default): this project's sessions, then older "
+                    "ones with no project recorded. 'all': other projects' too."
                 ),
             },
         },

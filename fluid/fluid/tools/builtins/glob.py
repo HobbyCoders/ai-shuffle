@@ -33,20 +33,16 @@ DEADLINE_S = 10.0
 
 def describe(tools: frozenset[str] | None = None) -> str:
     """Glob's description (Bash's routes find/ls here)."""
-    opening = "Find files by glob pattern (e.g. **/*.py, src/**/*.ts)."
     return (
-        opening + " A recursive file search, not a directory listing. "
-        "Directories themselves are not returned.\n"
+        "Find files by glob pattern (e.g. **/*.py, src/**/*.ts). A recursive "
+        "file search, not a directory listing. Directories themselves are not "
+        "returned.\n"
         "- Returns ONE string: a header naming the root, then one path per line "
         "relative to it, newest first. In code mode use "
         "`out.splitlines()[1:]`, not len(out) or out[:N]. No hits: the header "
         "plus `(no matches)`.\n"
-        f"- Capped at {MAX_RESULTS} by default; a note says when. Raise `limit` "
-        f"(up to {MAX_LIMIT}) or narrow the pattern. node_modules, .git, build "
-        "output and virtualenvs are pruned.\n"
-        "- `src/*.py` is rooted under `path`; `src/**/*.py` adds descendants. "
-        "`**`, `?`, classes and `{a,b}` work; a pattern that cannot be honoured "
-        "is an error naming the construct, never an empty result."
+        "- Capped at `limit`; a note says when. node_modules, .git, build "
+        "output and virtualenvs are pruned."
     )
 
 SPEC = ToolSpec(
@@ -58,9 +54,12 @@ SPEC = ToolSpec(
             "pattern": {
                 "type": "string",
                 "description": (
-                    "Glob pattern; ** matches any depth. A pattern with no '/' "
-                    "matches the file name at any depth. A leading '!' lists "
-                    "everything EXCEPT what matches, e.g. !{vendor/**,dist/**}."
+                    "Glob pattern. *.py (no '/') matches the file name at any depth; "
+                    "src/*.py only in src/ under `path`; src/**/*.py adds "
+                    "descendants. `**`, `?`, classes and {a,b} work. A leading '!' "
+                    "lists everything EXCEPT what matches, e.g. "
+                    "!{vendor/**,dist/**}. One that cannot be honoured is an error "
+                    "naming the construct, never an empty result."
                 ),
             },
             "path": {"type": "string", "description": "Directory to search (default cwd)."},

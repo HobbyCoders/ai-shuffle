@@ -171,16 +171,16 @@ def _monitor_description(*, park_in_prompt: bool = False) -> str:
         "(last ~4,000 chars, verdict lines rescued). TaskOutput returns the last "
         "150 lines (lines=N or full=true for more); TaskStop cancels one task.\n"
         "\n"
-        "Use it for ANY command expected to outlast a Bash call (a test suite, "
+        "Use it for any command expected to outlast a Bash call (a test suite, "
         "build, type-check, install, CI wait or deploy), not just servers. Wait "
         "inside the Monitor command, never in a foreground Bash call: no sleep "
-        "loops, no polling with `wait`, no re-running the check to see if it is done."
+        "loops, no polling with `wait`, no re-running the check."
         + ("" if park_in_prompt else f" {_park_doctrine()}") + "\n"
         "\n"
         "The command must exit for a completion to fire: give a watch its own "
         f"end condition and time budget. {CI_WAIT_GUIDANCE} A non-zero exit is "
-        "an ordinary result with failed: true and exit_code, not a tool error. User Stop ends the session's "
-        "background work, including serving tasks."
+        "an ordinary result (failed: true), not a tool error. User Stop ends the "
+        "session's background work, including serving tasks."
     )
 
 
@@ -1979,13 +1979,12 @@ def create_builtin_tools_server(
     # ------------------------------------------------------------------
     @tool(
         "ScheduleWakeup",
-        "Schedule the session to resume after a delay by re-firing a prompt. "
-        "Use when you want the agent to stop now and continue work later on a timer. "
-        "delaySeconds is clamped to [60, 3600]. prompt is the /loop input to fire on wake-up.",
+        "Schedule this session to resume after a delay by re-firing a prompt (the /loop "
+        "input) on wake-up. Use when you want to stop now and continue work later on a timer.",
         {
             "type": "object",
             "properties": {
-                "delaySeconds": {"type": "number", "description": "Seconds from now to wake up (60-3600)."},
+                "delaySeconds": {"type": "number", "description": "Seconds from now, clamped to 60-3600."},
                 "prompt": {"type": "string", "description": "Prompt to fire on wake-up."},
                 "reason": {"type": "string", "description": "Short explanation of the chosen delay."},
             },
@@ -2165,13 +2164,12 @@ def create_builtin_tools_server(
     # ------------------------------------------------------------------
     @tool(
         "NotifyDevices",
-        "Ask for the owner ONLY when you explicitly need input/action. "
+        "Notify the owner's devices ONLY when you explicitly need their input or action. "
         "Never for completions, parking, progress, errors, watches, expiry or updates. "
-        "Question/approval/access cards notify automatically; do not double-notify. "
-        "One alert per episode; retries dedupe by tool-use id. "
-        "Push needs a signed-in, linked HobbyCoders worker; otherwise sent: false, reason starting with not_linked. "
-        "Fixed text: AI Shuffle / A chat needs you; no chat titles or tool input. "
-        "sent means relay accepted, not displayed or seen. Otherwise ask in chat.",
+        "Question, approval and access cards notify on their own; do not double-notify. "
+        "One alert per episode. The push shows fixed text, never chat titles or tool input. "
+        "sent means the relay accepted it, not that it was seen. sent: false (reason "
+        "not_linked: this worker is not signed in and linked to HobbyCoders) means ask in chat.",
         {"type": "object", "properties": {
             "title": {"type": "string", "description": "Why you need the owner (not sent to the lock screen)."},
             "body": {"type": "string", "description": "The input or action you need (not sent to the lock screen)."},
@@ -2460,18 +2458,16 @@ def create_builtin_tools_server(
 
     @tool(
         "TaskOutput",
-        "Read buffered stdout/stderr from a background task spawned by Monitor. "
-        f"Returns the LAST {_TASK_OUTPUT_DEFAULT_LINES} lines by default; pass "
-        "lines=N for a different tail or full=true for the whole buffer (only "
-        "when the exit code and the summary did not already answer you). "
-        "since_line returns only lines after that index.",
+        "Read the tail of a background Monitor task's buffered stdout/stderr output: the last "
+        f"{_TASK_OUTPUT_DEFAULT_LINES} lines by default. Pass lines=N or full=true (the whole "
+        "buffer) only when the exit code and the summary did not already answer you.",
         {
             "type": "object",
             "properties": {
                 "task_id": {"type": "string"},
-                "since_line": {"type": "integer", "description": "Line index to start from (exclusive)."},
-                "lines": {"type": "integer", "description": f"Return at most N most recent lines (default {_TASK_OUTPUT_DEFAULT_LINES})."},
-                "full": {"type": "boolean", "description": "Return every buffered line; overrides lines."},
+                "since_line": {"type": "integer", "description": "Only lines after this index."},
+                "lines": {"type": "integer", "description": f"How many newest lines (default {_TASK_OUTPUT_DEFAULT_LINES})."},
+                "full": {"type": "boolean", "description": "Every buffered line; overrides lines."},
                 "tail": {"type": "integer", "description": "Older spelling of lines."},
             },
             "required": ["task_id"],
@@ -2648,12 +2644,10 @@ def create_builtin_tools_server(
     # ------------------------------------------------------------------
     @tool(
         "TaskList",
-        "List this session's background tasks — background AGENT tasks (Task "
-        "tool) and background shell commands (Monitor). You do NOT need this "
-        "to find out whether a task finished: a completion wakes this session "
-        "automatically and tells you. Call it only after such a wake, or when "
-        "the user asks what is running. Never call it in a polling loop, and "
-        "never call it to decide whether to keep waiting — park instead.",
+        "List this session's background tasks: subagents (agent tasks from Task) and Monitor "
+        "shell commands. A completion wakes this session and says which task finished, so call this only after a "
+        "wake or when the user asks what is running; never poll with it or use it to "
+        "decide whether to keep waiting.",
         {
             "type": "object",
             "properties": {
@@ -2701,30 +2695,22 @@ def create_builtin_tools_server(
     # ------------------------------------------------------------------
     @tool(
         "TaskGet",
-        "Get the details of ONE background task by task_id (background AGENT "
-        "task or Monitor shell command). For a COMPLETED agent task this is "
-        "how you read what the worker produced: it returns report_head (the "
-        "start of the worker's report), report_chars, and report_path (the "
-        "full report on disk — Read it only if the head does not answer your "
-        "question). report_path is ALWAYS present for an agent task and is "
-        "null when no readable report file exists; check it before using it. "
-        "For shell tasks it returns whether the process is still running, its "
-        "exit code, and the tail of its output buffer. "
-        "Completions wake this session on their own, so this is for inspecting "
-        "a task you were just woken about or one the user asked about — never "
-        "a polling loop. Use TaskList to discover ids.\n"
-        "\n"
-        "A task belonging to a worker YOU dispatched is readable and comes "
-        "back with owner_session_id set — but its completion wakes that "
-        "worker, not you, so never park waiting for one. A task belonging to "
-        "any other session is refused by name rather than as 'not found'.",
+        "Get the details of ONE background task (agent task or Monitor shell command); "
+        "TaskList has the ids. A completed agent task returns report_head (the start of "
+        "the worker's report), report_chars and report_path (the full report: Read it only "
+        "if the head does not answer your question; null when no report file is readable). "
+        "A shell task returns whether it is running, its exit code and the tail of its "
+        "output. Completions wake this session on their own: inspect a task you were just "
+        "woken about or one the user asked about, and never poll.\n"
+        "A task of a worker you dispatched comes back with owner_session_id: its completion "
+        "wakes that worker, not you, so never park on it. Any other session's task is refused.",
         {
             "type": "object",
             "properties": {
                 "task_id": {"type": "string"},
                 "tail": {
                     "type": "integer",
-                    "description": "For shell tasks, return at most N most recent output lines (default 20).",
+                    "description": "Shell tasks: how many newest output lines (default 20).",
                 },
             },
             "required": ["task_id"],
@@ -2868,39 +2854,32 @@ def create_builtin_tools_server(
     # ------------------------------------------------------------------
     @tool(
         "GetAppErrors",
-        "Read AI Shuffle's durable error log (frontend, backend, API, WebSocket) to "
-        "debug what the user just hit. Entries carry id, source, level, message, "
-        "occurrence_count and timestamps, plus detail (stack trace), url and "
-        "status_code when available.\n"
-        "Empty means no ERROR-level match, NOT that nothing went wrong: many real "
-        "failures log at WARNING, so retry with min_level: \"WARNING\" before "
-        "calling the app healthy.\n"
-        "Output is capped: `truncated` flags clipped traces or omitted entries. "
-        "For omitted entries narrow with source / since_minutes / this_session_only "
-        "rather than raising limit; page a clipped trace with error_id, offset and "
-        "max_chars.",
+        "Read AI Shuffle's durable error log (frontend, backend, API, WebSocket) to debug "
+        "what the user just hit. Newest first, with occurrence_count, detail (stack trace), "
+        "url and status_code when available.\n"
+        "Empty does not mean nothing went wrong: many real failures log at WARNING, so retry with "
+        "min_level WARNING before calling the app healthy. `truncated` flags clipped traces "
+        "or omitted entries: page a clipped trace with error_id, offset and max_chars; for "
+        "omitted entries narrow with source / since_minutes / this_session_only rather than "
+        "raising limit.",
         {
             "type": "object",
             "properties": {
-                "error_id": {"type": "string", "description": "Return detail for this exact error id."},
-                "offset": {"type": "integer", "description": "Detail character offset (default 0)."},
-                "max_chars": {"type": "integer", "description": "Detail page size (default 4000, max 12000)."},
-                "limit": {"type": "integer", "description": "Max errors to return (default 10, max 50)."},
+                "error_id": {"type": "string", "description": "Read this entry's whole trace, in pages."},
+                "offset": {"type": "integer", "description": "With error_id: character to start from."},
+                "max_chars": {"type": "integer", "description": "With error_id: page size (default 4000, max 12000)."},
+                "limit": {"type": "integer", "description": "Default 10, max 50."},
                 "min_level": {
                     "type": "string",
                     "enum": ["ERROR", "WARNING"],
-                    "description": "Lowest level: ERROR (default; with CRITICAL) or WARNING (adds warnings).",
+                    "description": "Default ERROR, which includes CRITICAL.",
                 },
-                "source": {"type": "string", "description": "Filter by source: frontend, backend, ws, or api."},
-                "this_session_only": {"type": "boolean", "description": "Only errors tied to this chat session."},
-                "since_minutes": {"type": "integer", "description": "Only errors seen within the last N minutes."},
+                "source": {"type": "string", "description": "frontend, backend, ws or api."},
+                "this_session_only": {"type": "boolean", "description": "Only errors from this chat."},
+                "since_minutes": {"type": "integer", "description": "Only the last N minutes."},
                 "worker": {
                     "type": "string",
-                    "description": (
-                        "Another of the owner's online workers (exact name or device "
-                        "id); omitted, this one. Offline or unknown is refused, "
-                        "never read here instead."
-                    ),
+                    "description": "Another of the owner's online workers, by exact name or device id (default this one). Offline or unknown is refused.",
                 },
             },
             "required": [],
@@ -2926,50 +2905,36 @@ def create_builtin_tools_server(
     # ------------------------------------------------------------------
     @tool(
         "GetAppLogs",
-        "Read AI Shuffle's own live runtime log (the admin Logs view's in-memory ring "
-        "buffer, every level including INFO and DEBUG) to see what the server did: "
-        "which code path ran, what a background task or wake did. Use it when "
-        "GetAppErrors (durable ERROR/WARNING) is empty but something happened. It "
-        "holds the last ~5000 lines and does not survive a restart.\n"
-        "Filter first: `search` (a session id, task id or function name) keeps the "
-        "answer small. Output is capped; page a clipped line with record_id, offset "
-        "and max_chars (an evicted record is reported unavailable).",
+        "Read AI Shuffle's own live runtime log (an in-memory ring buffer: every level "
+        "including INFO and DEBUG, the last ~5000 lines, lost on restart) to see what the "
+        "server did: which code path ran, what a background task or wake did. Use it when "
+        "GetAppErrors (durable ERROR/WARNING) is empty but something happened. Newest first. Filter first: `search` (a "
+        "session id, task id or function name) keeps the answer small. Output is capped; page a clipped line with its record_id, offset and max_chars.",
         {
             "type": "object",
             "properties": {
                 "limit": {
                     "type": "integer",
-                    "description": (
-                        f"Max lines to return, newest first "
-                        f"(default {_APP_LOGS_DEFAULT_LIMIT}, max "
-                        f"{_APP_LOGS_MAX_LIMIT})."
-                    ),
+                    "description": f"Lines (default {_APP_LOGS_DEFAULT_LIMIT}, max {_APP_LOGS_MAX_LIMIT}).",
                 },
-                "record_id": {"type": "string", "description": "Read detail for this exact buffered record."},
-                "offset": {"type": "integer", "description": "Detail character offset (default 0)."},
-                "max_chars": {"type": "integer", "description": "Detail page size (default 4000, max 12000)."},
+                "record_id": {"type": "string", "description": "Read this one buffered line whole, in pages."},
+                "offset": {"type": "integer", "description": "With record_id: character to start from."},
+                "max_chars": {"type": "integer", "description": "With record_id: page size (default 4000, max 12000)."},
                 "level": {
                     "type": "string",
-                    "description": (
-                        "Exact level to return: DEBUG, INFO, WARNING, ERROR or "
-                        "CRITICAL. Omit for all levels."
-                    ),
+                    "description": "One exact level: DEBUG, INFO, WARNING, ERROR or CRITICAL (default all).",
                 },
                 "search": {
                     "type": "string",
-                    "description": "Case-insensitive substring the line must contain (session id, task id, logger name or message fragment).",
+                    "description": "Text the line must contain, any case: a session id, task id or phrase.",
                 },
                 "since_minutes": {
                     "type": "number",
-                    "description": "Only lines written within the last N minutes.",
+                    "description": "Only the last N minutes.",
                 },
                 "worker": {
                     "type": "string",
-                    "description": (
-                        "Another of the owner's online workers (exact name or device "
-                        "id); omitted, this one. Offline or unknown is refused, "
-                        "never read here instead."
-                    ),
+                    "description": "Another of the owner's online workers, by exact name or device id (default this one). Offline or unknown is refused.",
                 },
             },
             "required": [],
@@ -2995,15 +2960,10 @@ def create_builtin_tools_server(
     # needed because the Claude CLI receives app tools through MCP.
     @tool(
         "GetUsage",
-        "Read the latest cached subscription and provider usage observed by "
-        "the host. Reports percent left (used_percent is 100 minus left), "
-        "reset timestamps, "
-        "source, freshness, and unavailable data explicitly. "
-        "Quote percentages as 'left': subscription rows in the Usage popover "
-        "show the same left number; some API-key provider windows and Settings "
-        "meters currently display used. "
-        "Read-only: it "
-        "never refreshes providers or reads credentials.",
+        "Read the latest cached subscription and provider usage: percent left (used_percent "
+        "is 100 minus left), reset times, source, freshness and what is unavailable. Quote "
+        "percentages as 'left', as the Usage popover does; some API-key windows and Settings "
+        "meters show used. Read-only: it never refreshes providers or reads credentials.",
         {"type": "object", "properties": {}, "additionalProperties": False},
     )
     async def get_usage(args: dict) -> dict:
@@ -3086,8 +3046,9 @@ def create_builtin_tools_server(
         "whether Android needs a new Play build (only for android/ changes). "
         "Read-only. Pass pr OR commit; with neither it reports drift from main. "
         "Call it when the owner asks whether a change is live, not as a "
-        "routine step after a merge. Before diagnosis, compare checkout HEAD/dirty with "
-        "runtime revision; follow source_guidance on mismatch.",
+        "routine step after a merge. source_checkouts are this worker's local "
+        "checkouts: before live-app diagnosis, compare their head and dirty with the TARGET "
+        "worker's runtime revision; follow source_guidance on mismatch.",
         {
             "type": "object",
             "properties": {
@@ -3153,22 +3114,21 @@ def create_builtin_tools_server(
     # Agent-requested hand-off to another worker, run when this turn ends.
     @tool(
         "HandOffSession",
-        "Queue moving THIS session to another of the owner's workers so they "
-        "can continue there (e.g. 'wrap up and hand off to DesktopWorker'). The "
-        "move waits for this turn, queued messages and every running subagent and "
-        "background task (Monitors, CI watches, shells); still busy after 10 "
-        "minutes, it is cancelled. So first reach a stop point (in a Git checkout, commit and push), "
-        "stop or wait out subagents and background tasks, then call this once and "
-        "end the turn without a wrap-up summary; restart that work on the target. The "
-        "app pushes any branch, syncs the target and moves the whole session; the chat "
-        "resumes there with a short notice carrying your note, and a failed move is reported "
-        "back to you unless the chat is stopped. Pass the worker's name as shown in the app (or its device "
-        "id) and an optional one-line note on what was in progress; use absolute dates.",
+        "Queue moving THIS session to another of the owner's workers so they can continue "
+        "there (e.g. 'wrap up and hand off to DesktopWorker'). The move waits for this turn, "
+        "queued messages and every running subagent and background task (Monitors, CI "
+        "watches, shells); still busy after 10 minutes, it is cancelled. So first reach a stop "
+        "point (in a Git checkout, commit and push) and stop or wait out that work, then call "
+        "this once and end the turn without a wrap-up summary. The app pushes any branch, "
+        "syncs the target and moves the whole session; the chat resumes there with your note, "
+        "and you restart background work there. A failed move is reported back to you unless "
+        "the chat is stopped. Pass the worker's name as shown in the app (or its device id) and "
+        "an optional one-line note.",
         {
             "type": "object",
             "properties": {
                 "worker": {"type": "string", "description": "Target worker name or device id."},
-                "note": {"type": "string", "description": "One line on what was in progress."},
+                "note": {"type": "string", "description": "One line on what was in progress; absolute dates."},
                 "cancel": {"type": "boolean", "description": "Cancel a queued hand-off instead."},
             },
             "additionalProperties": False,

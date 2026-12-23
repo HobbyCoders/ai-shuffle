@@ -62,23 +62,23 @@ def test_real_vault_access_tools_have_serializable_provider_schemas():
             "purpose": {"type": "string"},
             "saved_id": {
                 "type": "string",
-                "description": "Saved connection ID from ChatResources, of the requested kind; pass it alone. Preselects the approval card, never grants access.",
+                "description": "Saved connection ID from ChatResources, of the requested kind; pass it alone.",
             },
             "suggested_host": {
                 "type": "string", "maxLength": 64,
-                "description": "Machine only: known unicast IPv4 or IPv6 literal. Hostnames are not supported; pass the machine IP. No URLs, credentials or interface scope; omit when unknown.",
+                "description": "Machine only: known unicast IPv4 or IPv6 literal, never a hostname. No URLs, credentials or interface scope.",
             },
             "suggested_port": {
                 "type": "integer", "minimum": 1, "maximum": 65535,
-                "description": "Machine only: known SSH port; omit when unknown.",
+                "description": "Machine only: known SSH port.",
             },
             "suggested_username": {
                 "type": "string", "maxLength": 128,
-                "description": "Machine only: known POSIX username, never a password, key or credential; omit when unknown.",
+                "description": "Machine only: known POSIX username, never a password, key or credential.",
             },
             "suggested_path": {
                 "type": "string",
-                "description": "Folder only: known absolute path on the owning worker; omit when unknown.",
+                "description": "Folder only: known absolute path on the owning worker.",
             },
             "service_provider": {
                 "type": "string", "enum": ["cloudflare", "custom"],
@@ -86,7 +86,7 @@ def test_real_vault_access_tools_have_serializable_provider_schemas():
             },
             "suggested_url": {
                 "type": "string",
-                "description": "Service only: known public HTTPS API base, without credentials, query or fragment; never private connection details; omit when unknown.",
+                "description": "Service only: known public HTTPS API base, without credentials, query or fragment; never private connection details.",
             },
             "plugin": {
                 "type": "string",
