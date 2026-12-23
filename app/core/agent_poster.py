@@ -19,7 +19,7 @@ Rules:
   nothing overtakes the brief. A release (``agent_posts.release``) delivers
   the brief first, then the held posts in the order they were made, and
   raises at most one phone alert for the whole release once all are posted
-  (:func:`_announce`), never one per post. A release cut short by quiet
+  (:func:`_alert`), never one per post. A release cut short by quiet
   hours coming back keeps its posts and ends with the next one, under that
   one alert.
 - A post is information: it shows in the conversation and alerts nobody. Only
@@ -36,8 +36,9 @@ Rules:
   (``owner_agent.ensure_conversation``) and the post goes there. Delivery is
   never recorded against a mirror.
 - A post outside a release that needs the owner alerts after the pass that
-  delivered it (:func:`_alert_waiting`); a release that finished before it is
-  announced first, so that post only updates the alert.
+  delivered it (:func:`_alert`); a release that finished before it alerts
+  first, so that post only updates the alert. The dispatcher stores an alert
+  and what it covered in one transaction, so a restart repeats or loses none.
 - A long task has one progress post (:func:`upsert_progress`), updated in
   place: each update is delivered as a new event with the same ``post_id``,
   which the transcript reducer draws where the first one sits. It never
@@ -576,51 +577,50 @@ def deliver(post_id: str, session_id: str) -> bool:
     return True
 
 
-async def _raise_attention(session_id: str, explicit_id: str, *, fresh: bool = False) -> None:
-    from app.services.attention_dispatcher import dispatcher
+async def _raise_attention(session_id: str, alert_id: str, *, fresh: bool = False) -> bool | None:
+    """Raise one alert. True: the chat's worker took it (the alert, and what it
+    covers, are recorded; a push the relay refused is retried from there).
+    None: no alert can be raised for this chat here. False: it failed; the
+    next pass tries again (a no-op if only the push failed)."""
+    from app.services.attention_dispatcher import NOT_HERE, dispatcher
 
     try:
-        if fresh:
-            await dispatcher.reconcile(session_id, explicit_id=explicit_id, fresh=True)
-        else:
-            await dispatcher.reconcile(session_id, explicit_id=explicit_id)
-    except Exception:  # noqa: BLE001 - the post is delivered; the push is best effort
+        result = await dispatcher.reconcile(session_id, explicit_id=alert_id, fresh=fresh)
+    except Exception:  # noqa: BLE001 - the post is delivered; its alert is tried again
         logger.warning("Agent post attention failed", exc_info=True)
+        return False
+    return None if result.get("reason") in NOT_HERE else True
 
 
-async def _announce(agent_id: str) -> None:
-    """At most one phone alert for the releases that finished, then mark them announced.
+async def _alert(agent_id: str) -> None:
+    """Raise the phone alerts the agent's posts are due, then close the silent releases.
 
-    The one place a release alerts. A release is finished when every post in
-    it is posted, and alerts when one of them needs the owner. Several
-    finished together (a release interrupted by quiet hours coming back ends
-    with the next one) still raise one alert, under the oldest such release's
-    id: a release finishing later is newer, so after a restart between the
-    alert and the mark the id is the same and the dispatcher's durable
-    receipts drop the repeat. ``fresh``: the morning alerts even while an
-    earlier post or question is unanswered; a release after one already
-    alerted since quiet hours ended (a brief later than the grace) is an
-    ordinary request instead, so one morning alerts once.
-    Releases with nothing for the owner to do (a brief and plain posts, blank
-    or dropped posts, progress updates) raise nothing and are marked all the
-    same, so none stays open, as silent: they are not this morning's alert
-    (``announced_since``), and one that needs him later still is.
+    The one place a post alerts: ``agent_posts.alerts_due`` says which, each
+    once. The posts of finished releases share one alert, raised first, so a
+    post made after them only updates it. ``fresh``: the morning alerts even
+    while an earlier post or question is unanswered; a release after one
+    already alerted since quiet hours ended (a brief later than the grace) is
+    an ordinary request instead, so one morning alerts once. A release with
+    nothing for the owner to do (a brief and plain posts, blank or dropped
+    posts, progress updates) closes without one.
     """
     agent = await run_sync(owner_agents.get, agent_id)
     session_id = (agent or {}).get("conversation_session_id")
     if not session_id or agent.get("set_aside_at"):
         return
-    releases = await run_sync(store.releases_to_announce, agent_id)
-    alerting = [release for release in releases if release["waiting"]]
-    if alerting:
-        window = quiet_window(agent, _now())
-        fresh = window is None or not await run_sync(store.announced_since, agent_id, window[1])
-        await _raise_attention(session_id, RELEASE_ALERT_PREFIX + alerting[0]["id"], fresh=fresh)
-        logger.info("Agent %s released %d post(s) that need the owner; %s", agent_id,
-                    sum(release["waiting"] for release in alerting),
-                    "one alert raised" if fresh else "after this morning's alert, as an ordinary post")
-    await run_sync(store.mark_announced, [release["id"] for release in releases],
-                   [release["id"] for release in alerting])
+    for alert_id, post_ids in await run_sync(store.alerts_due, agent_id, session_id):
+        fresh = False
+        if alert_id.startswith(RELEASE_ALERT_PREFIX):
+            window = quiet_window(agent, _now())
+            fresh = window is None or not await run_sync(store.announced_since, agent_id, window[1])
+        raised = await _raise_attention(session_id, alert_id, fresh=fresh)
+        if raised is None:
+            await run_sync(store.mark_alerted, post_ids)
+        elif not raised:
+            break  # Keep their order: the rest wait for the next pass too.
+        else:
+            logger.info("Agent %s alerted for %d post(s) that need the owner", agent_id, len(post_ids))
+    await run_sync(store.close_silent_releases, agent_id, session_id)
 
 
 async def run_once() -> int:
@@ -642,7 +642,7 @@ async def run_once() -> int:
         await run_sync(store.hold_pending, agent["id"])
         # Quiet hours hold the alert, never an action card: a post carrying
         # one is drawn now, in a release of its own whose one alert waits for
-        # the release rule like any held post's (_announce below never runs
+        # the release rule like any held post's (_alert below never runs
         # while it says no).
         cards = await run_sync(store.held_cards, agent["id"])
         if not cards:
@@ -677,25 +677,7 @@ async def run_once() -> int:
             continue  # Marked posted with nothing shown: no card, no attention.
         delivered += 1
     if due:
-        # A release interrupted by a live turn ends just before the posts made
-        # after it: its alert first, so they only update it (one alert, not two).
-        await _announce(agent["id"])
-        await _alert_waiting(agent["id"])
+        await _alert(agent["id"])
     if delivered:
         owner_agent.announce_change()
     return delivered
-
-
-async def _alert_waiting(agent_id: str) -> None:
-    """The one phone alert of each post delivered on its own that needs the owner.
-
-    Once per post (``alerted_at``), however often it is delivered again. Read
-    from the rows after the pass, so an alert a restart cut off is raised by
-    the next pass, under the same explicit id, which the dispatcher never
-    alerts twice. A post inside a release is covered by the release's alert
-    instead (``mark_announced``).
-    """
-    for post in await run_sync(store.posts_to_alert, agent_id):
-        if post.get("session_id"):
-            await _raise_attention(post["session_id"], store.event_id_for(post["id"]))
-        await run_sync(store.mark_alerted, post["id"])

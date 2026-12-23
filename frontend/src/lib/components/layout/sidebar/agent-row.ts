@@ -11,8 +11,9 @@
  *
  * "Needs you" is what the phone's alert follows (backend:
  * app/services/attention_dispatcher.py): a card in the conversation, an
- * undecided action, or a post that waits for an answer. A typed question is
- * not one ($lib/stores/session/prose-waits).
+ * undecided action, or the agent waiting for him to write back (a post that
+ * asked, its own NotifyDevices request). A typed question is not one
+ * ($lib/stores/session/prose-waits).
  */
 import type { SessionCardStatus } from '../session-card-data';
 

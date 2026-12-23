@@ -26,6 +26,7 @@ from app.core.session_modes import work_scratch_dir
 from app.db import agent_posts, database, sessions
 from app.db.base import get_db
 from app.services import attention_dispatcher
+from tests.core.helpers import take_alert
 
 TASK = "task-1"
 POST = "task-progress:task-1"
@@ -39,7 +40,7 @@ def agent_env(monkeypatch: MonkeyPatch, tmp_path: Path) -> Iterator[AsyncMock]:
     monkeypatch.setitem(config._runtime_overrides, "workspace_dir", tmp_path / "workspace")
     database.create_profile("owner-agent-profile", "Owner agent", "custom", {})
     database.set_system_setting(watch_placement.PREFERENCE, settings.effective_instance_id)
-    attention = AsyncMock(return_value={"sent": False})
+    attention = AsyncMock(side_effect=take_alert)
     monkeypatch.setattr(attention_dispatcher.dispatcher, "reconcile", attention)
     yield attention
 
@@ -157,15 +158,14 @@ async def test_an_alert_cut_off_by_a_restart_is_raised_once_by_the_next_pass(
     agent = await _agent()
     sid = agent["conversation_session_id"]
     agent_poster.enqueue_post(agent["id"], "Which vendor should I use?", post_id="asks", needs_reply=True)
-    real = agent_posts.mark_alerted
-    monkeypatch.setattr(agent_posts, "mark_alerted",
-                        lambda post_id: (_ for _ in ()).throw(RuntimeError("stopped")))
-    with pytest.raises(RuntimeError):
-        await agent_poster.run_once()
-    assert agent_posts.get("asks")["status"] == "posted"
-    monkeypatch.setattr(agent_posts, "mark_alerted", real)
+    real = agent_posts._cover
+    monkeypatch.setattr(agent_posts, "_cover",
+                        lambda *a: (_ for _ in ()).throw(RuntimeError("stopped")))
+    await agent_poster.run_once()
+    assert agent_posts.get("asks")["status"] == "posted" and not agent_posts.get("asks")["alerted_at"]
+    monkeypatch.setattr(agent_posts, "_cover", real)
     assert await agent_poster.run_once() == 0
-    # The same explicit id twice: the dispatcher's receipts drop the repeat.
+    # Tried again under the same id: the first alert and its receipt rolled back together.
     assert [c.kwargs["explicit_id"] for c in agent_env.await_args_list] == ["agent-post:asks"] * 2
     assert agent_posts.get("asks")["alerted_at"]
     assert await agent_poster.run_once() == 0

@@ -10,6 +10,7 @@ or a post saying the work cannot go on without him. Everything else is news.
 
 from __future__ import annotations
 
+import contextlib
 import json
 from typing import Any
 from unittest.mock import AsyncMock
@@ -94,14 +95,31 @@ async def run_duty(chat: dict[str, Any], **args: Any) -> str:
     return await finish_run(watch, await fire(watch, pending_event(watch)), **args)
 
 
-async def run_with_action(chat: dict[str, Any], count: int = 1) -> tuple[str, list[dict[str, Any]]]:
+async def run_with_action(chat: dict[str, Any], count: int = 1, **args: Any) -> tuple[str, list[dict[str, Any]]]:
     """A duty run that prepared ``count`` mails for the owner to decide."""
     watch = await make_duty(chat)
     ev = await fire(watch, pending_event(watch))
     actions = [await agent_actions.prepare(
         agent_id(), KIND, dict(MAIL, subject=f"Mail {n}"), summary=f"Reply {n}", why=None,
         idem_key=f"{ev['id']}:{n}", event_id=ev["id"], watch_id=watch["id"]) for n in range(count)]
-    return await finish_run(watch, ev, outcome="post", text="Drafted for you."), actions
+    return await finish_run(watch, ev, outcome="post", text="Drafted for you.", **args), actions
+
+
+def unsure(action: dict[str, Any]) -> None:
+    """Nobody could confirm that the approved action was carried out."""
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE agent_actions SET status=%s WHERE id=%s", (action_store.UNSURE, action["id"]))
+
+
+def rewind(from_seq: int) -> None:
+    session_events.append_events(conversation(), [{"type": "transcript.rewound", "payload": {"from_seq": from_seq}}])
+
+
+def post_seq(pid: str) -> int:
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT seq FROM session_events WHERE id=%s", (agent_posts.get(pid)["event_id"],))
+        return c.fetchone()["seq"]
 
 
 async def decide(action: dict[str, Any], decision: str = "skip") -> None:
@@ -242,7 +260,7 @@ async def test_a_rewind_does_not_bring_back_an_answered_post(
         {"type": "message.user", "payload": {"content": "The first"}}])[0]
     await scan()
     with get_db() as conn:  # His answer is later than the post (this clock only counts seconds).
-        conn.cursor().execute("UPDATE agent_posts SET posted_at='2026-01-01 08:00:00'")
+        conn.cursor().execute("UPDATE session_events SET created_at='2026-01-01 08:00:00' WHERE id LIKE 'agent-post:%%'")
     session_events.append_events(conversation(), [{"type": "transcript.rewound", "payload": {"from_seq": seq}}])
     assert database.get_session(conversation())["last_user_message_seq"] is None
     await scan()
@@ -300,11 +318,12 @@ async def test_an_approved_action_is_no_longer_waiting(
     await scan()
     assert sent(relay) == ["alert", "clear"]
     # Nobody could confirm the send: it needs him again, under the same alert.
-    with get_db() as conn:
-        conn.cursor().execute("UPDATE agent_actions SET status=%s WHERE id=%s", (action_store.UNSURE, action["id"]))
+    unsure(action)
     assert says_needs_you()
+    await agent_poster.run_once()
     await scan()
     assert state(conversation())["needs"] == ["action:" + action["id"]]
+    assert sent(relay) == ["alert", "clear", "update"]
 
 
 async def test_an_action_decided_in_quiet_hours_leaves_the_morning_silent(
@@ -462,3 +481,299 @@ async def test_a_retired_agents_old_request_does_not_stay_on_its_chat(
     assert (await owner_agent.retire_here())["retired"]
     await attention.dispatcher.reconcile(chat["id"])
     assert sent(relay) == ["clear"]
+
+
+# ---------------------------------------------------------------------------
+# The agent's own NotifyDevices request on the row
+# ---------------------------------------------------------------------------
+
+
+async def test_the_row_says_needs_you_while_the_agents_own_request_stands(
+    chat: dict[str, Any], relay: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    from app.core.global_events import global_events
+
+    told: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(global_events, "resources_changed", lambda *names, **_kw: told.append(names))
+    assert not says_needs_you()
+    await attention.dispatcher.reconcile(conversation(), explicit_id="tool-notify-1")
+    assert sent(relay) == ["alert"] and says_needs_you()
+    # The copy other workers draw the row from says the same, and screens read it now.
+    assert owner_agent.directory_entry(owner_agent.local_active())["needs_reply"] is True
+    assert told.count((owner_agent.RESOURCE,)) == 1
+    reply("On it")
+    assert not says_needs_you()  # At once, not at the dispatcher's next scan.
+    await scan()
+    assert sent(relay) == ["alert", "clear"] and not says_needs_you()
+    assert told.count((owner_agent.RESOURCE,)) == 2
+
+
+async def test_a_posts_old_request_does_not_hold_the_row(
+    chat: dict[str, Any], allow: AsyncMock, relay: AsyncMock,
+) -> None:
+    pid = await run_duty(chat, outcome="post", text=LIST)
+    left_behind(set(), agent_posts.event_id_for(pid))
+    assert not says_needs_you()
+
+
+# ---------------------------------------------------------------------------
+# An alert that is cut off
+# ---------------------------------------------------------------------------
+
+
+class WorkerStopped(BaseException):
+    """The process ends here: nothing after it runs, as an error handler would."""
+
+
+@pytest.mark.parametrize("released", [False, True])
+@pytest.mark.parametrize("committed", [False, True])
+async def test_a_scan_between_a_cut_off_alert_and_its_retry_changes_nothing(
+    chat: dict[str, Any], relay: AsyncMock, monkeypatch: MonkeyPatch, released: bool, committed: bool,
+) -> None:
+    """The worker stops as the alert is raised: before its transaction commits, or right after."""
+    if released:
+        quiet_now()
+    pid = agent_poster.enqueue_post(agent_id(), "Which folder?", needs_reply=True)
+    if released:
+        await agent_poster.run_once()
+        morning(this_morning())
+
+    async def stopped(session_id: str, explicit_id: str, *, fresh: bool = False) -> None:
+        with monkeypatch.context() as cut:
+            if not committed:
+                cut.setattr(attention, "reduce_attention", lambda *a, **k: (_ for _ in ()).throw(RuntimeError()))
+            with contextlib.suppress(RuntimeError):
+                attention._transition(session_id, WORKER, set(), explicit_id, fresh)
+        raise WorkerStopped
+
+    with monkeypatch.context() as running, pytest.raises(WorkerStopped):
+        running.setattr(attention.dispatcher, "reconcile", stopped)
+        await agent_poster.run_once()
+    assert agent_posts.get(pid)["status"] == "posted" and sent(relay) == []
+    assert bool(agent_posts.get(pid)["alerted_at"]) is committed
+    await scan()  # The dispatcher starts first.
+    await agent_poster.run_once()
+    await scan()
+    await agent_poster.run_once()
+    assert sent(relay) == ["alert"] and state(conversation())["needs"] == ["reply:" + pid]
+    reply()
+    await scan()
+    assert sent(relay) == ["alert", "clear"]
+
+
+async def test_an_alert_that_failed_is_tried_again(
+    chat: dict[str, Any], relay: AsyncMock, monkeypatch: MonkeyPatch,
+) -> None:
+    pid = agent_poster.enqueue_post(agent_id(), "Which folder?", needs_reply=True)
+    with monkeypatch.context() as broken:
+        broken.setattr(attention, "reduce_attention", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("database")))
+        await agent_poster.run_once()
+    assert agent_posts.get(pid)["status"] == "posted" and not agent_posts.get(pid)["alerted_at"]
+    await agent_poster.run_once()
+    await agent_poster.run_once()
+    assert sent(relay) == ["alert"] and agent_posts.get(pid)["alerted_at"]
+
+
+async def test_a_push_the_relay_refused_is_sent_again_without_a_second_alert(
+    chat: dict[str, Any], relay: AsyncMock,
+) -> None:
+    taken = relay.send_to_all_devices.return_value
+    relay.send_to_all_devices.side_effect = RuntimeError("relay down")
+    agent_poster.enqueue_post(agent_id(), "Which folder?", needs_reply=True)
+    await agent_poster.run_once()
+    assert state(conversation())["pending"] is True
+    relay.send_to_all_devices.side_effect = None
+    relay.send_to_all_devices.return_value = taken
+    await agent_poster.run_once()
+    await scan()
+    await scan()
+    episodes = [call.kwargs["data"]["episode"] for call in relay.send_to_all_devices.call_args_list]
+    assert sent(relay) == ["alert", "alert"] and len(set(episodes)) == 1  # The same one, tried twice.
+
+
+@pytest.mark.parametrize("released", [False, True])
+@pytest.mark.parametrize("worker", [None, "another-worker"])
+async def test_a_worker_that_cannot_alert_tries_once_and_keeps_no_backlog(
+    chat: dict[str, Any], relay: AsyncMock, monkeypatch: MonkeyPatch, released: bool, worker: str | None,
+) -> None:
+    """Not in a network, or no longer the conversation's worker."""
+    if released:
+        quiet_now()
+    pid = agent_poster.enqueue_post(agent_id(), "Which folder?", needs_reply=True)
+    if released:
+        await agent_poster.run_once()
+        morning(this_morning())
+    monkeypatch.setattr(attention.dispatcher, "worker_id", lambda: worker)
+    await agent_poster.run_once()
+    assert agent_posts.get(pid)["alerted_at"] and says_needs_you()
+    assert agent_posts.alerts_due(agent_id(), conversation()) == []
+    monkeypatch.setattr(attention.dispatcher, "worker_id", lambda: WORKER)
+    await agent_poster.run_once()
+    await scan()
+    assert "alert" not in sent(relay)
+
+
+# ---------------------------------------------------------------------------
+# Rewinds
+# ---------------------------------------------------------------------------
+
+
+async def test_a_post_the_owner_rewound_away_stops_waiting(
+    chat: dict[str, Any], allow: AsyncMock, relay: AsyncMock,
+) -> None:
+    pid = await run_duty(chat, outcome="post", text="Which folder?", needs_reply=True)
+    rewind(post_seq(pid) + 1)  # After it: the card is still there.
+    await scan()
+    assert says_needs_you() and sent(relay) == ["alert"]
+    rewind(post_seq(pid))
+    assert not says_needs_you()
+    await scan()
+    assert sent(relay) == ["alert", "clear"]
+
+
+async def test_a_post_shown_again_after_the_rewind_waits_again(
+    chat: dict[str, Any], allow: AsyncMock, relay: AsyncMock,
+) -> None:
+    pid = await run_duty(chat, outcome="post", text="Which folder?", needs_reply=True)
+    rewind(post_seq(pid))
+    assert not says_needs_you()
+    agent_posts.attach(pid, [{"hash": "a" * 64, "name": "list.csv", "size": 3, "mime": "text/csv"}])
+    await agent_poster.run_once()
+    assert says_needs_you()
+
+
+async def test_a_post_changed_twice_is_not_asked_again(
+    chat: dict[str, Any], allow: AsyncMock, relay: AsyncMock,
+) -> None:
+    pid = agent_poster.enqueue_post(agent_id(), "Which folder?", needs_reply=True)
+    for number in range(3):  # Its first event is already revision 1.
+        agent_posts.attach(pid, [{"hash": str(number) * 64, "name": f"{number}.csv", "size": 3, "mime": "text/csv"}])
+        await agent_poster.run_once()
+        assert says_needs_you() is (number == 0)
+        if number == 0:
+            reply()
+    await scan()
+    assert sent(relay) == ["alert", "clear"]
+
+
+async def test_a_rewound_card_still_waits_because_the_strip_still_offers_it(
+    chat: dict[str, Any], allow: AsyncMock, relay: AsyncMock, mail: Any,
+) -> None:
+    pid, (action,) = await run_with_action(chat)
+    rewind(post_seq(pid))
+    await scan()
+    assert says_needs_you() and state(conversation())["needs"] == ["action:" + action["id"]]
+    await decide(action)
+    await scan()
+    assert not says_needs_you() and sent(relay) == ["alert", "clear"]
+
+
+# ---------------------------------------------------------------------------
+# Releases: what still waits in the morning, and what turns up after
+# ---------------------------------------------------------------------------
+
+
+async def test_the_morning_alert_is_for_what_still_waits(
+    chat: dict[str, Any], allow: AsyncMock, relay: AsyncMock, mail: Any,
+) -> None:
+    """Two cards drawn in the night, the first dealt with before morning: the second still alerts."""
+    quiet_now()
+    first, (done,) = await run_with_action(chat, needs_reply=True)
+    reply("Skip that one")
+    await decide(done)
+    second, (waits,) = await run_with_action(chat)
+    morning(this_morning())
+    await agent_poster.run_once()
+    await scan()
+    assert sent(relay) == ["alert"] and state(conversation())["needs"] == ["action:" + waits["id"]]
+    assert agent_posts.get(second)["alerted_at"] and not agent_posts.get(first)["alerted_at"]
+    await decide(waits)
+    await scan()
+    assert sent(relay) == ["alert", "clear"]
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+async def test_two_nights_waits_share_one_alert_and_end_in_either_order(
+    chat: dict[str, Any], allow: AsyncMock, relay: AsyncMock, mail: Any, order: tuple[int, int],
+) -> None:
+    quiet_now()
+    actions = [(await run_with_action(chat))[1][0] for _ in range(2)]
+    morning(this_morning())
+    await agent_poster.run_once()
+    await scan()
+    assert sent(relay) == ["alert"]
+    assert state(conversation())["needs"] == sorted("action:" + a["id"] for a in actions)
+    await decide(actions[order[0]])
+    await scan()
+    assert says_needs_you()
+    await decide(actions[order[1]])
+    await scan()
+    assert sent(relay) == ["alert", "update", "clear"] and not says_needs_you()
+
+
+async def test_an_action_that_turns_unsure_after_a_silent_release_alerts_once(
+    chat: dict[str, Any], allow: AsyncMock, relay: AsyncMock, mail: Any,
+) -> None:
+    quiet_now()
+    pid, (action,) = await run_with_action(chat)
+    await decide(action, "approve")
+    morning(this_morning())
+    await agent_poster.run_once()
+    assert sent(relay) == [] and not agent_posts.get(pid)["alerted_at"]
+    unsure(action)
+    quiet_now()
+    await agent_poster.run_once()
+    await scan()
+    assert sent(relay) == [] and says_needs_you()  # Quiet hours hold this alert too.
+    morning(this_morning())
+    await agent_poster.run_once()
+    await agent_poster.run_once()
+    await scan()
+    assert sent(relay) == ["alert"]
+    await decide(action, "done")
+    await scan()
+    assert sent(relay) == ["alert", "clear"]
+
+
+async def test_the_morning_alert_comes_through_an_open_card(
+    chat: dict[str, Any], relay: AsyncMock,
+) -> None:
+    card = interactions.create_interaction(conversation(), "permission", {}, None)
+    await scan()
+    quiet_now()
+    agent_poster.enqueue_post(agent_id(), "Which folder?", needs_reply=True)
+    await agent_poster.run_once()
+    assert sent(relay) == ["alert"]
+    morning(this_morning())
+    await agent_poster.run_once()
+    await agent_poster.run_once()
+    assert sent(relay) == ["alert", "alert"]
+    interactions.cancel_interaction(card["id"])
+    await scan()
+    assert state(conversation())["needs"][0].startswith("reply:")
+    reply()
+    await scan()
+    assert sent(relay)[-1] == "clear"
+
+
+async def test_a_replaced_conversation_does_not_repeat_an_alert(
+    chat: dict[str, Any], allow: AsyncMock, relay: AsyncMock, mail: Any,
+) -> None:
+    _pid, (action,) = await run_with_action(chat)
+    asked = agent_poster.enqueue_post(agent_id(), "Which folder?", needs_reply=True)
+    await agent_poster.run_once()
+    old = conversation()
+    database.delete_session(old)
+    agent_poster.enqueue_post(agent_id(), "The nightly backup finished.")
+    await agent_poster.run_once()
+    assert conversation() != old
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE sessions SET owner_device_id=%s", (WORKER,))
+    relay.send_to_all_devices.reset_mock()
+    await scan()
+    # The card can still be decided; the question went with the old conversation.
+    assert state(conversation())["needs"] == ["action:" + action["id"]]
+    assert "alert" not in sent(relay) and agent_posts.get(asked)["alerted_at"]
+    await decide(action)
+    await scan()
+    assert not says_needs_you() and state(conversation())["needs"] == []

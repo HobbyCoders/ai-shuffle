@@ -427,12 +427,16 @@ def waiting_count(agent: dict[str, Any]) -> int:
 
 
 def needs_reply(agent: dict[str, Any]) -> bool:
-    """Whether a post in the conversation waits for the owner's answer.
+    """Whether the agent waits for the owner to write back in its conversation:
+    a post asked for his answer, or its own ``NotifyDevices`` request stands.
 
-    With :func:`waiting_count` this is why the sidebar row says "Needs you",
-    the same two waits the phone's alert follows (``agent_posts.waiting``).
+    With :func:`waiting_count` and the cards in the conversation this is why
+    the sidebar row says "Needs you", the same waits the phone's alert follows.
     """
-    return posts_store.needs_reply(agent["id"], agent.get("conversation_session_id"))
+    from app.services.attention_dispatcher import standing_request
+
+    sid = agent.get("conversation_session_id")
+    return bool(sid) and (posts_store.needs_reply(agent["id"], sid) or standing_request(sid))
 
 
 def posts_waiting_count(agent: dict[str, Any]) -> int:

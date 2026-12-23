@@ -21,6 +21,9 @@ from app.db.async_database import run_sync
 
 logger = logging.getLogger(__name__)
 
+#: ``reconcile`` reasons that say this worker keeps no attention state for the chat.
+NOT_HERE = ("worker identity unavailable", "only the chat's owner worker may send")
+
 
 def reduce_attention(previous, needs, user_position, *, active=True, explicit_id=None, now=None,
                      fresh=False, posts=frozenset(), answered=False, stands=True):
@@ -32,10 +35,11 @@ def reduce_attention(previous, needs, user_position, *, active=True, explicit_id
 
     The last three are the owner agent's conversation only: ``posts``, what
     its posts keep waiting (unlike a card in ``needs``, they leave a standing
-    explicit request alone); ``answered``, the owner has written there since
-    the last alert, so a need not seen before alerts again although an older
-    one still waits; ``stands`` False, ``explicit_id`` is a post's alert,
-    whose wait is in ``posts`` and never a request that stands by itself."""
+    explicit request alone, and never alert by themselves); ``answered``, the
+    owner has written there since the last alert, so a need not seen before
+    alerts again although an older one still waits; ``stands`` False,
+    ``explicit_id`` is a post's alert, whose wait is in ``posts`` and never a
+    request that stands by itself."""
     now = time.time() if now is None else now
     state = dict(previous or {})
     state.pop("title", None)  # Discard titles from older, synced receipts.
@@ -60,13 +64,13 @@ def reduce_attention(previous, needs, user_position, *, active=True, explicit_id
     # A standalone explicit request waits for an owner reply or settlement.
     if explicit is not None:
         needs.add("explicit:" + str(explicit["id"] if isinstance(explicit, dict) else explicit))
+    new_need = bool(needs - seen.keys()) or bool(explicit_id and posts and not stands)
     if active:
         needs.update(posts)
     old_needs = set(state.get("needs", []))
     if needs == old_needs and not explicit_id:
         return state, False
     was_pending, pending = bool(old_needs), bool(needs)
-    new_need = bool(needs - seen.keys())
     # A fresh request (the agent's morning) alerts even while a card or a
     # question already waits; it is not kept as the wait itself then, so
     # answering that card or question still clears attention. ``explicit_id``
@@ -133,12 +137,13 @@ def _agent_inputs(cursor, session_id, previous, position, explicit_id):
     standing = previous.get("explicit")
     if agent_posts.is_post_alert(standing.get("id") if isinstance(standing, dict) else standing):
         previous = {**previous, "explicit": None}
-    found = agent_posts.waiting(cursor, session_id, explicit_id)
+    post_alert = agent_posts.is_post_alert(explicit_id)
+    found = agent_posts.waiting(cursor, session_id, explicit_id if post_alert else None)
     if found is None:
-        return previous, explicit_id, None
+        return previous, None if post_alert else explicit_id, None
     posts, raised = found
     extra = {"posts": posts, "answered": previous.get("position") not in (None, position)}
-    if agent_posts.is_post_alert(explicit_id):
+    if post_alert:
         extra["stands"] = False
         if not raised:
             explicit_id = None  # Decided or answered before its alert.
@@ -189,7 +194,38 @@ def _transition(session_id, worker_id, private_needs, explicit_id=None, fresh=Fa
     if state != previous:
         from app.db.session_events import notify_session_write
         notify_session_write(session_id, "sessions")
+        if agent is not None and state.get("needs") != previous.get("needs"):
+            _announce_agent()
     return state
+
+
+def _announce_agent():
+    """The agent's row follows its needs here and, through its display copy, on other workers."""
+    from app.core import owner_agent
+
+    try:
+        owner_agent.publish()
+    except Exception:  # noqa: BLE001 - the copy is published again every loop pass
+        logger.warning("Agent display copy publish failed", exc_info=True)
+    owner_agent.announce_change()
+
+
+def standing_request(session_id):
+    """Whether a ``NotifyDevices`` request still waits for the owner's reply in this chat."""
+    from app.db import agent_posts
+
+    with get_db() as conn:
+        c = conn.cursor()
+        c.execute("SELECT push_attention_state, last_user_message_epoch, last_user_message_seq"
+                  " FROM sessions WHERE id=%s", (session_id,))
+        row = c.fetchone()
+    explicit = _state(row).get("explicit") if row else None
+    if explicit is None:
+        return False
+    # Older states stored only the position. He has replied once it moved.
+    asked, position = (explicit.get("id"), explicit.get("position")) if isinstance(explicit, dict) else (None, explicit)
+    return position == [row["last_user_message_epoch"], row["last_user_message_seq"]] \
+        and not agent_posts.is_post_alert(asked)
 
 
 def _candidates(worker_id):
@@ -280,11 +316,11 @@ class AttentionDispatcher:
         async with self.lock:
             worker_id = await run_sync(self.worker_id)
             if not worker_id:
-                return {"sent": False, "reason": "worker identity unavailable"}
+                return {"sent": False, "reason": NOT_HERE[0]}
             state = await run_sync(_transition, session_id, worker_id, self.private_needs(session_id), explicit_id,
                                    fresh)
             if state is None:
-                return {"sent": False, "reason": "only the chat's owner worker may send"}
+                return {"sent": False, "reason": NOT_HERE[1]}
             from app.services.push_notification import push_notification_service, delivered_count, failure_reason
             if self.sender is None and not await run_sync(push_notification_service.is_linked):
                 if state.get("pending"):

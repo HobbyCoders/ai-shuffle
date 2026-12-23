@@ -37,7 +37,7 @@ vi.mock('$lib/services/session-navigation', () => ({ openSession: vi.fn(), openS
 vi.mock('$lib/navigation/overlay-history.svelte', () => ({ installOverlayHistory: () => () => {}, openSettingsAddress: vi.fn() }));
 vi.mock('$lib/services/keyboard', () => ({ registerShortcut: vi.fn(() => ({ unregister: vi.fn() })) }));
 vi.mock('$lib/services/watch-resources', () => ({ watchResources: vi.fn() }));
-vi.mock('$lib/services/resource-sync', () => ({ resourceSync: { invalidate: vi.fn() } }));
+vi.mock('$lib/services/resource-sync', () => ({ resourceSync: { invalidate: vi.fn(), subscribe: vi.fn(() => () => {}) } }));
 vi.mock('$lib/services/globalStt', () => ({ initGlobalStt: mocks.ready }));
 vi.mock('$lib/api/client', () => ({ api: { get: mocks.get, post: vi.fn(), put: vi.fn() }, getTags: vi.fn(async () => []) }));
 vi.mock('$lib/services/voiceCall', () => ({ isCallActiveFor: () => false, sendVoiceText: vi.fn() }));

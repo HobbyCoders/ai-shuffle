@@ -138,11 +138,11 @@ async def test_agent_post_after_settle_alerts_without_a_new_owner_message(chat):
     db.set_session_active("push-chat", True)
     session_events.append_events("push-chat", [{"id": "agent-post:p1", "type": "system.note",
         "payload": {"subtype": "agent_post", "data": {"text": "Overnight"}}}])
-    await dispatcher.reconcile("push-chat", explicit_id="agent-post:p1")
+    await dispatcher.reconcile("push-chat", explicit_id="call-p1")
     assert [c["action"] for c in commands(sender)] == ["alert", "clear", "alert"]
     # Only the post's own request: the settled question did not come back.
     state = attention._state(db.get_session("push-chat"))
-    assert state["needs"] == ["explicit:agent-post:p1"]
+    assert state["needs"] == ["explicit:call-p1"]
 
 
 @pytest.mark.asyncio
@@ -180,8 +180,8 @@ async def test_the_morning_alert_is_not_lost_behind_a_trailing_question(chat):
     await dispatcher.reconcile("push-chat")
     session_events.append_events("push-chat", [{"id": "agent-post:b1", "type": "system.note",
         "payload": {"subtype": "agent_post", "data": {"text": "Good morning"}}}])
-    await dispatcher.reconcile("push-chat", explicit_id="agent-release:r1", fresh=True)
-    await dispatcher.reconcile("push-chat", explicit_id="agent-release:r1", fresh=True)  # Restart.
+    await dispatcher.reconcile("push-chat", explicit_id="call-r1", fresh=True)
+    await dispatcher.reconcile("push-chat", explicit_id="call-r1", fresh=True)  # Restart.
     await dispatcher.reconcile("push-chat")  # Any later wake.
     assert [c["action"] for c in commands(sender)] == ["alert", "alert"]
     assert len({c["episode"] for c in commands(sender)}) == 2
@@ -196,8 +196,8 @@ async def test_the_morning_alert_is_not_lost_behind_an_open_card(chat):
     dispatcher, sender = chat
     card = interactions.create_interaction("push-chat", "permission", {}, None)
     await dispatcher.reconcile("push-chat")
-    await dispatcher.reconcile("push-chat", explicit_id="agent-release:r1", fresh=True)
-    await dispatcher.reconcile("push-chat", explicit_id="agent-release:r1", fresh=True)
+    await dispatcher.reconcile("push-chat", explicit_id="call-r1", fresh=True)
+    await dispatcher.reconcile("push-chat", explicit_id="call-r1", fresh=True)
     assert [c["action"] for c in commands(sender)] == ["alert", "alert"]
     interactions.cancel_interaction(card["id"])
     await dispatcher.reconcile("push-chat")
@@ -210,8 +210,8 @@ async def test_an_ordinary_explicit_request_behind_a_waiting_card_still_only_upd
     dispatcher, sender = chat
     interactions.create_interaction("push-chat", "question", {}, 120)
     await dispatcher.reconcile("push-chat")
-    await dispatcher.reconcile("push-chat", explicit_id="agent-post:p1")
-    await dispatcher.reconcile("push-chat", explicit_id="agent-post:p2")
+    await dispatcher.reconcile("push-chat", explicit_id="call-p1")
+    await dispatcher.reconcile("push-chat", explicit_id="call-p2")
     assert [c["action"] for c in commands(sender)] == ["alert", "update", "update"]
 
 

@@ -39,7 +39,7 @@ vi.mock('$lib/services/session-navigation', () => ({ openSession: mocks.openSess
 vi.mock('$lib/navigation/overlay-history.svelte', () => ({ installOverlayHistory: () => () => {}, openSettingsAddress: mocks.openSettingsAddress }));
 vi.mock('$lib/services/keyboard', () => ({ NOT_HANDLED: Symbol('not-handled'), registerShortcut: vi.fn(() => ({ unregister: vi.fn() })) }));
 vi.mock('$lib/services/watch-resources', () => ({ watchResources: vi.fn() }));
-vi.mock('$lib/services/resource-sync', () => ({ resourceSync: { invalidate: vi.fn() } }));
+vi.mock('$lib/services/resource-sync', () => ({ resourceSync: { invalidate: vi.fn(), subscribe: vi.fn(() => () => {}) } }));
 vi.mock('$lib/services/globalStt', () => ({ initGlobalStt: mocks.initGlobalStt }));
 vi.mock('$lib/api/client', () => ({ getTags: vi.fn().mockResolvedValue([]) }));
 // These are unrelated shell peripherals. The production AppPage lifecycle and

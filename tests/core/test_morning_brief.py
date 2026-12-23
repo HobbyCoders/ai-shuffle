@@ -304,7 +304,7 @@ async def test_no_brief_releases_at_the_end_of_quiet_hours_with_one_alert(
     # A post later in the day is its own alert, as before.
     agent_poster.enqueue_post(agent()["id"], "Daytime", needs_reply=True)
     assert await agent_poster.run_once() == 1
-    assert alerts()[-1].kwargs == {"explicit_id": alerts()[-1].kwargs["explicit_id"]}
+    assert alerts()[-1].kwargs["fresh"] is False
     assert alerts()[-1].kwargs["explicit_id"].startswith(agent_posts.EVENT_ID_PREFIX)
 
 
@@ -414,14 +414,16 @@ async def test_two_releases_finishing_together_raise_one_alert_across_a_restart(
     agent_poster.enqueue_post(agent()["id"], "Second quiet spell")
     await agent_poster.run_once()
     morning(this_morning(minutes=1))
-    mark = agent_posts.mark_announced
-    monkeypatch.setattr(agent_posts, "mark_announced", lambda *a: (_ for _ in ()).throw(RuntimeError()))
+    close = agent_posts.close_silent_releases
+    monkeypatch.setattr(agent_posts, "close_silent_releases", lambda *a: (_ for _ in ()).throw(RuntimeError()))
     with pytest.raises(RuntimeError):
         await agent_poster.run_once()
-    assert len(open_releases()) == 2
-    monkeypatch.setattr(agent_posts, "mark_announced", mark)
+    # The alert closed the release it covered with itself; the plain one is still open.
+    assert len(open_releases()) == 1
+    monkeypatch.setattr(agent_posts, "close_silent_releases", close)
     await agent_poster.run_once()
-    # Raised twice under one id (the oldest release's), which the dispatcher drops.
+    # Under the oldest release's id, and not again after the restart.
+    assert len(alerts()) == 1
     assert {call.kwargs["explicit_id"] for call in alerts()} == {
         agent_poster.RELEASE_ALERT_PREFIX + agent_posts.get(held[0])["release_id"]}
     assert open_releases() == []
@@ -553,19 +555,17 @@ async def test_a_restart_in_the_middle_of_a_release_delivers_each_post_once(
     assert [agent_posts.get(p)["status"] for p in held] == ["posted", "pending"]
     assert alerts() == []  # Not announced until the whole release is posted.
     monkeypatch.setattr(agent_poster, "deliver", real)
-    # Crash again between the alert and marking it announced.
-    mark = agent_posts.mark_announced
-    monkeypatch.setattr(agent_posts, "mark_announced", lambda *a: (_ for _ in ()).throw(RuntimeError()))
+    # Crash again right after the alert.
+    close = agent_posts.close_silent_releases
+    monkeypatch.setattr(agent_posts, "close_silent_releases", lambda *a: (_ for _ in ()).throw(RuntimeError()))
     with pytest.raises(RuntimeError):
         await agent_poster.run_once()
-    monkeypatch.setattr(agent_posts, "mark_announced", mark)
+    monkeypatch.setattr(agent_posts, "close_silent_releases", close)
     assert await agent_poster.run_once() == 0
     assert [c["text"] for c in cards(agent()["conversation_session_id"])] == [
         "Overnight one", "Overnight two"]
-    # Raised again after the crash under the same id, which the dispatcher drops.
-    assert len({call.kwargs["explicit_id"] for call in alerts()}) == 1 and len(alerts()) == 2
     await agent_poster.run_once()
-    assert len(alerts()) == 2
+    assert len(alerts()) == 1  # Its receipt was stored with it.
 
 
 async def test_retiring_the_agent_drops_the_held_posts(

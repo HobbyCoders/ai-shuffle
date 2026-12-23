@@ -25,6 +25,7 @@ from app.db import agent_actions, agent_posts, database, owner_agents, turns
 from app.db.base import get_db
 from app.network import engine, policy
 from app.services import attention_dispatcher
+from tests.core.helpers import take_alert
 
 
 @pytest.fixture
@@ -33,7 +34,7 @@ def agent_env(monkeypatch: MonkeyPatch) -> Iterator[AsyncMock]:
     database.create_profile("owner-agent-profile", "Owner agent", "custom", {})
     # Place on this worker; default placement has its own two-worker coverage.
     database.set_system_setting(watch_placement.PREFERENCE, settings.effective_instance_id)
-    attention = AsyncMock(return_value={"sent": False})
+    attention = AsyncMock(side_effect=take_alert)
     monkeypatch.setattr(attention_dispatcher.dispatcher, "reconcile", attention)
     yield attention
 
@@ -223,7 +224,7 @@ async def test_post_is_delivered_once_by_its_stable_id_without_a_turn(
     assert post["status"] == "posted" and post["session_id"] == sid and post["posted_at"]
     assert post["text"] == "Two new pull requests need review."
     assert _turn_count(sid) == turns_before == 0
-    agent_env.assert_awaited_once_with(sid, explicit_id="agent-post:run-1")
+    agent_env.assert_awaited_once_with(sid, explicit_id="agent-post:run-1", fresh=False)
 
 
 @pytest.mark.asyncio
@@ -364,7 +365,7 @@ async def test_a_queued_row_that_strips_to_nothing_is_posted_without_a_card_or_a
     assert notes == ["agent-post:after-blank"]
     row = agent_posts.get(blank)
     assert row["status"] == "posted" and row["session_id"] == sid
-    agent_env.assert_awaited_once_with(sid, explicit_id="agent-post:after-blank")
+    agent_env.assert_awaited_once_with(sid, explicit_id="agent-post:after-blank", fresh=False)
     assert agent_poster.deliver(blank, sid) is True  # A retry stays a no-op.
     assert await agent_poster.run_once() == 0
 

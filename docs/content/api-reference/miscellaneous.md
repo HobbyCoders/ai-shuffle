@@ -23,8 +23,9 @@ These shared services use the owner-only `/api/v1/owner` prefix:
 - `GET /api/v1/owner/agent` returns the owner's always-on agent (name, conversation
   session, quiet hours, models, `status`, `waiting_count` and `needs_reply`), or `null`
   when none has been created. `waiting_count` is the number of actions waiting for the
-  owner. `needs_reply` is true while a post in the conversation waits for the owner's
-  answer: a duty or task run sets it on its result (`DutyOutcome`, with outcome `post`)
+  owner. `needs_reply` is true while the agent waits for the owner to write back in the
+  conversation: after its own `NotifyDevices` request, or after a post that asks for an
+  answer. A duty or task run marks its result that way (`DutyOutcome`, with outcome `post`)
   only when it cannot continue without one. An older worker's copy has no `needs_reply`;
   read that as false. On a worker other than the agent's own it returns the
   published copy with `remote: true`. If two workers that each created an agent are

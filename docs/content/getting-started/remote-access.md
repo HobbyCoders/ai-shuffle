@@ -66,7 +66,7 @@ Your always-on agent's own conversation follows a narrower rule, because its dut
 - a question, permission or Vault card;
 - an action waiting for your decision, or one it could not confirm. Deciding it is enough; you do not have to reply;
 - a post that says the duty or task cannot go on until you answer, such as one asking which model to use. Your next message clears it;
-- an explicit `NotifyDevices` request (phone alert only).
+- its own `NotifyDevices` request, when it needs something from you. Your next message clears it.
 
 Everything else there is information: reports from duties, the morning brief, a finished task, a run that failed, and a message that only ends in a question. It is in the conversation when you open it. In quiet hours an alert waits until they end, and one morning gives at most one alert for everything that was held.
 
