@@ -27,6 +27,7 @@ from email.message import EmailMessage
 from email.mime.text import MIMEText
 from datetime import datetime, timezone
 from email.utils import format_datetime, getaddresses
+from html.parser import HTMLParser
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from app.core.connectors.base import ActionDef
@@ -101,8 +102,15 @@ GMAIL_ACTIONS: List[ActionDef] = [
     ActionDef(
         id="read_message",
         name="Read Message",
-        description="Fetch one message's headers and plain-text body.",
-        input_schema=_schema({"message_id": _MSG_ID}, ["message_id"]),
+        description=(
+            "Fetch one message's headers and its body as text (HTML mail is converted, with link addresses). "
+            "A long body comes in parts: next_offset means there is more, so call again with it as offset. "
+            "body_is_preview means Gmail had no readable body and this is only its short preview."
+        ),
+        input_schema=_schema({
+            "message_id": _MSG_ID,
+            "offset": {"type": "integer", "minimum": 0, "description": "Start of the body part, from next_offset."},
+        }, ["message_id"]),
         category="read", risk="safe",
     ),
     ActionDef(
@@ -202,6 +210,130 @@ def _build_mime(conn: Any, to: str, subject: str, body: str,
     if bcc:
         mime_msg["Bcc"] = bcc
     return base64.urlsafe_b64encode(mime_msg.as_bytes()).decode("ascii")
+
+
+_BODY_CHARS = 10_000
+_SKIPPED_TAGS = frozenset({"head", "script", "style", "template", "title"})
+_VOID_TAGS = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"})
+_PARAGRAPH_TAGS = frozenset({"p", "ul", "ol", "table", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6"})
+_LINE_TAGS = frozenset({"div", "tr", "li", "section", "article", "header", "footer", "hr"})
+_IMPLIED_END = {"li": ("li",), "td": ("td", "th"), "th": ("td", "th"), "tr": ("td", "th", "tr")}
+#: Nesting followed; real mail stays far below, and every tag searches this list.
+_MAX_OPEN_TAGS = 500
+_HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden", re.I)
+#: Invisible padding newsletters put after their preview line.
+_INVISIBLE = re.compile("[\u00ad\u034f\u200b-\u200f\u2060\ufeff]")
+
+
+class _HtmlText(HTMLParser):
+    """An email's HTML as the text a reader sees: no scripts, styles or hidden
+    elements, one line per block, and each link's address after its text."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.out: List[str] = []
+        self._breaks = 0  # line breaks owed before the next text
+        self._open: List[tuple] = []  # (tag, hidden here, link address, where its text starts in out)
+
+    def _hidden(self) -> bool:
+        return bool(self._open and self._open[-1][1])
+
+    def _emit(self, text: str) -> None:
+        if self._hidden() or (self._breaks and not text.strip()):
+            return
+        if self._breaks:
+            self.out.append("\n" * self._breaks)
+            self._breaks = 0
+        self.out.append(text)
+
+    def _break(self, tag: str) -> None:
+        if not self._hidden():
+            wanted = 2 if tag in _PARAGRAPH_TAGS else 1 if tag in _LINE_TAGS else 0
+            self._breaks = max(self._breaks, wanted)
+
+    def _close_implied(self, tag: str) -> None:
+        """Close what a browser closes by itself, so an unclosed hidden element
+        does not hide the rest of the message."""
+        if tag == "body":
+            self._open.clear()
+        elif tag in _PARAGRAPH_TAGS or tag in _LINE_TAGS:
+            index = next((i for i, entry in enumerate(self._open) if entry[0] == "p"), None)
+            if index is not None:
+                del self._open[index:]
+        while self._open and self._open[-1][0] in _IMPLIED_END.get(tag, ()):
+            self._open.pop()
+
+    def handle_starttag(self, tag: str, attrs: List[tuple]) -> None:
+        self._close_implied(tag)
+        if tag == "br" and not self._hidden():
+            self._breaks = min(self._breaks + 1, 2)
+        self._break(tag)
+        if tag == "li":
+            self._emit("- ")
+        elif tag in ("td", "th"):
+            self._emit(" ")
+        if tag in _VOID_TAGS or len(self._open) >= _MAX_OPEN_TAGS:
+            return
+        given = dict(attrs)
+        hidden = (self._hidden() or tag in _SKIPPED_TAGS or "hidden" in given
+                  or bool(_HIDDEN_STYLE.search(given.get("style") or "")))
+        self._open.append((tag, hidden, (given.get("href") or "").strip() if tag == "a" else "", len(self.out)))
+
+    def handle_startendtag(self, tag: str, attrs: List[tuple]) -> None:
+        self.handle_starttag(tag, attrs)  # HTML ignores the slash: <div/> stays open.
+
+    def handle_endtag(self, tag: str) -> None:
+        for index in range(len(self._open) - 1, -1, -1):
+            if self._open[index][0] == tag:
+                _tag, hidden, href, start = self._open[index]
+                del self._open[index:]
+                text = "".join(self.out[start:]).strip()
+                if not hidden and text and href.lower().startswith(("http://", "https://")) and href != text:
+                    self._emit(f" ({href})")
+                break
+        self._break(tag)
+
+    def handle_data(self, data: str) -> None:
+        self._emit(re.sub(r"\s+", " ", data))
+
+
+def html_to_text(html: str) -> str:
+    parser = _HtmlText()
+    parser.feed(html)
+    parser.close()
+    text = _INVISIBLE.sub("", "".join(parser.out))
+    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.split("\n")]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+def _part_text(part: Dict[str, Any]) -> str:
+    data = (part.get("body") or {}).get("data")
+    if not data:
+        return ""
+    declared = next((str(h.get("value") or "") for h in part.get("headers") or []
+                     if str(h.get("name") or "").lower() == "content-type"), "")
+    found = re.search(r"charset\s*=\s*[\"']?([\w.:-]+)", declared, re.I)
+    raw = base64.urlsafe_b64decode(data)
+    try:
+        return raw.decode(found.group(1) if found else "utf-8", errors="replace")
+    except LookupError:  # a charset Python does not know
+        return raw.decode("utf-8", errors="replace")
+
+
+def _body_texts(payload: Dict[str, Any], mime_type: str) -> List[str]:
+    """Every text of that type in the message, attached files left out."""
+    if payload.get("filename"):
+        return []
+    parts = payload.get("parts") or []
+    if parts:
+        return [text for part in parts for text in _body_texts(part, mime_type)]
+    return [_part_text(payload)] if payload.get("mimeType") == mime_type else []
+
+
+def readable_body(payload: Dict[str, Any]) -> str:
+    """The message as text: its plain-text version, else its HTML converted; "" when it has neither."""
+    plain = next((text for text in _body_texts(payload, "text/plain") if text.strip()), "")
+    return plain or next(filter(None, map(html_to_text, _body_texts(payload, "text/html"))), "")
 
 
 def _message_summary(conn: Any, msg_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -339,8 +471,18 @@ async def _read_message(conn, params, ctx):
         userId="me", id=message_id, format="full",
     ))
     summary = _message_summary(conn, msg_data)
-    body = conn._extract_body(msg_data.get("payload", {})) or msg_data.get("snippet", "")
-    summary["body"] = body[:10000]
+    body = await asyncio.to_thread(readable_body, msg_data.get("payload") or {})
+    if not body:
+        summary.update(body=msg_data.get("snippet", ""), body_is_preview=True)
+        return _ok(message=summary)
+    try:
+        offset = max(0, int(params.get("offset") or 0))
+    except (TypeError, ValueError):
+        return _err("offset must be a whole number.")
+    end = offset + _BODY_CHARS
+    summary.update(body=body[offset:end], body_chars=len(body))
+    if end < len(body):
+        summary["next_offset"] = end
     return _ok(message=summary)
 
 

@@ -18,6 +18,7 @@ from googleapiclient import discovery
 from googleapiclient.errors import HttpError
 
 from app.core.connectors import gmail as gmail_module
+from app.core.connectors import gmail_actions
 from app.core.connectors.base import ConnectorStatus, OutgoingMessage
 from app.core.connectors.gmail import GmailConnector
 
@@ -169,6 +170,85 @@ class TestParsing:
         ]}
         assert GmailConnector._extract_body(html_only) == ""
 
+
+    @staticmethod
+    async def _read(payload, snippet="Thank you for applying…", **params):
+        service = MagicMock()
+        service.users.return_value.messages.return_value.get.return_value.execute.return_value = {
+            "id": "m1", "threadId": "t1", "snippet": snippet, "payload": payload,
+        }
+        result = await make_gmail(service).execute_action("read_message", {"message_id": "m1", **params}, {})
+        assert result["success"], result
+        return result["message"]
+
+    @pytest.mark.asyncio
+    async def test_read_message_returns_the_whole_html_only_email(self):
+        """An email with no plain-text part came back as Gmail's short preview."""
+        page = """<html><head><title>T</title><style>p{color:red}</style></head><body>
+            <div style="display:none">preheader</div>
+            <p>Thank you for applying.</p><p>Next&nbsp;step:<br>link your account
+            <a href="https://jobs.example.com/link?a=1&amp;b=2">here</a>.</p>
+            <ul><li>First</li><li>Second</li></ul>
+            <table><tr><td>Role</td><td>Analyst</td></tr></table><script>x()</script></body></html>"""
+        message = await self._read({"mimeType": "multipart/alternative", "parts": [
+            {"mimeType": "text/html", "body": {"data": b64(page)}}]})
+        assert message["body"] == (
+            "Thank you for applying.\n\nNext step:\n"
+            "link your account here (https://jobs.example.com/link?a=1&b=2).\n\n"
+            "- First\n- Second\n\nRole Analyst")
+        assert "body_is_preview" not in message
+
+    @pytest.mark.asyncio
+    async def test_read_message_prefers_plain_text_but_not_an_empty_or_attached_one(self):
+        html = {"mimeType": "text/html", "body": {"data": b64("<p>From HTML</p>")}}
+        plain = {"mimeType": "text/plain", "body": {"data": b64("From plain")}}
+        blank = {"mimeType": "text/plain", "body": {"data": b64(" \r\n ")}}
+        attached = {"mimeType": "text/plain", "filename": "log.txt", "body": {"data": b64("log")}}
+
+        async def body(*parts):
+            return (await self._read({"mimeType": "multipart/mixed", "parts": list(parts)}))["body"]
+
+        assert await body(html, plain) == "From plain"
+        assert await body(blank, html) == "From HTML"
+        assert await body(attached, html) == "From HTML"
+
+    @pytest.mark.asyncio
+    async def test_read_message_uses_the_parts_own_charset(self):
+        data = base64.urlsafe_b64encode("Grüße".encode("iso-8859-1")).decode()
+        message = await self._read({
+            "mimeType": "text/html", "body": {"data": data},
+            "headers": [{"name": "Content-Type", "value": 'text/html; charset="ISO-8859-1"'}]})
+        assert message["body"] == "Grüße"
+
+    @pytest.mark.asyncio
+    async def test_read_message_says_when_it_is_only_a_preview(self):
+        message = await self._read({"mimeType": "multipart/mixed", "parts": [
+            {"mimeType": "application/pdf", "filename": "a.pdf", "body": {"attachmentId": "a1"}}]})
+        assert message["body"] == "Thank you for applying…" and message["body_is_preview"] is True
+
+    @pytest.mark.asyncio
+    async def test_read_message_pages_through_a_long_email(self):
+        text = "".join(str(i % 10) for i in range(23_000))
+        payload = {"mimeType": "text/plain", "body": {"data": b64(text)}}
+        first = await self._read(payload)
+        assert (len(first["body"]), first["body_chars"], first["next_offset"]) == (10_000, 23_000, 10_000)
+        second = await self._read(payload, offset=first["next_offset"])
+        last = await self._read(payload, offset=second["next_offset"])
+        assert first["body"] + second["body"] + last["body"] == text
+        assert "next_offset" not in last
+
+    def test_unclosed_and_misnested_html_keeps_the_text(self):
+        html = "<p hidden>no<div>one<b>two</div>three<br/><p>four<style>x</style>five"
+        assert "".join(gmail_actions.html_to_text(html).split()) == "onetwothreefourfive"
+        assert gmail_actions.html_to_text("<table><tr><td>a<td>b<tr><td>c</table>d") == "a b\nc\n\nd"
+
+    def test_tag_nesting_is_followed_only_so_deep(self):
+        """A mail of unclosed tags must not take minutes to read."""
+        parser = gmail_actions._HtmlText()
+        parser.feed("<div><b>w" * 5_000)
+        parser.close()
+        assert len(parser._open) == gmail_actions._MAX_OPEN_TAGS
+        assert "".join(parser.out).count("w") == 5_000
 
     def test_build_reply_threading_headers(self):
         conn = make_gmail()
