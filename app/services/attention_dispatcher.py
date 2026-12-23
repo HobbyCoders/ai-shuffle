@@ -87,10 +87,12 @@ def reduce_attention(previous, needs, user_position, *, active=True, explicit_id
     version = int(state.get("version", 0)) + 1
     episode = uuid.uuid4().hex if action == "alert" else state.get("episode", "")
     # ``subject``: the explicit request (an id, never text) that raised this
-    # version, or None. The agent's notification text (#2261) is read by it;
-    # ``current_command`` never copies it, so no push carries it.
+    # version, or None. An update that only drops needs keeps it: what is left
+    # of that alert still has its text. The agent's notification text (#2261)
+    # is read by it; ``current_command`` never copies it, so no push carries it.
+    subject = explicit_id or (state.get("subject") if pending and needs < old_needs else None)
     state.update(version=version, episode=episode, pending=True, enqueued_at=now, action=action,
-                 subject=explicit_id)
+                 subject=subject)
     return state, True
 
 
