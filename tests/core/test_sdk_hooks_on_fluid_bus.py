@@ -132,7 +132,7 @@ async def test_db_hooks_on_observed_events_are_dispatched_from_the_bus(monkeypat
     """DB hooks on events without a blocking handler (PostToolUse,
     UserPromptSubmit, ...) reach execute_hooks_for_event when the bus fires,
     and never change the turn's outcome."""
-    monkeypatch.setattr(hook_service, "_project_has_db_pretooluse_hooks", lambda _p: False)
+    monkeypatch.setattr(hook_service, "db_pretooluse_deadline_s", lambda _p: 0.0)
     monkeypatch.setattr(hook_service.database, "get_all_hooks_for_project", lambda _p: [
         {"event": "PostToolUse", "enabled": True},
         {"event": "UserPromptSubmit", "enabled": True},
@@ -163,7 +163,7 @@ async def test_db_hooks_on_observed_events_are_dispatched_from_the_bus(monkeypat
 
 @pytest.mark.asyncio
 async def test_a_failing_observed_hook_never_blocks_the_turn(monkeypatch, tmp_path):
-    monkeypatch.setattr(hook_service, "_project_has_db_pretooluse_hooks", lambda _p: False)
+    monkeypatch.setattr(hook_service, "db_pretooluse_deadline_s", lambda _p: 0.0)
     monkeypatch.setattr(hook_service.database, "get_all_hooks_for_project", lambda _p: [
         {"event": "PostToolUse", "enabled": True},
     ])

@@ -286,26 +286,38 @@ async def execute_plugin_hook(
 # Database Hook Support
 # =============================================================================
 
+# Events with a blocking handler whose app-level hooks also run in a chat with
+# no project. A Stop hook runs only in project chats. The observed events are
+# not listed: hook_executor.execute_hooks_for_event loads their hooks itself.
+_APP_HOOK_EVENTS_WITHOUT_PROJECT = ("PreToolUse",)
+
+
+def _load_db_hooks(project_id: Optional[str], event: str) -> List[Dict[str, Any]]:
+    """``event``'s enabled hooks for a chat: its project's and the app-level
+    ones, or without a project the app-level ones alone. Blocking DB read."""
+    if project_id:
+        return database.get_hooks_for_project_and_event(project_id, event) or []
+    if event in _APP_HOOK_EVENTS_WITHOUT_PROJECT:
+        return database.get_app_hooks_for_event(event) or []
+    return []
+
+
 async def get_database_hooks_for_event(
     project_id: Optional[str],
     event: str
 ) -> List[Dict[str, Any]]:
     """
-    Get all enabled database hooks for a project and event type.
+    Get all enabled database hooks that apply to a chat for an event type.
 
     Args:
-        project_id: The project ID (can be None if no project)
+        project_id: The project ID, or None (see _load_db_hooks)
         event: The event type (e.g., "Stop", "PreToolUse")
 
     Returns:
         List of hook configurations from database
     """
-    if not project_id:
-        return []
-
     try:
-        hooks = await run_sync(database.get_hooks_for_project_and_event, project_id, event)
-        return hooks or []
+        return await run_sync(_load_db_hooks, project_id, event)
     except Exception as e:
         logger.warning(f"Failed to get database hooks: {e}")
         return []
@@ -767,7 +779,9 @@ def create_db_pretooluse_hook_handler(
 
     The first bash hook that returns a decision wins; otherwise the handler returns
     a default (no-opinion) SyncHookJSONOutput and the tool proceeds to the normal
-    permission flow.
+    permission flow. Without a project an ``allow`` is no opinion: a hook may
+    block a call there, or request a prompt (``ask``, subject to the engine's
+    permission flow), never answer one.
     """
 
     async def handler(
@@ -849,6 +863,8 @@ def create_db_pretooluse_hook_handler(
             decision = _map_db_pretooluse_decision(
                 returncode, stdout_str, stderr_str, hook_id=hook.get("id")
             )
+            if not project_id and decision and decision.get("permissionDecision") == "allow":
+                continue
             if decision is not None:
                 logger.debug(
                     f"DB PreToolUse hook {hook.get('id')} decided "
@@ -917,24 +933,6 @@ def create_agent_arg_strip_hook_handler(
     return handler
 
 
-def _project_has_db_pretooluse_hooks(project_id: Optional[str]) -> bool:
-    """
-    Return True if the project (or app-level) has any enabled DB PreToolUse hooks.
-
-    Used at build time to avoid registering (and querying the DB per tool call)
-    when no DB PreToolUse hooks exist. Best-effort: any DB error is treated as
-    "none" so hook-config construction never fails.
-    """
-    if not project_id:
-        return False
-    try:
-        hooks = database.get_hooks_for_project_and_event(project_id, "PreToolUse")
-        return bool(hooks)
-    except Exception as e:
-        logger.debug(f"Could not check for DB PreToolUse hooks: {e}")
-        return False
-
-
 # DB hook events with no blocking handler of their own (PreToolUse and Stop have
 # one). Their bash/webhook hooks are observational: dispatched fire-and-forget
 # through hook_executor.execute_hooks_for_event, so they cannot block or modify.
@@ -964,14 +962,21 @@ def _matcher_timeout(hook_timeouts_s: List[float]) -> float:
 def _db_hook_timeouts_s(project_id: Optional[str], event: str) -> List[float]:
     """Configured timeouts (seconds) of ``event``'s enabled DB hooks.
     Best-effort: a DB error means none."""
-    if not project_id:
-        return []
     try:
-        hooks = database.get_hooks_for_project_and_event(project_id, event) or []
+        hooks = _load_db_hooks(project_id, event)
     except Exception as e:
         logger.debug(f"Could not read DB {event} hook timeouts: {e}")
         return []
     return [(h.get("timeout") or _DEFAULT_DB_HOOK_TIMEOUT_MS) / 1000 for h in hooks]
+
+
+def db_pretooluse_deadline_s(project_id: Optional[str]) -> float:
+    """The deadline a chat's DB PreToolUse hooks need, 0 when none applies or
+    the read fails. Blocking DB read, once per turn: the options carry it, the
+    handler is registered from it, and the pool replaces a client that has less
+    than a later turn needs (session_pool.reconnect_option_names)."""
+    timeouts = _db_hook_timeouts_s(project_id, "PreToolUse")
+    return _matcher_timeout(timeouts) if timeouts else 0.0
 
 
 def _db_observed_hook_events(project_id: Optional[str]) -> List[str]:
@@ -1010,6 +1015,7 @@ def build_hooks_config(
     stderr_callback: StderrCallback = None,
     *,
     translated_main: bool = False,
+    db_pretooluse_deadline: Optional[float] = None,
 ) -> Optional[Dict[str, List[HookMatcher]]]:
     """
     Build SDK hooks configuration from all sources.
@@ -1027,6 +1033,7 @@ def build_hooks_config(
         project_id: Optional project ID for database hooks
         plugin_paths: List of enabled plugin paths
         stderr_callback: Optional async callback for broadcasting stderr to frontend
+        db_pretooluse_deadline: ``db_pretooluse_deadline_s`` when already read
 
     Returns:
         Dict of hook configurations for SDK, or None if no hooks needed
@@ -1055,17 +1062,19 @@ def build_hooks_config(
             )]
             logger.debug(f"[HookService] Registered {event_name} handler with {len(hook_defs)} hook(s)")
 
-    # Register a DB-backed PreToolUse handler when the project has enabled
-    # PreToolUse hooks (this also covers app-level hooks via project_id IS NULL).
+    # Register a DB-backed PreToolUse handler when an enabled PreToolUse hook
+    # applies: the project's, or an app-level one (with or without a project).
     # Registered as an additional matcher so it coexists with any plugin
     # PreToolUse handler above. Only bash hooks can block; see the handler.
-    if _project_has_db_pretooluse_hooks(project_id):
+    if db_pretooluse_deadline is None:
+        db_pretooluse_deadline = db_pretooluse_deadline_s(project_id)
+    if db_pretooluse_deadline:
         db_pretooluse_handler = create_db_pretooluse_hook_handler(
             working_dir, project_id, stderr_callback
         )
         hooks_config.setdefault("PreToolUse", []).append(HookMatcher(
             hooks=[db_pretooluse_handler],
-            timeout=_matcher_timeout(_db_hook_timeouts_s(project_id, "PreToolUse")),
+            timeout=db_pretooluse_deadline,
         ))
         logger.debug(f"[HookService] Registered DB PreToolUse handler for project {project_id}")
 
@@ -1138,6 +1147,7 @@ def attach_hooks_to_options(
         plugin_paths=plugin_paths,
         stderr_callback=stderr_callback,
         translated_main=translated_main,
+        db_pretooluse_deadline=getattr(options, "aih_hook_deadline_s", None),
     )
     if hooks_config:
         options.hooks = hooks_config

@@ -20,7 +20,8 @@ A hook belongs either to one project or to the whole app.
 | Stop (`Stop`) | The agent finishes its turn | Keep the agent working, or just get told |
 | `PostToolUse`, `UserPromptSubmit`, `SessionStart`, `SessionEnd`, `SubagentStop`, `PreCompact`, `Notification` | After a tool, when you send a message, when a chat starts or ends, and so on | Get told. These run in the background and cannot change anything |
 
-- Before-a-tool and Stop hooks run only in chats that belong to a project.
+- App hooks run in every chat, with or without a project. The exception is Stop: Stop hooks run only in chats that belong to a project.
+- A before-a-tool hook you add or turn on also applies to chats that are already open, from the next new turn at the latest. A message you send while the agent is working can join the current turn instead of starting a new one.
 - `Notification` fires when the chat stops to wait for you, for example on a permission prompt.
 - Webhook hooks are not used for the before-a-tool event.
 
@@ -70,7 +71,7 @@ Hook commands do not get AI Shuffle's own secrets. Your AI provider keys and Git
 A before-a-tool shell hook decides what happens:
 
 - **Exit code 2** blocks the call. Whatever the hook wrote to standard error is shown as the reason.
-- **JSON on standard output**, such as `{"permissionDecision": "deny", "permissionDecisionReason": "Not on main"}`, blocks it too. `allow` and `ask` also work.
+- **JSON on standard output**, such as `{"permissionDecision": "deny", "permissionDecisionReason": "Not on main"}`, blocks it too. `allow` and `ask` are accepted as well. `ask` requests a permission prompt, but whether one appears depends on the provider and the chat's permission mode. In a chat without a project, `allow` counts as no opinion, so your permission rules and prompts still decide.
 - **Exit code 0 with no output** means no opinion. The usual permission rules apply.
 
 A hook that crashes or times out has no opinion either, and the next hook runs. If no hook could answer at all, for example because the shell is missing, the call is blocked to be safe. When several hooks match, the first one with a decision wins.

@@ -67,6 +67,7 @@ class TestAttachHooksToOptions:
             plugin_paths=["/plugins/ralph-loop"],
             stderr_callback=stderr_cb,
             translated_main=False,
+            db_pretooluse_deadline=None,
         )
 
     def test_translated_main_passed_when_env_marker_present(self):
