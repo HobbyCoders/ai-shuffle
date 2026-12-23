@@ -114,6 +114,18 @@ def test_sync_def_is_not_flagged():
     )
 
 
+def test_waiting_longer_is_not_a_query_but_a_query_inside_it_is():
+    source = """
+        from app.db import database as db
+        from app.db.base import patient_checkouts
+
+        async def handler():
+            with patient_checkouts():
+                return db.get_session("s1")
+        """
+    assert _calls(source) == ["db.get_session"]
+
+
 def test_allowlisted_helpers_are_not_flagged():
     assert (
         _calls(
