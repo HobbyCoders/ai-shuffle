@@ -61,6 +61,8 @@ Android paired-device credentials with `mobile:notifications` scope may `PUT /ap
 
 `GET /api/v1/mobile/push-state` uses the same scope and returns this executing worker's current generic attention commands for a **silent** reconnect refresh. It is not an event stream and does not trigger a new alert. Versions and episode receipts deduplicate retries on Android.
 
+A chat needs its owner for a pending question or permission, a Vault wait, an explicit `NotifyDevices` request or a last reply that ends in a question. The always-on agent's conversation leaves out that last one. Its posts count only while an action they carry waits for a decision, or when the post itself waits for an answer (`needs_reply` on [`GET /api/v1/owner/agent`](/docs/api-reference/miscellaneous)).
+
 ## Network status
 
 Every worker has its own device identity and belongs to at most one network. Workers in a network sync settings, profiles and provider keys, and each session runs on one worker.

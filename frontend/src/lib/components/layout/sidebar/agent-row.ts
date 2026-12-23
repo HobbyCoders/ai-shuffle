@@ -8,6 +8,11 @@
  * the sidebar keeps live, wins where it knows better: a turn running, a
  * prompt waiting for the owner (the row is not in Needs you, so the agent
  * row has to say it), or the home worker being offline.
+ *
+ * "Needs you" is what the phone's alert follows (backend:
+ * app/services/attention_dispatcher.py): a card in the conversation, an
+ * undecided action, or a post that waits for an answer. A typed question is
+ * not one ($lib/stores/session/prose-waits).
  */
 import type { SessionCardStatus } from '../session-card-data';
 
@@ -29,18 +34,21 @@ const LABELS: Record<AgentRowKind, string> = {
 };
 
 const LIVE: ReadonlySet<SessionCardStatus> = new Set(['working', 'queued', 'parked']);
-const NEEDS: ReadonlySet<SessionCardStatus> = new Set(['needs_permission', 'has_question', 'await']);
+const NEEDS: ReadonlySet<SessionCardStatus> = new Set(['needs_permission', 'has_question']);
 
 export function agentRowState(
-	agent: { status?: string | null; waiting_count?: number | null },
+	agent: { status?: string | null; waiting_count?: number | null; needs_reply?: boolean | null },
 	conversation: SessionCardStatus | null | undefined
 ): AgentRowState {
+	const count = Number(agent.waiting_count);
+	const waiting = Number.isFinite(count) && count > 0 ? Math.floor(count) : null;
 	let kind: AgentRowKind;
 	if (conversation && NEEDS.has(conversation)) kind = 'needs';
-	else if (conversation && LIVE.has(conversation)) kind = 'working';
+	// An offline worker can take neither a decision nor an answer; the count still shows.
 	else if (conversation === 'offline') kind = 'offline';
+	else if (waiting !== null || agent.needs_reply === true) kind = 'needs';
+	else if (conversation && LIVE.has(conversation)) kind = 'working';
 	else if (agent.status === 'working' || agent.status === 'quiet') kind = agent.status;
 	else kind = 'idle';
-	const count = Number(agent.waiting_count);
-	return { kind, label: LABELS[kind], waiting: Number.isFinite(count) && count > 0 ? Math.floor(count) : null };
+	return { kind, label: LABELS[kind], waiting };
 }

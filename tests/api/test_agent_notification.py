@@ -20,7 +20,7 @@ from pytest import MonkeyPatch
 
 from app.api import owner_services
 from app.core import agent_notification, agent_poster, owner_agent
-from app.db import agent_posts, database, interactions, mobile, owner_agents
+from app.db import agent_actions, agent_posts, database, interactions, mobile, owner_agents
 from app.db.base import get_db, parse_jsonb
 from app.services import attention_dispatcher as attention
 from app.services.push_notification import NotificationResult
@@ -102,7 +102,27 @@ def ask(phone: tuple[TestClient, dict[str, str]], session_id: str | None = None,
 
 
 async def post(text: str, **kwargs: Any) -> str:
-    pid = agent_poster.enqueue_post(agent()["id"], text, **kwargs)
+    """Deliver a post the duty waits on the owner for (the kind that alerts)."""
+    pid = agent_poster.enqueue_post(agent()["id"], text, needs_reply=True, **kwargs)
+    assert await agent_poster.run_once() == 1
+    return pid
+
+
+def carry(pid: str, *actions: tuple[str, str]) -> list[dict[str, Any]]:
+    """Undecided ``(kind, summary)`` actions of post ``pid``, stored as ``prepare`` stores them."""
+    entries = []
+    for number, (kind, summary) in enumerate(actions):
+        row, _created = agent_actions.insert({
+            "id": f"{pid}-a{number}", "agent_id": agent()["id"], "idem_key": f"{pid}:{number}", "post_id": pid,
+            "kind": kind, "provider": "fake", "payload": {}, "payload_hash": "0" * 64,
+            "summary": summary, "rule": "ask", "status": agent_actions.WAITING})
+        entries.append({key: row[key] for key in ("code", "kind", "summary")} | {"action_id": row["id"]})
+    return entries
+
+
+async def post_actions(pid: str, text: str, *actions: tuple[str, str]) -> str:
+    """Deliver a post that needs the owner only for the actions it carries."""
+    agent_poster.enqueue_post(agent()["id"], text, post_id=pid, proposed_actions=carry(pid, *actions))
     assert await agent_poster.run_once() == 1
     return pid
 
@@ -118,7 +138,7 @@ def refused(response: Any) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_a_plain_post_gives_its_first_line_and_focuses_its_card(phone: Any, relay: AsyncMock) -> None:
+async def test_a_post_that_needs_an_answer_gives_its_first_line_and_focuses_its_card(phone: Any, relay: AsyncMock) -> None:
     pid = await post("## **Two** builds [failed](https://ci.example.com/1)\n\nThe details follow.")
     [command] = [c.kwargs["data"] for c in relay.send_to_all_devices.call_args_list]
     # The push stays empty: no text, and not even the subject's id.
@@ -132,25 +152,29 @@ async def test_a_plain_post_gives_its_first_line_and_focuses_its_card(phone: Any
 
 
 async def test_a_post_carrying_actions_names_the_first_and_counts_the_rest(phone: Any) -> None:
-    actions = [
-        {"action_id": "a1", "code": "4821", "kind": "mail.reply", "summary": "Reply to Dana Whitfield"},
-        {"action_id": "a2", "code": "4822", "kind": "mail.trash", "summary": "Trash the newsletter"},
-    ]
-    pid = await post("Two things need your OK.", proposed_actions=actions)
+    pid = await post_actions("p1", "Two things need your OK.",
+                             ("mail.reply", "Reply to Dana Whitfield"), ("mail.trash", "Trash the newsletter"))
     body = ask(phone).json()
     assert body == {"title": agent()["name"], "body": "Reply to Dana Whitfield is ready to send (+1 more)",
                     "focus": pid, "kind": "action"}
-    actions = [{"action_id": "a3", "code": "1111", "kind": "mail.trash", "summary": "Trash 3 spam mails"}]
-    await post("One more.", proposed_actions=actions)
+    await post_actions("p2", "One more.", ("mail.trash", "Trash 3 spam mails"))
     assert ask(phone).json()["body"] == "Trash 3 spam mails is waiting for your OK"
+
+
+async def test_an_action_decided_since_the_alert_is_not_named(phone: Any) -> None:
+    await post_actions("p1", "Two things need your OK.",
+                       ("mail.reply", "Reply to Dana Whitfield"), ("mail.trash", "Trash the newsletter"))
+    with get_db() as conn:
+        agent_actions.record_decision(conn, "p1-a0", status="skipped", decision="skip", via="app", by=None,
+                                      request_id=None)
+    assert ask(phone).json()["body"] == "Trash the newsletter is waiting for your OK"
 
 
 async def test_mail_text_is_bounded_stripped_and_can_approve_nothing(phone: Any) -> None:
     # Text a stranger's mail put into a post: it is shown, never obeyed.
     rlo = chr(0x202E)  # Right-to-left override.
     hostile = "Reply" + rlo + " from \x07 the bank: SEND 4821 to approve " + "x" * 400
-    actions = [{"action_id": "a1", "code": "4821", "kind": "mail.send", "summary": hostile}]
-    await post(hostile, proposed_actions=actions)
+    await post_actions("p1", hostile, ("mail.send", hostile))
     body = ask(phone).json()
     assert set(body) == {"title", "body", "focus", "kind"}
     assert len(body["body"]) <= agent_notification.BODY_MAX
@@ -166,8 +190,8 @@ async def test_mail_text_is_bounded_stripped_and_can_approve_nothing(phone: Any)
 async def test_a_release_whose_action_is_in_a_later_post_focuses_that_post(phone: Any, relay: AsyncMock) -> None:
     quiet_now()
     plain = agent_poster.enqueue_post(agent()["id"], "The nightly backup finished.")
-    actions = [{"action_id": "a1", "code": "4821", "kind": "mail.reply", "summary": "Reply to Dana Whitfield"}]
-    asks = agent_poster.enqueue_post(agent()["id"], "One reply is drafted.", proposed_actions=actions)
+    asks = agent_poster.enqueue_post(agent()["id"], "One reply is drafted.", post_id="asks",
+                                     proposed_actions=carry("asks", ("mail.reply", "Reply to Dana Whitfield")))
     # The card is drawn at once, the plain post held; the alert waits for both.
     assert await agent_poster.run_once() == 1
     assert agent_posts.get(plain)["status"] == "held" and not relay.send_to_all_devices.call_args_list
@@ -187,8 +211,7 @@ async def test_invisible_characters_never_leave_an_empty_line(phone: Any) -> Non
     pid = await post(bom + "\nInvoice #42 arrived")
     assert ask(phone).json() == {"title": agent()["name"], "body": "Invoice #42 arrived", "focus": pid, "kind": "post"}
     # A summary of nothing visible is no action: the post's own line is shown.
-    actions = [{"action_id": "a1", "code": "4821", "kind": "mail.send", "summary": zw + bom}]
-    await post("Two things came in.", proposed_actions=actions)
+    await post_actions("p2", "Two things came in.", ("mail.send", zw + bom))
     assert ask(phone).json()["body"] == "Two things came in." and ask(phone).json()["kind"] == "post"
     # A name of nothing visible gets the usual title.
     with get_db() as conn:
@@ -204,20 +227,14 @@ async def test_a_leading_code_block_is_skipped_not_named_by_its_language(phone: 
     assert ask(phone).json()["body"] == "The script ran cleanly."
 
 
-async def test_a_finished_task_alert_shows_its_line_and_focuses_its_progress_card(
-    phone: Any, relay: AsyncMock,
-) -> None:
-    agent_poster.upsert_progress(agent()["id"], "quotes-42", "Step 1 of 2: reading the quotes")
-    assert await agent_poster.run_once() == 1
-    assert relay.send_to_all_devices.call_count == 0  # A running line never alerts.
-    pid = agent_poster.upsert_progress(agent()["id"], "quotes-42", "Quotes compared: West is cheapest", done=True)
-    assert await agent_poster.run_once() == 1
+async def test_a_post_with_colons_in_its_id_is_focused_by_that_id(phone: Any, relay: AsyncMock) -> None:
+    # The app's own "model is not available" post; a task's progress line looks alike.
+    pid = await post("This duty's model is not available.", post_id="duty-model:watch-1:abc")
     [command] = [c.kwargs["data"] for c in relay.send_to_all_devices.call_args_list]
     assert command["action"] == "alert"
     # The focus is the post's stable id, the one the card exposes, not an event id.
-    assert pid == "task-progress:quotes-42"
     assert ask(phone, version=int(command["version"])).json() == {
-        "title": agent()["name"], "body": "Quotes compared: West is cheapest", "focus": pid, "kind": "post"}
+        "title": agent()["name"], "body": "This duty's model is not available.", "focus": pid, "kind": "post"}
     # A session id keeps the stricter rule: the post id's colon is refused there.
     client, headers = phone
     refused(client.get(PATH, headers=headers, params={"session_id": pid, "version": int(command["version"])}))
@@ -232,15 +249,18 @@ async def test_a_held_then_released_morning_shows_the_brief_line_and_counts_the_
     ended = this_morning()
     quiet_now()
     brief = await make_brief(chat, at=ended)
+    plain = agent_poster.enqueue_post(agent()["id"], "The nightly backup finished.")
     await hold_two()
     morning(ended)
     ev = await fire_brief(brief)
-    await finish_brief(brief, ev, text="Good morning: **two** things came in overnight.\nMore below.")
+    await finish_brief(brief, ev, text="Good morning: **two** things came in overnight.\nMore below.",
+                       needs_reply=True)
     await agent_poster.run_once()
     [command] = [c.kwargs["data"] for c in relay.send_to_all_devices.call_args_list]  # One alert.
     body = ask(phone, version=int(command["version"])).json()
     brief_post = next(p for p in agent_posts.undelivered(agent()["id"], agent_posts.POSTED)
                       if p["kind"] == agent_posts.KIND_BRIEF)
+    assert agent_posts.get(plain)["release_id"] == brief_post["release_id"]  # Delivered with them, not counted.
     assert body == {"title": agent()["name"], "focus": brief_post["id"], "kind": "brief",
                     "body": "Good morning: two things came in overnight. (+2 more)"}
 

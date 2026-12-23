@@ -26,7 +26,8 @@
 	import { ownerAgent } from '$lib/stores/agent.svelte';
 	import { agentActions } from '$lib/stores/agentActions.svelte';
 	import { activeSession, backgroundPermissions } from '$lib/stores/active-session';
-	import { isTranscriptProseDismissed, observeSessionRows, proseQuestionDismissals, proseQuestionSessions } from '$lib/stores/session/prose-questions';
+	import { observeSessionRows, proseQuestionDismissals, proseQuestionSessions } from '$lib/stores/session/prose-questions';
+	import { openProseSetAside, waitingProseSessions } from '$lib/stores/session/prose-waits';
 	import { vaultPending } from '$lib/stores/vault';
 	import { needsYouCount as countNeedsYou, openSessionNeeds, sessionNeedsInput, attentionTitle } from './session-card-data';
 	import { chatPreferences } from '$lib/stores/chatPreferences.svelte';
@@ -625,11 +626,12 @@
 	});
 	const groupToolCalls = $derived(chatPreferences.current?.groupToolCalls !== false);
 	const openId = $derived($activeSession?.sessionId ?? null);
+	const proseWaits = $derived(waitingProseSessions($proseQuestionSessions));
 	const openNeeds = $derived(openSessionNeeds(
 		$activeSession ?? {},
 		groupToolCalls,
-		!!openId && $proseQuestionSessions.has(openId),
-		isTranscriptProseDismissed($proseQuestionDismissals, openId, $activeSession?.messages)
+		!!openId && proseWaits.has(openId),
+		openProseSetAside($proseQuestionDismissals, openId, $activeSession?.messages)
 	));
 	const needsYouCount = $derived(
 		$sessions.reduce((total, s) => total + (s.hidden ? 0 : countNeedsYou(
@@ -639,7 +641,7 @@
 			sessionNeedsInput(
 				s.id === openId,
 				openNeeds,
-				groupToolCalls && $proseQuestionSessions.has(s.id)
+				groupToolCalls && proseWaits.has(s.id)
 			)
 		)), 0)
 	);

@@ -61,6 +61,15 @@ Use the Firebase-configured Android build and pair it with each linked worker yo
 
 The **Needs you** channel alerts only when a chat goes from no pending needs to at least one question, permission/approval card, Vault request/approval or trailing prose question, or when an agent explicitly asks for you with `NotifyDevices`. More pending items update the same notification silently. Answering, dismissing, expiry or settling clears it once nothing needs you. Completions, parking, progress, errors, watches and update notices never produce phone alerts; the in-app bell still works as before.
 
+Your always-on agent's own conversation follows a narrower rule, because its duties write there whether or not they need you. It alerts, and its row in the sidebar says **Needs you**, only for:
+
+- a question, permission or Vault card;
+- an action waiting for your decision, or one it could not confirm. Deciding it is enough; you do not have to reply;
+- a post that says the duty or task cannot go on until you answer, such as one asking which model to use. Your next message clears it;
+- an explicit `NotifyDevices` request (phone alert only).
+
+Everything else there is information: reports from duties, the morning brief, a finished task, a run that failed, and a message that only ends in a question. It is in the conversation when you open it. In quiet hours an alert waits until they end, and one morning gives at most one alert for everything that was held.
+
 Lock-screen text is fixed: “AI Shuffle” and “A chat needs you”. Chat titles, questions, tool input and Vault details are never sent. The HobbyCoders relay and Google receive the phone registration token and worker/chat identifiers needed for delivery and tap routing. Tap opens that worker and chat. “Sent” means the relay accepted the message, not that Android displayed it or that you saw it. Delivery can be delayed or unavailable (for example after force-stopping the app); opening the app silently refreshes current state. When nothing is accepted, `NotifyDevices` reports a short reason, such as no eligible phone, a relay error code and HTTP status, or how long to wait before retrying. Relay failures also produce a warning in the worker log, limited to once per outcome every five minutes and without phone tokens or chat content.
 
 ## Vault details

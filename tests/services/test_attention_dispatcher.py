@@ -160,10 +160,10 @@ async def test_settled_ordinary_chat_still_never_alerts_on_an_explicit_request(c
 async def test_a_fresh_explicit_request_alerts_while_an_earlier_one_waits(chat):
     """The agent's one morning alert starts its own episode, once."""
     dispatcher, sender = chat
-    await dispatcher.reconcile("push-chat", explicit_id="agent-post:evening")
-    await dispatcher.reconcile("push-chat", explicit_id="agent-post:later")
-    await dispatcher.reconcile("push-chat", explicit_id="agent-release:r1", fresh=True)
-    await dispatcher.reconcile("push-chat", explicit_id="agent-release:r1", fresh=True)  # Restart.
+    await dispatcher.reconcile("push-chat", explicit_id="evening")
+    await dispatcher.reconcile("push-chat", explicit_id="later")
+    await dispatcher.reconcile("push-chat", explicit_id="morning", fresh=True)
+    await dispatcher.reconcile("push-chat", explicit_id="morning", fresh=True)  # Restart.
     assert [c["action"] for c in commands(sender)] == ["alert", "update", "alert"]
     assert len({c["episode"] for c in commands(sender)}) == 2
 

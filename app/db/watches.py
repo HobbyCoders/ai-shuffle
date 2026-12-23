@@ -81,6 +81,9 @@ def create_schema(cursor: Any) -> None:
         event_id TEXT PRIMARY KEY REFERENCES watch_events(id) ON DELETE CASCADE,
         kind TEXT NOT NULL, text TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )""")
+    # Whether the run said it cannot go on until the owner answers its post.
+    # Added to a table that already shipped: older rows read as false.
+    cursor.execute("ALTER TABLE work_outcomes ADD COLUMN IF NOT EXISTS needs_reply BOOLEAN NOT NULL DEFAULT FALSE")
 
 
 def create_work_sessions_schema(cursor: Any) -> None:
@@ -1122,16 +1125,18 @@ OUTCOME_STOPPED = "stopped"
 OUTCOME_CANCELLED = "cancelled"
 
 
-def record_outcome(eid: str, kind: str, text: str | None = None) -> dict[str, Any]:
-    """Record how work run ``eid`` ended; the first record wins. Returns the kept row."""
+def record_outcome(eid: str, kind: str, text: str | None = None, *, needs_reply: bool = False) -> dict[str, Any]:
+    """Record how work run ``eid`` ended; the first record wins. Returns the kept row.
+
+    ``needs_reply``: its post waits for the owner's answer (``agent_posts``)."""
     if kind not in (OUTCOME_POST, OUTCOME_NOTHING, OUTCOME_STOPPED, OUTCOME_CANCELLED):
         raise ValueError("Unknown work outcome")
     with get_db() as conn:
         c = conn.cursor()
         c.execute(
-            "INSERT INTO work_outcomes (event_id,kind,text) VALUES (%s,%s,%s)"
+            "INSERT INTO work_outcomes (event_id,kind,text,needs_reply) VALUES (%s,%s,%s,%s)"
             " ON CONFLICT(event_id) DO NOTHING",
-            (eid, kind, text),
+            (eid, kind, text, bool(needs_reply)),
         )
         c.execute("SELECT * FROM work_outcomes WHERE event_id=%s", (eid,))
         return row_to_dict(c.fetchone())

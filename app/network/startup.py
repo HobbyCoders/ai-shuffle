@@ -613,6 +613,9 @@ def _on_applied(touched) -> None:
                 loop = getattr(global_events, "_loop", None)
                 if loop and not loop.is_closed():
                     loop.call_soon_threadsafe(claude_cli_models.refresh_soon)
+            from app.core import owner_agent
+            if record_id.startswith(owner_agent.DIRECTORY_PREFIX):
+                resources.add(owner_agent.RESOURCE)
             if record_id == "global_away_mode":
                 resources.add("away_mode")
                 loop = getattr(global_events, "_loop", None)

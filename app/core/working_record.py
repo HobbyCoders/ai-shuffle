@@ -113,6 +113,11 @@ def live_sessions(exclude: str | None = None) -> list[dict[str, Any]]:
                 AND COALESCE(s.hidden,FALSE)=FALSE AND COALESCE(s.is_worker,FALSE)=FALSE
             ORDER BY s.updated_at DESC, s.id LIMIT 100""")
         rows = [dict(row) for row in cur.fetchall()]
+    from app.core.owner_agent import private_conversation_ids
+
+    # The always-on agent's own conversation, held here or mirrored: a typed
+    # question there is not a wait (``attention_dispatcher``).
+    agent_chats = private_conversation_ids()
     memo = {}
     result = []
     for row in rows:
@@ -125,7 +130,8 @@ def live_sessions(exclude: str | None = None) -> list[dict[str, Any]]:
         # A mirror's "failed" is an owner at rest, as far as this record goes.
         state = "idle" if state == "failed" else state
         needs = state in ("permission", "question") or (
-            state == "idle" and row.get("last_assistant_question_seq") is not None)
+            state == "idle" and row.get("last_assistant_question_seq") is not None
+            and row["id"] not in agent_chats)
         result.append({"session": row["id"], "goal": row.get("title") or "Untitled",
                        "state": "needs_owner" if needs else "running" if state in ("working", "parked")
                        else "in_flight" if state == "idle" else "remote_state_unknown",

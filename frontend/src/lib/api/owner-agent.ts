@@ -20,6 +20,8 @@ export interface OwnerAgent {
 	home_device_id: string | null;
 	status: OwnerAgentStatus | string;
 	waiting_count: number;
+	/** A post in its conversation waits for the owner's answer. Absent (an older worker): none. */
+	needs_reply?: boolean;
 	/** Set when this worker only shows another worker's agent. */
 	remote?: boolean;
 }

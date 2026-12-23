@@ -288,7 +288,7 @@ async def test_task_fields_are_refused_on_an_ordinary_duty(
     run_turn(ev)
     tool = outcome_tool(ev, watch)[duty_runs.OUTCOME_TOOL]
     # The ordinary run's tool is exactly as before: no task fields offered.
-    assert set(tool.input_schema["properties"]) == {"outcome", "text"}
+    assert set(tool.input_schema["properties"]) == {"outcome", "text", "needs_reply"}
     assert tool.description == duty_runs.OUTCOME_DESCRIPTION
     result = await tool.handler({"outcome": "nothing", "progress": "x"})
     assert result["is_error"] and "only for a task's run" in result["content"][0]["text"]
@@ -301,7 +301,7 @@ async def test_a_task_runs_outcome_tool_offers_the_task_fields(
     watch = watch_of(task)
     ev = await fire(watch, pending_event(watch))
     tool = outcome_tool(ev, watch)[duty_runs.OUTCOME_TOOL]
-    assert set(tool.input_schema["properties"]) == {"outcome", "text", *duty_runs.TASK_FIELDS}
+    assert set(tool.input_schema["properties"]) == {"outcome", "text", "needs_reply", *duty_runs.TASK_FIELDS}
     assert "next_check_minutes" in tool.description
 
 

@@ -1,7 +1,10 @@
 """Durable, owner-worker-only Needs-you state and latest-command outbox.
 
 Inputs are *pending* interactions, Vault waits and the existing prose
-question projection, never lifecycle events or bell severity. State travels in
+question projection, never lifecycle events or bell severity. The owner
+agent's conversation has its own rule (#2261): a typed question there is not a
+need, and a post is one only while it waits for his answer or carries an action
+he has not decided (``agent_posts.waiting``). State travels in
 the owner-ordered session catalog. Android also persists version/episode receipts
 so retries, reordering and a relay acceptance followed by a crash cannot re-alert.
 """
@@ -20,12 +23,19 @@ logger = logging.getLogger(__name__)
 
 
 def reduce_attention(previous, needs, user_position, *, active=True, explicit_id=None, now=None,
-                     fresh=False):
+                     fresh=False, posts=frozenset(), answered=False, stands=True):
     """Pure state machine with bounded durable identity receipts for replay.
 
     ``fresh`` with a new ``explicit_id``: alert in a new episode even when
     something already waits, a card or question included (an explicit id
-    seen before never re-alerts)."""
+    seen before never re-alerts).
+
+    The last three are the owner agent's conversation only: ``posts``, what
+    its posts keep waiting (unlike a card in ``needs``, they leave a standing
+    explicit request alone); ``answered``, the owner has written there since
+    the last alert, so a need not seen before alerts again although an older
+    one still waits; ``stands`` False, ``explicit_id`` is a post's alert,
+    whose wait is in ``posts`` and never a request that stands by itself."""
     now = time.time() if now is None else now
     state = dict(previous or {})
     state.pop("title", None)  # Discard titles from older, synced receipts.
@@ -40,7 +50,8 @@ def reduce_attention(previous, needs, user_position, *, active=True, explicit_id
         explicit = None
     if explicit_id:
         calls[explicit_id] = None
-        explicit = {"id": explicit_id, "position": user_position}
+        if stands:
+            explicit = {"id": explicit_id, "position": user_position}
     needs = set(needs) if active else set()
     if needs or not active:
         # A real card/question takes over the same episode. An explicit request
@@ -49,6 +60,8 @@ def reduce_attention(previous, needs, user_position, *, active=True, explicit_id
     # A standalone explicit request waits for an owner reply or settlement.
     if explicit is not None:
         needs.add("explicit:" + str(explicit["id"] if isinstance(explicit, dict) else explicit))
+    if active:
+        needs.update(posts)
     old_needs = set(state.get("needs", []))
     if needs == old_needs and not explicit_id:
         return state, False
@@ -59,7 +72,7 @@ def reduce_attention(previous, needs, user_position, *, active=True, explicit_id
     # answering that card or question still clears attention. ``explicit_id``
     # is None for an id already in ``calls``: a replay never alerts twice.
     renewed = bool(fresh and explicit_id and active)
-    action = ("alert" if pending and ((not was_pending and new_need) or renewed)
+    action = ("alert" if pending and ((new_need and (not was_pending or answered)) or renewed)
               else "update" if pending else "clear")
     seen.update(dict.fromkeys(sorted(needs)))
     state.update(needs=sorted(needs), seen=list(seen)[-200:], calls=list(calls)[-200:],
@@ -105,6 +118,33 @@ def _state(row):
     return dict(parse_jsonb(row.get("push_attention_state")) or {})
 
 
+def _agent_inputs(cursor, session_id, previous, position, explicit_id):
+    """What the owner agent's posts add to ``reduce_attention`` for this chat.
+
+    Returns ``(previous, explicit_id, extra)``; ``extra`` (its keyword
+    arguments) is None for every chat but the active agent's conversation.
+    What a post keeps waiting is read from the rows (``agent_posts.waiting``)
+    and ends with them, so no request a post raised ever stands by itself: one
+    an older build left standing, for a plain post or in a retired agent's
+    chat, is dropped here.
+    """
+    from app.db import agent_posts
+
+    standing = previous.get("explicit")
+    if agent_posts.is_post_alert(standing.get("id") if isinstance(standing, dict) else standing):
+        previous = {**previous, "explicit": None}
+    found = agent_posts.waiting(cursor, session_id, explicit_id)
+    if found is None:
+        return previous, explicit_id, None
+    posts, raised = found
+    extra = {"posts": posts, "answered": previous.get("position") not in (None, position)}
+    if agent_posts.is_post_alert(explicit_id):
+        extra["stands"] = False
+        if not raised:
+            explicit_id = None  # Decided or answered before its alert.
+    return previous, explicit_id, extra
+
+
 def _transition(session_id, worker_id, private_needs, explicit_id=None, fresh=False):
     with get_db() as conn:
         c = conn.cursor()
@@ -121,9 +161,11 @@ def _transition(session_id, worker_id, private_needs, explicit_id=None, fresh=Fa
         needs.update(private_needs)
         seq, epoch = row.get("last_assistant_question_seq"), row.get("last_assistant_question_epoch")
         user_seq, user_epoch = row.get("last_user_message_seq"), row.get("last_user_message_epoch")
-        if seq is not None and epoch is not None and (user_seq is None or (user_epoch == epoch and seq > user_seq)):
-            needs.add(f"prose:{epoch}:{seq}")
         position = [user_epoch, user_seq]
+        reduced, explicit_id, agent = _agent_inputs(c, session_id, previous, position, explicit_id)
+        if agent is None and seq is not None and epoch is not None and (
+                user_seq is None or (user_epoch == epoch and seq > user_seq)):
+            needs.add(f"prose:{epoch}:{seq}")
         # Background/child sessions may start outside Active. Only an actual
         # settlement boundary (not is_active=False alone) dismisses their waits.
         # A post the owner's agent made after it (#2261) is a new boundary, as
@@ -137,8 +179,11 @@ def _transition(session_id, worker_id, private_needs, explicit_id=None, fresh=Fa
             ORDER BY seq DESC LIMIT 1""", (session_id,))
         boundary = c.fetchone()
         active = not (boundary and boundary["subtype"] == "session_settled")
-        state, changed = reduce_attention(previous, needs, position, active=active,
-            explicit_id=explicit_id, fresh=fresh)
+        state, changed = reduce_attention(reduced, needs, position, active=active,
+            explicit_id=explicit_id, fresh=fresh, **(agent or {}))
+        if agent is not None and state.get("needs") and (
+                "position" not in state or changed and state["action"] == "alert"):
+            state["position"] = position  # Where the owner had written to when last alerted.
         if state != previous:
             c.execute("UPDATE sessions SET push_attention_state=%s WHERE id=%s", (json.dumps(state), session_id))
     if state != previous:

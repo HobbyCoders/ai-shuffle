@@ -13,9 +13,11 @@ Rules:
   other chats, other versions or why.
 - The text comes from the ``agent_posts`` row that raised that version (the
   attention state's ``subject``) and its ``proposed_actions`` summaries, never
-  from the transcript. It is bounded and stripped of control and bidi
-  characters. A version raised by anything else (a question, a card, the
-  agent's own NotifyDevices) has no text here: the phone shows its fixed text.
+  from the transcript. Of a release, only the posts that need the owner count:
+  a plain post or brief delivered with them raised nothing. It is bounded and
+  stripped of control and bidi characters. A version raised by anything else
+  (a question, a card, the agent's own NotifyDevices) has no text here: the
+  phone shows its fixed text.
 - ``kind`` lets the phone choose its own fixed, name-free lock-screen line;
   no text from here is shown on the lock screen.
 """
@@ -26,12 +28,14 @@ import re
 from typing import Any
 
 from app.core import agent_poster, owner_agent
-from app.db import agent_posts
+from app.db import agent_actions, agent_posts
 from app.db.base import get_db, parse_jsonb
 
 TITLE_MAX = 60
 BODY_MAX = 160
 ELLIPSIS = chr(0x2026)
+#: The most undecided actions looked at for one alert's text.
+OPEN_LIMIT = 200
 KIND_POST = "post"
 KIND_BRIEF = "brief"
 KIND_ACTION = "action"
@@ -89,13 +93,18 @@ def first_line(text: Any) -> str:
     return ""
 
 
-def _actions(post: dict[str, Any]) -> list[dict[str, Any]]:
-    """The post's proposed actions that have a summary left to show."""
+def _waiting(post: dict[str, Any], open_ids: set[str]) -> list[dict[str, Any]]:
+    """The post's proposed actions the owner has not dealt with."""
     value = post.get("proposed_actions")
     if isinstance(value, str):
         value = parse_jsonb(value)
-    return [a for a in value if isinstance(a, dict) and clip(a.get("summary"), BODY_MAX)] \
+    return [a for a in value if isinstance(a, dict) and a.get("action_id") in open_ids] \
         if isinstance(value, list) else []
+
+
+def _actions(post: dict[str, Any], open_ids: set[str]) -> list[dict[str, Any]]:
+    """Those of them that have a summary left to show."""
+    return [a for a in _waiting(post, open_ids) if clip(a.get("summary"), BODY_MAX)]
 
 
 def _action_line(actions: list[dict[str, Any]]) -> str:
@@ -166,18 +175,21 @@ def notice(session_id: Any, version: Any) -> dict[str, str] | None:
     state = _attention(session_id)
     if state.get("version") != version or state.get("action") not in ("alert", "update"):
         return None
-    posts = _subject_posts(state.get("subject"), agent["id"], session_id)
-    lead = next((p for p in posts if first_line(p.get("text")) or _actions(p)), None)
+    open_ids = {row["id"] for row in agent_actions.list_for_agent(
+        agent["id"], statuses=agent_actions.NEEDS_OWNER, limit=OPEN_LIMIT)}
+    posts = [p for p in _subject_posts(state.get("subject"), agent["id"], session_id)
+             if p.get("needs_reply") or _waiting(p, open_ids)]
+    lead = next((p for p in posts if first_line(p.get("text")) or _actions(p, open_ids)), None)
     if lead is None:
         return None
     title = clip(agent.get("name"), TITLE_MAX) or "Your agent"
-    actions = [a for p in posts for a in _actions(p)]
+    actions = [a for p in posts for a in _actions(p, open_ids)]
     if lead.get("kind") == agent_posts.KIND_BRIEF:
         kind, body, source = KIND_BRIEF, first_line(lead.get("text")) or "Your morning brief is ready", lead
     elif actions:
         # The line names the first action, so the tap goes to the post holding it.
         kind, body = KIND_ACTION, _action_line(actions)
-        source = next(p for p in posts if _actions(p))
+        source = next(p for p in posts if _actions(p, open_ids))
     else:
         kind, body, source = KIND_POST, first_line(lead.get("text")), lead
     if not valid_post_id(source.get("id")):

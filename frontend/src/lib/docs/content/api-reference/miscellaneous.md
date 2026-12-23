@@ -21,8 +21,12 @@ These shared services use the owner-only `/api/v1/owner` prefix:
 - `PATCH /api/v1/owner/agents/{id}/identity` changes only the name, preserving
   the agent's prompts, tools, model and other configuration.
 - `GET /api/v1/owner/agent` returns the owner's always-on agent (name, conversation
-  session, quiet hours, models, `status` and `waiting_count`), or `null`
-  when none has been created. On a worker other than the agent's own it returns the
+  session, quiet hours, models, `status`, `waiting_count` and `needs_reply`), or `null`
+  when none has been created. `waiting_count` is the number of actions waiting for the
+  owner. `needs_reply` is true while a post in the conversation waits for the owner's
+  answer: a duty or task run sets it on its result (`DutyOutcome`, with outcome `post`)
+  only when it cannot continue without one. An older worker's copy has no `needs_reply`;
+  read that as false. On a worker other than the agent's own it returns the
   published copy with `remote: true`. If two workers that each created an agent are
   paired, every worker treats the one created first as the agent. The other is set
   aside for good: it is kept, but its chat becomes an ordinary chat and it posts
