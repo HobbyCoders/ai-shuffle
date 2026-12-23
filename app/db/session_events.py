@@ -172,6 +172,17 @@ def _resend_wakes() -> None:
                 return
 
 
+# Progress of a running turn. A batch of only these commits without waiting for
+# the disk (``base.skip_flush_wait``): the conversation node or turn ending that
+# follows each of them does wait, and makes them durable with it. Anything that
+# starts, ends or changes a conversation, or asks the user something, is not here.
+PROGRESS_EVENT_TYPES = frozenset({
+    "assistant.text_delta", "assistant.thinking_delta", "tool.input_delta",
+    "tool.use", "tool.result", "turn.usage", "turn.provider_alive",
+    "subagent.progress", "team.member_progress",
+})
+
+
 class FenceViolation(Exception):
     """Raised when an append is rejected because the run fence no longer holds
     (run missing, not active, or token superseded)."""
@@ -277,9 +288,10 @@ def append_events(
         raise ValueError("fence_token is required when run_id is provided")
 
     n = len(events)
+    progress = all(event["type"] in PROGRESS_EVENT_TYPES for event in events)
     # With a caller-owned transaction, the caller also sends the post-commit
     # network wake; the reader wake below waits for that caller's commit.
-    with (get_event_db() if _conn is None else nullcontext(_conn)) as conn:
+    with (get_event_db(progress=progress) if _conn is None else nullcontext(_conn)) as conn:
         cursor = conn.cursor()
 
         # 1. Fence check — reject a stale/superseded runner before writing.

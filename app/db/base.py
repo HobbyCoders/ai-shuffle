@@ -1131,9 +1131,31 @@ def get_turn_db() -> Iterator[_PgDictConnection]:
         _pool_acquire_wait.reset(token)
 
 
+def skip_flush_wait(conn) -> None:
+    """Let this transaction's commit return before its WAL reaches the disk.
+
+    Only for records whose loss a host crash already implies: streaming progress
+    of a turn that the same crash ended, and lease heartbeats. PostgreSQL writes
+    one ordered log, so the next ordinary commit by anyone (a conversation node,
+    a turn's end) makes everything before it durable too, and nothing is ever
+    torn or reordered. What can be lost is the last fraction of a second before
+    the machine or PostgreSQL itself went down; an app crash loses nothing.
+
+    An agent streams dozens of these per turn. Waiting for the disk on each one
+    capped the whole worker at a few dozen commits per second however many
+    agents ran.
+    """
+    raw = getattr(conn, "_conn", conn)
+    if isinstance(raw, psycopg2.extensions.connection):  # not the SQLite test shim
+        with raw.cursor() as cursor:
+            cursor.execute("SET LOCAL synchronous_commit = off")
+
+
 # Bound concurrent self-owned event transactions before they borrow a DB slot.
 # Four fsync writers leave the ordinary pool and lease reservation available.
+# Progress writes do not wait for the disk, so they never queue behind those.
 _event_write_slots = threading.BoundedSemaphore(4)
+_progress_write_slots = threading.BoundedSemaphore(4)
 _event_pressure_lock = threading.Lock()
 _event_waiting: Dict[object, float] = {}
 _event_active: Dict[object, float] = {}
@@ -1159,14 +1181,19 @@ def event_pressure_stats() -> Dict[str, float]:
 
 
 @contextmanager
-def get_event_db() -> Iterator[_PgDictConnection]:
-    """Backpressure event commits without holding a scarce pooled connection."""
+def get_event_db(*, progress: bool = False) -> Iterator[_PgDictConnection]:
+    """Backpressure event commits without holding a scarce pooled connection.
+
+    ``progress``: every event in the transaction is streaming progress, so its
+    commit need not wait for the disk (see :func:`skip_flush_wait`).
+    """
     ticket = object()
+    slots = _progress_write_slots if progress else _event_write_slots
     with _event_pressure_lock:
         _event_waiting[ticket] = time.monotonic()
     acquired = False
     try:
-        acquired = _event_write_slots.acquire(timeout=_TURN_POOL_ACQUIRE_MAX_WAIT_SECONDS)
+        acquired = slots.acquire(timeout=_TURN_POOL_ACQUIRE_MAX_WAIT_SECONDS)
         with _event_pressure_lock:
             _event_waiting.pop(ticket, None)
             if acquired:
@@ -1176,6 +1203,8 @@ def get_event_db() -> Iterator[_PgDictConnection]:
         with get_turn_db() as conn:
             with _event_pressure_lock:
                 _event_connections[ticket] = id(getattr(conn, "_conn", conn))
+            if progress:
+                skip_flush_wait(conn)
             yield conn
     finally:
         with _event_pressure_lock:
@@ -1183,7 +1212,7 @@ def get_event_db() -> Iterator[_PgDictConnection]:
             _event_active.pop(ticket, None)
             _event_connections.pop(ticket, None)
         if acquired:
-            _event_write_slots.release()
+            slots.release()
 
 
 @contextmanager

@@ -153,7 +153,9 @@ async def _await_thread(future: asyncio.Future, *, stop: threading.Event | None 
 _lease_executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix="db-lease")
 # Event backpressure must not occupy every ordinary DB/filesystem executor
 # thread. The synchronous gate also bounds event callers outside this executor.
-_event_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="db-event")
+# One thread per slot of both kinds (base._event_write_slots and
+# _progress_write_slots), so writes waiting for the disk leave threads for the rest.
+_event_executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix="db-event")
 
 
 async def run_event_write(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:

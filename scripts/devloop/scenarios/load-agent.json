@@ -1,0 +1,14 @@
+{
+  "description": "One working agent for load runs (scripts/perf/agent_load.py): six tool rounds with streamed text between them, about 40 seconds.",
+  "tps": 25,
+  "latency_ms": 700,
+  "steps": [
+    {"text": "I will look at the project first, then read the parts that matter, and only then decide what to change. Listing the files now so the next step has something concrete to work from.", "tool_calls": [{"name": "Bash", "input": {"command": "ls -la && sleep 1"}}]},
+    {"text": "The layout is clear. Next I am checking the recent history, because the last few changes usually explain why the code looks the way it does today.", "tool_calls": [{"name": "Bash", "input": {"command": "git log --oneline | head -20; sleep 1"}}]},
+    {"text": "The history lines up with what I expected. Now a search across the sources, to be sure that I am not missing a second place that applies the same rule.", "tool_calls": [{"name": "Bash", "input": {"command": "grep -rn 'def ' . | head -200; sleep 1"}}]},
+    {"text": "Two places apply the rule. I am reading both, since a fix in only one of them would leave the other one wrong, and that is the kind of mistake that comes back later.", "tool_calls": [{"name": "Bash", "input": {"command": "head -c 20000 /etc/services; sleep 1"}}]},
+    {"text": "That confirms it. Running the check that covers this path, so that the result is something I observed rather than something I assumed.", "tool_calls": [{"name": "Bash", "input": {"command": "python3 -c \"print('ok ' * 400)\"; sleep 2"}}]},
+    {"text": "The check passes. One last look at the state of the checkout before I write this up.", "tool_calls": [{"name": "Bash", "input": {"command": "git status --short; sleep 1"}}]},
+    {"text": "Done. Both places now follow the same rule, the check that covers them passes, and nothing else in the checkout changed. The one thing I did not test is a machine with a much slower disk."}
+  ]
+}
