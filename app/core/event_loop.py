@@ -212,7 +212,7 @@ class Loop(uvloop.Loop):
             os.close(self.exit_fds.pop())
 
     async def _spawn(self, protocol_factory: Callable[[], Any], command: Any, shell: bool,
-                     stdin: Any, stdout: Any, stderr: Any, **kwargs: Any) -> tuple[Any, Any]:
+                     stdin: Any, stdout: Any, stderr: Any, env: Any = None, **kwargs: Any) -> tuple[Any, Any]:
         for name, only in (("universal_newlines", False), ("text", None), ("encoding", None),
                            ("errors", None), ("bufsize", 0)):
             if kwargs.pop(name, only) not in (only, False):
@@ -230,7 +230,8 @@ class Loop(uvloop.Loop):
                         ends[fd] = _End(ours)
                         child_ends.append(streams[fd])
                 proc = subprocess.Popen(command, shell=shell, bufsize=0, stdin=streams[0],
-                                        stdout=streams[1], stderr=streams[2], **kwargs)
+                                        stdout=streams[1], stderr=streams[2],
+                                        env=env, **kwargs)  # the caller's choice, passed on
             finally:
                 for fd in child_ends:
                     os.close(fd)
