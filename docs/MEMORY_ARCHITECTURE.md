@@ -194,8 +194,8 @@ matches is listed by its plain when-line. It is per-field metadata stamped
 `summary_at`, merged by replication like `triggers`, and never bumps the text
 revision; an older worker keeps the key untouched and an empty summary clears
 it. Without one, the line uses `facts.derived_summary`: the text's first
-sentence (a leading `- ` or `* ` bullet dropped; no break after e.g., i.e.,
-etc. or vs.; capitals in any script and the CJK terminators 。！？ count), cut
+sentence (a leading `- ` or `* ` is printed as stored; no break after e.g.,
+i.e., etc. or vs.; capitals in any script and the CJK terminators 。！？ count), cut
 at a word boundary to 140 characters, with no model call; `…` marks text left
 out. A written when-line is printed in front of it as stored, closing
 punctuation included. Remember's receipt for an act-time fact

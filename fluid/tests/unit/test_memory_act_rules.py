@@ -215,19 +215,24 @@ def test_index_lists_an_act_time_rule_with_its_summary(tmp_path):
     assert any(line.endswith(DEPLOY_SUMMARY) for line in plan["eligible_lines"])
 
 
-@pytest.mark.parametrize("text, shown", [
-    ("Name the files instead. Except in a new repository.", "Name the files instead. …"),
-    ("启用。仅在测试环境启用。", "启用。 …"),  # the text also ends in its first sentence
-    ("- Name the files instead.", "Name the files instead."),
+ADD = {"when": "When running git add .", "command": ["git add"]}
+ATTRIBUTES = {"when": "When editing .gitattributes", "paths": [".gitattributes"]}
+
+
+@pytest.mark.parametrize("text, situation, shown", [
+    ("Name the files instead. Except in a new repository.", ADD, "Name the files instead. …"),
+    ("启用。仅在测试环境启用。", ADD, "启用。 …"),  # the text also ends in its first sentence
+    ("* text=auto eol=lf", ATTRIBUTES, "* text=auto eol=lf"),  # a pattern, not a bullet
+    ("- Name the files instead. Except in a new repository.", ADD, "- Name the files instead. …"),
 ])
-async def test_a_condition_is_printed_as_stored_and_a_cut_is_marked(tmp_path, text, shown):
-    """The closing "." is part of the command, and the text left out can be
-    the exception: in the snapshot and in the receipt."""
+async def test_a_condition_is_printed_as_stored_and_a_cut_is_marked(tmp_path, text, situation, shown):
+    """The closing "." is part of the command, a leading "* " can be part of
+    the rule, and the text left out can be the exception: in the snapshot and
+    in the receipt."""
     store = SkillStore(tmp_path)
-    out = await remember({"text": text, "when": "When running git add .", "user_requested": True,
-                          "command": ["git add"]}, ctx(store))
+    out = await remember({"text": text, "user_requested": True, **situation}, ctx(store))
     [fact] = store.memories()
-    line = f"When running git add .: {shown}"
+    line = f"{situation['when']}: {shown}"
     assert f'Listed before acting as: "{line}".' in out.text
     assert line_for(store.render_memory_section(), fact.id).endswith(f"] {line}")
 

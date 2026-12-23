@@ -201,16 +201,13 @@ def _first_sentence(text: str) -> str:
     return text
 
 
-def _summary_source(text: object) -> str:
-    return re.sub(r"^[-*]\s+", "", " ".join(str(text or "").split()))
-
-
 def derived_summary(text: object) -> str:
     """An act-time rule's index line for a fact saved without a summary: its
     first sentence, cut at a word boundary to MAX_SUMMARY_CHARS (an ellipsis
     marks a cut). Deterministic, no model call; render-time only, never
     stored."""
-    first = _first_sentence(_summary_source(text))
+    text = re.sub(r"^[-*]\s+", "", " ".join(str(text or "").split()))
+    first = _first_sentence(text)
     if len(first) <= MAX_SUMMARY_CHARS:
         return first
     cut = first[:MAX_SUMMARY_CHARS - 1]
@@ -219,15 +216,20 @@ def derived_summary(text: object) -> str:
 
 
 def summary_line(entry: "dict | Any", *, bare: bool = False) -> str:
-    """The fact's written summary, or one derived from its text. An ellipsis
-    marks text left out of a derived one (the next sentence may be the
-    exception), unless ``bare``."""
+    """The fact's written summary, or one derived from its text. A derived
+    one keeps a leading ``* `` or ``- `` (it can be a pattern, not a bullet),
+    and an ellipsis marks text left out (the next sentence may be the
+    exception); ``bare`` has neither."""
     get = entry.get if isinstance(entry, dict) else (lambda k: getattr(entry, k, None))
     if get("summary"):
         return get("summary")
     summary = derived_summary(get("text"))
-    whole = bare or summary.endswith("…") or summary == _summary_source(get("text"))
-    return summary if whole else f"{summary} …"
+    if bare:
+        return summary
+    text = " ".join(str(get("text") or "").split())
+    if marker := re.match(r"[-*]\s+", text):
+        summary = marker.group() + summary
+    return summary if summary == text or summary.endswith("…") else f"{summary} …"
 
 
 def act_line(entry: "dict | Any", *, bare: bool = False) -> str:
@@ -236,9 +238,10 @@ def act_line(entry: "dict | Any", *, bare: bool = False) -> str:
     first sentence, so it is listed once. A written when-line is printed as
     stored: its closing punctuation can be part of it (``git add .``).
 
-    ``bare`` leaves out that punctuation and the mark for text left out. It is
-    the form that is charged, and screened too: a full stop between the two
-    halves of a directive hides it from the screen."""
+    ``bare`` leaves out that punctuation, a leading ``* `` or ``- `` of the
+    text and the mark for text left out. It is the form that is charged, and
+    screened too: a full stop between the two halves of a directive hides it
+    from the screen."""
     if isinstance(entry, dict):
         written, summary = written_when(entry), entry.get("summary")
     else:
