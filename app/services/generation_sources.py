@@ -458,3 +458,119 @@ class Sources:
         saved = await run_sync(native_images._save_artifacts, context.session_id, items)
         urls = [f"/api/v1/artifacts/{digest}?" + urlencode({"session_id": context.session_id}) for digest, _ in saved]
         return {"success": True, "image_url": urls[0], "images": [{"image_url": url} for url in urls], "warning": warning}
+
+
+# How each edit tool's Node handler (tools/) reads a call: the argument with its
+# source media, the settings naming its model, that handler's built-in default
+# and the setting with the model's saved options.
+EDIT_TOOLS = {
+    "editImage": ("image_path", ("IMAGE_EDIT_MODEL", "IMAGE_MODEL"), "fal-ai/flux-pro/kontext", "IMAGE_EDIT_MODEL_PARAMS"),
+    "generateWithReference": ("reference_images", ("IMAGE_EDIT_MODEL", "IMAGE_MODEL"), "fal-ai/flux-pro/kontext",
+                              "IMAGE_EDIT_MODEL_PARAMS"),
+    "imageToVideo": ("image_path", ("I2V_MODEL", "VIDEO_MODEL"), "fal-ai/kling-video/o3/pro/image-to-video", "I2V_MODEL_PARAMS"),
+    "extendVideo": ("video_path", ("VIDEO_MODEL",), "fal-ai/kling-video/o3/standard/extend", None),
+    "audioToAudio": ("audio_path", ("AUDIO_TO_AUDIO_MODEL",), None, "AUDIO_TO_AUDIO_MODEL_PARAMS"),
+    "imageTo3D": ("image_path", ("IMAGE_TO_3D_MODEL", "MODEL3D_MODEL"), "fal-ai/hunyuan-3d/v2/turbo", "IMAGE_TO_3D_MODEL_PARAMS"),
+}
+
+
+class EditSource(Sources):
+    """One edit, animate, extend or transform call, as the resolver's backend.
+
+    It offers the one fal model the call uses, quotes the request the tool's
+    Node handler builds for it and runs that handler. The resolver keeps every
+    rule: price, approval, threshold, cap. ``env`` and ``cwd`` are the Node
+    worker's own, so the quote reads the key and settings the run uses.
+    """
+
+    def __init__(self, worker, context: RunContext, tool, args, *, env, cwd):
+        from app.core import generation_operations
+
+        super().__init__(worker, context, local_only=True)
+        self.tool, self.args, self.env, self.cwd = tool, args, env, cwd
+        self.op = generation_operations.for_tool(tool)
+        self.media_arg, settings, self.default, self.params = EDIT_TOOLS[tool]
+        self.chosen = next((env[name] for name in settings if env.get(name)), None)
+
+    def admission(self):
+        """The resolver's arguments and context for this call. The model chosen
+        in Settings is this tool's stored choice; the kind's remembered and job
+        choices belong to its text operation."""
+        named = self.args.get("model")
+        request = {key: self.args.get(key) for key in ("prompt", "confirmed", "confirmation_token")}
+        if not request["prompt"] and self.op.id in ("extend-video", "audio-to-audio", "image-to-3d"):
+            request["prompt"] = self.op.label  # optional there; the approval still names the job
+        if named or not self.context.unattended:
+            request.update(source="fal", model=named or self.chosen or self.default)
+        stored = {self.op.kind: {"source": "fal", "model": self.chosen}} if self.chosen else {}
+        return request, replace(self.context, remembered_choice=None, remembered_choices=stored, choices_unreadable=False,
+                                last_choice=None, last_choices=None, job_choice=None, job_choices=None)
+
+    async def fal_key(self):
+        return self.env.get("FAL_KEY")
+
+    async def catalog(self, kind, *, model=None, **_):
+        if not model:
+            raise ValueError(f"No model is chosen for {self.tool}. Pick one in Settings > Default models, or name one.")
+        return [Candidate("fal", "fal-ai", self.local_worker(), model, kind, False)]
+
+    def _source_count(self):
+        """How many source files the call names. A missing one is refused here,
+        before anyone approves or reserves a run that cannot start."""
+        from pathlib import Path
+
+        given = self.args.get(self.media_arg)
+        paths = [p.get("path") if isinstance(p, dict) else p for p in (given if isinstance(given, list) else [given])]
+        if not paths or not all(isinstance(p, str) and p for p in paths):
+            raise ValueError(f"{self.media_arg} is required.")
+        for path in paths:
+            if self.tool == "audioToAudio" and path.startswith(("http", "data:")):
+                continue
+            if not Path(self.cwd or ".", path).is_file():
+                raise ValueError(f"Source file not found: {path}")
+        return len(paths)
+
+    async def _schema(self, model):
+        from app.services.fal_schema import schema_service
+
+        schema = await schema_service.get_schema(model, await self.fal_key())
+        if schema is None:
+            raise ValueError("The model's declared options are unavailable.")
+        return schema
+
+    async def prepare(self, candidate, options, prompt):
+        from app.core.generation_operations import tool_request
+
+        if not await self.fal_key():
+            raise ValueError("fal.ai is disabled or its account is unavailable.")
+        count = self._source_count()
+        schema = await self._schema(candidate.model)
+        route = tool_request(self.op, candidate.model, {f.name for f in schema.fields}, count)
+        if isinstance(route, str):
+            raise ValueError(route)
+        if route.endpoint != candidate.model:
+            schema = await self._schema(route.endpoint)
+        declared = {f.name for f in schema.fields} - {schema.primary_text_field}
+        if route.media not in declared:
+            raise ValueError(f"{route.endpoint} does not take the {route.media} {self.tool} sends.")
+        # The Node handler sends the saved options under what the call sets.
+        try:
+            values = json.loads(self.env.get(self.params) or "{}") if self.params else {}
+        except ValueError:
+            values = {}
+        values = {k: v for k, v in values.items() if v not in (None, "")} if isinstance(values, dict) else {}
+        if self.tool == "imageToVideo":
+            seconds = int(self.args.get("duration") or self.env.get("VIDEO_DURATION") or 5)
+            values["duration"] = ("5" if seconds <= 5 else "10") if "kling-video" in route.endpoint else seconds
+            values["aspect_ratio"] = self.args.get("aspect_ratio") or self.env.get("VIDEO_ASPECT_RATIO") or "16:9"
+        values = {k: v for k, v in values.items() if k in declared and k != route.media}
+        sample = "https://example.invalid/input"
+        # fal fills an unset option with its declared default, so the quote does too.
+        quoted = {**{f.name: f.default for f in schema.fields if f.name in declared and f.default is not None}, **values,
+                  route.media: [sample] * count if route.media.endswith("s") else sample}
+        price = await self.fal_price(route.endpoint, quoted, prompt=self.args.get("prompt"), fresh=True)
+        # The source file is part of what the owner approves.
+        return replace(candidate, model=route.endpoint, price=price, options={**values, self.media_arg: self.args[self.media_arg]})
+
+    async def execute_local(self, candidate, prompt, context):
+        return await self.node.call(self.tool, {**self.args, "model": candidate.model})

@@ -511,5 +511,24 @@ unknown price. They also keep working through the Settings default and the
 native plan tools above. ChatGPT
 video and native audio/3D have no verified combinations.
 
-Editing and media-transform tools retain their existing handlers and their
-pinned model from the catalog.
+## Editing, animating and extending media
+
+`editImage`, `generateWithReference`, `imageToVideo`, `extendVideo`,
+`audioToAudio` and `imageTo3D` pass the same guard as generating: the USD 0.10
+threshold, your approval and the daily spending limit. They keep their own
+handlers and run the model the call names, else the one chosen in Settings >
+Default models. A remembered or last-used generation pick never changes it.
+
+- The price is fal's current rate for the endpoint the tool really calls, which
+  can be the edit or image-to-video version of the chosen model.
+- A price that is not known behaves as it does for generating: refused, or run
+  once with your approval when fal bills by usage.
+- An unattended run uses only the model chosen in Settings and skips an edit
+  above the threshold or without a price. Your permission mode still applies, so
+  an unattended edit can also ask for permission first, as before.
+- A failed or cancelled edit stays counted until the next day.
+- Image edits set to your ChatGPT plan carry no charge, so they never ask for a
+  price and do not count toward the limit.
+
+Results use the generation envelope: `status`, `price` and `choice`, with the
+tool's own output in `result`.

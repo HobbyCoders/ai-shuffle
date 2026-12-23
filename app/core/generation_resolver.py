@@ -61,6 +61,8 @@ CHOOSE_MESSAGE = ("The user sees these options as a choice card and can remember
 # or job choice for unattended runs, a known price, the confirmation threshold
 # and the daily cap. searchModels is listed with them although it never
 # generates: it is read-only discovery (catalog and prices) and spends nothing.
+# The edit tools (generation_sources.EDIT_TOOLS) pass the same admission but
+# keep their unattended Ask: a model set in Settings is not a pick to run unasked.
 ADMISSION_GATED_TOOLS = frozenset({
     *(f"mcp__ai-tools__{name}" for name in (
         "generateImage", "generateVideo", "generateAudio", "textTo3D", "runFalModel")),
