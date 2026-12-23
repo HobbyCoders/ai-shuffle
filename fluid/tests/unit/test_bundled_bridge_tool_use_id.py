@@ -11,11 +11,9 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from typing import Any
 
-import mcp.types as t
-
 from fluid.hooks.bus import POST_TOOL_USE, PRE_TOOL_USE, HookBus, HookDecision
 from fluid.tools.inproc import create_inproc_server, tool
-from fluid.tools.mcp.bundled_server import TOOL_USE_ID_META_KEY, build_child_server, serve_registry_socket
+from fluid.tools.mcp.bundled_server import TOOL_USE_ID_META_KEY, serve_registry_socket
 from fluid.tools.registry import (
     ToolCtx,
     ToolOutcome,
@@ -23,7 +21,7 @@ from fluid.tools.registry import (
     ToolSpec,
     current_tool_use_id,
 )
-from tests.unit.test_bundled_bridge_images import _modern_server_api
+from tests.unit.bridge_client import child_of
 
 
 @asynccontextmanager
@@ -32,25 +30,11 @@ async def _served(reg: ToolRegistry, ctx: ToolCtx, hooks: HookBus | None = None)
         reg, "tcp:127.0.0.1:0", ctx, token="tok", hooks=hooks,
     )
     try:
-        port = server.sockets[0].getsockname()[1]
-        yield build_child_server(f"tcp:127.0.0.1:{port}", "tok")
+        async with child_of(server, "tok") as child:
+            yield child
     finally:
         server.close()
         await server.wait_closed()
-
-
-async def _call_through_session(child: Any, name: str, meta: dict | None) -> Any:
-    """Drive the child through a real MCP client session, as the CLI does."""
-    if _modern_server_api():  # pragma: no cover - mcp>=2.0 only
-        params = t.CallToolRequestParams.model_validate(
-            {"name": name, "arguments": {}, **({"_meta": meta} if meta else {})}
-        )
-        return await child.get_request_handler("tools/call").handler(None, params)
-    from mcp.shared.memory import create_connected_server_and_client_session
-
-    async with create_connected_server_and_client_session(child) as client:
-        await client.list_tools()
-        return await client.call_tool(name, {}, meta=meta)
 
 
 def _recording_registry() -> tuple[ToolRegistry, list[tuple[str, Any]]]:
@@ -93,11 +77,9 @@ async def test_meta_id_reaches_hooks_and_the_handler() -> None:
     bus.on_tool_allowed(allowed)
 
     async with _served(reg, ToolCtx(), bus) as child:
-        result = await _call_through_session(
-            child, "Probe", {TOOL_USE_ID_META_KEY: "toolu_X"},
-        )
+        result = await child.call("Probe", meta={TOOL_USE_ID_META_KEY: "toolu_X"})
 
-    assert result.content[0].text == "ok"
+    assert result["content"][0]["text"] == "ok"
     assert hook_ids == [
         (PRE_TOOL_USE, "toolu_X"), ("allowed", "toolu_X"), (POST_TOOL_USE, "toolu_X"),
     ]
@@ -107,9 +89,7 @@ async def test_meta_id_reaches_hooks_and_the_handler() -> None:
 async def test_inproc_tool_reads_the_id_from_the_context_var() -> None:
     reg, seen = _recording_registry()
     async with _served(reg, ToolCtx()) as child:
-        await _call_through_session(
-            child, "mcp__host__probe", {TOOL_USE_ID_META_KEY: "toolu_Y"},
-        )
+        await child.call("mcp__host__probe", meta={TOOL_USE_ID_META_KEY: "toolu_Y"})
     assert seen == [("inproc", "toolu_Y")]
     assert current_tool_use_id.get() is None
 
@@ -125,8 +105,8 @@ async def test_a_call_without_meta_still_works() -> None:
 
     bus.on(PRE_TOOL_USE, record)
     async with _served(reg, ToolCtx(), bus) as child:
-        result = await _call_through_session(child, "Probe", None)
+        result = await child.call("Probe")
 
-    assert result.content[0].text == "ok"
+    assert result["content"][0]["text"] == "ok"
     assert hook_ids == [None]
     assert seen == [("ctx", None), ("var", None)]

@@ -35,8 +35,9 @@ from fluid.hooks.bus import (
     HookDecision,
 )
 from fluid.store.base import MemoryStore
-from fluid.tools.mcp.bundled_server import ALWAYS_LOAD_META_KEY, build_child_server, serve_registry_socket
+from fluid.tools.mcp.bundled_server import ALWAYS_LOAD_META_KEY, serve_registry_socket
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
+from tests.unit.bridge_client import child_of
 from tests.unit.test_delegated import _spy_on_frames
 
 FAKE = str(Path(__file__).parent.parent / "fixtures" / "fake_claude.py")
@@ -313,42 +314,19 @@ def _two_tool_registry() -> ToolRegistry:
     return reg
 
 
-async def _child_lists_and_calls(child: Any) -> tuple[list[Any], Any]:
-    """The child's tools/list and a tools/call of Rare, on either mcp generation."""
-    import inspect
-
-    import mcp.types as mt
-    from mcp.server import Server
-
-    if "on_list_tools" in inspect.signature(Server.__init__).parameters:
-        # mcp 2.x: the handlers registered on the constructor, driven directly.
-        listed = await child.get_request_handler("tools/list").handler(None, None)
-        params = mt.CallToolRequestParams.model_validate({"name": "Rare", "arguments": {}})
-        called = await child.get_request_handler("tools/call").handler(None, params)
-        return list(listed.tools), called
-    from mcp.shared.memory import create_connected_server_and_client_session
-
-    async with create_connected_server_and_client_session(child) as client:
-        listed = await client.list_tools()
-        return list(listed.tools), await client.call_tool("Rare", {})
-
-
 async def test_the_child_server_hands_the_marker_to_the_cli() -> None:
     server = await serve_registry_socket(
         _two_tool_registry(), "tcp:127.0.0.1:0", ToolCtx(), token="tok",
         deferred=lambda n: n == "Rare",
     )
     try:
-        port = server.sockets[0].getsockname()[1]
-        child = build_child_server(f"tcp:127.0.0.1:{port}", "tok")
-        listed, called = await _child_lists_and_calls(child)
+        async with child_of(server, "tok") as child:
+            listed, called = await child.tools(), await child.call("Rare")
     finally:
         server.close()
         await server.wait_closed()
-    tools = {
-        t.name: t.model_dump(by_alias=True, exclude_none=True, mode="json") for t in listed
-    }
+    tools = {entry["name"]: entry for entry in listed}
     # What the CLI reads off the wire: ``_meta`` on the deferred tool only.
     assert tools["Rare"]["_meta"] == {ALWAYS_LOAD_META_KEY: False}
     assert "_meta" not in tools["Core"]
-    assert "ran" in str(called.content)
+    assert "ran" in str(called["content"])

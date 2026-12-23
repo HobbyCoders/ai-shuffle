@@ -81,6 +81,10 @@ jobs:
         env:
           FLUID_TEST_CLAUDE_BIN: ${{ runner.temp }}/claude-fixture
         run: python -m pytest fluid/tests/unit/test_delegated_tool_markers.py -q -p no:cacheprovider
+      - name: Call the app's own tools through the bridge child
+        env:
+          FLUID_TEST_CLAUDE_BIN: ${{ runner.temp }}/claude-fixture
+        run: python -m pytest fluid/tests/unit/test_bridge_child.py -q -p no:cacheprovider
       - name: Report a pipeline stage hidden behind tail in the CLI's own Bash tool
         env:
           FLUID_TEST_CLAUDE_BIN: ${{ runner.temp }}/claude-fixture

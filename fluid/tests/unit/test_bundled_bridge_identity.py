@@ -5,11 +5,9 @@ import asyncio
 from typing import Any
 
 from fluid.hooks.bus import POST_TOOL_USE, PRE_TOOL_USE, HookBus, HookDecision
-from fluid.tools.mcp.bundled_server import (
-    TOOL_USE_ID_META_KEY, _socket_rpc, build_child_server, serve_registry_socket,
-)
+from fluid.tools.mcp.bundled_server import TOOL_USE_ID_META_KEY, serve_registry_socket
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
-from tests.unit.test_bundled_bridge_tool_use_id import _call_through_session
+from tests.unit.bridge_client import child_of, socket_rpc
 
 
 async def test_bridge_identity_reaches_hooks_and_handler() -> None:
@@ -47,14 +45,13 @@ async def test_bridge_identity_reaches_hooks_and_handler() -> None:
         reg, "tcp:127.0.0.1:0", ctx, token="tok", hooks=bus,
         agent_id_for_tool=loop._bridge_agent_id,
     )
-    port = server.sockets[0].getsockname()[1]
-    child = build_child_server(f"tcp:127.0.0.1:{port}", "tok")
     try:
-        for tid, agent in [("sub", "agent-559"), ("main", None)]:
-            seen.clear()
-            await _call_through_session(child, "Probe", {TOOL_USE_ID_META_KEY: tid})
-            assert seen == [(PRE_TOOL_USE, agent), ("allowed", agent),
-                            ("handler", agent), (POST_TOOL_USE, agent)]
+        async with child_of(server, "tok") as child:
+            for tid, agent in [("sub", "agent-559"), ("main", None)]:
+                seen.clear()
+                await child.call("Probe", meta={TOOL_USE_ID_META_KEY: tid})
+                assert seen == [(PRE_TOOL_USE, agent), ("allowed", agent),
+                                ("handler", agent), (POST_TOOL_USE, agent)]
         assert "agent_id" not in ctx.extra
     finally:
         server.close()
@@ -108,7 +105,7 @@ async def test_concurrent_bridge_calls_do_not_share_agent_identity() -> None:
     address = f"tcp:127.0.0.1:{server.sockets[0].getsockname()[1]}"
     try:
         results = await asyncio.gather(*[
-            _socket_rpc(address, {"op": "call", "name": "Probe", "tool_use_id": tid})
+            socket_rpc(address, {"op": "call", "name": "Probe", "tool_use_id": tid})
             for tid in ("sub", "main")
         ])
         assert all(not result["is_error"] for result in results)
@@ -164,7 +161,7 @@ async def test_reader_records_subagent_ancestry_before_bridge_dispatch() -> None
                             "content": [{"type": "tool_use", "id": "child-reader",
                                          "name": "Probe", "input": {}}]},
             }).encode()
-        result = await _socket_rpc(address, {
+        result = await socket_rpc(address, {
             "op": "call", "name": "Probe", "arguments": {}, "tool_use_id": "child-reader",
         })
         assert not result["is_error"]
