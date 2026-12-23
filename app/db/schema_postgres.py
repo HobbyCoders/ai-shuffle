@@ -1893,7 +1893,6 @@ def create_postgres_schema(cursor: Any) -> None:
             UNIQUE (session_id, seq)
         )
     """)
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_session_events_session_seq ON session_events(session_id, seq)")
     cursor.execute(
         "CREATE INDEX IF NOT EXISTS idx_session_events_lifecycle "
         "ON session_events(session_id, seq) "
