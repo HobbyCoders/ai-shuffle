@@ -1231,10 +1231,18 @@ def get_event_db(*, progress: bool = False) -> Iterator[_PgDictConnection]:
 
 
 def _flush_log() -> None:
-    """Put everything committed so far on disk: a commit that waits, with one record."""
-    with get_turn_db() as conn:
-        if isinstance(getattr(conn, "_conn", conn), psycopg2.extensions.connection):  # not a test double
-            conn.cursor().execute("SELECT pg_logical_emit_message(true, 'flush', '')")
+    """Put everything committed so far on disk: a commit that waits, with one record.
+
+    Every waiting writer depends on it and only one runs at a time, so it may use a
+    reserved slot instead of queueing behind a full pool.
+    """
+    token = _lease_checkout.set(True)
+    try:
+        with get_turn_db() as conn:
+            if isinstance(getattr(conn, "_conn", conn), psycopg2.extensions.connection):  # not a test double
+                conn.cursor().execute("SELECT pg_logical_emit_message(true, 'flush', '')")
+    finally:
+        _lease_checkout.reset(token)
 
 
 _shared_flush = SharedFlush(_flush_log)

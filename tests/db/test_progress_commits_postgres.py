@@ -131,3 +131,14 @@ def test_engine_log_waits_only_for_events_outside_streamed_output(flushed):
         assert [event.seq async for event in store.iter_events(sid, 0)] == list(range(1, last + 1))
 
     asyncio.run(run())
+
+
+def test_a_full_pool_does_not_hold_up_the_flush():
+    held = []
+    try:
+        while len(held) < base._pg_pool.maxconn - base._pg_pool._reserved:
+            held.append(base._pg_pool.getconn())
+        base._flush_log()
+    finally:
+        for conn in held:
+            base._pg_pool.putconn(conn)
