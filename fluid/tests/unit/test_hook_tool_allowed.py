@@ -8,6 +8,7 @@ always", or a prompt answer. A denied or unanswered call is never reported.
 """
 
 import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -288,3 +289,53 @@ async def test_bundled_bridge_hook_allow_never_overrides_a_deny_rule() -> None:
     )
     assert denied["is_error"] is True
     assert seen == [] and ran == []
+
+
+# ─── the host's own deny rules (``PermissionEngine.host_denies``) ───────────
+
+
+async def _allowed_by_hook(surface, permissions, answer=None):
+    """One call a hook allows: ``(prompted, refusal text or None, times run)``."""
+    bus, registry, _seen, ran = _recording_bus(hook=HookDecision(permission_decision="allow"))
+    if surface == "native":
+        _sid, prompted, result = await _native_turn(bus, registry, permissions, answer=answer)
+        return prompted, result.output if result.is_error else None, len(ran)
+    asked: list[dict] = []
+
+    async def responder(spec, tool_input):
+        asked.append(tool_input)
+        return (answer, None, None)
+
+    bridge = HostBridge(registry, permissions, hooks=bus, on_permission=responder)
+    reply = await bridge.on_host_call(TOOL, {"n": 1})
+    return bool(asked), reply.message if reply.denied else None, len(ran)
+
+
+SURFACES = pytest.mark.parametrize("surface", ["native", "code-mode"])
+
+
+@SURFACES
+@pytest.mark.parametrize("policy", ["always_ask", "on_write", "never_ask"])
+async def test_a_host_deny_refuses_a_call_a_hook_allowed(surface, policy) -> None:
+    permissions = PermissionEngine(policy)
+    permissions.host_denies = AsyncMock(return_value="Refused by the host")
+    assert await _allowed_by_hook(surface, permissions) == (False, "Refused by the host", 0)
+    permissions.host_denies.return_value = None
+    assert await _allowed_by_hook(surface, permissions) == (False, None, 1)
+
+
+@SURFACES
+@pytest.mark.parametrize("policy, asks", [("on_write", True), ("never_ask", False)])
+async def test_a_failing_host_deny_check_leaves_the_hook_no_opinion(surface, policy, asks) -> None:
+    permissions = PermissionEngine(policy)
+    permissions.host_denies = AsyncMock(side_effect=RuntimeError("database down"))
+    prompted, refusal, ran = await _allowed_by_hook(surface, permissions, answer="deny" if asks else None)
+    assert (prompted, refusal is not None, ran) == ((True, True, 0) if asks else (False, False, 1))
+
+
+@SURFACES
+async def test_an_owner_first_approval_is_not_put_to_the_host_deny_check(surface) -> None:
+    permissions = PermissionEngine("on_write")
+    permissions.owner_first = lambda spec, tool_input: "needs the owner"
+    permissions.host_denies = AsyncMock(return_value="Refused by the host")
+    assert await _allowed_by_hook(surface, permissions, answer="allow") == (True, None, 1)

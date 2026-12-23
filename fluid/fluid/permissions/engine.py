@@ -117,6 +117,20 @@ class PermissionEngine:
         # allow rule, an earlier allow_always, a hook's allow) stands in for
         # that answer; a rule's or a hook's deny still wins. None = no check.
         self.owner_first: Callable[..., Any] | None = None
+        # The host's own deny rules, for a call a PreToolUse hook allowed:
+        # ``await host_denies(spec, input) -> denial text | None``.
+        self.host_denies: Callable[..., Any] | None = None
+
+    async def judge_hook_allow(self, spec: Any, input: dict[str, Any]) -> tuple[str | None, str | None]:
+        """``(hook permission, denial text)`` for a call a hook allowed. The
+        text refuses it. A check that fails leaves the hook no opinion."""
+        if self.host_denies is None:
+            return "allow", None
+        try:
+            return "allow", await self.host_denies(spec, input)
+        except Exception:  # noqa: BLE001 - doubt never allows
+            log.warning("host deny check failed for %s", spec.name, exc_info=True)
+            return None, None
 
     async def owner_first_reason(self, spec: Any, input: dict[str, Any]) -> str | None:
         """:attr:`owner_first`'s reason for this call, or None. A check that

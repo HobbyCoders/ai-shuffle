@@ -337,6 +337,10 @@ class HostBridge:
         decided = self._permissions.decide(
             spec, tool_input, cwd=self._ctx.cwd, env=self._ctx.extra.get("settings_env"))
         verdict = decided.decision
+        if hook_permission == "allow" and verdict != "deny" and not owner_approved:
+            hook_permission, denial = await self._permissions.judge_hook_allow(spec, tool_input)
+            if denial:
+                return HostReply(denied=True, message=denial)
         if owner_approved:
             # The person's answer is the allow; a configured deny still wins.
             verdict = "deny" if verdict == "deny" else "allow"

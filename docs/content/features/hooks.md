@@ -71,7 +71,7 @@ Hook commands do not get AI Shuffle's own secrets. Your AI provider keys and Git
 A before-a-tool shell hook decides what happens:
 
 - **Exit code 2** blocks the call. Whatever the hook wrote to standard error is shown as the reason.
-- **JSON on standard output**, such as `{"permissionDecision": "deny", "permissionDecisionReason": "Not on main"}`, blocks it too. `allow` and `ask` are accepted as well. `ask` requests a permission prompt, but whether one appears depends on the provider and the chat's permission mode. In a chat without a project, `allow` counts as no opinion, so your permission rules and prompts still decide.
+- **JSON on standard output**, such as `{"permissionDecision": "deny", "permissionDecisionReason": "Not on main"}`, blocks it too. `allow` and `ask` are accepted as well. `ask` requests a permission prompt, but whether one appears depends on the provider and the chat's permission mode. `allow` skips the permission prompt, but it never beats a Deny you saved for the chat or the agent. Only Bypass mode ignores saved rules. In a chat without a project, `allow` counts as no opinion, so your permission rules and prompts still decide.
 - **Exit code 0 with no output** means no opinion. The usual permission rules apply.
 
 A hook that crashes or times out has no opinion either, and the next hook runs. If no hook could answer at all, for example because the shell is missing, the call is blocked to be safe. When several hooks match, the first one with a decision wins.

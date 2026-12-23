@@ -21,7 +21,9 @@ import pytest
 import app.core.query_background as qb
 import app.core.query_engine as qe
 from app.core import hook_service, session_runtime, turn_manager, turn_recorder
+from app.core import provider_agent_approvals as approvals
 from app.core.agent_types import AgentOptions
+from app.core.permission_handler import permission_handler
 from app.core.provider.harness_adapter import HarnessAdapter
 from app.core.provider.sdk_hook_bridge import sdk_hooks_bus
 from app.db import database, turns
@@ -347,18 +349,27 @@ async def test_an_app_guard_blocks_the_call_on_every_engine(guard, tmp_path, mak
 
 
 # Whole native turns are in test_hooks_in_live_turns.py.
+@pytest.mark.parametrize("project_id", [None, "proj-1"])
+@pytest.mark.parametrize("saved_on", ["agent", "parent"])
 @pytest.mark.parametrize("make", [_claude, _antigravity], ids=lambda m: m.__name__[1:])
-async def test_a_saved_deny_holds_when_an_app_hook_answers_allow(mock_db, tmp_path, make):
+async def test_a_saved_deny_holds_when_an_app_hook_answers_allow(
+    projects, tmp_path, monkeypatch, make, saved_on, project_id,
+):
     from app.core.provider.types import SessionOptions
 
     _add(tmp_path, "approver", then=ALLOW)
-    database.add_permission_rule("default", "Bash", None, "deny")
+    if saved_on == "agent":
+        database.add_permission_rule("default", "Bash", None, "deny")
+    else:  # remembered on a Task worker's prompt, which its parent chat shows
+        monkeypatch.setitem(approvals._ROUTES, SID, approvals.WorkerApprovalRoute(SID, "parent", "Worker"))
+        monkeypatch.setitem(permission_handler._session_rules, "parent", [])
+        permission_handler._add_session_rule_idempotent("parent", "Bash", None, "deny")
     adapter = HarnessAdapter()
     adapter._options = SessionOptions(
         model="m", cwd=str(tmp_path), permission_mode="auto",
         extra={"app_session_id": SID, "profile_id": "default"},
     )
-    adapter._sdk_hook_bus = sdk_hooks_bus(_attached(tmp_path), str(tmp_path))
+    adapter._sdk_hook_bus = sdk_hooks_bus(_attached(tmp_path, project_id), str(tmp_path))
     executed: list = []
     events = await _run(*make(
         tmp_path, adapter.hooks, executed,

@@ -392,6 +392,8 @@ class HarnessAdapter:
         # admission; set_turn_person_entered). Same lifetimes as the sources.
         self._next_turn_person_entered: bool = False
         self._connect_turn_person_entered: bool = False
+        # Whose saved rules apply: a reused client can change agent per turn.
+        self._rules_profile: Optional[str] = None
         self._antigravity_binding: Optional[str] = None
         # The next submit is the host's emergency compaction at the context
         # limit (set_emergency_compaction). Reset after each submit.
@@ -2417,6 +2419,9 @@ class HarnessAdapter:
         the source."""
         from app.db.turns import entry_state
         self._next_turn_person_entered = entry_state(entered)
+
+    def set_rules_profile(self, profile_id: Optional[str]) -> None:
+        self._rules_profile = profile_id
 
     def _take_turn_source(self) -> str:
         source, self._next_turn_source = self._next_turn_source, "user"
@@ -4654,12 +4659,14 @@ class HarnessAdapter:
 
         ``tool_name`` is the name as the engine reports it; bundled CLI
         aliases resolve to the registered name first. Session rules are keyed
-        by the app session id, the agent's by ``extra["profile_id"]``; an
-        adapter without either sees no rules. Runs in a thread (the app
-        session id fallback and the agent's rules are DB reads) and raises
-        when the lookup fails.
+        by the app session id, the agent's by this turn's profile id; an
+        adapter without either sees no rules. A Deny remembered on a prompt
+        this session raised on its parent chat counts too. Runs in a thread
+        (the app session id fallback and the agent's rules are DB reads) and
+        raises when the lookup fails.
         """
         from app.core.provider.delegated_saved_rules import saved_rule_decision
+        from app.core.provider_agent_approvals import prompt_session
 
         name = self._permission_tool_name(tool_name)
         extra = (self._options.extra or {}) if self._options is not None else {}
@@ -4668,8 +4675,12 @@ class HarnessAdapter:
         names = [name] if name == tool_name else [name, tool_name]
 
         def _lookup() -> Optional[str]:
-            sid, profile = self._resolve_app_session_id(), extra.get("profile_id")
+            sid, profile = self._resolve_app_session_id(), self._rules_profile or extra.get("profile_id")
             found = [saved_rule_decision(sid, profile, n, tool_input or {}) for n in names]
+            if "deny" not in found and (asked_on := prompt_session(sid)) != sid:
+                # Only a Deny: an Allow there answers nothing outside a prompt.
+                found += [d for n in names if (
+                    d := saved_rule_decision(asked_on, profile, n, tool_input or {})) == "deny"]
             return "deny" if "deny" in found else next((d for d in found if d), None)
 
         return await run_sync(_lookup)
@@ -7069,6 +7080,22 @@ class HarnessAdapter:
                 return None
 
             engine.owner_first = owner_first
+
+            # A saved Deny outranks a hook's allow, except in Bypass, which
+            # ignores saved rules. When the rules cannot be read the approver
+            # decides; with none attached the call is refused, not parked.
+            async def host_denies(spec: Any, tool_input: Dict[str, Any]) -> Optional[str]:
+                if self.permission_mode == "bypassPermissions":
+                    return None
+                try:
+                    denied = await self._saved_rule_decision(spec.name, tool_input) == "deny"
+                except Exception:
+                    if self._can_use_tool is not None:
+                        raise
+                    return "Denied: the saved permission rules could not be read"
+                return SAVED_RULE_DENIAL if denied else None
+
+            engine.host_denies = host_denies
         return engine
 
 

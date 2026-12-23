@@ -7153,6 +7153,10 @@ class NativeLoop(BackgroundLifecycleMixin):
             deny_message: str | None = decided.deny_message()
             ask_reason: str | None = None
             if hook_permission == "allow" and verdict != "deny":
+                hook_permission, denial = await self.permissions.judge_hook_allow(spec, input)
+                if denial:
+                    verdict, deny_message = "deny", denial
+            if hook_permission == "allow" and verdict != "deny":
                 # The hook approved the call: no doom-loop prompt, no ask.
                 verdict = "allow"
             elif verdict == "allow" and self.permissions.note_execution(name, input):
