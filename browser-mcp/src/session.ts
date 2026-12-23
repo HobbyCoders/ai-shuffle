@@ -795,7 +795,7 @@ export class Session {
       const before = await reading;
       const after = await passwordValues(page, [...before.values()].every(Boolean) ? undefined : 250); // wait for a stuck frame once
       const known = (frame: Frame | null) => !!frame && !!before.get(frame) && JSON.stringify(before.get(frame)) === JSON.stringify(after.get(frame));
-      const readable = [...page.frames(), ...before.keys()].every(known) ? undefined : new Set<string>();
+      const readable = [...page.frames(), ...before.keys(), ...after.keys()].every(known) ? undefined : new Set<string>();
       if (readable) {
         const check = async (part: string, ref: string, frameOf: "contentFrame" | "ownerFrame") => {
           const handle = await page.locator(RefRegistry.selectorFor(ref)).elementHandle({ timeout: 1000 }).catch(() => null);

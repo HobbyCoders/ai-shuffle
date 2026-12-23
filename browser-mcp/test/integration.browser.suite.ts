@@ -1664,6 +1664,51 @@ rootDescribeSkipIf(!browserPath)("integration: core tools over CDP", () => {
     expect((await session.snapshot({ scopeRef: row(hidden) })).text).not.toContain("carol");
   });
 
+  it("hides a frame that only the second scan meets, and keeps the rest of the page readable", async () => {
+    const page = await session.ensurePage();
+    await page.setContent(`<button>Continue</button><iframe srcdoc="<button>Sibling</button>"></iframe>`);
+    await page.frameLocator("iframe").getByRole("button").waitFor();
+    const sibling = page.frames()[1];
+    const locator = page.locator.bind(page);
+    let removed = false;
+    const spy = vi.spyOn(page, "locator").mockImplementation((selector, options) => {
+      const found = locator(selector, options);
+      const take = found.ariaSnapshot.bind(found);
+      found.ariaSnapshot = async (opts) => {
+        // The first scan has listed its frames. Add one, and let the sibling answer the second scan last.
+        await page.evaluate(() => {
+          const frame = document.createElement("iframe");
+          frame.srcdoc = "<label>Pass <input type='password' value='BlueFixture7'></label>";
+          document.body.append(frame);
+        });
+        await locator("iframe").nth(1).contentFrame().getByLabel("Pass").waitFor();
+        const listing = await take(opts);
+        expect(listing).toContain("BlueFixture7");
+        const added = page.frames()[2];
+        const [readAdded, readSibling] = [added.evaluate.bind(added), sibling.evaluate.bind(sibling)] as Array<(fn: any) => Promise<any>>;
+        let met!: () => void;
+        const scanned = new Promise<void>(resolve => { met = resolve; });
+        added.evaluate = async (fn: any) => { const values = await readAdded(fn); expect(values).toEqual(["BlueFixture7"]); met(); return values; };
+        sibling.evaluate = async (fn: any) => {
+          await scanned;
+          await page.evaluate(() => document.querySelectorAll("iframe")[1].remove());
+          expect(page.frames()).not.toContain(added);
+          removed = true;
+          return readSibling(fn);
+        };
+        return listing;
+      };
+      return found;
+    });
+    try {
+      const { text } = await session.snapshot();
+      expect(removed).toBe(true);
+      expect(text).not.toContain("BlueFixture7");
+      expect(text).toContain('button "Continue"');
+      expect(text).toContain('button "Sibling"');
+    } finally { spy.mockRestore(); }
+  });
+
   it("withholds the listing when only the first scan for passwords fails", async () => {
     const page = await session.ensurePage();
     await page.setContent('<p>Page text</p><input type="password" aria-label="Pass" value="BlueFixture7">');
