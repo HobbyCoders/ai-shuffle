@@ -15,7 +15,7 @@ Every endpoint on this page needs owner access. API-user keys (`aih_...`) get `4
 > - `Stop` — bash and webhook hooks. A bash hook's stdout or a webhook's 2xx JSON response body can keep the agent working with `{"decision": "block"}`.
 > - `PostToolUse`, `UserPromptSubmit`, `SessionStart`, `SessionEnd`, `SubagentStop`, `PreCompact`, `Notification` — bash and webhook hooks run in the background. They cannot block or change anything.
 >
-> App-level hooks run in every session, with or without a project. A hook scoped to a project runs only in that project's sessions. Hooks contributed by plugins are not affected by these limits. A `PreToolUse` hook that is added or enabled also applies to open sessions, from the next new turn at the latest. A message sent while the agent is working can join the current turn instead of starting a new one.
+> App-level hooks run in every session, with or without a project. Antigravity sessions do not run `Stop` hooks. A hook scoped to a project runs only in that project's sessions. Hooks contributed by plugins are not affected by these limits. A `PreToolUse` hook that is added or enabled also applies to open sessions, from the next new turn at the latest. A message sent while the agent is working can join the current turn instead of starting a new one.
 >
 > `timeout` applies to each hook on its own. Hooks that match the same event run one after another, each with its full timeout. Together they have a deadline of the sum of their timeouts plus 5 s per hook (at least 60 s); `PreToolUse` hooks that pass it deny the call.
 >
@@ -58,7 +58,7 @@ for webhook HMAC signing.
 
 ### GET /api/v1/hooks/app
 
-List all app-level hooks (not scoped to any project). These fire for all sessions.
+List all app-level hooks (not scoped to any project). These apply to all sessions, with or without a project.
 
 **Auth:** Owner only
 
@@ -80,7 +80,7 @@ curl http://localhost:8000/api/v1/hooks/project/proj_abc123 \
 
 ### POST /api/v1/hooks/app
 
-Create a new app-level hook (fires for all sessions).
+Create a new app-level hook (applies to all sessions, with or without a project).
 
 **Auth:** Owner only
 
