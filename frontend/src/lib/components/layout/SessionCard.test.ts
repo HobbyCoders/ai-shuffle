@@ -567,6 +567,24 @@ describe('SessionCard swipe gestures', () => {
 		expect(onMoveStart).toHaveBeenCalledExactlyOnceWith('session-a', expect.anything(), 20);
 	});
 
+	it('follows a mouse that leaves the row at its first move, and forgets one released outside', async () => {
+		platform.set('desktop');
+		const onMoveStart = vi.fn();
+		const onLongPress = vi.fn();
+		const { container } = renderCard({}, { movable: true, onMoveStart, onLongPress });
+		const { card } = parts(container);
+		await down(card, { x: 20, y: 45, type: 'mouse' });
+		await move(document.body, { x: 20, y: 70, type: 'mouse' });
+		expect(onMoveStart).toHaveBeenCalledExactlyOnceWith('session-a', expect.anything(), 45);
+
+		await down(card, { x: 20, y: 45, type: 'mouse' });
+		await up(document.body, { x: 20, y: 48, type: 'mouse' });
+		await move(card, { x: 20, y: 20, type: 'mouse' });
+		await vi.advanceTimersByTimeAsync(600);
+		expect(onMoveStart).toHaveBeenCalledOnce();
+		expect(onLongPress).not.toHaveBeenCalled();
+	});
+
 	it('toggles the checkmark on tap while selecting, and does not swipe', async () => {
 		const onSelectToggle = vi.fn();
 		const { container, onOpen } = renderCard({}, { selecting: true, selected: true, onSelectToggle });

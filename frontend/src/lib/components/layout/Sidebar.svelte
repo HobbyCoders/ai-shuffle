@@ -1208,9 +1208,7 @@
 		const from = ids.indexOf(id);
 		const to = from + (event.key === 'ArrowUp' ? -1 : 1);
 		if (to < 0 || to >= ids.length) return;
-		const row = event.target;
-		void glideRows(listRef, ids, () => saveMove(id, reordered(ids, from, to)), id)
-			.then(() => row.scrollIntoView?.({ block: 'nearest' }));
+		void glideRows(listRef, ids, id, () => saveMove(id, reordered(ids, from, to)), { reveal: true });
 	}
 
 	function handleListKeydown(event: KeyboardEvent) {

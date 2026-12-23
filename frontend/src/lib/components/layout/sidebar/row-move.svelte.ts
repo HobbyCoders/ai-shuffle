@@ -55,9 +55,13 @@ const rowsIn = (list: HTMLElement) => [...list.querySelectorAll<HTMLElement>('[d
 
 /**
  * Apply `change`, then glide the rows of `ids` from where they were drawn to
- * their new places. Focus survives: a browser blurs a focused row it re-inserts.
+ * their new places, `moved` on top. Focus survives: a browser blurs a focused
+ * row it re-inserts. `reveal` scrolls `moved` into view where it ends up, which
+ * has to happen before the glide draws it somewhere else.
  */
-export async function glideRows(list: HTMLElement, ids: readonly string[], change: () => void, onTop: string | null = null): Promise<void> {
+export async function glideRows(
+	list: HTMLElement, ids: readonly string[], moved: string, change: () => void, { reveal = false } = {}
+): Promise<void> {
 	const wanted = new Set(ids);
 	const before = new Map(rowsIn(list).filter((el) => wanted.has(el.dataset.sessionCard!)).map((el) => [el, el.getBoundingClientRect().top]));
 	const focused = document.activeElement instanceof HTMLElement && list.contains(document.activeElement) ? document.activeElement : null;
@@ -68,12 +72,15 @@ export async function glideRows(list: HTMLElement, ids: readonly string[], chang
 	await tick();
 	if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
 	if (list.scrollTop !== scrolled) list.scrollTop = scrolled;
+	// Measure rows at rest: one may still be gliding from the last move.
+	for (const el of before.keys()) for (const glide of el.getAnimations?.() ?? []) glide.cancel();
+	if (reveal) rowsIn(list).find((el) => el.dataset.sessionCard === moved)?.scrollIntoView?.({ block: 'nearest' });
 	const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 	if (!reduced) {
 		for (const [el, top] of before) {
 			const travel = top - el.getBoundingClientRect().top;
 			if (Math.abs(travel) < 0.5 || !el.animate) continue;
-			const zIndex = el.dataset.sessionCard === onTop ? 5 : 'auto';
+			const zIndex = el.dataset.sessionCard === moved ? 5 : 'auto';
 			el.animate([{ transform: `translateY(${travel}px)`, zIndex }, { transform: 'none', zIndex }], {
 				duration: GLIDE_MS, easing: 'cubic-bezier(0.16, 1, 0.3, 1)'
 			});
@@ -151,7 +158,7 @@ export class RowMove {
 	cancel(): void {
 		const start = this.#start;
 		if (!start) return;
-		void glideRows(start.list, this.#ids, () => this.#stop(), start.id);
+		void glideRows(start.list, this.#ids, start.id, () => this.#stop());
 	}
 
 	/** Forget the move at once, with no glide: the list is going away. */
@@ -225,10 +232,10 @@ export class RowMove {
 		const to = this.#to;
 		if (to === from) return this.cancel();
 		const next = reordered(start.ids, from, to);
-		void glideRows(start.list, start.ids, () => {
+		void glideRows(start.list, start.ids, start.id, () => {
 			this.#stop();
 			start.onDrop(start.id, next);
-		}, start.id);
+		});
 	};
 
 	#onCancel = (event: PointerEvent): void => {

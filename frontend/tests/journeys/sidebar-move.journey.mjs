@@ -164,6 +164,59 @@ await runJourney({
 			}
 		},
 		{
+			name: 'quick-mouse-from-a-row-edge',
+			viewports: ['desktop'],
+			throttles: ['fast'],
+			setup: (ctx) => setupChats(ctx, 3),
+			async act({ page, mark }) {
+				const [a, b, c] = page.__chats;
+				await centre(page, b);
+				await mark('press near the first row\'s bottom edge; the first move is already over the next row');
+				const from = await page.locator(CARD(a)).boundingBox();
+				const to = await middle(page, c);
+				await page.mouse.move(from.x + 60, from.y + from.height - 3);
+				await page.mouse.down();
+				await page.mouse.move(from.x + 60, to.y);
+				await page.mouse.up();
+				await expectOrder(page, [b, c, a], 'the chat moved though the mouse left its row at once');
+				await page.waitForTimeout(700);
+				expect(!(await page.getByRole('button', { name: 'Cancel selection' }).isVisible()), 'the finished drag does not start selection');
+				await expectRest(page);
+			}
+		},
+		{
+			name: 'keys-past-the-edge',
+			viewports: ['desktop'],
+			throttles: ['fast'],
+			setup: (ctx) => setupChats(ctx, 24),
+			async act({ page, mark }) {
+				const first = page.__chats[0];
+				/** The row is whole, clear of the sticky lane header and the list's end. */
+				const expectSeen = async (what) => {
+					await expectRest(page);
+					const seen = await page.evaluate((selector) => {
+						const row = document.querySelector(selector).getBoundingClientRect();
+						const list = document.querySelector('.sidebar .list').getBoundingClientRect();
+						return { above: row.top - (list.top + 30), below: list.bottom - row.bottom };
+					}, CARD(first));
+					expect(seen.above >= 0 && seen.below >= 0, `${what}: ${JSON.stringify(seen)}`);
+				};
+				await centre(page, first);
+				await page.locator(`${CARD(first)} .scard`).focus();
+				await mark('Alt+Down past the bottom of the list, one place at a time');
+				for (let i = 0; i < 16; i++) {
+					await page.keyboard.press('Alt+ArrowDown');
+					await expectSeen(`the moved row is in view after ${i + 1} down`);
+				}
+				await mark('and back up past the top');
+				for (let i = 0; i < 16; i++) {
+					await page.keyboard.press('Alt+ArrowUp');
+					await expectSeen(`the moved row is in view after ${i + 1} up`);
+				}
+				await expectOrder(page, page.__chats, 'as many places up as down');
+			}
+		},
+		{
 			// A preview grant cannot write account preferences, so this case signs in
 			// as the dev instance's own owner, whose port serves the stamped build.
 			name: 'kept-with-the-account',

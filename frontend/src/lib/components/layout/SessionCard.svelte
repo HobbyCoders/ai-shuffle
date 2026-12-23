@@ -54,7 +54,7 @@
 	 * session ID and Delete live on the header session-title menu; on a desktop
 	 * a right-click on the row opens the same menu for that chat.
 	 */
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import {
 		AlarmClock,
 		AlarmClockOff,
@@ -567,6 +567,25 @@
 		longTimer = null;
 	}
 
+	/** Set while a mouse button is down on the row. */
+	let mousePress: AbortController | null = null;
+
+	/** A finger stays with the row it pressed; a mouse does not, and a quick
+	 *  drag can be over another row at its first move. Follow it out there too,
+	 *  but only for as long as the press lasts. */
+	function followMouse() {
+		mousePress = new AbortController();
+		const { signal } = mousePress;
+		const outside = (handle: (event: PointerEvent) => void) => (event: PointerEvent) => {
+			if (!(event.target instanceof Node && frameRef?.contains(event.target))) handle(event);
+			if (pointerId === null) mousePress?.abort();
+		};
+		window.addEventListener('pointermove', outside(handlePointerMove), { signal });
+		window.addEventListener('pointerup', outside(finishPointer), { signal });
+		window.addEventListener('pointercancel', outside(cancelPointer), { signal });
+	}
+	onDestroy(() => mousePress?.abort());
+
 	function isControlTarget(target: EventTarget | null): boolean {
 		return target instanceof Element && !!target.closest('.hover-acts, .pr-pop, .pr-chip.multi, button, input, a');
 	}
@@ -575,6 +594,7 @@
 		lastPressType = event.pointerType;
 		// Any fresh press clears the click guard the last gesture left behind.
 		suppressNextClick = false;
+		mousePress?.abort();
 		if (event.isPrimary === false || event.button !== 0 || isControlTarget(event.target)) return;
 		if (slideX !== null) return;
 		pointerId = event.pointerId;
@@ -588,6 +608,7 @@
 		rowWidth = frameRef?.offsetWidth || FALLBACK_WIDTH;
 		armDistance = swipeArmDistance(rowWidth, ARM_RATIO);
 		if (pointerType !== 'mouse') pressing = true;
+		else followMouse();
 		clearLongPress();
 		if (onLongPress) {
 			longTimer = setTimeout(reachHold, LONG_PRESS_MS);
