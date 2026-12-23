@@ -30,18 +30,18 @@ export async function verifyProviderBalance(browser, fixtureUrl, viewport) {
     await page.clock.install();
     const url = new URL(fixtureUrl); url.searchParams.set('provider-balance', '1');
     await page.goto(url.href);
-    const usage = page.getByRole('region', { name: 'xAI Management API balance', exact: true });
-    await usage.getByRole('heading', { name: 'xAI Management API balance', exact: true }).waitFor();
-    assert.match(await usage.innerText(), /Create a management key in console.x.ai/);
+    const usage = page.getByRole('region', { name: 'Balance Refresh balance', exact: true });
+    await usage.getByLabel('Management key', { exact: true }).waitFor();
+    assert.match(await page.locator('body').innerText(), /Create a management key with billing read access/);
 
     const assertPassive = async () => {
       assert.equal(await page.locator('input').count(), 1);
       assert.equal(await page.locator('textarea, select, form').count(), 0);
-      const key = page.getByLabel('xAI management key', { exact: true });
+      const key = page.getByLabel('Management key', { exact: true });
       assert.equal(await key.inputValue(), '');
       assert.equal(await key.getAttribute('type'), 'password');
-      assert.equal(await page.getByRole('button', { name: 'Save access', exact: true }).isDisabled(), true);
-      assert.equal(await page.getByRole('button', { name: 'Disconnect balance', exact: true }).isDisabled(), true);
+      assert.equal(await page.getByRole('button', { name: 'Save', exact: true }).isDisabled(), true);
+      assert.equal(await page.getByRole('button', { name: 'Disconnect balance', exact: true }).count(), 0);
       assert.equal(await page.getByRole('dialog').count(), 0);
       assert.deepEqual(await page.evaluate(() => ({
         sockets: window.browserFixture.socketCount,
