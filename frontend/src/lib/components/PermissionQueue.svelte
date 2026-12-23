@@ -2,7 +2,7 @@
 	import { untrack } from 'svelte';
 	import { isGuardrailRequest, guardrailSummary } from '$lib/utils/guardrail';
 	import PermissionRequest, { type PermissionRequestData } from './PermissionRequest.svelte';
-	import { approvalSummary, appToolName, inputHasHidden, isWatchConfirmation, revealHidden } from './permission-summary';
+	import { approvalSummary, appToolName, inputHasHidden, needsOwnCard, revealHidden } from './permission-summary';
 	import { focusTrap } from './ui/focus-trap';
 
 	interface Props {
@@ -17,9 +17,9 @@
 	}
 
 	let { requests, onRespond }: Props = $props();
-	// Allow All never approves a watch: only its own card, which shows its
-	// whole scope, does. It stays pending and its card comes up next.
-	const watchQueued = $derived(requests.some(isWatchConfirmation));
+	// Allow All never approves a watch or a usage reset: only its own card,
+	// which shows its whole scope, does. It stays pending and comes up next.
+	const ownCardQueued = $derived(requests.some(needsOwnCard));
 
 	let showPendingList = $state(false);
 	let queueEl: HTMLElement | undefined = $state();
@@ -156,8 +156,8 @@
 			// "Allow All" never moves a turn onto another model: a provider
 			// safety check needs its own Continue. "Deny All" (Stop) covers it.
 			if (decision === 'allow' && isGuardrailRequest(req)) continue;
-			// Nor approves a watch: it waits for its own card's Approve.
-			if (decision === 'allow' && isWatchConfirmation(req)) continue;
+			// Nor approves a watch or a usage reset: it waits for its own card's Approve.
+			if (decision === 'allow' && needsOwnCard(req)) continue;
 			onRespond?.({
 				request_id: req.request_id,
 				decision,
@@ -259,9 +259,9 @@
 							<p class="text-xs text-muted-foreground">
 								Respond to each request or use bulk actions
 							</p>
-							{#if watchQueued}
+							{#if ownCardQueued}
 								<p class="queue-watch-note text-xs text-muted-foreground">
-									Allow All skips watches: approve each on its own card
+									Allow All skips watches and usage resets: approve each on its own card
 								</p>
 							{/if}
 						</div>

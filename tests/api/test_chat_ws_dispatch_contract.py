@@ -549,6 +549,59 @@ async def test_permission_deny_with_a_session_pattern_answers_matching_siblings(
     assert permission_handler.get_session_rules(sid)[0]["tool_pattern"] == "git *"
 
 
+@pytest.mark.parametrize("principal, shown, allowed", [
+    (("admin", "install"), "Use it?", True),
+    (("admin", "install"), None, False),          # Allow All
+    (("admin", "preview"), "Use it?", False),     # the agent browser's preview link
+    (("paired", "someone"), "Use it?", False),    # a paired device that does not own the install
+    (None, "Use it?", False),
+])
+async def test_only_the_install_owner_approves_a_usage_reset(ws_env, principal, shown, allowed):
+    from app.core import mobile_tool_identity as identity
+
+    sid = _make_session("sess-reset")
+    row = interactions.create_interaction(sid, "permission", {
+        "request_id": "req-reset", "profile_id": "default", "tool_name": "UsageReset", "title": "Use it?",
+        "tool_input": {"provider": "claude"}}, 300)
+    async with _connect(ws_env) as conn:
+        kind, who = principal or (None, None)
+        who = identity.PREVIEW_PRINCIPAL_ID if who == "preview" else who
+        conn.handler.trusted_principal = principal and {
+            "kind": kind, "principal_id": who, "credential_hash": "none"}
+        [ack] = await conn.roundtrip({
+            "type": "permission_response", "session_id": sid, "request_id": "req-reset", "decision": "allow",
+            "shown_scope": shown})
+    assert bool(ack["result"].get("resolved")) is allowed
+    assert _interaction(row["id"])["state"] == ("answered" if allowed else "pending")
+
+
+@pytest.mark.parametrize("owner", [True, False])
+async def test_a_forwarded_usage_reset_answer_says_whether_the_owner_gave_it(ws_env, monkeypatch, owner):
+    from app.core import mobile_tool_identity as identity
+    from app.core.permission_handler import OWNER_NEEDS_CARD
+    from app.network import control
+
+    calls = []
+
+    async def answer(_device, *, owner_card=False, **kwargs):
+        calls.append((kwargs["request_id"], owner_card))
+        needs = kwargs["request_id"] == "reset" and not owner_card
+        return {"result": {"error": OWNER_NEEDS_CARD, "needs_card": True} if needs else {"resolved": True}}
+
+    monkeypatch.setattr(control, "answer_permission", answer)
+    monkeypatch.setattr(cwh.ChatWebSocketHandler, "_network_owner", AsyncMock(return_value="owner-dev"))
+    sid = _make_session("sess-reset-remote")
+    async with _connect(ws_env) as conn:
+        conn.handler.trusted_principal = {"kind": "admin", "credential_hash": "none",
+                                          "principal_id": "install" if owner else identity.PREVIEW_PRINCIPAL_ID}
+        for request in ("bash", "reset"):
+            [ack] = await conn.roundtrip({
+                "type": "permission_response", "session_id": sid, "request_id": request, "decision": "allow"})
+    assert bool(ack["result"].get("resolved")) is owner
+    # An ordinary prompt never asks who is answering.
+    assert calls == [("bash", False), ("reset", False)] + ([("reset", True)] if owner else [])
+
+
 async def test_permission_defer_ignores_remember_and_pattern(ws_env):
     sid = _make_session("sess-p3")
     row = _pending_permission(sid, "req-d")

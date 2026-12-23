@@ -703,6 +703,8 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 				available: (data.available as boolean) ?? false,
 				generation: (data.generation as number | null) ?? undefined,
 				snapshots: (data.snapshots as import('$lib/stores/rate-limit').SnapshotInstance[] | undefined) ?? undefined,
+				// Without it every live update would drop the merged account reading.
+				accounts: (data.accounts as import('$lib/stores/rate-limit').SnapshotAccount[] | undefined) ?? undefined,
 				self_instance_id: (data.self_instance_id as string | null | undefined) ?? undefined,
 				self_device_id: (data.self_device_id as string | null | undefined) ?? undefined,
 				// `false` is meaningful (off a network): keep it, never coalesce it away.

@@ -39,7 +39,11 @@
 	 * slides out and folds away. A swipe RIGHT snoozes: a snooze needs a time, so
 	 * it opens the sidebar's time picker for this row and springs back; the row
 	 * moves to Snoozed only once a time is picked. A press-and-hold starts
-	 * selection, where a tap toggles the row's checkmark. A mouse never
+	 * selection, where a tap toggles the row's checkmark. On touch, a row that
+	 * can be moved lifts at the hold first: dragged from there it moves among
+	 * its project's chats, let go in place it starts selection. A mouse moves a
+	 * row by dragging it up or down, with no hold. Either way the sidebar
+	 * follows the pointer from then on (see sidebar/row-move). A mouse never
 	 * swipes: on a pointer that hovers, the same actions sit at the row's right
 	 * edge on hover, as 32px targets inside the row. From the keyboard, Right
 	 * and Left move from the row into those actions (the sidebar's list is one
@@ -50,7 +54,7 @@
 	 * session ID and Delete live on the header session-title menu; on a desktop
 	 * a right-click on the row opens the same menu for that chat.
 	 */
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import {
 		AlarmClock,
 		AlarmClockOff,
@@ -148,6 +152,15 @@
 		onSelectToggle?: (sessionId: string) => void;
 		/** Press-and-hold without moving. The sidebar starts selection with it. */
 		onLongPress?: (sessionId: string) => void;
+		/** The row can be dragged to another place in its group. */
+		movable?: boolean;
+		/** A press on this row became a move: the caller follows the pointer from
+		 *  here. `startY` is where the press began. */
+		onMoveStart?: (sessionId: string, event: PointerEvent, startY: number) => void;
+		/** This row is the one being moved. */
+		moving?: boolean;
+		/** How far to draw the row from its own place while one is being moved. */
+		shift?: number | null;
 		onOpen: (sessionId: string) => void;
 		/** Desktop only: after settling the session that was open when the settle
 		 *  began. The caller checks it is STILL the open one: the card may already
@@ -182,6 +195,10 @@
 		selected = false,
 		onSelectToggle,
 		onLongPress,
+		movable = false,
+		onMoveStart,
+		moving = false,
+		shift = null,
 		onOpen,
 		onSettled,
 		onSnooze,
@@ -521,6 +538,8 @@
 	let lane = $state<'l' | 'r' | null>(null);
 	let armed = $state(false);
 	let pressing = $state(false);
+	/** A finger held long enough to lift a movable row, and has not moved yet. */
+	let held = $state(false);
 	/** Set while the row slides out and folds: the inner offset, then the fold. */
 	let slideX = $state<number | null>(null);
 	let foldHeight = $state<number | null>(null);
@@ -548,6 +567,25 @@
 		longTimer = null;
 	}
 
+	/** Set while a mouse button is down on the row. */
+	let mousePress: AbortController | null = null;
+
+	/** A finger stays with the row it pressed; a mouse does not, and a quick
+	 *  drag can be over another row at its first move. Follow it out there too,
+	 *  but only for as long as the press lasts. */
+	function followMouse() {
+		mousePress = new AbortController();
+		const { signal } = mousePress;
+		const outside = (handle: (event: PointerEvent) => void) => (event: PointerEvent) => {
+			if (!(event.target instanceof Node && frameRef?.contains(event.target))) handle(event);
+			if (pointerId === null) mousePress?.abort();
+		};
+		window.addEventListener('pointermove', outside(handlePointerMove), { signal });
+		window.addEventListener('pointerup', outside(finishPointer), { signal });
+		window.addEventListener('pointercancel', outside(cancelPointer), { signal });
+	}
+	onDestroy(() => mousePress?.abort());
+
 	function isControlTarget(target: EventTarget | null): boolean {
 		return target instanceof Element && !!target.closest('.hover-acts, .pr-pop, .pr-chip.multi, button, input, a');
 	}
@@ -556,6 +594,7 @@
 		lastPressType = event.pointerType;
 		// Any fresh press clears the click guard the last gesture left behind.
 		suppressNextClick = false;
+		mousePress?.abort();
 		if (event.isPrimary === false || event.button !== 0 || isControlTarget(event.target)) return;
 		if (slideX !== null) return;
 		pointerId = event.pointerId;
@@ -569,28 +608,67 @@
 		rowWidth = frameRef?.offsetWidth || FALLBACK_WIDTH;
 		armDistance = swipeArmDistance(rowWidth, ARM_RATIO);
 		if (pointerType !== 'mouse') pressing = true;
+		else followMouse();
 		clearLongPress();
 		if (onLongPress) {
-			longTimer = setTimeout(() => {
-				longTimer = null;
-				if (pointerId === null || axis) return;
-				pressing = false;
-				suppressNextClick = true;
-				pointerId = null;
-				onLongPress?.(session.id);
-			}, LONG_PRESS_MS);
+			longTimer = setTimeout(reachHold, LONG_PRESS_MS);
 		}
 	}
+
+	function reachHold() {
+		longTimer = null;
+		if (pointerId === null || axis) return;
+		pressing = false;
+		suppressNextClick = true;
+		// A finger may go on to move the row, so selection waits for the lift.
+		if (movable && pointerType !== 'mouse') {
+			held = true;
+			navigator.vibrate?.(10);
+			return;
+		}
+		pointerId = null;
+		onLongPress?.(session.id);
+	}
+
+	/** Hand the pointer to the sidebar, which moves the row from here on. */
+	function beginMove(event: PointerEvent) {
+		pointerId = null;
+		// The click this drag leaves behind must not open the session.
+		suppressNextClick = true;
+		onMoveStart?.(session.id, event, startY);
+		held = false;
+	}
+
+	// While a finger holds or moves the row the list must not scroll. Only a
+	// listener that was there when the touch began, and is not passive, can say
+	// so; rows that never move carry none, and scroll without waiting for it.
+	$effect(() => {
+		const frame = frameRef;
+		if (!frame || !movable) return;
+		const hold = (event: TouchEvent) => {
+			if ((held || moving) && event.cancelable) event.preventDefault();
+		};
+		frame.addEventListener('touchmove', hold, { passive: false });
+		return () => frame.removeEventListener('touchmove', hold);
+	});
 
 	function handlePointerMove(event: PointerEvent) {
 		if (pointerId !== event.pointerId) return;
 		let dx = event.clientX - startX;
 		const dy = event.clientY - startY;
+		if (held) {
+			if (Math.max(Math.abs(dx), Math.abs(dy)) >= AXIS_LOCK) beginMove(event);
+			return;
+		}
 		if (!axis) {
 			if (Math.max(Math.abs(dx), Math.abs(dy)) < AXIS_LOCK) return;
 			clearLongPress();
 			pressing = false;
 			const horizontal = Math.abs(dx) > Math.abs(dy);
+			if (!horizontal && pointerType === 'mouse' && movable) {
+				beginMove(event);
+				return;
+			}
 			const allowed = dx < 0 || swipe.right !== null;
 			if (!horizontal || pointerType === 'mouse' || selecting || !allowed) {
 				if (horizontal && pointerType !== 'mouse' && !selecting && !allowed) suppressNextClick = true;
@@ -629,9 +707,24 @@
 
 	function finishPointer(event: PointerEvent) {
 		if (pointerId !== event.pointerId) return;
+		// A busy page can deliver the lift before the hold's own timer runs. The
+		// events carry their real times, so a long hold is never taken for a tap.
+		if (
+			longTimer && event.timeStamp - startT >= LONG_PRESS_MS &&
+			Math.max(Math.abs(event.clientX - startX), Math.abs(event.clientY - startY)) < AXIS_LOCK
+		) {
+			clearLongPress();
+			reachHold();
+			if (pointerId === null) return;
+		}
 		clearLongPress();
 		pressing = false;
 		pointerId = null;
+		if (held) {
+			held = false;
+			onLongPress?.(session.id);
+			return;
+		}
 		// The lift can differ from the last delivered move (including a reversal).
 		// Neither easing the painted row nor missing moves changes these endpoints.
 		const dx = event.clientX - startX;
@@ -667,6 +760,7 @@
 		if (pointerId !== event.pointerId) return;
 		clearLongPress();
 		pressing = false;
+		held = false;
 		pointerId = null;
 		if (axis === 'x') springBack();
 		axis = null;
@@ -724,6 +818,8 @@
 	let lastPressType = '';
 
 	function handleContextMenu(event: MouseEvent) {
+		// A browser's own long-press menu would take the touch away.
+		if (held) event.preventDefault();
 		if (!onContextMenu || selecting || platform.isMobile || slideX !== null) return;
 		// A touch or pen long press is the row's own gesture (it starts selection).
 		const type = (event as PointerEvent).pointerType || lastPressType;
@@ -772,9 +868,13 @@
 	class:dragging
 	class:armed
 	class:pressing
+	class:held
+	class:moving
+	class:aside={shift !== null && !moving}
 	class:sliding={slideX !== null}
 	class:folded
 	style:height={foldHeight === null ? undefined : folded ? '0px' : `${foldHeight}px`}
+	style:transform={shift ? `translateY(${shift}px)` : undefined}
 	role="group"
 	aria-label={`${title} session`}
 	onpointerdown={handlePointerDown}
@@ -808,6 +908,7 @@
 		tabindex={tabStop === false || (roving && focusedControl) ? -1 : 0}
 		aria-current={active ? 'true' : undefined}
 		aria-pressed={selecting ? selected : undefined}
+		aria-keyshortcuts={movable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
 		onclick={openCard}
 		onkeydown={handleCardKeydown}
 		style:transform={innerTransform}
@@ -968,6 +1069,10 @@
 		overflow: hidden;
 		/* Vertical scroll stays native; a horizontal drag is the row's own. */
 		touch-action: pan-y;
+		/* A press here opens, swipes, selects or moves the row, never its text. */
+		user-select: none;
+		-webkit-user-select: none;
+		-webkit-touch-callout: none;
 		transition:
 			height 260ms cubic-bezier(0.16, 1, 0.3, 1),
 			opacity 200ms ease;
@@ -975,6 +1080,20 @@
 	.scard-frame.folded {
 		opacity: 0;
 	}
+
+	/* ── Moving a row: it floats under the pointer (below the sticky lane
+	   header) and the rows it passes step aside ─────────────────────────── */
+	.scard-frame.held,
+	.scard-frame.moving {
+		z-index: 5;
+		box-shadow: var(--shadow-m);
+	}
+	.scard-frame.moving { cursor: grabbing; }
+	.scard-frame.moving .scard { cursor: inherit; }
+	.scard-frame.held .scard,
+	.scard-frame.moving .scard,
+	.scard-frame.moving:hover .scard { background: var(--row-selected); }
+	.scard-frame.aside { transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1); }
 
 	/* ── Swipe lanes, painted behind the row while it is dragged ───────── */
 	.lane {
@@ -1386,6 +1505,7 @@
 	   so focus is never on something unseen. */
 	.scard-frame.phone .hover-acts:not(:focus-within),
 	.scard-frame.dragging .hover-acts,
+	.scard-frame.moving .hover-acts,
 	.scard-frame.sliding .hover-acts {
 		position: absolute;
 		width: 1px;
@@ -1416,6 +1536,7 @@
 		.pip.compacting,
 		.pip.warn { animation: none; }
 		.scard-frame,
+		.scard-frame.aside,
 		.scard,
 		.lane,
 		.lane :global(svg),

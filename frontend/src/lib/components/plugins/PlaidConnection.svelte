@@ -21,7 +21,7 @@
             status = await api.get<Status>('/connectors/oauth/plaid/status');
             clientId = status.client_id || ''; environment = status.environment || 'sandbox';
             countries = (status.country_codes || ['US']).join(',');
-            redirect = status.redirect_uri || status.suggested_redirect_uri;
+            redirect = status.suggested_redirect_uri || status.redirect_uri || '';
         } catch (e: any) { error = e.detail || 'Could not load Plaid settings.'; }
     }
     function stop() { if (timer) clearInterval(timer); timer = undefined; busy = false; }

@@ -22,7 +22,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from app.core.config import settings
 from app.core.message_resolver import message_resolver, resolve_working_dir
-from app.core.permission_handler import permission_handler
+from app.core.permission_handler import OWNER_NEEDS_CARD, permission_handler
 from app.core.session_modes import chat_mode_read_permitted, composer_owner, normalize_session_mode
 from app.core.session_payload import client_view
 from app.core.session_title import derive_session_title
@@ -2601,14 +2601,25 @@ class ChatWebSocketHandler:
                 # key's remembered answer is kept to its own session instead.
                 eff_remember = "session"
 
+            async def as_owner(answer: Any) -> bool:
+                """Whether to answer again as the install owner: the resolver
+                left the prompt pending for that (``OWNER_CARD_TOOLS``) and this
+                socket is the owner's. Asked only then, because for a paired
+                device the check may have to reach the account service."""
+                return (isinstance(answer, dict) and answer.get("error") == OWNER_NEEDS_CARD
+                        and await run_sync(composer_owner, self.trusted_principal))
+
             owner_device = await self._network_owner(response_session_id)
             if owner_device:
                 from app.network import control
+                forward = functools.partial(
+                    control.answer_permission, owner_device, request_id=request_id, session_id=response_session_id,
+                    decision=decision, remember=eff_remember, pattern=eff_pattern,
+                    answered_by_device=self.device_id, shown_scope=shown_scope)
                 try:
-                    forwarded = await control.answer_permission(
-                        owner_device, request_id=request_id, session_id=response_session_id, decision=decision,
-                        remember=eff_remember, pattern=eff_pattern, answered_by_device=self.device_id,
-                        shown_scope=shown_scope)
+                    forwarded = await forward()
+                    if await as_owner(forwarded.get("result")):
+                        forwarded = await forward(owner_card=True)
                 except (control.RunnerUnreachable, control.ControlRefused) as exc:  # maybe-applied: answered once
                     await self.send_json({"type": "error", "session_id": response_session_id, "message": str(exc)})
                     return
@@ -2625,7 +2636,8 @@ class ChatWebSocketHandler:
                 from app.core import chat_control
 
                 chat_control.acknowledge(self.websocket, response_session_id, request_id, shown_scope)
-            result = await permission_handler.respond(
+            respond = functools.partial(
+                permission_handler.respond,
                 request_id=request_id,
                 session_id=response_session_id,
                 decision=decision,
@@ -2635,6 +2647,9 @@ class ChatWebSocketHandler:
                 answered_by_device=self.device_id,
                 shown_scope=shown_scope,
             )
+            result = await respond()
+            if await as_owner(result):
+                result = await respond(owner_card=True)
             logger.debug(f"Permission response processed (v2): {result}")
             await self.send_json({
                 "type": "permission_response_ack",

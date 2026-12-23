@@ -1042,12 +1042,15 @@ class TestGoogleOAuth:
         assert response.json()["detail"].startswith("Credential storage is locked")
 
 
-    def test_start_from_another_origin_is_400(self, local_owner, make_client):
+    def test_start_returns_to_the_address_it_was_started_from(self, local_owner, make_client):
         assert configure_google(local_owner).status_code == 200
         elsewhere = make_client(base_url="http://127.0.0.1")
         response = elsewhere.post(GOOGLE + "/start", json={})
-        assert response.status_code == 400
-        assert google._pending == {}
+        assert response.status_code == 200, response.text
+        query = parse_qs(urlsplit(response.json()["authorization_url"]).query)
+        assert query["redirect_uri"] == ["http://127.0.0.1" + google.CALLBACK]
+        plain = make_client(base_url="http://shuffle.example")
+        assert plain.post(GOOGLE + "/start", json={}).status_code == 400
 
     def test_start_issues_pkce_url_and_a_callback_scoped_cookie(self, local_owner):
         response = google_start(local_owner, name="Work mail")
@@ -1224,13 +1227,16 @@ class TestPlaid:
         assert response.json() == {"detail": "Unlock credential storage before saving Plaid app settings"}
 
 
-    def test_start_from_another_origin_is_400(self, https_owner, make_client, monkeypatch):
+    def test_start_returns_to_the_address_it_was_started_from(self, https_owner, make_client, monkeypatch):
         backend = plaid_backend()
         monkeypatch.setattr(plaid, "plaid_request", backend)
         configure_plaid(https_owner)
-        other = make_client(base_url="https://127.0.0.1")
-        assert other.post(PLAID + "/start").status_code == 400
+        plain = make_client(base_url="http://127.0.0.1")
+        assert plain.post(PLAID + "/start").status_code == 400
         backend.assert_not_awaited()
+        other = make_client(base_url="https://127.0.0.1")
+        assert other.post(PLAID + "/start").status_code == 200
+        assert backend.await_args.kwargs["redirect_uri"] == "https://127.0.0.1/plaid-link"
 
     def test_start_sets_a_secure_cookie_scoped_to_the_flow(self, https_owner, monkeypatch):
         backend = plaid_backend()

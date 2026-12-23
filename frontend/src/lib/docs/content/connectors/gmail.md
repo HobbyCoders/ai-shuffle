@@ -39,20 +39,25 @@ Leaving the app in **Testing** is fine for personal use.
 3. Choose **Connect account**, then **Google app setup (administrator)**.
 4. Copy the **Authorized redirect URI**.
 
-The address depends on how you opened AI Shuffle. Use the same address when you set up and when you connect.
+The address depends on how you opened AI Shuffle, and Google sends you back to the one you connect from. If you open AI Shuffle in more than one place, copy the address in each:
+
+| Where you connect | Address to register |
+| --- | --- |
+| The desktop app | `http://127.0.0.1:8000/api/v1/connectors/oauth/google/callback` (the port of the desktop app's own worker) |
+| A browser over HTTPS | `https://your-server.example.com/api/v1/connectors/oauth/google/callback` |
 
 ### 4. Create the sign-in client
 
 1. In Google Cloud, open **APIs & Services → Credentials** and choose **Create Credentials → OAuth client ID**.
-2. Choose **Web application** and add the redirect address from step 3 under **Authorized redirect URIs**.
+2. Choose **Web application** and add every redirect address from step 3 under **Authorized redirect URIs**.
 3. Choose **Create** and copy the **Client ID** and **Client Secret**.
 4. Back in **Google app setup (administrator)**, paste both and choose **Save Google app settings**.
 
-You only do this once. Whoever runs the server can set these with the `SHUFFLE_GOOGLE_CLIENT_ID`, `SHUFFLE_GOOGLE_CLIENT_SECRET` and `SHUFFLE_GOOGLE_REDIRECT_URI` environment variables instead.
+You only do this once: your paired workers use the same client. Whoever runs the server can set these with the `SHUFFLE_GOOGLE_CLIENT_ID`, `SHUFFLE_GOOGLE_CLIENT_SECRET` and `SHUFFLE_GOOGLE_REDIRECT_URI` environment variables instead.
 
 ### 5. Connect your account
 
-1. Choose **Connect with Google** and sign in with your Gmail account. Allow pop-ups if the window is blocked.
+1. Choose **Connect with Google** and sign in with your Gmail account. Allow pop-ups if the window is blocked. In the desktop app, choose **Open Google sign-in in your browser** in the window that opens: Google does not allow its sign-in inside apps.
 2. Allow access.
 3. Turn on the connection's **Activate** switch.
 
@@ -86,7 +91,7 @@ Nothing deletes mail permanently. Trash can be undone until Gmail empties it, af
 
 ## Troubleshooting
 
-**"redirect_uri_mismatch" or "This app's request is invalid".** Your Google client's redirect address must match the one in **Google app setup (administrator)** exactly. Opening AI Shuffle at another address changes it. The client type must be **Web application**.
+**"redirect_uri_mismatch" or "This app's request is invalid".** The address you are connecting from is not registered. Add the address shown under **Connect with Google** to your Google client's **Authorized redirect URIs**, exactly as shown. Google can take a few minutes to accept it. The client type must be **Web application**.
 
 **"Google hasn't verified this app".** Normal in Testing mode. Choose **Advanced** and continue.
 

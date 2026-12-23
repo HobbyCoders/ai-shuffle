@@ -23,6 +23,7 @@ import { untrack } from 'svelte';
 import { apiBase, withAuth } from '$lib/api/runtime';
 import { auth } from './auth.svelte';
 import { createSubscribers } from './store-utils';
+import { rateLimit } from './rate-limit';
 import { hydrateModelRegistry } from '$lib/constants/models.svelte';
 import { api, getErrorMessage, getUsageLimits, type UsageLimitsSnapshot } from '$lib/api/client';
 import {
@@ -633,6 +634,8 @@ export const providers = {
 	async readUsage(refresh = false): Promise<UsageLimitsSnapshot> {
 		const usage = await getUsageLimits(refresh);
 		_update((s) => ({ ...s, usage }));
+		// The Claude windows are drawn from the usage panel's store.
+		rateLimit.applySnapshot(usage);
 		return usage;
 	},
 

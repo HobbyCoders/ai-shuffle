@@ -24,7 +24,6 @@
 	import ValueText from '../rows/ValueText.svelte';
 	import PeerDeviceLinks from '$lib/components/terminal/PeerDeviceLinks.svelte';
 	import ExpandToggle from '../rows/ExpandToggle.svelte';
-	import LinkValue from '../rows/LinkValue.svelte';
 	import InlineConfirm from '../rows/InlineConfirm.svelte';
 	import OwnerPasswordForm from './editors/OwnerPasswordForm.svelte';
 	import LiveCompanion from './editors/LiveCompanion.svelte';
@@ -360,13 +359,6 @@
 				disabled={!computerUse.available || computerBusy}
 				onchange={(on) => void setDedicatedDesktop(on)}
 			/>
-		</SettingRow>
-		<SettingRow
-			id="security.live"
-			hint="Turn on Computer use, then ask in chat or during a voice call. Approve live control on this Windows PC to share the screen and let the agent work across apps for the task. Press Esc or use Stop computer use to take back control."
-			wrapHint
-		>
-			<LinkValue label="Voice calls" target={{ category: 'voice', anchor: 'voice.calls' }} />
 		</SettingRow>
 		<SettingRow id="security.singleWindow" expanded={liveOpen ? livePanel : undefined}>
 			<ExpandToggle value="Live bar" bind:open={liveOpen} />

@@ -3033,6 +3033,49 @@ def create_builtin_tools_server(
 
     all_tools.append(get_usage)
 
+    # Spend one banked subscription reset. The owner's say-so and the
+    # under-10%-left rule are enforced in app.core.agent_usage_reset.
+    @tool(
+        "UseUsageReset",
+        "Spend ONE of the owner's subscription usage resets (Claude, ChatGPT/Codex "
+        "or SuperGrok). A spent reset cannot be given back. Call it only when the "
+        "owner explicitly told you to use a reset; never on your own initiative, "
+        "and never suggest it as done before it is. The host checks both rules: a "
+        "limit the reset clears must have less than 10% left, and the owner's "
+        "newest message must be a plain request naming the provider, such as "
+        "'use a Claude reset' (otherwise the owner gets an approval prompt). One message allows one "
+        "reset per provider. A refusal says why: relay it, do not retry.",
+        {
+            "type": "object",
+            "properties": {
+                "provider": {
+                    "type": "string",
+                    "enum": ["claude", "chatgpt", "grok"],
+                    "description": "Whose reset. The reset is for the account in use.",
+                },
+            },
+            "required": ["provider"],
+            "additionalProperties": False,
+        },
+    )
+    async def use_usage_reset(args: dict) -> dict:
+        if not is_admin:
+            return _err("Usage resets belong to the owner; an API key's session cannot use them")
+        if not session_id:
+            return _err("UseUsageReset needs a chat session")
+        from app.core import agent_usage_reset
+
+        try:
+            return _ok(await agent_usage_reset.use_reset(
+                session_id, profile_id, str(args.get("provider") or "")))
+        except agent_usage_reset.Refused as exc:
+            return _err(str(exc))
+        except Exception:  # noqa: BLE001 - never let an upstream detail into the chat
+            logger.exception("UseUsageReset failed")
+            return _err("The reset request failed inside the app. Do not retry; check Settings > Usage.")
+
+    all_tools.append(use_usage_reset)
+
     # Where a merged change is live: each worker's revision against origin/main.
     @tool(
         "DeployStatus",
@@ -3319,6 +3362,7 @@ def get_builtin_tool_names() -> List[str]:
         "mcp__builtins__GetAppErrors",
         "mcp__builtins__GetAppLogs",
         "mcp__builtins__GetUsage",
+        "mcp__builtins__UseUsageReset",
         "mcp__builtins__DeployStatus",
         "mcp__builtins__FindPlugins",
         "mcp__builtins__CheckPlugin",

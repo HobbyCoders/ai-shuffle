@@ -262,6 +262,10 @@ its own output stream. Each event refines one window, so the popover shows
 only the windows the CLI has reported, and nothing before the first agent run.
 Each window carries its own `observed_at`. A window the CLI last reported long
 ago still counts as stale when a newer event has refreshed another window.
+A 5-hour window is dropped when a newer report from AI Shuffle's Claude Code
+mod has the weekly window without it: the plan no longer has one.
+A report from a Claude Code process started before a sign-in switch is ignored:
+it describes the previous account.
 The popover links to the user's own usage page,
 [claude.ai/settings/usage](https://claude.ai/settings/usage), for the full
 picture. Snapshots carry no Claude account identity or plan.
@@ -279,6 +283,16 @@ uses the plan to leave out the 5-hour row on Ultra
 ([usage-panel spec](specs/usage-panel.md)). GetUsage's cache-only host
 payload carries it as `claude_plan` only when the status cache already holds
 it (`claude_cli_status.peek()`); a tool read never starts a probe.
+
+### Resets used by an agent
+
+`UseUsageReset` (`app/core/agent_usage_reset.py`) lets an agent spend one
+Claude, ChatGPT/Codex or SuperGrok reset through the same claims Settings uses.
+The host enforces both owner rules: a limit the reset clears has less than 10%
+left, and the owner's own message asked for it (else the owner is asked on a
+prompt). Usage is read from the provider for that call, with the sign-in the
+claim uses, outside the polling budget (`provider_usage.read_subscription_now`;
+for Claude, the reset status response carries it). Stored readings do not count.
 
 ### Claude resets
 
