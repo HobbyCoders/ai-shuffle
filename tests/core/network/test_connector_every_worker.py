@@ -197,6 +197,21 @@ async def test_two_accounts_are_never_mixed_up(net, monkeypatch):  # noqa: F811
             assert not (await ask(account="someone else"))["success"]
             await connectors_api.restart_connector(ids["Personal"], "owner")
 
+        # A background duty that may only write drafts does not learn whose mailboxes there are.
+        from app.core import session_modes
+        tools = {t.name: t for t in connector_gateway_sdk.build_gateway_tools("chat-1")}
+        for allowed, told in ((session_modes.WORK_MAIL_ACTIONS["mail.draft"], False),
+                              (session_modes.WORK_MAIL_ACTIONS["mail.read"], True)):
+            with monkeypatch.context() as duty:
+                duty.setattr(session_modes, "work_run_mail_actions", lambda _sid, allowed=allowed: allowed)
+                action = sorted(allowed)[0]
+                for call in (tools["gmail_actions"].handler({"account": "nobody"}),
+                             tools["gmail_invoke"].handler({"action": action})):
+                    answer = (await call)["content"][0]["text"]
+                    assert not json.loads(answer)["success"]
+                    assert ("example.com" in answer and ids["Work"] in answer) is told
+                    assert told or not any(word in answer for word in ("example.com", "Personal", *ids.values()))
+
         await connectors_api.deactivate_connector(ids["Work"], "owner")
         assert (await ask())["mailbox"] == "personal@example.com"  # one account: nothing to choose
         assert not (await ask(account="work"))["success"]

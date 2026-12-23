@@ -49,8 +49,9 @@ def _pick_connection(
     """``(connector_id, instance, error)`` among the running connections of a type.
 
     Two mailboxes are never told apart by which one started first: with several
-    and no usable ``wanted`` (an id, name or email address), the caller is told
-    what there is to choose from.
+    and no usable ``wanted``, the caller is told what there is to choose from:
+    id, name, and the email address a Google sign-in saved. A connection set up
+    by hand has none (its client runs in the plugin's own process).
     """
     from app.db import database as _db
 
@@ -68,6 +69,14 @@ def _pick_connection(
     problem = (f"No single {connector_type} connection matches {wanted!r}." if wanted
                else f"More than one {connector_type} connection is running.")
     return None, None, _err(f"{problem} Pass the id of one as account.", accounts=list(names.values()))
+
+
+def _withhold_accounts(error: Dict[str, Any], work_actions: Optional[frozenset]) -> Dict[str, Any]:
+    """A work run that may not read the mailbox's identity is not told it by an error."""
+    if (work_actions is None or "get_profile" in work_actions
+            or "accounts" not in json.loads(error["content"][0]["text"])):
+        return error
+    return _err("This duty has to name the connection to use as account; it may not list them.")
 
 
 async def _resolve_gateway(
@@ -294,7 +303,7 @@ def _build_pair_for_type(
     tool_kwargs = {"annotations": annotations} if annotations is not None else {}
     account_property = {"account": {
         "type": "string",
-        "description": "Which connection, by id, name or email address. Only needed when several are connected.",
+        "description": "Which connection, by id, name or saved email address. Only needed when several are connected.",
     }} if allow_global else {}
 
     @tool(
@@ -327,7 +336,7 @@ def _build_pair_for_type(
         instance, context, err = await _resolve_gateway(
             session_id, connector_type, allow_global, str(args.get("account") or "").strip())
         if err:
-            return err
+            return _withhold_accounts(err, work_actions)
         try:
             availability = await instance.get_action_availability(context)
         except Exception as e:
@@ -404,7 +413,7 @@ def _build_pair_for_type(
         instance, context, err = await _resolve_gateway(
             session_id, connector_type, allow_global, str(args.get("account") or "").strip())
         if err:
-            return err
+            return _withhold_accounts(err, work_actions)
 
         action_def = next((a for a in instance.ACTIONS if a.id == action_id), None)
         if action_def is None:
