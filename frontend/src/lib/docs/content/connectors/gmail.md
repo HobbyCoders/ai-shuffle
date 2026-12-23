@@ -84,7 +84,7 @@ You can also enter a client ID, client secret and refresh token yourself under *
 While Gmail is on, every chat can use it. See [How AI actions work](/docs/connectors#how-ai-actions-work).
 
 - **Write:** send, reply in the same thread and save drafts. Email is sent as plain text.
-- **Read:** search with Gmail search terms such as `from:alice is:unread newer_than:7d`, and read whole messages.
+- **Read:** search with Gmail search terms such as `from:alice is:unread newer_than:7d`, and read whole messages, including ones sent only as HTML. Attachments are not read.
 - **Organize:** create and apply labels, mark read or unread, archive, and move to Trash or back.
 
 Nothing deletes mail permanently. Trash can be undone until Gmail empties it, after about 30 days.
