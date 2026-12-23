@@ -39,8 +39,8 @@ export const entries: SettingEntry[] = [
 		category: 'security',
 		section: 'Agent safety',
 		label: 'Computer use',
-		help: 'Lets agents see and control this computer’s screen, mouse and keyboard, in every chat. It needs a native install with a desktop: Windows, macOS, or Linux in an X11 session. A worker in Docker or on a headless server cannot control a screen.',
-		keywords: ['screen', 'mouse', 'keyboard', 'host display', 'linux', 'x11', 'wayland'],
+		help: 'Lets agents see and control this computer’s screen, mouse and keyboard, in every chat. Ask by text or during a voice call; starting a call does not share your desktop. On Windows, approving live control shares recent screen images with the chat model for that task. Press Esc or use Stop computer use to take back control. Computer use needs a native install with a desktop: Windows, macOS, or Linux in an X11 session. A worker in Docker or on a headless server cannot control a screen.',
+		keywords: ['control computer', 'live control', 'desktop', 'voice', 'Astra', 'screen', 'mouse', 'keyboard', 'host display', 'linux', 'x11', 'wayland'],
 		default: false
 	},
 	{
@@ -52,15 +52,6 @@ export const entries: SettingEntry[] = [
 		help: 'Normally the first time a chat asks to control the screen, a person must approve it, even in Bypass. Turn this on for a machine nobody works at, such as a VM for agents: the first request then follows the chat’s permission mode, so Bypass chats and automations use the screen without asking. Stop still works.',
 		keywords: ['unattended', 'vm', 'virtual machine', 'dedicated', 'first use', 'computer use prompt'],
 		default: false
-	},
-	{
-		id: 'security.live',
-		category: 'security',
-		section: 'Agent safety',
-		label: 'Control computer',
-		hint: 'Control apps by text or voice',
-		help: 'Ask in a new or existing chat, by text or during a voice call. Starting a call does not share your desktop. Live control shares recent screen images with the chat model and allows keyboard and mouse input across apps for this task.',
-		keywords: ['desktop', 'computer use', 'voice', 'dictate', 'screen', 'Astra']
 	},
 	{
 		id: 'security.singleWindow',

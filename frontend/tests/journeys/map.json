@@ -122,7 +122,7 @@
 			]
 		},
 		{
-			"why": "Control computer explains the call scope; the secondary single-window option waits for a local pin and lets Settings decline but never approve input",
+			"why": "Computer use is the one screen-control row and explains the call scope; the secondary single-window option waits for a local pin and lets Settings decline but never approve input",
 			"journeys": ["settings-live"],
 			"globs": [
 				"frontend/tests/journeys/settings-live.journey.mjs",
