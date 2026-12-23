@@ -1,4 +1,4 @@
-"""App-level before-a-tool hooks in whole native turns.
+"""App-level before-a-tool and Stop hooks in whole native turns.
 
 The chat turns run through the durable queue, the query engine, the session
 pool, the real adapter with its approver, and the native loop, against the
@@ -265,3 +265,29 @@ def test_a_client_is_replaced_only_when_its_hooks_need_more_time(before, after, 
         old.aih_hook_deadline_s = before
     new.aih_hook_deadline_s = after
     assert reconnect_option_names(SessionState(adapter=None, connect_options=old), new) == expected
+
+
+# ─── Stop hooks ─────────────────────────────────────────────────────────────
+
+
+@SCOPES
+async def test_a_stop_hook_added_to_an_open_chat_sends_the_agent_back_once(
+    provider, project, tmp_path, project_id,
+):
+    _chat(project, "acceptEdits", project_id)
+    provider.script(Messages.text("Hello."))
+    await _turn(project_id, "hi")
+    connected = get_session_pool().get(SID).adapter
+
+    log = tmp_path / "stops.log"
+    database.create_hook("stop", "stop", "Stop", "bash", command=(
+        f"echo \"$HOOK_STOP_HOOK_ACTIVE\" >> '{log}'; case \"$HOOK_STOP_HOOK_ACTIVE\" in [Tt]rue) ;; "
+        "*) echo '{\"decision\": \"block\", \"reason\": \"tests are failing\"}';; esac"
+    ))
+    provider.script(Messages.text("Done."), Messages.text("Fixed."))
+    await _turn(project_id)
+
+    assert log.read_text().lower().split() == ["false", "true"]
+    assert len(provider.requests) == 3
+    assert "tests are failing" in json.dumps(provider.requests[2].body["messages"])
+    assert get_session_pool().get(SID).adapter is connected

@@ -286,20 +286,12 @@ async def execute_plugin_hook(
 # Database Hook Support
 # =============================================================================
 
-# Events with a blocking handler whose app-level hooks also run in a chat with
-# no project. A Stop hook runs only in project chats. The observed events are
-# not listed: hook_executor.execute_hooks_for_event loads their hooks itself.
-_APP_HOOK_EVENTS_WITHOUT_PROJECT = ("PreToolUse",)
-
-
 def _load_db_hooks(project_id: Optional[str], event: str) -> List[Dict[str, Any]]:
     """``event``'s enabled hooks for a chat: its project's and the app-level
     ones, or without a project the app-level ones alone. Blocking DB read."""
     if project_id:
         return database.get_hooks_for_project_and_event(project_id, event) or []
-    if event in _APP_HOOK_EVENTS_WITHOUT_PROJECT:
-        return database.get_app_hooks_for_event(event) or []
-    return []
+    return database.get_app_hooks_for_event(event) or []
 
 
 async def get_database_hooks_for_event(
