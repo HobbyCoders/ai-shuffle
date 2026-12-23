@@ -827,6 +827,26 @@ class TestClaudeModReport:
         assert row["generation"] == monitor.current_generation()
 
     @pytest.mark.asyncio
+    async def test_a_plan_without_a_five_hour_window_is_stored_at_once(self, monitor, mock_db):
+        """The stream has just stored the same weekly reading, so nothing else
+        in the report is new: a peer's older 5-hour window still goes."""
+        monitor._broadcast = AsyncMock()
+        now = time.time()
+        report = [_mod_window("seven_day", 24.0, int(now) + DAY)]
+        with patch.object(monitor, "_current_account_key", return_value="acct"):
+            await monitor.apply_live_event_and_broadcast("seven_day", 0.24, int(now) + DAY)
+            await monitor.apply_mod_report_and_broadcast(report, now + 1)
+            assert monitor._broadcast.await_count == 2
+            # The same report again is an ordinary repeat.
+            await monitor.apply_mod_report_and_broadcast(report, now + 2)
+            assert monitor._broadcast.await_count == 2
+        stored = {**_own_row(), "account_key": "acct"}
+        peer = {"instance_id": "peer", "account_key": "acct",
+                "windows": [_window("five_hour", 97.0, int(now * 1000) - 60_000)]}
+        [account] = usage_limits.merge_account_snapshots([stored, peer])
+        assert set(_by_type(account["windows"])) == {"seven_day"}
+
+    @pytest.mark.asyncio
     async def test_report_after_restart_keeps_the_stored_windows(self, mock_db):
         now = time.time()
         before = UsageLimitsMonitor()
@@ -860,6 +880,18 @@ class TestClaudeModUsageSink:
         assert windows == [{"kind": "five_hour", "percent_used": 23.5,
                             "resets_at": int(now) + HOUR}]
         assert measured_at == report.measured_at
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("spawned_under, taken", [("now", True), (None, True), ("before", False)])
+    async def test_sink_drops_a_report_from_a_previous_sign_in(self, spawned_under, taken):
+        """A busy CLI keeps its account through a sign-in switch, and its report
+        would be filed under the new one."""
+        with patch.object(usage_limits.usage_limits_monitor, "apply_mod_report_and_broadcast",
+                          new=AsyncMock()) as apply, \
+                patch("app.core.claude_auth_mode.spawn_fingerprint", return_value="now"):
+            await usage_limits.claude_mod_usage_sink(
+                MagicMock(windows=[], measured_at=1.0), signed_in_as=spawned_under)
+        assert apply.await_count == int(taken)
 
     @pytest.mark.asyncio
     async def test_sink_never_raises_into_the_bridge(self):

@@ -1690,8 +1690,11 @@ async def test_delegated_loop_kwargs_filter_sdk_servers_and_stream_partial(monke
     )
 
     adapter = ha.HarnessAdapter()
+    adapter._sdk_options = types.SimpleNamespace(aih_claude_auth_fingerprint="signed-in")
     await adapter.connect(options)
     assert adapter._is_delegated is True
+    # The CLI's plan usage reports carry the sign-in it was started under.
+    assert captured["plan_usage_sink"].keywords == {"signed_in_as": "signed-in"}
 
     # Only the external stdio server survives, and what survives is serializable.
     assert captured["mcp_servers"] == {"ide": stdio_cfg}

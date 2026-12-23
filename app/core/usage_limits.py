@@ -696,6 +696,7 @@ class UsageLimitsMonitor:
         """
         self._mod_persist_due = False
         observed_ms = int(observed_at * 1000)
+        noted = next((w.get(NO_FIVE_HOUR) for w in self._windows if w.get("type") == "seven_day"), None)
         applied: List[str] = []
         changed = False
         for window in windows:
@@ -733,8 +734,10 @@ class UsageLimitsMonitor:
         reported = {w.get("kind") for w in windows if isinstance(w, dict)}
         if "seven_day" in applied and "five_hour" not in reported:
             weekly = next(w for w in self._windows if w.get("type") == "seven_day")
-            weekly[NO_FIVE_HOUR] = {"observed_at": observed_ms,
-                                    "account_key": self._current_account_key(probe=False)}
+            key = self._current_account_key(probe=False)
+            weekly[NO_FIVE_HOUR] = {"observed_at": observed_ms, "account_key": key}
+            if (noted or {}).get("account_key") != key:
+                changed = True  # peers drop their 5-hour window on this
             kept = [w for w in self._windows
                     if w.get("type") != "five_hour" or _observed_stamp(w) > observed_ms]
             if len(kept) != len(self._windows):
@@ -897,13 +900,20 @@ class UsageLimitsMonitor:
         await self._broadcast(await run_sync(self._cluster_snapshot))
 
 
-async def claude_mod_usage_sink(report: Any) -> None:
+async def claude_mod_usage_sink(report: Any, *, signed_in_as: Optional[str] = None) -> None:
     """Take a plan usage report from a delegated Claude session's mod.
 
     ``report`` is fluid's ``PlanUsageReport``, already validated and bounded
-    by the bridge route that received it. Never raises into the bridge.
+    by the bridge route that received it. ``signed_in_as`` is the
+    ``claude_auth_mode.spawn_fingerprint`` its CLI was started under: a busy
+    CLI outlives a sign-in switch, and its report is about the previous
+    account, so it is dropped. Never raises into the bridge.
     """
     try:
+        if signed_in_as is not None:
+            from app.core import claude_auth_mode
+            if await run_sync(claude_auth_mode.spawn_fingerprint) != signed_in_as:
+                return
         windows = [
             {"kind": w.kind, "percent_used": w.percent_used, "resets_at": w.resets_at}
             for w in report.windows
