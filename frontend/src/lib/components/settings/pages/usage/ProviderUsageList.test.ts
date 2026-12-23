@@ -128,7 +128,7 @@ it.each(['https://api.x.ai/v1', 'https://custom.example/v1', 'http://api.x.ai/v1
 		const official = base_url === 'https://api.x.ai/v1';
 		const panel = section('mp:xai');
 		expect(!!panel).toBe(official);
-		if (panel) expect(within(panel).getByLabelText('xAI management key')).toBeTruthy();
+		if (panel) expect(within(panel).getByLabelText('Management key')).toBeTruthy();
 		expect(worker.sent('GET', '/model-providers/xai/balance-access')).toHaveLength(official ? 1 : 0);
 	}
 );
