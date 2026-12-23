@@ -397,11 +397,16 @@ async def test_remote_owner_receives_turns_interrupts_and_answers(workers, monke
         assert result["interrupted"] and interrupted[0][1] == "stop"
         await control.answer_permission(owner, request_id="req1", session_id="s1", decision="allow",
                                         remember=None, pattern=None, answered_by_device="phone",
-                                        shown_scope="Every day at 7:00 AM, tell you about it.")
+                                        shown_scope="Every day at 7:00 AM, tell you about it.", owner_card=True)
         # The answering device is the authenticated caller, never a claimed id.
         assert permissions[0]["answered_by_device"] == b.device_id and permissions[0]["decision"] == "allow"
         # A watch's scope, as the card on B showed it, reaches the owner's check.
         assert permissions[0]["shown_scope"] == "Every day at 7:00 AM, tell you about it."
+        # So does whether B's socket authenticated the install owner; unsaid is no.
+        assert permissions[0]["owner_card"] is True
+        await control.answer_permission(owner, request_id="req2", session_id="s1", decision="allow",
+                                        remember=None, pattern=None, answered_by_device=None)
+        assert permissions[1]["owner_card"] is False
         await control.answer_question(owner, request_id="q1", session_id="s1", answers={"Q": "A"},
                                       answered_by_device=None, dismissed=False, skipped=None)
         assert questions[0]["answered_by_device"] == b.device_id

@@ -400,11 +400,13 @@ The Gmail app must be installed and enabled first (**Settings → Plugins → Ex
 }
 ```
 
+`redirect_uri` is where a sign-in started at this address returns, and the one to register with Google. It is empty at an address Google would refuse (plain HTTP other than `localhost`).
+
 `environment_managed` is `true` when the app settings come from the `SHUFFLE_GOOGLE_CLIENT_ID`, `SHUFFLE_GOOGLE_CLIENT_SECRET` and `SHUFFLE_GOOGLE_REDIRECT_URI` environment variables; they then cannot be changed through the API.
 
 ### PUT /api/v1/connectors/oauth/google/app
 
-Save the Google OAuth app. The secret is stored encrypted.
+Save the Google OAuth app. The secret is stored encrypted. The client works from every address you open AI Shuffle at, as long as that address's `redirect_uri` is registered with Google.
 
 **Auth:** Owner only
 
@@ -423,7 +425,9 @@ curl -X PUT http://localhost:8000/api/v1/connectors/oauth/google/app \
 
 ### POST /api/v1/connectors/oauth/google/start
 
-Start a sign-in. Returns `{"authorization_url": "...", "flow_id": "..."}` and sets a short-lived cookie that ties the sign-in to this browser. Open `authorization_url` in the same browser within 10 minutes.
+Start a sign-in. Returns `{"authorization_url": "...", "flow_id": "..."}` and sets a short-lived cookie that ties the sign-in to this browser. Open `authorization_url` in the same browser within 10 minutes. Google returns to the address the request was made to.
+
+In the desktop app no cookie is set and `authorization_url` is a page of the app itself, with a one-time link that continues in the system browser. The response then also has `"desktop": true`, and `GET /api/v1/connectors/oauth/google/result?state=<flow_id>` (owner only) returns `{"result": null}` until the sign-in ends, then its `connector_id` or `error`.
 
 **Auth:** Owner only
 
@@ -434,6 +438,8 @@ Start a sign-in. Returns `{"authorization_url": "...", "flow_id": "..."}` and se
   "options": { "labels": "INBOX", "watch_inbox": false, "poll_interval_seconds": 60, "max_results": 20 }
 }
 ```
+
+`400` when no Google app is saved, the Gmail app is not installed, or the address is one Google would refuse.
 
 Every field is optional. `name` defaults to the Google account's address. Set `connector_id` to reconnect an existing Gmail connector; the same Google account must be chosen. `options` also accepts `enabled_action_categories`.
 
@@ -480,7 +486,7 @@ curl -X PUT http://localhost:8000/api/v1/connectors/oauth/plaid/app \
 
 Start a bank connection. No body. Returns `{"flow_id": "...", "link_token": "..."}` and sets a cookie that ties the flow to this browser for 30 minutes. Open Plaid Link with `link_token`.
 
-`400` when Plaid is not set up, the redirect URI does not match, the app is not installed or Plaid refuses the request; `429` while 128 bank connections are already pending; `502` when Plaid answers without a link token (check the Plaid app settings and try again).
+`400` when Plaid is not set up, the address the request was made to is not HTTPS, the app is not installed or Plaid refuses the request; `429` while 128 bank connections are already pending; `502` when Plaid answers without a link token (check the Plaid app settings and try again).
 
 **Auth:** Owner only
 

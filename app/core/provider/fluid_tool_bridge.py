@@ -176,6 +176,10 @@ BUILTINS_RISK_MAP: Mapping[str, str] = {
     "GetAppErrors": "safe",
     "GetAppLogs": "safe",
     "GetUsage": "safe",
+    # Its handler is the consent gate: it acts only on the owner's own typed
+    # request or their yes on its card, in every mode
+    # (app.core.agent_usage_reset). A write gate here would ask twice.
+    "UseUsageReset": "safe",
     "DeployStatus": "safe",
     # Plugins (app/mcp/plugin_tools.py). An install lands switched off and
     # pending; the owner enables it in Settings, so this gate is the first

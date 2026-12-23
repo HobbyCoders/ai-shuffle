@@ -678,8 +678,9 @@ a live account.
 Polling is demand-driven, with roughly one request per credential/endpoint every
 300–330 seconds network-wide under the shared usage budget. Workers defer new
 requests while the network founder is offline. Opening balance status or choosing
-**Refresh balance status** requests a poll (30-second forced-refresh cooldown;
-per-endpoint budgets still apply). The UI re-reads while that poll runs. Readings
+**Refresh balance** requests a poll (30-second forced-refresh cooldown;
+per-endpoint budgets still apply). The UI re-reads while that poll runs, and at
+most once a minute while the open page has no current reading. Readings
 remain fresh for ten minutes to cover budget jitter; `fresh_until` is supplied
 by the server. A newly synchronized key schedules a refresh only after commit.
 Workers share normalized readings without extra upstream calls; `observed_at`

@@ -68,6 +68,7 @@ map against the same checkout without changing `map.json`.
 Hosted CI deliberately builds only the desktop bundle. Phone variants exercise
 that responsive UI, not `/mobile/`. Native cases in `notes-writing`,
 `back-navigation`, `question-tray`, `open-unloaded-chat`, `sidebar-snooze`,
+`sidebar-move`,
 `away-all-chats`, `model-picker-provider-artwork`, `settings-address`,
 `settings-detail-link`, `settings-memory` and `settings-vault` are opt-in with
 `--mobile-shell`; `--mobile-shell --list` shows the cases they add there.

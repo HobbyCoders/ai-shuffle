@@ -387,6 +387,7 @@ beforeEach(() => {
 	localStorage.clear();
 	resetUnreadResultsForTest();
 	mocks.adapters.get('sidebar_collapsed_groups')!.apply({ settled: false });
+	mocks.adapters.get('ui:sidebar_chat_places')!.apply(undefined);
 	mocks.save.mockClear();
 	appMode.set('code');
 	sidebarWorkspace.reset();
@@ -991,6 +992,30 @@ describe('Sidebar rows keep their place', () => {
 		mocks.sessions.set([...rows, { ...snoozed, is_active: true, snoozed_until: null }]);
 		await tick();
 		expect(activeIds()).toEqual(['b09', 'a08', 'a10']);
+	});
+
+	it('keeps a chat where the user moved it, in either lane, with a new chat still last', async () => {
+		const rows = [chat('one', null, 8), chat('two', null, 9), chat('three', null, 10)];
+		mocks.sessions.set(rows);
+		render(Sidebar, { props: sidebarProps });
+
+		const row = cardFrame('Chat one').querySelector<HTMLElement>('.scard')!;
+		row.focus();
+		await fireEvent.keyDown(row, { key: 'ArrowDown', altKey: true });
+		await tick();
+		expect(activeIds()).toEqual(['two', 'one', 'three']);
+		expect(mocks.save).toHaveBeenCalledWith('ui:sidebar_chat_places', [['one', expect.any(Number)]]);
+
+		// Asking takes it out of Active; answered, it is back where it was put.
+		row.blur();
+		await new Promise((resolve) => setTimeout(resolve));
+		mocks.sessions.set([...rows, chat('four', null, 11)]);
+		mocks.backgroundPermissions.set(new Map([['one', { count: 1, kind: 'permission' as const }]]));
+		await tick();
+		expect(activeIds()).toEqual(['two', 'three', 'four']);
+		mocks.backgroundPermissions.set(new Map());
+		await tick();
+		expect(activeIds()).toEqual(['two', 'one', 'three', 'four']);
 	});
 
 	it('keeps start order in Needs you too, whichever row asked last', async () => {

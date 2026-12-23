@@ -37,6 +37,9 @@ await runJourney({
 				}
 				await route.fulfill({ json: live });
 			});
+			await page.route('**/api/v1/computer-use/status', route => route.fulfill({ json: {
+				available: true, reason: 'ok', enabled: true, active: false, display: null, display_label: null, input_mode: 'shared_desktop'
+			} }));
 			await gotoApp(page, status);
 			if (variant.viewport === 'phone') await showSidebar(page);
 			await page.getByRole('navigation', { name: 'Workspace', exact: true })
@@ -47,13 +50,14 @@ await runJourney({
 			const { live, commands } = fixture;
 			const controls = page.locator('.settings-shell');
 			const button = (name) => controls.getByRole('button', { name, exact: true });
-			await mark('Find Control computer in Settings');
+			await mark('Find Computer use by its old name');
 			await page.getByRole('combobox', { name: 'Search settings' }).fill('Control computer');
-			await page.getByRole('option', { name: /Control computer/ }).click();
-			await controls.getByText(/ask in chat or during a voice call.*Approve live control on this Windows PC.*Press Esc or use Stop computer use/).first().waitFor();
+			await page.getByRole('option', { name: /Computer use/ }).click();
+			await controls.locator('[data-setting-anchor="security.computerUse"]').waitFor();
+			expect(await controls.getByText('Control computer', { exact: true }).count() === 0, 'one computer use row');
 			expect(await button('Open Live bar').count() === 0, 'single-window controls are secondary');
-			await button('About Control computer').click();
-			await page.getByText(/by text or during a voice call.*Starting a call does not share your desktop.*recent screen images.*keyboard and mouse input across apps for this task/).first().waitFor();
+			await button('About Computer use').click();
+			await page.getByText(/by text or during a voice call.*starting a call does not share your desktop.*recent screen images.*Press Esc or use Stop computer use/).first().waitFor();
 			await page.keyboard.press('Escape');
 			await mark('Show single-window controls');
 			await controls.getByRole('button', { name: /Single window/ }).click();
@@ -82,9 +86,6 @@ await runJourney({
 			expect(commands.map(c => c.action).join() === 'open,ask,clear,close', 'only explicit requests');
 			expect(commands[1].session === 'pinned' && commands[1].revision === 2 && commands[1].mode === 'assist', 'ask uses the pinned revision');
 			expect(commands[2].revision === 3, 'decline addresses the pending action');
-			await mark('Open Voice calls from Control computer');
-			await controls.locator('[data-setting-anchor="security.live"]').getByRole('button', { name: 'Voice calls', exact: true }).click();
-			await controls.locator('[data-setting-anchor="voice.calls"]').waitFor();
 		}
 	}]
 });

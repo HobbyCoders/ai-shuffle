@@ -1,7 +1,8 @@
 <script lang="ts">
 	/**
 	 * Settings > Usage, the Claude subscription: unattended turns this hour (the loop guard's
-	 * budget), the plan windows the CLI reported (`/usage/limits`), the plan's
+	 * budget), the plan windows as the usage panel has them (the newest reading
+	 * from any device on this Claude account), the plan's
 	 * resets (banked weekly, 5-hour, full and Fable grants, and the once-a-week
 	 * 5-hour reset), each used behind an inline confirm, and a link to the
 	 * plan's own usage page on claude.ai. Claude windows report quota
@@ -11,7 +12,7 @@
 	import { onMount, untrack } from 'svelte';
 	import { ExternalLink, RefreshCw } from 'lucide-svelte';
 	import { providers } from '$lib/stores/providers.svelte';
-	import { formatCountdown, isRetiredFiveHourWindow, planHasNoFiveHourLimit, windowLabel } from '$lib/stores/rate-limit';
+	import { formatCountdown, planDisplayWindows, planHasNoFiveHourLimit, rateLimit, reportedRemainingPct, resolveBucket, windowLabel } from '$lib/stores/rate-limit';
 	import { getSettingsAccess } from '$lib/settings/access.svelte';
 	import RowGroup from '../../rows/RowGroup.svelte';
 	import SettingRow from '../../rows/SettingRow.svelte';
@@ -71,16 +72,7 @@
 		return () => clearInterval(clock);
 	});
 	const noFiveHour = $derived(planHasNoFiveHourLimit('claude', plan));
-	const windows = $derived(
-		(providers.current.usage?.windows ?? []).filter(
-			(w) =>
-				w.type !== 'window_0m' && Number.isFinite(w.utilization) && !isRetiredFiveHourWindow(w, noFiveHour, now)
-		)
-	);
-
-	function used(remaining: number): number {
-		return Math.round(Math.min(100, Math.max(0, 100 - remaining)));
-	}
+	const windows = $derived(planDisplayWindows(resolveBucket($rateLimit, null)?.windows ?? {}, noFiveHour, now));
 
 	function countdown(at: string | null | undefined): string | undefined {
 		const left = formatCountdown(at ?? null, now);
@@ -99,7 +91,7 @@
 <RowGroup title="Plan windows">
 	{#each windows as w (w.type)}
 		<SettingRow label={windowLabel(w.type)} hint={countdown(w.resets_at)}>
-			<Meter used={used(w.utilization)} cap={100} unit="%" label={windowLabel(w.type)} />
+			<Meter used={100 - reportedRemainingPct(w, now)} cap={100} unit="%" label={windowLabel(w.type)} />
 		</SettingRow>
 	{:else}
 		<SettingRow label="Plan windows" hint="After the next Claude turn">

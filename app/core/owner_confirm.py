@@ -172,6 +172,9 @@ def describe(tool_name: str, tool_input: Any) -> str:
     if isinstance(data.get("model_switch"), str) and data["model_switch"].strip():
         # app.core.model_override: "start ... on <model> instead of <model>".
         return _short(data["model_switch"], 240)
+    if isinstance(data.get("usage_reset"), str) and data["usage_reset"].strip():
+        # app.core.agent_usage_reset: "use one of your Claude usage resets".
+        return _short(data["usage_reset"], 240)
     if name.endswith("computer-use__request_access"):
         # The screen-access card itself, asked in words in an owner chat.
         apps = [str(app) for app in data.get("apps") or [] if app]
