@@ -369,7 +369,7 @@ def test_a_turn_outside_the_scheduler_is_use_while_its_run_lives(mock_db, sessio
     if end == "release":
         assert runs.release_run(run["id"], run["fence_token"])
     else:
-        mock_db.execute("UPDATE runs SET lease_expires_at=? WHERE id=?", (_ago(minutes=5).isoformat(), run["id"]))
+        mock_db.execute("UPDATE runs SET lease_expires_at=datetime('now', '-5 minutes') WHERE id=?", (run["id"],))
         mock_db.commit()
     assert ms.session_idle_seconds("s-api") > 7000
 
