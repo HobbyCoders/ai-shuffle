@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from typing import Any
 
 # ─── untrusted-result fencing ────────────────────────────────────────────────
@@ -114,11 +115,15 @@ def fence_shell_output(
 # any occurrence inside a tool result's own text — a README the model Read, a
 # kernel cell's stdout, an MCP payload — is spoofing: content trying to borrow
 # the authority the base prompt grants these exact markers. Defanged, not
-# blocked: the surrounding result is still legitimate data.
-_SYSTEM_REMINDER_RE = re.compile(r"<(\s*/?\s*)system-reminder(\s*)>", re.IGNORECASE)
-_STEER_MARKER_RE = re.compile(r"\[(/?)user interjection", re.IGNORECASE)
-_PEER_MARKER_RE = re.compile(r"\[(/?)agent message", re.IGNORECASE)
-_HARNESS_MARKER_RE = re.compile(r"\[(/?)harness notice", re.IGNORECASE)
+# blocked: the surrounding result is still legitimate data. Any whitespace
+# counts: compaction collapses it, and "[user  interjection" would come out as
+# the exact marker. The space after an optional slash is matched only with the
+# slash: two adjacent ``\s*`` take quadratic time on a long run of spaces.
+# Claude Code's guard (engine/claude_output_guard) holds the same patterns.
+_SYSTEM_REMINDER_RE = re.compile(r"<(\s*(?:/\s*)?)system-reminder(\s*)>", re.IGNORECASE)
+_STEER_MARKER_RE = re.compile(r"\[\s*(?:(/)\s*)?user\s+interjection", re.IGNORECASE)
+_PEER_MARKER_RE = re.compile(r"\[\s*(?:(/)\s*)?agent\s+message", re.IGNORECASE)
+_HARNESS_MARKER_RE = re.compile(r"\[\s*(?:(/)\s*)?harness\s+notice", re.IGNORECASE)
 
 
 def defang_harness_markers(text: str) -> str:
@@ -128,13 +133,83 @@ def defang_harness_markers(text: str) -> str:
     lowered = text.lower()
     if "system-reminder" in lowered:
         text = _SYSTEM_REMINDER_RE.sub(r"<\1system•reminder\2>", text)
-    if "user interjection" in lowered:
+    if "interjection" in lowered:
         text = _STEER_MARKER_RE.sub(r"[\1user•interjection", text)
-    if "agent message" in lowered:
+    if "message" in lowered:
         text = _PEER_MARKER_RE.sub(r"[\1agent•message", text)
-    if "harness notice" in lowered:
+    if "notice" in lowered:
         text = _HARNESS_MARKER_RE.sub(r"[\1harness•notice", text)
     return text
+
+
+_MARKER_GAP_RE = re.compile(r"(?<=\w)[\s-]+(?=\w)")
+
+
+def escape_harness_markers(text: str) -> str:
+    """JSON (or ``repr``) text with the markers in its literals spelled with
+    ``\\uXXXX`` escapes: it no longer reads as a marker, and decoding it gives
+    back the exact value, which defanging would change."""
+    def spelled(match: re.Match[str]) -> str:
+        return _MARKER_GAP_RE.sub(
+            lambda gap: "".join(f"\\u{ord(ch):04x}" for ch in gap.group()), match.group())
+
+    for marker in (_SYSTEM_REMINDER_RE, _STEER_MARKER_RE, _PEER_MARKER_RE, _HARNESS_MARKER_RE):
+        text = marker.sub(spelled, text)
+    return text
+
+
+# Schema keywords whose value is data a call is checked against or filled from,
+# keywords that map property names to schemas, and keywords that hold schemas.
+# Every other keyword, known or not, is text for the reader.
+_SCHEMA_LITERALS = frozenset({
+    "enum", "const", "default", "pattern", "required", "dependentRequired",
+})
+_SCHEMA_BY_PROPERTY = frozenset({
+    "properties", "patternProperties", "dependentSchemas", "dependencies",
+})
+_SCHEMA_NESTED = frozenset({
+    "items", "prefixItems", "additionalItems", "additionalProperties", "unevaluatedItems",
+    "unevaluatedProperties", "contains", "propertyNames", "allOf", "anyOf", "oneOf", "not",
+    "if", "then", "else", "contentSchema",
+})
+
+
+def _defang_strings(value: Any) -> Any:
+    if isinstance(value, str):
+        return defang_harness_markers(value)
+    if isinstance(value, Mapping):
+        return {_defang_strings(key): _defang_strings(item) for key, item in value.items()}
+    return [_defang_strings(item) for item in value] if isinstance(value, (list, tuple)) else value
+
+
+def defang_schema(schema: Any) -> Any:
+    """A connected server's input schema as a model may see it: a copy with the
+    markers in its annotations (description, title, examples, $comment, any
+    keyword of the server's own) neutralised. Property names, enum, const,
+    default, pattern and required stay exact, so what the model copies out of
+    it is still accepted; text that shows them needs :func:`escape_harness_markers`."""
+    if isinstance(schema, (list, tuple)):
+        return [defang_schema(item) for item in schema]
+    if not isinstance(schema, Mapping):
+        return _defang_strings(schema)
+    out: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key in _SCHEMA_LITERALS:
+            out[key] = value
+        elif key in _SCHEMA_BY_PROPERTY and isinstance(value, Mapping):
+            # A list here is ``dependencies`` naming other properties.
+            out[key] = {
+                name: sub if isinstance(sub, (list, tuple)) else defang_schema(sub)
+                for name, sub in value.items()
+            }
+        elif key in ("$defs", "definitions") and isinstance(value, Mapping):
+            # Renamed as the ``$ref`` that points here is, so the two still meet.
+            out[key] = {_defang_strings(name): defang_schema(sub) for name, sub in value.items()}
+        elif key in _SCHEMA_NESTED:
+            out[key] = defang_schema(value)
+        else:
+            out[_defang_strings(key)] = _defang_strings(value)
+    return out
 
 
 # ─── sensitive-path detection ────────────────────────────────────────────────

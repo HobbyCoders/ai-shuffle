@@ -20,12 +20,11 @@ nor loadable.
 from __future__ import annotations
 
 import difflib
-import json
 import re
 from collections.abc import Sequence
 from typing import Any
 
-from fluid.tools.registry import ToolCtx, ToolOutcome, ToolSpec
+from fluid.tools.registry import ToolCtx, ToolOutcome, ToolSpec, schema_line
 
 # Catalog lines are an index, not documentation: one truncated line per tool.
 _CATALOG_DESC_CAP = 100
@@ -222,18 +221,18 @@ SPEC = ToolSpec(
 # Called from inside run_python, the wire name (``mcp__browser__navigate``) is
 # exactly the wrong thing to print: the kernel mounts tools under the leaf name
 # (``navigate``), the wire name is not importable, and "callable from your next
-# reply" is false — a loaded tool is importable in the very next cell.
+# reply" is false — a loaded tool is importable in the very next cell. When two
+# tools end in the same name the second is mounted under a longer one, so the
+# name comes from the kernel's own projection, never from the wire name.
 
 
-def _kernel_name(tool_name: str) -> str:
-    """The leaf the code-mode VFS mounts a tool under (``fluid.codemode.projection``)."""
-    return tool_name.split("__")[-1]
-
-
-def _import_lines(specs: Sequence[ToolSpec]) -> str:
+def _import_lines(specs: Sequence[ToolSpec], projection: Any) -> str:
     out = []
     for spec in specs:
-        leaf = _kernel_name(spec.name)
+        leaf = projection.leaf_for(spec.name) if projection is not None else None
+        if leaf is None:
+            out.append(f"- {spec.name}: not importable in this session")
+            continue
         wire = f"  (wire name: {spec.name})" if leaf != spec.name else ""
         out.append(f"- {leaf}: from tools.{leaf} import {leaf}{wire}")
     return "\n".join(out)
@@ -305,17 +304,6 @@ def _loaded_names(registry: Any) -> set[str]:
         return set()
 
 
-def _spec_line(spec: ToolSpec) -> str:
-    return json.dumps(
-        {
-            "name": spec.name,
-            "description": spec.description,
-            "input_schema": spec.input_schema,
-        },
-        ensure_ascii=False,
-    )
-
-
 async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
     registry = (ctx.extra or {}).get("tool_registry")
     if registry is None:
@@ -336,6 +324,9 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
         return tool_filter is None or bool(tool_filter(name))
 
     in_kernel = bool((ctx.extra or {}).get("in_kernel_call"))
+    kernel_projection = (ctx.extra or {}).get("kernel_projection")
+    projection = (kernel_projection() if in_kernel and kernel_projection is not None
+                  else _projection(registry, tool_filter))
     # On the JSON surface a loaded tool's schema already rides every request;
     # repeating it in a result would re-send it, uncached, on every later call.
     # Inside the kernel the result is how a tool gets its import line, so
@@ -345,7 +336,6 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
     note = ""
     if query.startswith("select:"):
         names = [n.strip() for n in query[len("select:"):].split(",") if n.strip()]
-        projection = _projection(registry, tool_filter)
         resolved, missing = _resolve_selection(names, registry, projection, visible)
         # Partial success: one mistyped name does not throw away the names
         # that were right.
@@ -395,12 +385,12 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
         return ToolOutcome(
             text=f"no tools matched {query!r}; try different keywords."
         )
-    lines = "\n".join(_spec_line(s) for s in specs)
+    lines = "\n".join(schema_line(s) for s in specs)
     if (ctx.extra or {}).get("in_kernel_call"):
         head = (
             f"Loaded {len(specs)} tool(s). In this session tools are called "
             "from run_python, so import each one by its kernel name:\n"
-            f"{_import_lines(specs)}\n"
+            f"{_import_lines(specs, projection)}\n"
             "Schemas (the wire form; the kernel stub takes the same "
             f"parameters):\n{lines}"
         )

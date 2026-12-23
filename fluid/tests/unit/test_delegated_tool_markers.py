@@ -211,6 +211,10 @@ def test_stock_cli_guard_matches_native(tmp_path, stock_cli):
     inputs += [MARKERS.replace("s", "\u017f"), MARKERS.replace("i", "\u0130"),
                MARKERS.replace("i", "\u0131"), MARKERS.upper().replace("S", "\u017f"),
                "ordinary Kelvin \u212a and K text"]
+    # Any whitespace, which a compaction would collapse into the exact marker.
+    inputs += [MARKERS.replace(marker, space.join(marker.split())).replace("[/", f"[{space}/{space}")
+               for marker in ("user" + " interjection", "agent" + " message", "harness" + " notice")
+               for space in ("  ", "\t", "\n", "\u00a0", " \u2003 ")]
     # The native helper gates each regex on a lowercase family substring.
     # Mixed input exercises Unicode regex folding after those gates open.
     inputs += [MARKERS + "\n" + text for text in inputs[-5:]]

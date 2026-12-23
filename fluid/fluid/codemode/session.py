@@ -683,6 +683,9 @@ class CodeModeSession:
                 # to know they were reached from inside the kernel (ToolSearch
                 # otherwise prints wire names the kernel cannot import).
                 extra["in_kernel_call"] = True
+                # The names this kernel mounts, so an import line it prints
+                # imports the tool it is about.
+                extra["kernel_projection"] = self._projection
             finished = False
 
             async def _finish(reply: HostReply) -> None:
@@ -753,6 +756,7 @@ class CodeModeSession:
             finally:
                 if stamped:
                     extra.pop("in_kernel_call", None)
+                    extra.pop("kernel_projection", None)
                     if had_previous:
                         extra["tool_use_id"] = previous
                     else:

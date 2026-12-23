@@ -9070,7 +9070,13 @@ def _code_mode_tool_sections(
         if getattr(spec, "name", None) in deferred:
             collapsed.append((leaf, spec))
             continue
+        description = getattr(spec, "description", "") or ""
         schema = getattr(spec, "input_schema", None) or {}
+        # A connected server's own words, about to enter the system prompt.
+        connected = getattr(spec, "source", None) == "mcp"
+        if connected:
+            shown = spec.to_api()
+            description, schema = shown["description"], shown["input_schema"]
         props: dict = schema.get("properties") or {}
         required = list(schema.get("required") or [])
         # Signature exactly as projection.stub_source renders it: required
@@ -9090,9 +9096,8 @@ def _code_mode_tool_sections(
             f"`from tools.{leaf} import {leaf}`",
             f"`{leaf}({', '.join(params)})`",
         ]
-        description = (getattr(spec, "description", "") or "").strip()
-        if description:
-            lines.append(description)
+        if description.strip():
+            lines.append(description.strip())
         if not getattr(spec, "code_mode_allowed", True):
             lines.append(
                 "Not callable from code mode — use it as a direct tool call."
@@ -9107,7 +9112,12 @@ def _code_mode_tool_sections(
                     props.get(jname) or {},
                     required=jname in required,
                 ))
-        blocks.append(("\n".join(lines), str(getattr(spec, "name", "") or leaf)))
+        text = "\n".join(lines)
+        if connected:
+            from fluid.tools.hardening import escape_harness_markers
+
+            text = escape_harness_markers(text)
+        blocks.append((text, str(getattr(spec, "name", "") or leaf)))
 
     if collapsed:
         # One section, no tool_name: the rows are a catalog, not documentation,
