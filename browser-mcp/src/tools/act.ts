@@ -711,7 +711,8 @@ export async function runAct(session: Session, input: ActInput): Promise<McpTool
 
 /**
  * Why the page may not be finished, reported only when something is: five
- * fields saying "nothing" would travel with every action.
+ * fields saying "nothing" would travel with every action. The server
+ * instructions say what `unsettled` asks of the agent.
  */
 function unsettledFlags(settle: Partial<MutationStats>): Record<string, unknown> {
   const flags: Record<string, unknown> = {
@@ -721,7 +722,7 @@ function unsettledFlags(settle: Partial<MutationStats>): Record<string, unknown>
     ...(settle.pendingTimers ? { pending_timers: settle.pendingTimers } : {}),
     ...(settle.textChurnIgnored ? { text_churn_ignored: true } : {}),
   };
-  if (Object.keys(flags).length) flags.unsettled = "the page may still be changing: observe again or browser_wait for a specific condition before relying on it";
+  if (Object.keys(flags).length) flags.unsettled = true;
   return flags;
 }
 

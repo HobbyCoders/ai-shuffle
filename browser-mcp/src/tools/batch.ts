@@ -21,6 +21,10 @@ import { normalizeOptionalInput, validateInput, type JsonSchema } from "../schem
 export const BATCH_MAX_ACTIONS = 20;
 /** Chars of each item's result text surfaced in the batch summary. */
 const SUMMARY_MAX_CHARS = 400;
+/** Chars of the failed step's error. One per batch, and its last sentence says what to do. */
+const ERROR_MAX_CHARS = 2000;
+/** What the server instructions tell an agent to act on, kept when a summary is cut. */
+const CARRIED_KEYS = ["unsettled", "captcha_unavailable", "redirected_to_origin", "paused_by_dialog", "note", "events"] as const;
 /** Shared text budget, including the summary and step labels (images are separate). */
 export const BATCH_MAX_CHARS = 80000;
 
@@ -37,6 +41,8 @@ export interface BatchItemResult {
   tool: string;
   ok: boolean;
   summary?: string;
+  /** Fields the cut-off summary may have lost ({@link CARRIED_KEYS}). */
+  carried?: Record<string, unknown>;
   error?: string;
   outcome?: string;
 }
@@ -201,12 +207,14 @@ export async function runBatch(
     // (browser_wait timing out reports ok:false): that also ends the batch.
     if (res.isError || body?.ok === false) {
       const outcome = typeof body?.outcome === "string" ? body.outcome : undefined;
-      const err = typeof body?.error === "string" ? body.error.slice(0, SUMMARY_MAX_CHARS) : summary || "tool error";
+      const err = typeof body?.error === "string" ? body.error.slice(0, ERROR_MAX_CHARS) : summary || "tool error";
       results.push({ tool: action.tool, ok: false, error: err, ...(outcome ? { outcome } : {}) });
       allOk = false;
       break;
     }
-    results.push({ tool: action.tool, ok: true, summary });
+    const carried = first.length > SUMMARY_MAX_CHARS && body
+      ? Object.fromEntries(CARRIED_KEYS.filter((key) => key in body).map((key) => [key, key === "events" && Array.isArray(body.events) ? body.events.slice(0, 10) : body[key]])) : {};
+    results.push({ tool: action.tool, ok: true, summary, ...(Object.keys(carried).length ? { carried } : {}) });
     if (body?.paused_by_dialog === true && index < actions.length - 1) {
       // Every later step would only be refused with dialog_open.
       stopped = `step ${index + 1} opened a dialog that waits for an answer, so later steps were not run. ` +

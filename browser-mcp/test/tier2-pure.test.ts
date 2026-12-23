@@ -12,7 +12,9 @@ import {
 } from "../src/tools/upload.js";
 import { runNetwork, NETWORK_BODY_MAX_BYTES } from "../src/tools/network.js";
 import type { Session } from "../src/session.js";
-import type { McpToolResult } from "../src/tools/result.js";
+import { errorResult, type McpToolResult } from "../src/tools/result.js";
+import { actionFailureReason, notActionableMessage } from "../src/tools/act.js";
+import { BrowserRestartingError } from "../src/browser.js";
 import type { JsonSchema } from "../src/schemas.js";
 
 /** Identity realpath for the pure upload tests (paths are fictional, not on disk). */
@@ -279,6 +281,29 @@ describe("runBatch", () => {
       expect(calls).toHaveLength(1);
       expect(JSON.parse(firstText(res)).not_run).toBe(1);
     }
+  });
+
+  it("keeps every flag the instructions name when a step's summary is cut", async () => {
+    const long = { ok: true, actual_value: "x".repeat(500) };
+    const flags = {
+      unsettled: true, captcha_unavailable: true, redirected_to_origin: "https://login.example", paused_by_dialog: true,
+      note: "Answer it with browser_act kind=accept_dialog or dismiss_dialog", events: [{ type: "new_tab", tab_id: "t2" }],
+    };
+    const run = async (body: object) => JSON.parse(firstText(await runBatch(session, { actions: ['{"tool":"browser_act"}'] },
+      () => ({ ...okTool, run: async () => ({ content: [{ type: "text", text: JSON.stringify(body) }] }) })))).results[0];
+    const cut = await run({ ...long, ...flags });
+    expect(cut.summary).not.toContain("captcha_unavailable");
+    expect(cut.carried).toEqual(flags);
+    expect(await run(long)).not.toHaveProperty("carried");
+    expect(await run({ ok: true, unsettled: true })).not.toHaveProperty("carried"); // the summary shows it whole
+  });
+  it("keeps the next step at the end of a failed step's error", async () => {
+    const run = async (tool: () => Promise<McpToolResult>) => JSON.parse(firstText(await runBatch(session,
+      { actions: ['{"tool":"browser_act"}'] }, () => ({ ...okTool, run: tool })))).results[0].error;
+    const covered = notActionableMessage("e5", "click", actionFailureReason(["x".repeat(400)]));
+    expect(covered.length).toBeGreaterThan(400);
+    expect(await run(async () => errorResult(covered))).toBe(covered);
+    expect(await run(async () => { throw new BrowserRestartingError(); })).toBe("browser_restarting: the browser is starting again. Wait briefly, then retry.");
   });
 
   it("rejects empty and over-cap action lists", async () => {

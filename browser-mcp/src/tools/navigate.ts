@@ -283,7 +283,7 @@ export async function runNavigate(
       snapshot_stale: true, // refs from the previous document are never reusable
       ref_count: emittedRefCount,
       truncated: snap.truncated,
-      ...(textChurnIgnored ? { text_churn_ignored: true } : {}),
+      ...(textChurnIgnored ? { unsettled: true, text_churn_ignored: true } : {}),
       timings: { dispatch_ms: Math.round(dispatchMs), settle_ms: Math.round(settleMs), snapshot_ms: Math.round(snapshotMs) },
       ...(rewroteTo ? { rewrote_loopback_to: rewroteTo, note: rewriteNote } : {}),
       ...(redirected ? { redirected_to_origin: landedOrigin } : {}),
