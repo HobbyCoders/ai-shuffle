@@ -223,14 +223,14 @@ def _resend_wakes() -> None:
                 return
 
 
-# Progress of a running turn. A batch of only these commits without waiting for
-# the disk (``base.skip_flush_wait``): the conversation node or turn ending that
-# follows each of them does wait, and makes them durable with it. Anything that
-# starts, ends or changes a conversation, or asks the user something, is not here.
+# Streamed output and progress ticks of a running turn. A batch of only these
+# commits without waiting for the disk (``base.skip_flush_wait``): the conversation
+# node or turn ending that follows does wait, and makes them durable with it.
+# A tool call, its result and token usage are not here: they record something that
+# already happened outside the database, sometimes nowhere else.
 PROGRESS_EVENT_TYPES = frozenset({
     "assistant.text_delta", "assistant.thinking_delta", "tool.input_delta",
-    "tool.use", "tool.result", "turn.usage", "turn.provider_alive",
-    "subagent.progress", "team.member_progress",
+    "turn.provider_alive", "subagent.progress", "team.member_progress",
 })
 
 

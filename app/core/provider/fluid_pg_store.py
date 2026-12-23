@@ -65,9 +65,6 @@ from fluid.events.model import (
     BlockStart,
     BlockStop,
     Event,
-    ToolResult,
-    ToolUse,
-    Usage,
     event_from_dict,
     event_to_dict,
 )
@@ -92,10 +89,11 @@ from fluid.store.base import (
 
 logger = logging.getLogger(__name__)
 
-# Progress inside one model call. A write of only these commits without waiting
-# for the disk (``base.skip_flush_wait``): the conversation node or TurnComplete
-# that follows does wait, and makes them durable with it.
-_PROGRESS_EVENTS = (*RECONSTRUCTIBLE_EVENTS, BlockStart, BlockStop, ToolUse, ToolResult, Usage)
+# Streamed output inside one model call. A write of only these commits without
+# waiting for the disk (``base.skip_flush_wait``): the conversation node that
+# follows does wait, and makes them durable with it. Not tool calls or Usage: this
+# log is the only record of a call made from code mode, and spending limits read it.
+_PROGRESS_EVENTS = (*RECONSTRUCTIBLE_EVENTS, BlockStart, BlockStop)
 
 
 def _as_dict(value: Any) -> Dict[str, Any]:

@@ -4,6 +4,7 @@ A trigger on each log records the ``synchronous_commit`` its own transaction run
 under, so these read what PostgreSQL was really told by the producing write paths.
 """
 import asyncio
+from dataclasses import replace
 from uuid import uuid4
 
 import pytest
@@ -51,8 +52,7 @@ def session():
 def test_streaming_progress_does_not_wait_and_leaves_no_trace_on_the_connection(session, seen):
     session_events.append_events(session, [
         {"type": "assistant.text_delta", "payload": {"text": "a"}},
-        {"type": "tool.use", "payload": {"id": "t"}},
-        {"type": "tool.result", "payload": {"id": "t"}},
+        {"type": "tool.input_delta", "payload": {"id": "t"}},
     ])
     assert seen("session_events") == {"off"}
     # The pool hands the same connections to everyone else.
@@ -66,6 +66,8 @@ def test_streaming_progress_does_not_wait_and_leaves_no_trace_on_the_connection(
 @pytest.mark.parametrize("kind", [
     "message.user", "turn.started", "turn.completed", "turn.aborted", "turn.parked",
     "interaction.requested", "system.note", "transcript.rewound",
+    # Things that happened outside the database, with no other record of some.
+    "tool.use", "tool.result", "turn.usage",
 ])
 def test_one_event_that_matters_makes_the_whole_batch_wait(session, seen, kind):
     session_events.append_events(session, [
@@ -84,7 +86,7 @@ def test_a_heartbeat_does_not_wait_but_a_claim_does(session, seen):
 
 def test_engine_log_waits_only_for_events_outside_a_model_call(seen):
     from app.core.provider.fluid_pg_store import PgFluidStore
-    from fluid.events.model import TextDelta, TurnComplete, TurnStarted
+    from fluid.events.model import TextDelta, ToolResult, ToolUse, TurnComplete, TurnStarted, Usage
 
     async def run():
         store = PgFluidStore()
@@ -100,6 +102,13 @@ def test_engine_log_waits_only_for_events_outside_a_model_call(seen):
         await store.append_event(sid, TurnComplete(
                 session_id=sid, seq=last + 1, stop_reason="end_turn", num_model_calls=1))
         ended = seen("fluid_session_events")
+        for seq, event in enumerate((
+                ToolUse(session_id=sid, seq=0, tool_use_id="t", name="Bash", input={}),
+                ToolResult(session_id=sid, seq=0, tool_use_id="t", name="Bash", output=""),
+                Usage(session_id=sid, seq=0)), last + 2):
+            await store.append_event(sid, replace(event, seq=seq))
+            assert seen("fluid_session_events") == {"on"}, type(event).__name__
+        last += 3
         stored = [event.seq async for event in store.iter_events(sid, 0)]
         return started, streamed, ended, stored == list(range(1, last + 2))
 

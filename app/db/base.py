@@ -31,6 +31,7 @@ import psycopg2.extensions
 from app.core.config import settings
 from app.core.startup_timing import record_work
 from app.db.backend_probe import BackendProbe
+from app.db import crash_marker
 from app.db.commit_deadline import bounded_commit, owner_frames, remember_transport
 
 logger = logging.getLogger("app.db")
@@ -495,6 +496,16 @@ class _RetainingThreadedConnectionPool(psycopg2.pool.ThreadedConnectionPool):
         self._kwargs = {**self._kwargs, "application_name": tag}
         conn = super()._connect(key)
         remember_transport(conn)
+        try:
+            crash_marker.check(conn)
+        except BaseException:
+            # The driver has already filed it as usable: take it back out.
+            if key is None:
+                self._pool.remove(conn)
+            else:
+                del self._used[key], self._rused[id(conn)]
+            conn.close()
+            raise
         with self._pressure_lock:
             self._physical.add(id(conn))
             self._last_returned[id(conn)] = time.monotonic()
@@ -1134,12 +1145,14 @@ def get_turn_db() -> Iterator[_PgDictConnection]:
 def skip_flush_wait(conn) -> None:
     """Let this transaction's commit return before its WAL reaches the disk.
 
-    Only for records whose loss a host crash already implies: streaming progress
-    of a turn that the same crash ended, and lease heartbeats. PostgreSQL writes
-    one ordered log, so the next ordinary commit by anyone (a conversation node,
-    a turn's end) makes everything before it durable too, and nothing is ever
-    torn or reordered. What can be lost is the last fraction of a second before
-    the machine or PostgreSQL itself went down; an app crash loses nothing.
+    Only for records whose loss a host crash already implies: streamed text of a
+    turn that the same crash ended, and lease heartbeats. Never for the only record
+    of something that happened outside the database: a tool call, or tokens spent.
+    PostgreSQL writes one ordered log, so the next ordinary commit by anyone (a
+    conversation node, a turn's end) makes everything before it durable too, and
+    nothing is ever torn or reordered. What can be lost is the last fraction of a
+    second before the machine or PostgreSQL itself went down (readers then reload:
+    see ``crash_marker``); an app crash loses nothing.
 
     An agent streams dozens of these per turn. Waiting for the disk on each one
     capped the whole worker at a few dozen commits per second however many

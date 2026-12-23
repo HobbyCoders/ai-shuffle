@@ -8,7 +8,7 @@ path: turn queue, run lease, engine, tools, recorder. The model is the dev loop'
 by a dev loop status file is touched: the database is reached through that
 instance's private socket, never through the app's own settings.
 
-Reported: start latency (request accepted to ``turn.started``), turns that
+Reported: start latency (request sent to ``turn.started``), turns that
 failed, never started or were held back, commits and WAL per agent, pool
 pressure, and memory by process kind (PSS, so shared pages count once; the app
 itself only exposes its resident size).
@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import json
+import math
 import re
 import sys
 import threading
@@ -33,7 +34,7 @@ def percentile(values: list[float], share: float) -> float | None:
     if not values:
         return None
     ordered = sorted(values)
-    return ordered[min(len(ordered) - 1, max(0, round(share * len(ordered) + 0.5) - 1))]
+    return ordered[max(1, math.ceil(share * len(ordered))) - 1]
 
 
 def process_kind(command: str) -> str:

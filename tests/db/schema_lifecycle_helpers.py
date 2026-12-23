@@ -200,10 +200,11 @@ def pg16_bindir() -> str | None:
 
 
 @contextmanager
-def private_postgres(bindir: str, data_dir: Path):
+def private_postgres(bindir: str, data_dir: Path, *, admin_sql: str = ""):
     """Start a throwaway cluster the way the container supervisor does and
     publish ``managed-postgres.json`` in ``data_dir`` (the app's ``DATA_DIR``).
 
+    ``admin_sql`` runs as the cluster's admin before the settings are reloaded.
     Yields the descriptor (host, port, user, password, database)."""
     import json
     import os
@@ -238,7 +239,7 @@ def private_postgres(bindir: str, data_dir: Path):
         with patch.dict(os.environ, {"PATH": bindir + os.pathsep + os.environ.get("PATH", "")}):
             db.open()
             # fsync is a reload-time setting: no restart, the same process.
-            db.admin_script("ALTER SYSTEM SET fsync = off;\nSELECT pg_reload_conf();")
+            db.admin_script(f"ALTER SYSTEM SET fsync = off;\n{admin_sql}\nSELECT pg_reload_conf();")
         db.publish_descriptor()
         yield json.loads((data_dir / "managed-postgres.json").read_text())
     finally:
