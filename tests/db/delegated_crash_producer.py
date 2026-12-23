@@ -41,6 +41,7 @@ async def _main(session_id: str, boundary: str, exit_after: int) -> None:
 
     store = PgFluidStore()
     store.STREAM_BATCH_SECONDS = 60  # Count boundaries, independent of host speed.
+    store.STREAM_BATCH_LIMIT = 32  # Small enough for a short reply to fill a batch.
     accept_delta, accept_event = store.append_stream_event, store.append_event
     accepted = 0
 

@@ -84,6 +84,7 @@ async def test_abrupt_producer_exit_keeps_committed_prefix_and_restart_continues
 
     store = PgFluidStore()
     store.STREAM_BATCH_SECONDS = 60
+    store.STREAM_BATCH_LIMIT = 32
     resumed = _loop(store, sid, deltas="3,1")
     try:
         await resumed.submit(UserTurn(content="after restart"))
@@ -160,6 +161,7 @@ async def test_batched_tail_commit_failure_surfaces_without_phantom_events(rejec
     reject_on_commit(sid, "NEW.event->>'text' = 'a35 '")
     store = PgFluidStore()
     store.STREAM_BATCH_SECONDS = 60
+    store.STREAM_BATCH_LIMIT = 32
     loop = _loop(store, sid)
     try:
         await loop.submit(UserTurn(content="go"))

@@ -116,7 +116,9 @@ async def test_turn_writes_outlast_ordinary_pool_deadline(
     statements = [sql for conn in physical for sql in conn.executed]
     assert sum("INSERT INTO fluid_session_nodes" in sql for sql in statements) == 45
     assert sum("INSERT INTO fluid_session_events" in sql for sql in statements) == 45
-    assert not any(sql.startswith("SET") for sql in statements)
+    # Only the shared disk wait, which uses a reserved slot under the lease limits.
+    assert {sql for sql in statements if sql.startswith("SET")} == {
+        "SET LOCAL lock_timeout = '500ms'", "SET LOCAL statement_timeout = '1500ms'"}
     assert not pool._used and not pool._waiters and not pool._lease_waiters
     assert base._pool_acquire_wait.get() is None
     assert not base._lease_checkout.get()

@@ -25,7 +25,7 @@ from typing import Any, Dict, Optional
 
 import psycopg2
 
-from app.db.base import get_db, get_lease_db
+from app.db.base import get_db, get_lease_db, skip_flush_wait
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +83,8 @@ def renew_run(
     eligibility for takeover, not a takeover.
     """
     with get_lease_db() as conn:
+        # A heartbeat lost with the host is one its dead owner no longer needs.
+        skip_flush_wait(conn)
         cursor = conn.cursor()
         cursor.execute(
             "UPDATE runs SET lease_expires_at=NOW() + (%s * INTERVAL '1 second'), "

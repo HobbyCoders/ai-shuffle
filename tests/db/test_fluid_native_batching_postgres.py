@@ -92,6 +92,7 @@ async def test_real_native_turn_batches_and_replays_beyond_the_bounded_cache(
     transactions = _event_transactions(monkeypatch)
     store = PgFluidStore()
     store.STREAM_BATCH_SECONDS = 60  # Count boundaries, independent of host speed.
+    store.STREAM_BATCH_LIMIT = 32
     published = await _turn(store, sid, deltas)
 
     assert sum(isinstance(e, TextDelta) for e in published) == deltas
@@ -179,6 +180,7 @@ async def test_native_terminal_commit_failure_leaves_no_phantom_terminal(
     reject_on_commit(sid, "NEW.event->>'_cls' = 'TurnComplete'")
     store = PgFluidStore()
     store.STREAM_BATCH_SECONDS = 60
+    store.STREAM_BATCH_LIMIT = 32
     published = await _turn(store, sid, 40)
 
     # Saved, then announced: live subscribers never saw the terminal the store
@@ -210,6 +212,7 @@ async def test_native_batched_tail_commit_failure_keeps_accepted_deltas_for_retr
     reject_on_commit(sid, "NEW.event->>'text' = 'w35 '")
     store = PgFluidStore()
     store.STREAM_BATCH_SECONDS = 60
+    store.STREAM_BATCH_LIMIT = 32
     # The turn ends on its failure like any failed turn, without raising.
     published = await _turn(store, sid, 40)
 
