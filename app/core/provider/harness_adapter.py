@@ -2292,7 +2292,7 @@ class HarnessAdapter:
                 instructions = f"{instructions}\n\n{block}"
         external = (
             {} if options.extra.get("assistant_proactive") is not None
-            else _external_mcp_servers(options.mcp_servers)
+            else await run_sync(_agent_mcp_servers, options.mcp_servers)
         )
 
         # The learning journal, as on the delegated leg: the memory learner
@@ -6933,8 +6933,8 @@ class HarnessAdapter:
 
             for name, config in external_mcp.items():
                 # Native browser discovery needs metadata + RPC forwarding, not
-                # one Node/Playwright proxy per agent. Keep the original map for
-                # delegated legs and fall back to STDIO on source-only installs.
+                # one proxy process per agent. Delegated legs get a small one
+                # (_agent_mcp_servers); source-only installs fall back to STDIO.
                 if name == "browser" and register_native_browser_proxy(registry, config):
                     self._host_mcp_servers.add(name)
                     continue
@@ -7220,6 +7220,16 @@ def _external_mcp_servers(mcp_servers: Optional[Dict[str, Any]]) -> Dict[str, An
     return out
 
 
+def _agent_mcp_servers(mcp_servers: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The external servers as an agent that connects them itself gets them."""
+    from app.core.native_browser_proxy import relay_config
+
+    external = _external_mcp_servers(mcp_servers)
+    if "browser" in external:
+        external["browser"] = relay_config(external["browser"])
+    return external
+
+
 def _fluid_plugin_servers(options: SessionOptions, *, delegated: bool) -> dict[str, Any]:
     from fluid.context.plugins import discover_plugins, plugin_mcp_servers
 
@@ -7247,7 +7257,7 @@ def _delegated_external_mcp_servers(options: SessionOptions) -> dict[str, Any]:
     if options.extra.get("assistant_proactive") is not None:
         return {}
     host = options.mcp_servers or {}
-    external = _external_mcp_servers(host)
+    external = _agent_mcp_servers(host)
     if (options.extra.get("one_shot") or _session_mode(options) != "code"
             or _tool_allowlist(options) is not None):
         return external

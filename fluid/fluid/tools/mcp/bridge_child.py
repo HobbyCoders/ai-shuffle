@@ -6,6 +6,9 @@ run with ``python -I -S``: about 10 MB, where the MCP SDK costs 42 MB. It holds 
 tools and decides nothing. Filters, argument checks, hooks and permissions all
 run in the app (``bundled_server.serve_registry_socket``).
 
+``Bridge`` and ``serve`` are the protocol alone. The host's other small children
+bring their own server object (app/core/browser_relay.py).
+
 Import nothing here that is not in the standard library, and mind what that
 import loads: tests/unit/test_bridge_child.py fails on the heavy ones.
 """
@@ -89,6 +92,37 @@ def call_result(reply: dict[str, Any]) -> dict[str, Any]:
     return {"content": texts + images, "isError": bool(reply.get("is_error"))}
 
 
+class AppTools:
+    """The bundled server: every request is one exchange with the app's socket.
+
+    ``claim`` takes the connection a request waits on, so that cancelling the
+    request closes it. False means it was cancelled already.
+    """
+
+    info = {"serverInfo": {"name": SERVER_NAME, "version": "0.1.0"}}
+
+    def __init__(self, address: str, token: str | None) -> None:
+        self.address = address
+        self.token = token
+
+    def list(self, claim: Any) -> Any:
+        listed = self.ask({"op": "list"}, claim)
+        if "tools" not in listed:  # refused, or closed first: never "no tools"
+            raise ConnectionError(listed.get("error") or NO_LIST)
+        return [tool_entry(spec) for spec in listed["tools"]]
+
+    def call(self, name: str, arguments: dict[str, Any], meta: Any, claim: Any) -> dict[str, Any]:
+        request = {"op": "call", "name": name, "arguments": arguments}
+        tool_use_id = meta.get(TOOL_USE_ID_META_KEY) if isinstance(meta, dict) else None
+        if tool_use_id and isinstance(tool_use_id, str):
+            request["tool_use_id"] = tool_use_id
+        return call_result(self.ask(request, claim))
+
+    def ask(self, request: dict[str, Any], claim: Any) -> dict[str, Any]:
+        with dial(self.address) as sock:
+            return exchange(sock, request, self.token) if claim(sock) else {}
+
+
 def is_id(value: Any) -> bool:
     return type(value) in (str, int)  # not a bool, which equals 0 or 1
 
@@ -99,11 +133,10 @@ def an_object(value: Any) -> Any:
 
 
 class Bridge:
-    """Answers the client's messages; every list or call has a thread and a connection."""
+    """Answers the client's messages from ``server``; every list or call has a thread."""
 
-    def __init__(self, address: str, token: str | None, write: Any) -> None:
-        self.address = address
-        self.token = token
+    def __init__(self, server: Any, write: Any) -> None:
+        self.server = server
         self.write = write  # one line of bytes to the client
         # Requests nobody has answered yet, with their connection once there is one.
         # Whoever removes an id owns its answer.
@@ -136,7 +169,7 @@ class Bridge:
             self.send(asked, result={
                 "protocolVersion": version if version in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[-1],
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": SERVER_NAME, "version": "0.1.0"},
+                **self.server.info,
             })
         elif method == "ping":
             self.send(asked, result={})
@@ -148,21 +181,20 @@ class Bridge:
             self.send(asked, error={"code": METHOD_NOT_FOUND, "message": "Method not found"})
 
     def answer(self, asked: Any, method: str, params: dict[str, Any]) -> None:
+        def claim(sock: socket.socket) -> bool:
+            with self.lock:
+                if asked not in self.open:
+                    return False
+                self.open[asked] = sock
+                return True
+
         reply: dict[str, Any]
         try:
             if method == "tools/list":
-                listed = self.ask(asked, {"op": "list"})
-                if "tools" not in listed:  # refused, or closed first: never "no tools"
-                    raise ConnectionError(listed.get("error") or NO_LIST)
-                reply = {"result": {"tools": [tool_entry(spec) for spec in listed["tools"]]}}
+                reply = {"result": {"tools": self.server.list(claim)}}
             else:
-                request = {"op": "call", "name": params["name"],
-                           "arguments": an_object(params.get("arguments"))}
-                meta = params.get("_meta")
-                tool_use_id = meta.get(TOOL_USE_ID_META_KEY) if isinstance(meta, dict) else None
-                if tool_use_id and isinstance(tool_use_id, str):
-                    request["tool_use_id"] = tool_use_id
-                reply = {"result": call_result(self.ask(asked, request))}
+                reply = {"result": self.server.call(
+                    params["name"], an_object(params.get("arguments")), params.get("_meta"), claim)}
         except Exception as error:  # noqa: BLE001 - the client gets an answer to every request
             if method == "tools/list":
                 reply = {"error": {"code": 0, "message": str(error)}}
@@ -170,14 +202,6 @@ class Bridge:
                 reply = {"result": call_result({"text": str(error), "is_error": True})}
         if self.close(asked):
             self.send(asked, **reply)
-
-    def ask(self, asked: Any, request: dict[str, Any]) -> dict[str, Any]:
-        with dial(self.address) as sock:
-            with self.lock:
-                if asked not in self.open:  # cancelled while connecting: never sent
-                    return {}
-                self.open[asked] = sock
-            return exchange(sock, request, self.token)
 
     def close(self, asked: Any) -> bool:
         """Take the request; False if it was answered already."""
@@ -202,9 +226,8 @@ class Bridge:
             self.write(line)
 
 
-def main(argv: list[str]) -> None:
-    if len(argv) != 2 or argv[0] != "--socket":
-        sys.exit("usage: bridge_child.py --socket <unix socket path or tcp:host:port>")
+def serve(server: Any) -> None:
+    """Answer the client on stdin and stdout until it goes, then end the process."""
     out = sys.stdout.buffer
 
     def write(line: bytes) -> None:
@@ -214,11 +237,17 @@ def main(argv: list[str]) -> None:
         except OSError:  # the client is gone
             os._exit(0)
 
-    bridge = Bridge(argv[1], os.environ.get(TOKEN_ENV) or None, write)
+    bridge = Bridge(server, write)
     for line in sys.stdin.buffer:
         bridge.receive(line)
     # The client is gone: a call still running has nobody to answer, so do not wait for it.
     os._exit(0)
+
+
+def main(argv: list[str]) -> None:
+    if len(argv) != 2 or argv[0] != "--socket":
+        sys.exit("usage: bridge_child.py --socket <unix socket path or tcp:host:port>")
+    serve(AppTools(argv[1], os.environ.get(TOKEN_ENV) or None))
 
 
 if __name__ == "__main__":
