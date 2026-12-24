@@ -369,7 +369,10 @@ Sync) until every worker has drained.
 take turns, behind an asyncio lock keyed by store and session (waiting never
 blocks the event loop; a close waiting over 60 seconds is skipped as `busy`
 and retried at the chat's next close). The session's watermark is read again
-once the lock is held, before any call is paid for. No file lock is held
+once the lock is held, before any call is paid for. The lines a close reflects
+are fixed before it waits: the chat may be open again by then, on another
+provider, and lines added since belong to its next close. The watermark stays
+below any such line, even one a clock change stamped earlier. No file lock is held
 across the model call: inbox and state writes run in a worker thread under
 their own short advisory locks, and a writer that could not take its lock
 writes nothing. A fact the store could not save (busy or a write error)
