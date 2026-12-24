@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Optional, Dict, Any, Callable, Awaitable
 
 from app.core.agent_types import AgentOptions
 
+from app.core.provider.mcp_reachability import unreachable_servers
 from app.core.provider.types import mcp_servers_equivalent
 
 if TYPE_CHECKING:
@@ -2181,6 +2182,13 @@ def reconnect_option_names(state: SessionState, new_options: AgentOptions) -> li
         getattr(old, "aih_hook_deadline_s", None) or 0
     ):
         changed.append("hooks")
+
+    # A tool server this client left out because it had just not answered may be
+    # tried again. The new client really asks it, so one that is still down
+    # costs a chat one reconnect, not one each turn.
+    skipped = getattr(state.adapter, "skipped_mcp_keys", None)
+    if isinstance(skipped, frozenset) and unreachable_servers.any_to_try(skipped):
+        changed.append("mcp_server_retry")
 
     # NOTE: the CLI refreshing its own login is deliberately NOT a reconnect
     # reason. Respawning kills every background task/sub-agent parented to the

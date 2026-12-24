@@ -458,7 +458,7 @@ class CodeModeSession:
     def _unavailable_note(self) -> str:
         """The registry's line on servers that did not connect ("" for a double)."""
         note = getattr(self._registry, "unavailable_note", None)
-        return note() if note is not None else ""
+        return note(self.tool_filter) if note is not None else ""
 
     # ── the three discovery tools (tools + persistent skills) ──
     def render_list(self) -> str:

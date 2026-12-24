@@ -6,6 +6,7 @@ server.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fluid.tools.mcp.client import McpClient, ToolDescriptor
@@ -22,9 +23,19 @@ class McpManager:
         if old is not None:
             await old.aclose()
         client = McpClient(name, config)
+        # One ``connect_timeout`` covers the start and the first listing: a
+        # server that shakes hands and then falls silent is as unusable as one
+        # that never answers. A failed listing closes the half-open client.
+        clock = asyncio.get_running_loop().time
+        deadline = clock() + client.connect_timeout
         await client.start()
+        try:
+            tools = await client.list_tools(timeout=max(0.0, deadline - clock()))
+        except BaseException:
+            await client.aclose()
+            raise
         self._clients[name] = client
-        return await client.list_tools()
+        return tools
 
     async def refresh(self, name: str) -> list[ToolDescriptor]:
         return await self._clients[name].list_tools()

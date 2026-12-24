@@ -17,7 +17,8 @@ is per client, so ``cacheScope`` is not consulted). Within the TTL a repeat
 sends no TTL is simply never cached.
 
 Deadlines: every await on the server is bounded. ``connect_timeout`` covers
-opening the transport plus the handshake, ``call_timeout`` covers one
+opening the transport plus the handshake (and, through ``McpManager.connect``,
+the first ``tools/list``), ``call_timeout`` covers one
 ``tools/call`` (and, via the SDK's ``read_timeout_seconds``, every other
 request), ``shutdown_timeout`` covers teardown. Each is a per-server config
 key; the defaults below apply when the key is absent.
@@ -38,7 +39,10 @@ from fluid.audio import PCM_RATE
 
 log = logging.getLogger(__name__)
 
+# A local command may first download its package; a server at an address is
+# already running.
 DEFAULT_CONNECT_TIMEOUT_S = 30.0
+DEFAULT_ADDRESS_CONNECT_TIMEOUT_S = 20.0
 # One tools/call, so a server that never answers cannot hold the turn open.
 # 60 s is generous for any tool that is answering at all; a server that needs
 # longer sets call_timeout.
@@ -88,7 +92,11 @@ class McpClient:
         # Why the last tools/list stopped short of the server's whole catalog
         # (a page cap, the deadline, a failed page), or None when it was whole.
         self.catalog_incomplete: str | None = None
-        self.connect_timeout = _timeout_from(config, "connect_timeout", DEFAULT_CONNECT_TIMEOUT_S)
+        self.connect_timeout = _timeout_from(
+            config, "connect_timeout",
+            DEFAULT_CONNECT_TIMEOUT_S if config.get("transport", "stdio") == "stdio"
+            else DEFAULT_ADDRESS_CONNECT_TIMEOUT_S,
+        )
         self.call_timeout = _timeout_from(config, "call_timeout", DEFAULT_CALL_TIMEOUT_S)
         self.shutdown_timeout = _timeout_from(
             config, "shutdown_timeout", DEFAULT_SHUTDOWN_TIMEOUT_S
@@ -308,7 +316,7 @@ class McpClient:
 
     async def _handle(self, session: Any, method: str, args: tuple, kwargs: dict) -> Any:
         if method == "list":
-            return await self._do_list(session)
+            return await self._do_list(session, *args)
         if method == "call":
             return await self._do_call(session, *args, **kwargs)
         raise ValueError(f"unknown mcp command: {method}")
@@ -323,7 +331,7 @@ class McpClient:
             self._cache = None
             log.info("mcp: server %r reported a changed tool list", self.name)
 
-    async def _do_list(self, session: Any) -> list[ToolDescriptor]:
+    async def _do_list(self, session: Any, timeout: float | None = None) -> list[ToolDescriptor]:
         now = time.monotonic()
         if self._cache is not None and self._cache.expires_at is not None and now < self._cache.expires_at:
             return self._cache.tools
@@ -332,14 +340,15 @@ class McpClient:
         # the listing, as before; a later page failing (or the deadline or
         # cap) keeps the tools so far, logs a warning and is not cached, so
         # the next listing tries again.
-        deadline = asyncio.get_running_loop().time() + self.call_timeout
+        limit = self.call_timeout if timeout is None else min(timeout, self.call_timeout)
+        deadline = asyncio.get_running_loop().time() + limit
         try:
             async with asyncio.timeout_at(deadline):
                 result = await session.list_tools()
         except TimeoutError:
             raise TimeoutError(
                 f"MCP server {self.name!r} did not respond to tools/list within "
-                f"{self.call_timeout:g} s"
+                f"{limit:.3g} s"
             ) from None
         tools = [_descriptor(t) for t in result.tools]
         cursor = _field(result, "next_cursor", "nextCursor")
@@ -358,10 +367,10 @@ class McpClient:
                 async with asyncio.timeout_at(deadline):
                     page = await _list_page(session, cursor)
             except TimeoutError:
-                incomplete = f"listing took longer than {self.call_timeout:g} s"
+                incomplete = f"listing took longer than {limit:.3g} s"
                 break
             except Exception as exc:  # a later page only: keep what arrived
-                incomplete = f"page {pages + 1} failed: {exc}"
+                incomplete = f"page {pages + 1} failed: {type(exc).__name__}"
                 break
             pages += 1
             tools += [_descriptor(t) for t in page.tools]
@@ -426,8 +435,9 @@ class McpClient:
 
     # ─── Public API ──────────────────────────────────────────────────────
 
-    async def list_tools(self) -> list[ToolDescriptor]:
-        return await self._call("list")
+    async def list_tools(self, timeout: float | None = None) -> list[ToolDescriptor]:
+        """The catalog; ``timeout`` shortens the usual ``call_timeout`` limit."""
+        return await self._call("list", timeout)
 
     async def call_tool(
         self,

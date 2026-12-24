@@ -75,6 +75,11 @@ API_TOOL_NAME_MAX = 64
 _API_NAME_BAD_CHAR = re.compile(r"[^a-zA-Z0-9_-]")
 
 
+def api_server_prefix(server: str) -> str:
+    """What every ``api_tool_name`` of ``server`` starts with (uncut)."""
+    return f"mcp__{_API_NAME_BAD_CHAR.sub('_', server)}__"
+
+
 def api_tool_name(server: str, tool: str, taken: Callable[[str], bool]) -> str:
     """``mcp__<server>__<tool>`` made valid for the provider.
 
@@ -86,10 +91,7 @@ def api_tool_name(server: str, tool: str, taken: Callable[[str], bool]) -> str:
     disallowed characters, both long) the digest also covers the server and a
     counter until the name is free. Each tool keeps a name of its own.
     """
-    plain = (
-        f"mcp__{_API_NAME_BAD_CHAR.sub('_', server)}__"
-        f"{_API_NAME_BAD_CHAR.sub('_', tool) or '_'}"
-    )
+    plain = api_server_prefix(server) + (_API_NAME_BAD_CHAR.sub("_", tool) or "_")
     if len(plain) <= API_TOOL_NAME_MAX and not taken(plain):
         return plain
     for salt in itertools.count():
@@ -460,8 +462,9 @@ class ToolRegistry:
         # server name -> the server's own usage instructions (MCP
         # ``instructions``). Hosts render them into the system prompt.
         self._server_instructions: dict[str, str] = {}
-        # server name -> why it is not connected (set_server_unavailable).
-        self._unavailable_servers: dict[str, str] = {}
+        # server name -> (why it is not connected, tool names to ask about);
+        # see set_server_unavailable.
+        self._unavailable_servers: dict[str, tuple[str, tuple[str, ...]]] = {}
 
     def set_server_instructions(self, server: str, text: str | None) -> None:
         """Record (or with an empty ``text``, forget) a server's instructions.
@@ -566,31 +569,36 @@ class ToolRegistry:
         """
         return await self._manager.connect(name, config)
 
-    def set_server_unavailable(self, server: str, reason: str) -> None:
+    def set_server_unavailable(
+        self, server: str, reason: str, tools: tuple[str, ...] = (),
+    ) -> None:
         """Record why a configured server's tools are missing from this session.
 
         ``reason`` is shown to the model, so pass the host's own words, never
-        text the server sent."""
-        self._unavailable_servers[server] = reason
+        text the server sent. ``tools``: wire names on that server the session
+        may use, when it may not use the whole server."""
+        self._unavailable_servers[server] = (
+            reason, tools or (api_server_prefix(server) + "any",))
 
-    def unavailable_note(self) -> str:
+    def unavailable_note(self, permitted: Callable[[str], bool] | None = None) -> str:
         """One line naming the servers that did not connect, or ``""``.
 
-        For answers to "no such tool": the tool may exist on one of them. A
-        name can come from a project's own file, so its markers are defanged."""
-        if not self._unavailable_servers:
-            return ""
+        For answers to "no such tool": the tool may exist on one of them.
+        ``permitted`` is the caller's tool filter; a server it leaves no known
+        tool of is not named. A name can come from a project's own file, so its
+        markers are defanged."""
         listed = "; ".join(
             f"{' '.join(defang_harness_markers(name).split())}: {why}"
-            for name, why in self._unavailable_servers.items()
+            for name, (why, tools) in self._unavailable_servers.items()
+            if permitted is None or any(permitted(tool) for tool in tools)
         )
-        return f"\nThese MCP servers are not connected, so their tools are missing: {listed}."
+        return listed and (
+            f"\nThese MCP servers are not connected, so their tools are missing: {listed}.")
 
     def register_mcp(
         self, name: str, config: dict[str, Any], descriptors: list[Any],
     ) -> list[ToolSpec]:
         """Register the catalog ``open_mcp`` returned for this server."""
-        self._unavailable_servers.pop(name, None)
         lookup = getattr(self._manager, "client", None)
         client = lookup(name) if callable(lookup) else None
         self.set_server_instructions(name, getattr(client, "instructions", None))
@@ -767,8 +775,7 @@ class ToolRegistry:
 
         entry = self._entries.get(name)
         if entry is None:
-            note = self.unavailable_note() if name.startswith("mcp__") else ""
-            return ToolOutcome(text=f"unknown tool: {name}{note}", is_error=True)
+            return ToolOutcome(text=f"unknown tool: {name}", is_error=True)
         if entry.spec.check_available is not None and not self.available(name):
             return ToolOutcome(
                 text=(

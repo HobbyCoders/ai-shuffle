@@ -91,7 +91,6 @@ async def test_a_search_for_a_missing_tool_names_the_server_that_is_not_connecte
         return [
             (await tool_search.handler({"query": "weather"}, ctx)).text,
             (await tool_search.handler({"query": "select:get_weather"}, ctx)).text,
-            (await reg.dispatch("mcp__late__get_weather", {}, ToolCtx())).text,
             code.render_search("weather"), code.render_docs("get_weather"), code.render_list(),
         ]
 
@@ -104,8 +103,12 @@ async def test_a_search_for_a_missing_tool_names_the_server_that_is_not_connecte
         assert new.startswith(old) and "late: it refused the connection; x" in new
         assert "</system-reminder>" not in new and "\ny" not in new
 
-    reg.register_mcp("late", {}, await reg.open_mcp("late", {}))
-    assert "late" not in reg.unavailable_note()
+    # A caller whose own tool filter leaves it nothing there is not told.
+    ctx.extra["tool_filter"] = code.tool_filter = lambda name: not name.startswith("mcp__")
+    assert not any("not connected" in text for text in await misses())
+    reg.set_server_unavailable("late", "it refused the connection", ("mcp__late__x",))
+    assert "late" in reg.unavailable_note(lambda name: name == "mcp__late__x")
+    assert "late" not in reg.unavailable_note(lambda name: name == "mcp__late__y")
 
 
 async def test_server_cannot_shadow_a_builtin_or_inproc_tool(caplog) -> None:

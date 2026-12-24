@@ -302,10 +302,10 @@ def _loaded_names(registry: Any) -> set[str]:
         return set()
 
 
-def _unavailable_note(registry: Any) -> str:
+def _unavailable_note(registry: Any, tool_filter: Any) -> str:
     """The registry's line on servers that did not connect ("" for a double)."""
     note = getattr(registry, "unavailable_note", None)
-    return note() if note is not None else ""
+    return note(tool_filter) if note is not None else ""
 
 
 async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
@@ -352,7 +352,7 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
                     "(browser_navigate) and the full wire name "
                     "(mcp__browser__browser_navigate) are accepted here — "
                     "search by keyword to see what exists."
-                    + _unavailable_note(registry)
+                    + _unavailable_note(registry, tool_filter)
                 ),
                 is_error=True,
             )
@@ -389,7 +389,7 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
             return ToolOutcome(text="Nothing new to load." + note)
         return ToolOutcome(
             text=f"no tools matched {query!r}; try different keywords."
-            + _unavailable_note(registry)
+            + _unavailable_note(registry, tool_filter)
         )
     lines = "\n".join(schema_line(s) for s in specs)
     if (ctx.extra or {}).get("in_kernel_call"):

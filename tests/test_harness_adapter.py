@@ -3627,6 +3627,8 @@ async def test_a_failed_connect_closes_the_mcp_servers_it_started(monkeypatch, t
     closed: list = []
 
     class FakeClient:
+        connect_timeout = 30.0
+
         def __init__(self, name, config):
             self.name, self.instructions = name, None
 
@@ -3635,7 +3637,7 @@ async def test_a_failed_connect_closes_the_mcp_servers_it_started(monkeypatch, t
                 await asyncio.Event().wait()  # never answers
             started.append(self.name)
 
-        async def list_tools(self):
+        async def list_tools(self, timeout=None):
             return []
 
         async def aclose(self):
@@ -3687,13 +3689,15 @@ async def test_a_connect_cancelled_during_the_pending_reconcile_closes_its_mcp_s
     reconciling = asyncio.Event()
 
     class FakeClient:
+        connect_timeout = 30.0
+
         def __init__(self, name, config):
             self.name, self.instructions = name, None
 
         async def start(self):
             started.append(self.name)
 
-        async def list_tools(self):
+        async def list_tools(self, timeout=None):
             return []
 
         async def aclose(self):

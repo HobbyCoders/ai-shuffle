@@ -31,11 +31,11 @@ Values you enter, such as tokens and keys, are only shown to you as the owner. A
 
 ## When a server is slow or not running
 
-A chat connects all its servers at the same time before its first reply. A server that fails costs the chat only that server's tools.
+A chat connects all its servers at the same time before its first reply. A server that fails costs the chat only that server's tools. An HTTP server gets 20 seconds to connect and list its tools, a command server 30.
 
-After an HTTP server refuses the connection or does not answer, new chats skip it for a minute, and for up to five minutes while it keeps failing. When it is back, open chats get its tools by themselves within that time. To try it again at once, save a change under **Settings → MCP servers** or refresh the list in an agent's **Tools** section.
+After an HTTP server refuses the connection or does not answer, chats skip it for a minute, and for up to five minutes while it keeps failing. A chat that skipped it tries it once, with your next message after that time. To try it sooner, save a change under **Settings → MCP servers** or refresh the list in an agent's **Tools** section. A chat that tried the server and got no answer goes on without it; start a new chat once the server is back.
 
-An agent that looks for a missing tool is told which server is not connected and why. The worker's log says the same. Command servers are started again for every new chat.
+An agent that searches for a missing tool is told which server is not connected and why. The worker's log says the same. Command servers are started again for every new chat.
 
 Chats on a Claude subscription run in Claude Code, which connects the servers itself, so none of this applies there: a server that never answers can hold up the first reply for 30 seconds. Turn off servers you do not run.
 

@@ -16,7 +16,7 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - An agent can have one model of its own as a subagent, whichever provider calls it: open its **Models** tab and pick **Use one model for this agent**. Other agents keep the subagent default.
 - Editing, animating, extending and transforming media now asks before a run above USD 0.10 and counts toward the daily spending limit, like generating it.
 - A media run refused at the daily spending limit, or because its price is not known, now says why and which setting changes it.
-- A slow or stopped MCP server no longer holds up every new chat: servers connect at the same time, and an HTTP server that does not answer is skipped for a few minutes, then picked up again by itself. Chats on a Claude subscription still wait for it.
+- A slow or stopped MCP server no longer holds up every new chat: servers connect at the same time, and an HTTP server that does not answer is skipped for a few minutes. Chats on a Claude subscription still wait for it.
 
 ## 1.3.10 (2026-11-26)
 

@@ -4,7 +4,8 @@ A chat connects its servers before its first model call, so one that is not
 running used to delay every new chat (about 2 s for a refused connection on
 Windows, 30 s for a server that never answers). After such a failure the next
 connects skip the server for a minute, then for up to five while it keeps
-failing.
+failing. A chat that skipped one connects anew at its first turn after that
+(``session_pool.reconnect_option_names``).
 
 Only that verdict is shared between chats, never a connection or a credential.
 It is keyed by a hash of the whole connection config, headers included, so
@@ -13,8 +14,8 @@ changed settings are tried at once. It lives in this process only, and
 tool list.
 
 A server started as a local command is never skipped: starting it is the only
-way to know, and an idle chat must not start programs to find out. Neither is
-one that answered with an error (a sign-in it wants, say).
+way to know. Neither is one that answered with an error (a sign-in it wants,
+say).
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ import json
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 FIRST_SKIP_S = 60.0
 MAX_SKIP_S = 300.0
@@ -54,13 +55,39 @@ def unreachable_reason(exc: BaseException) -> Optional[str]:
     """Why ``exc`` means nobody answered, or None for any other failure."""
     import httpx
 
-    if isinstance(exc, BaseExceptionGroup):
-        return next((why for e in exc.exceptions if (why := unreachable_reason(e))), None)
-    if isinstance(exc, httpx.ConnectError):
-        return REFUSED
-    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
-        return NO_ANSWER
+    for leaf in _leaves(exc):
+        if isinstance(leaf, httpx.ConnectError):
+            return REFUSED
+        if isinstance(leaf, (TimeoutError, httpx.TimeoutException)):
+            return NO_ANSWER
     return None
+
+
+def failure_reason(exc: BaseException) -> str:
+    """Why a connect failed, in fixed words for the log and the model.
+
+    Never the exception's own text: an HTTP error quotes the server's URL,
+    which can carry a token, and a server chooses its own messages."""
+    import httpx
+
+    reason = unreachable_reason(exc)
+    if reason is not None:
+        return reason
+    leaves = list(_leaves(exc))
+    for leaf in leaves:
+        if isinstance(leaf, httpx.HTTPStatusError):
+            code = leaf.response.status_code
+            what = "it wants a sign-in or refused the one it has" if code in (401, 403) else "it answered with an error"
+            return f"{what} (HTTP {code})"
+    return f"it failed to connect ({type(leaves[0]).__name__})"
+
+
+def _leaves(exc: BaseException) -> Iterator[BaseException]:
+    if isinstance(exc, BaseExceptionGroup):
+        for inner in exc.exceptions:
+            yield from _leaves(inner)
+    else:
+        yield exc
 
 
 class UnreachableServers:
@@ -72,13 +99,16 @@ class UnreachableServers:
         self._skips: dict[str, Skip] = {}
         self._reached: dict[str, float] = {}
         self._forgotten_at = float("-inf")
-        self._checking: set[str] = set()
 
     def skip(self, key: Optional[str]) -> Optional[Skip]:
         """The verdict to act on now, or None when the server is to be tried."""
         with self._lock:
             found = self._skips.get(key) if key else None
             return found if found is not None and self.clock() < found.until else None
+
+    def any_to_try(self, keys: Iterable[str]) -> bool:
+        """Whether one of these skipped servers is no longer to be skipped."""
+        return any(self.skip(key) is None for key in keys)
 
     def failed(self, key: str, reason: str, started: float) -> None:
         """An attempt that began at ``started`` got no answer."""
@@ -105,18 +135,6 @@ class UnreachableServers:
         with self._lock:
             self._skips.clear()
             self._forgotten_at = self.clock()
-
-    def begin_check(self, key: str) -> bool:
-        """Claim the next background check, so waiting chats ask one at a time."""
-        with self._lock:
-            if key in self._checking:
-                return False
-            self._checking.add(key)
-            return True
-
-    def end_check(self, key: str) -> None:
-        with self._lock:
-            self._checking.discard(key)
 
     def _prune(self, now: float) -> None:
         for key in [k for k, s in self._skips.items() if now > s.until + FORGET_AFTER_S]:
