@@ -11,6 +11,7 @@ import weakref
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.connectors.base import (
+    SIGN_IN_AGAIN_MESSAGE,
     BaseConnector,
     ConnectorStatus,
     IncomingMessage,
@@ -599,9 +600,11 @@ class ConnectorManager:
             logger.info(f"Connector started: {connector_id} ({connector_type})")
             return True, None
         else:
+            # Other status messages are raw error text, which can hold a secret.
+            reason = SIGN_IN_AGAIN_MESSAGE if instance.status_message == SIGN_IN_AGAIN_MESSAGE else None
             await run_sync(
                 database.update_connector_status,
-                connector_id, "error", error="connect() returned False",
+                connector_id, "error", status_message=reason, error=reason or "connect() returned False",
             )
             return False, None
 

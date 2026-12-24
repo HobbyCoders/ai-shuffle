@@ -619,6 +619,8 @@
 			await loadData();
 		} catch (e: any) {
 			notify(e.detail || 'Failed to update connector', { severity: 'error' });
+			// An account that fails to start is still saved as on.
+			await loadData(true);
 		}
 	}
 

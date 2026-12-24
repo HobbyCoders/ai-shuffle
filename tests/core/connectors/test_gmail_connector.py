@@ -19,7 +19,7 @@ from googleapiclient.errors import HttpError
 
 from app.core.connectors import gmail as gmail_module
 from app.core.connectors import gmail_actions
-from app.core.connectors.base import ConnectorStatus, OutgoingMessage
+from app.core.connectors.base import SIGN_IN_AGAIN_MESSAGE, ConnectorStatus, OutgoingMessage
 from app.core.connectors.gmail import GmailConnector
 
 CONFIG = {"client_id": "cid.apps.googleusercontent.com", "client_secret": "sec", "refresh_token": "1//rt"}
@@ -353,6 +353,18 @@ class TestConnect:
         assert await conn.connect() is False
         assert conn.status == ConnectorStatus.ERROR
         assert "401" in conn.status_message
+
+    async def test_revoked_sign_in_asks_to_sign_in_again(self, monkeypatch):
+        from google.auth.exceptions import RefreshError
+
+        svc = FakeGmail()
+        svc.fail["profile"] = RefreshError(
+            "invalid_grant: Token has been expired or revoked.",
+            {"error": "invalid_grant", "error_description": "Token has been expired or revoked."})
+        monkeypatch.setattr(discovery, "build", MagicMock(return_value=svc))
+        conn = make_gmail()
+        assert await conn.connect() is False
+        assert conn.status_message == SIGN_IN_AGAIN_MESSAGE
 
 
 # ---------------------------------------------------------------------------
