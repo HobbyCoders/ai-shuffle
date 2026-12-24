@@ -341,6 +341,51 @@ describe('weekly', () => {
 		expect(mocks.weekly.mock.calls.map((c) => c[0].idempotency_key)).toEqual(['uuid-1', 'uuid-1']);
 	});
 
+	it.each([
+		['a lost connection', () => Promise.reject(new TypeError('Failed to fetch'))],
+		['an unreadable reply', () => Promise.reject(new SyntaxError('Unexpected token <'))],
+		['a gateway error', () => Promise.reject({ status: 504, detail: 'Gateway timeout' })],
+		['a timeout', () => Promise.reject({ status: 408, detail: 'Request timed out' })],
+		['an empty reply', () => Promise.resolve(undefined)],
+		['an answer it does not know', () => Promise.resolve({ result: 'exploded' })]
+	])('%s leaves open whether the reset was used, and keeps the key', async (_name, reply) => {
+		mocks.get.mockResolvedValue(status());
+		mocks.randomUUID.mockReturnValueOnce('uuid-1').mockReturnValueOnce('uuid-2');
+		mocks.weekly.mockImplementation(reply);
+		mocks.session.mockImplementation(reply);
+		const resets = new ClaudeResets();
+		await resets.load();
+		for (const use of [() => resets.useWeekly('launch'), () => resets.useSession()]) {
+			await use();
+			expect(resets.claimError).toMatch(/^The reset may or may not have been used\./);
+			expect(resets.liveMessage).toBe(resets.claimError);
+			expect(resets.outcomeMessage).toBeNull();
+		}
+		await resets.useWeekly('launch');
+		expect(mocks.weekly.mock.calls.map((c) => c[0].idempotency_key)).toEqual(['uuid-1', 'uuid-1']);
+	});
+
+	it('an unreadable reply is told in plain words', async () => {
+		mocks.get.mockResolvedValue(status());
+		mocks.session.mockRejectedValue(new SyntaxError('Unexpected token <'));
+		const resets = new ClaudeResets();
+		await resets.load();
+		await resets.useSession();
+		expect(resets.claimError).toBe(
+			'The reset may or may not have been used. Refresh the resets to check. The worker’s answer could not be read.'
+		);
+	});
+
+	it('a refusal by the worker is still told as one', async () => {
+		mocks.get.mockResolvedValue(status());
+		mocks.weekly.mockRejectedValue({ status: 409, detail: 'Run a Claude turn to refresh it' });
+		const resets = new ClaudeResets();
+		await resets.load();
+		await resets.useWeekly('launch');
+		expect(resets.claimError).toBe('Run a Claude turn to refresh it');
+		expect(resets.liveMessage).toBe('The reset could not be used. Run a Claude turn to refresh it');
+	});
+
 	it('a failed claim’s key is not retried on another account’s resets', async () => {
 		mocks.get.mockResolvedValueOnce(status(acct('a@example.com')));
 		mocks.get.mockResolvedValue(status(acct('b@example.com')));
@@ -472,7 +517,10 @@ describe('5-hour', () => {
 		await waitFor(() => expect(getByRole('button', { name: 'Reset' })).toBeTruthy());
 		await fireEvent.click(getByRole('button', { name: 'Reset' }));
 		await fireEvent.click(getByRole('button', { name: 'Reset' }));
-		await waitFor(() => expect(live()).toBe('The reset could not be used. Connection lost'));
+		// The claim may have reached Claude before the connection went.
+		const lost = 'The reset may or may not have been used. Refresh the resets to check. Connection lost';
+		await waitFor(() => expect(live()).toBe(lost));
+		expect(getByRole('alert').textContent).toBe(lost);
 		// The alert goes when the row is armed again; the live text goes with it.
 		await fireEvent.click(getByRole('button', { name: 'Reset' }));
 		expect(queryByRole('alert')).toBeNull();

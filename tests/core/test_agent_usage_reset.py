@@ -60,7 +60,7 @@ CLI = SimpleNamespace(signed_in=True, org_id="org-1", email="owner@example.inval
     ("If usage is less than 10% left, use a Codex reset, then keep going.", CHATGPT),
     ("If usage is below 10 percent, then use a grok reset", aur.GROK),
     ("  Use a  Claude reset.\r\nKeep going with the task.\n", CLAUDE), ("ok\n\nuse a claude reset", CLAUDE),
-    ("use\u00a0a claude reset", CLAUDE),
+    ("use\u00a0a claude reset", CLAUDE), ("Use a Claude reset. Then, continue.", CLAUDE),
 ])
 def test_requests(text, kinds):
     assert aur.asked_for(text) == kinds
@@ -91,8 +91,9 @@ def test_requests(text, kinds):
     "use a claude reset.md", "use-a-claude-reset.", "./use a claude reset", "use/a/claude/reset",
     "docs/use-a-claude-reset", "use,a,claude,reset", "use, a, claude, reset", "reset, claude, usage",
     "use a claude, reset", "use\na\nclaude\nreset", "reset\nclaude\nusage", "use. a. claude. reset.",
-    "use\ta\tclaude\treset", "\tuse a claude reset", "yes-use a claude reset", "use a claude reset,continue",
+    "use\ta\tclaude\treset", "yes-use a claude reset", "use a claude reset,continue",
     "use a claude reset-and-continue", "use a claude reset.then.continue", "use a claude reset then keep-going",
+    "use a claude reset, then,continue", "use a claude reset then, codex",
     "If usage is below .10% use a Claude reset", "use'a'claude'reset", "use\u200ba\u200bclaude\u200breset",
 ])
 def test_anything_but_the_plain_request_is_not_one(text):
@@ -418,14 +419,16 @@ async def test_an_answer_that_proves_nothing_never_allows_a_second_claim(anthrop
     await _claims_once(anthropic)
 
 
+@pytest.mark.parametrize("program", ["weekly", "session"])
 @pytest.mark.parametrize("answer", [
+    {"result": "ineligible", "reason": "reset_unconfirmed"}, {"result": "already_used", "reason": ["paused"]},
     {"result": "unavailable", "reason": "reset_unconfirmed"}, {"result": "ineligible", "reason": "stamp_indeterminate"},
     {"result": "unavailable", "reason": "unavailable"}, {"result": "unavailable", "reason": "brand_new"},
     {"result": "ineligible", "reason": "brand_new"}, {"result": "reset", "reason": "reset_unconfirmed"},
 ])
-async def test_a_banked_claim_with_an_open_reason_is_unconfirmed(anthropic, answer):
+async def test_a_claim_with_an_open_reason_is_unconfirmed(anthropic, program, answer):
     _say("use a claude reset")
-    anthropic.reply = httpx.Response(200, json=answer)
+    anthropic.program, anthropic.reply = program, httpx.Response(200, json=answer)
     await _claims_once(anthropic)
 
 
@@ -434,6 +437,9 @@ async def test_a_banked_claim_with_an_open_reason_is_unconfirmed(anthropic, answ
       for program in ("weekly", "session") for result in ("already_used", "not_limited", "ineligible")],
     ("weekly", httpx.Response(200, json={"result": "cooldown"})),
     ("weekly", httpx.Response(200, json={"result": "unavailable", "reason": "paused"})),
+    # The 5-hour claim gives no reason today; one its status block uses would be a refusal.
+    *[("session", httpx.Response(200, json={"result": "ineligible", "reason": reason}))
+      for reason in (None, "not_at_wall", "weekly_limit", "extra_usage")],
     ("weekly", httpx.Response(429)), ("session", httpx.Response(401)),
 ])
 async def test_an_answer_that_nothing_was_used_keeps_the_request(anthropic, program, reply):

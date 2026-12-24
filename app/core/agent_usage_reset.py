@@ -125,7 +125,7 @@ _DET = r"(?:(?:a|an|one|another|the|my|your|of|banked|saved|available) )*"
 _NOUN = r"(?:(?:usage|subscription|banked|saved|available) )*"
 _TAIL = (
     rf"(?:{_SEP}(?:now|please|right now))?"
-    rf"(?:{_SEP}(?:(?:and|then|and then|so you can) )?(?:keep going|keep working|continue|carry on|resume|proceed)"
+    rf"(?:{_SEP}(?:(?:and|then|and then|so you can),? )?(?:keep going|keep working|continue|carry on|resume|proceed)"
     r"(?: with (?:it|this|(?:the|this|your) (?:work|task|job|rest)))?)?"
     r"[.!]*"
 )

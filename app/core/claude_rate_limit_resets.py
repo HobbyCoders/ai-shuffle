@@ -81,16 +81,16 @@ _WEEKLY_CLAIM_REASONS = _WEEKLY_INELIGIBLE | frozenset({
     "not_limited", "already_used", "cooldown", "stamp_indeterminate",
     "reset_unconfirmed",
 })
-# Reasons that settle a claim as refused. The rest leave open whether the reset
-# was spent, as does a reason this module does not know.
-_CLAIM_REFUSALS = _WEEKLY_CLAIM_REASONS - {
-    "stamp_indeterminate", "reset_unconfirmed", "unavailable", "unknown",
-}
 _SESSION_INELIGIBLE = frozenset({
     "tier", "tenure", "surface", "mobile", "cli_version", "not_at_wall",
     "weekly_limit", "no_weekly_limit", "other_experiment", "extra_usage",
     "unavailable", "unknown",
 })
+# Reasons that settle a claim of either program as refused. The rest leave open
+# whether the reset was spent, as does a reason this module does not know.
+_CLAIM_REFUSALS = (_WEEKLY_CLAIM_REASONS | _SESSION_INELIGIBLE) - {
+    "stamp_indeterminate", "reset_unconfirmed", "unavailable", "unknown",
+}
 _GRANT_TYPES = frozenset({"session", "weekly", "full"})
 _WEEKLY_RESULTS = frozenset({
     "reset", "already_used", "not_limited", "cooldown", "ineligible", "unavailable",
@@ -299,7 +299,7 @@ def normalize_session(block: Any) -> Optional[Dict[str, Any]]:
     }
 
 
-def _claim_result(payload: Any, allowed: frozenset, reason: Optional[str] = None) -> str:
+def _claim_result(payload: Any, allowed: frozenset, reason: Optional[str]) -> str:
     """A claim's result, only when it proves that a reset was used or that none was.
 
     A spent reset cannot be given back, so nothing here is guessed. A result
@@ -336,8 +336,11 @@ def normalize_weekly_claim(payload: Any) -> Dict[str, Any]:
 def normalize_session_claim(payload: Any) -> Dict[str, Any]:
     if not isinstance(payload, dict):
         raise ClaudeResetsError("invalid_contract")
+    # The CLI (2.1.337) reads no reason in this answer. One that is there anyway
+    # counts as it does for a banked claim: only a known refusal is a refusal.
+    reason = _choice(payload.get("reason"), _WEEKLY_CLAIM_REASONS | _SESSION_INELIGIBLE)
     return {
-        "result": _claim_result(payload, _SESSION_RESULTS),
+        "result": _claim_result(payload, _SESSION_RESULTS, reason),
         "next_available_at": _text(payload.get("next_available_at")),
     }
 
