@@ -166,6 +166,16 @@ def _bind(lease: Lease) -> None:
     bind_turn_work(lease.work)
 
 
+def context_outside_turn() -> contextvars.Context:
+    """This context without the turn's lease and work tracker, for a task that
+    does another chat's work: the turn's release waits for every thread its own
+    tasks started."""
+    context = contextvars.copy_context()
+    context.run(_current_lease.set, None)
+    context.run(bind_turn_work, None)
+    return context
+
+
 async def raw_engine_events(events: Any, *, on_shutdown=None) -> Any:
     """Mark only the raw engine advance, never adapter-side app work."""
     lease = _current_lease.get()

@@ -278,7 +278,7 @@ def test_tunnel_upgrade_requires_live_protected_socket_before_hub_mutation(monke
     server_call = Mock()
     monkeypatch.setattr(account_hub, 'call', server_call)
     monkeypatch.setattr(managed, '_protected_listener_ready', lambda: False)
-    with pytest.raises(ValueError, match='listener'):
+    with pytest.raises(managed.ListenerNotReady, match="listener"):
         managed._credentials()
     server_call.assert_not_called()
     assert not mobile_hub.get_binding()['active']

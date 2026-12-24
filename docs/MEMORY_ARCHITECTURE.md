@@ -369,7 +369,10 @@ Sync) until every worker has drained.
 take turns, behind an asyncio lock keyed by store and session (waiting never
 blocks the event loop; a close waiting over 60 seconds is skipped as `busy`
 and retried at the chat's next close). The session's watermark is read again
-once the lock is held, before any call is paid for. No file lock is held
+once the lock is held, before any call is paid for. The lines a close reflects
+are fixed before it waits: the chat may be open again by then, on another
+provider, and lines added since belong to its next close. The watermark stays
+below any such line, even one a clock change stamped earlier. No file lock is held
 across the model call: inbox and state writes run in a worker thread under
 their own short advisory locks, and a writer that could not take its lock
 writes nothing. A fact the store could not save (busy or a write error)
@@ -387,8 +390,10 @@ every engine without waiting for its reflection, then waits for all running
 reflections together for at most 10 seconds. That wait, and the unwinding of
 the ones it cancels, ends before the two-second cleanup reserve ahead of the
 supervisor's stop deadline, which stays for connectors, pending event writes
-and database teardown. Only shutdown's own engine closes skip their wait (a
-task-local flag that ends with shutdown); a concurrent eviction still waits.
+and database teardown. An eviction that makes room for another chat skips the
+wait the same way (a task-local flag that ends with that close), so the new
+chat waits only until the old agent process has stopped; its reflection
+finishes in the background. Every other close, such as an idle eviction, waits.
 If a reflection cut off there did not advance its watermark, the chat's next
 close after the restart retries those turns. A watermark write already running
 in a worker thread can still finish after the cutoff.

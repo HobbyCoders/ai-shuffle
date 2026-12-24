@@ -178,3 +178,109 @@ def test_kill_switch_pause_answers_locally_until_retry_after(monkeypatch):
     now[0] = 3601
     assert account_hub.call(binding, 'GET', 'status') == {'active': True}
     assert _Connection.requests == 2
+
+
+async def start_supervisor(monkeypatch, credentials, *, ticks):
+    """Start with no connector (as at app start) and drive the loop on a fake clock."""
+    process = SimpleNamespace(returncode=None, terminate=Mock(), wait=AsyncMock(), kill=Mock())
+    clock = [1000.0]
+    monkeypatch.setattr(managed, 'time', SimpleNamespace(monotonic=lambda: clock[0], time=managed.time.time))
+    async def inline(fn, *args):
+        return fn(*args)
+    monkeypatch.setattr(managed, 'run_sync', inline)
+    monkeypatch.setattr(managed, '_credentials', credentials)
+    monkeypatch.setattr(managed.cloudflared, 'launch_executable', lambda: '/usr/local/bin/cloudflared')
+    spawn = AsyncMock(return_value=process)
+    monkeypatch.setattr(managed.asyncio, 'create_subprocess_exec', spawn)
+    monkeypatch.setattr(managed.random, 'uniform', lambda low, high: high)
+    seen = []
+    async def tick(delay):
+        seen.append((delay, managed._state, managed._error))
+        clock[0] += delay
+        if len(seen) >= ticks:
+            raise asyncio.CancelledError()
+    monkeypatch.setattr(managed.asyncio, 'sleep', tick)
+    with pytest.raises(asyncio.CancelledError):
+        await managed.supervise()
+    return seen, spawn
+
+
+@pytest.mark.asyncio
+async def test_connector_starts_as_soon_as_the_app_listens(monkeypatch):
+    not_ready = managed.ListenerNotReady('Protected remote listener is not ready')
+    credentials = Mock(side_effect=[not_ready] * 6 + [('private-token' * 8, 'https://worker.example.com')])
+    seen, spawn = await start_supervisor(monkeypatch, credentials, ticks=7)
+    assert [delay for delay, _, _ in seen[:6]] == [managed.LISTENER_RETRY_SECONDS] * 6
+    # Starting is not a failure: no error is shown meanwhile.
+    assert {(state, error) for _, state, error in seen} == {('connecting', None)}
+    spawn.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_listener_that_never_comes_up_falls_back_to_the_ordinary_retry(monkeypatch):
+    credentials = Mock(side_effect=managed.ListenerNotReady('Protected remote listener is not ready'))
+    quick = int(managed.LISTENER_GRACE_SECONDS / managed.LISTENER_RETRY_SECONDS)
+    seen, spawn = await start_supervisor(monkeypatch, credentials, ticks=quick + 3)
+    assert [delay for delay, _, _ in seen[quick:]] == [15, 15, 15]
+    assert seen[-1][1] == 'reconnecting' and seen[-1][2]
+    spawn.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure, delays', [
+    (hub_error(401), [15, 30, 60]), (hub_error(403), [15, 30, 60]), (hub_error(503), [15, 30, 60]),
+    (hub_error(503, 3600), [3600, 3600, 3600]), (ValueError('Connector unavailable'), [15, 15, 15]),
+])
+async def test_other_start_failures_keep_their_backoff(monkeypatch, failure, delays):
+    waited = []
+    clock = [1000.0]
+    monkeypatch.setattr(managed, 'time', SimpleNamespace(monotonic=lambda: clock[0], time=managed.time.time))
+    async def inline(fn, *args):
+        return fn(*args)
+    monkeypatch.setattr(managed, 'run_sync', inline)
+    monkeypatch.setattr(managed.random, 'uniform', lambda low, high: high)
+    monkeypatch.setattr(managed, '_credentials', Mock(side_effect=failure))
+    async def tick(delay, generation):
+        waited.append(delay)
+        clock[0] += delay
+        if len(waited) == 3:
+            raise asyncio.CancelledError()
+    monkeypatch.setattr(managed, '_sleep', tick)
+    with pytest.raises(asyncio.CancelledError):
+        await managed.supervise()
+    assert waited == delays
+
+
+def test_readiness_needs_this_workers_protected_listener(monkeypatch):
+    """Refused, bound-but-not-listening and wrong-worker answers are all "not ready"."""
+    import http.server
+    import socket
+    import threading
+
+    answer = {'protected_ingress': True, 'instance_id': managed.settings.effective_instance_id}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps(answer).encode()
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    bound = socket.socket()
+    bound.bind(('127.0.0.1', 0))
+    monkeypatch.setattr(managed, 'REMOTE_PORT', bound.getsockname()[1])
+    assert managed._protected_listener_ready() is False
+    bound.close()
+    with http.server.HTTPServer(('127.0.0.1', 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        monkeypatch.setattr(managed, 'REMOTE_PORT', server.server_address[1])
+        assert managed._protected_listener_ready() is True
+        answer['instance_id'] = 'another-worker'
+        assert managed._protected_listener_ready() is False
+        answer.update(instance_id=managed.settings.effective_instance_id, protected_ingress=False)
+        assert managed._protected_listener_ready() is False
+        server.shutdown()
