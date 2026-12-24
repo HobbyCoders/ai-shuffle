@@ -50,9 +50,13 @@ def accepts_gzip(accept_encoding: str) -> bool:
     """Whether an Accept-Encoding header names gzip without refusing it (``q=0``)."""
     for item in accept_encoding.lower().split(","):
         name, _, quality = item.partition(";")
-        if name.strip() in ("gzip", "x-gzip"):
-            quality = quality.replace(" ", "").removeprefix("q=")
-            return not quality or quality.strip("0.") != ""
+        if name.strip(" \t") in ("gzip", "x-gzip"):
+            if not quality.strip(" \t"):
+                return True
+            try:
+                return float(quality.partition("=")[2].strip(" \t")) > 0
+            except ValueError:
+                return False
     return False
 
 

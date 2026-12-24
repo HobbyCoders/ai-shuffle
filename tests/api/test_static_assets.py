@@ -157,6 +157,7 @@ def test_files_without_a_copy_and_unhashed_files_stay_plain(compressed):
 @pytest.mark.parametrize("header,accepted", [
     ("gzip, deflate, br", True), ("GZIP;q=0.5", True), ("br, x-gzip", True), ("gzip; q=1.0", True),
     ("", False), ("br", False), ("identity", False), ("gzip;q=0", False), ("gzip; q=0.000, br", False),
+    ("gzip;\tq=0", False), ("gzip\t;\tq=0.001", True), ("gzip;q=0e1", False), ("gzip;q=", False), ("gzip;q=x", False),
 ])
 def test_gzip_is_used_only_when_offered(header, accepted):
     assert accepts_gzip(header) is accepted
