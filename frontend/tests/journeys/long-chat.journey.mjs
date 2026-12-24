@@ -8,10 +8,9 @@ import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const LOG = '[role="log"][aria-label="Conversation messages"]';
 const PROMPTS = 90;
-/** The whole-history load, not the opening one (which asks for `tail=1`). */
-const isFullLoad = (url) => /\/events$/.test(url.pathname) && url.searchParams.get('from_seq') === '0' && !url.searchParams.has('tail');
 
-async function openLongChat({ page, status, state }) {
+async function openLongChat(ctx) {
+	const { page, status } = ctx;
 	const id = seededChatId(status, 'many_turns');
 	const loads = [];
 	page.on('request', (request) => {
@@ -21,10 +20,35 @@ async function openLongChat({ page, status, state }) {
 	await gotoApp(page, status, `/?session=${id}`);
 	await waitChat(page, { loading: 'false' });
 	await page.getByText(`Part ${PROMPTS} is done.`).waitFor();
-	expect(loads.every((search) => search.includes('tail=1')), `it opens on its newest turns (${loads})`);
-	Object.assign(state, { id, loads, shown: await messages(page) });
-	expect(state.shown > 0 && state.shown < PROMPTS, `only the newest turns are here (${state.shown} messages)`);
+	expect(loads[0].includes('tail=1') && !loads.some((search) => search.includes('from_seq=0') && !search.includes('tail=1')), `it opens on its newest turns (${loads})`);
+	const shown = await messages(page);
+	expect(shown > 0 && shown < PROMPTS, `only the newest turns are here (${shown} messages)`);
+	ctx.state = {};
 }
+
+/** Break the first whole-history load (the one without `tail=1`) after its first
+ *  bytes, and hold its next connection a moment, so the page has to resume it. */
+const cutFirstOlderLoad = (page) => page.evaluate(() => {
+	const real = window.fetch;
+	window.__olderLoads = [];
+	window.fetch = async (input, init) => {
+		const url = new URL(String(input?.url ?? input), location.href);
+		if (!url.pathname.endsWith('/events') || url.searchParams.has('tail') || (window.__olderLoads.length === 0 && url.searchParams.get('from_seq') !== '0')) return real(input, init);
+		window.__olderLoads.push(url.search);
+		if (window.__olderLoads.length > 1) return real(input, init);
+		const response = await real(input, init);
+		const reader = response.body.getReader();
+		return new Response(new ReadableStream({
+			async start(controller) {
+				controller.enqueue((await reader.read()).value);
+				await new Promise((resolve) => setTimeout(resolve, 600));
+				await reader.cancel();
+				controller.error(new TypeError('cut by the journey'));
+			}
+		}), { status: response.status, headers: response.headers });
+	};
+});
+const olderLoads = (page) => page.evaluate(() => window.__olderLoads.length);
 
 const messages = (page) => page.locator('[data-ui-state="chat"]').getAttribute('data-ui-messages').then(Number);
 const allLoaded = (page) => page.waitForFunction(
@@ -54,34 +78,29 @@ async function expectNoRowTwice(page) {
 	expect(twice.length === 0, `no row is there twice (${twice})`);
 }
 
-const scrollTo = (page, top) => page.locator(LOG).evaluate((el, y) => el.scrollTo({ top: y }), top);
-
 const cases = [
 	{
 		name: 'scroll-up-into-older-turns',
 		throttles: ['fast'],
 		setup: openLongChat,
-		async act({ page, mark, state, log }) {
-			// The older load loses its first connection.
-			let cut = 0;
-			await page.route(isFullLoad, async (route) => {
-				if (cut++) await route.fallback();
-				else await route.abort('connectionreset');
-			});
+		async act({ page, mark, log }) {
+			await cutFirstOlderLoad(page);
 			await mark('scroll up to the oldest turn that is here');
-			for (let i = 0; i < 12; i++) {
-				if (await page.getByText('Turn 61: carry on', { exact: false }).count()) break;
-				await scrollTo(page, 0);
-				await page.waitForTimeout(120);
+			await page.locator(LOG).hover();
+			for (let i = 0; i < 40 && !(await olderLoads(page)); i++) {
+				await page.mouse.wheel(0, -2500);
+				await page.waitForTimeout(80);
 			}
+			await page.getByRole('button', { name: 'Loading earlier messages…' }).waitFor();
 			await followFirstVisibleRow(page);
 			await allLoaded(page);
 			await page.waitForTimeout(400);
 			const followed = await page.evaluate(() => { window.__followed.running = false; return window.__followed; });
 			const at = followed.frames.findIndex((frame) => frame.messages >= PROMPTS * 2);
 			const [before, after] = [followed.frames[at - 1], followed.frames.at(-1)];
-			log(`${cut} older loads; ${followed.key}: top ${before?.top} before, ${after.top} after`);
-			expect(cut >= 2, 'the cut load connected again');
+			const loads = await page.evaluate(() => window.__olderLoads);
+			log(`${loads.length} older loads (${loads}); ${followed.key}: top ${before?.top} before, ${after.top} after`);
+			expect(loads.length >= 2, 'the cut load connected again');
 			expect(at > 0 && before.top !== null && after.top !== null, 'the row the reader was on is still there');
 			for (const frame of followed.frames.slice(at)) {
 				expect(frame.top !== null && Math.abs(frame.top - before.top) <= 2, `the row stays where it was (${before.top} → ${frame.top})`);
@@ -89,9 +108,9 @@ const cases = [
 			await expectNoRowTwice(page);
 
 			await mark('go on up to the start of the chat');
-			const first = page.getByText('Turn 1: carry on with part 1.', { exact: true });
-			for (let i = 0; i < 80 && !(await first.count()); i++) {
-				await scrollTo(page, 0);
+			const first = page.locator(LOG).getByText('Turn 1: carry on with part 1.', { exact: true });
+			for (let i = 0; i < 120 && !(await first.count()); i++) {
+				await page.mouse.wheel(0, -2500);
 				await page.waitForTimeout(80);
 			}
 			await first.waitFor();
@@ -144,12 +163,9 @@ const cases = [
 			// and only the 6th of the turns it opened with.
 			expect(state.asked.target_occurrence === 17 && state.asked.target_content.trim() === 'continue', `the last of 18 identical prompts is asked for (${JSON.stringify(state.asked)})`);
 			expect((await messages(page)) === PROMPTS * 2, 'the whole chat was loaded before it was counted');
-			await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+			await page.getByRole('dialog').getByText('Cancel', { exact: true }).click();
 		}
 	}
 ];
 
-await runJourney({ name: 'long-chat', cases, allow: [
-	...DEV_INSTANCE_NOISE,
-	{ kind: 'failed_requests', url: /\/events\?from_seq=0$/, reason: 'the scroll case cuts the first older load on purpose' }
-] });
+await runJourney({ name: 'long-chat', cases, allow: [...DEV_INSTANCE_NOISE] });
