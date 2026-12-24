@@ -88,7 +88,8 @@ from fluid.engine.background import BackgroundLifecycleMixin, await_cancelled_ch
 from fluid.engine.base import EngineCaps, matches_tool_pattern
 from fluid.engine.claude_mod_usage import USAGE_PATH, PlanUsageReport, parse_plan_usage_report
 from fluid.engine.claude_mod_compaction import (
-    COMPACT_PATH, MAX_COMPACT_BODY_BYTES, NothingToCompact, ReplayFilter, compact_messages,
+    COMPACT_PATH, MAX_COMPACT_BODY_BYTES, CompactionRefused, NothingToCompact, ReplayFilter,
+    compact_messages,
 )
 from fluid.context.compaction import (
     flat_text, merge_told, render_told, still_missing, told_on_path,
@@ -954,7 +955,10 @@ def compaction_summary_in_transcript(
         if entry.get("type") == "system" and entry.get("subtype") == "compact_boundary":
             boundaries.append([entry.get("uuid"), _entry_epoch(entry), None])
         elif (
+            # A later compaction that kept an old summary row copies it after
+            # its own boundary: that is not a summary of this compaction.
             entry.get("type") == "user" and entry.get("isCompactSummary")
+            and not entry.get("copyOf")
             and boundaries and boundaries[-1][2] is None
         ):
             boundaries[-1][2] = _summary_text(entry)
@@ -2581,7 +2585,30 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         return self._tool_output_guard_ready
 
     async def _compact_mod_messages(self, body: Any) -> dict[str, Any]:
-        """The bridge's compaction route: Claude Code's rows, compacted.
+        """The bridge's compaction route (:meth:`_answer_mod_compaction`), with
+        a logged reason whenever it does not answer with rows. The reason is
+        kept for :meth:`_cli_pre_compact`, which says why Claude Code's own
+        summarizer runs. Only a :class:`CompactionRefused` is quoted (its text
+        never holds content); any other error is named by its type.
+        """
+        self._compaction_refusal = "Fluid's answer was not ready in time"
+        trigger = body.get("trigger") if isinstance(body, dict) else None
+        trigger = trigger if trigger in ("manual", "auto", "plugin") else "auto"
+        try:
+            answer = await self._answer_mod_compaction(body, trigger)
+        except Exception as exc:
+            reason = str(exc) if isinstance(exc, CompactionRefused) else type(exc).__name__
+            self._compaction_refusal = reason
+            # The mod falls back for an automatic compaction and leaves a
+            # manual one as it is.
+            logger.info("claude mod compaction refused (%s): %s", trigger, reason)
+            raise
+        if "messages" in answer:
+            self._compaction_refusal = ""
+        return answer
+
+    async def _answer_mod_compaction(self, body: Any, trigger: str) -> dict[str, Any]:
+        """Claude Code's rows, compacted.
 
         ``{"messages": [...]}`` when Fluid made them smaller. ``{"skip":
         reason}`` when it could not (:class:`NothingToCompact`): the mod
@@ -2597,15 +2624,12 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         if (not self._compaction_route or not isinstance(body, dict)
                 or type(body.get("v")) is not int or body["v"] != 1
                 or body.get("agentId") is not None):
-            raise ValueError("invalid compaction request")
-        trigger = body.get("trigger")
-        if trigger not in ("manual", "auto", "plugin"):
-            trigger = "auto"
+            raise CompactionRefused("invalid compaction request")
         if self.registry is None or not all(
             self.registry.available(name) and self._bridge_tool_permitted(name)
             for name in ("HistoryExpand", "HistorySearch")
         ):
-            raise ValueError("history recovery tools unavailable")
+            raise CompactionRefused("this chat's tools do not include HistoryExpand and HistorySearch")
         received = time.monotonic()
         turn_id = self._active_turn_id
         meta = await self._ensure_session()
@@ -2635,12 +2659,12 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                 checkpoint=checkpoint, report=report,
             )
         except NothingToCompact as exc:
-            # The reason is a fixed phrase, never message content.
+            self._compaction_refusal = str(exc)
             if trigger == "auto":
                 logger.info("claude mod compaction fell back to the CLI summarizer: %s", exc)
             elif trigger == "manual" and self._turn_emergency_compaction:
                 logger.info("emergency compaction at the context limit: Fluid has nothing "
-                            "more to compact; Claude Code's summarizer stands in")
+                            "more to compact; Claude Code's summarizer stands in: %s", exc)
                 self._replay_filter.seed(nodes)
                 return {"fallback": NOTHING_TO_COMPACT}
             else:
@@ -2648,12 +2672,6 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                 logger.info("claude mod compaction (%s): nothing more to compact; "
                             "left as it is, no summarizer", trigger)
             return {"skip": NOTHING_TO_COMPACT}
-        except Exception as exc:
-            if isinstance(exc, ValueError):
-                # A 400: the mod falls back for an automatic compaction and
-                # leaves a manual one as it is.
-                logger.info("claude mod compaction refused (%s): %s", trigger, exc)
-            raise
         fresh = archive
         if archive:
             # Claude Code's own rows the answer leaves out are written first,
@@ -2725,6 +2743,9 @@ class DelegatedLoop(BackgroundLifecycleMixin):
     _restoration: RestorationQueue | None = None
     _restoration_late: asyncio.Future[Any] | None = None
     _unanswered_compaction_id: str = ""
+    # Why the compaction route gave no rows, until the summarizer that stands in
+    # for it starts (``_cli_pre_compact``) or the turn ends.
+    _compaction_refusal: str = ""
     _staged_note: _StagedNote | None = None
     # The note left out what an open Fluid answer showed. Only its boundary can
     # say whether that answer applied: if not, what was left out goes back.
@@ -2785,6 +2806,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         self._main_compacting = False
         self._main_boundary_due = False
         self._compaction_context_restored = False
+        self._compaction_refusal = ""
 
     def _bind_compaction(self, frame: dict[str, Any], summary: str) -> str:
         """The compaction id of this main ``compact_boundary``: the id of the
@@ -5978,10 +6000,21 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         """PreCompact: observational, as on the native loop. Claude Code only
         runs it for its own summarizer, and waits here for the answer, so every
         Fluid answer of the main conversation still open will never apply."""
-        if not data.get("agent_id") and self._open_txns:
-            logger.info("Claude Code is summarizing compaction %s itself; its Fluid "
-                        "answer was not applied", self._open_txns[-1].compaction_id)
-            self._open_txns.clear()
+        if not data.get("agent_id"):
+            # Every summarizer run says why here, also one that never reached
+            # the route (the request was too large, the mod did not load).
+            reason, self._compaction_refusal = self._compaction_refusal, ""
+            if self._open_txns:
+                reason = (f"Fluid answered {self._open_txns[-1].compaction_id}, but Claude Code "
+                          "did not apply it")
+                self._open_txns.clear()
+            elif not self._compaction_route:
+                reason = "Fluid's compaction is off for this chat"
+            elif not reason:
+                reason = (f"no request reached Fluid (mod {self._claude_mod_state}); the mod "
+                          "failed first or the bridge refused the request")
+            logger.info("Claude Code's own summarizer is compacting (%s): %s",
+                        "manual" if data.get("trigger") == "manual" else "auto", reason)
         if self.hooks is None:
             return {}
         decision = await self.hooks.emit(PRE_COMPACT, self._cli_hook_payload(
