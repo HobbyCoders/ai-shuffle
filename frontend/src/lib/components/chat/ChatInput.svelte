@@ -2258,7 +2258,7 @@
 					     independently. StopButton confirms first when background
 					     agents are live. A circle that is not shown takes no room:
 					     the others move over (owner decision, 2026-11-14). -->
-					<div class="send-cluster" bind:this={sendClusterRef} onpointerdowncapture={notePress} onclickcapture={ignoreArrivingPress}>
+					<div class="send-cluster" class:stop-leads={circles.includes('stop') && !circles.includes('send')} bind:this={sendClusterRef} onpointerdowncapture={notePress} onclickcapture={ignoreArrivingPress}>
 						{@render recorder()}
 						<PromptStashMenu
 							entries={$promptStash}

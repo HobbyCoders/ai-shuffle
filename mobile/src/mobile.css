@@ -262,15 +262,59 @@ html:root[data-platform='mobile'] .assistant-actions {
 }
 
 /* The assistant message container clips overflow: a full 44px row and a 6px
-   inset from the right edge leave room for the hit area. */
+   inset from the right edge leave room for the hit area. The row's blank top
+   and bottom count as part of the space around it, so it reads as one line. */
 html:root[data-platform='mobile'] .ameta {
 	min-height: 44px;
+	margin-top: -4px;
 	gap: 9px;
 }
+/* Rows of one turn stand 8px apart, so its hit area just clears the next row;
+   the last reply has the 24px between turns to give way into. */
+html:root[data-platform='mobile'] .message-container.has-footer { margin-bottom: -8px; }
+html:root[data-platform='mobile'] .msg-virtualized > .message-container.has-footer,
+html:root[data-platform='mobile'] .work-sequence:last-child .slice-entry:last-child .message-container.has-footer { margin-bottom: -15px; }
+html:root[data-platform='mobile'] .message-container.has-footer .abody > :last-child { margin-bottom: 0; }
+/* A turn that opens with its reply starts where one that opens with work does. */
+html:root[data-platform='mobile'] .work-sequence .slice-entry[data-slice-index='0'] > .sequence-row.is-prose { margin-top: 0; }
+
+/* The prompt's own line. Its buttons reach 4px up, to the bubble's edge, and
+   8px down, to where the reply starts: 44px, and no neighbour under them. */
+html:root[data-platform='mobile'] .msg-virtualized > .userrow { margin-bottom: -16px; }
+html:root[data-platform='mobile'] .useractions { margin: 4px -6px 0 0; }
+html:root[data-platform='mobile'] .useractions .action-btn::after { inset: -4px -6px -8px; }
+html:root[data-platform='mobile'] .message-actions .action-btn { color: var(--subtle-foreground); }
 
 html:root[data-platform='mobile'] .assistant-actions {
 	margin-right: 6px;
 }
+
+/* ── frontend/src/lib/components/chat/TurnNavigator.svelte ─────────────────── */
+
+/* The rail shows while the transcript scrolls or a finger is on it, and rests
+   invisible: it stands in the text's margin, over an error's mark. A tapped
+   tick keeps :hover on touch, and a waiting turn has its card under the
+   transcript, so neither holds it up here. */
+html:root[data-platform='mobile'] .turn-nav:not(.is-scrolling, .is-scrubbing, .is-focused, :active) .turn-rail { opacity: 0; }
+
+/* Everything it draws fits the 16px margin, clear of the text. */
+html:root[data-platform='mobile'] .turn-nav .tick .bar { transform: none; }
+html:root[data-platform='mobile'] .turn-nav .tick [data-needs-you] { position: absolute; left: 3px; margin: 0; }
+
+/* ── frontend/src/lib/components/chat/StopButton.svelte, VoiceCallButton.svelte ─ */
+
+/* While a reply runs and nothing is typed, Stop is the composer's one filled
+   button and the call steps back to a plain icon in its own seat. With a
+   draft, Send is the action again. */
+html:root[data-platform='mobile'] .phone-composer .send-cluster.stop-leads .stop-btn {
+	background: var(--action);
+	color: var(--action-foreground);
+}
+html:root[data-platform='mobile'] .phone-composer .send-cluster.stop-leads .call-circle {
+	background: transparent;
+	color: var(--muted-foreground);
+}
+html:root[data-platform='mobile'] .phone-composer .send-cluster.stop-leads :is(.stop-btn, .call-circle):active { opacity: 0.7; }
 
 /* ── frontend/src/lib/components/chat/ProfileSelector.svelte ───────────────── */
 

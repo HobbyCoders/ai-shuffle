@@ -183,6 +183,49 @@ describe('permission prompt', () => {
 		expect(dock.querySelector('.cmd')?.textContent).toBe('$ cd desktop && npm run dist:linux');
 	});
 
+	describe('code longer than its lines', () => {
+		const code = Array.from({ length: 12 }, (_, i) => `step_${i + 1}()`).join('\n');
+		const note = 'Python cells run with the app\'s own file and network access. Review the code before approving.';
+		const cell = { request_id: 'c1', tool_name: 'run_python', tool_input: { code }, description: `${note}\n\n${code}`, remember_scopes: ALL_SCOPES };
+
+		/** jsdom has no layout: the code is taller, and the note wider, than its box. */
+		function clip() {
+			vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(90);
+			vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(216);
+			vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(900);
+		}
+		afterEach(() => vi.restoreAllMocks());
+
+		it('opens in full in a sheet and returns to the same request and scope', async () => {
+			clip();
+			const { onPermission } = renderDock({ permissions: [bash, cell] });
+			await fireEvent.click(screen.getByRole('button', { name: '1 of 2. Show the next request' }));
+			await armed();
+			await fireEvent.click(screen.getByRole('radio', { name: 'This chat until it goes idle' }));
+			await fireEvent.click(screen.getByRole('button', { name: 'Show all code' }));
+			const sheet = screen.getByRole('dialog', { name: 'Code to run' });
+			expect(sheet.querySelector('pre')?.textContent).toBe(code);
+			await fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }));
+			expect(onPermission).not.toHaveBeenCalled();
+			expect(screen.getByRole('radio', { name: 'This chat until it goes idle' }).getAttribute('aria-checked')).toBe('true');
+			await fireEvent.click(screen.getByRole('button', { name: /Allow|Approve/ }));
+			expect(onPermission).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ request_id: 'c1', remember: 'session' }));
+		});
+
+		it('keeps the safety note on one line until More, and a caution always whole', async () => {
+			clip();
+			const view = renderDock({ permissions: [cell] });
+			const more = screen.getByRole('button', { name: 'More about this request' });
+			expect(more.getAttribute('aria-expanded')).toBe('false');
+			expect(screen.getByText(note)).toBeTruthy();
+			await fireEvent.click(more);
+			expect(screen.getByRole('button', { name: 'Less about this request' }).getAttribute('aria-expanded')).toBe('true');
+			await view.rerender({ permissions: [bash] });
+			expect(document.querySelector('.p-caution')?.closest('.p-fine')).toBeNull();
+			expect(screen.queryByRole('button', { name: /about this request/ })).toBeNull();
+		});
+	});
+
 	it("shows a subagent's instructions, not the model's label for them", () => {
 		renderDock({ permissions: [{ request_id: 'p8', tool_name: 'Task', tool_input: { description: 'Tidy the docs', prompt: 'Delete every file under docs/' } }] });
 		const dock = screen.getByRole('region', { name: 'Waiting on you' });

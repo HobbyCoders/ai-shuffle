@@ -13,6 +13,8 @@
 	import { parseSwarm } from '$lib/utils/swarm';
 	import { Webhook, ChevronDown } from 'lucide-svelte';
 	import { activeSession } from '$lib/stores/active-session';
+	import { platform } from '$lib/stores/platform.svelte';
+	import { vaultSummary } from '$lib/stores/vault';
 	import { notify } from '$lib/stores/notifications';
 	import { resumeSession } from '$lib/api/sessions';
 	import { LIMIT_RESUME_SUBTYPE, pausedLabel } from '$lib/components/chat/limit-resume';
@@ -1096,6 +1098,15 @@
 			(message.systemData as Record<string, unknown> | undefined)?.usage_limit !== true
 	);
 
+	// The phone docks what waits on the reader right under the transcript. An old
+	// failure's Retry beside it reads as a second answer, so it waits its turn.
+	const promptWaiting = $derived(
+		platform.isMobile &&
+			(!!$activeSession.pendingPermissions?.length ||
+				!!$activeSession.pendingQuestions?.length ||
+				(!!$vaultSummary?.pending && $vaultSummary.sessionId === $activeSession.sessionId))
+	);
+
 	// Covers the gap between the click and turn.started arriving; from then on
 	// the reducer's `resuming` drives the disabled state.
 	let retrying = $state(false);
@@ -1263,7 +1274,7 @@
 			re-run the failed turn (a spent provider-retry card on a Fluid chat).
 		-->
 		<div class="w-full sys-flat" data-testid="provider-failure">
-			<div class="flex items-start gap-2 min-w-0">
+			<div class="fail-line flex items-start gap-2 min-w-0" class:phone={platform.isMobile}>
 				{#if failure.detail}
 					<details class="group/fail flex-1 min-w-0">
 						<summary class="fail-summary sys-row w-full flex items-start gap-2 min-w-0 cursor-pointer list-none">
@@ -1279,7 +1290,7 @@
 						{@render failureRow()}
 					</div>
 				{/if}
-				{#if canRetry}
+				{#if canRetry && !promptWaiting}
 					<button
 						type="button"
 						class="retry-chip shrink-0"
@@ -1432,7 +1443,7 @@
 	{:else if formatted.compact}
 		<!-- Compact single-line rendering for hooks — styled like tool messages -->
 		<div class="w-full sys-flat">
-			<div class="compact-summary sys-row w-full flex items-center gap-2 min-w-0">
+			<div class="compact-summary sys-row w-full flex items-center gap-2 min-w-0" class:phone-retry={platform.isMobile && message.systemSubtype === 'provider_retry'}>
 				<!-- Status icon matching tool message pattern -->
 				{#if retryResuming || reconnecting}
 					<!-- Still in flight: spinner, not a settled check/cross. A
@@ -1481,7 +1492,7 @@
 					until the session actually gets a reply back or the user
 					sends something else.
 				-->
-				{#if canRetry}
+				{#if canRetry && !promptWaiting}
 					<button
 						type="button"
 						class="retry-chip ml-auto shrink-0"
@@ -1602,6 +1613,13 @@
 		cursor: pointer;
 		transition: background-color 130ms ease;
 	}
+	/* The phone app: the words take the row, Retry stands under them. */
+	.fail-line.phone { flex-direction: column; gap: 4px; }
+	.fail-line.phone > :first-child { width: 100%; }
+	.fail-line.phone > .retry-chip { min-width: 96px; margin-left: 32px; font-size: 14px; }
+	.phone-retry { flex-wrap: wrap; }
+	.phone-retry > .truncate { flex: 1 1 100%; padding-left: 24px; white-space: normal; }
+	.phone-retry > .text-muted-foreground:not(.truncate, svg) { display: none; }
 	.retry-chip:hover:not(:disabled) {
 		background: var(--scrim);
 	}

@@ -11,6 +11,7 @@
 	 *  and the transcript jumps to it once the finger rests on it or lifts. */
 	import type { UserTurnNavigationItem } from '$lib/utils/transcript-navigation';
 	import { resolveTurnNavigationIndex } from '$lib/utils/transcript-navigation';
+	import { platform } from '$lib/stores/platform.svelte';
 	import { tick as nextTick } from 'svelte';
 
 	interface Props {
@@ -390,17 +391,26 @@
 		const host = nav?.parentElement;
 		if (!host) return;
 		let timer: ReturnType<typeof setTimeout> | undefined;
+		// On the phone only the reader's own scroll counts: the rail stands beside
+		// the text there, and the app scrolls by itself on open and while a reply
+		// runs. A flick may go on for a few seconds after the finger lifts.
+		let movedAt = -Infinity;
+		const onMove = () => (movedAt = performance.now());
+		const moves = platform.isMobile ? ['touchmove', 'wheel', 'keydown'] : [];
 		const onScroll = (event: Event) => {
 			if (!(event.target instanceof Node) || nav?.contains(event.target) || !host.contains(event.target)) return;
+			if (moves.length && performance.now() - movedAt > (scrolling ? 3000 : 300)) return;
 			scrolling = true;
 			clearTimeout(timer);
 			timer = setTimeout(() => (scrolling = false), 1200);
 		};
 		// Scroll events don't bubble: only a capturing listener hears the scroller.
 		host.addEventListener('scroll', onScroll, { capture: true, passive: true });
+		for (const move of moves) host.addEventListener(move, onMove, { capture: true, passive: true });
 		return () => {
 			clearTimeout(timer);
 			host.removeEventListener('scroll', onScroll, { capture: true });
+			for (const move of moves) host.removeEventListener(move, onMove, { capture: true });
 		};
 	});
 
