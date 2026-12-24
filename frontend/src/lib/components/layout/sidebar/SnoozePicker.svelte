@@ -116,7 +116,11 @@
 		text-align: left;
 		cursor: pointer;
 	}
-	.phone .preset { height: 44px; font-size: 14.5px; }
+	.phone h4 { margin: 0 8px 1px; font-weight: 500; }
+	.phone .preset { height: 48px; padding: 0 14px; border-radius: 0; font-size: 15px; }
+	.phone .preset + .preset { border-top: 1px solid var(--border); }
+	.phone .preset:active { background: var(--muted); }
+	.phone .presets { overflow: hidden; gap: 0; border: 1px solid var(--border); border-radius: calc(var(--radius) * 1.15); background: var(--card); }
 	.preset:hover { background: var(--row-hover); }
 	.preset:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 	/* Each choice stays on one line in the narrowest sidebar: the time keeps
@@ -159,7 +163,9 @@
 		font-size: 12.5px;
 		color-scheme: light dark;
 	}
-	.phone input { height: 40px; font-size: 16px; }
+	.phone .custom { gap: 6px; margin-top: 10px; padding: 0; border-top: 0; }
+	.phone label { padding: 0 8px; font-size: 13px; }
+	.phone input { height: 44px; padding: 0 12px; font-size: 16px; }
 	input:focus-visible { outline: 2px solid var(--ring); outline-offset: -1px; }
 	input[aria-invalid='true'] { border-color: var(--destructive); }
 	.go {
@@ -175,7 +181,7 @@
 		font-weight: 600;
 		cursor: pointer;
 	}
-	.phone .go { height: 40px; font-size: 14px; }
+	.phone .go { align-self: stretch; height: 44px; font-size: 15px; }
 	.go:hover { background: var(--action-hover); }
 	.go:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 	.err { min-height: 16px; margin: 0; font-size: 12px; color: var(--destructive); }

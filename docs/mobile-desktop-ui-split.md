@@ -409,6 +409,9 @@ gesture, mobile CSS) lives in `mobile/src/shell/*.test.ts`, calls
 | Top bar | StudioTopBar in the main panel | StudioTopBar | AppTopBar (compact bar + drawer) |
 | Sidebar | Docked, resizable, collapse persisted | Overlay, starts collapsed, not persisted | Drawer inside AppTopBar |
 | Dismiss | Toggle in StudioTopBar | Scrim click or any navigation | Drawer close |
+| Places | Icon rail, Settings at its foot | Same | Chats, the first three shown places and More; an untouched rail starts as Projects, Agents, Settings (`phoneWorkspacePrefs`) |
+| Chat rows | State column, clock on line one | Same | No column: title, then state, facts, clock and provider on line two |
+| More, Filter, Snooze, Notifications | Popovers | Same | `PhoneSheet` |
 
 ## Running each
 

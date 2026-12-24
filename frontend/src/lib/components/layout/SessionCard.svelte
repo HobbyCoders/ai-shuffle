@@ -26,6 +26,10 @@
 	 * The Settled lane is the same row, quieter: no word for how it ended, and
 	 * colour only on the PR.
 	 *
+	 * The phone app draws the same facts without the column, so no idle row
+	 * starts with a hole: line one is the title alone, and line two holds the
+	 * state mark, the state word, the facts, the clock and the provider.
+	 *
 	 * The state word and line two are hidden from screen readers; `.details` says
 	 * them once, in order, with the several-PR chip speaking for itself. The row's
 	 * hover tip sits on `.body`, not on the button, so it is not read out again as
@@ -206,6 +210,7 @@
 		tabStop
 	}: Props = $props();
 
+	const phone = $derived(platform.isMobile);
 	const roving = $derived(tabStop !== undefined);
 	/** The row's inner control holding focus in a roving list ('pr' or an
 	 *  action). While it does, it is the list's one Tab stop, so Shift+Tab
@@ -447,11 +452,15 @@
 	// A row whose checkout was never read has an empty column, not a clean tree:
 	// "no data" must not hover as "No changes".
 	const leadTip = $derived(runtimeMark ? (said?.word ?? statusWord) : stage === 'clean' && !gitFacts ? null : stageTip);
+	/** The state column has something to draw. */
+	const marked = $derived(runtimeMark || (stage !== 'clean' && stage !== 'none'));
 	// A runtime mark says nothing about the branch, so it takes no git colour.
 	const leadTone = $derived(queued ? 'live' : offline || stopped ? 'muted' : stageTone);
 	// A running chat always has a clock. One at rest has an age once the row
 	// carries a time at all.
 	const showTimer = $derived(clockRuns || lastActivity > 0);
+
+	const hasRest = $derived(!!(diff || progressWord || snoozeText || whereText || workedText));
 
 	// Read with the sidebar's clock, so a row whose snooze has run out already
 	// offers the Active actions.
@@ -861,7 +870,7 @@
 	data-session-card={session.id}
 	data-status={status}
 	class="scard-frame"
-	class:phone={platform.isMobile}
+	class:phone
 	class:compact
 	class:active
 	class:selected={selecting && selected}
@@ -913,31 +922,7 @@
 		onkeydown={handleCardKeydown}
 		style:transform={innerTransform}
 	>
-		{#snippet multiPrChip()}
-			<!-- The one control for the PR list: pointer, keyboard and
-			     screen readers all use the chip itself. -->
-			<button
-				bind:this={prChipRef}
-				type="button"
-				class="st pr pr-chip multi"
-				class:open={prListOpen}
-				title={`${prText} — show the list`}
-				aria-label={prListLabel}
-				aria-haspopup="dialog"
-				aria-expanded={prListOpen}
-				tabindex={innerTabIndex}
-				{...controlFocus('pr')}
-				onclick={togglePrList}
-			>{#each prSummary?.parts ?? [] as part, i (part.state)}{#if i > 0}<span class="sep">{' · '}</span>{/if}<span class:green={part.state === 'open'} class:purple={part.state === 'merged'} class:muted={part.state === 'closed'}>{part.text}</span>{/each}</button>
-		{/snippet}
-
-		<!-- The state column. Every row has one, the same width in every lane, so
-		     the eye runs straight down it. `.details` says all of this in words. -->
-		{#if selecting}
-			<span class="check" aria-hidden="true">
-				{#if selected}<Check size={12} strokeWidth={3} />{/if}
-			</span>
-		{:else}
+		{#snippet stateMark()}
 			<span class="lead {leadTone}" aria-hidden="true" title={leadTip}>
 				{#if status === 'working'}
 					<span class="pip" class:compacting></span>
@@ -968,16 +953,45 @@
 				{/if}
 				<!-- An idle row draws nothing but keeps the column. -->
 			</span>
+		{/snippet}
+
+		{#snippet multiPrChip()}
+			<!-- The one control for the PR list: pointer, keyboard and
+			     screen readers all use the chip itself. -->
+			<button
+				bind:this={prChipRef}
+				type="button"
+				class="st pr pr-chip multi"
+				class:open={prListOpen}
+				title={`${prText} — show the list`}
+				aria-label={prListLabel}
+				aria-haspopup="dialog"
+				aria-expanded={prListOpen}
+				tabindex={innerTabIndex}
+				{...controlFocus('pr')}
+				onclick={togglePrList}
+			>{#each prSummary?.parts ?? [] as part, i (part.state)}{#if i > 0}<span class="sep">{' · '}</span>{/if}<span class:green={part.state === 'open'} class:purple={part.state === 'merged'} class:muted={part.state === 'closed'}>{part.text}</span>{/each}</button>
+		{/snippet}
+
+		<!-- The state column. Every row has one, the same width in every lane, so
+		     the eye runs straight down it. `.details` says all of this in words. -->
+		{#if selecting}
+			<span class="check" aria-hidden="true">
+				{#if selected}<Check size={12} strokeWidth={3} />{/if}
+			</span>
+		{:else if !phone}
+			{@render stateMark()}
 		{/if}
 
 		<span class="body" title={rowTip}>
 			<span class="l1">
 				<span class="title">{title}</span>
-				{#if showTimer}<span class="timer" title={timerTitle}>{timer}</span>{/if}
+				{#if showTimer && !phone}<span class="timer" title={timerTitle}>{timer}</span>{/if}
 			</span>
 
 			<!-- Always here, so a row keeps its height through every state. -->
 			<span class="l2">
+				{#if phone && marked}{@render stateMark()}{/if}
 				<!-- First, and never dropped: what the chat is doing or how it ended. -->
 				{#if said}
 					<span class="st state {said.tone}" aria-hidden="true">{said.word}</span>
@@ -990,21 +1004,27 @@
 					{/if}
 				{/if}
 				<!-- Whatever no longer fits drops whole, last first (see .rest). -->
-				<span class="rest">
-					{#if diff}
-						<span class="diff" aria-hidden="true"><span class="p">{diff.plus}</span> <span class="m">{diff.minus}</span></span>
-					{:else if progressWord}
-						<span class="st progress" class:uncommitted={!compact && stage === 'dirty'} aria-hidden="true">{progressWord}</span>
-					{/if}
-					{#if snoozeText}
-						<span class="snooze-until" aria-hidden="true"><AlarmClock size={11} strokeWidth={MARK_STROKE} />{snoozeText}</span>
-					{/if}
-					{#if whereText}
-						<span class="where" aria-hidden="true">{whereText}</span>
-					{:else if workedText}
-						<span class="where" aria-hidden="true">{workedText}</span>
-					{/if}
-				</span>
+				{#if !phone || hasRest}
+					<span class="rest">
+						{#if diff}
+							<span class="diff" aria-hidden="true"><span class="p">{diff.plus}</span> <span class="m">{diff.minus}</span></span>
+						{:else if progressWord}
+							<span class="st progress" class:uncommitted={!compact && stage === 'dirty'} aria-hidden="true">{progressWord}</span>
+						{/if}
+						{#if snoozeText}
+							<span class="snooze-until" aria-hidden="true"><AlarmClock size={11} strokeWidth={MARK_STROKE} />{snoozeText}</span>
+						{/if}
+						{#if whereText}
+							<span class="where" aria-hidden="true" style:--where-w={phone ? `${whereText.length}ch` : undefined}>{whereText}</span>
+						{:else if workedText}
+							<span class="where" aria-hidden="true">{workedText}</span>
+						{/if}
+						<!-- The clock's dot: last here, so it drops with the fact before it. -->
+						{#if phone && showTimer && !snoozeText}<span class="dot" aria-hidden="true">·</span>{/if}
+					</span>
+				{/if}
+				<!-- A snoozed row's wake time takes the clock's place. -->
+				{#if phone && showTimer && !snoozeText}<span class="timer" title={timerTitle}>{timer}</span>{/if}
 				{#if providerBadge || remote}
 					<span class="row-marks">
 						<!-- Another worker's chat names it: with several machines, which
@@ -1013,7 +1033,7 @@
 							<span class="worker" aria-hidden="true" title={`On ${device}`}>{device}</span>
 						{/if}
 						{#if providerBadge}
-							<span role="img" aria-label={`Provider: ${providerBadge.name}`} title={providerBadge.name}><ProviderGlyph kind={providerBadge.kind} size={12} /></span>
+							<span role="img" aria-label={`Provider: ${providerBadge.name}`} title={providerBadge.name}><ProviderGlyph kind={providerBadge.kind} size={phone ? 14 : 12} /></span>
 						{/if}
 					</span>
 				{/if}
@@ -1446,21 +1466,54 @@
 	.pr-chip.multi:hover > span:not(.sep),
 	.pr-chip.multi.open > span:not(.sep) { text-decoration: underline dotted; text-underline-offset: 2px; }
 
-	/* Phone: larger type and row for thumbs at arm's length, same anatomy. */
-	.scard-frame.phone .scard {
-		column-gap: 8px;
-		padding: 8px 12px 8px 10px;
-		--line-1: 22px;
-		--line-2: 19px;
-	}
+	/* Phone: no state column, larger type. One height in every lane:
+	   7 + 21 + 18 + 6 = 52. */
+	.scard-frame.phone .scard,
 	.scard-frame.phone .scard.compact {
-		padding: 6px 12px 6px 10px;
+		grid-template-columns: minmax(0, 1fr);
+		column-gap: 10px;
+		padding: 7px 12px 6px;
 		--line-1: 21px;
 		--line-2: 18px;
 	}
-	.scard-frame.phone .title { font-size: 14.5px; }
-	.scard-frame.phone .scard.compact .title { font-size: 14px; }
+	.scard-frame.phone .scard:has(> .check) { grid-template-columns: 22px minmax(0, 1fr); }
+	.scard-frame.phone .check { width: 22px; height: 22px; margin-top: 8px; }
+	.scard-frame.phone .title,
+	.scard-frame.phone .scard.compact .title { font-size: 15px; }
+	/* The chat on screen: a tone that reads in light too, where the list's own
+	   selected tone is only a shade off the panel. */
+	.scard-frame.phone .scard.active,
+	.scard-frame.phone:hover .scard.active,
+	.scard-frame.phone.pressing .scard { background: var(--rail-selected); }
+	.scard-frame.phone.selected .scard,
+	.scard-frame.phone.selected:hover .scard { background: color-mix(in oklab, var(--primary) 14%, var(--sidebar)); }
+
+	.scard-frame.phone :is(.l2, .rest) { column-gap: 5px; }
 	.scard-frame.phone .l2 { font-size: 13px; }
+	.scard-frame.phone .l2 > .lead { flex: none; width: 14px; height: var(--line-2); }
+	.scard-frame.phone .rest { flex: 0 1 auto; }
+	.scard-frame.phone .rest::before { margin-right: -5px; }
+	/* As wide as its text, down to a stump that still reads. */
+	.scard-frame.phone .where { min-width: min(40px, var(--where-w, 40px)); }
+	.scard-frame.phone .timer { margin-left: 0; font-size: inherit; }
+	.scard-frame.phone .row-marks { margin-left: auto; padding-left: 4px; }
+	/* A dot between facts, drawn by the later one so a dropped fact takes it along. */
+	.scard-frame.phone .dot { flex: none; color: var(--subtle-foreground); }
+	.scard-frame.phone .st + .st.pr::before,
+	.scard-frame.phone .st + .rest > :global(:first-child)::before,
+	.scard-frame.phone .rest > :global(* + *:not(.dot))::before,
+	.scard-frame.phone .st + .timer::before {
+		content: '·';
+		margin-right: 5px;
+		color: var(--subtle-foreground);
+		font-weight: 400;
+	}
+	/* --warning is a mark's colour; as 13px words it needs more ink. */
+	.scard-frame.phone .st.state.warn,
+	.scard-frame.phone .st.progress.uncommitted { color: color-mix(in oklab, var(--warning) 62%, var(--foreground)); }
+	/* Line two over the open or selected row's tone needs more ink too. */
+	.scard-frame.phone:is(.selected, :has(.scard.active)) :is(.l2, .timer, .dot, .row-marks) { color: color-mix(in oklab, var(--subtle-foreground) 60%, var(--foreground)); }
+	.scard-frame.phone:is(.selected, :has(.scard.active)) .st.state.danger { color: color-mix(in oklab, var(--destructive) 65%, var(--foreground)); }
 
 	/* ── Hover actions (pointer that hovers) ───────────────────────────── */
 	.hover-acts {

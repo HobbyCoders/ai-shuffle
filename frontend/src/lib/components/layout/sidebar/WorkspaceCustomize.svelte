@@ -1,6 +1,6 @@
 <script lang="ts">
 	/**
-	 * WorkspaceCustomize — "Customize the rail".
+	 * WorkspaceCustomize — "Customize the rail", or "Customize tabs" on the phone.
 	 *
 	 * Lists every destination the current role may open, each with a checkbox
 	 * (on the rail, or waiting under More) and a drag handle. New and Settings
@@ -8,7 +8,9 @@
 	 * make the dialog disagree with the rail it describes.
 	 *
 	 * On the phone it is a full page that slides in over the panel, with a
-	 * Back button. On desktop it is a dialog over a dimmed veil inside the
+	 * Back button. The first few checked places have a tab (`tabSeats`) and say
+	 * so. Settings is an ordinary row there, except that it stays checked: it
+	 * can move to More but never out of reach. On desktop it is a dialog over a dimmed veil inside the
 	 * sidebar plane, so it never covers the chat.
 	 *
 	 * REORDERING has two paths. Dragging a handle (mouse or touch) moves the
@@ -19,10 +21,12 @@
 	 * moved handle is focused again afterwards (the browser drops focus from
 	 * a node it re-inserts).
 	 */
-	import { tick } from 'svelte';
-	import { ChevronLeft, Check, GripVertical, Settings, SquarePen } from 'lucide-svelte';
+	import { onMount, tick } from 'svelte';
+	import { ChevronLeft, Check, GripVertical, MessagesSquare, Settings, SquarePen } from 'lucide-svelte';
+	import { overlayEntry } from '$lib/navigation/app-history.svelte';
 	import {
 		orderedWorkspaceItems,
+		phoneWorkspacePrefs,
 		sidebarWorkspace,
 		workspacePrefs,
 		type WorkspaceItemId
@@ -31,18 +35,38 @@
 	import { focusTrap } from '$lib/components/ui/focus-trap';
 
 	interface Props {
-		/** Destinations the current role may open (Settings excluded). */
+		/** Destinations the current role may open (Settings among them on the phone only). */
 		items: WorkspaceNavItem[];
 		/** Show the pinned Settings row (admins). */
 		showSettings?: boolean;
 		phone: boolean;
+		/** Phone: how many places get a tab. */
+		tabSeats?: number;
 		onClose: () => void;
 	}
 
-	let { items, showSettings = false, phone, onClose }: Props = $props();
+	let { items, showSettings = false, phone, tabSeats = 0, onClose }: Props = $props();
 
-	const ordered = $derived(orderedWorkspaceItems(items, $workspacePrefs));
-	const shown = $derived(new Set($workspacePrefs.shown));
+	const heading = $derived(phone ? 'Customize tabs' : 'Customize the rail');
+	const prefs = $derived(phone ? phoneWorkspacePrefs($workspacePrefs) : $workspacePrefs);
+	const ordered = $derived(orderedWorkspaceItems(items, prefs));
+	const shown = $derived(new Set(prefs.shown));
+
+	// Android Back leaves this page, not the drawer under it. The entry waits a
+	// tick: the More sheet that opened the page is popping its own.
+	onMount(() => {
+		if (!phone) return;
+		const entry = overlayEntry('drawerCustomize', () => onClose());
+		let gone = false;
+		void tick().then(() => {
+			if (!gone) entry.opened();
+		});
+		return () => {
+			gone = true;
+			entry.dismissed();
+			entry.release();
+		};
+	});
 	const onRail = $derived(ordered.filter((item) => shown.has(item.id)).length);
 
 	/** While a handle is held: the row order being previewed. */
@@ -53,6 +77,8 @@
 		const byId = new Map(ordered.map((item) => [item.id, item]));
 		return draft.map((id) => byId.get(id)).filter((item): item is WorkspaceNavItem => !!item);
 	});
+
+	const tabbed = $derived(new Set(rows.filter((item) => shown.has(item.id)).slice(0, tabSeats).map((item) => item.id)));
 
 	let listRef = $state<HTMLDivElement | null>(null);
 
@@ -124,30 +150,31 @@
 
 <!-- Focus starts on Done and Tab stays inside, so Tab and Escape act on the
      dialog, not on the rail behind the veil; closing gives focus back. -->
-<div class="cust" class:phone role="dialog" aria-modal="true" aria-label="Customize the rail" tabindex="-1" use:focusTrap={{ initial: '.done' }}>
+<div class="cust" class:phone role="dialog" aria-modal="true" aria-label={heading} tabindex="-1" use:focusTrap={{ initial: '.done' }}>
 	<div class="cust-head">
 		{#if phone}
 			<button class="back" type="button" aria-label="Back" onclick={onClose}>
 				<ChevronLeft size={20} strokeWidth={1.85} />
 			</button>
 		{/if}
-		<b>Customize the rail</b>
+		<b>{heading}</b>
 		<button class="done" type="button" onclick={onClose}>Done</button>
 	</div>
-	<p class="cust-hint">Checked items sit on the rail. The rest wait under More. Drag a handle to reorder.</p>
+	<p class="cust-hint">{phone ? `The first ${tabSeats} checked places sit next to Chats. The rest wait under More. Drag a handle to reorder.` : 'Checked items sit on the rail. The rest wait under More. Drag a handle to reorder.'}</p>
 
 	<div class="cust-list" class:reordering={!!liftId}>
-		<div class="cust-label">On the rail <span>{onRail} of {ordered.length}</span></div>
+		{#if !phone}<div class="cust-label">On the rail <span>{onRail} of {ordered.length}</span></div>{/if}
 		<div class="crow2 pinned">
 			<span class="ckb on" aria-hidden="true"><Check size={phone ? 14 : 11} strokeWidth={3} /></span>
-			<SquarePen size={phone ? 18 : 15} strokeWidth={1.85} />
-			<span class="cl">New</span>
+			{#if phone}<MessagesSquare size={18} strokeWidth={1.85} />{:else}<SquarePen size={15} strokeWidth={1.85} />{/if}
+			<span class="cl">{phone ? 'Chats' : 'New'}</span>
 			<span class="lock">Always first</span>
 		</div>
 
 		<div bind:this={listRef}>
 			{#each rows as item (item.id)}
 				{@const on = shown.has(item.id)}
+				{@const locked = item.id === 'settings'}
 				<div class="crow2" class:off={!on} class:lift={liftId === item.id} data-cid={item.id}>
 					<button
 						class="ckb"
@@ -155,13 +182,15 @@
 						type="button"
 						role="checkbox"
 						aria-checked={on}
-						aria-label={on ? `Move ${item.label} to More` : `Show ${item.label} on the rail`}
+						disabled={locked}
+						aria-label={on ? `Move ${item.label} to More` : `Show ${item.label} ${phone ? 'in the tabs' : 'on the rail'}`}
 						onclick={() => sidebarWorkspace.toggle(item.id)}
 					>
 						<Check size={phone ? 14 : 11} strokeWidth={3} />
 					</button>
 					<item.icon size={phone ? 18 : 15} strokeWidth={1.85} />
 					<span class="cl">{item.label}</span>
+					{#if tabbed.has(item.id)}<span class="lock">Tab</span>{/if}
 					<button
 						class="grip"
 						type="button"
@@ -232,7 +261,7 @@
 		letter-spacing: -0.01em;
 		color: var(--foreground);
 	}
-	.phone .cust-head b { padding-left: 0; font-size: 15px; }
+	.phone .cust-head b { padding-left: 0; font-size: 17px; }
 	.back {
 		width: 44px;
 		height: 44px;
@@ -258,7 +287,7 @@
 		font-weight: 600;
 		cursor: pointer;
 	}
-	.phone .done { padding: 8px 10px; font-size: 14px; }
+	.phone .done { min-width: 44px; min-height: 44px; padding: 0 12px; font-size: 15px; }
 	.done:hover { background: color-mix(in oklch, var(--primary) 14%, transparent); }
 
 	.cust-hint {
@@ -331,7 +360,10 @@
 		cursor: pointer;
 		transition: background-color 0.13s ease, border-color 0.13s ease;
 	}
-	.phone .ckb { width: 22px; height: 22px; border-width: 1.5px; border-radius: 7px; }
+	.phone .ckb { position: relative; width: 22px; height: 22px; border-width: 1.5px; border-radius: 7px; }
+	/* Drawn at 22px, reachable at 44px. */
+	.phone .ckb::after { content: ''; position: absolute; inset: -12px; }
+	.ckb:disabled { opacity: 0.45; cursor: default; }
 	.ckb :global(svg) { opacity: 0; }
 	.ckb.on { background: var(--primary); border-color: var(--primary); }
 	.ckb.on :global(svg) { opacity: 1; }

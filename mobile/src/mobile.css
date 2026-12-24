@@ -37,33 +37,9 @@ html:root[data-platform='mobile'] .file-autocomplete-panel {
 
 /* ── frontend/src/lib/components/NotificationCenter.svelte ─────────────────── */
 
-/* Mobile shell: the header reflows and an absolutely-positioned panel anchored
-   to this button would clip. Pin it as a fixed near-full-width panel below the
-   header. */
-html:root[data-platform='mobile'] {
-	.notif-btn {
-		width: 36px;
-		height: 36px;
-	}
-
-	/* Drawn at 36px, reachable at 44px. */
-	.notif-btn::after {
-		content: '';
-		position: absolute;
-		inset: -4px;
-	}
-
-	.notif-panel {
-		position: fixed;
-		top: 58px;
-		left: 8px;
-		right: 8px;
-		width: auto;
-		max-width: none;
-		max-height: calc(100vh - 120px);
-		z-index: 200;
-	}
-}
+/* A full tap target; the history itself opens in a PhoneSheet. */
+html:root[data-platform='mobile'] .notif-btn { width: 44px; height: 44px; }
+html:root[data-platform='mobile'] .notif-badge { top: 3px; right: 3px; }
 
 /* ── frontend/src/lib/components/autocomplete/autocomplete-design-system.css ─── */
 

@@ -14,6 +14,7 @@
 	 *   the bell, over the list column and canvas. Header instances stay
 	 *   right-anchored under their button.
 	 * - Outside-click + Escape to close.
+	 * - Phone app: the history is a PhoneSheet instead of a panel.
 	 */
 	import { onDestroy, tick } from 'svelte';
 	import {
@@ -26,11 +27,14 @@
 		Trash2,
 		X
 	} from 'lucide-svelte';
+	import PhoneSheet from '$lib/components/ui/PhoneSheet.svelte';
+	import { platform } from '$lib/stores/platform.svelte';
 	import {
 		notify,
 		notificationHistory,
 		unreadCount,
 		type AppNotification,
+		type NotificationAction,
 		type NotificationSeverity
 	} from '$lib/stores/notifications';
 	import { openHeaderDropdown, toggleDropdown, closeDropdown } from '$lib/stores/header-dropdowns';
@@ -42,6 +46,7 @@
 	}
 	let { rail = false }: Props = $props();
 
+	const phone = $derived(platform.isMobile);
 	const unread = $derived($unreadCount);
 	const dropdownId = 'notifications';
 	const showPanel = $derived($openHeaderDropdown === dropdownId);
@@ -218,12 +223,12 @@
 	}
 
 	function handleClickOutside(e: MouseEvent) {
-		if (!showPanel) return;
+		if (!showPanel || phone) return;
 		if (rootRef && !rootRef.contains(e.target as Node)) closeDropdown(dropdownId);
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
-		if (e.key !== 'Escape' || !showPanel) return;
+		if (e.key !== 'Escape' || !showPanel || phone) return;
 		e.preventDefault();
 		// Hand focus back to the bell rather than dropping it on <body>.
 		const focusWasInside = !!rootRef?.contains(document.activeElement);
@@ -241,6 +246,12 @@
 			window.dispatchEvent(new CustomEvent('open-session', { detail: { sessionId: n.session_id } }));
 			closeDropdown(dropdownId);
 		}
+	}
+
+	/** The sheet leaves first: an action opens a dialog or a chat. */
+	function runFromSheet(action: NotificationAction) {
+		closeDropdown(dropdownId);
+		action.onClick();
 	}
 
 	function relativeTime(ms: number): string {
@@ -280,7 +291,37 @@
 		{/if}
 	</button>
 
-	{#if showPanel}
+	{#if phone}
+		<PhoneSheet open={showPanel} title="Notifications" marker="drawerNotifications" onClose={() => closeDropdown(dropdownId)}>
+			<div class="ph-list" tabindex="-1" bind:this={panelRef}>
+				{#each history as n (n.id)}
+					{@const Icon = ICONS[n.severity]}
+					<div class="notif-item ph-item sev-{n.severity}" data-notif-id={n.id}>
+						<button type="button" class="item-main ph-main" onclick={() => onItemClick(n)}>
+							<span class="ph-meta"><span class="item-icon" role="img" aria-label={SEVERITY_LABELS[n.severity]}><Icon size={16} strokeWidth={1.75} aria-hidden="true" /></span><span class="item-time">{relativeTime(n.created_at)}</span></span>
+							{#if n.title}<span class="ph-title">{n.title}</span>{/if}
+							<span class="ph-message">{n.message}</span>
+						</button>
+						<button type="button" class="phone-sheet-btn item-dismiss" aria-label="Dismiss notification" onclick={() => void dismissRow(n.id)}><X size={18} strokeWidth={1.8} aria-hidden="true" /></button>
+						{#if n.action || n.secondaryAction}
+							<div class="ph-actions">
+								{#each [n.action, n.secondaryAction] as act, i (i)}
+									{#if act}
+										<button type="button" class="ph-action" class:secondary={i === 1} onclick={() => runFromSheet(act)}>{act.label}</button>
+									{/if}
+								{/each}
+							</div>
+						{/if}
+					</div>
+				{:else}
+					<div class="panel-empty"><Bell size={22} strokeWidth={1.25} aria-hidden="true" /><span>No notifications</span></div>
+				{/each}
+			</div>
+			{#if history.length > 0}
+				<button type="button" class="phone-sheet-row ph-clear" title="Clear all" onclick={async () => { notify.clearAll(); await tick(); panelRef?.focus(); }}><Trash2 size={18} strokeWidth={1.75} aria-hidden="true" />Clear</button>
+			{/if}
+		</PhoneSheet>
+	{:else if showPanel}
 		{#if rail && coversPage}
 			<!-- Dims the page the panel sits on; a click here closes like any outside click. -->
 			<button type="button" class="notif-scrim" tabindex="-1" aria-label="Close notifications" data-testid="notif-scrim" onclick={() => closeDropdown(dropdownId)}></button>
@@ -786,6 +827,47 @@
 		outline: 2px solid var(--ring);
 		outline-offset: -2px;
 	}
+
+	/* ── Phone sheet ─────────────────────────────────────────────────────
+	   Portaled out of .notif-center: one card per notification, its message
+	   at full width and whole, its actions under it. */
+	.ph-list { display: flex; flex-direction: column; gap: 10px; outline: none; }
+	.ph-item {
+		flex-wrap: wrap;
+		gap: 0;
+		padding: 0;
+		border: 1px solid var(--border);
+		border-radius: calc(var(--radius) * 1.15);
+		background: var(--card);
+	}
+	.ph-item:last-child { border-bottom: 1px solid var(--border); }
+	.ph-item:hover { background: var(--card); }
+	/* The whole card opens it; Dismiss lies over the corner its first line leaves free. */
+	.ph-main { flex: 1 1 100%; flex-direction: column; gap: 4px; min-height: 48px; padding: 0 14px 12px; }
+	.ph-meta { display: flex; align-items: center; gap: 8px; height: 40px; padding-right: 44px; }
+	.ph-meta .item-icon, .ph-meta .item-time { margin: 0; }
+	.ph-title { font-size: 15px; font-weight: 600; line-height: 20px; overflow-wrap: anywhere; }
+	.ph-message { font-size: 15px; line-height: 21px; color: var(--foreground); overflow-wrap: anywhere; }
+	.ph-item .item-dismiss { position: absolute; top: 0; right: 0; width: 44px; height: 44px; border-radius: 50%; opacity: 1; }
+	.ph-item .item-dismiss::after { content: none; }
+	.ph-actions { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: 8px; padding: 0 14px 14px; }
+	.ph-action {
+		flex: 1 1 auto;
+		min-height: 44px;
+		padding: 6px 14px;
+		border: 0;
+		border-radius: var(--radius-control);
+		background: color-mix(in oklch, var(--primary) 12%, transparent);
+		color: var(--primary);
+		font: inherit;
+		font-size: 14px;
+		font-weight: 600;
+		cursor: pointer;
+	}
+	.ph-action.secondary { background: transparent; box-shadow: inset 0 0 0 1px var(--border-strong); color: var(--foreground); }
+	.ph-action:active { background: var(--muted); }
+	.ph-action:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+	.ph-clear { justify-content: center; min-height: 44px; margin-top: 8px; color: var(--muted-foreground); }
 
 	@media (prefers-reduced-motion: reduce) {
 		.notif-btn {

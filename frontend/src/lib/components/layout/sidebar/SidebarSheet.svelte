@@ -12,9 +12,14 @@
 	 *
 	 * The sheet lives inside the sidebar plane rather than a portal, so it moves
 	 * with the mobile drawer and never covers the chat beside a docked sidebar.
+	 *
+	 * With a `marker`, the phone gets the phone app's own sheet (PhoneSheet)
+	 * instead. The web UI's narrow pages use the bottom sheet here too, so they
+	 * pass none.
 	 */
 	import { tick, type Snippet } from 'svelte';
 	import { X } from 'lucide-svelte';
+	import PhoneSheet from '$lib/components/ui/PhoneSheet.svelte';
 	import { moveSheetDrag, sheetDragDismisses, startSheetDrag, type SheetDrag } from '$lib/components/ui/sheet-drag';
 	import { anchoredPopover, type SheetAnchor } from './sheet-anchor';
 
@@ -22,6 +27,10 @@
 		open: boolean;
 		/** Accessible name of the sheet (dialog or menu). */
 		label: string;
+		/** PhoneSheet's history entry; its visible title (`label` when unset) and the line under it. */
+		marker?: string;
+		title?: string;
+		subtitle?: string;
 		role?: 'dialog' | 'menu';
 		/** True on the mobile shell: bottom sheet with a drag handle. */
 		phone: boolean;
@@ -33,8 +42,9 @@
 		children: Snippet;
 	}
 
-	let { open, label, role = 'dialog', phone, placement = 'popover', anchor = null, onClose, children }: Props = $props();
+	let { open, label, marker, title = label, subtitle, role = 'dialog', phone, placement = 'popover', anchor = null, onClose, children }: Props = $props();
 
+	const phoneSheet = $derived(phone && !!marker);
 	const anchored = $derived(!phone && placement === 'popover' && anchor ? anchoredPopover(anchor) : null);
 
 	let sheetRef = $state<HTMLDivElement | null>(null);
@@ -44,9 +54,9 @@
 	let returnFocus: HTMLElement | null = null;
 
 	// Focus moves into the sheet when it opens and back to the opener when it
-	// closes, so keyboard users never land behind the scrim.
+	// closes, so keyboard users never land behind the scrim. PhoneSheet does its own.
 	$effect(() => {
-		if (open) {
+		if (open && !phoneSheet) {
 			returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 			void tick().then(() => {
 				const first = sheetRef?.querySelector<HTMLElement>('button:not([disabled]):not(.sheet-close), [tabindex]:not([tabindex="-1"])');
@@ -96,6 +106,9 @@
 	}
 </script>
 
+{#if phoneSheet && marker}
+	<PhoneSheet {open} {title} {subtitle} {marker} {role} {onClose} {children} />
+{:else}
 <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
 <div class="sheet-scrim" class:open class:phone class:clear={!phone} onclick={onClose}></div>
 <div
@@ -128,6 +141,7 @@
 	{/if}
 	{@render children()}
 </div>
+{/if}
 
 <style>
 	.sheet-scrim {

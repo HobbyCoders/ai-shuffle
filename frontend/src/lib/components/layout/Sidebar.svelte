@@ -58,8 +58,8 @@
 	 * drag it with a mouse, hold then drag it on touch, or press Alt and an
 	 * arrow key. The order is kept with the account.
 	 *
-	 * Overlays (More, the filter, Customize) live inside the panel, so on the
-	 * phone they ride with the drawer and on desktop they never cover the chat.
+	 * Overlays (More, the filter, Customize) live inside the panel, so on
+	 * desktop they never cover the chat. On the phone they are bottom sheets.
 	 */
 	import { onDestroy, onMount, tick, untrack, type Snippet } from 'svelte';
 	import type { AnimationConfig } from 'svelte/animate';
@@ -87,6 +87,8 @@
 		GitPullRequest,
 		Settings,
 		BookOpen,
+		Ellipsis,
+		Plus,
 		SquareTerminal,
 		Megaphone
 	} from 'lucide-svelte';
@@ -118,7 +120,7 @@
 	import { terminalAccess } from '$lib/terminal/gating';
 	import { platform } from '$lib/stores/platform.svelte';
 	import { notify } from '$lib/stores/notifications';
-	import { splitWorkspaceItems, workspacePrefs } from '$lib/stores/sidebar-prefs.svelte';
+	import { phoneWorkspacePrefs, splitWorkspaceItems, workspacePrefs } from '$lib/stores/sidebar-prefs.svelte';
 	import NotificationCenter from '$lib/components/NotificationCenter.svelte';
 	import AwayAllChatsSwitch from './AwayAllChatsSwitch.svelte';
 	import DesktopUpdateButton from './sidebar/DesktopUpdateButton.svelte';
@@ -129,6 +131,7 @@
 	import PanelToggle from './view/PanelToggle.svelte';
 	import SidebarSheet from './sidebar/SidebarSheet.svelte';
 	import WorkspaceCustomize from './sidebar/WorkspaceCustomize.svelte';
+	import ChatActionsSheet from './sidebar/ChatActionsSheet.svelte';
 	import SnoozePicker from './sidebar/SnoozePicker.svelte';
 	import BroadcastDialog, { type BroadcastCandidate } from './sidebar/BroadcastDialog.svelte';
 	import { broadcastDialog, hostBroadcastDialog, openBroadcastDialog, closeBroadcastDialog } from '$lib/stores/broadcast-dialog.svelte';
@@ -142,6 +145,8 @@
 	import { ownerAgent } from '$lib/stores/agent.svelte';
 	import { rowKeyTarget } from './sidebar/row-keys';
 	import type { WorkspaceNavItem } from './sidebar/workspace-items';
+	import { overlayEntry } from '$lib/navigation/app-history.svelte';
+	import { buildWorkspacePickerItems, selectedPickerId } from './workspace-catalog';
 	import {
 		branchLabel,
 		deriveStatus,
@@ -711,15 +716,17 @@
 	/** Whether a project's fold hides its rows in a lane. A fold only bites
 	 *  under a header (see byProject): one shows whenever the list spans
 	 *  projects, and a lone named project keeps its header while folded. A
-	 *  lone "No project" group has none, so its saved fold is ignored. */
+	 *  lone "No project" group has none, so its saved fold is ignored, and
+	 *  the phone's Needs you has none either (see byProject). */
 	const projectFolded = (lane: string, key: string) =>
-		(spansProjects || key !== UNGROUPED_PROJECT) && !!collapsedGroups[projectFold(lane, key)];
+		!(phone && lane === 'needs') && (spansProjects || key !== UNGROUPED_PROJECT) && !!collapsedGroups[projectFold(lane, key)];
 	let hoveredRowId = $state<string | null>(null);
 	let focusedRowId = $state<string | null>(null);
 	/** Whether the focus that entered a row came from the keyboard. */
 	let rowFocusVisible = false;
-	/** Which overlay is up: the More menu, the filter, the snooze picker, or none. */
-	let sheet = $state<'more' | 'filter' | 'snooze' | null>(null);
+	/** Which overlay is up: the More menu, the filter, the snooze picker, the
+	 *  phone's sheet for the one selected chat, or none. */
+	let sheet = $state<'more' | 'filter' | 'snooze' | 'chat' | null>(null);
 	/** The row whose own Snooze button opened the picker: held while the
 	 *  picker is open, so Escape hands focus back to a button still there. */
 	let snoozePickerRow = $state<string | null>(null);
@@ -960,13 +967,13 @@
 	);
 	const split = $derived(splitWorkspaceItems(destinations, $workspacePrefs));
 	// The phone's tab row is the rail laid flat, with fewer seats: Chats is
-	// always first, then the rail's own destinations in the user's order, with
-	// Settings where the rail keeps it, at the foot. Whatever has no seat waits
-	// under More in that same order, ahead of what the user folded away.
-	const phoneRail = $derived(settingsItem ? [...split.shown, settingsItem] : split.shown);
-	const phoneTabs = $derived(phoneRail.slice(0, PHONE_TAB_SEATS));
-	const railItems = $derived(phone ? phoneTabs : split.shown);
-	const moreItems = $derived(phone ? [...phoneRail.slice(PHONE_TAB_SEATS), ...split.hidden] : split.hidden);
+	// always first, then the shown destinations in the user's order, Settings
+	// among them (see phoneWorkspacePrefs). Whatever has no seat waits under
+	// More in that same order, ahead of what the user folded away.
+	const phoneDestinations = $derived(settingsItem ? [...destinations, settingsItem] : destinations);
+	const phoneSplit = $derived(splitWorkspaceItems(phoneDestinations, phoneWorkspacePrefs($workspacePrefs)));
+	const railItems = $derived(phone ? phoneSplit.shown.slice(0, PHONE_TAB_SEATS) : split.shown);
+	const moreItems = $derived(phone ? [...phoneSplit.shown.slice(PHONE_TAB_SEATS), ...phoneSplit.hidden] : split.hidden);
 	const moreOn = $derived(moreItems.some((item) => item.on));
 	/** The chat list, and the chat or board it leads to, are what is on screen. */
 	const chatsOn = $derived(currentType === null || currentType === 'session' || currentType === 'board');
@@ -980,6 +987,30 @@
 	}
 	// One kind of session; the project is picked (or not) on the new screen.
 	const newLabel = 'New chat';
+
+	/** Leave what is open over the list, then start a chat. */
+	function startNew() {
+		sheet = null;
+		cancelSelection();
+		onNewSession();
+	}
+
+	// The phone's "+" on a project heading: a new chat already in that project,
+	// matched to the picker's own entry so both start the same chat. A project no
+	// online worker can start in has none.
+	const pickerItems = $derived(phone ? buildWorkspacePickerItems($projects, $clusterProjects) : []);
+	function newChatIn(group: ProjectGroup): (() => void) | null {
+		if (group.key === UNGROUPED_PROJECT) return startNew;
+		const localId = projectOptions.find((o) => o.id === group.key)?.ids[0] ?? null;
+		const sharedId = group.rows.find((r) => r.session.project_v2_id)?.session.project_v2_id ?? null;
+		const id = selectedPickerId(localId, sharedId, pickerItems);
+		const item = pickerItems.find((i) => i.id === id);
+		if (!item) return null;
+		return () => {
+			startNew();
+			activeSession.setProject(item.project, item.projectV2Id, { user: true });
+		};
+	}
 
 	let customizeOpen = $state(false);
 
@@ -1050,16 +1081,19 @@
 		return [...groups]
 			.map(([key, rows]) => ({
 				key,
-				label: projectNames.get(key) ?? (key === UNGROUPED_PROJECT ? 'No project' : projectLabel(rows[0].session)),
+				name: projectNames.get(key) ?? (key === UNGROUPED_PROJECT ? 'No project' : projectLabel(rows[0].session)),
 				rows
 			}))
 			// Two projects with the same name fall to their key, never to which row
 			// the lane happens to list first: that changes when a row leaves.
 			.sort((a, b) =>
 				Number(a.key === UNGROUPED_PROJECT) - Number(b.key === UNGROUPED_PROJECT) ||
-				byName.compare(a.label, b.label) ||
+				byName.compare(a.name, b.name) ||
 				(a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
-			);
+			)
+			// The phone's Needs you is a few rows to answer: each names its own
+			// project instead of standing under a 44px header.
+			.map(({ key, name, rows }) => ({ key, label: phone && lane === 'needs' ? null : name, rows }));
 	}
 	// A project header folds its rows away. Each lane keeps its own choice, so
 	// folding a project in Active never hides one of its chats waiting in Needs you.
@@ -1263,6 +1297,31 @@
 		selected = new Set();
 	}
 
+	/** The one chat selected, for the phone bar's overflow. */
+	const loneRow = $derived(selected.size === 1 ? (selectedRows[0] ?? null) : null);
+	const loneSession = $derived(loneRow?.session ?? null);
+
+	// Android Back ends a selection before it closes the drawer.
+	const selectionEntry = overlayEntry('drawerSelection', cancelSelection);
+	$effect(() => {
+		if (!phone || !selecting) return;
+		selectionEntry.opened();
+		return () => selectionEntry.dismissed();
+	});
+	onDestroy(() => selectionEntry.release());
+
+	// A chat opened from outside the list (a system notification) closes the
+	// drawer; the sheets stand over the page itself, so they go too.
+	$effect(() => {
+		if (!phone) return;
+		const leave = () => {
+			sheet = null;
+			customizeOpen = false;
+		};
+		window.addEventListener('open-session', leave);
+		return () => window.removeEventListener('open-session', leave);
+	});
+
 	function reportBulkFailure(failed: number, total: number) {
 		notify(
 			failed === total ? 'Failed to update the chats' : `Failed to update ${failed} of ${total} chats`,
@@ -1331,6 +1390,8 @@
 	// One picker for a row's Snooze button and the selection bar's.
 	let snoozeTargets = $state<string[]>([]);
 	let snoozeOpenedAt = $state(Date.now());
+	/** What the phone's sheet says it snoozes, kept while the sheet slides away. */
+	let snoozeSheet = $state({ count: 1, name: '' });
 	let snoozeAnchor = $state<SheetAnchor | null>(null);
 	/** The row whose own Snooze button opened the picker while focused. The
 	 *  picker hands focus back to that button, which a snooze removes. */
@@ -1350,6 +1411,7 @@
 		if (ids.length === 0) return;
 		snoozeTargets = ids;
 		snoozeOpenedAt = Date.now();
+		snoozeSheet = { count: ids.length, name: ids.length === 1 ? rows.find((r) => r.session.id === ids[0])?.session.title?.trim() || 'Untitled' : '' };
 		snoozeAnchor = fromRow && ids.length === 1 ? rowAnchor(ids[0]) : null;
 		snoozeFromRow = fromRow && ids.length === 1 && !!listRef?.contains(document.activeElement) ? ids[0] : null;
 		snoozePickerRow = fromRow && ids.length === 1 ? ids[0] : null;
@@ -1392,7 +1454,8 @@
 
 	// --- keyboard ------------------------------------------------------------
 	function handleWindowKeydown(e: KeyboardEvent) {
-		if (e.key !== 'Escape') return;
+		// A phone sheet, and a dialog asked from it, answer their own Escape.
+		if (e.key !== 'Escape' || (phone && (sheet || e.defaultPrevented))) return;
 		// Innermost first: one Escape closes one layer.
 		if (rowMove.id) rowMove.cancel();
 		else if (customizeOpen) customizeOpen = false;
@@ -1486,21 +1549,19 @@
 		{@const folded = !!group.label && !!collapsedGroups[fold]}
 		<div class="proj-group" animate:slideGroup>
 			{#if group.label}
-				<button
-					class="proj-head"
-					class:closed={folded}
-					title={group.label}
-					aria-expanded={!folded}
-					onclick={() => toggleGroup(fold)}
-				>
-					<span class="chev"><ChevronDown size={12} strokeWidth={2} /></span>
-					<span class="name">{group.label}</span>
-					{#if folded}
-						<span class="n">{group.rows.length}</span>
-						<!-- A folded project still says what its chats are doing. -->
-						{#if lane !== 'settled'}{@render rollup(group.rows)}{/if}
-					{/if}
-				</button>
+				{#if phone}
+					{@const start = newChatIn(group)}
+					<div class="proj-row">
+						{@render projHead(lane, group, fold, folded)}
+						{#if start}
+							<button class="icon-btn proj-new" type="button" aria-label={group.key === UNGROUPED_PROJECT ? 'New chat with no project' : `New chat in ${group.label}`} onclick={start}>
+								<Plus size={18} strokeWidth={1.75} />
+							</button>
+						{/if}
+					</div>
+				{:else}
+					{@render projHead(lane, group, fold, folded)}
+				{/if}
 			{/if}
 			{#if !folded}
 				{#each group.rows as row (row.session.id)}
@@ -1509,6 +1570,24 @@
 			{/if}
 		</div>
 	{/each}
+{/snippet}
+
+{#snippet projHead(lane: FoldLane, group: ProjectGroup, fold: string, folded: boolean)}
+	<button
+		class="proj-head"
+		class:closed={folded}
+		title={group.label}
+		aria-expanded={!folded}
+		onclick={() => toggleGroup(fold)}
+	>
+		<span class="chev"><ChevronDown size={12} strokeWidth={2} /></span>
+		<span class="name">{group.label}</span>
+		{#if folded}
+			<span class="n">{group.rows.length}</span>
+			<!-- A folded project still says what its chats are doing. -->
+			{#if lane !== 'settled'}{@render rollup(group.rows)}{/if}
+		{/if}
+	</button>
 {/snippet}
 
 {#snippet rollup(groupRows: CardRow[])}
@@ -1523,6 +1602,10 @@
 			{/each}
 		</span>
 	{/if}
+{/snippet}
+
+{#snippet filterNote()}
+	<p class="text-xs text-muted-foreground px-2 py-1">Filters apply to loaded chats only. Search reaches all history.</p>
 {/snippet}
 
 {#snippet sect(key: 'needs' | 'active' | 'snoozed' | 'settled', label: string, count: number)}
@@ -1573,7 +1656,7 @@
 		moreOpen={sheet === 'more'}
 		{moreOn}
 		{phone}
-		onNew={() => { sheet = null; cancelSelection(); onNewSession(); }}
+		onNew={startNew}
 		onPick={pickFeature}
 		onPreload={preloadPanelForView}
 		onMore={() => toggleSheet('more')}
@@ -1615,6 +1698,11 @@
 					<Check size={15} strokeWidth={2.25} /><span class="lbl">Settle</span>
 				</button>
 			{/if}
+			{#if phone && loneRow}
+				<button class="icon-btn" type="button" aria-label="More actions" aria-haspopup="dialog" onclick={() => (sheet = 'chat')}>
+					<Ellipsis size={20} strokeWidth={1.75} />
+				</button>
+			{/if}
 		</div>
 
 		<div class="p-top">
@@ -1626,7 +1714,7 @@
 					<!-- The phone drawer keeps its header controls; desktop has one copy in the rail. -->
 					{#if phone}{@render globalControls(false)}{/if}
 					{#if phone}
-						<button class="icon-btn p-new" type="button" aria-label={newLabel} onclick={() => { sheet = null; cancelSelection(); onNewSession(); }}>
+						<button class="icon-btn p-new" type="button" aria-label={newLabel} onclick={startNew}>
 							<SquarePen size={20} strokeWidth={1.75} />
 						</button>
 					{/if}
@@ -1789,11 +1877,11 @@
 
 		<p class="sr-only" aria-live="polite">{moveSaid}</p>
 
-		<SidebarSheet open={sheet === 'filter'} label="Filter chats" {phone} placement="popover" onClose={() => (sheet = null)}>
-			<p class="text-xs text-muted-foreground px-2 py-1">Filters apply to loaded chats only. Search reaches all history.</p>
+		<SidebarSheet open={sheet === 'filter'} label="Filter chats" marker="drawerFilter" {phone} placement="popover" onClose={() => (sheet = null)}>
+			{#if !phone}{@render filterNote()}{/if}
 			{#if projectOptions.length > 0}
 				<h4>Project</h4>
-				<div class="opts" bind:this={filterOpts}>
+				<div class="opts" class:touch={phone} bind:this={filterOpts}>
 					{#if openFilterGroup}
 						<button class="opt opt-back" type="button" data-filter-back onclick={() => showFilterGroup(null)}><ChevronLeft size={14} strokeWidth={2} aria-hidden="true" />{openFilterGroup.name}</button>
 						{#each openFilterGroup.options as opt (opt.id)}
@@ -1812,19 +1900,29 @@
 				</div>
 			{/if}
 			<h4>Device</h4>
-			<div class="opts">
+			<div class="opts" class:touch={phone}>
 				<button class="opt" type="button" aria-pressed={!deviceFilter} onclick={() => (deviceFilter = null)}>All devices</button>
 				{#each deviceOptions as opt (opt.id)}
 					<button class="opt" type="button" aria-pressed={deviceFilter === opt.id} onclick={() => (deviceFilter = opt.id)}>{opt.label}</button>
 				{/each}
 			</div>
+			{#if phone}{@render filterNote()}{/if}
 		</SidebarSheet>
 
-		<SidebarSheet open={sheet === 'snooze'} label={snoozeTargets.length > 1 ? 'Snooze chats' : 'Snooze chat'} {phone} placement="popover" anchor={snoozeAnchor} onClose={() => (sheet = null)}>
-			{#if sheet === 'snooze'}
-				<SnoozePicker now={snoozeOpenedAt} count={snoozeTargets.length} {phone} onPick={applySnooze} />
+		<SidebarSheet open={sheet === 'snooze'} label={(phone ? snoozeSheet.count : snoozeTargets.length) > 1 ? 'Snooze chats' : 'Snooze chat'} subtitle={snoozeSheet.name} marker="drawerSnooze" {phone} placement="popover" anchor={snoozeAnchor} onClose={() => (sheet = null)}>
+			{#if phone || sheet === 'snooze'}
+				<SnoozePicker now={snoozeOpenedAt} count={phone ? snoozeSheet.count : snoozeTargets.length} {phone} onPick={applySnooze} />
 			{/if}
 		</SidebarSheet>
+		{#if phone}
+			<ChatActionsSheet
+				open={sheet === 'chat' && !!loneRow}
+				session={loneSession}
+				onSnooze={anySelectedSettleable ? undefined : () => openSnooze([...selected])}
+				onDone={() => { sheet = null; cancelSelection(); }}
+				onClose={() => (sheet = null)}
+			/>
+		{/if}
 		{#if rowMenu && rowMenuSession}
 			<!-- A fresh menu per right-click, so it always opens at the new point. -->
 			{#key rowMenu}
@@ -1833,8 +1931,24 @@
 		{/if}
 	</div>
 
-		<SidebarSheet open={sheet === 'more'} label="More destinations" role="menu" {phone} placement="flyout" onClose={() => (sheet = null)}>
-			{#if phone}<h4>More</h4>{/if}
+		<SidebarSheet open={sheet === 'more'} label="More destinations" title="More" marker="drawerMore" role="menu" {phone} placement="flyout" onClose={() => (sheet = null)}>
+		{#if phone}
+			{#if moreItems.length > 0}
+				<div class="phone-sheet-group">
+					{#each moreItems as item (item.id)}
+						<button class="phone-sheet-row" class:on={item.on} type="button" role="menuitem" aria-current={item.on ? 'page' : undefined} onclick={() => pickFeature(item.id)} onpointerdown={() => preloadPanelForView(item.id)}>
+							<item.icon size={20} strokeWidth={1.75} /><span>{item.label}</span>
+						</button>
+					{/each}
+				</div>
+			{/if}
+			<div class="phone-sheet-group">
+				<button class="phone-sheet-row" type="button" role="menuitem" onclick={openCustomize}><SlidersHorizontal size={20} strokeWidth={1.75} /><span>Customize tabs</span></button>
+				{#if isAdmin && canCheck}
+					<button class="phone-sheet-row" type="button" role="menuitem" onclick={checkForUpdates}><RefreshCw size={20} strokeWidth={1.75} /><span>Check for updates</span></button>
+				{/if}
+			</div>
+		{:else}
 			{#if moreItems.length > 0}
 				<div class="wgrid">
 					{#each moreItems as item (item.id)}
@@ -1848,7 +1962,7 @@
 							onpointerenter={() => preloadPanelForView(item.id)}
 							onfocus={() => preloadPanelForView(item.id)}
 						>
-							<item.icon size={phone ? 20 : 15} strokeWidth={1.75} />
+							<item.icon size={15} strokeWidth={1.75} />
 							<span>{item.label}</span>
 						</button>
 					{/each}
@@ -1857,21 +1971,22 @@
 				<p class="wempty">Everything is on the rail.</p>
 			{/if}
 			<button class="custrow" type="button" role="menuitem" onclick={openCustomize}>
-				<SlidersHorizontal size={phone ? 17 : 15} strokeWidth={1.75} />
+				<SlidersHorizontal size={15} strokeWidth={1.75} />
 				<span>Customize the rail</span>
-				{#if !phone}<small>{split.shown.length} on the rail</small>{/if}
+				<small>{split.shown.length} on the rail</small>
 			</button>
 			{#if isAdmin && canCheck}
 				<button class="custrow" type="button" role="menuitem" onclick={checkForUpdates}>
-					<RefreshCw size={phone ? 17 : 15} strokeWidth={1.75} />
+					<RefreshCw size={15} strokeWidth={1.75} />
 					<span>Check for updates</span>
 				</button>
 			{/if}
+		{/if}
 		</SidebarSheet>
 	</div>
 
 	{#if customizeOpen}
-		<WorkspaceCustomize items={destinations} showSettings={isAdmin} {phone} onClose={() => (customizeOpen = false)} />
+		<WorkspaceCustomize items={phone ? phoneDestinations : destinations} showSettings={isAdmin && !phone} {phone} tabSeats={PHONE_TAB_SEATS} onClose={() => (customizeOpen = false)} />
 	{/if}
 
 	<BroadcastDialog open={broadcastDialog.open} candidates={broadcastCandidates} onClose={closeBroadcastDialog} />
@@ -1918,18 +2033,6 @@
 	.p-head { display: flex; align-items: center; gap: 8px; height: 52px; }
 	.p-title { min-width: 0; padding-left: 12px; font-size: 16px; font-weight: 600; line-height: 1.5; letter-spacing: -0.005em; color: var(--sidebar-foreground); }
 	.p-actions { margin-left: auto; display: flex; align-items: center; gap: 2px; }
-
-	/* The bell is shared with the top bars, where it is right-anchored under a
-	   wide header. Inside the panel that anchor puts most of it off the left
-	   edge, so pin it to the viewport under the header instead. */
-	.p-head :global(.notif-panel) {
-		position: fixed;
-		top: 52px;
-		left: 8px;
-		right: auto;
-		width: min(340px, calc(100vw - 16px));
-		max-height: min(440px, calc(100vh - 140px));
-	}
 
 	.icon-btn {
 		width: 40px;
@@ -2108,11 +2211,17 @@
 	.proj-head.closed .chev { transform: rotate(-90deg); }
 	.proj-head:hover { color: var(--muted-foreground); }
 	.proj-head:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-	.phone .proj-head { min-height: 44px; }
+	/* A row of its own on the phone: the fold, then "New chat in …". */
+	.proj-row { display: flex; align-items: center; }
+	.phone .proj-head { flex: 1; min-height: 44px; padding: 10px 8px 0 12px; font-size: var(--fs-label); }
+	.phone .icon-btn.proj-new { width: 44px; height: 44px; margin-right: -9px; padding-top: 10px; }
+	.icon-btn.proj-new:hover { background: none; }
+	.icon-btn.proj-new:active { color: var(--foreground); }
 	/* The space between groups sits outside the group, never in its heading: a
 	   group's rows must keep their place inside it when it changes position,
 	   or they would jump the moment its glide begins. */
 	.proj-group + .proj-group { margin-top: 12px; }
+	.phone .proj-group + .proj-group { margin-top: 0; }
 
 	.sect {
 		position: sticky;
@@ -2151,12 +2260,19 @@
 	.sect .chev { margin-left: auto; display: inline-flex; color: var(--subtle-foreground); transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1); }
 	.sect.closed .chev { transform: rotate(-90deg); }
 	.sect.needs .lbl { color: var(--warning); }
+	/* --warning is a mark's colour; as a small label it needs more ink. */
+	.phone .sect.needs .lbl { color: color-mix(in oklab, var(--warning) 62%, var(--foreground)); }
 	/* Active's header carries "Message all active chats" beside its chevron. The
 	   row takes the header's sticky place and its rule; the button sits on top. */
 	.sect-row { position: sticky; top: 0; z-index: 6; }
 	.sect-row:not(:first-child) { margin-top: 8px; border-top: 1px solid var(--border); }
 	.sect-row > .sect { position: static; }
 	.sect-row > .sect-act { position: absolute; right: 28px; bottom: 1px; width: 28px; height: 28px; border-radius: var(--radius-control); }
+	/* 44px headers, and the space the lanes gain comes out of what is between them. */
+	.phone .sect { min-height: 44px; padding: 6px 8px 0 12px; }
+	.phone .sect:not(:first-child), .phone .sect-row:not(:first-child) { margin-top: 4px; }
+	.phone .sect-row > .sect { margin-top: 0; border-top: 0; }
+	.phone .sect-row > .sect-act { bottom: 0; width: 44px; height: 44px; padding-top: 6px; }
 	.sect-row > .sect-act:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 	.sect.settled { color: var(--muted-foreground); }
 
@@ -2207,7 +2323,8 @@
 		transform: translateY(-100%);
 		transition: transform 0.26s cubic-bezier(0.16, 1, 0.3, 1);
 	}
-	.phone .selbar { gap: 4px; height: calc(56px + env(safe-area-inset-top, 0px)); padding-top: env(safe-area-inset-top, 0px); }
+	/* 48px, so it stops short of the search field under the 52px header. */
+	.phone .selbar { gap: 4px; height: calc(48px + env(safe-area-inset-top, 0px)); padding-top: env(safe-area-inset-top, 0px); }
 	.phone .act { padding: 0 10px; }
 	.col.selecting .selbar { transform: none; }
 	/* A snoozed row offers Active, Snooze and Settle at once: the count gives
@@ -2278,7 +2395,6 @@
 		font-size: 12.5px;
 		cursor: pointer;
 	}
-	.phone .opt { height: 36px; padding: 0 13px; border-radius: 18px; font-size: 13.5px; }
 	.opt:hover { color: var(--foreground); border-color: var(--border-strong); }
 	.opt-group, .opt-back { display: inline-flex; align-items: center; gap: 5px; }
 	.opt-group { color: var(--foreground); font-weight: 500; }
@@ -2291,7 +2407,13 @@
 		color: var(--primary);
 	}
 
-	/* More: a tile grid on the phone, a plain menu on desktop. */
+	/* Phone: the sheet is outside .sidebar, so its pills carry their own class. */
+	.opts.touch { gap: 8px; margin-bottom: 18px; }
+	.opts.touch .opt { height: 44px; padding: 0 16px; border-radius: 22px; font-size: 14.5px; color: var(--foreground); }
+	.opts.touch .opt[aria-pressed='true'] { color: var(--primary); font-weight: 600; }
+	.phone-sheet-row.on { font-weight: 600; }
+
+	/* More's desktop menu. */
 	.wgrid { display: flex; flex-direction: column; gap: 1px; }
 	.tile {
 		display: flex;
@@ -2312,15 +2434,6 @@
 	.tile span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.tile:hover,
 	.tile.on { background: var(--sidebar-accent-active); }
-	/* A plain labelled list, the same rows as the two beneath it. */
-	.phone .tile {
-		height: 48px;
-		gap: 12px;
-		padding: 0 10px;
-		border-radius: 10px;
-		font-size: 14px;
-	}
-	.phone .tile.on { font-weight: 600; }
 	.wempty { margin: 0; padding: 6px 8px 4px; font-size: 12.5px; color: var(--muted-foreground); }
 
 	.custrow {
@@ -2345,17 +2458,6 @@
 	.custrow:hover { background: var(--sidebar-accent-active); }
 	.custrow :global(svg) { flex: none; color: var(--muted-foreground); }
 	.custrow small { margin-left: auto; font-size: 11.5px; color: var(--subtle-foreground); }
-	.phone .custrow {
-		height: 48px;
-		margin-top: 10px;
-		gap: 12px;
-		padding: 0 10px;
-		border: 0;
-		border-radius: 12px;
-		box-shadow: inset 0 0 0 1px var(--sidebar-border);
-		font-size: 14px;
-	}
-	.phone .custrow + .custrow { margin-top: 6px; }
 
 	:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 

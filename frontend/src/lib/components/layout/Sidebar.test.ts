@@ -45,6 +45,7 @@ const mocks = vi.hoisted(() => {
 		getPullRequests: vi.fn(),
 		setSessionActive: vi.fn(),
 		setSessionArchived: vi.fn(),
+		setProject: vi.fn(),
 		banner: vi.fn(),
 		apiGet: vi.fn(),
 		apiPost: vi.fn(),
@@ -86,6 +87,7 @@ vi.mock('$lib/stores/active-session', () => ({
 	activeSession: Object.assign(mocks.activeSession, {
 		newChat: vi.fn(),
 		setTitle: vi.fn(),
+		setProject: mocks.setProject,
 	}),
 	streamingSessions: mocks.streamingSessions,
 	compactingSessions: mocks.compactingSessions,
@@ -1718,5 +1720,70 @@ describe('Sidebar unified conversation history', () => {
 		// Named projects come first, chats with no project after them.
 		expect(cardIds()).toEqual(['legacy', 'coded', 'chatty', 'spoken']);
 		expect(screen.getByRole('button', { name: 'Filter' })).toBeTruthy();
+	});
+});
+
+describe('The phone app’s drawer', () => {
+	const press = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+	beforeEach(() => {
+		platform.set('mobile');
+		mocks.setProject.mockReset();
+		sidebarProps.onNewSession.mockReset();
+	});
+
+	it('seats Projects, Agents and Settings beside Chats, and Files and Notes under More', async () => {
+		render(Sidebar, { props: { ...sidebarProps, isAdmin: true } });
+		expect(railLabels()).toEqual(['Projects', 'Agents', 'Settings']);
+		await fireEvent.click(railItem('More'));
+		const rows = within(screen.getByRole('menu', { name: 'More' })).getAllByRole('menuitem').map((n) => n.textContent?.trim());
+		expect(rows.slice(0, 3)).toEqual(['Files', 'Notes', 'Pull requests']);
+		expect(rows).toContain('Customize tabs');
+	});
+
+	it('starts a chat already in the project whose heading was tapped', async () => {
+		mocks.sessions.set([session('a', 'A chat', 'visible-project', true), session('b', 'B chat', null, true)]);
+		render(Sidebar, { props: sidebarProps });
+		await press('New chat in Visible Project');
+		expect(sidebarProps.onNewSession).toHaveBeenCalledOnce();
+		expect(mocks.setProject).toHaveBeenCalledExactlyOnceWith('visible-project', null, { user: true });
+	});
+
+	it('leaves the project alone from the "No project" heading', async () => {
+		mocks.sessions.set([session('a', 'A chat', 'visible-project', true), session('b', 'B chat', null, true)]);
+		render(Sidebar, { props: sidebarProps });
+		await press('New chat with no project');
+		expect(sidebarProps.onNewSession).toHaveBeenCalledOnce();
+		expect(mocks.setProject).not.toHaveBeenCalled();
+	});
+
+	it('names the project on a waiting row instead of heading it', async () => {
+		mocks.backgroundPermissions.set(new Map([['active', { count: 1, kind: 'question' as const }]]));
+		render(Sidebar, { props: sidebarProps });
+		await tick();
+		const lane = document.querySelector('[data-group="needs-you"]')!;
+		expect(cardIds(lane)).toEqual(['active']);
+		expect(lane.querySelector('.proj-head')).toBeNull();
+		expect(cardFrame('Active chat').textContent).toContain('Visible Project');
+	});
+
+	it('offers the other row actions for one selected chat only', async () => {
+		mocks.sessions.set([session('a', 'A chat', null, true), session('b', 'B chat', null, true)]);
+		render(Sidebar, { props: sidebarProps });
+		vi.useFakeTimers();
+		onTestFinished(() => { vi.useRealTimers(); });
+		await fireEvent.pointerDown(cardFrame('A chat').querySelector('.scard')!, { pointerType: 'touch', pointerId: 1, isPrimary: true, button: 0, clientX: 10, clientY: 10 });
+		await vi.advanceTimersByTimeAsync(900);
+		await fireEvent.pointerUp(cardFrame('A chat').querySelector('.scard')!, { pointerType: 'touch', pointerId: 1, isPrimary: true, button: 0, clientX: 10, clientY: 10 });
+		await press('More actions');
+		const sheet = screen.getByRole('dialog', { name: 'Chat actions' });
+		expect(within(sheet).getAllByRole('button').map((n) => n.textContent?.trim() || n.getAttribute('aria-label')))
+			.toEqual(['Close', 'Rename', 'Fork', 'Copy chat ID', 'Delete']);
+
+		// Escape on the question asked over the sheet answers the question alone.
+		await fireEvent.click(within(sheet).getByRole('button', { name: 'Delete' }));
+		await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+		await tick();
+		expect(screen.queryByRole('dialog', { name: 'Delete chat' })).toBeNull();
+		expect(screen.getByRole('dialog', { name: 'Chat actions' })).toBeTruthy();
 	});
 });

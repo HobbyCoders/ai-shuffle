@@ -27,6 +27,7 @@ import { preferenceSync } from '$lib/services/preferences';
  */
 
 import { browser } from '$app/env';
+import { platform } from './platform.svelte';
 import { createSubscribers } from './store-utils';
 
 /**
@@ -69,6 +70,13 @@ export const DEFAULT_WORKSPACE_SHOWN: readonly WorkspaceItemId[] = [
 	'prs'
 ];
 
+/**
+ * The phone's own start: Projects, Agents and Settings take the tabs, Files,
+ * Notes and Pull requests lead More. The same places are shown as on the web
+ * rail, so a first change made on the phone takes nothing off that rail.
+ */
+const PHONE_DEFAULT_SHOWN: readonly WorkspaceItemId[] = ['project', 'build', 'settings', 'file-browser', 'notes', 'prs'];
+
 export const WORKSPACE_PREFS_KEY = 'ai-shuffle.sidebar.workspace';
 export const WORKSPACE_PREFS_VERSION = 1;
 
@@ -89,6 +97,25 @@ function defaults(): WorkspacePrefs {
 		order: [...WORKSPACE_ITEM_IDS],
 		shown: [...DEFAULT_WORKSPACE_SHOWN]
 	};
+}
+
+const sameIds = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
+
+/**
+ * The preferences as the phone's tab row reads them. An untouched rail gets
+ * the phone's own start; it is told by its value, because the sync uploads the
+ * defaults as this account's first copy. The rail pins Settings at its foot
+ * and never stores it as shown: a choice made there keeps Settings last.
+ */
+export function phoneWorkspacePrefs(prefs: WorkspacePrefs): WorkspacePrefs {
+	if (sameIds(prefs.order, WORKSPACE_ITEM_IDS) && sameIds(prefs.shown, DEFAULT_WORKSPACE_SHOWN)) {
+		const rest = WORKSPACE_ITEM_IDS.filter((id) => !PHONE_DEFAULT_SHOWN.includes(id));
+		return { ...prefs, order: [...PHONE_DEFAULT_SHOWN, ...rest], shown: [...PHONE_DEFAULT_SHOWN] };
+	}
+	if (prefs.shown.includes('settings')) return prefs;
+	const order: WorkspaceItemId[] = prefs.order.filter((id) => id !== 'settings');
+	order.splice(order.findLastIndex((id) => prefs.shown.includes(id)) + 1, 0, 'settings');
+	return { ...prefs, order, shown: [...prefs.shown, 'settings'] };
 }
 
 function isKnown(id: unknown): id is WorkspaceItemId {
@@ -157,6 +184,9 @@ const { subscribe, notifySubscribers, createDerived } = createSubscribers<Worksp
 	}
 );
 
+/** What an edit starts from: the arrangement this app is showing. */
+const base = () => (platform.isMobile ? phoneWorkspacePrefs(_prefs) : _prefs);
+
 function commit(next: WorkspacePrefs) {
  preferenceSync.save('sidebar_workspace', next);
 	_prefs = next;
@@ -172,20 +202,21 @@ export const sidebarWorkspace = {
 	subscribe,
 
 	isShown(id: WorkspaceItemId): boolean {
-		return _prefs.shown.includes(id);
+		return base().shown.includes(id);
 	},
 
 	/** Show or hide one destination, preserving its place in the order. */
 	setShown(id: WorkspaceItemId, shown: boolean) {
-		if (!isKnown(id) || _prefs.shown.includes(id) === shown) return;
+		const prefs = base();
+		if (!isKnown(id) || prefs.shown.includes(id) === shown) return;
 		const next = shown
-			? _prefs.order.filter((x) => x === id || _prefs.shown.includes(x))
-			: _prefs.shown.filter((x) => x !== id);
-		commit({ ..._prefs, shown: next });
+			? prefs.order.filter((x) => x === id || prefs.shown.includes(x))
+			: prefs.shown.filter((x) => x !== id);
+		commit({ ...prefs, shown: next });
 	},
 
 	toggle(id: WorkspaceItemId) {
-		this.setShown(id, !_prefs.shown.includes(id));
+		this.setShown(id, !base().shown.includes(id));
 	},
 
 	/**
@@ -194,24 +225,26 @@ export const sidebarWorkspace = {
 	 * shuffles an admin-only page they were never shown.
 	 */
 	arrange(ids: readonly WorkspaceItemId[]) {
-		const wanted = ids.filter((id, i) => isKnown(id) && _prefs.order.includes(id) && ids.indexOf(id) === i);
+		const prefs = base();
+		const wanted = ids.filter((id, i) => isKnown(id) && prefs.order.includes(id) && ids.indexOf(id) === i);
 		const set = new Set(wanted);
-		const slots = _prefs.order.map((id, i) => (set.has(id) ? i : -1)).filter((i) => i >= 0);
-		const order = [..._prefs.order];
+		const slots = prefs.order.map((id, i) => (set.has(id) ? i : -1)).filter((i) => i >= 0);
+		const order = [...prefs.order];
 		slots.forEach((slot, n) => { order[slot] = wanted[n]; });
-		if (order.every((id, i) => id === _prefs.order[i])) return;
-		commit({ ..._prefs, order, shown: order.filter((x) => _prefs.shown.includes(x)) });
+		if (order.every((id, i) => id === prefs.order[i])) return;
+		commit({ ...prefs, order, shown: order.filter((x) => prefs.shown.includes(x)) });
 	},
 
 	/** Keyboard path: nudge `id` by `delta` places, clamped at the ends. */
 	move(id: WorkspaceItemId, delta: number) {
-		const from = _prefs.order.indexOf(id);
+		const prefs = base();
+		const from = prefs.order.indexOf(id);
 		if (from < 0 || !delta) return;
-		const to = Math.max(0, Math.min(_prefs.order.length - 1, from + delta));
+		const to = Math.max(0, Math.min(prefs.order.length - 1, from + delta));
 		if (to === from) return;
-		const order = [..._prefs.order];
+		const order = [...prefs.order];
 		order.splice(to, 0, ...order.splice(from, 1));
-		commit({ ..._prefs, order, shown: order.filter((x) => _prefs.shown.includes(x)) });
+		commit({ ...prefs, order, shown: order.filter((x) => prefs.shown.includes(x)) });
 	},
 
 	reset() {
