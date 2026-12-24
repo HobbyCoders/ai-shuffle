@@ -79,8 +79,13 @@ draft skips. Which of them a run starts depends on the files the change touches
   PostgreSQL failure, identity and inherited environment), `Container checks
   (updater)` (the synthetic signed source update and its controlled restart)
   and `Container checks (install)` (Compose configuration, agent isolation and
-  the buyer compose file). The gate requires all three. Each group builds with
-  the engine's own builder on the containerd image store, so the image needs no
+  the buyer compose file). The gate requires all three. The updater group's
+  image holds a placeholder page instead of the UI: that group's synthetic
+  release builds the real UI itself, and the other two groups build it into
+  their image. That group's supervisor also probes the app every 2 s instead of
+  every 30 s, through a test-only setting; the same check in the release paths
+  (`docker-publish.yml`, `build-branch.yml`) uses the real timing. Each group
+  builds with the engine's own builder on the containerd image store, so the image needs no
   export and reload. Pull requests read main's cache and do not write it; main
   and the daily run write it, and a failed cache write does not fail the check.
   The release workflows still run both phases of `verify_container_postgres.py`
@@ -135,7 +140,8 @@ Each area of `ci.yml` lists the files its checks read (`AREAS` in
 `scripts/ci/plan.py`). The area's key is a hash of exactly those files (path,
 mode and content id) in the commit under test, so two commits that differ only
 in other files share the key. When every job of an area finishes without a
-failure, the `CI` job uploads a tiny artifact named `pass-<area>-<key>`. The
+failure, the `CI` job uploads a tiny artifact named `pass-<area>-<key>` (all
+of them at once, in one step: `scripts/ci/record_passes.cjs`). The
 `plan` job of a later run (the next push to the pull request, another pull
 request, or main after the merge) finds the record and skips the area.
 
@@ -430,7 +436,11 @@ pull request, so a job that starts only after the last test job finishes can
 queue for many minutes to do seconds of work. The `CI` job therefore
 starts with the run (it needs only `plan`) and keeps its runner:
 `scripts/ci/main_gate.py` reads the run's jobs through the Actions API every 20
-seconds and gives the verdict as soon as the last job finishes. It knows which
+seconds and gives the verdict as soon as the last job finishes. Once three or
+fewer jobs are left it reads every 5 seconds. Every open run shares the
+repository's 1,000 requests an hour, so it does that only while GitHub's answers
+say enough requests remain for five gates to read every 20 seconds until the
+limit resets. It knows which
 jobs to expect from `ci.yml` and the workflows it calls, so a matrix
 or a call that GitHub has not created yet is waited for, never mistaken for
 done; a final listing taken a few seconds later must be identical. Every
@@ -741,8 +751,8 @@ credential-scanner fixtures and are not republished). Refresh validates each
 shard's executed IDs against its receipt and the receipts against the gate
 before summing; the file list always comes from the checkout, not the
 manifest. A new or renamed file the manifest does not know is scheduled as ten
-seconds and is never dropped. The file-level seed (December 2026) came from the
-daily main run 50494792446; subsequent refreshes accept only successful full runs on
+seconds and is never dropped. The current numbers came from the daily main run
+51613368041 (2026-12-24); refreshes accept only successful full runs on
 main (a push, the daily schedule or a manual run of `CI`, which calls CI
 Backend), downloading fresh artifacts rather than trusting a PR-controlled cache.
 Refresh when the shards' wall times drift apart: the seed was months old by
