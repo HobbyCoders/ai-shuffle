@@ -11,7 +11,8 @@
 //   answer         one question: pick an option and send it
 //   skip           one question: Skip sends at once and closes the tray
 //   answer-two     two questions: a pick moves to the next question, which
-//                  starts unpicked and takes the option in the same place
+//                  starts unpicked (even after a double-click) and takes
+//                  the option in the same place
 //   skip-two       two questions: Skip moves to the next open one, undo
 //                  works, and skipping the last open one sends the batch
 //   skip-offline   while the socket is down Skip is disabled and sends
@@ -179,9 +180,10 @@ const answerTwoCase = {
 	name: 'answer-two',
 	setup: (ctx) => ask(ctx, 'ask-questions'),
 	async act({ page, mark, log }) {
-		await mark('pick the first option; the next question opens');
-		// click, not check: the picked radio leaves with its question.
-		await form(page).getByRole('radio', { name: /^Teal/ }).click();
+		await mark('double-click the first option; the next question opens');
+		// The picked radio leaves with its question; the second click lands on
+		// the option now in its place and must not answer it.
+		await form(page).getByRole('radio', { name: /^Teal/ }).dblclick();
 		await heading(page).getByText(POSITION, { exact: true }).waitFor({ timeout: 5_000 });
 		expect((await form(page).getByRole('radio', { checked: true }).count()) === 0, 'the next question starts unpicked');
 		await page.waitForTimeout(400);

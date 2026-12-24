@@ -59,6 +59,9 @@
 	// Clicking the option that is already chosen (picked with the arrows) fires
 	// no `change`, so the click itself moves on; this remembers it was chosen.
 	let pressedChosen = false;
+	// A pick just opened this question: the second click of a double-click
+	// belongs to the previous one and must not answer this one unseen.
+	let justMoved = false;
 
 	// Hydration can replace an object without replacing the question. Keep drafts.
 	$effect(() => {
@@ -104,9 +107,14 @@
 			const next = nextOpen(index);
 			if (next === -1) return;
 			active = next;
+			justMoved = true;
 			// The picked radio goes with its question; keep focus in the tray.
 			void tick().then(() => form?.querySelector<HTMLElement>('fieldset input, textarea')?.focus());
 		}
+	}
+	function guardDoubleClick(event: MouseEvent) {
+		if (justMoved && event.detail > 1) event.preventDefault();
+		else justMoved = false;
 	}
 	// After choosing with the arrows, Space on the chosen option moves on (it
 	// fires no `change` of its own once the radio is already checked).
@@ -223,7 +231,7 @@
 			<legend class="sr-only">{current.multiSelect ? 'Select all that apply' : 'Choose one answer'}</legend>
 			<div class="choices">
 				{#each current.options ?? [] as option}
-					<label class:selected={(selections[active] ?? []).includes(option.label)}
+					<label class:selected={(selections[active] ?? []).includes(option.label)} onclickcapture={guardDoubleClick}
 						onpointerdown={() => { pressedChosen = !current.multiSelect && (selections[active] ?? []).includes(option.label); }}>
 						{#if current.multiSelect}
 							<input type="checkbox" checked={(selections[active] ?? []).includes(option.label)} onchange={() => select(active, option.label)} {disabled} />

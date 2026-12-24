@@ -141,6 +141,17 @@ describe('UserQuestion — nonmodal answer form', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Send answers' }));
 		expect(onRespond.mock.calls[0][0].answers).toEqual({ 'Which database should we use?': 'Postgres', 'Which cache?': 'Postgres' });
 	});
+	it.each([false, true])('a double-click answers only the question it started on (next multiSelect=%s)', async (multiSelect) => {
+		render(UserQuestion, { data: data([question(), question({ question: 'Which cache?', header: 'Cache', multiSelect }), question({ question: 'Which queue?', header: 'Queue' })]) });
+		const picked = () => (screen.getAllByRole(multiSelect ? 'checkbox' : 'radio') as HTMLInputElement[]).some(option => option.checked);
+		await fireEvent.click(screen.getByLabelText('Postgres', { exact: false }), { detail: 1 });
+		await fireEvent.click(screen.getByLabelText('Postgres', { exact: false }), { detail: 2 });
+		expect(screen.getByRole('heading', { name: 'Which cache?' })).toBeTruthy();
+		expect(picked()).toBe(false);
+		await fireEvent.click(screen.getByLabelText('Postgres', { exact: false }), { detail: 1 });
+		if (multiSelect) expect(picked()).toBe(true);
+		else expect(screen.getByRole('heading', { name: 'Which queue?' })).toBeTruthy();
+	});
 	it('clicking the choice the arrows already picked moves on', async () => {
 		render(UserQuestion, { data: data([question(), question({ question: 'Which cache?', header: 'Cache' })]) });
 		const [first, second] = screen.getAllByRole('radio') as HTMLInputElement[];
