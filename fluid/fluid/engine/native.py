@@ -62,6 +62,7 @@ import logging
 import re
 import time
 import uuid
+import zlib
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -475,10 +476,10 @@ def _steer_receipt(
 class ToolArgStreamGuard:
     """Limits on one tool call's streamed argument JSON.
 
-    A model can degenerate mid-``arguments`` and stream padding forever: the
-    JSON never becomes callable, the per-read HTTP timeout never fires because
-    data keeps arriving, and without this guard only the user pressing Stop
-    ends the call.
+    A model can degenerate mid-``arguments`` and stream padding, or one short
+    pattern over and over, forever: the JSON never becomes callable, the
+    per-read HTTP timeout never fires because data keeps arriving, and without
+    this guard only the user pressing Stop ends the call.
 
     Any limit set to ``None`` is off; all three off means no guard at all.
     """
@@ -486,7 +487,8 @@ class ToolArgStreamGuard:
     # Total accumulated argument bytes for one call. Above this the call cannot
     # plausibly still be an honest one.
     max_bytes: int | None = 256 * 1024
-    # Consecutive whitespace-only argument bytes.
+    # Consecutive argument bytes that add nothing: whitespace only, or almost
+    # entirely one repeating pattern (_REPEAT_MIN_RATIO).
     stall_bytes: int | None = 8 * 1024
     # Seconds of nothing but whitespace, once the run is long enough to be more
     # than a slow provider drawing indentation (_WHITESPACE_MIN_RUN).
@@ -1161,6 +1163,12 @@ _WHITESPACE_MIN_RUN = 256
 # more than the runaway it is catching.
 _WHITESPACE_PROBE_BYTES = 512
 _WHITESPACE_REPROBE_BYTES = 64 * 1024
+# How far the last ``stall_bytes`` of the arguments have to compress to count as
+# one repeating pattern, and how much has to arrive between two checks. Loops
+# seen in production peaked at 160x and more; the most repetitive honest call
+# of 8 KB or more reached 16x.
+_REPEAT_MIN_RATIO = 40
+_REPEAT_PROBE_BYTES = 1024
 # Runaway argument streams retried before the failure is handed to the model.
 _ARG_STREAM_MAX_RETRIES = 1
 
@@ -1173,25 +1181,38 @@ def _json_object_complete(raw_args: str) -> bool:
         return False
 
 
+def _is_repeating(text: str) -> bool:
+    """True when ``text`` is almost entirely one short pattern over and over.
+
+    Compression sees a pattern of any length, and one that drifts a little, which
+    comparing the text with a shifted copy of itself would miss.
+    """
+    raw = text.encode("utf-8", "surrogatepass")
+    return len(raw) >= _REPEAT_MIN_RATIO * len(zlib.compress(raw))
+
+
 def _explain_arg_runaway(
-    tool_name: str, raw_args: str, cause: str, *, closed: bool
+    tool_name: str, raw_args: str, cause: str, *, closed: bool | None
 ) -> str:
     """The tool error a caller gets for a call the guard killed.
 
     It has to say three things: the call did not run, why it did not run, and
     what to do — because the model's next move (reissue the same call) is
-    usually right, and without this it sees only silence.
+    usually right, and without this it sees only silence. ``closed`` says
+    whether the arguments were complete before whitespace padding started, None
+    when the stream did not end in padding.
     """
-    state = (
-        "Your arguments were already complete before the padding started"
+    state = "" if closed is None else (
+        " Your arguments were already complete before the padding started."
         if closed
-        else "Your arguments were still unfinished when the padding started"
+        else " Your arguments were still unfinished when the padding started."
     )
     return (
         f"Tool arguments for {tool_name or 'this call'} were abandoned and the "
-        f"call was not run: {cause}. {state}. This is a degenerate generation, "
+        f"call was not run: {cause}.{state} This is a degenerate generation, "
         "not a problem with the payload — reissue the call, and if it carries "
-        "a large body consider splitting it.\n"
+        "a large body consider splitting it, or generating repeated content "
+        "with code.\n"
         f"Received {len(raw_args)} argument bytes."
     )
 
@@ -2724,6 +2745,8 @@ class NativeLoop(BackgroundLifecycleMixin):
         for event in reversed(events):
             if not isinstance(event, Usage) or event.node_id not in on_path:
                 continue
+            if event.raw.get("input_tokens_estimated"):
+                continue  # a guess, not what the provider measured
             usage = {
                 "input_tokens": event.input_tokens,
                 "cache_read_input_tokens": event.cache_read_tokens,
@@ -2758,6 +2781,8 @@ class NativeLoop(BackgroundLifecycleMixin):
                 # A tool's or the summarizer's side call: not this session's
                 # main prompt, so neither its hit rate nor its time applies.
                 continue
+            if isinstance(event.raw, dict) and event.raw.get("input_tokens_estimated"):
+                continue  # no usage report, so no hit rate to learn from
             total = _measured_prompt_tokens({
                 "input_tokens": event.input_tokens,
                 "cache_read_input_tokens": event.cache_read_tokens,
@@ -4613,12 +4638,28 @@ class NativeLoop(BackgroundLifecycleMixin):
                     truncated_retries += 1
                 # The dud call may still have billed something.
                 self._fold_call_usage(total_usage, result.usage)
+                if truncated:
+                    # What it streamed is booked as an estimate, and only a
+                    # row of its own can say so: the turn total has no flags.
+                    await self._emit(Usage(
+                        session_id=sid, node_id=parent.node_id, turn_id=turn_id,
+                        input_tokens=result.usage.get("input_tokens", 0),
+                        output_tokens=result.usage.get("output_tokens", 0),
+                        cache_read_tokens=result.usage.get("cache_read_input_tokens", 0),
+                        cache_creation_tokens=result.usage.get(
+                            "cache_creation_input_tokens", 0
+                        ),
+                        raw={
+                            **result.usage, "model_call_index": num_calls,
+                            "projected_prompt_tokens": projected_prompt,
+                        },
+                    ))
                 # Rotate the prefix fingerprint past the dud call too, so the
                 # next cache-miss diagnosis diffs against the request that
                 # was actually sent last, not the one before it. No Usage row
                 # carries these fields, so the rewrite window stays put: a
                 # parked rewrite tail belongs to the retry, which re-sends
-                # the same history and does emit a row.
+                # the same history and does emit a row with them.
                 self._cache_probe_fields(result.usage, advance_rewrite_window=False)
                 if call_was_sticky and drops_sticky:
                     # Set after the dud call's own probe fields: the call
@@ -5881,6 +5922,10 @@ class NativeLoop(BackgroundLifecycleMixin):
         instead of attaching it to a Usage row: the parked rewrite tail and
         the follow-on count then wait for the next request that is logged.
         """
+        if usage.get("input_tokens_estimated"):
+            # An estimated prompt has no cache split: its zero cached tokens
+            # are unknown, not a miss. Read it as the missing report it is.
+            usage = {}
         fingerprint = self._prefix_fingerprint
         rewrites = self._history_rewrites
         # Consumed either way: these rungs belong to the request just sent, and
@@ -6344,6 +6389,11 @@ class NativeLoop(BackgroundLifecycleMixin):
                 retry_after = payload.get("retry_after_seconds")
                 if isinstance(payload.get("reply_model"), str) and payload["reply_model"]:
                     reply_model = payload["reply_model"]
+                if any(b.get("text") or b.get("args") for b in blocks.values()):
+                    # Cut off after content streamed: the provider generated
+                    # (and charges for) it, but its usage report never came.
+                    usage_totals.setdefault("partial_usage_reason", "dropped_stream")
+                    self._estimate_partial_usage(usage_totals, blocks, request)
                 return _CallResult(
                     message=self._assemble_message(
                         blocks, request.model, served_model or reply_model),
@@ -6398,7 +6448,7 @@ class NativeLoop(BackgroundLifecycleMixin):
             await self._emit(BlockStop(session_id=sid, turn_id=turn_id, index=index))
             arg_stream_error = _explain_arg_runaway(
                 block["tool_name"] or "", block["args"], cause,
-                closed=bool(block.get("args_closed")),
+                closed=bool(block.get("args_closed")) if block.get("ws_run") else None,
             )
             arg_stream_tool = {
                 "tool_use_id": block["tool_use_id"] or "",
@@ -6484,10 +6534,11 @@ class NativeLoop(BackgroundLifecycleMixin):
     ) -> str | None:
         """Why this tool-argument stream has to stop, or None to keep going.
 
-        Two shapes, both seen in production: arguments that simply never end,
-        and arguments that reached a plausible payload and then streamed
-        nothing but whitespace. The second is the common one and the harder to
-        see, because every fragment still arrives on time.
+        Three shapes, all seen in production: arguments that simply never end,
+        arguments that reached a plausible payload and then streamed nothing
+        but whitespace, and arguments stuck repeating one short pattern. The
+        last two are the harder to see, because every fragment still arrives on
+        time.
         """
         guard = self.tool_arg_guard
         args: str = block["args"]
@@ -6506,6 +6557,12 @@ class NativeLoop(BackgroundLifecycleMixin):
             block["ws_since"] = None
             block["ws_probe_at"] = _WHITESPACE_PROBE_BYTES
             block["args_closed"] = False
+            size = guard.stall_bytes
+            if not size or len(args) < block.get("repeat_probe_at", size):
+                return None
+            block["repeat_probe_at"] = len(args) + _REPEAT_PROBE_BYTES
+            if _is_repeating(args[-size:]):
+                return f"the last {size} characters were almost entirely one repeating pattern"
             return None
         run = block.get("ws_run", 0) + len(fragment)
         block["ws_run"] = run
@@ -6541,13 +6598,13 @@ class NativeLoop(BackgroundLifecycleMixin):
     ) -> None:
         """Fill in what an abandoned stream was billed but never reported.
 
-        A call that ends mid-stream — the user pressed Stop, or the argument
-        guard fired — normally never reaches the provider's terminal usage
-        chunk, so its usage dict is empty, yet the provider still charged for
-        the prompt and output. The tokens
-        that were generated are sitting in the accumulated blocks, and the
-        prompt is the request that was just sent, so both are estimated here
-        and flagged as estimates.
+        A call that ends mid-stream — the user pressed Stop, the argument
+        guard fired, or the stream failed — normally never reaches the
+        provider's terminal usage chunk, so its usage dict is empty, yet the
+        provider still charged for the prompt and output. The tokens that were
+        generated are sitting in the accumulated blocks, and the prompt is the
+        request that was just sent, so both are estimated here and flagged as
+        estimates.
         """
         if not usage_totals.get("output_tokens"):
             produced = "".join(
