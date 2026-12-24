@@ -66,7 +66,7 @@ class FileApp:
                 time.sleep(0.005)
         return wait(lambda: self.state().get("ack") == self.count, 2)[0]
 
-    def ready(self, timeout=30) -> None:
+    def ready(self, timeout=90) -> None:
         if not wait(lambda: self.state().get("rects") and self.state().get("hwnd"), timeout)[0]:
             raise RuntimeError("target did not start: " + (self.dir / "stderr.txt").read_text(
                 encoding="utf-8", errors="replace")[-800:])
@@ -734,6 +734,7 @@ def reveal_rows(bench: Bench) -> None:
 
     # Without moving it: on top of everything, but see-through and click-through.
     ghost = Ghost(app.hwnd, bench.cover.hwnd)
+    bench.keep_awake = Peek(app.hwnd, bench.cover.hwnd)
 
     def screen():
         return screen_pixel(canvas)
@@ -745,10 +746,16 @@ def reveal_rows(bench: Bench) -> None:
         log("  screen under the ghost", screen(), "before", seen, "| clicks there reach the cover",
             n.root_at(canvas) == bench.cover.hwnd)
     trial("ghosting it on top", on, ghost.off, "a0a020")
+
+    def on_nudged():
+        on()
+        u.SetWindowPos(app.hwnd, 0, x + 1, y, 0, 0, flags | 0x4)  # a move makes Chromium look again
+    trial("ghosting it on top and moving it 1 px", on_nudged, lambda: (ghost.off(), lower()), "a06020")
     w, h = n.rect(bench.cover.hwnd)[2:]
     u.SetWindowPos(bench.cover.hwnd, 0, 0, 0, u.GetSystemMetrics(0), u.GetSystemMetrics(1), 0x4 | 0x10)
     time.sleep(0.3)
-    trial("ghosting it over a cover as large as the screen", on, ghost.off, "20a020")
+    trial("ghosting it over a cover as large as the screen, moving it 1 px", on_nudged,
+          lambda: (ghost.off(), lower()), "20a020")
     u.SetWindowPos(bench.cover.hwnd, 0, 0, 0, w, h, 0x4 | 0x10)
 
 
@@ -776,11 +783,27 @@ class Ghost:
         n.user32.SetWindowLongPtrW(self.hwnd, -20, self.style)
 
 
+class Peek:
+    """Let 1 px of the window stick out from behind the cover."""
+
+    def __init__(self, hwnd, below):
+        self.hwnd, self.below = hwnd, below
+
+    def on(self):
+        self.at = n.rect(self.hwnd)[:2]
+        border = n.frame_rect(self.hwnd)[2] - self.at[0]
+        n.user32.SetWindowPos(self.hwnd, 0, n.frame_rect(self.below)[2] + 1 - border, self.at[1], 0, 0,
+                              0x1 | 0x4 | 0x10)
+
+    def off(self):
+        n.user32.SetWindowPos(self.hwnd, self.below, *self.at, 0, 0, 0x1 | 0x10)
+
+
 def awake_rows(bench: Bench) -> None:
     """The browser cells that failed while the page was asleep, with it awake."""
     app, cell, top = bench.app, bench.cell, bench.app.hwnd
     R = app.rects()
-    ghost = Ghost(top, bench.cover.hwnd)
+    hold, home = bench.keep_awake, n.rect(top)[0]
     p, moved = mid(R["list"]), inc("scroll")
     r = R["canvas"]
     a, b = (r[0] + 40, r[1] + 40), (r[0] + 220, r[1] + 180)
@@ -794,17 +817,20 @@ def awake_rows(bench: Bench) -> None:
         end = s1.get("up_at") or [0, 0]
         return s1["ups"] > s0["ups"] and s1["moves"] - s0["moves"] >= 3 and abs(end[0] - 220) < 8
 
-    def ghosted(fn):
+    def held(fn):
         def act():
-            ghost.on()
+            hold.on()
             try:
                 if not awake():
                     raise RuntimeError("page stayed hidden")
                 fn()
                 time.sleep(0.15)
             finally:
-                ghost.off()
+                hold.off()
         return act
+
+    def at(q):  # where a point is while the window is held elsewhere
+        return q[0] + n.rect(top)[0] - home, q[1]
 
     def active(fn):
         def act():
@@ -813,10 +839,10 @@ def awake_rows(bench: Bench) -> None:
         return act
 
     def wheel():
-        n.post(top, n.WM_MOUSEWHEEL, (-360 & 0xFFFF) << 16, n.lparam(*p))
+        n.post(top, n.WM_MOUSEWHEEL, (-360 & 0xFFFF) << 16, n.lparam(*at(p)))
 
     def hover_wheel():
-        n.post(top, n.WM_MOUSEMOVE, 0, n.lparam(*n.to_client(top, p)))
+        n.post(top, n.WM_MOUSEMOVE, 0, n.lparam(*n.to_client(top, at(p))))
         time.sleep(0.05)
         wheel()
 
@@ -824,21 +850,21 @@ def awake_rows(bench: Bench) -> None:
         return lambda: borrow(bench, lambda: (awake(), fn()), 0.15)
     for action, check, variants in (
             ("scroll", moved, (
-                ("awake + posted wheel to top-level", ghosted(wheel)),
-                ("awake + posted hover + wheel to top-level", ghosted(hover_wheel)),
-                ("awake + fake-activate + hover + wheel", ghosted(active(hover_wheel))),
+                ("awake + posted wheel to top-level", held(wheel)),
+                ("awake + posted hover + wheel to top-level", held(hover_wheel)),
+                ("awake + fake-activate + hover + wheel", held(active(hover_wheel))),
                 ("BORROWED, page awake first", real(lambda: n.real_wheel(p, -3))))),
             ("click canvas", inc("ups"), (
                 ("awake + fake-activate + posted to top-level",
-                 ghosted(active(lambda: post_click(top, mid(r), gap=0.03)))),)),
+                 held(active(lambda: post_click(top, at(mid(r)), gap=0.03)))),)),
             ("drag in canvas", dragged, (
-                ("awake + posted to top-level", ghosted(lambda: post_drag(top, a, b))),
+                ("awake + posted to top-level", held(lambda: post_drag(top, at(a), at(b)))),
                 ("awake + fake-activate + posted to top-level",
-                 ghosted(active(lambda: post_drag(top, a, b)))),
+                 held(active(lambda: post_drag(top, at(a), at(b))))),
                 ("BORROWED, page awake first", real(lambda: n.real_drag(a, b))))),
             ("system drag and drop", inc("drops"), (
-                ("awake + fake-activate + key state + posted", ghosted(active(
-                    lambda: post_drag(top, mid(R["src"]), mid(R["dst"]), True)))),
+                ("awake + fake-activate + key state + posted", held(active(
+                    lambda: post_drag(top, at(mid(R["src"])), at(mid(R["dst"])), True)))),
                 ("BORROWED, page awake first",
                  real(lambda: n.real_drag(mid(R["src"]), mid(R["dst"]), 20, 0.02)))))):
         for method, act in variants:
@@ -1152,7 +1178,11 @@ def app_probe(kind: str, work: Path) -> None:
     import mss
     from PIL import Image
     bench = Bench(kind, work)
-    app = bench.app = launch(kind, work)
+    try:
+        app = bench.app = launch(kind, work)
+    except BaseException:
+        bench.cover.stop()
+        raise
     try:
         time.sleep(1.5)
         log("foreground taken:", n.force_foreground(app.hwnd), "| in front:", n.fg() == app.hwnd)

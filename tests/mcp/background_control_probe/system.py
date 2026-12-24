@@ -364,6 +364,12 @@ def uwp(work: Path) -> None:
     _log("uwp types", dict(Counter(el.CachedControlType for el, *_ in flat)))
     _log("uwp interactive", [uia.name(el) for el, *_ in flat
                              if el.GetCachedPropertyValue(30031) or el.GetCachedPropertyValue(30036)][:40])
+    opener = next((el for el, *_ in flat if el.CachedName == "Expand search box"), None)
+    if opener:
+        uia.pattern(opener, 10000, "IUIAutomationInvokePattern").Invoke()
+        time.sleep(1)
+        flat = uia.snapshot(top)
+        _log("uwp search box opened, foreground kept", n.fg() == bench.cover.hwnd)
     edits = [(el, rc) for el, rc, *_ in flat if el.CachedControlType == 50004]
     items = [(el, rc) for el, rc, *_ in flat if el.CachedControlType == 50007 and el.CachedName]
     _log("uwp edits", [el.CachedName for el, _ in edits], "items", [el.CachedName for el, _ in items][:12])
