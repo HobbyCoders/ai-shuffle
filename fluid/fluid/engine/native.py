@@ -7074,6 +7074,12 @@ class NativeLoop(BackgroundLifecycleMixin):
                         ToolOutcome(text=first.deny_message() or "permission denied", is_error=True),
                         input=input,
                     )
+                refused, _, denial = await self.permissions.apply_host_denies(spec, input, "ask")
+                if refused == "deny":
+                    return await self._finish_tool(
+                        sid, turn_id, name, tool_use_id,
+                        ToolOutcome(text=denial or "permission denied", is_error=True), input=input,
+                    )
                 verdict, responder_message, updated_input = await self._await_permission(
                     sid, turn_id, name, tool_use_id, input, first.risk, reason=owner_reason,
                     remember=False,
@@ -7152,10 +7158,15 @@ class NativeLoop(BackgroundLifecycleMixin):
             # Default denial text: names the configured rule when one decided.
             deny_message: str | None = decided.deny_message()
             ask_reason: str | None = None
-            if hook_permission == "allow" and verdict != "deny":
-                hook_permission, denial = await self.permissions.judge_hook_allow(spec, input)
-                if denial:
-                    verdict, deny_message = "deny", denial
+            if verdict != "deny":
+                # The host's deny rules, on the input that will run and
+                # whatever allowed it: a read-only call never reaches a prompt.
+                verdict, hook_permission, host_text = await self.permissions.apply_host_denies(
+                    spec, input, verdict, hook_permission)
+                if verdict == "deny":
+                    deny_message = host_text
+                else:
+                    ask_reason = host_text
             if hook_permission == "allow" and verdict != "deny":
                 # The hook approved the call: no doom-loop prompt, no ask.
                 verdict = "allow"

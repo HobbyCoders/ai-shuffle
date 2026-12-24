@@ -7081,9 +7081,11 @@ class HarnessAdapter:
 
             engine.owner_first = owner_first
 
-            # A saved Deny outranks a hook's allow, except in Bypass, which
-            # ignores saved rules. When the rules cannot be read the approver
-            # decides; with none attached the call is refused, not parked.
+            # A saved Deny outranks whatever else would allow the call: a
+            # hook, or the policy, which runs a read-only command with no
+            # prompt and so without the approver. Bypass ignores saved rules.
+            # When the rules cannot be read the approver decides; with none
+            # attached the call is refused, not parked.
             async def host_denies(spec: Any, tool_input: Dict[str, Any]) -> Optional[str]:
                 if self.permission_mode == "bypassPermissions":
                     return None

@@ -293,6 +293,9 @@ class HostBridge:
                 spec, tool_input, cwd=self._ctx.cwd, env=self._ctx.extra.get("settings_env"))
             if first.decision == "deny":
                 return HostReply(denied=True, message=first.deny_message())
+            refused, _, denial = await self._permissions.apply_host_denies(spec, tool_input, "ask")
+            if refused == "deny":
+                return HostReply(denied=True, message=denial)
             if self._on_permission is None:
                 return HostReply(denied=True, message=non_interactive_denial(tool_name, owner_reason))
             answer = await self._on_permission(spec, tool_input)
@@ -337,9 +340,12 @@ class HostBridge:
         decided = self._permissions.decide(
             spec, tool_input, cwd=self._ctx.cwd, env=self._ctx.extra.get("settings_env"))
         verdict = decided.decision
-        if hook_permission == "allow" and verdict != "deny" and not owner_approved:
-            hook_permission, denial = await self._permissions.judge_hook_allow(spec, tool_input)
-            if denial:
+        if verdict != "deny" and not owner_approved:
+            # The host's deny rules, on the input that will run and whatever
+            # allowed it: a read-only call never reaches a prompt.
+            verdict, hook_permission, denial = await self._permissions.apply_host_denies(
+                spec, tool_input, verdict, hook_permission)
+            if verdict == "deny":
                 return HostReply(denied=True, message=denial)
         if owner_approved:
             # The person's answer is the allow; a configured deny still wins.

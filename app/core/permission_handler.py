@@ -1274,8 +1274,9 @@ class PermissionHandler:
         tool_name: str,
         tool_input: Dict[str, Any],
     ) -> Optional[PermissionRule]:
-        """The saved rule (session-level first, then the agent's) that decides
-        this call, or None. Blocking (a DB read for the agent's rules).
+        """The saved rule that decides this call, or None: a Deny in either
+        scope, else the first match, session-level before the agent's.
+        Blocking (a DB read for the agent's rules).
 
         The approver consults it before a permission MODE approves a call on
         its own: a remembered Deny beats Accept Edits (and the CLI's Auto) the
@@ -1292,6 +1293,9 @@ class PermissionHandler:
     ) -> Optional[PermissionRule]:
         """Check if any saved rule matches this tool use.
 
+        A matching Deny wins over every matching Allow, whichever scope each
+        was saved in and whichever is newer.
+
         A rule saved under the bridge's spelling of the same tool
         (``mcp__fluid_bundled__<name>``) applies when no rule names it
         directly: Antigravity cards carried that spelling before they named
@@ -1303,11 +1307,14 @@ class PermissionHandler:
         if not tool_name.startswith(_BRIDGE_PREFIX):
             names.append(_BRIDGE_PREFIX + tool_name)
         db_rules = None
+        first = None
         for name in names:
             # Check session-level rules first (more specific)
             for rule in self._session_rules.get(session_id, ()):
                 if rule.matches(name, tool_input):
-                    return rule
+                    if rule.decision == PermissionDecision.DENY:
+                        return rule
+                    first = first or rule
 
             # Check profile-level rules from database
             if db_rules is None:
@@ -1322,9 +1329,11 @@ class PermissionHandler:
                     decision=PermissionDecision(rule_data["decision"])
                 )
                 if rule.matches(name, tool_input):
-                    return rule
+                    if rule.decision == PermissionDecision.DENY:
+                        return rule
+                    first = first or rule
 
-        return None
+        return first
 
     def get_pending_requests(self, session_id: str) -> List[Dict[str, Any]]:
         """Get all pending permission requests for a session"""

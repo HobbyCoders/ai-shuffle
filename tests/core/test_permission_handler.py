@@ -314,6 +314,21 @@ class TestPermissionHandler:
             assert result.id == "session-rule-1"
             assert result.decision == PermissionDecision.DENY
 
+    @pytest.mark.parametrize("in_session", [True, False], ids=["chat-allow", "newer-agent-allow"])
+    def test_check_rules_a_deny_beats_every_matching_allow(self, handler, in_session):
+        """An agent's Deny holds against an Allow for the chat or a newer one."""
+        allow = {"id": "allow", "profile_id": "profile-1", "tool_name": "Bash",
+                 "tool_pattern": None, "decision": "allow"}
+        deny = {**allow, "id": "deny", "tool_pattern": "rm *", "decision": "deny"}
+        if in_session:
+            handler._session_rules["session-1"] = [PermissionRule(
+                id="allow", session_id="session-1", profile_id=None, tool_name="Bash",
+                tool_pattern=None, decision=PermissionDecision.ALLOW,
+            )]
+        rows = [deny] if in_session else [allow, deny]
+        with patch("app.db.database.get_permission_rules", return_value=rows):
+            assert handler._check_rules("session-1", "profile-1", "Bash", {"command": "rm x"}).id == "deny"
+            assert handler._check_rules("session-1", "profile-1", "Bash", {"command": "ls"}).id == "allow"
 
     # -------------------------------------------------------------------------
     # Request Permission Tests
