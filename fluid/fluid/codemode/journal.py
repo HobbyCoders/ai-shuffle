@@ -503,7 +503,7 @@ async def _drain(journal: Any) -> None:
 
 
 class _Deferral:
-    """One app shutdown's removal calls (see :func:`deferred_drain_waits`)."""
+    """One :func:`deferred_drain_waits` block."""
 
     __slots__ = ("active",)
 
@@ -511,9 +511,9 @@ class _Deferral:
         self.active = True
 
 
-#: Set only in the task running shutdown's removal calls (and in tasks those
-#: calls start, which inherit it). It stops deferring when that block ends,
-#: so a task it started that outlives shutdown waits for its drains again.
+#: Set only in the task running the removal calls (and in tasks those calls
+#: start, which inherit it). It stops deferring when that block ends, so a task
+#: it started that outlives the block waits for its drains again.
 _DEFER: ContextVar[_Deferral | None] = ContextVar("fluid_defer_drain_waits", default=None)
 
 #: The most app shutdown spends waiting for reflection drains, all of them
@@ -537,11 +537,12 @@ async def wait_drain(task: asyncio.Task) -> None:
 
 @contextmanager
 def deferred_drain_waits() -> Iterator[None]:
-    """App shutdown's removal calls: an engine closed inside this block stops
-    its transport and returns without waiting for its learner drain, so
-    closing many chats in a row never adds one drain wait per chat. Only the
+    """An engine closed inside this block stops its transport and returns
+    without waiting for its learner drain. App shutdown uses it so closing many
+    chats in a row never adds one drain wait per chat, and an eviction that
+    makes room for a new chat uses it so that chat does not wait. Only the
     current task (and what it starts while the block runs) is affected; any
-    other close on the loop, such as a concurrent eviction, still waits."""
+    other close on the loop, such as a concurrent idle eviction, still waits."""
     deferral = _Deferral()
     token = _DEFER.set(deferral)
     try:
