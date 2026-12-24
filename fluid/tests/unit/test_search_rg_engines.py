@@ -270,6 +270,14 @@ async def test_grep_withholds_credential_hits_in_both_engines(tmp_path, monkeypa
             assert absent not in text
 
 
+@needs_rg
+async def test_grep_engines_agree_on_a_single_file(tmp_path, monkeypatch) -> None:
+    """``path`` naming one file prints ``path:line:content`` too, as described."""
+    target = _write(tmp_path, "src/a.py", "x\nneedle: 1\n")
+    for text in await _grep_each_engine(tmp_path, monkeypatch, path="src/a.py"):
+        assert _body(text) == ([f"{target}:2:needle: 1"], [])
+
+
 async def _grep_each_engine(cwd: Path, monkeypatch, **input) -> list[str]:
     texts = []
     for engine in ([RG] if RG else []) + [None]:

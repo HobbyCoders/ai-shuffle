@@ -404,8 +404,8 @@ async def _ripgrep(
                 text = rest.decode(errors="replace")
                 if path is None:
                     # A single-file target, already through the Grep path rule.
-                    line = _absolutize_line(text, run_dir, target)
-                    sensitive = _is_sensitive_match(line, is_sensitive_path)
+                    sensitive = _is_sensitive_match(text, is_sensitive_path)
+                    line = _absolutize_line(f"{target}:{text}", run_dir, target)
                 else:
                     line = _absolutize_line(
                         f"{path.decode(errors='replace')}:{text}", run_dir, target
