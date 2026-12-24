@@ -21,6 +21,10 @@ from app.db.async_database import run_sync
 
 # Only these kinds have per-account stored Native generation settings.
 NATIVE_GROUPS = ("image", "video")
+# The longest a subscription or API-key provider may take over one item.
+NATIVE_SECONDS = 600.0
+# Larger files stay where they were saved: they are not copied into the chat.
+ARTIFACT_BYTES = 100 * 1024 * 1024
 
 
 async def stored_native_group(account, kind):
@@ -39,8 +43,9 @@ async def stored_native_group(account, kind):
 
 
 class Sources:
-    def __init__(self, worker, context: RunContext, *, local_only=False, serve_peer=False):
+    def __init__(self, worker, context: RunContext, *, local_only=False, serve_peer=False, peer_job=None):
         self.node = worker
+        self.peer_job = peer_job  # generation_jobs.run options, when serving a peer
         self.context = context
         self.local_only = local_only
         # True while executing for another worker: its paths are not ours to share.
@@ -357,9 +362,14 @@ class Sources:
     async def execute(self, candidate, prompt, context):
         try:
             if candidate.worker != self.local_worker():
-                from app.network.generation import execute
-                return await execute(candidate, prompt, context)
-            return await self.execute_local(candidate, prompt, context)
+                from app.network import generation
+                if candidate.source == "fal" and await generation.keeps_jobs(candidate.worker):
+                    from app.core import generation_jobs
+                    return await generation_jobs.run_remote(candidate, prompt, context)
+                return await generation.execute(candidate, prompt, context)
+            if candidate.source == "fal":  # its own bounds: generation_jobs
+                return await self.execute_local(candidate, prompt, context)
+            return await asyncio.wait_for(self.execute_local(candidate, prompt, context), NATIVE_SECONDS)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -367,24 +377,45 @@ class Sources:
 
     @staticmethod
     def _artifact_result(output, kind, session_id, with_paths=False):
+        """A saved Node result as this chat's artifacts. ``with_paths`` is False
+        for a chat-lane or another worker's chat: no path of ours leaves here."""
         from app.core.artifact_store import store_bytes
 
-        files = output.get("outputs") or [output]
-        urls = []
-        for item in files:
-            path = Path(item["file_path"])
-            if not path.is_file() or path.stat().st_size > 100 * 1024 * 1024:
-                raise ValueError("Generated media is unavailable or exceeds the artifact limit.")
-            artifact = store_bytes(path.read_bytes(), mime=item.get("mime_type"), filename=path.name, created_by_session=session_id)
-            suffix = "/video.mp4" if item.get("mime_type") == "video/mp4" else ""
-            urls.append({"url": f"/api/v1/artifacts/{artifact['hash']}{suffix}?" + urlencode({"session_id": session_id}),
-                         # Workspace paths let editImage/imageToVideo chain, as before.
-                         **({"file_path": str(path)} if with_paths else {})})
+        links = output.get("source_urls") or []
         key = {"image": "image_url", "video": "video_url", "audio": "audio_url", "3d": "output_url"}[kind]
-        result = {"success": True, key: urls[0]["url"], "output_url": urls[0]["url"], "outputs": urls}
-        if with_paths:
-            result["file_path"] = urls[0]["file_path"]
+        urls, large = [], []
+        for index, item in enumerate(output.get("outputs") or [output]):
+            path = Path(item["file_path"])
+            # Workspace paths let editImage/imageToVideo chain, as before.
+            named = {"filename": path.name, **({"mime_type": item["mime_type"]} if item.get("mime_type") else {}),
+                     **({"file_path": str(path)} if with_paths else {})}
+            if path.stat().st_size > ARTIFACT_BYTES:
+                large.append(f"{path.name} ({path.stat().st_size // (1024 * 1024)} MB)")
+                url = (item.get("url") or item.get(key)) if with_paths else (links[index:index + 1] or [None])[0]
+            else:
+                artifact = store_bytes(path.read_bytes(), mime=item.get("mime_type"), filename=path.name, created_by_session=session_id)
+                suffix = "/video.mp4" if item.get("mime_type") == "video/mp4" else ""
+                url = f"/api/v1/artifacts/{artifact['hash']}{suffix}?" + urlencode({"session_id": session_id})
+            urls.append({"url": url, **named})
+        result = {"success": True, key: urls[0]["url"], "output_url": urls[0]["url"], "outputs": urls,
+                  **{k: v for k, v in urls[0].items() if k != "url"},
+                  **{k: output[k] for k in ("model_url", "model_urls", "thumbnail_url") if output.get(k)}}
+        if large:
+            result["note"] = (f"Saved, but larger than the {ARTIFACT_BYTES // (1024 * 1024)} MB a chat file may have: {', '.join(large)}. "
+                              + ("It is at file_path." if with_paths else "Its link is fal's own and expires."))
         return result
+
+    async def run_fal(self, tool, args, candidate, prompt, context, *, raw=False):
+        """Every fal job starts here: submitted, stored and collected by
+        ``generation_jobs``. ``peer_job`` says how the worker it is for asked."""
+        from app.core import generation_jobs
+
+        if (self.serve_peer or context.chat_mode) and not context.session_id:
+            # Only a session artifact may leave here; raw Node output holds
+            # this worker's paths. Refused before anything is submitted.
+            return {"success": False, "error": "A saved session is required for this generation; nothing was submitted."}
+        job = {"wait": generation_jobs.WAIT_SECONDS if context.wait_for_result else 0, **(self.peer_job or {})}
+        return await generation_jobs.run(self.node, tool, args, candidate=candidate, prompt=prompt, context=context, raw=raw, **job)
 
     async def execute_local(self, candidate, prompt, context):
         if candidate.source == "fal":
@@ -393,15 +424,8 @@ class Sources:
             values = schema.validate_options(candidate.options, prompt)
             if not await self.fal_key():
                 return {"success": False, "error": "fal.ai is disabled or its account is unavailable."}
-            if (self.serve_peer or context.chat_mode) and not context.session_id:
-                # Only a session artifact may leave here; raw Node output holds
-                # this worker's paths. Refused before anything is submitted.
-                return {"success": False, "error": "A saved session is required for this generation; nothing was submitted."}
-            output = await self.node.call("runFalModel", {"endpoint_id": candidate.model, "input": values, "output_type": candidate.kind})
-            if output.get("success") and context.session_id:
-                return await run_sync(self._artifact_result, output, candidate.kind, context.session_id,
-                                      not context.chat_mode and not self.serve_peer)
-            return output
+            return await self.run_fal("runFalModel", {"endpoint_id": candidate.model, "input": values, "output_type": candidate.kind},
+                                      candidate, prompt, context)
         # Save session-owned artifacts for native routes, including requests
         # executed on an account-holding peer. Never return a peer-local path.
         if not context.owner or not context.session_id:
@@ -483,7 +507,7 @@ EDIT_TOOLS = {
                     ("negative_prompt",), None),
     "audioToAudio": ("audio_path", ("AUDIO_TO_AUDIO_MODEL",), None, "AUDIO_TO_AUDIO_MODEL_PARAMS", (), "audio to audio"),
     "imageTo3D": ("image_path", ("IMAGE_TO_3D_MODEL", "MODEL3D_MODEL"), "fal-ai/hunyuan-3d/v2/turbo", "IMAGE_TO_3D_MODEL_PARAMS",
-                  ("topology", "enable_pbr", "wait_for_completion"), "image to 3D"),
+                  ("topology", "enable_pbr", "target_polycount"), "image to 3D"),
 }
 # Settings an edit reads from its worker's environment, fixed when the session
 # connected (query_options reconnects when one changes).
@@ -540,6 +564,7 @@ class EditSource(Sources):
         self.tool, self.env, self.cwd = tool, env, cwd
         self.args = {k: v for k, v in args.items() if v is not None and v != ""}
         self.op = generation_operations.for_tool(tool)
+        self.optional_prompt = self.op.id in ("extend-video", "audio-to-audio", "image-to-3d")
         self.media_arg, settings, self.default, self.params, self.extra, pinned = EDIT_TOOLS[tool]
         self.chosen = next((env[name] for name in settings if env.get(name)), None)
         self.model_setting = (f"Settings > Default models > Generation catalog > fal.ai models (pin one for {pinned})"
@@ -552,8 +577,8 @@ class EditSource(Sources):
         choices belong to its text operation."""
         named = self.args.get("model")
         request = {key: self.args.get(key) for key in ("prompt", "confirmed", "confirmation_token")}
-        if not request["prompt"] and self.op.id in ("extend-video", "audio-to-audio", "image-to-3d"):
-            request["prompt"] = self.op.label  # optional there; the approval still names the job
+        if not request["prompt"] and self.optional_prompt:
+            request["prompt"] = self.op.label  # the approval still names the job
         if named or not self.context.unattended:
             request.update(source="fal", model=named or self.chosen or self.default)
         stored = {self.op.kind: {"source": "fal", "model": self.chosen}} if self.chosen else {}
@@ -629,16 +654,25 @@ class EditSource(Sources):
         if route.media not in declared:
             raise ValueError(f"{route.endpoint} does not take the {route.media} {self.tool} sends.")
         saved, kling = self._saved_options(), "kling-video" in route.endpoint
-        call = {k: self.args[k] for k in ("duration", "aspect_ratio", "negative_prompt") if k in self.args}
+        call = {k: self.args[k] for k in self.extra if k in self.args}
         if undeclared := call.keys() - declared:
-            raise ValueError(f"{route.endpoint} does not declare {', '.join(sorted(undeclared))}.")
+            raise ValueError(f"{route.endpoint} does not declare {', '.join(sorted(undeclared))}. Nothing was submitted.")
+        for field in schema.fields if self.tool == "imageTo3D" else ():  # a video length is rounded below
+            if field.name in call and field.enum and call[field.name] not in field.enum:
+                raise ValueError(f"{field.name} must be one of {', '.join(map(str, field.enum))} for {route.endpoint}.")
+        text = {}
+        if self.optional_prompt and self.args.get("prompt") and "prompt" not in {f.name for f in schema.fields}:
+            # Meshy's image-to-3D has no prompt, only a texture prompt.
+            if "texture_prompt" not in {f.name for f in schema.fields}:
+                raise ValueError(f"{route.endpoint} does not take a prompt. Call again without one; nothing was submitted.")
+            text = {"texture_prompt": self.args["prompt"]}
         if self.tool == "imageToVideo":
             seconds = _whole_seconds(self.args.get("duration", self.env.get("VIDEO_DURATION") or 5))
             # Kling makes 5 or 10 seconds; the Node handler rounds the same way.
             call |= {"duration": (5 if seconds <= 5 else 10) if kling else seconds,
                      "aspect_ratio": str(self.args.get("aspect_ratio") or self.env.get("VIDEO_ASPECT_RATIO") or "16:9")}
-        saved = {k: v for k, v in saved.items() if k in declared and k != route.media and k not in call}
-        self.run = {**{k: v for k, v in self.args.items() if k not in ("confirmed", "confirmation_token")}, **call,
+        saved = {**{k: v for k, v in saved.items() if k in declared and k != route.media and k not in call}, **text}
+        self.run = {**{k: v for k, v in self.args.items() if k not in ("confirmed", "confirmation_token", *(["prompt"] if text else []))}, **call,
                     "model": route.endpoint, **({"extra_params": saved} if self.params else {})}
         chosen = {**saved, **{k: v for k, v in call.items() if k in declared}}
         sample = "https://example.invalid/input"
@@ -664,4 +698,4 @@ class EditSource(Sources):
         return await super().execute(candidate, prompt, context)
 
     async def execute_local(self, candidate, prompt, context):
-        return await self.node.call(self.tool, self.run)
+        return await self.run_fal(self.tool, self.run, candidate, prompt, context, raw=True)

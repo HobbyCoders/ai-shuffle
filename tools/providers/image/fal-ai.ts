@@ -16,12 +16,12 @@ import {
   GeneratedImage,
 } from '../types.js';
 import {
-  configureFal,
-  downloadToFile,
   handleFalError,
   getGeneratedImagesDir,
   applyExtraParams,
 } from '../shared/fal-helpers.js';
+import { runFal, type FalTarget } from '../shared/fal-queue.js';
+import { saveFalResult } from '../fal-generic.js';
 
 // ============================================================================
 // Helpers
@@ -53,11 +53,11 @@ function mapImageSize(aspectRatio?: string, imageSize?: string): string | { widt
   }
 }
 
-function getExtensionFromContentType(contentType?: string): string {
-  if (!contentType) return 'png';
-  if (contentType.includes('jpeg') || contentType.includes('jpg')) return 'jpg';
-  if (contentType.includes('webp')) return 'webp';
-  return 'png';
+/** Save an image job, listing every image when there is more than one. */
+async function finishImages(result: any, target: FalTarget, model: string): Promise<ImageResult> {
+  const saved = await saveFalResult(result, target, model);
+  const images: GeneratedImage[] | undefined = saved.outputs?.map(({ url, ...file }) => ({ image_url: url, ...file }));
+  return { ...saved, ...(images && { images }) };
 }
 
 import { readFileSync, existsSync } from 'fs';
@@ -344,46 +344,8 @@ export const falImageProvider: ImageProvider = {
         falInput.seed = input.seed;
       }
 
-      const result = await fal.subscribe(model, {
-        input: applyExtraParams(falInput, input.extra_params),
-      }) as any;
-
-      const images = result.data?.images || result.images || [];
-
-      if (images.length === 0) {
-        return { success: false, error: 'No image was generated. Please try a different prompt.' };
-      }
-
-      const outputDir = getGeneratedImagesDir();
-      const generatedImages: GeneratedImage[] = [];
-
-      for (const img of images) {
-        const ext = getExtensionFromContentType(img.content_type);
-        const downloaded = await downloadToFile(img.url, outputDir, 'fal-image', ext);
-
-        if ('error' in downloaded) {
-          return { success: false, error: downloaded.error };
-        }
-
-        const encodedPath = encodeURIComponent(downloaded.file_path);
-        generatedImages.push({
-          image_url: `/api/generated-images/by-path?path=${encodedPath}`,
-          file_path: downloaded.file_path,
-          filename: downloaded.filename,
-          mime_type: img.content_type || 'image/png',
-        });
-      }
-
-      const firstImage = generatedImages[0];
-      return {
-        success: true,
-        image_url: firstImage.image_url,
-        file_path: firstImage.file_path,
-        filename: firstImage.filename,
-        mime_type: firstImage.mime_type,
-        ...(generatedImages.length > 1 && { images: generatedImages }),
-      };
-
+      const target: FalTarget = { type: 'image', dir: getGeneratedImagesDir(), prefix: 'fal-image' };
+      return await finishImages(await runFal(model, applyExtraParams(falInput, input.extra_params), target), target, model);
     } catch (error) {
       return { success: false, error: handleFalError(error) };
     }
@@ -420,32 +382,8 @@ export const falImageProvider: ImageProvider = {
         falInput.seed = input.seed;
       }
 
-      const result = await fal.subscribe(editModel, {
-        input: applyExtraParams(falInput, input.extra_params),
-      }) as any;
-
-      const images = result.data?.images || result.images || [];
-      if (images.length === 0) {
-        return { success: false, error: 'No edited image was generated.' };
-      }
-
-      const outputDir = getGeneratedImagesDir();
-      const img = images[0];
-      const ext = getExtensionFromContentType(img.content_type);
-      const downloaded = await downloadToFile(img.url, outputDir, 'fal-edit', ext);
-
-      if ('error' in downloaded) {
-        return { success: false, error: downloaded.error };
-      }
-
-      const encodedPath = encodeURIComponent(downloaded.file_path);
-      return {
-        success: true,
-        image_url: `/api/generated-images/by-path?path=${encodedPath}`,
-        file_path: downloaded.file_path,
-        filename: downloaded.filename,
-        mime_type: img.content_type || 'image/png',
-      };
+      const target: FalTarget = { type: 'image', dir: getGeneratedImagesDir(), prefix: 'fal-edit' };
+      return await finishImages(await runFal(editModel, applyExtraParams(falInput, input.extra_params), target), target, editModel);
     } catch (error) {
       return { success: false, error: handleFalError(error) };
     }
@@ -486,44 +424,8 @@ export const falImageProvider: ImageProvider = {
         falInput.seed = input.seed;
       }
 
-      const result = await fal.subscribe(referenceModel, {
-        input: applyExtraParams(falInput, input.extra_params) as any,
-      }) as any;
-
-      const images = result.data?.images || result.images || [];
-      if (images.length === 0) {
-        return { success: false, error: 'No image was generated with reference.' };
-      }
-
-      const outputDir = getGeneratedImagesDir();
-      const generatedImages: GeneratedImage[] = [];
-
-      for (const img of images) {
-        const ext = getExtensionFromContentType(img.content_type);
-        const downloaded = await downloadToFile(img.url, outputDir, 'fal-ref', ext);
-
-        if ('error' in downloaded) {
-          return { success: false, error: downloaded.error };
-        }
-
-        const encodedPath = encodeURIComponent(downloaded.file_path);
-        generatedImages.push({
-          image_url: `/api/generated-images/by-path?path=${encodedPath}`,
-          file_path: downloaded.file_path,
-          filename: downloaded.filename,
-          mime_type: img.content_type || 'image/png',
-        });
-      }
-
-      const firstImage = generatedImages[0];
-      return {
-        success: true,
-        image_url: firstImage.image_url,
-        file_path: firstImage.file_path,
-        filename: firstImage.filename,
-        mime_type: firstImage.mime_type,
-        ...(generatedImages.length > 1 && { images: generatedImages }),
-      };
+      const target: FalTarget = { type: 'image', dir: getGeneratedImagesDir(), prefix: 'fal-ref' };
+      return await finishImages(await runFal(referenceModel, applyExtraParams(falInput, input.extra_params), target), target, referenceModel);
     } catch (error) {
       return { success: false, error: handleFalError(error) };
     }

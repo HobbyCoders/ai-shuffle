@@ -191,9 +191,9 @@ def test_ai_tool_names_for_config():
     assert "mcp__ai-tools__generateImage" in every and "mcp__ai-tools__runFalModel" in every
     assert tc.ai_tool_names_for_config(None) == []
     only_images = tc.ai_tool_names_for_config({"image_generation": True})
-    # The single category plus the two catch-alls that ride on any category.
+    # The single category plus the three catch-alls that ride on any category.
     assert only_images == [
-        "mcp__ai-tools__generateImage", "mcp__ai-tools__runFalModel", "mcp__ai-tools__searchModels",
+        "mcp__ai-tools__generateImage", "mcp__ai-tools__runFalModel", "mcp__ai-tools__searchModels", "mcp__ai-tools__getGeneration",
     ]
 
 
@@ -223,7 +223,7 @@ def test_ai_tools_key_lookup_failure_is_unavailable(monkeypatch):
     monkeypatch.setattr(tc, "_ai_tool_definitions", lambda: {})
     rows, available = tc.ai_tools()
     assert available is False and rows
-    unified = {"generateImage", "generateVideo", "generateAudio", "textTo3D", "searchModels"}
+    unified = {"generateImage", "generateVideo", "generateAudio", "textTo3D", "searchModels", "getGeneration"}
     assert all(r["available"] is (r["name"].split("__")[-1] in unified) for r in rows)
     assert [r["name"] for r in rows] == sorted(r["name"] for r in rows)
 
@@ -240,7 +240,7 @@ def test_ai_tools_are_unavailable_while_fal_is_off(mock_db, _api_unit_credential
     fal_credential.set_enabled(False)
     rows, available = tc.ai_tools()
     assert available is False and rows
-    unified = {"generateImage", "generateVideo", "generateAudio", "textTo3D", "searchModels"}
+    unified = {"generateImage", "generateVideo", "generateAudio", "textTo3D", "searchModels", "getGeneration"}
     assert all(r["available"] is (r["name"].split("__")[-1] in unified) for r in rows)
 
 

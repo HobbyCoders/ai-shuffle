@@ -7,8 +7,9 @@ Credentials remain on the holding worker. Paid submissions are never replayed.
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import asdict
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from app.core.generation_resolver import DAILY_CAP_MESSAGE, Candidate, RunContext, price_total, same_price
 from app.db.async_database import run_sync
@@ -20,6 +21,22 @@ WIRE_VERSION = GENERATION_VERSION
 ACTION = "generation"
 # Discovery must not hold a tool call on a slow peer; submissions keep theirs.
 CATALOG_TIMEOUT = 15
+
+
+# A fal job answered to this worker's older version, which cannot collect it,
+# must come back before that version's 300 s wait for "execute" ends.
+EXECUTE_ANSWER_SECONDS = 240
+
+
+class Unconfirmed(ValueError):
+    """The request may have reached that worker; no answer came back."""
+
+
+async def keeps_jobs(worker) -> bool:
+    """Whether that worker stores its fal jobs and answers "collect" and
+    "deliver" (capability ``generation_jobs``); an older one only waits."""
+    peer = await run_sync(runners.find, worker)
+    return bool(((peer or {}).get("capabilities") or {}).get("generation_jobs"))
 
 
 def require_version(peer):
@@ -37,7 +54,7 @@ async def request(worker, operation, **body):
         timeout = {"execute": 300, "catalog": CATALOG_TIMEOUT}.get(operation, 60)
         response = await control.call(worker, ACTION, {"version": WIRE_VERSION, "operation": operation, **body}, timeout=timeout)
     except control.RunnerUnreachable:  # maybe-applied: "did not confirm"; never retried
-        raise ValueError("The account-holding worker did not confirm the outcome. Do not automatically retry a generation submission.") from None
+        raise Unconfirmed("The account-holding worker did not confirm the outcome. Do not automatically retry a generation submission.") from None
     except control.ControlRefused:
         raise ValueError("The account-holding worker refused unified generation. Check its account or update that worker; no fallback was used.") from None
     if type(response.get("version")) is not int or response["version"] != WIRE_VERSION:
@@ -203,18 +220,36 @@ async def record_overrun(amount):
     await run_sync(generation_budget.record_overrun, amount)
 
 
-async def execute(candidate, prompt, context):
+async def execute(candidate, prompt, context, *, job_id=None):
+    """``job_id``: that worker answers once fal has the job, stored under this
+    ID; ``generation_jobs`` here then follows it with :func:`collect`."""
+    job = {"detach": True} if job_id else {}
     response = await request(candidate.worker, "execute", kind=candidate.kind, source=candidate.account,
                              model=candidate.model, options=candidate.options, prompt=prompt,
-                             price=candidate.price, session_id=context.session_id, chat_mode=context.chat_mode, command_id=str(uuid4()))
+                             price=candidate.price, session_id=context.session_id, chat_mode=context.chat_mode,
+                             command_id=job_id or str(uuid4()), **job)
     return response["result"]
+
+
+async def collect(worker, job_id, session_id):
+    """How the job ``worker`` runs for this one stands (``generation_jobs.collected``)."""
+    response = await request(worker, "collect", job_id=job_id, session_id=session_id)
+    if not isinstance(response.get("job"), dict):
+        raise ValueError("That worker gave no answer about the job.")
+    return response["job"]
+
+
+async def deliver(worker, job):
+    """Hand an ended job to the worker its chat moved to."""
+    if not await keeps_jobs(worker):
+        raise ValueError("The worker this chat moved to cannot take a generation job; update it.")
+    await request(worker, "deliver", job=job)
 
 
 def claim(command_id):
     # Durable at-most-once claim before provider submission. A crash or dropped
     # response leaves it claimed, not eligible to submit the paid request again.
     from app.db.base import get_db
-    from uuid import UUID
     try:
         command_id = str(UUID(command_id))
     except (ValueError, TypeError, AttributeError):
@@ -227,11 +262,13 @@ def claim(command_id):
 
 
 async def handle(body, from_device):
+    from app.core import generation_jobs
     from app.core.config import settings
     from app.mcp.node_worker import NodeWorker
     from app.services.generation_sources import Sources
     from app.core.generation_resolver import KINDS
 
+    started = time.monotonic()
     if type(body.get("version")) is not int or body["version"] != WIRE_VERSION:
         raise ValueError("Update that worker before using unified generation; generation protocol version 2 is required.")
     operation = body.get("operation")
@@ -245,6 +282,14 @@ async def handle(body, from_device):
         if operation == "cap-refusal":
             return {"version": WIRE_VERSION, "text": await cap_refusal(body.get("estimate"))}
         return {"version": WIRE_VERSION, "reserved": await reserve(body.get("amount"))}
+    if operation == "collect":
+        return {"version": WIRE_VERSION,
+                "job": await generation_jobs.collected(str(body.get("job_id")), body.get("session_id"), from_device)}
+    if operation == "deliver":
+        if not isinstance(body.get("job"), dict):
+            raise ValueError("Invalid generation job.")
+        await generation_jobs.receive(body["job"], from_device)
+        return {"version": WIRE_VERSION}
     kind = body.get("kind")
     if kind not in KINDS:
         raise ValueError("Unknown generation kind.")
@@ -311,6 +356,13 @@ async def handle(body, from_device):
         worker = NodeWorker(str(settings.effective_tools_dir / "dist" / "worker.js"),
                             env={"FAL_KEY": key, "FAL_API_KEY": key}, cwd=str(settings.effective_workspace_dir))
         backend.node = worker
+        # The job outlives this request, so it closes the Node process itself.
+        backend.peer_job = {"job_id": str(UUID(body["command_id"])), "requested_by": from_device, "close_node": True,
+                            "until": started + (0 if body.get("detach") is True else EXECUTE_ANSWER_SECONDS)}
+        output = await backend.execute_local(candidate, prompt, context)
+        if output.get("status") == "submitted" and body.get("detach") is not True:
+            output["error"] = generation_jobs.message_without_collect(output["job"])
+        return {"version": WIRE_VERSION, "result": output}
     try:
         output = await backend.execute_local(candidate, prompt, context)
     finally:

@@ -1949,7 +1949,8 @@ def build_options_from_profile(
         name
         for name in ai_tool_names_for_config(None, every=True)
         if (_fal_available or name.split("__")[-1] in _subscription_only
-            or (not api_user_id and name.split("__")[-1] in {"generateImage", "generateVideo", "generateAudio", "textTo3D", "searchModels"}))
+            or (not api_user_id and name.split("__")[-1] in {"generateImage", "generateVideo", "generateAudio", "textTo3D", "searchModels",
+                                                             "getGeneration"}))
         and tool_permitted(name, access.allowed, access.disallowed)
     ]
     if ai_tool_names:

@@ -270,4 +270,5 @@ def detect_capabilities() -> Dict[str, Any]:
         "session_plan": 1,  # transactional plan/receipts included in ownership handoff
         "terminal": _detect_terminal(),
         "generation": GENERATION_VERSION,
+        "generation_jobs": 1,  # answers "collect" and "deliver" for a job it submitted
     }

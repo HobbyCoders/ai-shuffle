@@ -129,6 +129,32 @@ describe('toolResultMedia', () => {
 		JSON.stringify({ status: 'completed', success: true, price, choice, result: output }, null, 2);
 	const art = (hash: string, suffix = '') => `/api/v1/artifacts/${hash}${suffix}?session_id=s-1`;
 
+	it('shows the saved 3D file once, not also fal’s expiring link to it', () => {
+		const saved = '/api/files/by-path?path=%2Fw%2Fgenerated-models%2Fmodel.glb';
+		const output = {
+			success: true, output_url: saved, filename: 'model.glb', mime_type: 'model/gltf-binary',
+			model_url: 'https://v3b.fal.media/files/x/model.glb', model_urls: { glb: 'https://v3b.fal.media/files/x/model.glb' }
+		};
+		expect(toolResultMedia(unified(output)).map((item) => item.src)).toEqual([saved]);
+	});
+
+	it('shows the file of a result the transcript cut off at 2000 characters', () => {
+		const saved = '/api/files/by-path?path=%2Fw%2Fgenerated-models%2Fmodel.glb';
+		const link = `https://v3b.fal.media/files/${'x'.repeat(300)}`;
+		const output = {
+			success: true, output_url: saved, filename: 'model.glb', mime_type: 'model/gltf-binary',
+			model_url: link, model_urls: Object.fromEntries(['glb', 'fbx', 'obj', 'usdz', 'stl'].map((kind) => [kind, `${link}.${kind}`]))
+		};
+		const stored = JSON.stringify({ status: 'completed', success: true, price, choice, result: output }, null, 2).slice(0, 2000);
+		expect(() => JSON.parse(stored)).toThrow();
+		expect(toolResultMedia(stored)).toEqual([{ kind: 'file', src: saved, filename: 'model.glb' }]);
+	});
+
+	it('shows nothing for a job that is still running', () => {
+		const running = { status: 'submitted', success: null, price, choice, job: { job_id: 'j', file_links: ['https://v3b.fal.media/x.glb'] } };
+		expect(toolResultMedia(JSON.stringify(running))).toEqual([]);
+	});
+
 	it('reads the player from an edit whose source was inline audio', () => {
 		// Written by tests/core/test_media_edit_spend_gate.py from a 64 KiB data: URI.
 		expect(toolResultMedia(JSON.stringify(editResult, null, 2))).toEqual([

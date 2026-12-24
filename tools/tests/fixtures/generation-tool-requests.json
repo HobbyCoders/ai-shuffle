@@ -3,7 +3,7 @@
   "_arguments_comment": "Besides its source media, prompt and model: the arguments of each tool that change the request fal receives. Node measures them; app/services/generation_sources.EDIT_TOOLS must accept each one.",
   "arguments": {
     "editImage": [], "generateWithReference": [], "imageToVideo": ["aspect_ratio", "duration", "negative_prompt"],
-    "extendVideo": ["negative_prompt"], "audioToAudio": [], "imageTo3D": []
+    "extendVideo": ["negative_prompt"], "audioToAudio": [], "imageTo3D": ["enable_pbr", "target_polycount", "topology"]
   },
   "cases": [
     {"operation": "edit-image", "tool": "editImage", "model": "fal-ai/flux-pro/kontext", "declared": ["prompt", "image_url"], "required": ["prompt", "image_url"],

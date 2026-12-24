@@ -22,7 +22,7 @@ from app.db.base import column_exists
 logger = logging.getLogger("app.db.schema_postgres")
 
 # Must match database.py SCHEMA_VERSION
-SCHEMA_VERSION = 98
+SCHEMA_VERSION = 99
 
 
 def session_recall_cache_ready(cursor, *, legacy_only: bool = False) -> bool:
@@ -2276,6 +2276,9 @@ def create_postgres_schema(cursor: Any) -> None:
     from app.db.task_runs import create_schema as create_task_runs_schema
 
     create_task_runs_schema(cursor)
+    from app.db.generation_jobs import create_schema as create_generation_jobs_schema
+
+    create_generation_jobs_schema(cursor)
 
     # ==================================================================
     # SEED DATA

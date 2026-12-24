@@ -637,7 +637,7 @@ def up(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
                              daemon=True).start()
 
     old = {sig: signal.signal(sig, stop) for sig in STOP_SIGNALS}
-    fake = fake_voice = vite = watcher = instance = reporter = None
+    fake = fake_voice = fake_fal = vite = watcher = instance = reporter = None
     try:
         with scratch_directory("ai-shuffle-preview-") as raw:
             directory = Path(raw)
@@ -684,6 +684,12 @@ def up(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
                 env["AI_SHUFFLE_ANTIGRAVITY_BIN"] = str(fake_agy.install(directory))
                 log.info("fake Antigravity agent (agy): %s (log %s)",
                          env["AI_SHUFFLE_ANTIGRAVITY_BIN"], fake_agy.log_path(directory))
+            if args.fake_fal:
+                from scripts.devloop import fake_fal as fal_fixture
+
+                fake_fal = fal_fixture.FakeFal(log_path=directory / "fake-fal.jsonl")
+                env["PATH"] = fal_fixture.install(directory, fake_fal.url, env["PATH"])
+                log.info("fake fal.ai: %s (log %s)", fake_fal.url, fake_fal.state.log)
             database = runtime.Database(
                 SimpleNamespace(effective_data_dir=Path(env["DATA_DIR"])),
                 port=free_port(exclude=(port, protected, int(env["PORT"]), vite_port or 0)), disposable=True,
@@ -694,6 +700,7 @@ def up(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             instance.data["guardian"] = guardian
             instance.data["claude_cli"] = claude_cli or {"mode": "none"}
             instance.data["fake_antigravity"] = args.fake_antigravity
+            instance.data["fake_fal"] = {"url": fake_fal.url, "log": str(fake_fal.state.log)} if fake_fal else None
             control_host = (instance.browser if not ipaddress.ip_address(str(args.fake_voice_host)).is_loopback
                             else "127.0.0.1")
             instance.data["fake_voice"] = {
@@ -780,6 +787,8 @@ def up(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             fake.close()
         if fake_voice is not None:
             fake_voice.close()
+        if fake_fal is not None:
+            fake_fal.close()
         if instance is not None:
             remove_own_status(args.status, os.getpid())
         for sig, handler in old.items():
@@ -914,6 +923,9 @@ def main(argv: list[str] | None = None) -> int:
     start.add_argument("--fake-antigravity", action="store_true",
                        help="Run fluid's scripted ACP agent as Google's agy, so the Antigravity "
                             "provider, its sign-in and its chats work (scripts/devloop/fake_agy.py)")
+    start.add_argument("--fake-fal", action="store_true",
+                       help="Run fal.ai generation against a fake catalog, price list, job queue and "
+                            "file host, with the real Node worker (scripts/devloop/fake_fal.py)")
     start.add_argument("--poll", action="store_true",
                        help="Poll for source changes (for filesystems without inotify)")
     start.add_argument("--ci", action="store_true", default=os.environ.get("DEVLOOP_CI") == "1",

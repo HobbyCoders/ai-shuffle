@@ -41,6 +41,12 @@ _NEVER_FIRE_AT = 253402300799.0
 #: notice, and the retired idle watchdog's nudges (dropped at boot).
 _NOT_WORK_SOURCES = ("profile_cancelled", "idle_watchdog")
 
+#: ``source`` prefix of the wake that hands a finished generation to its chat,
+#: one source per job. A person's message does not answer it, so it is not
+#: superseded by one: the row is the only thing that tells the agent.
+GENERATION_SOURCE = "generation_done:"
+_NOT_GENERATION = f"SUBSTR({{column}}, 1, {len(GENERATION_SOURCE)}) <> '{GENERATION_SOURCE}'"
+
 
 def armed_wake_sql(session_column: str) -> str:
     """SQL ``EXISTS`` for: the session in ``session_column`` has a wake that
@@ -212,7 +218,8 @@ def pop_session_wakeups(
             cursor.execute(
                 "SELECT id FROM pending_wakeups WHERE session_id = %s "
                 "AND (source IS NULL OR source <> %s) "
-                + ("AND (source IS NULL OR source NOT IN ('handoff_resume', 'handoff_failed'))"
+                + ("AND (source IS NULL OR (source NOT IN ('handoff_resume', 'handoff_failed') "
+                   f"AND {_NOT_GENERATION.format(column='source')}))"
                    if exclude_source == "held_peer_promotion" else ""),
                 (session_id, exclude_source),
             )
@@ -275,7 +282,8 @@ def superseded_by_person(wakeup_id: str) -> bool:
             "SELECT 1 AS newer FROM pending_wakeups w JOIN turns t ON t.session_id=w.session_id "
             "WHERE w.id=%s AND t.created_at>w.created_at "
             "AND t.payload ->> 'person_input' IS NOT NULL "
-            "AND (w.source IS NULL OR w.source NOT IN ('held_peer_promotion', 'handoff_resume', 'handoff_failed')) "
+            "AND (w.source IS NULL OR (w.source NOT IN ('held_peer_promotion', 'handoff_resume', 'handoff_failed') "
+            f"AND {_NOT_GENERATION.format(column='w.source')})) "
             "LIMIT 1",
             (wakeup_id,),
         )
