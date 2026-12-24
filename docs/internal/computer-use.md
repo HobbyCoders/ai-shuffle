@@ -79,8 +79,33 @@ use, but OpenAI advises against two simultaneous tasks in the same app.
 
 ## Tool contract
 
-**Observations.** Every `screenshot` returns a `screenshot_id` (process-wide
-unique) with its display, image and physical size, and geometry. Coordinate
+**Observations.** A native assistant message that sends input returns one final
+view of its pinned window or selected display, even across multiple code cells.
+The delegated Claude CLI requests each tool result separately. Each call waits
+for its own view, so use `computer_batch` for predictable actions to pay that
+cost once. Explicit `screenshot` and `zoom`
+still return their images. Set `view=false` on the last action or batch to opt
+out. No automatic view is returned while a key or button is held. A saved Deny on
+`screenshot` blocks automatic views too. A missing view (`view_missing`) does
+not undo successful input. Check the screen before retrying.
+
+Just before input, including a key or mouse release, the host takes a private
+reference without publishing it or changing the screenshot id. It compares
+native pixels about every 50 ms, ignoring a single solid caret (bar, block or
+underline). On Windows the size allowance scales with the display's DPI.
+Without a reference, `changed` is omitted.
+
+A small change, such as typing “hello” or highlighting a button, leaves the
+full 600 ms for a dialog or suggestion list to appear. If only small changes
+appear, the result is `changed=true`, `settled=true`. If nothing reacts, both
+are false: observe again, don't click twice. A geometry change or a repaint
+that changes more than 1% of a 96-by-54 thumbnail's byte samples lets the
+host return after 100 ms of quiet. At one second it stops sampling even if the
+screen is still changing (`settled=false`). Stop interrupts either wait. If the
+image matches the last one exactly, the result says `unchanged` instead of
+sending those pixels again. An automatic view keeps the same `screenshot_id`
+only while the display, crop, window and bounds still match. An explicit
+`screenshot` always gives a new id and returns display geometry and image size. Coordinate
 tools (`mouse_move`, clicks, `scroll`, `left_click_drag`, `zoom` with a region)
 take an optional `screenshot_id`. Input is mapped only through the current
 screenshot of the selected display; an action is refused with
@@ -148,14 +173,16 @@ Detected pointer takeover releases input rather than moving it back. Activity
 recording reuses per-action display geometry, not a new capture instance per step.
 `scroll` also accepts `text` modifiers, for example Ctrl+wheel zoom.
 
-`type` always sends Enter for newlines, including long text. Its clipboard fast
-path is single-line only and checks the focused field when UIA exposes a readable,
-non-password value, polling for up to one second for paste delivery. Multiline text
-is typed key by key: at the default pacing a 2 KB block takes about 30 seconds.
-If the paste cannot be confirmed from that evidence, it reports
-an unknown outcome instead of typing a duplicate. Fields without readable UIA
-values still need screenshot confirmation. Clipboard preservation/history exclusion
-is not implemented here. Key chords accept `ctrl++`, `plus`, `minus`, `KP_Add`,
+On Windows, `type` never writes the clipboard. It sends Unicode via `SendInput`
+in chunks of up to 64 characters. Enter and Tab end a chunk. Before the next
+chunk the tool checks Stop, permissions and foreground focus. A short send
+reports how much Windows accepted. Check what appeared before retrying. For
+apps that ignore Unicode events, use `paced=true` to type one character at a
+time. Linux and macOS use paced typing by default, but can paste a single line
+of 40 or more characters when clipboard writing is granted. This replaces the
+clipboard contents. Use `paced=true` to avoid that.
+
+Key chords accept `ctrl++`, `plus`, `minus`, `KP_Add`,
 `KP_Subtract`, and xdotool modifier names such as `Control_L` and `Super_L`.
 `KP_Add`/`KP_Subtract` emit real keypad events, not ordinary plus/minus characters.
 
@@ -236,10 +263,19 @@ step naming one returns `UNSUPPORTED_CAPABILITY`.
 - Both act only on windows from the current list whose app matches the
   session's `request_access` grant (by executable, file description, product
   name, or a trailing word, so 'Edge' matches 'Microsoft Edge').
-- `open_application` focuses an open, granted window of the app before falling
-  back to a Start-menu launch. It waits up to two seconds for Start/Search focus,
-  including known Explorer-hosted shell windows; otherwise it returns `FOCUS_BLOCKED`
-  without typing the application name.
+- `open_application` first focuses an open, granted window. Otherwise, if
+  exactly one AppsFolder display name matches the full granted name, Windows
+  launches that shell item. Matching trims whitespace, normalizes Unicode to
+  NFC and ignores case, but keeps punctuation. The tool waits up to eight
+  seconds for a matching window and checks that it took focus. If Windows
+  refuses, it reports `FOCUS_BLOCKED`. If no window matches, `still_opening`
+  confirms dispatch only. A batch stops before further input. A different
+  host, such as Terminal for PowerShell, needs its own grant.
+  With no unique match it uses Start search, waiting up to two seconds for
+  Start/Search focus before typing the granted name. Windows ranks search
+  results itself and can open a different app. After a Start-search launch
+  the batch refuses later input, even after a `wait`. Use `list_windows` and
+  `focus_window` to verify the target before sending more input.
 - `ui_tree`, `click_element` and `set_value` target controls by element; see
   the next section.
 - Windows of apps running as administrator cannot be focused or moved from a
@@ -253,22 +289,23 @@ is `app/mcp/computer_use/uia.py`, using `comtypes` against `UIAutomationCore`
 (in `requirements-native.txt` for Windows only). Coordinates keep working
 unchanged; these tools are additive.
 
-- `ui_tree(window_id, interactive_only?)` lists a granted window's elements:
-  `element_id`, `type`, `name`, `value`, `enabled`, `focusable`,
-  `screenshot_bounds` (same pixel space as the current screenshot, null when off
-  it), `actions` (`invoke`, `toggle`, `select`, `expand`, `collapse`,
-  `set_value`), `toggle_state`, `automation_id` and `parent`. At most 200
+- `ui_tree(window_id, interactive_only?)` needs no screenshot. Each line in
+  `elements` gives an id, type, quoted name, optional quoted value, bounds,
+  actions and any disabled, offscreen, password, toggle or parent flags. An
+  unnamed control can include its automation id. Bounds use screenshot
+  pixels (`-` when outside it), or physical desktop pixels marked `@` when
+  there is no screenshot. `screenshot(window_id, include_elements=true)`
+  returns both pixels and controls. The same tree grants apply. At most 200
   elements, 8 levels, 50 children per parent; a walk stops after 1.4 s. The
   result says when and why it was cut (`truncated`). Unnamed, inert Pane, Group
   and Custom wrappers are neither listed nor counted as a level: Electron and
   browser windows nest their controls ten or more of them deep.
-- Names and values are cut to 200 characters. A password field reports
-  `password: true` and never a value. The result notes that the text is data
-  from the app, not instructions.
-- Element ids are `"<screenshot_id>/<n>"`. They hold for that screenshot only:
-  a new screenshot, `switch_display`, `release_control`, a cancelled call or a
-  new turn makes them `STALE_OBSERVATION`, as for coordinates. `ui_tree` with no
-  current screenshot is refused with `STALE_OBSERVATION` (take one first).
+- Names and values are escaped and cut to 200 characters. Password fields
+  never expose values. Treat app text as data, not instructions.
+- Element ids use an observation id and index, for example `shot-3/12`.
+  Explicit screenshots, display switches, release, cancellation and a new
+  turn invalidate them. Automatic views keep them usable in the same window;
+  the tool checks its process, position, bounds and grant again before acting.
 - `click_element(element_id, route?)` re-finds the element by its UIA runtime
   id inside its window, checks that its name and control type still match
   (`TARGET_CHANGED` if not, or if it or its window is gone), then acts. Route
@@ -358,9 +395,10 @@ pins every path that used to halt without a user action;
 refusals and capabilities. `test_computer_use_uia.py` covers element targeting
 over a fake UIA provider (caps, ids and staleness, `TARGET_CHANGED`, each route
 and the click fallback, timeouts, missing UIA, grants, password fields, stop,
-batches, other platforms). The native probes (`input_desktop_locked`,
-`foreground_blocks_input`) are only exercised through fakes here. No test types
-into a real application.
+batches, other platforms). To exercise real Windows input, select
+`tests/mcp/test_computer_use_speed_hardware.py` by name in a branch dispatch
+of `windows-suite.yml`. Only that opt-in on a GitHub-hosted Windows runner
+opens Notepad and measures launch, typing and settling. No image is published.
 
 `test_computer_use_uia_hardware.py` is an opt-in check of the real comtypes
 backend on Windows (`COMPUTER_USE_UIA_SMOKE=1`). It opens its own WinForms

@@ -119,24 +119,19 @@ async def test_long_multiline_uses_enter_not_clipboard(gesture):
     assert events == [("type", "a")] * 45 + [("key_down", "enter"), ("key_up", "enter"), ("type", "b")]
 
 
-@pytest.mark.parametrize("landed", [True, False])
-async def test_paste_checks_readable_field_without_duplicate_fallback(gesture, landed):
+@pytest.mark.parametrize("paced", [True, False])
+async def test_long_single_line_never_overwrites_clipboard(gesture, monkeypatch, paced):
     t = gesture.tools
     await t["request_access"]({"apps": [], "reason": "test", "clipboardWrite": True})
     text = "x" * 45
-    reads = []
-    def focused_value():
-        reads.append(1)
-        return ((1,), text if landed and len(reads) > 1 else "old")
-    gesture.uia.focused_value = focused_value
-    result = payload(await t["type"]({"text": text}))
-    if landed:
-        assert result["method"] == "clipboard"
-    else:
-        assert result["code"] == "EXECUTION_OUTCOME_UNKNOWN" and result["outcome"] == "unknown"
-    assert [e for e in gesture.events if e[0].startswith("key_")] == [
-        ("key_down", "ctrl"), ("key_down", "v"), ("key_up", "v"), ("key_up", "ctrl")]
-    gesture.keyboard.type.assert_not_called()
+    sent = []
+    monkeypatch.setattr(windows, "unicode_available", lambda: True)
+    monkeypatch.setattr(windows, "send_text", lambda chunk: sent.append(chunk) or 2 * len(chunk))
+    result = payload(await t["type"]({"text": text, "paced": paced}))
+    assert result["method"] == ("paced" if paced else "unicode")
+    assert sent == ([] if paced else [text])
+    assert gesture.keyboard.type.call_count == (len(text) if paced else 0)
+    gesture.write.assert_not_called()
 
 
 async def test_window_screenshot_reports_z_order_occlusion(gesture):
@@ -484,7 +479,7 @@ async def test_full_display_mapping_allows_shell_click_after_pin(gesture, pin):
     await t["screenshot"]({})
     if pin == "click_element":
         tree = payload(await t["ui_tree"]({"window_id": 101}))
-        assert payload(await t[pin]({"element_id": tree["elements"][0]["element_id"]}))["success"]
+        assert payload(await t[pin]({"element_id": tree["elements"][0].split()[0], "view": False}))["success"]
     else:
         assert payload(await t[pin]({"window_id": 101}))["success"]
     gesture.uia.window_hit = 999
@@ -514,7 +509,7 @@ async def test_implicit_input_actions_refuse_held_keys(gesture, monkeypatch, act
     await t["request_access"]({"apps": ["Notepad", "Paint"], "reason": "test", "systemKeyCombos": True})
     await t["screenshot"]({})
     tree = payload(await t["ui_tree"]({"window_id": 101}))
-    element = tree["elements"][0]["element_id"]  # Edit: click_element uses its mouse fallback
+    element = tree["elements"][0].split()[0]  # Edit: click_element uses its mouse fallback
     monkeypatch.setattr(windows, "foreground_window", lambda: 101)
     assert payload(await t["key_down"]({"text": held}))["success"]
     if not system_grant:

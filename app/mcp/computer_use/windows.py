@@ -143,15 +143,14 @@ def frame(win: WindowInfo) -> Optional[dict]:
 
 
 def app_granted(name: str, apps: Iterable[str]) -> bool:
-    """Whether ``open_application(name)`` launches an app the session was granted.
+    """Launch names are full display names, not fuzzy window identifiers."""
+    import unicodedata
 
-    Stricter than window matching: the name is typed into Start-menu search,
-    which launches whatever it best matches, so only a name equal to a granted
-    one (ignoring case, punctuation and spacing) may be typed. 'Edge' does not
-    launch under a grant for 'Microsoft Edge'; request the exact name.
-    """
-    want = "".join(_tokens(name))
-    return bool(want) and any("".join(_tokens(app)) == want for app in apps)
+    def canonical(label):
+        return unicodedata.normalize("NFC", (label or "").strip()).casefold()
+
+    want = canonical(name)
+    return bool(want) and any(canonical(app) == want for app in apps)
 
 
 #: The AI Shuffle desktop app's identity for grants. Its source-updated build
@@ -175,6 +174,94 @@ def identity_names(path: str, desc: str, product: str) -> tuple[str, ...]:
 # ---------------------------------------------------------------------------
 # Win32 plumbing
 # ---------------------------------------------------------------------------
+
+def unicode_available() -> bool:
+    return sys.platform == "win32"
+
+
+def key_events(text: str) -> list[tuple[int, int, int]]:
+    """(virtual key, UTF-16 unit, flags). No synthesized Shift state."""
+    data = text.encode("utf-16-le")
+    events = []
+    for i in range(0, len(data), 2):
+        unit = data[i] | data[i + 1] << 8
+        if unit == 13:  # CRLF: the LF sends Enter
+            continue
+        vk, scan, flags = (13 if unit == 10 else 9, 0, 0) if unit in (10, 9) else (0, unit, 4)
+        events.extend(((vk, scan, flags), (vk, scan, flags | 2)))  # KEYEVENTF_KEYUP
+    return events
+
+
+def send_text(chunk: str) -> int:
+    """Send one bounded batch. INPUT's union is sized by MOUSEINPUT."""
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    class Keyboard(c.Structure):
+        _fields_ = [("vk", w.WORD), ("scan", w.WORD), ("flags", w.DWORD),
+                    ("time", w.DWORD), ("extra", c.c_size_t)]
+
+    class Mouse(c.Structure):
+        _fields_ = [("x", w.LONG), ("y", w.LONG), ("data", w.DWORD), ("flags", w.DWORD),
+                    ("time", w.DWORD), ("extra", c.c_size_t)]
+
+    class Data(c.Union):
+        _fields_ = [("keyboard", Keyboard), ("mouse", Mouse)]
+
+    class Input(c.Structure):
+        _fields_ = [("type", w.DWORD), ("data", Data)]
+
+    events = key_events(chunk)
+    array = (Input * len(events))(*(Input(1, Data(keyboard=Keyboard(*event))) for event in events))
+    send = _api()[2].SendInput
+    sent = send(len(events), array, c.sizeof(Input))
+    if sent % 2:  # A partial batch ended on a down event. Best-effort matching up only.
+        send(1, c.byref(array[sent]), c.sizeof(Input))
+    return sent
+
+
+def unique_app(name: str, entries):
+    matches = [item for label, item in entries if app_granted(name, (label,))]
+    return matches[0] if len(matches) == 1 else None
+
+
+def resolve_app(name: str):
+    """Resolve by shell display name only. Launch the returned item, never a
+    user-supplied path, verb or command line. Caller owns the COM apartment.
+    """
+    import comtypes.client
+
+    shell = comtypes.client.CreateObject("Shell.Application", dynamic=True)
+    items = shell.NameSpace("shell:AppsFolder").Items()
+    entries = (items.Item(index) for index in range(items.Count))
+    return unique_app(name, ((item.Name, item) for item in entries))
+
+
+def launch_app(name: str, dispatch) -> bool:
+    if sys.platform != "win32":
+        return False
+    import ctypes
+
+    # Shell automation prefers an STA. Match comtypes' import-time apartment
+    # on first use (UIA may already have selected MTA for this process).
+    ole = ctypes.WinDLL("ole32")
+    hr = ole.CoInitializeEx(None, getattr(sys, "coinit_flags", 2))
+    try:
+        try:
+            item = resolve_app(name)
+        except Exception:
+            logger.debug("AppsFolder unavailable", exc_info=True)
+            return False
+        if item is None:
+            return False
+        # Never fall back to a second launch after an uncertain dispatch.
+        dispatch(item.InvokeVerb)
+        del item
+        return True
+    finally:
+        if hr >= 0:
+            ole.CoUninitialize()
+
 
 def _require_windows() -> None:
     if sys.platform != "win32":
