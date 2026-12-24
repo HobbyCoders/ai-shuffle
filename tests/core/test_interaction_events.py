@@ -17,6 +17,8 @@ import asyncio
 
 from unittest.mock import AsyncMock
 
+import pytest
+
 from app.core import interaction_events
 from app.core.permission_handler import PermissionHandler
 from app.core.user_question_handler import UserQuestionHandler
@@ -128,6 +130,37 @@ async def test_emit_swallows_append_failure(mock_db, monkeypatch):
     await interaction_events.emit_interaction_answered("s1", "int-1", "req-1", {})
     # And nothing was recorded.
     assert session_events_db.get_events("s1") == []
+
+
+@pytest.mark.parametrize("emit, args", [
+    ("emit_interaction_requested", ("permission", {})),
+    ("emit_interaction_answered", ({},)),
+    ("emit_interaction_expired", ("cancelled",)),
+])
+@pytest.mark.parametrize("append_fails", [False, True])
+async def test_the_count_follows_the_event_also_when_the_append_fails(
+    mock_db, monkeypatch, emit, args, append_fails
+):
+    """A page that leaves the chat with a card answered elsewhere writes it down
+    as waiting. Only a count sent after the event takes that back."""
+    from app.core import user_question_handler
+
+    order = []
+
+    def append(*a, **k):
+        order.append("append")
+        if append_fails:
+            raise RuntimeError("db down")
+
+    async def publish(session_id):
+        order.append(("count", session_id))
+
+    monkeypatch.setattr(session_events_db, "append_events", append)
+    monkeypatch.setattr(user_question_handler, "publish_session_attention", publish)
+
+    await getattr(interaction_events, emit)("s1", "int-1", "req-1", *args)
+
+    assert order == ["append", ("count", "s1")]
 
 
 # ---------------------------------------------------------------------------

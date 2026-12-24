@@ -1550,9 +1550,9 @@ async def test_interrupt_cancels_only_the_question_the_turn_waits_on(mock_db):
     publish.assert_awaited_once_with("s9g")
 
 
-async def test_a_slow_interrupt_never_cancels_the_next_turns_question(mock_db, monkeypatch):
-    """The prompt sweep may outlive the interrupt's wait. A turn that took over
-    meanwhile keeps the question it asked."""
+async def test_a_slow_interrupt_cancels_its_own_question_and_not_the_next_turns(mock_db, monkeypatch):
+    """The permission sweep may outlive the interrupt's wait. The stopped turn's
+    question still goes; a turn that took over meanwhile keeps the one it asked."""
     from app.db import interactions
 
     turn = turns_db.enqueue_turn("s9h", "user", prompt="hi")
@@ -1561,6 +1561,12 @@ async def test_a_slow_interrupt_never_cancels_the_next_turns_question(mock_db, m
     turns_db.settle_turn(turn["id"], "aborted", "racer")
     release, steps = asyncio.Event(), []
     real_start = session_runtime.start_detached
+
+    def ask(request_id, **payload):
+        return interactions.create_interaction("s9h", "question", {
+            "request_id": request_id, "questions": [{"question": "Next?"}], **payload}, 300)
+
+    held, posted = ask("q-held"), ask("q-posted", nonblocking=True)
 
     async def slow_sweep(session_id):
         await release.wait()
@@ -1577,13 +1583,12 @@ async def test_a_slow_interrupt_never_cancels_the_next_turns_question(mock_db, m
     with _interrupt_env(evict=False):
         await session_runtime.SessionRuntime(turn).interrupt(escalation_timeout=0.02)
         monkeypatch.setitem(session_runtime._live_runtimes, "s9h", object())
-        asked = interactions.create_interaction(
-            "s9h", "question", {"request_id": "q-new", "questions": [{"question": "Next?"}]}, 300,
-        )
+        asked = ask("q-new")
         release.set()
         await asyncio.gather(*steps)
 
-    assert interactions.get_interaction(asked["id"])["state"] == "pending"
+    assert [interactions.get_interaction(r["id"])["state"] for r in (held, posted, asked)] == [
+        "cancelled", "pending", "pending"]
 
 
 # ---------------------------------------------------------------------------

@@ -11,7 +11,7 @@ import { openChatStoredProjectId } from './session-project';
 import { feedController } from './v2/feed-controller';
 import { pendingQueue } from './pending-queue';
 import type { ActiveSessionState, PersistedSession } from '../active-session';
-import type { InternalMutableState } from './ws-message-handlers';
+import { createMessageHandlers, type InternalMutableState, type MessageHandlerDeps } from './ws-message-handlers';
 import type { SessionAttention } from './attention';
 import type { SessionEphemeral } from '../session-cache';
 import type { ChatMessage } from '../types';
@@ -199,6 +199,20 @@ describe('leaving a chat that waits on the user', () => {
 			await leave[to](s);
 			expect(s.attention().get('session-A')).toEqual(expected);
 			expect(s.getState().pendingQuestions).toEqual([]);
+			s.switcher.destroy();
+		}
+	});
+
+	// The card is still open here when another device answers it: the event that
+	// closes it is late, or the chat was left first. The worker's count follows.
+	it.each(['another chat', 'New chat'] as const)('stops waiting on a prompt answered elsewhere just before %s opened', async (to) => {
+		for (const prompts of [{ pendingQuestions: [question] }, { pendingPermissions: [permission] }]) {
+			const s = makeSwitcher(fullState(prompts));
+			const { handleMessage } = createMessageHandlers({ ...s.deps } as unknown as MessageHandlerDeps);
+			await leave[to](s);
+			expect(s.attention().get('session-A')?.count).toBe(1);
+			handleMessage({ type: 'session_attention', session_id: 'session-A', count: 0, kind: 'question', questions: 0 });
+			expect(s.attention().size).toBe(0);
 			s.switcher.destroy();
 		}
 	});

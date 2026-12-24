@@ -3895,15 +3895,15 @@ class SessionRuntime:
                     and not self._replaced_by_newer_runtime()):
                 from app.core.user_question_handler import user_question_handler
 
-                try:
-                    await permission_handler.cancel_all_requests(sid)
-                finally:
-                    # The sweep above can outlive this step's wait: by now a new
-                    # turn may run here, and a question may be its own.
-                    if not self._replaced_by_newer_runtime():
-                        # Only a question the turn is held on: a posted one
-                        # outlives its turn, and its answer starts the next.
-                        await user_question_handler.cancel_all(sid, include_nonblocking=False)
+                # Together, not in turn: each reads its rows as it starts, while
+                # they can only be this turn's. A sweep can outlive this step's
+                # wait, and by then a newer turn may have asked its own.
+                await asyncio.gather(
+                    permission_handler.cancel_all_requests(sid),
+                    # Only a question the turn is held on: a posted one outlives
+                    # its turn, and its answer starts the next.
+                    user_question_handler.cancel_all(sid, include_nonblocking=False),
+                )
 
         await self._run_interrupt_step(cancel_prompts(), "pending prompt cancellation")
 

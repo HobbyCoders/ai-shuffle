@@ -24,10 +24,14 @@ Design (mirrors ``turn_recorder``):
 - Every emitter swallows and logs any failure — emission must never fail the
   user's answer/cancel. It runs AFTER the caller's ``notify_changed`` + WS
   broadcast, so a swallowed append leaves the live path fully intact.
-- Every emitter first publishes the session's waiting-prompt count
-  (``session_attention``). Each row opened or closed passes here once, after its
-  write, under the session that HOLDS the row (a worker's approval: its parent),
-  so the count is always the durable one and no caller publishes its own.
+- Every emitter ends by publishing the session's waiting-prompt count
+  (``session_attention``), also when the append failed. Each row opened or
+  closed passes here once, after its write, under the session that HOLDS the row
+  (a worker's approval: its parent), so the count is always the durable one and
+  no caller publishes its own. It comes AFTER the append: a page that leaves the
+  chat before the count, with a card already answered elsewhere, writes that
+  card down as waiting, and the count then corrects it. The two travel on
+  separate channels, so the page may still get the count before the event.
 """
 
 from __future__ import annotations
@@ -125,7 +129,6 @@ async def emit_interaction_requested(
     ``kind`` is ``"permission"`` or ``"question"``; ``request`` is the payload
     dict persisted on the row. Never raises.
     """
-    await _publish_attention(session_id)
     try:
         from app.db import turns
         turn = await asyncio.to_thread(turns.get_live_turn, session_id)
@@ -148,6 +151,8 @@ async def emit_interaction_requested(
             "[interaction_events] emit requested failed for %s (interaction %s)",
             session_id, interaction_id, exc_info=True,
         )
+    finally:
+        await _publish_attention(session_id)
 
 
 async def emit_interaction_answered(
@@ -161,7 +166,6 @@ async def emit_interaction_answered(
     Callers MUST gate this on ``answer_interaction(...) is True`` so exactly one
     terminal event is ever emitted per interaction. Never raises.
     """
-    await _publish_attention(session_id)
     try:
         await _emit(session_id, _build_event(
             contract.InteractionAnswered,
@@ -175,6 +179,8 @@ async def emit_interaction_answered(
             "[interaction_events] emit answered failed for %s (interaction %s)",
             session_id, interaction_id, exc_info=True,
         )
+    finally:
+        await _publish_attention(session_id)
 
 
 async def emit_interaction_expired(
@@ -190,7 +196,6 @@ async def emit_interaction_expired(
     ``reason`` is ``"cancelled"`` from cancel sites (``"ttl"`` from the sweeper,
     PR-B). Never raises.
     """
-    await _publish_attention(session_id)
     try:
         await _emit(session_id, _build_event(
             contract.InteractionExpired,
@@ -204,3 +209,5 @@ async def emit_interaction_expired(
             "[interaction_events] emit expired failed for %s (interaction %s)",
             session_id, interaction_id, exc_info=True,
         )
+    finally:
+        await _publish_attention(session_id)
