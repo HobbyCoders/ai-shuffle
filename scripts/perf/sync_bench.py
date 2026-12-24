@@ -164,7 +164,7 @@ def lab(directory):
 
     workers.worker_environment = environment
     preview_run.supervise = supervise
-    sys.argv = ["devloop", "up", "--workers", "2", "--no-vite", "--ci",
+    sys.argv = ["devloop", "up", "--workers", "2", "--no-vite", "--ci", "--durable-db",
                 "--status", str(Path(directory) / "status.json"), "--ttl-seconds", "10800"]
     runpy.run_module("scripts.devloop", run_name="__main__")
 
