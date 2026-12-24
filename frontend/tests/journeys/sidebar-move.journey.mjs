@@ -269,6 +269,12 @@ await runJourney({
 				await expectRest(page);
 				await expectOrder(page, [b, c, a], 'a cancelled touch moves nothing');
 
+				await mark('Escape puts the held chat back and leaves the chat list open');
+				await finger(page, await middle(page, a), { hold: HOLD, dy: -pitch * 2, beforeLift: () => page.keyboard.press('Escape') });
+				await expectRest(page);
+				await expectOrder(page, [b, c, a], 'Escape moves nothing');
+				expect(await page.getByRole('complementary', { name: 'Chats' }).isVisible(), 'Escape during a drag keeps the chat list open');
+
 				await mark('hold and let go: selection, as before');
 				await finger(page, await middle(page, b), { hold: HOLD });
 				await bar.waitFor({ timeout: 5_000 });
