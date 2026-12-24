@@ -15,7 +15,7 @@ Covers:
 import asyncio
 import json
 import uuid
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -581,9 +581,14 @@ async def test_a_later_boot_reads_only_sessions_with_newly_ended_tasks(mock_db, 
     assert (await reconcile_from_durable_truth())["engine_pending_repaired"] == 1
     assert read == ["ses_second"]
 
-    # A failed Swarm sweep is not recorded, so the next boot checks everything.
-    monkeypatch.setattr(swarm, "settle_orphans_at_boot", AsyncMock(side_effect=RuntimeError("db")))
+    # A sweep that failed is not recorded, so the next boot looks again.
     saved = sr._load_history_sweep()
+    with monkeypatch.context() as broken:
+        broken.setattr(pending_reconcile, "list_sessions_for_pending_repair",
+                       MagicMock(side_effect=RuntimeError("db")))
+        await reconcile_from_durable_truth()
+    assert sr._load_history_sweep() == saved
+    monkeypatch.setattr(swarm, "settle_orphans_at_boot", AsyncMock(side_effect=RuntimeError("db")))
     await reconcile_from_durable_truth()
     assert sr._load_history_sweep() == saved
 

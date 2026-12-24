@@ -503,31 +503,28 @@ def list_sessions_for_pending_repair(
     only rows written after it count: an earlier sweep has checked the rest,
     and nothing but a task ending can make another pending id provable. Newest
     first, bounded. A session left out is not lost: connecting its engine runs
-    the same check (:func:`reconcile_engine_pending`).
+    the same check (:func:`reconcile_engine_pending`). Raises when the database
+    cannot be read, so the caller does not record a sweep that never ran.
     """
-    try:
-        from app.core.config import settings
-        from app.db.base import get_db, rows_to_list
+    from app.core.config import settings
+    from app.db.base import get_db, rows_to_list
 
-        instance_id = settings.effective_instance_id
-        recent = " AND (updated_at IS NULL OR updated_at >= %s)" if since else ""
-        with get_db() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                f"""SELECT id, sdk_session_id FROM sessions
-                     WHERE instance_id = %s
-                       AND sdk_session_id IS NOT NULL
-                       AND id IN (SELECT session_id FROM background_tasks
-                                   WHERE instance_id = %s AND status <> %s{recent})
-                     ORDER BY updated_at DESC
-                     LIMIT %s""",
-                (instance_id, instance_id, RUNNING_STATUS,
-                 *((since,) if since else ()), int(limit)),
-            )
-            rows = rows_to_list(cursor.fetchall())
-    except Exception:  # noqa: BLE001
-        logger.debug("pending_reconcile: session listing failed", exc_info=True)
-        return []
+    instance_id = settings.effective_instance_id
+    recent = " AND (updated_at IS NULL OR updated_at >= %s)" if since else ""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"""SELECT id, sdk_session_id FROM sessions
+                 WHERE instance_id = %s
+                   AND sdk_session_id IS NOT NULL
+                   AND id IN (SELECT session_id FROM background_tasks
+                               WHERE instance_id = %s AND status <> %s{recent})
+                 ORDER BY updated_at DESC
+                 LIMIT %s""",
+            (instance_id, instance_id, RUNNING_STATUS,
+             *((since,) if since else ()), int(limit)),
+        )
+        rows = rows_to_list(cursor.fetchall())
     out: List[Tuple[str, str]] = []
     for row in rows:
         app_id = row.get("id") if isinstance(row, dict) else row[0]
@@ -549,7 +546,8 @@ async def sweep_orphaned_engine_pending(
     Runs once, from ``startup_reconcile.reconcile_from_durable_truth``, AFTER
     the stale-row sweep has settled this install's non-terminal
     ``background_tasks`` rows — that ordering is what lets the repair prove an
-    orphan is terminal. Returns the number of task ids repaired; never raises.
+    orphan is terminal. Returns the number of task ids repaired. One bad session
+    is skipped; only an unreadable session list raises.
 
     Sessions are independent (each repair reads and appends to its own event
     log), so a few run at once: one at a time, the per-session reads alone
