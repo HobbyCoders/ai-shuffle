@@ -323,6 +323,36 @@ def _supersede_wakeups(session_id: str) -> None:
         )
 
 
+def _save_agent_pick(session_id: str, profile_id: str | None) -> bool:
+    """Save the agent a person sent with as the chat's own; True if it changed.
+
+    The composer names the agent it shows with every send, and everything that
+    reads the chat later (``/live``, a reload, another device, Retry, a send
+    that names no agent) reads the row. Without this write the chat went back
+    to the agent it was created with after each send.
+
+    An API user's chat keeps its agent when the owner sends there with one that
+    user may not use: the row's agent decides whether they can open the chat
+    (``check_session_access_for_api_user``).
+    """
+    if not profile_id:
+        return False
+    try:
+        from app.db import database
+
+        row = database.get_session(session_id)
+        if not row or row.get("profile_id") == profile_id:
+            return False
+        if row.get("api_user_id"):
+            allowed = (database.get_api_user(row["api_user_id"]) or {}).get("profile_ids")
+            if allowed and profile_id not in allowed:
+                return False
+        return database.set_session_agent(session_id, profile_id)
+    except Exception:  # noqa: BLE001 — never let this break an enqueue.
+        logger.exception("agent pick persist failed for session %s", session_id)
+        return False
+
+
 def _submit_blocking(
     session_id: str,
     source: str,
@@ -351,7 +381,8 @@ def _submit_blocking(
 
     ``window_pin``, when given, receives ``{"context_window": pin}`` if the
     send carried a ``context_window_base`` that is not the pin saved after it,
-    the saved ``fast``/``speed`` pair when the send carried a speed pick, and
+    the saved ``fast``/``speed`` pair when the send carried a speed pick,
+    ``{"profile_id": agent}`` when the send changed the chat's agent, and
     ``{"effort": saved}`` when an outdated ``effort_base`` dropped the send's
     effort, so :func:`submit_async` can push them to the chat's open clients.
 
@@ -521,6 +552,14 @@ def _submit_blocking(
             logger.exception(
                 "run-binding persist failed for session %s", session_id
             )
+    # Only what a person sent from a chat: a connector's or an API call's agent
+    # is that caller's configuration, and a voice delegation copies the row's.
+    if (worker_turn is None and source in _OWNER_ANSWER_SOURCES
+            and not (payload or {}).get(VOICE_DELEGATION)
+            and _save_agent_pick(session_id, profile_id) and window_pin is not None):
+        # The chat's other open clients show it, or their next send would name
+        # the earlier agent and put it back.
+        window_pin["profile_id"] = profile_id
     if source in _WAKEUP_SUPERSEDING_SOURCES:
         # Durable, so the install that holds the session's latch (or a wake this
         # cancel cannot reach) learns of this message too.
@@ -654,7 +693,7 @@ async def submit_async(
 
     ``announced``, when given, receives the saved run settings this send
     pushed to the chat's open clients here (an outdated effort or context
-    window it dropped, a speed pick). A forwarded send returns them to the
+    window it dropped, a speed pick, a new agent). A forwarded send returns them to the
     sending worker, whose open clients this worker cannot reach (#1609).
 
     ``person_entered`` (both forms): only the host's admission points of the

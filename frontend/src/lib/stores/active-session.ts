@@ -516,6 +516,13 @@ const { subscribe: _subscribe, notifySubscribers: _notifySubscribers, createDeri
 let ownerObservations = 0;
 
 /**
+ * The agent the open chat's row last named, for `adoptSavedAgent`: a row is
+ * news only when it changed, since one loaded just after a send here can still
+ * name the agent before it.
+ */
+let rowAgent: { sessionId: string; agent: string } | null = null;
+
+/**
  * The accepted rule, held for every writer (#1659): a chat another worker runs
  * holds its shared project alone. Its legacy id names a folder on that worker;
  * here it can name an unrelated project. A bound remote chat created from this
@@ -1248,6 +1255,10 @@ export const activeSession = {
 	// ── Profile & Project ───────────────────────────────────────────
 
 	setProfile(profileId: string) {
+		// The agent shown before the first pick is the saved one.
+		if (_state.sessionId && _state.profile && rowAgent?.sessionId !== _state.sessionId) {
+			rowAgent = { sessionId: _state.sessionId, agent: _state.profile };
+		}
 		_update(s => ({ ...s, profile: profileId, ...markBindingPicked(s, 'profile') }));
 		composerPreferences.set('profile', profileId);
 		persistSession();
@@ -1386,6 +1397,23 @@ export const activeSession = {
 		_update(s => ({ ...s, ...patch }));
 		persistSession();
 		return true;
+	},
+
+	/**
+	 * A send from another worker changed the open chat's agent. Only that
+	 * worker's own clients get the push (`session_updated`); here the refreshed
+	 * row is what tells. Without it this composer's next send would name the
+	 * earlier agent and put it back. An unsent pick here is newer and stays.
+	 */
+	adoptSavedAgent(sessionsList: { id: string; profile_id?: string | null }[]): void {
+		const sessionId = _state.sessionId;
+		const agent = sessionId ? sessionsList.find(s => s.id === sessionId)?.profile_id : null;
+		if (!sessionId || !agent) return;
+		const changed = rowAgent?.sessionId !== sessionId || rowAgent.agent !== agent;
+		rowAgent = { sessionId, agent };
+		if (!changed || _state.bindingPicks?.profile || _state.profile === agent) return;
+		_update(s => ({ ...s, profile: agent, ...markBindingHydrated(s, 'profile') }));
+		persistSession();
 	},
 
 	/**

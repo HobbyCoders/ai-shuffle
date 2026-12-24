@@ -477,6 +477,45 @@ describe('attaching a project (#371)', () => {
 	});
 });
 
+describe('the open chat\'s agent changed by a send from another worker', () => {
+	let id = '';
+	let count = 0;
+	const rows = (profile_id: string | null) => [{ id, profile_id }];
+	beforeEach(() => {
+		sessionEphemeralCache.clear();
+		id = `agent-chat-${count++}`;
+		Object.assign(activeSession.current, { sessionId: id, profile: 'engineer', bindingPicks: {}, bindingUnhydrated: {} });
+	});
+	afterEach(() => { Object.assign(activeSession.current, { sessionId: null, profile: '', bindingPicks: {} }); });
+
+	it('follows the refreshed row, so its next send does not put the earlier agent back', () => {
+		activeSession.adoptSavedAgent(rows('engineer'));
+		activeSession.adoptSavedAgent(rows('overseer'));
+		expect(activeSession.current.profile).toBe('overseer');
+		expect(activeSession.current.bindingPicks).toEqual({});
+	});
+
+	it('keeps an unsent pick, and a chat whose row names no agent or is not listed', () => {
+		activeSession.setProfile('reviewer');
+		activeSession.adoptSavedAgent(rows('overseer'));
+		expect(activeSession.current.profile).toBe('reviewer');
+		activeSession.adoptSavedAgent(rows(null));
+		activeSession.adoptSavedAgent([]);
+		expect(activeSession.current.profile).toBe('reviewer');
+	});
+
+	it('keeps a pick just sent while the row still names the agent before it', () => {
+		activeSession.setProfile('overseer');
+		// What message-sender does once the send is out.
+		activeSession.current.bindingPicks = {};
+		activeSession.adoptSavedAgent(rows('engineer'));
+		expect(activeSession.current.profile).toBe('overseer');
+		activeSession.adoptSavedAgent(rows('overseer'));
+		activeSession.adoptSavedAgent(rows('engineer'));
+		expect(activeSession.current.profile).toBe('engineer');
+	});
+});
+
 // #1659. Who runs the open chat can change while the page stays open (a
 // hand-off) or first become known from a row loaded after a reload. The legacy
 // id counts only on a chat this worker runs; never decided by comparing ids.

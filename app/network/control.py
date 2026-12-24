@@ -524,7 +524,8 @@ async def submit_turn(device_id: str, session_id: str, *, prompt: str, source: s
 # its own sockets in save order, but this reply can arrive after a newer pick
 # made here, and pushing the older pair would undo it (and the next send would
 # save it back over the newer one).
-_OWNER_SETTING_KEYS = ("effort", "context_window")
+# An agent change is: a composer keeps its own unsent pick over a pushed one.
+_OWNER_SETTING_KEYS = ("effort", "context_window", "profile_id")
 
 
 async def announce_owner_settings(session_id: str, submitted: Any) -> None:

@@ -529,6 +529,80 @@ class TestSubmitPersistsTheBinding:
 
 
 # ---------------------------------------------------------------------------
+# The agent a person sends with becomes the chat's agent
+# ---------------------------------------------------------------------------
+
+
+class TestSubmitPersistsTheAgent:
+    """The composer drops its pick once sent and shows the row's agent after:
+    a row still naming the first agent put the chat back on it."""
+
+    @pytest.fixture(autouse=True)
+    def _agents(self, mock_db):
+        make_profile("engineer", {})
+        make_profile("overseer", {})
+
+    def _send(self, session_id, source="user", profile_id="overseer", **kwargs):
+        return turn_manager.submit(session_id, source, prompt="hi", profile_id=profile_id,
+                                   no_kick=True, **kwargs)
+
+    @pytest.mark.parametrize("source", ["user", "queue"])
+    def test_a_persons_send_changes_the_agent(self, source):
+        from app.db import turns
+
+        db.create_session("s-agent", profile_id="engineer")
+        # No overrides: the agent alone is enough to save.
+        turn_id = self._send("s-agent", source)
+        assert db.get_session("s-agent")["profile_id"] == "overseer"
+        assert turns.get_turn(turn_id)["profile_id"] == "overseer"
+
+    @pytest.mark.parametrize("source", ["wakeup", "watch", "automation", "connector", "api"])
+    def test_other_sources_leave_it_alone(self, source):
+        """A duty or wake runs under the agent it was set up with."""
+        db.create_session("s-auto", profile_id="overseer")
+        self._send("s-auto", source, profile_id="engineer")
+        assert db.get_session("s-auto")["profile_id"] == "overseer"
+
+    def test_a_voice_delegation_leaves_it_alone(self):
+        db.create_session("s-voice", profile_id="overseer")
+        self._send("s-voice", profile_id="engineer", payload={turn_manager.VOICE_DELEGATION: True})
+        assert db.get_session("s-voice")["profile_id"] == "overseer"
+
+    def test_an_unknown_agent_keeps_the_rest_of_the_binding(self):
+        db.create_session("s-gone", profile_id="engineer", model="sonnet")
+        assert db.set_session_agent("s-gone", "deleted") is False
+        self._send("s-gone", overrides={"model": "opus"})
+        row = db.get_session("s-gone")
+        assert (row["profile_id"], row["model"]) == ("overseer", "opus")
+
+    @pytest.mark.parametrize("allowed, saved", [
+        (["engineer"], "engineer"), (["engineer", "overseer"], "overseer"), ([], "overseer"),
+    ])
+    def test_an_api_users_chat_never_gets_an_agent_they_may_not_use(self, allowed, saved):
+        """The row's agent decides whether that user can open their own chat."""
+        db.create_session("s-key", profile_id="engineer")
+        row = {**db.get_session("s-key"), "api_user_id": "key-user"}
+        with patch.object(db, "get_session", return_value=row), \
+                patch.object(db, "get_api_user", return_value={"id": "key-user", "profile_ids": allowed}):
+            turn_manager._save_agent_pick("s-key", "overseer")
+        assert db.get_session("s-key")["profile_id"] == saved
+
+    async def test_open_clients_are_told_once_when_it_changes(self):
+        from unittest.mock import AsyncMock, call
+        from app.core.sync_engine import sync_engine
+
+        db.create_session("s-tell", profile_id="engineer")
+        told = call(session_id="s-tell", updates={"profile_id": "overseer"}, source_device_id=None)
+        for expected in (1, 0):
+            announced: dict[str, Any] = {}
+            with patch.object(sync_engine, "broadcast_session_updated", new=AsyncMock()) as broadcast:
+                await turn_manager.submit_async("s-tell", "user", prompt="hi", profile_id="overseer",
+                                                no_kick=True, announced=announced)
+            assert broadcast.await_args_list.count(told) == expected
+            assert announced == ({"profile_id": "overseer"} if expected else {})
+
+
+# ---------------------------------------------------------------------------
 # Fast mode (v81) — a BOOLEAN leg of the same binding
 # ---------------------------------------------------------------------------
 #

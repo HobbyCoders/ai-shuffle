@@ -1734,6 +1734,51 @@ describe('ws-message-handlers', () => {
 		});
 	});
 
+	describe('session_updated handler (agent changed by a send elsewhere)', () => {
+		afterEach(() => sessionEphemeralCache.clear());
+
+		function openOnEngineer(extra: Partial<ReturnType<typeof mockState>> = {}) {
+			let state = { ...mockState(), profile: 'engineer', bindingPicks: {}, ...extra };
+			deps = createMockDeps({
+				getState: vi.fn(() => state),
+				update: vi.fn((fn) => { state = fn(state) as typeof state; }),
+			});
+			handlers = createMessageHandlers(deps);
+			return {
+				announce(sessionId: string, profile_id: string) {
+					handlers.handleMessage({ event_type: 'session_updated', session_id: sessionId, data: { updates: { profile_id } } });
+				},
+				get state() { return state; },
+			};
+		}
+
+		it('shows the new agent, so its next send does not put the earlier one back', () => {
+			const b = openOnEngineer();
+			b.announce('session-1', 'overseer');
+			expect(b.state.profile).toBe('overseer');
+			expect(b.state.bindingPicks).toEqual({});
+			expect(deps.onPersistSession).toHaveBeenCalled();
+			expect(deps.mergeSessionPatch).toHaveBeenCalledWith('session-1', { profile_id: 'overseer' });
+		});
+
+		it('keeps an unsent pick made here', () => {
+			const b = openOnEngineer({ profile: 'reviewer', bindingPicks: { profile: true } });
+			b.announce('session-1', 'overseer');
+			expect(b.state.profile).toBe('reviewer');
+		});
+
+		it('updates the cached copy of a chat not on screen, except an unsent pick', () => {
+			const b = openOnEngineer();
+			sessionEphemeralCache.save('elsewhere', { ...b.state, sessionId: 'elsewhere' } as never);
+			sessionEphemeralCache.save('picked', { ...b.state, sessionId: 'picked', profile: 'reviewer', bindingPicks: { profile: true } } as never);
+			b.announce('elsewhere', 'overseer');
+			b.announce('picked', 'overseer');
+			expect(sessionEphemeralCache.restore('elsewhere')?.profile).toBe('overseer');
+			expect(sessionEphemeralCache.restore('picked')?.profile).toBe('reviewer');
+			expect(b.state.profile).toBe('engineer');
+		});
+	});
+
 	describe('user_session_updated handler (project attached elsewhere, #371)', () => {
 		const attached = { project_id: 'proj-1', project_v2_id: 'v2-1', mode: null, permission_mode: 'default' };
 		const chatState = () => ({ ...mockState(), mode: 'chat' as const, project: '', permissionModeOverride: 'bypassPermissions' });

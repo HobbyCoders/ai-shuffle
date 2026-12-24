@@ -1080,6 +1080,22 @@ def set_session_run_binding(
         )
 
 
+def set_session_agent(session_id: str, agent_id: str) -> bool:
+    """Make ``agent_id`` the chat's agent; True when that changed the row.
+
+    An agent that no longer exists changes nothing.
+    """
+    with get_db() as conn:
+        cursor = get_cursor(conn)
+        cursor.execute(
+            "UPDATE sessions SET profile_id = %s WHERE id = %s "
+            "AND (profile_id IS NULL OR profile_id <> %s) "
+            "AND EXISTS (SELECT 1 FROM agents WHERE id = %s)",
+            (agent_id, session_id, agent_id, agent_id),
+        )
+        return cursor.rowcount > 0
+
+
 def set_session_voice_binding(session_id: str, config: Dict[str, Any]) -> None:
     """Pin call transport separately from the conversation's text model/provider."""
     with get_db() as conn:

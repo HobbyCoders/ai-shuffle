@@ -219,6 +219,8 @@ const ROW_PATCHABLE_FIELDS: ReadonlySet<string> = new Set([
 	// A speed pick made on another tab or device (the pair a switch-in reads).
 	'fast',
 	'speed',
+	// The agent a send from another tab or device changed the chat to.
+	'profile_id',
 	// A user message was persisted (any device): patched at once so a
 	// remembered prose question clears (spec §5); see STALE_COMPANION_FIELDS.
 	'last_user_message_at',
@@ -662,6 +664,21 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 					});
 					if (updatedSessionId === getState().sessionId) {
 						update(s => ({ ...s, fastMode, ultrafastMode, ...markBindingHydrated(s, 'fast') }));
+						onPersistSession();
+					}
+				}
+				// The agent a send changed this chat to, from any tab or device: a
+				// composer still showing the earlier one would send it and put it
+				// back. An unsent pick here is newer and stays.
+				if (updatedSessionId && typeof updates.profile_id === 'string' && updates.profile_id) {
+					const profile = updates.profile_id;
+					const cached = sessionEphemeralCache.restore(updatedSessionId);
+					if (cached && !cached.bindingPicks?.profile) sessionEphemeralCache.save(updatedSessionId, {
+						...cached, profile, bindingHydrated: { ...cached.bindingHydrated, profile: true },
+					});
+					const current = getState();
+					if (updatedSessionId === current.sessionId && !current.bindingPicks?.profile) {
+						update(s => ({ ...s, profile, ...markBindingHydrated(s, 'profile') }));
 						onPersistSession();
 					}
 				}
