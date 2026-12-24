@@ -83,12 +83,8 @@ class _OverlayManager:
         self._thread = threading.Thread(target=self._run, name="cu-overlay", daemon=True)
         self._root = None
         self._pill = self._pointer = None
-        self._visible = False
-        self._frame = 0
         self.ready = False
         self.error = None
-        self._geometry = None
-        self._hwnd = None
         self._call = None
         self._call_failed = False
 
@@ -188,7 +184,7 @@ class _OverlayManager:
         if not self._pill:
             self._pill = _CallOverlay(self._root)
         left, top, width, _, dpi = _primary_work_area()
-        scale = min(dpi, width / 480)
+        scale = min(dpi, width / 480, 1 if self._call else dpi)
         label = chat_label(snap.get("mode"), snap.get("app") or name)
         stop = "Esc to stop" if safety.escape_available() else "Stop in AI Shuffle"
         frame = round(480 * scale), round(46 * scale), scale, label, stop, ""
@@ -202,8 +198,10 @@ class _OverlayManager:
         hwnd = target.get("id")
         cursor = snap.get("cursor")
         u = windows._api()[2]
-        if (not hwnd or not cursor or not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd)
-                or windows._cloaked(hwnd) or windows._frame_rect(hwnd) is None):
+        rect = windows._frame_rect(hwnd) if hwnd else None
+        if (not rect or not cursor or not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd)
+                or windows._cloaked(hwnd) or not (rect[0] <= cursor[0] < rect[2]
+                                                  and rect[1] <= cursor[1] < rect[3])):
             if self._pointer:
                 self._pointer.window.destroy()
                 self._pointer = None

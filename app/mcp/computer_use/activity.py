@@ -29,6 +29,7 @@ def record(display: int | None, *, session_id: str | None = None,
     with _LOCK:
         previous = _sessions.get(key, {})
         same_display = previous.get("display") == display
+        same_target = (previous.get("window") or {}).get("id") == (window or {}).get("id")
         _sessions[key] = {
             "session_id": key, "display": display, "action": action,
             "busy": True,
@@ -36,7 +37,7 @@ def record(display: int | None, *, session_id: str | None = None,
             "app": app or (window or {}).get("app"),
             "geometry": geometry or (previous.get("geometry") if same_display else None),
             "cursor": list(cursor) if cursor is not None else (
-                previous.get("cursor") if same_display else None),
+                previous.get("cursor") if same_display and same_target else None),
             "window": dict(window) if window else None,
             "at": time.monotonic(),
         }

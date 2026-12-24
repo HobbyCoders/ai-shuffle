@@ -253,9 +253,12 @@ are not repeated there.
 Windows only: these tools are not registered on other platforms, and a batch
 step naming one returns `UNSUPPORTED_CAPABILITY`.
 
-Ordinary Windows chats use background control by default. Direct computer
-calls, including their `computer_batch(app=...)` shortcut, and Live keep
-foreground targeting. Only direct calls may pass `app` to a batch. If either
+Ordinary Windows chats use background control by default. When you approve
+live screen sharing on the local Control computer card, that turn switches to
+foreground mode and the call pill, even if you typed the request. Both typed
+and spoken live tasks keep `computer_batch(app=...)` and physical takeover.
+After the task ends, a newly granted ordinary chat uses background mode again.
+Live also keeps foreground targeting. Only direct calls may pass `app` to a batch. If either
 input hook fails at startup, chat actions report `mode=foreground` and use
 foreground control too.
 

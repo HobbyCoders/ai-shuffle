@@ -39,6 +39,8 @@ def desktop(monkeypatch):
     from app.mcp.computer_use import access, windows, window_capture
     from PIL import Image
 
+    from app.mcp.computer_use import window_wake
+    monkeypatch.setattr(window_wake, "refresh", lambda *args: False)
     monkeypatch.setattr(safety, "start_idle_watch", lambda: True)
     monkeypatch.setattr(safety, "hooks_ready", lambda: True)
     monkeypatch.setattr(safety, "_physical", 0)
@@ -152,3 +154,103 @@ def test_guidance(monkeypatch):
     print("guidance", len(guidance))
     assert len(guidance) <= 1990
     assert "USER_BUSY" in guidance and "Not confirmed" in guidance
+
+async def test_system_keys_and_old_grants_still_apply(desktop):
+    d = desktop
+    await call(d, "focus_window", window_id=101, view=False)
+    assert (await call(d, "key", text="alt+tab"))["code"] == "PERMISSION_REQUIRED"
+    assert (await call(d, "computer_batch", app="Notepad", actions=[]))["code"] == "PERMISSION_REQUIRED"
+    assert not d.native.focused
+
+
+async def test_no_hooks_falls_back_explicitly(monkeypatch):
+    from tests.mcp import test_computer_use_tools as base
+    from app.mcp.computer_use import access
+    from app.mcp import computer_use_sdk as sdk
+
+    monkeypatch.setattr(safety, "start_idle_watch", lambda: False)
+    for d in base.desktop.__wrapped__(monkeypatch):
+        monkeypatch.setattr(sdk, "sys", SimpleNamespace(platform="win32"))
+        access.grant("test", ["Notepad"])
+        result = await call(d, "focus_window", window_id=101, view=False)
+        assert result["mode"] == "foreground" and d.native.focused == [101]
+
+
+def test_message_checks_again_before_every_character(desktop, monkeypatch):
+    from app.mcp.computer_use import windows
+    from unittest.mock import Mock
+    win = desktop.windows[0]
+    user32 = SimpleNamespace(PostMessageW=Mock(return_value=True), GetAncestor=lambda child, mode: win.id)
+    monkeypatch.setattr(windows, "_api", lambda: (None,None,user32))
+    monkeypatch.setattr(windows, "owner_pid", lambda h: 1)
+    monkeypatch.setattr(bg, "focused_child", lambda hwnd: 55)
+    monkeypatch.setattr(windows, "class_name", lambda hwnd: "Edit")
+    inputs = safety.SafeInput("test", desktop.mouse, desktop.keyboard)
+    def validate():
+        if inputs.sent:
+            raise bg.changed()
+    with pytest.raises(ActionError, match="target changed"):
+        bg.message(win, "Frame", "type", {"text": "ab"}, None, None, inputs, validate)
+    user32.PostMessageW.assert_called_once_with(55, 0x102, ord("a"), 1)
+
+
+async def test_borrow_is_shared_for_gesture(desktop, monkeypatch):
+    from app.mcp.computer_use import windows
+    d = desktop
+    def activate(wid):
+        d.native.focused.append(wid)
+        for window in d.windows:
+            window.foreground = window.id == wid
+        return True
+    monkeypatch.setattr(windows, "foreground", activate)
+    await call(d, "screenshot", window_id=101)
+    result = await d.tools["computer_batch"]({"actions": [
+        {"action":"mouse_down", "coordinate":[30,20]},
+        {"action":"mouse_move", "coordinate":[35,20]},
+        {"action":"mouse_up", "coordinate":[35,20]}], "view":False})
+    assert not result.get("isError"), result
+    assert d.native.focused == [101,202] and d.mouse.position == (20,20)
+    d.mouse.press.assert_called_once()
+    d.mouse.release.assert_called_once()
+
+async def test_typed_promotion_switches_pill_and_input_only_for_approved_turn(desktop, tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from app.core import talk_control
+    from app.mcp.computer_use import abort, access, activity, overlay
+    from tests.mcp import test_chat_control as control
+
+    manager = overlay._OverlayManager()
+    manager._draw = Mock()
+    pill = Mock()
+    monkeypatch.setattr(overlay, "_CallOverlay", lambda root: pill)
+    d = desktop
+
+    async def ordinary():
+        access.grant("test", ["Notepad"])
+        assert (await call(d, "focus_window", window_id=101, view=False))["pinned"]
+        assert activity.snapshot()["mode"] == "working"
+        manager._update()
+        assert manager._call is None
+        manager._draw.assert_called_once()
+        manager._draw.reset_mock()
+        await call(d, "release_control")
+
+    await ordinary()
+    for chat in control.chat.__wrapped__(d, monkeypatch):
+        await control.approve(chat, tmp_path, monkeypatch, voice=False)
+        assert (await call(d, "request_access", **control.ARGS))["granted_apps"] == ["Notepad"]
+        promoted = await call(d, "computer_batch", app="Notepad", actions=[], progress="Checking the note")
+        assert promoted["success"], promoted
+        assert activity.snapshot()["mode"] == "foreground"
+        manager._update()
+        assert manager._call is pill
+        pill.update.assert_called_once()
+        manager._draw.assert_not_called()
+        assert d.native.focused == [101]
+    abort.resume("test")
+    token = talk_control.bind(chat.runtime)
+    try:
+        await ordinary()
+        assert d.native.focused == [101]
+    finally:
+        talk_control.unbind(token)

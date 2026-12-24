@@ -65,7 +65,7 @@ def browser(tmp, kind):
     page.write_text("""<!doctype html><body style='height:2000px'>
         <input id='a' type='checkbox' aria-label='Check'><input id='b' aria-label='Editor'>
         <section id="list" style="height:200px;overflow:auto"><p style="height:1800px">Scroll here</p></section><script>
-        function report(){document.title='QuietTest:'+(a.checked?'Y':'N')+':'+b.value+':'+((list.scrollTop || scrollY)?'Y':'N')}
+        function report(){document.body.style.background=a.checked?'#00bb00':'#ff4444';document.title='QuietTest:'+(a.checked?'Y':'N')+':'+b.value+':'+((list.scrollTop || scrollY)?'Y':'N')}
         list.onscroll=onscroll=oninput=onchange=report; setInterval(report,100); report();</script>""")
     if kind == "electron":
         import shutil
@@ -115,6 +115,11 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
         start = time.monotonic()
         response = await tools[tool](params)
         info = json.loads(response["content"][0]["text"])
+        if len(response["content"]) > 1 and response["content"][-1]["type"] == "image":
+            from PIL import Image
+            image = Image.open(io.BytesIO(base64.b64decode(response["content"][-1]["data"])))
+            info["green"] = sum(n for n, (r,g,b) in image.getcolors(image.width*image.height)
+                                if g > 130 and r < 30 and b < 30)
         with capsys.disabled():
             print("BACKGROUND", kind, tool, info.get("route"), info.get("code"),
                   round((time.monotonic()-start)*1000), "ms", flush=True)
@@ -149,25 +154,43 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
         wait(lambda: windows.foreground(front.id))
         time.sleep(.3)
         pointer = mouse.position
-
+        from app.mcp.computer_use import safety, window_wake
+        original = window_wake._order(os.getpid())
+        visible = []
         def watch():
             while not done.wait(.003):
+                if web and full and windows.window_at((win.bounds[0]+80, win.bounds[1]+130)) == win.id:
+                    visible.append(time.monotonic())
                 if windows.foreground_window() != front.id or mouse.position != pointer:
                     changes.append(time.monotonic())
 
         watcher = threading.Thread(target=watch, daemon=True)
         watcher.start()
+        if web and full:
+            monkeypatch.setattr(safety, "_physical", time.monotonic()+5)  # simulate continuing activity
         shot = await run("screenshot", window_id=win.id)
         assert shot.get("source") == "window"
         if web and full:
             assert shot["possibly_stale"] and not shot["settled"]
         tree = await run("ui_tree", window_id=win.id)
         def control(role):
-            line = next((s for s in tree["elements"] if s.split()[1] == role), None)
+            line = next((s for s in tree["elements"] if s.split()[1] == role
+                         and (role != "Edit" or "set_value" in s)), None)
             assert line, tree["elements"][:15]
             return line.split()[0]
 
-        result = await run("click_element", element_id=control("CheckBox"), view=False)
+        if web and full:
+            assert tree["possibly_stale"] and not visible
+            monkeypatch.setattr(safety, "_physical", 0.)
+        result = await run("click_element", element_id=control("CheckBox"), view=web and full)
+        if web and full:
+            with capsys.disabled():
+                print("BACKGROUND wake", kind, "visible ms", round(1000*(visible[-1]-visible[0])) if visible else 0,
+                      "fresh pixels", result.get("green"), result.get("refreshed"))
+            assert result["refreshed"] and result["green"] > 10000
+            assert result["toggle_state"] == "on"
+            assert windows.find_window(win.id,displays).bounds == win.bounds
+            assert original == window_wake._order(os.getpid())
         assert result["route"] == "uia"
         wait(lambda: named("QuietTest:Y::N"))
         result = await run("set_value", element_id=control("Edit"), value="hello", view=False)
@@ -183,6 +206,21 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             assert not changes
         assert windows.foreground_window() == front.id and mouse.position == pointer
         assert overlay.status()["available"], overlay.status()
+        if web and full:
+            visible.clear()
+            monkeypatch.setattr(safety, "_physical", time.monotonic()+5)
+            active = await tools["click_element"]({"element_id":control("CheckBox"), "view":False})
+            info = json.loads(active["content"][0]["text"])
+            assert active.get("isError") and info["code"] == "NOT_CONFIRMED", info
+            wait(lambda: named("QuietTest:N:hello:Y"))
+            assert not visible and not changes
+            monkeypatch.setattr(safety, "_physical", 0.)
+            shot = await run("screenshot", window_id=win.id)
+            assert shot.get("refreshed") and shot["green"] == 0
+            wait(lambda: windows.foreground(win.id))
+            tree = await run("ui_tree", window_id=win.id)
+            await run("set_value", element_id=control("Edit"), value="again", view=False)
+            wait(lambda: named("QuietTest:N:again:Y"))
         if kind == "win32":
             # Force a real, checked click while covered. The state is polled
             # independently of the route and returned image.

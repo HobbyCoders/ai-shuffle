@@ -486,7 +486,7 @@ def create_computer_use_server(
         return None
 
     from app.core import talk_control
-    from app.mcp.computer_use import background as bg, overlay, window_capture
+    from app.mcp.computer_use import background as bg, overlay, window_capture, window_wake
     from app.mcp.computer_use.keymap import (
         is_system_chord,
         parse_chord,
@@ -722,7 +722,7 @@ def create_computer_use_server(
                 inputs.click(button, count)
             else:
                 for i in range(count):
-                    if action_lease is not None:
+                    if action_lease is not None or loan.active:
                         _pointer_target(point)
                     inputs.press(mouse, button)
                     inputs.release(mouse, button)
@@ -925,6 +925,10 @@ def create_computer_use_server(
         hit = windows.window_at(point)
         if action_lease is not None:
             _granted_window(hit)
+        if loan.active and hit != (indicator or {}).get("id") and indicator:
+            if (windows.class_name(hit) != "#32768" or
+                    windows.owner_pid(hit) != windows.owner_pid(indicator["id"])):
+                raise bg.changed()
         if hit and windows.window_blocks_input(hit) is True:
             raise ActionError("PERMISSION_REQUIRED", "The window under the pointer runs as "
                               "administrator; Windows blocks this input. Nothing was clicked.")
@@ -1039,10 +1043,10 @@ def create_computer_use_server(
         if action == "scroll":
             _scroll(p)
         if action in ("click_element", "set_value"):
-            element, win = _element(p.get("element_id"))
+            element, element_win = _element(p.get("element_id"))
             point = element.center()
-            target = win.id
-            _pin(win, action)
+            target = element_win.id
+            _pin(element_win, action)
         elif action == "window_control":
             target = _granted_window(p.get("window_id")).id
         elif keyboard_action:
@@ -1063,8 +1067,14 @@ def create_computer_use_server(
         system = ((bg.shell(cls) and windows.is_shell_window(target))
                   or (windows.start_search_focused() and windows.foreground_window() == target))
         win = None if system else _granted_window(target)
+        if element and (win is None or win.pid != element_win.pid or win.bounds != element_win.bounds):
+            raise bg.changed()
         if win and pin and target == pin["id"] and win.pid != pin.get("pid"):
             raise bg.changed()
+        if win and point and action in _CLICKS:
+            # A background click does not move keyboard focus. Pin its target
+            # for subsequent typing, never the user's unrelated front window.
+            _pin(win, action)
         working_app = win.app if win else "Windows"
         indicator = windows.frame(win) if win else None
         pid = windows.owner_pid(target)
@@ -1082,23 +1092,36 @@ def create_computer_use_server(
         validate()
         _record(action, cursor=point)
         before = None
-        if win and not inputs.held and not loan.active and action != "window_control":
+        def sample():
+            if inputs.held or action == "window_control":
+                return None
             try:
-                _check_saved("screenshot", {"window_id": win.id})
-                if win.bounds:
-                    before = mgr.reference(win)
+                # A native context menu is a separate popup. Only use a
+                # desktop sample for a shell action or a visible menu.
+                view = None if action == "right_click" or (point and windows.class_name(
+                    windows.window_at(point)) == "#32768") else win
+                _check_saved("screenshot", {"window_id": view.id} if view else {})
+                if not view or view.bounds:
+                    return mgr.reference(view)
             except (ValueError, OSError):
-                pass  # no screenshot authority or no usable readback
+                return None  # no screenshot authority or no usable readback
+
+        if not loan.active and not keyboard_action:
+            before = sample()
+        elif action == "type":
+            before = sample()
         out = {"action": action, "success": True}
         if element:
             out["element_id"] = p.get("element_id")
         confirmed = None
+        refreshed = False
         if win and not loan.active and not bg.unsafe_patterns(cls) and (
                 not p.get("text") or action == "type") and action != "window_control":
             result = _quiet_pattern(action, p, win, cls, point, element, validate)
             if result:
                 route = "uia"
-                out.update(pattern=result.route)
+                refreshed = _refresh(win)
+                out.update(pattern=result.route, refreshed=refreshed)
                 if result.after and result.after.toggle_state:
                     out["toggle_state"] = result.after.toggle_state
                 value = _scroll(p) if action == "scroll" else str(p.get("value", ""))
@@ -1130,6 +1153,11 @@ def create_computer_use_server(
             if win and not inputs.held and action != "window_control":
                 _validate(win)
             validate()
+            if point and action != "window_control" and not element:
+                # Resolve an optional current-pointer coordinate just once,
+                # before the idle wait. Never retarget to a new pointer location.
+                if not p.get("coordinate") and not inputs.held and _pointer() != point:
+                    raise bg.changed()
             if win and action != "window_control":
                 front = windows.foreground_window()
                 if front != target and not (loan.active and windows.related_window(target, front, action_displays)
@@ -1141,6 +1169,9 @@ def create_computer_use_server(
                 hit = windows.window_at(point)
                 if windows.class_name(hit) != "#32768" or windows.owner_pid(hit) != pid:
                     raise bg.changed()
+
+            # Do not mistake a title-bar activation repaint for success.
+            before = sample()
 
             def real_target():
                 validate()
@@ -1170,13 +1201,15 @@ def create_computer_use_server(
         if confirmed is None and before is not None:
             try:
                 inputs.sleep(.04)
-                after = mgr.reference(win)
-                confirmed = before != after and not window_capture.possibly_stale(win)
+                after = sample()
+                confirmed = after is not None and before != after and (
+                    refreshed or not win or not window_capture.possibly_stale(win))
             except (ValueError, OSError):
                 confirmed = False
         inputs.check()
         if not confirmed and not inputs.held:
-            raise ActionError("NOT_CONFIRMED", "Action sent but not confirmed. Observe; do not repeat.",
+            raise ActionError("NOT_CONFIRMED", "Action sent but not confirmed. Do not repeat. "
+                              "Take a screenshot when the user pauses.",
                               outcome="unknown", route=route, action=action)
         return [_text_item({**out, "route": route})]
 
@@ -1266,9 +1299,10 @@ def create_computer_use_server(
             crop = window_crop(geo, win.bounds)
             if crop is None:
                 raise ActionError("INVALID_ARGUMENT", "that window is not on any display")
+            refreshed = _refresh(win, automatic=automatic)
             png, info = mgr.capture(crop, window=win, feed=feed, automatic=automatic)
             if background():
-                _view_quality(info, win)
+                _view_quality(info, win, refreshed)
             else:
                 info["occluded_by"] = windows.occluders(win, windows.list_windows(action_displays))
             if not automatic:
@@ -1607,11 +1641,28 @@ def create_computer_use_server(
             win = _capturable_window(win)
         return window_capture.capture(win, region, lambda w: _validate(w, capture=True))
 
-    def _view_quality(info, win):
+    last_refresh = None
+
+    def _refresh(win, *, automatic=False):
+        nonlocal last_refresh
+        if not background() or not win.bounds or not bg.chromium(windows.class_name(win.id)):
+            return False
+        if automatic:
+            return bool(last_refresh and last_refresh[:2] == (win.id, win.pid)
+                        and monotonic() - last_refresh[2] < 2)
+        if window_wake.refresh(win, inputs, lambda: _validate(win)):
+            last_refresh = (win.id, win.pid, monotonic())
+            return True
+        last_refresh = None
+        return False
+
+    def _view_quality(info, win, refreshed=False):
         info.update(source="window", note="Window itself, including covered areas.")
-        if window_capture.possibly_stale(win):
+        if refreshed:
+            info.update(refreshed=True)
+        elif window_capture.possibly_stale(win):
             info.update(possibly_stale=True, settled=False,
-                        note="Covered browser. Picture may be out of date. Check ui_tree.")
+                        note="Covered browser. May be out of date. Take a screenshot when the user pauses.")
 
     def _select_window(win, action):
         if not win.bounds:
@@ -1651,6 +1702,7 @@ def create_computer_use_server(
             raise ActionError("INVALID_ARGUMENT", "that window is minimized; focus_window it first")
         _refuse_elevated(win)
         _pin(win, "ui_tree")
+        refreshed = _refresh(win)
         backend = _uia_backend()
         listed, truncated = uia.read_tree(backend, win.id, inputs.check,
                                           interactive_only=bool(p.get("interactive_only")))
@@ -1691,7 +1743,9 @@ def create_computer_use_server(
             out.append(" ".join(fields))
         return {"success": True, "window_id": win.id, "screenshot_id": shot,
                 "elements": out, "truncated": _TRUNCATED.get(truncated or "", False),
-                "note": _UI_TREE_NOTE}
+                "note": _UI_TREE_NOTE,
+                **({"possibly_stale": True, "hint": "Take a screenshot when the user pauses."}
+                   if background() and not refreshed and window_capture.possibly_stale(win) else {})}
 
     def _element(element_id: Any) -> "tuple[uia.Element, windows.WindowInfo]":
         raw = str(element_id or "")
