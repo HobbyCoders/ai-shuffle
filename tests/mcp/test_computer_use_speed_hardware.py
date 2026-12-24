@@ -59,24 +59,30 @@ async def test_notepad_speed_and_delivery(monkeypatch, capsys, method, caplog):
             keys = Controller()
             keys.tap(Key.cmd)
             time.sleep(1)
+            assert windows.start_search_focused()
+            keys.type("notepad")  # initialize the search host too, without launching
+            time.sleep(3)
             keys.tap(Key.esc)
-            time.sleep(.5)
+            time.sleep(1)
             monkeypatch.setattr(windows, "launch_app", lambda *args: False)
         start = time.perf_counter()
         first, = await run("open_application", app="Notepad", view=False)
         report(method + " returned via " + first["method"], start)
         for _ in range(100):
             win = notepad()
-            if win and win.foreground:
+            if win and win.bounds:
                 break
             time.sleep(.05)
-        assert win and win.foreground, [w.process for w in windows.list_windows(scaling.enumerate_displays())]
-        report(method + " ready", start)
+        assert win and win.bounds, [w.process for w in windows.list_windows(scaling.enumerate_displays())]
+        report(method + " visible", start)
+        # Windows may keep the previous foreground owner on shell launch.
+        # Use the real focus tool and verify the HWND before typing.
+        start = time.perf_counter()
+        _, view = await run("focus_window", window_id=win.id)
+        assert windows.foreground_window() == win.id
         if method == "start_menu":
             assert first["method"] == method
             return
-        start = time.perf_counter()
-        _, view = await run("focus_window", window_id=win.id)
         assert view.get("settled") and view["window_id"] == win.id, view
         report("focus and quiet view", start)
         edit = user.FindWindowExW(win.id, 0, "Edit", None)

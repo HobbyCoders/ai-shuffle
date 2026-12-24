@@ -1523,6 +1523,7 @@ def create_computer_use_server(
         if existing is not None and _direct_call(action_lease):
             raise ActionError("FOCUS_BLOCKED", "Windows kept another window in front.",
                               outcome="unknown")
+
         def dispatch(launch):
             _ready("open_application")
             _enforce_grant("open_application", {"app": name})
