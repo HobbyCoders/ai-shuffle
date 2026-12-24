@@ -261,7 +261,7 @@ from fluid.tools.builtins.tool_search import (
 )
 from fluid.tools.images import condition_image
 from fluid.tools.mrtr import resolve_input_required
-from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry
+from fluid.tools.registry import StepView, ToolCtx, ToolOutcome, ToolRegistry, current_step_view
 from fluid.tools.view import commit_delivery, settle_pointers, verbatim_tool_results
 
 log = logging.getLogger(__name__)
@@ -5247,6 +5247,8 @@ class NativeLoop(BackgroundLifecycleMixin):
                         "model calls for this turn was reached.",
                     ))
             else:
+                view = StepView()
+                view_index = -1
                 for tu in result.tool_uses:
                     if self._hook_stop_reason is not None:
                         # A hook ended the turn on an earlier call of this
@@ -5260,9 +5262,22 @@ class NativeLoop(BackgroundLifecycleMixin):
                         tu["arg_error"] = _explain_truncation(
                             tu["arg_error"], result.stop_reason
                         )
-                    blocks.append(
-                        await self._dispatch_tool_interruptible(sid, turn_id, tu)
-                    )
+                    previous = view.capture
+                    token = current_step_view.set(view)
+                    try:
+                        blocks.append(await self._dispatch_tool_interruptible(sid, turn_id, tu))
+                    finally:
+                        current_step_view.reset(token)
+                    if view.capture is not previous:
+                        view_index = len(blocks) - 1
+                if view.capture and not self._interrupted.is_set() and self._hook_stop_reason is None:
+                    outcome = await view.capture()
+                    block = blocks[view_index]
+                    content = [*block.content, Text(outcome.text)]
+                    for img in outcome.images:
+                        media, data = await asyncio.to_thread(condition_image, img.media_type, img.data)
+                        content.append(Image(media_type=media, data=data))
+                    blocks[view_index] = replace(block, content=content)
             answers = await self.pending_question_answers()
             if answers and blocks and not self._interrupted.is_set():
                 blocks[-1] = replace(

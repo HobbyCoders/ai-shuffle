@@ -380,10 +380,12 @@ async def test_human_input_preempts_and_requires_a_new_view(pc, direct, call, mo
     import asyncio
 
     permit = call.lease
-    assert not (await direct({"app": "Notepad", "actions": []})).get("isError")
+    initial = await direct({"app": "Notepad", "actions": []})
+    assert not initial.get("isError")
+    before = last_result(initial)
     held = await direct({"actions": [{"action": "key_down", "text": "shift"}]})
     assert not held.get("isError")
-    before = last_result(held)
+    assert "screenshot_id" not in last_result(held)
     pc.keyboard.press.assert_called_once_with("shift")
     watcher = sdk.safety.Takeover(permit.call, asyncio.get_running_loop())
     monkeypatch.setattr(sdk.safety, "_watch", watcher)
@@ -621,7 +623,10 @@ async def test_direct_requires_observed_pointer_target(pc, direct):
     pc.uia.window_hit = 101
     result = await direct({"actions": [click]})
     assert not result.get("isError") and last_result(result)["window_id"] == 101
-    assert last_result(result)["screenshot_id"] != shot["screenshot_id"]
+    assert last_result(result)["screenshot_id"] == shot["screenshot_id"]
+    assert last_result(result)["unchanged"] and not any(i["type"] == "image" for i in result["content"])
+    assert not (await direct({"actions": [click]})).get("isError")
+    await direct({"actions": [{"action": "screenshot", "window_id": 101}]})
     stale = await direct({"actions": [click]})
     assert stale["isError"] and payload(stale)["code"] == "STALE_OBSERVATION"
 

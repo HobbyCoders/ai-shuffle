@@ -1,0 +1,106 @@
+"""Real keyboard and Start menu: only when this file is explicitly selected
+in a manual windows-suite dispatch on a GitHub-hosted runner. Never on a PC.
+"""
+import ctypes
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+
+def _selected():
+    if not (sys.platform == "win32" and os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted" and os.getenv("GITHUB_ACTIONS") == "true"):
+        return False
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+    return "tests/mcp/test_computer_use_speed_hardware.py" in event["inputs"].get("tests", "").split()
+
+
+@pytest.mark.skipif(not _selected(), reason="requires explicit selection on a disposable Windows runner")
+async def test_notepad_speed_and_delivery(monkeypatch, capsys):
+    from app.mcp import computer_use_sdk as sdk
+    from app.mcp.computer_use import access, scaling, windows
+
+    sid = "desktop-speed"
+    monkeypatch.setattr("app.api.computer_use.get_computer_use_enabled", lambda: True)
+    monkeypatch.setattr("app.mcp.computer_use.overlay.ensure_started", lambda: None)
+    monkeypatch.setattr("app.mcp.sdk_compat.patch_sdk_server", lambda cfg, tools: {t.name: t.handler for t in tools})
+    tools = sdk.create_computer_use_server(enabled=True, session_id=sid)
+    assert tools
+    access.grant(sid, ["Notepad"])
+    user = ctypes.windll.user32
+
+    def notepad():
+        return next((w for w in windows.list_windows(scaling.enumerate_displays())
+                     if w.process.lower() == "notepad.exe"), None)
+
+    def report(label, start):
+        with capsys.disabled():
+            print(f"Desktop benchmark {label}: {time.perf_counter() - start:.3f}s", flush=True)
+
+    async def run(name, **args):
+        result = await tools[name](args)
+        notes = [json.loads(i["text"]) for i in result["content"] if i["type"] == "text"]
+        assert not result.get("isError"), notes
+        return notes
+
+    assert not notepad()
+    win = None
+    try:
+        for method in ("start_menu", "apps_folder"):
+            with monkeypatch.context() as patch:
+                if method == "start_menu":
+                    patch.setattr(windows, "launch_app", lambda *args: False)
+                start = time.perf_counter()
+                first, = await run("open_application", app="Notepad", view=False)
+                assert first["method"] == method, first
+                for _ in range(100):
+                    win = notepad()
+                    if win and win.foreground:
+                        break
+                    time.sleep(.05)
+                assert win and win.foreground
+                report(method, start)
+            if method == "start_menu":
+                user.PostMessageW(win.id, 0x10, 0, 0)  # WM_CLOSE, still empty
+                for _ in range(100):
+                    if not notepad():
+                        break
+                    time.sleep(.05)
+                assert not notepad()
+        start = time.perf_counter()
+        _, view = await run("focus_window", window_id=win.id)
+        assert view.get("settled") and view["window_id"] == win.id, view
+        report("focus and quiet view", start)
+        edit = user.FindWindowExW(win.id, 0, "Edit", None)
+        assert edit, "Expected classic Notepad on Windows Server"
+        for paced in (True, False):
+            text = "Az9!+x:B_%" * 200
+            start = time.perf_counter()
+            result, = await run("type", text=text, paced=paced, view=False)
+            assert result["method"] == ("paced" if paced else "unicode")
+            buf = ctypes.create_unicode_buffer(5000)
+            for _ in range(100):
+                user.SendMessageW(edit, 13, len(buf), buf)  # WM_GETTEXT
+                if buf.value == text:
+                    break
+                time.sleep(.01)
+            assert buf.value == text
+            report(result["method"] + " 2000 characters", start)
+            user.SendMessageW(edit, 12, 0, "")  # WM_SETTEXT
+        await run("type", text="A😀!\n\tZ", view=False)
+        time.sleep(.1)
+        user.SendMessageW(edit, 13, len(buf), buf)
+        assert buf.value == "A😀!\r\n\tZ"
+    finally:
+        access.revoke(sid)
+        await tools["release_control"]({})
+        if win and notepad() and win.id == notepad().id:
+            edit = user.FindWindowExW(win.id, 0, "Edit", None)
+            if edit:
+                user.SendMessageW(edit, 12, 0, "")
+                user.SendMessageW(edit, 0xB9, 0, 0)  # EM_SETMODIFY
+            user.PostMessageW(win.id, 0x10, 0, 0)

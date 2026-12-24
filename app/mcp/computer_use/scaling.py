@@ -333,6 +333,28 @@ def foreground_display(displays: list["DisplayInfo"]) -> "DisplayInfo | None":
         return None
 
 
+def settle(sample, sleep, clock=time.monotonic) -> bool:
+    """Wait for ~100 ms of quiet. Ignore up to 1% of a thumbnail (e.g.
+    caret/spinner). A slow capture counts against the one-second budget.
+    """
+    started = quiet = clock()
+    previous = sample()
+    for _ in range(21):
+        remaining = 1.0 - (clock() - started)
+        if remaining <= 0:
+            return False
+        sleep(min(.05, remaining))
+        current = sample()
+        now = clock()
+        if now - started > 1.0:
+            return False
+        if sum(a != b for a, b in zip(previous, current)) > len(current) // 100:
+            quiet, previous = now, current
+        elif now - quiet >= .099:
+            return True
+    return False
+
+
 def window_crop(display: "DisplayInfo",
                 bounds: "Optional[tuple[int, int, int, int]]") -> "Optional[tuple[int, int, int, int]]":
     """The part of a window's visible frame on ``display``, as physical
@@ -436,8 +458,29 @@ class DisplayManager:
 
     # ----- capture -----------------------------------------------------------
 
+    def wait_for_view(self, window, check, sleep) -> bool:
+        import mss
+        from PIL import Image
+
+        geo = self._selected_geometry()
+        rect = (geo.left, geo.top, geo.width, geo.height)
+        if window is not None:
+            rect = window_crop(geo, window.bounds)
+            if not rect:
+                raise ValueError("Window is off screen")
+        region = dict(zip(("left", "top", "width", "height"), rect))
+        with mss.mss() as sct:
+            def sample():
+                check()
+                raw = sct.grab(region)
+                # Sample before converting to RGB. Never PNG-encode a probe.
+                img = Image.frombuffer("RGBA", (raw.width, raw.height), raw.raw, "raw", "RGBA", 0, 1)
+                return img.resize((96, 54), Image.Resampling.NEAREST).tobytes()
+
+            return settle(sample, sleep)
+
     def capture(self, crop: "Optional[tuple[int, int, int, int]]" = None, *,
-                window=None, feed=None) -> tuple[bytes, dict]:
+                window=None, feed=None, automatic=False) -> tuple[bytes, dict]:
         """Capture the selected display, downscaled to the virtual size.
 
         Returns ``(png_bytes, info)`` where info has the virtual + physical size
@@ -497,7 +540,7 @@ class DisplayManager:
         shot_id = f"shot-{next(_OBSERVATION_SEQ)}"
         # left/top/pw/ph describe the captured area (the whole display, or the
         # crop); display_rect is the monitor, for the layout-change check.
-        self._map[self.selected_index] = {
+        mapping = {
             "scale": scale, "pw": pw, "ph": ph,
             "left": region["left"], "top": region["top"], "vw": vw, "vh": vh,
             "display_rect": (geo.left, geo.top, geo.width, geo.height),
@@ -505,6 +548,11 @@ class DisplayManager:
             "window_id": window.id if window is not None else None,
             "window_bounds": tuple(window.bounds) if window is not None else None,
         }
+        old = self._map.get(self.selected_index)
+        if automatic and old and all(old.get(k) == v for k, v in mapping.items() if k not in ("id", "at")):
+            # Reuse the id, not the old timestamp. Explicit shots always replace it.
+            mapping["id"] = shot_id = old["id"]
+        self._map[self.selected_index] = mapping
         info = {
             "screenshot_id": shot_id,
             "captured_at_ms": round(captured_at * 1000),

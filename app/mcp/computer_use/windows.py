@@ -176,6 +176,91 @@ def identity_names(path: str, desc: str, product: str) -> tuple[str, ...]:
 # Win32 plumbing
 # ---------------------------------------------------------------------------
 
+def unicode_available() -> bool:
+    return sys.platform == "win32"
+
+
+def key_events(text: str) -> list[tuple[int, int, int]]:
+    """(virtual key, UTF-16 unit, flags). No synthesized Shift state."""
+    data = text.encode("utf-16-le")
+    events = []
+    for i in range(0, len(data), 2):
+        unit = data[i] | data[i + 1] << 8
+        if unit == 13:  # CRLF: the LF sends Enter
+            continue
+        vk, scan, flags = (13 if unit == 10 else 9, 0, 0) if unit in (10, 9) else (0, unit, 4)
+        events.extend(((vk, scan, flags), (vk, scan, flags | 2)))  # KEYEVENTF_KEYUP
+    return events
+
+
+def send_text(chunk: str) -> int:
+    """Send one bounded batch. INPUT's union is sized by MOUSEINPUT."""
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    class Keyboard(c.Structure):
+        _fields_ = [("vk", w.WORD), ("scan", w.WORD), ("flags", w.DWORD),
+                    ("time", w.DWORD), ("extra", c.c_size_t)]
+
+    class Mouse(c.Structure):
+        _fields_ = [("x", w.LONG), ("y", w.LONG), ("data", w.DWORD), ("flags", w.DWORD),
+                    ("time", w.DWORD), ("extra", c.c_size_t)]
+
+    class Data(c.Union):
+        _fields_ = [("keyboard", Keyboard), ("mouse", Mouse)]
+
+    class Input(c.Structure):
+        _fields_ = [("type", w.DWORD), ("data", Data)]
+
+    events = key_events(chunk)
+    array = (Input * len(events))(*(Input(1, Data(keyboard=Keyboard(*event))) for event in events))
+    send = _api()[2].SendInput
+    sent = send(len(events), array, c.sizeof(Input))
+    if sent % 2:  # A partial batch ended on a down event. Best-effort matching up only.
+        send(1, c.byref(array[sent]), c.sizeof(Input))
+    return sent
+
+
+def unique_app(name: str, entries):
+    matches = [item for label, item in entries if app_granted(name, (label,))]
+    return matches[0] if len(matches) == 1 else None
+
+
+def resolve_app(name: str):
+    """Resolve by shell display name only. Launch the returned item, never a
+    user-supplied path, verb or command line. Caller owns the COM apartment.
+    """
+    import comtypes.client
+
+    shell = comtypes.client.CreateObject("Shell.Application", dynamic=True)
+    items = shell.NameSpace("shell:AppsFolder").Items()
+    return unique_app(name, ((item.Name, item) for item in items))
+
+
+def launch_app(name: str, dispatch) -> bool:
+    if not unicode_available():
+        return False
+    import ctypes
+
+    ole = ctypes.WinDLL("ole32")
+    hr = ole.CoInitializeEx(None, 0)
+    try:
+        try:
+            item = resolve_app(name)
+        except Exception:
+            logger.debug("AppsFolder unavailable", exc_info=True)
+            return False
+        if item is None:
+            return False
+        # Never fall back to a second launch after an uncertain dispatch.
+        dispatch(item.InvokeVerb)
+        del item
+        return True
+    finally:
+        if hr >= 0:
+            ole.CoUninitialize()
+
+
 def _require_windows() -> None:
     if sys.platform != "win32":
         raise ActionError("UNSUPPORTED_CAPABILITY", WINDOWS_ONLY)

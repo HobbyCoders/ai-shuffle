@@ -349,6 +349,17 @@ class ToolOutcome:
 
 
 @dataclass
+class StepView:
+    """Last action wins. Only the outer host (message or standalone cell)
+    runs this callback, never the sandbox. Explicit images travel normally.
+    """
+    capture: Callable[[], Awaitable[ToolOutcome]] | None = None
+
+
+current_step_view: ContextVar[StepView | None] = ContextVar("step_view", default=None)
+
+
+@dataclass
 class _Entry:
     spec: ToolSpec
     handler: Handler | None = None  # None for MCP tools (routed to the manager)

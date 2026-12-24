@@ -60,7 +60,7 @@ from fluid.store.base import new_id
 from fluid.tools import spill
 from fluid.tools.fragments import CODE_MODE_ERROR_RULE, DEPENDENCY_AWARE_BATCHING
 from fluid.tools.hardening import fence_shell_output
-from fluid.tools.registry import ToolAudio, ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
+from fluid.tools.registry import StepView, ToolAudio, ToolCtx, ToolOutcome, ToolRegistry, ToolSpec, current_step_view
 
 CODE_MODE_SOURCE = "codemode"
 SKILLS_SOURCE = "skills"
@@ -764,6 +764,10 @@ class CodeModeSession:
             await _finish(reply)
             return reply
 
+        # A native message may include several cells. A delegated cell has
+        # no enclosing dispatch, so it owns the final view itself.
+        view = StepView() if current_step_view.get() is None else None
+        token = current_step_view.set(view) if view else None
         try:
             result = await kernel.exec(
                 code, timeout=timeout, on_host_call=_host_call,
@@ -774,6 +778,9 @@ class CodeModeSession:
             for attachment in collected_attachments:
                 attachment.settle(False)
             raise
+        finally:
+            if token is not None:
+                current_step_view.reset(token)
         self._record_cell(code, result, called_tools)
 
         parts: list[str] = []
@@ -815,6 +822,10 @@ class CodeModeSession:
             manifest = _committed_manifest(called_tools)
             if manifest:
                 text += "\n" + manifest
+        if view and view.capture and not stop_notice:
+            final = await view.capture()
+            text += "\n" + final.text
+            collected_images.extend(final.images)
         # Past the cap the OLDEST images go: in an act-then-screenshot loop the
         # last image is the current state, and dropping it would leave the
         # model acting on a view that is no longer true.
