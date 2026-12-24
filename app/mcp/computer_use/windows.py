@@ -727,10 +727,12 @@ def owner_pid(hwnd):
 
 
 def foreground(hwnd):
-    """Ask once. No input attachment, injected Alt or activation messages."""
-    if hwnd and hwnd != foreground_window():
-        _api()[2].SetForegroundWindow(hwnd)
-    return hwnd == foreground_window()
+    """Borrow the foreground thread for activation only. Never nudge Alt."""
+    if not hwnd:
+        return False
+    if hwnd != foreground_window():
+        _set_foreground(hwnd)
+    return _wait(lambda: foreground_window() == hwnd, time.sleep, .2)
 
 
 def window_at(point) -> Optional[int]:

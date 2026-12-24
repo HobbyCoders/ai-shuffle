@@ -29,7 +29,7 @@ class _Provider(uia.ComProvider):
         self.UIA = SimpleNamespace(
             **{
                 f"IUIAutomation{kind}Pattern": kind
-                for kind in ("Invoke", "Toggle", "SelectionItem", "ExpandCollapse", "Value")
+                for kind in ("Invoke", "Toggle", "SelectionItem", "ExpandCollapse", "Value", "Scroll")
             }
         )
 

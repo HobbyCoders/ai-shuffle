@@ -155,7 +155,16 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             x, y, w, h = win.bounds
             win32gui.MoveWindow(front.id, x, y, w - 20, h, True)
         wait(lambda: windows.foreground(front.id))
-        time.sleep(.3)
+        # The separate cover process gives itself the last input. Keep the
+        # system foreground lock at its original nonzero value throughout.
+        import ctypes
+        lock_ms = ctypes.c_uint()
+        assert ctypes.windll.user32.SystemParametersInfoW(0x2000, 0, ctypes.byref(lock_ms), 0)
+        assert lock_ms.value > 1000
+        wait(lambda: named("QuietCover:input"))
+        with capsys.disabled():
+            print("BACKGROUND foreground lock ms", lock_ms.value)
+        time.sleep(1.1)
         pointer = mouse.position
         from app.mcp.computer_use import safety
         def order():
@@ -241,6 +250,7 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             assert result["route"] == "borrowed"
             wait(lambda: named("QuietTest:N:hello:Y"))
             assert changes and windows.foreground_window() == front.id and mouse.position == pointer
+            assert win32gui.GetWindowText(front.id) == "QuietCover:input"
             changes.clear()
             access.grant(sid, ["Notepad"])
             launched = await run("open_application", app="Notepad", view=False)

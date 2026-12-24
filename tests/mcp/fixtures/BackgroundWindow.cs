@@ -7,6 +7,8 @@ using W = System.Windows;
 using C = System.Windows.Controls;
 
 class BackgroundWindow {
+    [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     static extern IntPtr CreateWindowEx(int style, string cls, string title, uint flags,
         int x, int y, int width, int height, IntPtr parent, IntPtr id, IntPtr inst, IntPtr data);
@@ -36,6 +38,16 @@ class BackgroundWindow {
         if (args[0] == "cover") {
             form.Text="QuietCover";
             form.WindowState=F.FormWindowState.Maximized;
+            form.KeyDown += (sender, ev) => {
+                if (ev.KeyCode == F.Keys.F24) form.Text = "QuietCover:input";
+                else form.Text = "Unexpected key";
+            };
+            tick.Tick += delegate {
+                if (GetForegroundWindow() == form.Handle && form.Text == "QuietCover") {
+                    keybd_event(0x87, 0, 0, UIntPtr.Zero);
+                    keybd_event(0x87, 0, 2, UIntPtr.Zero);
+                }
+            };
         } else if (args[0] == "win32") {
             IntPtr c=CreateWindowEx(0,"Button","Check",0x50000003,10,10,240,40,form.Handle,(IntPtr)1,IntPtr.Zero,IntPtr.Zero);
             IntPtr e=CreateWindowEx(0,"Edit","",0x50800000,10,60,240,40,form.Handle,(IntPtr)2,IntPtr.Zero,IntPtr.Zero);
