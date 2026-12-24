@@ -5988,7 +5988,7 @@ class NativeLoop(BackgroundLifecycleMixin):
             self._prev_prompt_tokens
             if self._prev_prefix_fingerprint is not None else None
         )
-        if previous_prompt is not None and previous_prompt >= 1 and prompt_tokens is not None:
+        if previous_prompt is not None and previous_prompt >= 1 and prompt_tokens:
             out["prev_prompt_coverage"] = round(
                 min(1.0, cache_read / previous_prompt), 4
             )
@@ -6170,6 +6170,9 @@ class NativeLoop(BackgroundLifecycleMixin):
         stop_details: dict[str, Any] | None = None
         interrupted = False
         arg_abort: tuple[int, str] | None = None
+        # Whether a usage chunk stated the output. message_start may open with
+        # a token or so of output, which says nothing about the whole reply.
+        output_reported = False
         alive_published = False
 
         # _stream_once closes it on every exit: a ``break``, an early return
@@ -6329,6 +6332,8 @@ class NativeLoop(BackgroundLifecycleMixin):
             elif chunk.kind == "usage":
                 self._merge_usage(usage_totals, payload.get("usage", {}),
                                   replace=payload.get("final_usage") is True)
+                if (payload.get("usage") or {}).get("output_tokens"):
+                    output_reported = True
                 if payload.get("stop_reason"):
                     stop_reason = payload["stop_reason"]
                 if isinstance(payload.get("stop_details"), dict):
@@ -6393,7 +6398,8 @@ class NativeLoop(BackgroundLifecycleMixin):
                     # Cut off after content streamed: the provider generated
                     # (and charges for) it, but its usage report never came.
                     usage_totals.setdefault("partial_usage_reason", "dropped_stream")
-                    self._estimate_partial_usage(usage_totals, blocks, request)
+                    self._estimate_partial_usage(
+                        usage_totals, blocks, request, output_reported=output_reported)
                 return _CallResult(
                     message=self._assemble_message(
                         blocks, request.model, served_model or reply_model),
@@ -6463,7 +6469,8 @@ class NativeLoop(BackgroundLifecycleMixin):
 
         if interrupted or arg_stream_error is not None:
             usage_totals["partial_usage_reason"] = "stop" if interrupted else "argument_guard"
-            self._estimate_partial_usage(usage_totals, blocks, request)
+            self._estimate_partial_usage(
+                usage_totals, blocks, request, output_reported=output_reported)
         elif not any(key in usage_totals for key in _USAGE_TOKEN_KEYS) and any(
             b.get("text") or b.get("args") for b in blocks.values()
         ):
@@ -6476,7 +6483,8 @@ class NativeLoop(BackgroundLifecycleMixin):
             usage_totals["partial_usage_reason"] = (
                 "dropped_stream" if usage_totals.get("transport_failure") else "provider_missing_usage"
             )
-            self._estimate_partial_usage(usage_totals, blocks, request)
+            self._estimate_partial_usage(
+                usage_totals, blocks, request, output_reported=output_reported)
 
         # Reasoning-channel answer fallback (observed on GLM-4.5 via
         # OpenRouter): the model ends its final call with the entire answer in
@@ -6484,8 +6492,9 @@ class NativeLoop(BackgroundLifecycleMixin):
         # Message.text() is "" and text-channel clients render nothing. When a
         # completed non-tool call produced thinking but zero text, promote the
         # thinking content to a synthetic text block (streamed as a TextDelta
-        # so live clients see it too).
-        if not interrupted and not tool_uses:
+        # so live clients see it too). A call the argument guard abandoned was a
+        # tool call, whose thinking is no answer.
+        if not interrupted and not tool_uses and arg_stream_error is None:
             has_text = any(
                 b["type"] == "text" and b["text"] for b in blocks.values()
             )
@@ -6507,6 +6516,13 @@ class NativeLoop(BackgroundLifecycleMixin):
                     "signature": "", "tool_name": None, "tool_use_id": None,
                 }
 
+        if arg_stream_error is not None:
+            # A call still streaming beside the abandoned one never ran and
+            # gets no result, so it must not be stored as a call that did.
+            blocks = {
+                i: b for i, b in blocks.items()
+                if b["type"] != "tool_use" or "input" in b
+            }
         message = self._assemble_message(blocks, request.model, served_model or reply_model)
         cleaned = sanitize_assistant_history([message])[0]
         if cleaned is not message and not self._turn_sanitized_noticed:
@@ -6595,6 +6611,8 @@ class NativeLoop(BackgroundLifecycleMixin):
         usage_totals: dict[str, Any],
         blocks: dict[int, dict[str, Any]],
         request: ProviderRequest,
+        *,
+        output_reported: bool,
     ) -> None:
         """Fill in what an abandoned stream was billed but never reported.
 
@@ -6604,16 +6622,18 @@ class NativeLoop(BackgroundLifecycleMixin):
         provider still charged for the prompt and output. The tokens that were
         generated are sitting in the accumulated blocks, and the prompt is the
         request that was just sent, so both are estimated here and flagged as
-        estimates.
+        estimates. An output count seen only in message_start is a floor, not
+        a report.
         """
-        if not usage_totals.get("output_tokens"):
+        if not output_reported:
             produced = "".join(
                 str(block.get("text") or "") + str(block.get("args") or "")
                 for block in blocks.values()
             )
             estimated = estimate_tokens_of_text(produced)
             if estimated > 0:
-                usage_totals["output_tokens"] = estimated
+                usage_totals["output_tokens"] = max(
+                    estimated, usage_totals.get("output_tokens") or 0)
                 usage_totals["output_tokens_estimated"] = True
         if _measured_prompt_tokens(usage_totals) == 0:
             projected = self._estimate_request_input_tokens(request.messages)

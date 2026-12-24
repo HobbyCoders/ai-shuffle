@@ -51,7 +51,7 @@ from fluid.events import (
     Usage,
     UserTurn,
 )
-from fluid.messages import Message, Text
+from fluid.messages import Message, Text, ToolUseBlock
 from fluid.permissions.engine import PermissionEngine
 from fluid.providers._retry import RetryPolicy
 from fluid.providers._transport import with_deadline
@@ -536,10 +536,11 @@ class _Counting(_Scripted):
 
 async def _run_scripts(
     *scripts: list[StreamChunk], guard: ToolArgStreamGuard | None = None,
+    store: MemoryStore | None = None,
 ) -> tuple[_Counting, list[Any]]:
     provider = _Counting(list(scripts))
     loop = NativeLoop(
-        provider=provider, store=MemoryStore(), model=MODEL,
+        provider=provider, store=store or MemoryStore(), model=MODEL,
         registry=_write_registry(), permissions=PermissionEngine("never_ask"),
         tool_arg_guard=guard,
     )
@@ -588,6 +589,54 @@ async def test_a_second_repeating_call_is_explained_to_the_model() -> None:
     [result] = [e for e in events if isinstance(e, ToolResult)]
     assert result.is_error and "was not run" in result.output
     assert "repeating pattern" in result.output and "padding" not in result.output
+
+
+async def test_thinking_before_an_abandoned_call_is_not_shown_as_the_answer() -> None:
+    """A reply that is all thinking has its thinking promoted to the answer. An
+    abandoned call is no such reply, on the retried attempt or the last one."""
+    thought = "private reasoning"
+    call = [
+        StreamChunk("message_start", {"usage": {"input_tokens": 1200}}),
+        StreamChunk("block_start", {"index": 5, "block_type": "thinking"}),
+        StreamChunk("thinking_delta", {"index": 5, "text": thought}),
+        StreamChunk("block_stop", {"index": 5}),
+        *_tool_call(['{"code":"x = ', *[LOOP_UNIT * 50] * 40], name="run_python")[1:],
+    ]
+    store = MemoryStore()
+    provider, events = await _run_scripts(call, call, _text_call("gave up"), store=store)
+
+    assert provider.calls == 3
+    assert [e.text for e in events if isinstance(e, ThinkingDelta)] == [thought] * 2
+    assert "".join(e.text for e in events if isinstance(e, TextDelta)) == "gave up"
+    path = await store.load_path(events[0].session_id)
+    assert not [n for n in path if thought in n.message.text()]
+
+
+@pytest.mark.parametrize("padding", [LOOP_UNIT * 2_000, " " * 24_000], ids=["loop", "blank"])
+async def test_an_unfinished_sibling_of_an_abandoned_call_is_not_stored(padding: str) -> None:
+    """Two calls stream together and the second runs away. The first never
+    finished, so it never ran: stored without a result, it would come back to
+    the model as a call whose result was lost."""
+    call = [
+        *_tool_call(['{"file_path":"/first.txt","content":"hel'])[:3],
+        StreamChunk("block_start", {
+            "index": 1, "block_type": "tool_use",
+            "tool_name": "Write", "tool_use_id": "call_2",
+        }),
+        *[
+            StreamChunk("tool_args_delta", {"index": 1, "partial_json": part})
+            for part in ['{"file_path":"/second.txt"', *_split(padding, 25)]
+        ],
+    ]
+    store = MemoryStore()
+    provider, events = await _run_scripts(call, call, _text_call("gave up"), store=store)
+
+    assert provider.calls == 3
+    [result] = [e for e in events if isinstance(e, ToolResult)]
+    assert result.tool_use_id == "call_2" and result.is_error
+    path = await store.load_path(events[0].session_id)
+    stored = [b.id for n in path for b in n.message.content if isinstance(b, ToolUseBlock)]
+    assert stored == ["call_2"]
 
 
 async def test_a_guard_switched_off_lets_a_repeating_unit_through() -> None:
@@ -695,6 +744,38 @@ async def test_a_dropped_call_is_booked_once_as_an_estimate(error, monkeypatch) 
     done = next(e for e in events if isinstance(e, TurnComplete))
     assert done.usage["output_tokens"] == dropped.output_tokens + 40
     assert done.usage["input_tokens"] == dropped.input_tokens + 1200
+
+
+@pytest.mark.parametrize(
+    ("opening", "final", "booked", "estimated"),
+    [
+        (1, None, None, True),         # only message_start's opening count
+        (9_000, None, 9_000, True),    # never below a count already seen
+        (1, 3_210, 3_210, False),      # the report came, then the drop
+    ],
+    ids=["opening-only", "opening-above-estimate", "final-report"],
+)
+async def test_an_opening_output_count_is_not_the_bill(
+    opening, final, booked, estimated, monkeypatch,
+) -> None:
+    """Anthropic opens a stream with the measured prompt and a token or so of
+    output. Only a later usage report says what the output came to."""
+    monkeypatch.setattr(native, "_empty_retry_delay", lambda attempt: 0.0)
+    call = _failing_call(_DROPPED)
+    call[0] = StreamChunk("message_start", {
+        "usage": {"input_tokens": 1200, "output_tokens": opening}})
+    if final is not None:
+        call.insert(-1, StreamChunk("usage", {
+            "usage": {"output_tokens": final}, "stop_reason": "tool_use"}))
+    _provider, events = await _run_scripts(call, _text_call("recovered"))
+
+    dropped = next(e for e in events if isinstance(e, Usage))
+    assert dropped.input_tokens == 1200 and "input_tokens_estimated" not in dropped.raw
+    if booked is None:
+        assert dropped.output_tokens > 2_000
+    else:
+        assert dropped.output_tokens == booked
+    assert dropped.raw.get("output_tokens_estimated", False) is estimated
 
 
 async def test_a_call_that_never_recovers_books_every_attempt_once(monkeypatch) -> None:
