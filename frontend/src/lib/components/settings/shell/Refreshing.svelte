@@ -29,6 +29,13 @@
 		width: 13px;
 		height: 13px;
 	}
+	/* Shares the space kept for the Saved tick, so a long title stays on one line on a phone. */
+	.st-refreshing + :global(.st-saved) {
+		min-width: 0;
+	}
+	.st-refreshing:has(+ :global(.st-saved > .in)) {
+		display: none;
+	}
 	@keyframes st-refreshing-in {
 		from {
 			opacity: 0;
