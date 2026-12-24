@@ -5247,7 +5247,7 @@ class NativeLoop(BackgroundLifecycleMixin):
                         "model calls for this turn was reached.",
                     ))
             else:
-                view = StepView()
+                view = StepView(permitted=self._tool_wired)
                 view_index = -1
                 for tu in result.tool_uses:
                     if self._hook_stop_reason is not None:

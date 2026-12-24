@@ -14,9 +14,11 @@ desktop = base.desktop
 payload = base.payload
 
 
-def test_guidance_and_search(desktop):
+async def test_guidance_and_search(desktop):
     from fluid.codemode.projection import Projection
-    from fluid.tools.registry import ToolRegistry, ToolSpec
+    from fluid.tools.mcp.bridge_child import tool_entry
+    from fluid.tools.mcp.bundled_server import _answer
+    from fluid.tools.registry import ToolCtx, ToolRegistry, ToolSpec
 
     text = sdk.system_guidance()
     specs = [ToolSpec(name="mcp__computer-use__" + name, description=t.description, input_schema=t.input_schema)
@@ -27,17 +29,24 @@ def test_guidance_and_search(desktop):
     projection = Projection(specs, deferred={s.name for s in specs})
     descriptions = [s.description for s in specs]
     print("guidance", len(text), "descriptions", sum(map(len, descriptions)))
-    try:
+    import os
+    if os.environ.get("MEASURE_DESKTOP_TOKENS"):
         import tiktoken
         enc = tiktoken.get_encoding("o200k_base")
         print("guidance tokens", len(enc.encode(text)), "description tokens", sum(map(len, enc.encode_batch(descriptions))))
-    except ImportError:
-        pass
+    assert sum(map(len, descriptions)) <= 5100
+    # Claude Code owns its private ToolSearch ranking. Exercise the actual
+    # deferred MCP list it searches, including the bridge's wire conversion.
+    listing = await _answer(registry, ToolCtx(), {"op": "list"}, deferred=lambda name: True)
+    claude = [tool_entry(row) for row in listing["tools"]]
     for term in ("window_id", "element_id", "coordinate", "screenshot_id", "clipboard", "drag", "launch"):
         names = [s.name.split("__")[-1] for s in registry.search_tools(term)]
+        cli = sorted(row["name"].split("__")[-1] for row in claude
+                     if term in f'{row["name"]} {row["description"].splitlines()[0]}'.lower())
         print(term, names)
+        assert cli == names
         assert names == [leaf for leaf, _ in projection.search(term)]
-    assert len(text) <= 2053 and "settled" in text
+    assert len(text) <= 1990 and "settled" in text
     assert len(text.split("\n- ")) == len(set(text.split("\n- ")))
     for name in ("left_click", "right_click", "scroll", "left_click_drag"):
         assert name in dict(projection.search("screenshot_id"))

@@ -142,6 +142,7 @@ def desktop(monkeypatch):
                 {"left": 0, "top": 0, "width": 200, "height": 100},
                 {"left": -300, "top": -100, "width": 300, "height": 200}]
     captures = []
+    screen = SimpleNamespace(color=(40, 90, 150))
     class Capture:
         def __enter__(self):
             return self
@@ -152,7 +153,7 @@ def desktop(monkeypatch):
             return monitors
         def grab(self, region):
             captures.append(region)
-            img = Image.new("RGB", (region["width"], region["height"]), (40, 90, 150))
+            img = Image.new("RGB", (region["width"], region["height"]), screen.color)
             return SimpleNamespace(width=img.width, height=img.height, rgb=img.tobytes())
     monkeypatch.setitem(sys.modules, "mss", SimpleNamespace(mss=Capture))
     catalog = {}
@@ -207,16 +208,16 @@ def desktop(monkeypatch):
     uia_backend = uia.Backend(lambda: fake_uia, budget=0.5)
     monkeypatch.setattr(sdk, "_uia_backend", lambda: uia_backend)
     # No test using this fixture may inject native input or launch a real app.
-    monkeypatch.setattr(windows, "unicode_available", lambda: False, raising=False)
-    monkeypatch.setattr(windows, "resolve_app", lambda name: None, raising=False)
-    monkeypatch.setattr(scaling, "settle", lambda *args: True, raising=False)
+    monkeypatch.setattr(windows, "unicode_available", lambda: False)
+    monkeypatch.setattr(windows, "launch_app", lambda name, dispatch: False)
+    monkeypatch.setattr(scaling, "settle", lambda *args: True)
     tools = sdk.create_computer_use_server(enabled=True, permission_mode="bypassPermissions",
                                            session_id="test", virtual_size=(150, 100))
     # The session's first request was approved: these tests drive the actions.
     access.grant("test")
     yield SimpleNamespace(tools=tools, catalog=catalog, mouse=mouse, keyboard=keyboard, captures=captures,
                           monitors=monitors, read=read, write=write, windows=open_windows,
-                          native=native, uia=fake_uia, uia_backend=uia_backend)
+                          native=native, uia=fake_uia, uia_backend=uia_backend, screen=screen)
     abort.request_stop("test")
     fake_uia.release.set()  # let any "hung" fake call finish
     uia_backend.shutdown()

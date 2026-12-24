@@ -20,7 +20,8 @@ def _selected():
 
 
 @pytest.mark.skipif(not _selected(), reason="requires explicit selection on a disposable Windows runner")
-async def test_notepad_speed_and_delivery(monkeypatch, capsys):
+@pytest.mark.parametrize("method", ["apps_folder", "start_menu"])
+async def test_notepad_speed_and_delivery(monkeypatch, capsys, method):
     from app.mcp import computer_use_sdk as sdk
     from app.mcp.computer_use import access, scaling, windows
 
@@ -50,27 +51,28 @@ async def test_notepad_speed_and_delivery(monkeypatch, capsys):
     assert not notepad()
     win = None
     try:
-        for method in ("start_menu", "apps_folder"):
-            with monkeypatch.context() as patch:
-                if method == "start_menu":
-                    patch.setattr(windows, "launch_app", lambda *args: False)
-                start = time.perf_counter()
-                first, = await run("open_application", app="Notepad", view=False)
-                assert first["method"] == method, first
-                for _ in range(100):
-                    win = notepad()
-                    if win and win.foreground:
-                        break
-                    time.sleep(.05)
-                assert win and win.foreground
-                report(method, start)
-            if method == "start_menu":
-                user.PostMessageW(win.id, 0x10, 0, 0)  # WM_CLOSE, still empty
-                for _ in range(100):
-                    if not notepad():
-                        break
-                    time.sleep(.05)
-                assert not notepad()
+        if method == "start_menu":
+            # Let the disposable VM initialize its Start menu before timing.
+            from pynput.keyboard import Controller, Key
+            keys = Controller()
+            keys.tap(Key.cmd)
+            time.sleep(1)
+            keys.tap(Key.esc)
+            time.sleep(.5)
+            monkeypatch.setattr(windows, "launch_app", lambda *args: False)
+        start = time.perf_counter()
+        first, = await run("open_application", app="Notepad", view=False)
+        report(method + " returned via " + first["method"], start)
+        for _ in range(100):
+            win = notepad()
+            if win and win.foreground:
+                break
+            time.sleep(.05)
+        assert first["method"] == method, first
+        assert win and win.foreground, [w.process for w in windows.list_windows(scaling.enumerate_displays())]
+        report(method + " ready", start)
+        if method == "start_menu":
+            return
         start = time.perf_counter()
         _, view = await run("focus_window", window_id=win.id)
         assert view.get("settled") and view["window_id"] == win.id, view
@@ -104,3 +106,8 @@ async def test_notepad_speed_and_delivery(monkeypatch, capsys):
                 user.SendMessageW(edit, 12, 0, "")
                 user.SendMessageW(edit, 0xB9, 0, 0)  # EM_SETMODIFY
             user.PostMessageW(win.id, 0x10, 0, 0)
+            for _ in range(100):
+                if not notepad():
+                    break
+                time.sleep(.05)
+            assert not notepad()

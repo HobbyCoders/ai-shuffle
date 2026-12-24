@@ -766,7 +766,7 @@ class CodeModeSession:
 
         # A native message may include several cells. A delegated cell has
         # no enclosing dispatch, so it owns the final view itself.
-        view = StepView() if current_step_view.get() is None else None
+        view = StepView(permitted=self.tool_filter) if current_step_view.get() is None else None
         token = current_step_view.set(view) if view else None
         try:
             result = await kernel.exec(

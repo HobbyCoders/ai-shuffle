@@ -238,7 +238,7 @@ def resolve_app(name: str):
 
 
 def launch_app(name: str, dispatch) -> bool:
-    if not unicode_available():
+    if sys.platform != "win32":
         return False
     import ctypes
 

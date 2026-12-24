@@ -935,6 +935,7 @@ def create_computer_use_server(
                 if action == "screenshot" and p.get("include_elements"):
                     try:
                         tree = {"window_id": p.get("window_id")}
+                        _ready("ui_tree")
                         _check_saved("ui_tree", tree)
                         result.append(_text_item(_ui_tree(tree)))
                     except (ActionError, ValueError) as exc:
@@ -1467,8 +1468,10 @@ def create_computer_use_server(
             raise ActionError("ACTION_FAILED", "The element is not visible on screen (scrolled "
                               "away or hidden), so nothing was clicked. Scroll it into view, take "
                               "a screenshot and call ui_tree again.")
-        m = mgr.mapped_geometry(elements["shot"])
-        dl, dt, dw, dh = m.get("display_rect") or (m["left"], m["top"], m["pw"], m["ph"])
+        # _element already validated the layout and any screenshot mapping.
+        # A standalone tree gives physical bounds but no click mapping.
+        geo = mgr._selected_geometry()
+        dl, dt, dw, dh = geo.left, geo.top, geo.width, geo.height
         if not (dl <= point[0] < dl + dw and dt <= point[1] < dt + dh):
             raise ActionError("ACTION_FAILED", "The element is not on the selected display, so "
                               "nothing was clicked. switch_display to it and take a screenshot.")
@@ -1664,8 +1667,12 @@ def create_computer_use_server(
 
     def _check_saved(action, params):
         from app.core.provider.delegated_saved_rules import saved_rule_decision
+        name = f"mcp__computer-use__{action}"
+        step = current_step_view.get()
+        if step and step.permitted and not step.permitted(name):
+            raise ActionError("PERMISSION_REQUIRED", f"{action} isn't available in this session.")
         try:
-            decision = saved_rule_decision(session_id, profile_id, f"mcp__computer-use__{action}", params)
+            decision = saved_rule_decision(session_id, profile_id, name, params)
         except Exception as exc:
             raise ActionError("PERMISSION_REQUIRED", "Could not check saved permissions.") from exc
         if decision == "deny":
@@ -1697,6 +1704,7 @@ def create_computer_use_server(
                 mgr.select_display(win.display)
             settled = mgr.wait_for_view(win, check, inputs.sleep)
             check()
+            _check_saved("screenshot", params)
             shot = _execute("screenshot", params, automatic=True)
             info = json.loads(shot[0]["text"])
             info["settled"] = settled
@@ -1719,6 +1727,8 @@ def create_computer_use_server(
             step.capture = None
         if inputs.held or args.get("view") is False:
             return content
+        if step and step.permitted and not step.permitted("mcp__computer-use__screenshot"):
+            return [*content, *_missing_view()]
         pin = pinned["window"]
         dispatched = monotonic()
 
