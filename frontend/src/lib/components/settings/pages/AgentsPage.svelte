@@ -12,6 +12,7 @@
 	import { watchResources } from '$lib/services/watch-resources';
 	import { flashSaved } from '$lib/settings/save-status.svelte';
 	import { FORBIDDEN_TEXT, isForbidden } from '$lib/settings/access.svelte';
+	import { LastAnswer } from '$lib/settings/last-answer.svelte';
 	import PreferencePage from '../shell/PreferencePage.svelte';
 	import RowGroup from '../rows/RowGroup.svelte';
 	import SettingRow from '../rows/SettingRow.svelte';
@@ -49,6 +50,13 @@
 	/** Newest saved text from the worker while local edits were unsaved. */
 	let instrRemote = $state<Instructions | null>(null);
 
+	const last = new LastAnswer<Instructions>('agents');
+	const kept = last.open();
+	if (kept) {
+		applyInstructions(kept);
+		instrLoad = 'ok';
+	}
+
 	function applyInstructions(value: Instructions) {
 		instrText = value.current;
 		instrSaved = value.current;
@@ -57,12 +65,15 @@
 		instrRemote = null;
 	}
 
+	/** `quiet`: text is already on screen, so unsaved edits stay and the answer is only reported. */
 	async function loadInstructions(quiet = false) {
+		const keep = quiet || !!kept;
 		const clean = !instrBusy && instrText === instrSaved;
 		try {
-			const value = await api.get<Instructions>('/settings/security-instructions');
+			const value = await last.read(() => api.get<Instructions>('/settings/security-instructions'));
+			if (!value) return;
 			instrLoad = 'ok';
-			if (quiet && (!clean || instrBusy || instrText !== instrSaved)) {
+			if (keep && (!clean || instrBusy || instrText !== instrSaved)) {
 				if (value.current !== instrSaved) instrRemote = value;
 				return;
 			}
@@ -86,6 +97,7 @@
 		try {
 			await api.put('/settings/security-instructions', { instructions: instrText });
 			instrSaved = instrText;
+			last.edited({ current: instrText, default: instrDefault, is_customized: true });
 			instrCustomized = true;
 			instrRemote = null;
 			flashSaved();
@@ -102,6 +114,7 @@
 		try {
 			await api.delete('/settings/security-instructions');
 			instrText = instrDefault;
+			last.edited({ current: instrDefault, default: instrDefault, is_customized: false });
 			instrSaved = instrDefault;
 			instrCustomized = false;
 			instrRemote = null;

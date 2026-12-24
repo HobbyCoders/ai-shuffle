@@ -26,6 +26,7 @@ import {
 	type VoiceSettingsUpdate
 } from '$lib/api/voice';
 import { isForbidden } from '$lib/settings/access.svelte';
+import { LastAnswer } from '$lib/settings/last-answer.svelte';
 import { flashSaved } from '$lib/settings/save-status.svelte';
 import { sessionOwnerEpoch } from '$lib/stores/session-owner';
 
@@ -58,6 +59,7 @@ export class VoiceState {
 	providers = $state<VoiceProvider[] | null>(null);
 
 	readonly #owner = sessionOwnerEpoch();
+	readonly #lastProviders = new LastAnswer<VoiceProvider[]>('voice');
 	#alive = true;
 	#request = 0;
 	/** The last save's failure; a refresh shows it instead of clearing it. */
@@ -94,10 +96,13 @@ export class VoiceState {
 	}
 
 	async loadProviders(): Promise<void> {
+		this.providers ??= this.#lastProviders.open() ?? null;
 		try {
-			const rows = await api.get<VoiceProvider[]>('/voice/providers');
-			if (!this.current()) return;
-			this.providers = (rows ?? []).filter((p) => p.id !== FAL_VOICE_PROVIDER_ID);
+			const rows = await this.#lastProviders.read(async () =>
+				((await api.get<VoiceProvider[]>('/voice/providers')) ?? []).filter((p) => p.id !== FAL_VOICE_PROVIDER_ID)
+			);
+			if (!rows || !this.current()) return;
+			this.providers = rows;
 		} catch {
 			if (this.current()) this.providers = null;
 		}

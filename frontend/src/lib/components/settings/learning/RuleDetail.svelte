@@ -5,6 +5,7 @@
 	 * rule the learner wrote can be undone: its earlier wording comes back, or
 	 * a rule it just added is removed and not learned again.
 	 */
+	import { untrack } from 'svelte';
 	import { flashSaved } from '$lib/settings/save-status.svelte';
 	import { settingsNav } from '$lib/settings/navigation.svelte';
 	import DetailPane from '../shell/DetailPane.svelte';
@@ -37,6 +38,21 @@
 	// svelte-ignore state_referenced_locally
 	let appliesTo = $state<AppliesTo>(rule?.applies_to ?? 'all');
 	let touched = $state(false);
+	/** The version the form was filled from. */
+	// svelte-ignore state_referenced_locally
+	let opened = $state.raw(rule);
+	// The list opens with its last answer: an untouched form follows the fresh
+	// one, and an edited form keeps the version it was started from, so saving
+	// it over a newer rule is refused instead of replacing it.
+	$effect.pre(() => {
+		const fresh = rule;
+		untrack(() => {
+			if (!fresh || !opened || compact(text) !== opened.text || appliesTo !== opened.applies_to) return;
+			text = fresh.text;
+			appliesTo = fresh.applies_to;
+			opened = fresh;
+		});
+	});
 
 	const limit = $derived(model.data?.limits.rule_chars ?? 300);
 	const options = $derived(model.data?.applies_to ?? [{ value: 'all' as AppliesTo, label: 'All models' }]);
@@ -70,7 +86,8 @@
 			}
 			return;
 		}
-		const saved = await model.save(rule, text, appliesTo);
+		const saved = await model.save(opened ?? rule, text, appliesTo);
+		opened = saved ?? rule;
 		if (saved) {
 			flashSaved();
 			text = saved.text;
@@ -83,6 +100,7 @@
 		const out = await model.undo(rule);
 		if (out?.deleted) close();
 		else if (out?.restored) {
+			opened = out.restored;
 			text = out.restored.text;
 			appliesTo = out.restored.applies_to;
 		}

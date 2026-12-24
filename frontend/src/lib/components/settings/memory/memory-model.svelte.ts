@@ -14,6 +14,7 @@
  */
 import { api } from '$lib/api/client';
 import { isForbidden } from '$lib/settings/access.svelte';
+import { LastAnswer } from '$lib/settings/last-answer.svelte';
 import { relativeAgo, shortDate } from '../integrations/api-users.svelte';
 import { message, type RemoteChange } from '../shell/editable-collection.svelte';
 
@@ -208,8 +209,8 @@ export class MemoryModel {
 	#query = $state('');
 	#limit = $state(PAGE_SIZE);
 	#keep = $state.raw<ReadonlySet<string>>(new Set());
-	/** Only the newest request may land; a write makes older reads stale. */
-	#requests = 0;
+	/** Only the newest read may land; one asked before a write is asked again. */
+	#last = new LastAnswer<MemoryList>('memory');
 	#pending = 0;
 
 	readonly visible = $derived(
@@ -268,29 +269,41 @@ export class MemoryModel {
 
 	/** True when the load succeeded and is still the newest word on the list. */
 	async load(): Promise<boolean> {
-		const request = ++this.#requests;
 		this.#pending += 1;
 		this.loading = true;
+		const last = this.loaded ? undefined : this.#last.open();
+		if (last) {
+			this.#show(last);
+			this.loaded = true;
+		}
 		try {
-			const data = await api.get<MemoryList>('/memories');
-			if (request !== this.#requests) return false;
-			this.items = data.items ?? [];
-			if (data.limits) this.limits = data.limits;
+			const data = await this.#last.read(() => api.get<MemoryList>('/memories'));
+			if (!data) return false;
+			this.#show(data);
 			this.forbidden = false;
 			this.loadError = '';
 			this.loaded = true;
 			this.#reconcile();
 			return true;
 		} catch (e) {
-			if (request === this.#requests) {
-				if (isForbidden(e)) this.forbidden = true;
-				else this.loadError = 'Could not load your memories.';
-			}
+			if (isForbidden(e)) this.forbidden = true;
+			else this.loadError = 'Could not load your memories.';
 			return false;
 		} finally {
 			this.#pending -= 1;
 			this.loading = this.#pending > 0;
 		}
+	}
+
+	#show(data: MemoryList): void {
+		this.items = data.items ?? [];
+		if (data.limits) this.limits = data.limits;
+	}
+
+	/** A write landed: `items` is now the newest word on the list. */
+	#wrote(items: MemoryItem[]): void {
+		this.items = items;
+		this.#last.edited({ items, limits: $state.snapshot(this.limits) });
 	}
 
 	/** The form for a memory. Call outside rendering (component init). */
@@ -357,8 +370,7 @@ export class MemoryModel {
 				expected_revision: f.base.revision,
 				expected_metadata_version: f.base.metadataVersion
 			});
-			this.#requests += 1;
-			this.items = this.items.map((m) => (m.id === id ? saved : m));
+			this.#wrote(this.items.map((m) => (m.id === id ? saved : m)));
 			this.#keep = new Set([...this.#keep, id]);
 			const next = formFromMemory(saved);
 			// Typing that happened while the save ran is still the owner's draft.
@@ -394,8 +406,7 @@ export class MemoryModel {
 				return false;
 			}
 		}
-		this.#requests += 1;
-		this.items = this.items.filter((m) => m.id !== id);
+		this.#wrote(this.items.filter((m) => m.id !== id));
 		delete this.forms[id];
 		delete this.errors[id];
 		delete this.remote[id];
@@ -438,7 +449,8 @@ export class MemoryModel {
 /**
  * Unsaved edits outlive the page: Settings unmounts a collection when another
  * category opens, so a model with drafts is kept for the next visit. A clean
- * model is dropped, so saved text does not linger in memory.
+ * model is dropped; the next one opens with the last list (LastAnswer), which
+ * is forgotten when the account signs out.
  */
 let retained: MemoryModel | null = null;
 

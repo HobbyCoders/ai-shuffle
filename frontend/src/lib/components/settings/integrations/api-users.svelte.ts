@@ -26,6 +26,7 @@ import {
 } from '$lib/api/apiUsers';
 import type { Session } from '$lib/api/sessions';
 import { isForbidden } from '$lib/settings/access.svelte';
+import { LastAnswer } from '$lib/settings/last-answer.svelte';
 import {
 	EFFORT_OPTIONS,
 	modelEffortOptions,
@@ -113,7 +114,16 @@ export function sessionLabel(session: Session): string {
 	return session.title?.trim() || session.id.slice(0, 8);
 }
 
+interface ApiUserLists {
+	users: ApiUser[];
+	profiles: Profile[];
+	projects: ApiProject[];
+}
+
 export class ApiUsersModel {
+	#last = new LastAnswer<ApiUserLists>('integrations');
+	/** Whether the worker has answered this visit. Until then only names are shown, never what a key may do. */
+	fresh = $state(false);
 	users = $state<ApiUser[]>([]);
 	profiles = $state<Profile[]>([]);
 	projects = $state<ApiProject[]>([]);
@@ -153,15 +163,20 @@ export class ApiUsersModel {
 	}
 
 	async load(): Promise<void> {
+		const last = this.fresh ? undefined : this.#last.open();
+		if (last) Object.assign(this, last);
 		try {
-			const [users, profiles, projects] = await Promise.all([
-				getApiUsers(),
-				api.get<Profile[]>('/agents'),
-				api.get<ApiProject[]>('/projects')
-			]);
-			this.users = users;
-			this.profiles = profiles;
-			this.projects = projects;
+			const lists = await this.#last.read(async () => {
+				const [users, profiles, projects] = await Promise.all([
+					getApiUsers(),
+					api.get<Profile[]>('/agents'),
+					api.get<ApiProject[]>('/projects')
+				]);
+				return { users, profiles, projects };
+			});
+			if (!lists) return;
+			Object.assign(this, lists);
+			this.fresh = true;
 			this.forbidden = false;
 			// A later good reload clears a stale load failure, not an action's error.
 			if (this.error === LOAD_ERROR) this.error = '';
@@ -221,6 +236,7 @@ export class ApiUsersModel {
 			this.draft = null;
 			const { api_key: _key, ...user } = result;
 			void _key;
+			this.#last.edited();
 			if (!this.users.some((u) => u.id === user.id)) this.users = [...this.users, user];
 			await this.load();
 			return result.id;
@@ -252,6 +268,7 @@ export class ApiUsersModel {
 		try {
 			const updated = await updateApiUser(id, body);
 			this.users = this.users.map((u) => (u.id === id ? ({ ...u, ...(updated ?? body) } as ApiUser) : u));
+			this.#last.edited({ users: this.users, profiles: this.profiles, projects: this.projects });
 			return true;
 		} catch (e) {
 			this.error = (e as { detail?: string })?.detail || 'Failed to update API user';
@@ -276,6 +293,7 @@ export class ApiUsersModel {
 	async remove(id: string): Promise<boolean> {
 		try {
 			await deleteApiUser(id);
+			this.#last.edited();
 			if (this.revealed?.userId === id) this.revealed = null;
 			this.users = this.users.filter((u) => u.id !== id);
 			await this.load();

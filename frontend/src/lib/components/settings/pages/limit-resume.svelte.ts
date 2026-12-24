@@ -18,7 +18,7 @@ export const LIMIT_RESUME_DEFAULTS: LimitResumeSwitches = {
 
 export class LimitResume extends SettingsRecord<LimitResumeSettings, Partial<LimitResumeSwitches>> {
 	constructor() {
-		super(() => getLimitResume(), (patch) => updateLimitResume(patch), 'usage limit settings');
+		super(() => getLimitResume(), (patch) => updateLimitResume(patch), 'usage limit settings', 'usage');
 	}
 
 	get settings(): LimitResumeSettings | null {

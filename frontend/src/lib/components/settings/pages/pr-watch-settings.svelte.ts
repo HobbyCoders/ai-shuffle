@@ -38,7 +38,7 @@ export function parseBots(text: string): string[] {
 
 export class PrWatchSettingsModel extends SettingsRecord<PrWatchSettings, Partial<PrWatchLimits>> {
 	constructor() {
-		super(() => getPrWatchSettings(), (patch) => updatePrWatchSettings(patch), 'PR watch settings');
+		super(() => getPrWatchSettings(), (patch) => updatePrWatchSettings(patch), 'PR watch settings', 'usage');
 	}
 
 	get settings(): PrWatchSettings | null {

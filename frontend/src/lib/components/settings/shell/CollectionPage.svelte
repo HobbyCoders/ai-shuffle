@@ -23,6 +23,7 @@
 	import type { CategoryId } from '$lib/settings/types';
 	import ListDivider from './ListDivider.svelte';
 	import PageTitle from './PageTitle.svelte';
+	import Refreshing from './Refreshing.svelte';
 	import ListEmptyScope from './ListEmptyScope.svelte';
 
 	interface Props {
@@ -340,6 +341,7 @@
 			<BackRow label="Settings" onclick={() => settingsNav.back()} />
 			<PageTitle title={label} {count}>
 				{#snippet actions()}
+				{#if category}<Refreshing page={category} />{/if}
 				{#if addLabel}
 					<button
 						type="button"

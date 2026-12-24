@@ -147,8 +147,9 @@ export class McpModel extends EditableCollection<McpServerInfo, McpForm> {
 
 	async load(): Promise<void> {
 		this.loading = true;
+		if (!this.loaded && mcp.showLastGlobalServers()) this.loaded = true;
 		try {
-			await mcp.loadGlobalServers();
+			if (!(await mcp.loadGlobalServers())) return;
 			this.forbidden = false;
 			this.loadError = '';
 			this.loaded = true;

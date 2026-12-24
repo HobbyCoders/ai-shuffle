@@ -5,7 +5,9 @@
  */
 import { getErrorMessage } from '$lib/api/client';
 import { isForbidden } from '$lib/settings/access.svelte';
+import { LastAnswer } from '$lib/settings/last-answer.svelte';
 import { flashSaved } from '$lib/settings/save-status.svelte';
+import type { CategoryId } from '$lib/settings/types';
 
 export class SettingsRecord<T, P> {
 	value = $state<T | null>(null);
@@ -16,17 +18,25 @@ export class SettingsRecord<T, P> {
 	readonly #get: () => Promise<T>;
 	readonly #update: (patch: P) => Promise<T>;
 	readonly #what: string;
+	readonly #last?: LastAnswer<T>;
 
-	/** `what` names the record in errors: "Could not read the <what>." */
-	constructor(get: () => Promise<T>, update: (patch: P) => Promise<T>, what: string) {
+	/**
+	 * `what` names the record in errors: "Could not read the <what>."
+	 * With a `page`, that page opens with the record's last answer.
+	 */
+	constructor(get: () => Promise<T>, update: (patch: P) => Promise<T>, what: string, page?: CategoryId) {
+		if (page) this.#last = new LastAnswer<T>(page, what);
 		this.#get = get;
 		this.#update = update;
 		this.#what = what;
 	}
 
 	async load(): Promise<void> {
+		this.value ??= this.#last?.open() ?? null;
 		try {
-			this.value = await this.#get();
+			const value = await (this.#last ? this.#last.read(this.#get) : this.#get());
+			if (value === undefined) return;
+			this.value = value;
 			this.loadError = '';
 			this.forbidden = false;
 		} catch (e) {
@@ -41,7 +51,9 @@ export class SettingsRecord<T, P> {
 		this.busy = true;
 		this.saveError = '';
 		try {
-			this.value = await this.#update(patch);
+			const value = await this.#update(patch);
+			this.value = value;
+			this.#last?.edited(value);
 			flashSaved();
 			return true;
 		} catch (e) {

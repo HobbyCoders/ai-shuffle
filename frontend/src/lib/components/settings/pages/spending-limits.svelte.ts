@@ -28,7 +28,7 @@ export function jobTimeOptions(current: number | null): number[] {
 
 export class Spending extends SettingsRecord<SpendingLimits, SpendingLimitsPatch> {
 	constructor() {
-		super(() => getSpendingLimits(), (patch) => updateSpendingLimits(patch), 'spending limits');
+		super(() => getSpendingLimits(), (patch) => updateSpendingLimits(patch), 'spending limits', 'usage');
 	}
 
 	get limits(): SpendingLimits | null {

@@ -24,6 +24,7 @@
  */
 import { api, getErrorMessage } from '$lib/api/client';
 import { isForbidden } from '$lib/settings/access.svelte';
+import { LastAnswer } from '$lib/settings/last-answer.svelte';
 import { flashSaved } from '$lib/settings/save-status.svelte';
 
 export type Channel = 'stable' | 'nightly';
@@ -96,6 +97,9 @@ export class UpdateChannelState {
 	checking = $state(false);
 	error = $state('');
 
+	readonly #last = new LastAnswer<ChannelStatus>('system', 'channel');
+	/** The worker has answered this visit; until then `status` may be the last visit's. */
+	#answered = false;
 	#alive = true;
 	#run = 0;
 	#poll: ReturnType<typeof setTimeout> | null = null;
@@ -157,15 +161,18 @@ export class UpdateChannelState {
 	}
 
 	async refresh(): Promise<void> {
+		this.status ??= this.#last.open() ?? null;
 		try {
-			const next = await this.#read();
-			if (!this.#alive) return;
+			const next = await this.#last.read(() => this.#read());
+			if (!next || !this.#alive) return;
+			this.#answered = true;
 			this.#apply(next);
 			this.load = 'ok';
 		} catch (cause) {
 			if (!this.#alive) return;
 			if (isForbidden(cause)) this.load = 'forbidden';
-			else if (!this.status) {
+			else if (!this.#answered) {
+				this.status = null;
 				this.load = 'error';
 				this.error = getErrorMessage(cause, 'Could not load the update channel');
 			}
@@ -200,6 +207,7 @@ export class UpdateChannelState {
 		}
 		this.error = '';
 		this.sending = true;
+		this.#last.edited();
 		let next: ChannelStatus;
 		try {
 			next = await api.put<ChannelStatus>('/updates/channel', { channel });

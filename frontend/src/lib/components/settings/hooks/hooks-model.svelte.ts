@@ -213,9 +213,9 @@ export class HooksModel extends EditableCollection<Hook, HookForm> {
 
 	async load(): Promise<void> {
 		this.loading = true;
+		if (!this.loaded && hooks.showLast(this.projectId)) this.loaded = true;
 		try {
-			if (this.projectId) await hooks.loadAll(this.projectId);
-			else await hooks.loadAppHooks();
+			if (!(await (this.projectId ? hooks.loadAll(this.projectId) : hooks.loadAppHooks()))) return;
 			this.forbidden = false;
 			this.loadError = '';
 			this.loaded = true;

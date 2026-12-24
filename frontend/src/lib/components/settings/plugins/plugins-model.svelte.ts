@@ -23,6 +23,7 @@ import type {
 import type { Project } from '$lib/stores/types';
 import { NEEDS_REVIEW } from './plugin-parts';
 import { isForbidden } from '$lib/settings/access.svelte';
+import { LastAnswer } from '$lib/settings/last-answer.svelte';
 import { CONNECTION_TYPES } from '$lib/settings/entries/plugins';
 import { publishPlugins, type PluginSearchRow } from '$lib/settings/entries/plugins-live.svelte';
 
@@ -109,7 +110,24 @@ export interface ProjectPlugins {
 	error?: string;
 }
 
+interface PluginLists {
+	installed: PluginInfo[];
+	available: AvailablePlugin[];
+	types: ConnectorTypeInfo[];
+	connections: Connector[];
+}
+
+interface PluginManagement {
+	marketplaces: MarketplaceInfo[];
+	updates: PluginUpdateInfo[];
+	updateChecks: pluginsApi.PluginUpdateCheck[];
+	updateCheckError: string;
+	autoUpdate: AutoUpdateSettings | null;
+}
+
 export class PluginsModel {
+	readonly #lastLists = new LastAnswer<PluginLists>('plugins');
+	readonly #lastManagement = new LastAnswer<PluginManagement>('plugins', 'management');
 	readonly canManage: () => boolean;
 
 	loading = $state(true);
@@ -253,22 +271,26 @@ export class PluginsModel {
 	async load(): Promise<void> {
 		const request = ++this.#generation;
 		const admin = this.canManage();
+		const last = this.loading ? this.#lastLists.open() : undefined;
+		if (last) {
+			this.#showLists(last);
+			const management = admin && this.#lastManagement.open();
+			if (management) Object.assign(this, management);
+		}
 		try {
-			const [installed, available, types, connections] = await Promise.all([
-				pluginsApi.getInstalledPlugins(),
-				pluginsApi.getAvailablePlugins(),
-				admin ? getConnectorTypes() : Promise.resolve([] as ConnectorTypeInfo[]),
-				admin ? getConnectors() : Promise.resolve([] as Connector[])
-			]);
-			if (request !== this.#generation) return;
-			this.installed = installed;
-			this.available = available;
-			this.types = types;
-			this.connections = connections;
+			const lists = await this.#lastLists.read(async () => {
+				const [installed, available, types, connections] = await Promise.all([
+					pluginsApi.getInstalledPlugins(),
+					pluginsApi.getAvailablePlugins(),
+					admin ? getConnectorTypes() : Promise.resolve([] as ConnectorTypeInfo[]),
+					admin ? getConnectors() : Promise.resolve([] as Connector[])
+				]);
+				return { installed, available, types, connections };
+			});
+			if (!lists || request !== this.#generation) return;
 			this.error = '';
 			this.forbidden = false;
-			this.#publish();
-			this.loading = false;
+			this.#showLists(lists);
 			if (admin) await this.loadManagement();
 			else this.marketplaces = await pluginsApi.getMarketplaces();
 		} catch (err) {
@@ -280,23 +302,39 @@ export class PluginsModel {
 		}
 	}
 
+	#showLists(lists: PluginLists): void {
+		Object.assign(this, lists);
+		this.#publish();
+		this.loading = false;
+	}
+
 	/** Sources, update outcomes and auto-update (owner only). Retain last-known results. */
 	async loadManagement(): Promise<void> {
-		const [marketplaces, report, autoUpdate] = await Promise.all([
-			pluginsApi.getMarketplaces().catch(() => this.marketplaces),
-			pluginsApi.getUpdateReport().catch((err) => {
-				this.updateCheckError = errorText(err, 'Could not read update-check status.');
-				return null;
-			}),
-			pluginsApi.getAutoUpdateSettings().catch(() => this.autoUpdate)
-		]);
-		this.marketplaces = marketplaces ?? [];
-		if (report) {
-			this.updates = report.updates;
-			this.updateChecks = report.checks;
-			this.updateCheckError = '';
-		}
-		this.autoUpdate = autoUpdate ?? null;
+		const management = await this.#lastManagement.read(async () => {
+			let updateCheckError = '';
+			const [marketplaces, report, autoUpdate] = await Promise.all([
+				pluginsApi.getMarketplaces().catch(() => this.marketplaces),
+				pluginsApi.getUpdateReport().catch((err) => {
+					updateCheckError = errorText(err, 'Could not read update-check status.');
+					return null;
+				}),
+				pluginsApi.getAutoUpdateSettings().catch(() => this.autoUpdate)
+			]);
+			return {
+				marketplaces: marketplaces ?? [],
+				updates: report ? report.updates : this.updates,
+				updateChecks: report ? report.checks : this.updateChecks,
+				updateCheckError,
+				autoUpdate: autoUpdate ?? null
+			};
+		});
+		if (management) Object.assign(this, management);
+	}
+
+	/** Something was changed: no read asked before now may be shown again. */
+	#changed(): void {
+		this.#lastLists.edited();
+		this.#lastManagement.edited();
 	}
 
 	dispose(): void {
@@ -323,6 +361,7 @@ export class PluginsModel {
 	async #run(id: string, action: () => Promise<void>, fallback: string): Promise<boolean> {
 		this.busy = id;
 		this.actionError = '';
+		this.#changed();
 		try {
 			await action();
 			return true;
@@ -384,6 +423,12 @@ export class PluginsModel {
 				this.installed = this.installed.map((p) => (p.id === id ? { ...p, enabled: on } : p));
 				const detail = this.details[id];
 				if (detail) this.details = { ...this.details, [id]: { ...detail, enabled: on } };
+				this.#lastLists.edited({
+					installed: this.installed,
+					available: this.available,
+					types: this.types,
+					connections: this.connections
+				});
 				this.#publish();
 			},
 			on ? 'Could not enable plugin.' : 'Could not disable plugin.'
@@ -453,6 +498,7 @@ export class PluginsModel {
 			this.updates = report.updates;
 			this.updateChecks = report.checks;
 			this.updateCheckError = '';
+			this.#lastManagement.edited();
 		} catch (err) {
 			this.updateCheckError = errorText(err, 'Could not check for updates.');
 		} finally {
@@ -465,6 +511,7 @@ export class PluginsModel {
 		this.actionError = '';
 		try {
 			await pluginsApi.updateAllPlugins();
+			this.#changed();
 			await this.load();
 		} catch (err) {
 			this.actionError = errorText(err, 'Could not update plugins.');
@@ -519,6 +566,7 @@ export class PluginsModel {
 		try {
 			const source = await pluginsApi.addMarketplace(url.trim(), name.trim() || undefined);
 			this.marketplaces = [...this.marketplaces, source];
+			this.#changed();
 			await this.load();
 			return true;
 		} catch (err) {
@@ -576,6 +624,7 @@ export class PluginsModel {
 		this.actionError = '';
 		try {
 			await pluginsApi.syncMarketplace(id);
+			this.#changed();
 			await this.load();
 		} catch (err) {
 			this.actionError = errorText(err, 'Could not sync source.');
@@ -589,6 +638,7 @@ export class PluginsModel {
 		try {
 			await pluginsApi.removeMarketplace(id);
 			this.marketplaces = this.marketplaces.filter((m) => m.id !== id);
+			this.#changed();
 			await this.load();
 		} catch (err) {
 			this.actionError = errorText(err, 'Could not remove source.');
@@ -600,6 +650,7 @@ export class PluginsModel {
 		this.actionError = '';
 		try {
 			this.autoUpdate = await pluginsApi.updateAutoUpdateSettings(patch);
+			this.#lastManagement.edited();
 			return true;
 		} catch (err) {
 			this.actionError = errorText(err, 'Could not save auto-update.');
@@ -612,6 +663,7 @@ export class PluginsModel {
 		this.actionError = '';
 		try {
 			await pluginsApi.runAutoUpdate();
+			this.#changed();
 			await this.load();
 		} catch (err) {
 			this.actionError = errorText(err, 'Could not run auto-update.');

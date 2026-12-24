@@ -45,7 +45,7 @@
 
 <CollectionPage
 	category={CATEGORY}
-	count={model.entries.length}
+	count={model.loaded ? model.entries.length : model.names.length || undefined}
 	addLabel="Add sign-in"
 	filterPlaceholder={model.entries.length + Number(!!model.draft) > 6 ? 'Filter sign-ins' : null}
 	onAdd={add}
@@ -96,11 +96,26 @@
 					{/each}
 				</RowGroup>
 			{/if}
+			{#if model.names.length}
+				<RowGroup title="Sign-ins">
+					{#each model.names as e (e.id)}
+						<ListItem
+							id={e.id}
+							name={e.label}
+							icon={kindIcon(e.kind)}
+							showIcon
+							category={CATEGORY}
+							summary="Checking"
+							meta={e.kind === 'service' ? 'web' : 'ssh'}
+						/>
+					{/each}
+				</RowGroup>
+			{/if}
 			{#if model.blocked}
 				<!-- The banner above says why; nothing else to show. -->
 			{:else if model.forbidden}
 				<div class="st-card"><p class="st-empty">{FORBIDDEN_TEXT}</p></div>
-			{:else if model.loading && !model.loaded}
+			{:else if model.loading && !model.loaded && !model.names.length}
 				<div class="st-card"><p class="st-empty" role="status">Loading the Vault…</p></div>
 			{:else if model.loaded && model.entries.length === 0 && !model.draft}
 				<EmptyDetail
@@ -128,6 +143,8 @@
 			{/key}
 		{:else if selected && selected !== DRAFT_ID && model.loaded && !model.blocked}
 			<EmptyDetail icon={Vault} title="Not found" message="This sign-in was removed." />
+		{:else if selected && model.names.length}
+			<EmptyDetail icon={Vault} message="Loading the Vault…" />
 		{:else}
 			<EmptyDetail icon={Vault} message="Select a sign-in, or add one." idle />
 		{/if}

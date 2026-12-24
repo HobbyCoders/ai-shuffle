@@ -4,6 +4,7 @@
  * and daily call budget in the owner policy (/settings/owner-policy).
  */
 import { api, getErrorMessage, isApiError } from '$lib/api/client';
+import { LastAnswer } from '$lib/settings/last-answer.svelte';
 import { relativeAgo, shortDate } from '../integrations/api-users.svelte';
 
 export type AppliesTo = 'all' | 'claude' | 'gpt' | 'gemini' | 'grok' | 'other';
@@ -198,6 +199,7 @@ function failure(e: unknown, fallback: string): string {
 }
 
 export class LearningModel {
+	#last = new LastAnswer<LearnerOverview>('learning');
 	data = $state<LearnerOverview | null>(null);
 	loading = $state(false);
 	loadError = $state('');
@@ -214,8 +216,11 @@ export class LearningModel {
 
 	async load(): Promise<void> {
 		this.loading = true;
+		this.data ??= this.#last.open() ?? null;
 		try {
-			this.data = await api.get<LearnerOverview>('/learner');
+			const fresh = await this.#last.read(() => api.get<LearnerOverview>('/learner'));
+			if (!fresh) return;
+			this.data = fresh;
 			this.loadError = '';
 		} catch (e) {
 			this.loadError = failure(e, 'Could not load learned behaviour.');
@@ -229,6 +234,7 @@ export class LearningModel {
 		this.error = '';
 		try {
 			const out = await write();
+			this.#last.edited();
 			await this.load();
 			return out;
 		} catch (e) {

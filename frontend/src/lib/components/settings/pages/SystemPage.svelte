@@ -17,6 +17,7 @@
 	import { watchResources } from '$lib/services/watch-resources';
 	import { flashSaved } from '$lib/settings/save-status.svelte';
 	import { FORBIDDEN_TEXT, loadState } from '$lib/settings/access.svelte';
+	import { LastAnswer } from '$lib/settings/last-answer.svelte';
 	import PreferencePage from '../shell/PreferencePage.svelte';
 	import AccessScope from '../shell/AccessScope.svelte';
 	import RowGroup from '../rows/RowGroup.svelte';
@@ -56,13 +57,21 @@
 	let workspaceLoad = $state<'loading' | 'ok' | 'forbidden' | 'error'>('loading');
 	let workspaceRemote = $state<string | null>(null);
 
+	const lastWorkspace = new LastAnswer<Awaited<ReturnType<typeof getWorkspaceConfig>>>('system', 'workspace');
+
 	async function loadWorkspace(quiet = false) {
+		const kept = workspaceSaved === null ? lastWorkspace.open() : undefined;
+		if (kept) {
+			workspacePath = workspaceSaved = kept.workspace_path;
+			workspaceLoad = 'ok';
+		}
 		const clean = workspacePath === (workspaceSaved ?? '');
-		const result = await loadState(getWorkspaceConfig);
+		const result = await loadState(() => lastWorkspace.read(getWorkspaceConfig));
 		if (result.status === 'ok') {
+			if (!result.data) return;
 			const fresh = result.data.workspace_path;
 			workspaceLoad = 'ok';
-			if (!quiet || clean) {
+			if ((!quiet && !kept) || (clean && workspacePath === (workspaceSaved ?? ''))) {
 				workspacePath = fresh;
 				workspaceSaved = fresh;
 				workspaceRemote = null;
@@ -78,6 +87,7 @@
 		const validation = await validateWorkspacePath(path);
 		if (!validation.valid) return { ok: false, message: validation.error || 'Not found' };
 		await setWorkspaceConfig(path);
+		lastWorkspace.edited();
 		workspaceSaved = path;
 		workspaceRemote = null;
 		flashSaved();
@@ -185,11 +195,15 @@
 		)?.edge_publication_refusal ?? null;
 	});
 
+	const lastDeploy = new LastAnswer<Awaited<ReturnType<typeof loadDeployStatus>>>('system', 'deploy');
+
 	async function refreshDeploy() {
 		deployLoading = true;
-		const result = await loadDeployStatus();
+		deploy ??= lastDeploy.open()?.report ?? null;
+		const result = await lastDeploy.read(loadDeployStatus);
+		if (!alive || !result) return;
 		deployLoading = false;
-		if (!alive) return;
+		if (result.error) lastDeploy.forget();
 		deploy = result.report;
 		deployError = result.error;
 	}

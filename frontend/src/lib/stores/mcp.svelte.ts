@@ -19,6 +19,7 @@ import type {
 	UpdateMcpServerRequest
 } from '$lib/api/mcp';
 import * as mcpApi from '$lib/api/mcp';
+import { LastAnswer, onAccountLeave } from '$lib/settings/last-answer.svelte';
 import { createSubscribers, withLoading } from './store-utils';
 
 // ============================================================================
@@ -86,6 +87,9 @@ let _state = $state<McpState>({ ...initialState, projectServers: { user: [], ins
  *  a project the user already left cannot overwrite the current lists. */
 let _projectLoadSeq = 0;
 
+/** The global list Settings > MCP servers opens with. */
+const _lastGlobal = new LastAnswer<McpServerInfo[]>('mcp');
+
 // ============================================================================
 // Subscribe Shim (centralized via store-utils)
 // ============================================================================
@@ -112,12 +116,24 @@ export const mcp = {
 	// ========================================================================
 
 	/**
-	 * Load all global MCP servers
+	 * Put the last global list back while a fresh one loads. False when there is none.
 	 */
-	async loadGlobalServers(): Promise<void> {
+	showLastGlobalServers(): boolean {
+		const servers = _lastGlobal.open();
+		if (!servers) return false;
+		_update((state) => ({ ...state, globalServers: servers }));
+		return true;
+	},
+
+	/**
+	 * Load all global MCP servers. False when a newer load or another account took over.
+	 */
+	async loadGlobalServers(): Promise<boolean> {
 		return withLoading(_update, async () => {
-			const servers = await mcpApi.getGlobalMcpServers();
+			const servers = await _lastGlobal.read(() => mcpApi.getGlobalMcpServers());
+			if (!servers) return false;
 			_update((state) => ({ ...state, globalServers: servers }));
+			return true;
 		}, (e) => extractError(e, 'Failed to load global MCP servers'));
 	},
 
@@ -128,6 +144,7 @@ export const mcp = {
 		return withLoading(_update, async () => {
 			const server = await mcpApi.addGlobalMcpServer(config);
 			_update((state) => ({ ...state, globalServers: [...state.globalServers, server] }));
+			_lastGlobal.edited(_state.globalServers);
 			return server;
 		}, (e) => extractError(e, 'Failed to add MCP server'));
 	},
@@ -145,6 +162,7 @@ export const mcp = {
 				...state,
 				globalServers: state.globalServers.map((s) => (s.name === serverName ? server : s))
 			}));
+			_lastGlobal.edited(_state.globalServers);
 			return server;
 		}, (e) => extractError(e, 'Failed to update MCP server'));
 	},
@@ -159,6 +177,7 @@ export const mcp = {
 				...state,
 				globalServers: state.globalServers.filter((s) => s.name !== serverName)
 			}));
+			_lastGlobal.edited(_state.globalServers);
 		}, (e) => extractError(e, 'Failed to remove MCP server'));
 	},
 
@@ -262,6 +281,7 @@ export const mcp = {
 					globalServers: state.globalServers.filter((s) => s.name !== serverName),
 					loading: false
 				}));
+				_lastGlobal.edited(_state.globalServers);
 				await mcp.loadProjectServers(projectId);
 			} else {
 				_update((state) => ({
@@ -325,6 +345,8 @@ export const mcp = {
 	},
 
 };
+
+onAccountLeave(() => mcp.reset());
 
 // ============================================================================
 // Derived Stores (via store-utils createDerived)

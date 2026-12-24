@@ -16,6 +16,7 @@
 	import type { CategoryId } from '$lib/settings/types';
 	import SavedTick from './SavedTick.svelte';
 	import PageTitle from './PageTitle.svelte';
+	import Refreshing from './Refreshing.svelte';
 
 	interface Props {
 		category: CategoryId;
@@ -29,7 +30,7 @@
 <div class="st-pscroll st-scroll">
 	<div class="st-page">
 		<BackRow label="Settings" onclick={() => settingsNav.back()} />
-		<PageTitle title={label}>{#snippet actions()}<SavedTick />{/snippet}</PageTitle>
+		<PageTitle title={label}>{#snippet actions()}<Refreshing page={category} /><SavedTick />{/snippet}</PageTitle>
 		{@render children()}
 	</div>
 </div>

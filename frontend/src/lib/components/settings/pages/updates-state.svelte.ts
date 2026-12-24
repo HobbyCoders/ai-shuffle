@@ -19,6 +19,7 @@
  */
 import { api, getErrorMessage } from '$lib/api/client';
 import { isForbidden } from '$lib/settings/access.svelte';
+import { LastAnswer } from '$lib/settings/last-answer.svelte';
 import { flashSaved } from '$lib/settings/save-status.svelte';
 import type { StatusTone } from '$lib/settings/types';
 import { INSTALLER_LINK, installerHint } from './update-remedy';
@@ -249,6 +250,9 @@ export { CHECK_IDLE_SETTLE_MS, CHECK_POLL_MS, CHECK_TIMEOUT_MS } from './update-
 export const POLICY_EVENT = 'application-update-policy';
 
 export class UpdatesState {
+	readonly #last = new LastAnswer<UpdatePolicy>('system', 'updates');
+	/** The worker has answered this visit; until then `policy` may be the last visit's. */
+	#answered = false;
 	policy = $state<UpdatePolicy | null>(null);
 	status = $state<'loading' | 'ok' | 'forbidden' | 'error'>('loading');
 	saving = $state(false);
@@ -267,23 +271,31 @@ export class UpdatesState {
 	#run = 0;
 
 	start(): void {
+		this.policy = this.#last.open() ?? null;
 		void this.refresh();
 		this.#policyTimer = setInterval(() => void this.refresh(), POLICY_POLL_MS);
 	}
 
 	async refresh(): Promise<void> {
 		try {
-			const next = normalizeUpdateRuntimeStatus(await api.get<unknown>('/settings/application-updates'));
-			if (!this.#alive || this.saving) return;
-			this.policy = { allow_updates: next.allow_updates === true, update_all_workers: next.update_all_workers === true };
-			this.runtime = next;
+			let runtime: UpdateRuntimeStatus | null = null;
+			const policy = await this.#last.read(async () => {
+				const next = normalizeUpdateRuntimeStatus(await api.get<unknown>('/settings/application-updates'));
+				runtime = next;
+				return { allow_updates: next.allow_updates === true, update_all_workers: next.update_all_workers === true };
+			});
+			if (!policy || !this.#alive || this.saving) return;
+			this.#answered = true;
+			this.policy = policy;
+			this.runtime = runtime;
 			this.runtimeStale = false;
 			this.status = 'ok';
 		} catch (cause) {
 			if (!this.#alive) return;
 			this.runtimeStale = true;
 			if (isForbidden(cause)) this.status = 'forbidden';
-			else if (!this.policy) {
+			else if (!this.#answered) {
+				this.policy = null;
 				this.status = 'error';
 				this.error = getErrorMessage(cause, 'Could not load update settings');
 			}
@@ -296,6 +308,7 @@ export class UpdatesState {
 		this.error = '';
 		try {
 			const next = await api.put<UpdatePolicy>('/settings/application-updates', { [key]: value });
+			this.#last.edited({ allow_updates: next.allow_updates, update_all_workers: next.update_all_workers });
 			if (!this.#alive) return false;
 			this.policy = { allow_updates: next.allow_updates, update_all_workers: next.update_all_workers };
 			window.dispatchEvent(new Event(POLICY_EVENT));

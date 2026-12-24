@@ -15,6 +15,7 @@ import { Globe, SquareTerminal } from 'lucide-svelte';
 import { api, getErrorMessage } from '$lib/api/client';
 import { auth } from '$lib/stores/auth.svelte';
 import { isForbidden, settingsAccess } from '$lib/settings/access.svelte';
+import { LastAnswer } from '$lib/settings/last-answer.svelte';
 import type { SettingsIcon } from '$lib/settings/categories';
 
 export const DRAFT_ID = 'new-vault-sign-in';
@@ -220,6 +221,8 @@ export function problems(f: VaultForm, initial?: VaultForm): string[] {
 	return found;
 }
 
+const byLabel = (a: { label: string }, b: { label: string }) => a.label.localeCompare(b.label);
+
 function clearSecrets(f: VaultForm): void {
 	for (const name of SECRETS) f[name] = '';
 }
@@ -237,7 +240,13 @@ function secureConnection(): boolean {
 	return typeof window !== 'undefined' && !!window.isSecureContext;
 }
 
+/** All this tab remembers of a sign-in between visits: enough to name its row. */
+export type VaultName = Pick<VaultEntry, 'id' | 'kind' | 'label'>;
+
 export class VaultModel {
+	#last = new LastAnswer<VaultName[]>('vault');
+	/** The last visit's rows, shown until the worker has answered. Names only: nothing here can be opened. */
+	names = $state.raw<VaultName[]>([]);
 	loading = $state(false);
 	loaded = $state(false);
 	/** Not the owner (an unapproved device). */
@@ -281,9 +290,15 @@ export class VaultModel {
 			return;
 		}
 		this.loading = true;
+		if (!this.loaded && !settingsAccess.readOnly) this.names = this.#last.open() ?? [];
 		try {
-			const data = await api.get<{ entries: VaultEntry[]; vault_available: boolean }>(ENDPOINT);
-			this.entries = [...data.entries].sort((a, b) => a.label.localeCompare(b.label));
+			let data: { entries: VaultEntry[]; vault_available: boolean } | undefined;
+			const names = await this.#last.read(async () => {
+				data = await api.get<{ entries: VaultEntry[]; vault_available: boolean }>(ENDPOINT);
+				return data.entries.map(({ id, kind, label }) => ({ id, kind, label })).sort(byLabel);
+			});
+			if (!names || !data) return;
+			this.entries = [...data.entries].sort(byLabel);
 			this.available = data.vault_available;
 			this.forbidden = false;
 			this.blocked = '';
@@ -297,6 +312,7 @@ export class VaultModel {
 			else if (isForbidden(e)) this.block(getErrorMessage(e, INSECURE_TEXT));
 			else this.loadError = 'Could not load the Vault';
 		} finally {
+			this.names = [];
 			this.loading = false;
 		}
 	}
@@ -402,6 +418,7 @@ export class VaultModel {
 			if (isDraft) {
 				const sent = (this.submitted = this.draft);
 				const created = await api.post<{ id: string }>(ENDPOINT, body);
+				this.#last.edited();
 				await this.load();
 				// The owner may have left this draft and started another while the
 				// add or the refresh was under way: that one stays where it is.
@@ -412,6 +429,7 @@ export class VaultModel {
 			const result = Object.keys(body).length
 				? await api.patch<EditResult>(`${ENDPOINT}/${encodeURIComponent(id)}`, body)
 				: null;
+			this.#last.edited();
 			await this.load();
 			this.discard(id);
 			if (result) this.notices[id] = savedNotice(result);
@@ -435,6 +453,7 @@ export class VaultModel {
 	async remove(id: string): Promise<boolean> {
 		try {
 			await api.delete(`${ENDPOINT}/${encodeURIComponent(id)}`);
+			this.#last.edited();
 			delete this.forms[id];
 			delete this.initial[id];
 			delete this.errors[id];
@@ -448,7 +467,7 @@ export class VaultModel {
 		}
 	}
 
-	/** After a reload: clean forms follow the worker; dirty forms get flagged. */
+	/** After a reload: clean forms follow the worker; dirty forms get flagged, except the one being saved. */
 	private reconcile(): void {
 		for (const id of Object.keys(this.forms)) {
 			const e = this.entry(id);
@@ -463,7 +482,7 @@ export class VaultModel {
 			if (!this.dirty(id)) {
 				this.reset(id);
 				delete this.changedElsewhere[id];
-			} else if (!same(formFromEntry(e), this.initial[id])) {
+			} else if (id !== this.saving && !same(formFromEntry(e), this.initial[id])) {
 				this.changedElsewhere[id] = true;
 			}
 		}

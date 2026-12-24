@@ -84,8 +84,8 @@
 			return {
 				id: u.id,
 				name: u.name,
-				status: u.is_active ? ('ok' as const) : ('off' as const),
-				summary: u.is_active ? `${u.model || 'Agent default'}, ${reach}` : 'Disabled'
+				status: !model.fresh ? undefined : u.is_active ? ('ok' as const) : ('off' as const),
+				summary: !model.fresh ? 'Checking' : u.is_active ? `${u.model || 'Agent default'}, ${reach}` : 'Disabled'
 			};
 		})
 	);
@@ -181,7 +181,7 @@
 			{/each}
 			{#if model.forbidden}
 				<p class="st-empty">{FORBIDDEN_TEXT}</p>
-			{:else if model.loading}
+			{:else if model.loading && !model.users.length}
 				<p class="st-empty" role="status">Loading API users…</p>
 			{:else if model.users.length === 0 && !model.draft}
 				<p class="st-empty">No API users yet.</p>
@@ -200,6 +200,8 @@
 			<GitLabDetail flow={gitlab} />
 		{:else if selected === DRAFT_ID && model.draft}
 			<ApiUserDetail {model} id={DRAFT_ID} />
+		{:else if selected && selected !== DRAFT_ID && !model.fresh && !model.error && !model.forbidden}
+			<EmptyDetail icon={Plug} message="Loading API users…" />
 		{:else if selected && model.userById(selected)}
 			<ApiUserDetail {model} id={selected} />
 		{:else if selected && selected !== DRAFT_ID && !model.loading}
