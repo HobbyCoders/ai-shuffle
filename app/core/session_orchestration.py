@@ -202,8 +202,9 @@ def is_owner_session(row_or_id, *, principal=_READ_PRINCIPAL, memo=None, strict=
     ``principal``: the row's ``mobile_tool_identity`` record when a batch
     already read it (None: there is none); omitted, it is read here.
     ``memo``: see :func:`_as_owner_chat`. ``strict``: a read that fails
-    raises instead of answering False, for accounting that must tell a failed
-    read from a chat that is not the owner's (``spending_limits.carry_removed``);
+    raises instead of answering False, for accounting and saved-Deny checks that
+    must tell a failed read from a chat that is not the owner's
+    (``spending_limits.carry_removed``, ``provider_agent_approvals.prompt_session``);
     authority checks keep the default, failing closed.
     """
     from app.db import sessions
@@ -624,12 +625,12 @@ def _start_turn(session_id):
         return turns._row(cursor.fetchone())
 
 
-def _home_of_start(session_id, start):
+def _home_of_start(session_id, start, *, strict=False):
     payload = (start or {}).get("payload") or {}
     home = payload.get("orchestration_sender")
     if not home or home == session_id or payload.get("orchestration_remote_origin"):
         return None
-    if is_owner_session(home):
+    if is_owner_session(home, strict=strict):
         return home
     from app.db import sessions
     # A host-written start marker still owes a report after its starter was
@@ -637,39 +638,45 @@ def _home_of_start(session_id, start):
     return home if sessions.get_session(home) is None else None
 
 
-def started_by_owner(session_id):
+def started_by_owner(session_id, *, strict=False):
     """The owner starter to report/route approvals to, not a permission grant.
 
     Durable: read from the chat's StartSession turn, whose sender and command id
     the host wrote. Never raises; any doubt answers None (ordinary behaviour).
+    ``strict``: a read that fails raises instead, for a caller that must tell it
+    from a chat nobody started (:func:`provider_agent_approvals.prompt_session`).
     """
     if not session_id:
         return None
     try:
-        return _home_of_start(session_id, _start_turn(session_id))
+        return _home_of_start(session_id, _start_turn(session_id), strict=strict)
     except Exception:  # noqa: BLE001 — absent marker means an ordinary chat
+        if strict:
+            raise
         log.debug("started_by_owner failed for %s", session_id, exc_info=True)
         return None
 
 
-def approval_starter(session_id):
+def approval_starter(session_id, *, strict=False):
     """The starter that may receive this chat's approval prompts, or None.
 
     Unlike :func:`started_by_owner` (reports may still be owed to a deleted
     or settled starter), a prompt is only routed to an existing, active,
     non-archived owner session someone can see; otherwise the ordinary owner
-    approval path applies. Never raises.
+    approval path applies. Never raises, unless ``strict`` and a read fails.
     """
-    starter = started_by_owner(session_id)
+    starter = started_by_owner(session_id, strict=strict)
     if not starter:
         return None
     try:
         from app.db import sessions
         row = sessions.get_session(starter)
-        if not row or not is_owner_session(row):
+        if not row or not is_owner_session(row, strict=strict):
             return None
         return starter if _top_level(row) else None
     except Exception:  # noqa: BLE001 — doubt keeps the prompt on the ordinary path
+        if strict:
+            raise
         log.debug("approval_starter failed for %s", session_id, exc_info=True)
         return None
 

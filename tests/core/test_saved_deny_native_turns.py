@@ -14,7 +14,12 @@ import sys
 
 import pytest
 
-from app.core import provider_agent, provider_agent_approvals, turn_manager
+from app.core import (
+    provider_agent,
+    provider_agent_approvals,
+    session_orchestration,
+    turn_manager,
+)
 from app.core.confined_files import upload
 from app.core.permission_handler import permission_handler
 from app.core.provider import delegated_saved_rules
@@ -263,6 +268,71 @@ async def test_a_task_worker_obeys_a_deny_saved_on_its_agent_or_its_parent_chat(
     assert database.get_session(outcome.session_id)["parent_session_id"] == SID
     assert DENIED in _result_text(provider, 1)
     assert _interactions(test_db, SID) == []
+
+
+def _started_by_another_chat(monkeypatch):
+    """This chat was begun by ``starter``, whose prompt holds a remembered Deny."""
+    database.create_session("starter", "agent-1", title="s", mode="code")
+    database.set_session_active("starter", True)
+    start = turns.enqueue_turn(
+        SID, "orchestration", prompt="work", profile_id="agent-1",
+        payload={"orchestration_sender": "starter"}, command_id="orchestration:start:" + "a" * 64)
+    turns.start_turn(start["id"])
+    turns.settle_turn(start["id"], "completed")
+    monkeypatch.setitem(permission_handler._session_rules, "starter", [])
+    permission_handler._add_session_rule_idempotent("starter", "Bash", None, "deny")
+    assert provider_agent_approvals.prompt_session(SID) == "starter"
+
+
+def _first_route_read_fails(monkeypatch):
+    """The database drops out while the first Deny check looks for the starter."""
+    lookup, asked = provider_agent_approvals.prompt_session, []
+
+    def prompt_session(session_id):
+        asked.append(session_id)
+        with monkeypatch.context() as down:
+            if len(asked) == 1:
+                down.setattr(session_orchestration, "_start_turn", _unreadable)
+            return lookup(session_id)
+
+    monkeypatch.setattr(provider_agent_approvals, "prompt_session", prompt_session)
+    return asked
+
+
+@CALLS
+async def test_a_starters_deny_is_not_missed_when_its_chat_cannot_be_looked_up(
+    provider, project, test_db, monkeypatch, call,
+):
+    _chat(project, "default")
+    database.add_permission_rule("agent-1", "run_python", None, "allow")
+    _started_by_another_chat(monkeypatch)
+    asked = _first_route_read_fails(monkeypatch)
+    provider.script(call("Bash", ECHO), call("Bash", ECHO), Messages.text("Done."))
+
+    await _turn(None, "run it", asked_on="starter")
+
+    assert asked == [SID, SID]
+    assert UNREAD in _result_text(provider, 1)
+    assert DENIED in _result_text(provider, 2)
+    assert _interactions(test_db, SID) == _interactions(test_db, "starter") == []
+
+
+async def test_a_task_worker_of_a_started_chat_does_not_miss_the_starters_deny(
+    provider, project, test_db, monkeypatch,
+):
+    _chat(project, "default")
+    _started_by_another_chat(monkeypatch)
+    asked = _first_route_read_fails(monkeypatch)
+    provider.script(_json_call("Bash", ECHO), _json_call("Bash", ECHO), Messages.text("Worker done."))
+
+    outcome = await asyncio.wait_for(provider_agent.dispatch_worker(
+        parent_session_id=SID, profile_id="agent-1", prompt="run it", label="Worker"), 30)
+
+    assert outcome.ok, outcome
+    assert asked == [outcome.session_id] * 2
+    assert UNREAD in _result_text(provider, 1)
+    assert DENIED in _result_text(provider, 2)
+    assert _interactions(test_db, SID) == _interactions(test_db, "starter") == []
 
 
 async def test_an_automation_in_ask_obeys_a_saved_deny(provider, project):

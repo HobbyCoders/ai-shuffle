@@ -1460,7 +1460,7 @@ class HarnessAdapter:
 
         self._connected = True
 
-    def _resolve_app_session_id(self) -> Optional[str]:
+    def _resolve_app_session_id(self, *, strict: bool = False) -> Optional[str]:
         """The app's ``sessions.id`` for this adapter, resolved lazily.
 
         Task dispatch parents its worker onto an app session row, so it needs
@@ -1475,7 +1475,8 @@ class HarnessAdapter:
            session id, for adapters built without the stamp.
 
         Returns None when neither resolves — the dispatcher turns that into a
-        clear error instead of spawning a parentless worker.
+        clear error instead of spawning a parentless worker. ``strict``: a
+        lookup that fails raises instead.
         """
         opts = self._options
         stamped = (opts.extra or {}).get("app_session_id") if opts is not None else None
@@ -1491,6 +1492,8 @@ class HarnessAdapter:
 
             row = database.get_session_by_sdk_id(fluid_id)
         except Exception:  # noqa: BLE001
+            if strict:
+                raise
             logger.warning(
                 "[HarnessAdapter] could not map fluid session %s back to an app "
                 "session row for Task dispatch", fluid_id, exc_info=True,
@@ -4676,7 +4679,8 @@ class HarnessAdapter:
         names = [name] if name == tool_name else [name, tool_name]
 
         def _lookup() -> Optional[str]:
-            sid, profile = self._resolve_app_session_id(), self._rules_profile or extra.get("profile_id")
+            sid = self._resolve_app_session_id(strict=True)
+            profile = self._rules_profile or extra.get("profile_id")
             found = [saved_rule_decision(sid, profile, n, tool_input or {}) for n in names]
             if "deny" in found:
                 return "deny"
