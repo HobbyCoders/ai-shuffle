@@ -220,6 +220,19 @@ def _session_api_user_id(session_id: Optional[str]) -> Optional[str]:
     return api_user_scope.session_api_user_id(database.get_session(session_id))
 
 
+def note_event(message: str, *, reason: str, source: Optional[str], wakeup_id: Optional[str] = None) -> Dict[str, Any]:
+    return {
+        "type": "system",
+        "subtype": DROPPED_NOTE_SUBTYPE,
+        "data": {
+            "message": message,
+            "reason": reason,
+            "source": source,
+            "wakeup_id": wakeup_id,
+        },
+    }
+
+
 async def announce_note(
     session_id: Optional[str], message: str, *, reason: str,
     source: Optional[str], wakeup_id: Optional[str] = None,
@@ -235,16 +248,7 @@ async def announce_note(
     try:
         from app.core.turn_recorder import record_drained_event
 
-        await record_drained_event(str(session_id), {
-            "type": "system",
-            "subtype": DROPPED_NOTE_SUBTYPE,
-            "data": {
-                "message": message,
-                "reason": reason,
-                "source": source,
-                "wakeup_id": wakeup_id,
-            },
-        })
+        await record_drained_event(str(session_id), note_event(message, reason=reason, source=source, wakeup_id=wakeup_id))
     except Exception:  # noqa: BLE001 — a note must never break the wake path.
         logger.debug(
             "wakeup drop note failed for session %s", session_id, exc_info=True

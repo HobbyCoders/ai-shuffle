@@ -45,6 +45,7 @@ from typing import Any, Callable, Collection, Dict, List, Optional
 import psycopg2
 
 from app.core.config import settings
+from app.db import generation_jobs
 from app.db.base import after_commit, get_db, get_lease_db, parse_jsonb as _parse_json
 from app.db.compat import phs
 from app.db.query_recovery import RECOVERY_ERROR
@@ -121,6 +122,11 @@ UNSTATED_ENTRY_KEY = "person_entry_unstated"
 #: was the agent browser's preview link (``session_modes.CALLER_PREVIEW``). It
 #: only names the refusal; it never lets a row through.
 PREVIEW_ENTRY_KEY = "person_entry_preview"
+
+
+#: Command IDs of the wakes that bring a finished generation to its chat
+#: (``app.core.generation_jobs``).
+GENERATION_WAKE = "generation-done-"
 
 
 def person_entered(turn: Optional[Dict[str, Any]]) -> bool:
@@ -1060,7 +1066,7 @@ def enqueue_turn(
             source == "watch"
             or (payload or {}).get("compact_first")
             or (source == "wakeup" and str(command_id).startswith("prwatch-"))
-            or (source == "wakeup" and str(command_id).startswith(("handoff-resume-", "handoff-failed-", "generation-done-")))
+            or (source == "wakeup" and str(command_id).startswith(("handoff-resume-", "handoff-failed-", GENERATION_WAKE)))
         ):
             existing = get_turn_by_command(session_id, command_id, _conn=conn)
             if existing is not None:
@@ -2646,8 +2652,9 @@ def requeue_turn(turn_id: str) -> Optional[Dict[str, Any]]:
             "AND (stop_reason IS NULL OR stop_reason <> 'recording_failed') RETURNING *",
             (json.dumps(overrides), turn_id),
         )
-        row = cursor.fetchone()
-    result = _row(row)
+        result = _row(cursor.fetchone())
+        if result is not None:
+            generation_jobs.turn_runs_again(cursor, result["session_id"], _to_utc(result["created_at"]).timestamp())
     if result is not None:
         _record_session_work(result.get("session_id"))
     return result
@@ -3006,7 +3013,8 @@ def reap_expired(skip_turn_ids: Collection[str] = ()) -> List[Dict[str, Any]]:
 
     * ``running`` ``user`` / ``queue`` / ``agent_message`` / ``promotion`` turns
       are **re-queued**
-      at their original position so accepted messages survive a runner crash;
+      at their original position so accepted messages survive a runner crash,
+      and so are the wakes that are a finished generation's only notice;
     * ``interrupting`` / ``draining`` turns are **aborted** regardless of
       source: the user already asked this turn to stop, so retrying it would
       re-run the very prompt they interrupted (replayed user message,
@@ -3038,8 +3046,9 @@ def reap_expired(skip_turn_ids: Collection[str] = ()) -> List[Dict[str, Any]]:
         dead = [t for t in _rows(cursor.fetchall()) if t["id"] not in skip]
         banked: List[tuple] = []
         for turn in dead:
-            if turn["state"] == "running" and turn["source"] in (
-                "user", "queue", "agent_message", "promotion",
+            if turn["state"] == "running" and (
+                turn["source"] in ("user", "queue", "agent_message", "promotion")
+                or str(turn.get("command_id")).startswith(GENERATION_WAKE)
             ):
                 # Recovery is a continuation, not a new owner send. We cannot
                 # establish that the old grant is still current after a crash.
@@ -3052,6 +3061,7 @@ def reap_expired(skip_turn_ids: Collection[str] = ()) -> List[Dict[str, Any]]:
                     "AND (stop_reason IS NULL OR stop_reason <> 'recording_failed')",
                     (json.dumps(overrides), turn["id"]),
                 )
+                generation_jobs.turn_runs_again(cursor, turn["session_id"], _to_utc(turn["created_at"]).timestamp())
                 banked.append((turn["session_id"], None))
             else:
                 cursor.execute(

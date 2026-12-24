@@ -17,7 +17,9 @@ started it:
   worker gets the ended job (:func:`_forward`, :func:`receive`) and tells it.
 * :func:`resume` picks up after a restart.
 * :func:`cut_off` answers a repeated request with the job its first call paid
-  for, when that call ended before the chat heard of it.
+  for, when that call ended before the chat heard of it. Accepted gap: a stopped
+  chat that moves while its job is open and repeats the request on a worker that
+  does not run the job buys it again, past the usual price check.
 
 Nothing here ever submits a job again. A job another worker's account ran
 (``run_by``) has a row on both: that worker follows fal, this one follows that
@@ -34,8 +36,10 @@ import re
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from itertools import count
 from typing import Optional
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 from app.db import generation_jobs as store
 from app.db.async_database import run_sync
@@ -66,6 +70,7 @@ _submitting: set[str] = set()
 _following: dict[str, asyncio.Task] = {}
 _waiting: dict[str, set[asyncio.Future]] = {}
 _look_now: dict[str, asyncio.Event] = {}
+_showing: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 _node = None
 
 
@@ -124,7 +129,7 @@ def describe(row: dict) -> dict:
         "submitted_at": datetime.fromtimestamp(started, timezone.utc).isoformat(timespec="seconds"),
         "seconds_so_far": round((row.get("finished_at") or time.time()) - started),
         **({"last_problem": row["error"]} if row["status"] == "running" and row.get("error") else {}),
-        **({"file_links": _links(row)} if _links(row) else {}),
+        **({"file_links": _links(row)} if _links(row) and row["status"] != "completed" else {}),
     }
 
 
@@ -169,7 +174,7 @@ _SHOWN = ("success", "output_url", "image_url", "video_url", "audio_url", "filen
 
 
 def _shown_first(output: dict) -> dict:
-    return {**{key: output[key] for key in _SHOWN if key in output}, **output}
+    return {**{key: output[key] for key in _SHOWN if key in output}, **{k: v for k, v in output.items() if k != "source_urls"}}
 
 
 def output_of(row: dict) -> dict:
@@ -185,10 +190,18 @@ def output_of(row: dict) -> dict:
 
 
 def _asked(candidate, prompt: str) -> str:
-    """What was asked for, to recognise the same request made again. Not by which
-    worker: this one is "local" until it has a device ID, which a restart may bring."""
+    """What was asked for, to recognise the same request made again. Its account's
+    worker is compared apart (:func:`_account_worker`)."""
     asked = [candidate.kind, {**candidate.choice(), "worker": None}, prompt]
     return hashlib.sha256(json.dumps(asked, sort_keys=True).encode()).hexdigest()
+
+
+def _account_worker(worker: Optional[str]) -> Optional[str]:
+    """The worker that holds a choice's account; None is this one, which is
+    "local" until it has a device ID, and a restart may bring that."""
+    from app.network import runners
+
+    return None if worker in (None, "", "local") or worker == runners.own_device_id() else worker
 
 
 async def cut_off(candidate, prompt: str, context) -> Optional[dict]:
@@ -198,10 +211,13 @@ async def cut_off(candidate, prompt: str, context) -> Optional[dict]:
     # Two identical calls at once are both bought: several variations may be wanted, and each was priced and approved.
     if not context.session_id:
         return None
-    asked = _asked(candidate, prompt)
+    asked, account = _asked(candidate, prompt), await run_sync(_account_worker, candidate.worker)
     for row in await run_sync(store.for_session, context.session_id, 50):
         if (not row["told"] and row["spec"].get("asked") == asked and row["id"] not in _waiting
-                and row.get("api_user_id") == context.api_user_id):
+                and row.get("api_user_id") == context.api_user_id
+                and await run_sync(_account_worker, (row["spec"].get("choice") or {}).get("worker")) == account):
+            # Asked for again now, by this turn: if that is run again too, the job is still its own (turn_runs_again).
+            await run_sync(store.update, row["id"], created_at=time.time())
             answer = await fetch(context, row["id"])
             answer["message"] = " ".join(filter(None, (
                 "Nothing new was submitted: this chat already made this exact request, but that call was cut off before it "
@@ -264,6 +280,9 @@ async def _submit(row: dict, submission, node_to_close=None) -> Optional[dict]:
         if outcome.get("submit_unknown"):
             await _settle(job_id, "unknown", error=str(outcome.get("error") or "no answer"))
             return None
+        if outcome.get("done"):  # the tool ended with its files in hand
+            await _settle(job_id, "completed", result=await _presentable(outcome["done"], row))
+            return None
         await run_sync(store.delete, job_id)
         return outcome.get("result") or {"success": False, "error": "Nothing was submitted."}
     finally:
@@ -290,9 +309,7 @@ async def run(node, tool: str, args: dict, *, candidate, prompt: str, context, r
     async def submission():
         outcome = await node.submit(tool, args, SUBMIT_SECONDS)
         ended = outcome.get("result")
-        if ended and ended.get("success"):  # the tool ended with its files in hand
-            return {"result": await _presentable(ended, row)}
-        return outcome
+        return {"done": ended} if ended and ended.get("success") else outcome
 
     return await _wait(row, submission, wait, until, node if close_node else None)
 
@@ -311,9 +328,10 @@ async def run_remote(candidate, prompt: str, context) -> dict:
             return {"submitted": {"endpoint": candidate.model}}
         except ValueError as exc:
             return {"result": {"success": False, "error": str(exc)}}
-        if answer.get("status") in ("submitted", "unknown", "failed") and isinstance(answer.get("job"), dict):
-            return {"submitted": {"endpoint": candidate.model, "request_id": answer["job"].get("request_id")}}
-        return {"result": answer}
+        job = answer.get("job") if isinstance(answer.get("job"), dict) else {}
+        if job.get("job_id") == row["id"]:  # stored there, ended or not: it is collected, and checked, from there
+            return {"submitted": {"endpoint": candidate.model, "request_id": _text(job.get("request_id"))}}
+        return {"result": portable_answer(answer)}
 
     return await _wait(row, submission, WAIT_SECONDS if context.wait_for_result else 0)
 
@@ -337,21 +355,35 @@ async def _wait(row: dict, submission, wait: float, until: Optional[float] = Non
 async def _show(job_id: str) -> Optional[dict]:
     """The job as the answer of the call that asks, marked as told (and, once
     ended, delivered). A call cancelled here shows nothing: the mark is taken
-    back and the end is delivered the other way."""
+    back and the end is delivered the other way. One call at a time, so what is
+    taken back is never another call's mark."""
+    lock = _showing.setdefault(job_id, asyncio.Lock())
+    await lock.acquire()
     mark = _spawn(run_sync(store.show, job_id), f"generation-show-{job_id}")
     try:
-        return await asyncio.shield(mark)
+        row = await asyncio.shield(mark)
     except asyncio.CancelledError:
-        _spawn(_unshow(mark, job_id), f"generation-unshow-{job_id}")
+        _spawn(_unshow(mark, job_id, lock), f"generation-unshow-{job_id}")
         raise
+    except Exception:
+        lock.release()
+        raise
+    lock.release()
+    return row
 
 
-async def _unshow(mark: asyncio.Task, job_id: str) -> None:
-    before = await mark
-    if before is not None:
-        await run_sync(store.update, job_id, told=before["told"], delivered=before["delivered"])
-        if job_id not in _waiting:
-            await _deliver(job_id)
+async def _unshow(mark: asyncio.Task, job_id: str, lock: asyncio.Lock) -> None:
+    try:
+        before = await mark
+        undo = {"told": False} if before and not before["told"] else {}
+        if before and not before["delivered"] and before["status"] not in store.OPEN:
+            undo["delivered"] = False
+        if undo:
+            await _keep(job_id, **undo)
+    finally:
+        lock.release()
+    if before and job_id not in _waiting:
+        await _deliver(job_id)
 
 
 # ─── Collecting ──────────────────────────────────────────────────────────────
@@ -547,8 +579,10 @@ async def _presentable(output: dict, row: dict) -> dict:
     from app.services.generation_sources import Sources
 
     if row.get("session_id") and (_is_guest(row) or not row["spec"].get("raw")):
-        return await run_sync(Sources._artifact_result, output, row["kind"], row["session_id"], not _is_guest(row))
-    output = {key: value for key, value in output.items() if key != "source_urls"}
+        links = output.get("source_urls")
+        output = await run_sync(Sources._artifact_result, output, row["kind"], row["session_id"], not _is_guest(row))
+        return {**output, **({"source_urls": links} if links else {})}
+    output = dict(output)
     if row["spec"].get("raw"):
         # An edit names the worker whose fal account it billed, as a choice does.
         from app.core.generation_choices import _local_worker
@@ -591,16 +625,30 @@ def _wake_prompt(row: dict) -> str:
 
 
 async def _deliver(job_id: str) -> None:
-    """Bring an ended job to its chat when no call is waiting for it. Once."""
+    """Bring an ended job to its chat when no call is waiting for it. Once,
+    and through any error: nothing else would tell the chat before a restart."""
+    for failures in count(1):
+        try:
+            return await _deliver_once(job_id)
+        except Exception:  # noqa: BLE001 - this app's own database, or a locked session row
+            logger.warning("Generation job %s could not be brought to its chat; trying again", job_id, exc_info=True)
+            await asyncio.sleep(_pause({}, failures))
+
+
+async def _deliver_once(job_id: str) -> None:
     from app.core import wakeup_service
     from app.core.session_handoff import _owner_now
-    from app.db import database, turns, wakeups
+    from app.core.turn_recorder import _translate_shared
+    from app.db import database, session_events, turns, wakeups
 
     row = await run_sync(store.get, job_id)
-    if row is None or row["delivered"] or row["status"] in store.OPEN or row.get("requested_by"):
-        return  # a job run for another worker is collected by that worker
+    if row is None or row["delivered"] or row["status"] in store.OPEN:
+        return
     sid = row.get("session_id")
     session = await run_sync(database.get_session, sid) if sid else None
+    if row.get("requested_by") and (session is None or await run_sync(_owner_now, sid)
+                                    or not await run_sync(store.take_over, job_id, row["requested_by"])):
+        return  # run for another worker, which collects it; unless the chat has moved here
     if session is None:
         if sid:
             await run_sync(store.delete, job_id)  # its chat was deleted; the file stays saved
@@ -609,17 +657,18 @@ async def _deliver(job_id: str) -> None:
         await _forward(row)
         return
     if await wakeup_service._stays_stopped(sid) or await run_sync(store.stopped_since, sid, row["stop_seq"]):
-        if await run_sync(store.claim_delivery, job_id):
-            kind = "3D" if row["kind"] == "3d" else row["kind"]
-            await wakeup_service.announce_note(
-                sid, (f"The {kind} generation you stopped waiting for has finished and is saved. Ask for it to see it."
-                      if row["status"] == "completed" else
-                      f"The {kind} generation you stopped waiting for ended without a result: {row.get('error')}"),
-                reason="generation finished after Stop", source=wakeups.GENERATION_SOURCE + job_id)
+        kind = "3D" if row["kind"] == "3d" else row["kind"]
+        note = _translate_shared(wakeup_service.note_event(
+            f"The {kind} generation you stopped waiting for has finished and is saved. Ask for it to see it."
+            if row["status"] == "completed" else
+            f"The {kind} generation you stopped waiting for ended without a result: {row.get('error')}",
+            reason="generation finished after Stop", source=wakeups.GENERATION_SOURCE + job_id), sid)
+        if await run_sync(store.claim_delivery, job_id, None, (sid, note)):
+            session_events.notify_session_write(sid, "session_events")
         return
     turn = await run_sync(turns.get_latest_started_turn, sid)
     wake = {
-        "id": f"generation-done-{uuid4().hex}", "session_id": sid, "prompt": _wake_prompt(row), "fire_at": time.time(),
+        "id": turns.GENERATION_WAKE + uuid4().hex, "session_id": sid, "prompt": _wake_prompt(row), "fire_at": time.time(),
         "profile_id": session.get("profile_id"), "project_id": session.get("project_id"),
         "reason": "generation finished", "model": ((turn or {}).get("overrides") or {}).get("model"),
         "source": wakeups.GENERATION_SOURCE + job_id, "instance_id": _instance(),
@@ -669,6 +718,11 @@ def _portable(result) -> Optional[dict]:
     return {**({"success": True} if result.get("success") is True else {}), **clean} or None
 
 
+def portable_answer(answer):
+    """A finished result as another worker answered it at once: data, like a collected one."""
+    return _portable(answer) if isinstance(answer, dict) and answer.get("success") else answer
+
+
 def _portable_spec(spec: dict) -> dict:
     """``spec`` without this worker's paths: an edit's options name its source file."""
     def has_path(value):
@@ -696,6 +750,8 @@ async def _moving(row: dict) -> dict:
         except (OSError, KeyError) as exc:
             logger.warning("Generation job %s moves without its file: %s", row["id"], exc)
             job["result"]["note"] = "The saved file is no longer on the worker that made it."
+            if _links(row):
+                job["result"].setdefault("output_url", _links(row)[0])
     return job
 
 
@@ -737,7 +793,9 @@ async def receive(job: dict, from_device: str) -> None:
         raise ValueError("Only an ended generation job can be handed over.")
     if not await run_sync(database.get_session, sid) or await run_sync(_owner_now, sid):
         raise ValueError("The chat of this generation job is not on this worker.")
-    result, submitted = _portable(job.get("result")), job.get("submitted_at")
+    result, spec, submitted = _portable(job.get("result")), _portable_spec(job["spec"]), job.get("submitted_at")
+    if spec["choice"]["worker"] in (None, "", "local"):  # that worker's own account, not this one's
+        spec["choice"]["worker"] = from_device
     if status == "completed" and not result:
         raise ValueError("This generation job came without its result.")
     row = await run_sync(store.get, job_id)
@@ -745,25 +803,32 @@ async def receive(job: dict, from_device: str) -> None:
         await run_sync(store.create, {
             **{key: job[key] for key in ("id", "session_id", "tool", "kind", "endpoint", "created_at", "finished_at")},
             "status": status, "result": result, "error": _text(job.get("error")), "request_id": _text(job.get("request_id")),
-            "spec": _portable_spec(job["spec"]), "submitted_at": submitted if isinstance(submitted, (int, float)) else None,
+            "spec": spec, "submitted_at": submitted if isinstance(submitted, (int, float)) else None,
             "api_user_id": _text(job.get("api_user_id")), "chat_mode": job.get("chat_mode") is True,
             "told": job.get("told") is True, "instance_id": _instance(), "run_by": from_device})
     elif row["session_id"] != sid or row["requested_by"] not in (None, from_device):
         raise ValueError("This generation job belongs to another chat or worker.")
     elif row["requested_by"]:  # this worker ran it for that one, or for a chat that has come back
-        await run_sync(store.update, job_id, requested_by=None, delivered=False, told=job.get("told") is True)
+        ended = {"status": status, "result": result, "error": None, "finished_at": job["finished_at"]}
+        await run_sync(lambda: store.take_over(job_id, from_device, delivered=False, told=job.get("told") is True,
+                                               **(ended if status == "completed" != row["status"] else {})))
     _spawn(_deliver(job_id), f"generation-deliver-{job_id}")
 
 
 async def collected(job_id: str, session_id: Optional[str], from_device: str) -> dict:
     """What the worker a job was run for may know about it (operation ``collect``)."""
+    from app.core.session_handoff import _owner_now
+    from app.db import database
+
     row = await run_sync(store.get, job_id)
     if row is None or row.get("requested_by") != from_device or row.get("session_id") != session_id:
         return {"state": "absent"}
     if row["status"] == "gave_up" and time.time() - row["finished_at"] > 30:
         row = await look(row, 0)  # it was asked for again
     ended = row["status"] not in store.OPEN
-    if ended:
+    if ended and await run_sync(database.get_session, session_id) and not await run_sync(_owner_now, session_id):
+        _spawn(_deliver(job_id), f"generation-deliver-{job_id}")  # the chat has moved here: it is told here
+    elif ended:
         await run_sync(store.claim_delivery, job_id)
     result = row["result"] if row["status"] == "completed" else {"source_urls": _links(row)} if _links(row) else None
     return {"state": row["status"], "request_id": row.get("request_id"), "error": row.get("error"), "result": result}
@@ -829,6 +894,8 @@ async def fetch(context, ident: Optional[str] = None, limit: int = 10) -> dict:
     if not mine(row):
         return result("refused", error="This chat has no generation job with that ID. Call getGeneration without an ID to list its "
                       "jobs. A job started before this chat moved here from another worker arrives when it ends.")
+    if row["requested_by"]:  # the chat asks here, so it has moved here
+        await run_sync(store.take_over, row["id"], row["requested_by"])
     row = await look(row, FETCH_SECONDS)
     # `collected`: an earlier result already showed this chat the charge.
     envelope = {"price": row["spec"].get("price"), "collected": row["told"], "choice": row["spec"].get("choice")}

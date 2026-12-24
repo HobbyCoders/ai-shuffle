@@ -370,6 +370,8 @@ async def handle(body, from_device):
         output = await backend.execute_local(candidate, prompt, context)
         if output.get("status") == "submitted" and body.get("detach") is not True:
             output["error"] = generation_jobs.message_without_collect(output["job"])
+        elif output.get("success"):  # stored here under that ID: collected by it, however fast it was
+            output["job"] = {"job_id": backend.peer_job["job_id"]}
         return {"version": WIRE_VERSION, "result": output}
     try:
         output = await backend.execute_local(candidate, prompt, context)

@@ -13,7 +13,11 @@ look up (NULL is the owner's).
 ``delivered``: the job's end was handed to the chat (or to the worker it was run
 for). ``told``: some answer about the job reached the chat, so its agent knows
 it exists; a call cut off by a restart or Stop leaves it false, and so does a
-wake for a job whose outcome is ``unknown``.
+wake for a job whose outcome is ``unknown``, and an answer to the worker the job
+was run for. A turn that is run again takes it back (:func:`turn_runs_again`).
+
+``result`` keeps fal's own links (``source_urls``) for a move to another worker;
+a finished job's answer never shows them.
 """
 
 from __future__ import annotations
@@ -26,7 +30,8 @@ from app.db.base import get_db, row_to_dict
 OPEN = ("submitting", "running")
 _JSON = ("target", "spec", "result")
 _COLUMNS = frozenset({
-    "endpoint", "request_id", "target", "status", "result", "error", "delivered", "told", "requested_by", "submitted_at", "finished_at",
+    "endpoint", "request_id", "target", "status", "result", "error", "delivered", "told", "requested_by", "created_at", "submitted_at",
+    "finished_at",
 })
 
 
@@ -110,16 +115,40 @@ def update(job_id: str, *, only_from: Optional[tuple[str, ...]] = None, **values
         return bool(cursor.rowcount and cursor.rowcount > 0)
 
 
-def claim_delivery(job_id: str, wake: Optional[dict[str, Any]] = None) -> Any:
+def take_over(job_id: str, requested_by: str, **values: Any) -> bool:
+    """Make a job run for ``requested_by`` this worker's own to tell, because its
+    chat is here now. True for one caller only."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(f"UPDATE generation_jobs SET {', '.join(f'{key} = %s' for key in ('requested_by', *values))} "
+                       "WHERE id = %s AND requested_by = %s",
+                       (None, *(_value(key, value) for key, value in values.items()), job_id, requested_by))
+        return bool(cursor.rowcount and cursor.rowcount > 0)
+
+
+def turn_runs_again(cursor: Any, session_id: str, turn_created_at: float) -> None:
+    """In the transaction that re-queues a dead turn: what its calls were told
+    died with it, so an identical call is answered with the job it already paid
+    for. By when the turn was created: ``started_at`` changes with every run."""
+    cursor.execute("UPDATE generation_jobs SET told = FALSE WHERE session_id = %s AND created_at >= %s",
+                   (session_id, turn_created_at))
+
+
+def claim_delivery(job_id: str, wake: Optional[dict[str, Any]] = None, note: Optional[tuple[str, list]] = None) -> Any:
     """Truthy for the one caller that may hand this job's end to the chat.
 
     ``wake`` (``wakeups.create_wakeup`` arguments) is armed in the same
-    transaction and returned, so a crash neither loses nor repeats it."""
+    transaction and returned, and ``note`` (a session ID and its events) is written in it,
+    so neither a crash nor an error loses or repeats them."""
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("UPDATE generation_jobs SET delivered = TRUE WHERE id = %s AND delivered = FALSE", (job_id,))
         if not (cursor.rowcount and cursor.rowcount > 0):
             return None if wake else False
+        if note:
+            from app.db import session_events
+
+            session_events.append_events(note[0], note[1], _conn=conn)
         if wake is None:
             return True
         from app.db import wakeups
@@ -128,15 +157,16 @@ def claim_delivery(job_id: str, wake: Optional[dict[str, Any]] = None) -> Any:
 
 
 def show(job_id: str) -> Optional[dict[str, Any]]:
-    """Mark a job as answered for: told, and delivered too once it has ended.
+    """Mark a job as answered for: told (unless the answer goes to the worker it
+    was run for), and delivered too once it has ended.
     Returns the job as it was before, read and marked in one transaction."""
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM generation_jobs WHERE id = %s FOR UPDATE", (job_id,))
         row = parse(cursor.fetchone())
         if row:
-            cursor.execute("UPDATE generation_jobs SET told = TRUE, delivered = %s WHERE id = %s",
-                           (row["delivered"] or row["status"] not in OPEN, job_id))
+            cursor.execute("UPDATE generation_jobs SET told = %s, delivered = %s WHERE id = %s",
+                           (row["told"] or not row["requested_by"], row["delivered"] or row["status"] not in OPEN, job_id))
         return row
 
 
