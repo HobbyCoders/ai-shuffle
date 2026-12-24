@@ -380,6 +380,15 @@ export interface ActiveSessionState {
 	 *  counts over the whole chat, awaits `feedController.loadFullHistory`
 	 *  first. Written only by feed-controller. */
 	olderHistory?: 'available' | 'loading' | null;
+	/** Whether `messages` starts later than the chat does: only the newest turns
+	 *  are open, or a compacted chat left its early part out. Counting from the
+	 *  first row is then not counting from the start of the chat. Written only
+	 *  by feed-controller. */
+	historyPartial?: boolean;
+	/** Launch rows (StartSession, subagents) from before the turns that are open.
+	 *  Never shown: they complete what is derived from `messages` about running
+	 *  work. Read both with `launchRows`. Written only by feed-controller. */
+	earlierLaunches?: ChatMessage[];
 }
 
 /** Minimal shape persisted to the backend.
@@ -496,6 +505,8 @@ function defaultState(): ActiveSessionState {
 		isLoadingSession: false,
 		historyStall: null,
 		olderHistory: null,
+		historyPartial: false,
+		earlierLaunches: [],
 		isHydrationSlow: false,
 	};
 }

@@ -5,6 +5,7 @@ names it in a ``window_start`` frame and then sends the ordinary feed.
 """
 
 import asyncio
+import json
 
 import pytest
 
@@ -49,9 +50,9 @@ def turn(name: str, text: str = "continue", reply: str = "ok", **started) -> int
     )[0]
 
 
-async def load(tail_only: bool = True) -> list[dict]:
+async def load(tail_only: bool = True, full: bool = False) -> list[dict]:
     frames = []
-    stream = event_stream(SESSION, 0, None, tail_only)
+    stream = event_stream(SESSION, 0, None, tail_only, full)
     try:
         async for chunk in stream:
             frames.append({**parse_frame(chunk), "size": len(chunk)})
@@ -119,6 +120,108 @@ def test_only_a_turn_with_its_own_prompt_is_a_start(session, monkeypatch):
     assert se.get_tail_window_start(session) == own
 
 
+def test_a_crashed_turn_starts_where_it_first_ran(session, monkeypatch):
+    """Old logs repeat the prompt on the re-run; the reducer keeps the first."""
+    monkeypatch.setattr(se, "TAIL_WINDOW_TURNS", 1)
+    turn("old")
+    first = add(
+        ("turn.started", "crashed", {}),
+        ("message.user", "crashed", {"content": "go"}),
+        ("assistant.text_delta", "crashed", {"text": "partial"}),
+        ("turn.started", "crashed", {}),
+        ("message.user", "crashed", {"content": "go"}),
+        ("message.assistant", "crashed", {"content": "final"}),
+        ("turn.completed", "crashed", {}),
+    )[0]
+    assert se.get_tail_window_start(session) == first
+    # The same when size, not the number of turns, is what ends the window.
+    monkeypatch.setattr(se, "TAIL_WINDOW_TURNS", 30)
+    monkeypatch.setattr(se, "TAIL_WINDOW_BYTES", 85)
+    assert se.get_tail_window_start(session) == first
+
+
+def task(task_id: str, state: str, turn_id: str = "t5"):
+    return ("task.updated", turn_id, {"task_id": task_id, "state": state})
+
+
+@pytest.mark.parametrize("end, first", [(None, 5), ("running", 5), ("completed", 40), ("killed", 40)])
+def test_a_turn_that_still_owns_running_work_is_in_the_window(session, end, first):
+    starts = [turn(f"t{i}") for i in range(5)]
+    starts.append(add(("turn.started", "t5", {}), ("message.user", "t5", {"content": "go"}),
+                      task("agent-1", "running"), ("turn.completed", "t5", {}))[0])
+    starts += [turn(f"t{i}") for i in range(6, 70)]
+    if end:
+        add(task("agent-1", end))
+    assert se.get_tail_window_start(session) == starts[first]
+
+
+def ask(kind: str = "question") -> str:
+    from app.db import interactions
+    return interactions.create_interaction(SESSION, kind, {"request_id": "r1", "questions": []}, None)["id"]
+
+
+@pytest.mark.parametrize("kind", ["question", "permission"])
+def test_a_turn_with_an_unanswered_prompt_is_in_the_window(session, kind):
+    from app.db import interactions
+
+    starts = [turn(f"t{i}") for i in range(5)]
+    asked = ask(kind)
+    starts.append(add(("turn.started", "t5", {}), ("message.user", "t5", {"content": "go"}),
+                      ("turn.completed", "t5", {}))[0])
+    se.append_events(SESSION, [{"id": f"interaction-requested:{asked}", "type": "interaction.requested",
+                                "payload": {"interaction_id": asked}}])
+    starts += [turn(f"t{i}") for i in range(6, 70)]
+    assert se.get_tail_window_start(session) == starts[5]
+    interactions.cancel_interaction(asked)
+    assert se.get_tail_window_start(session) == starts[40]
+
+
+def test_open_work_that_does_not_fit_loads_the_chat_whole(session, monkeypatch):
+    add(("turn.started", "t0", {}), ("message.user", "t0", {"content": "go"}), task("agent-1", "running", "t0"))
+    for i in range(1, 60):
+        turn(f"t{i}", reply="x" * 4_000)
+    assert se.get_tail_window_start(session) is not None
+    monkeypatch.setattr(se, "TAIL_WINDOW_BYTES", 40 * 4_000)
+    assert se.get_tail_window_start(session) is None
+
+
+def test_a_prompt_with_no_place_in_the_log_loads_the_chat_whole(session):
+    for i in range(60):
+        turn(f"t{i}")
+    ask()
+    assert se.get_tail_window_start(session) is None
+
+
+def launch(tool_id: str, child: str, *, error: bool = False):
+    return (
+        ("tool.use", "t0", {"tool_use_id": tool_id, "name": "mcp__builtins__StartSession",
+                            "input": {"title": f"Title of {child}", "prompt": "p" * 9_000}}),
+        ("tool.result", "t0", {"tool_use_id": tool_id, "is_error": error,
+                               "content_preview": json.dumps({"session_id": child, "note": "n" * 5_000})}),
+    )
+
+
+def test_launches_left_out_of_the_window_are_still_named(session):
+    """A chat started long ago can be working, or be woken later (Stop all)."""
+    add(("turn.started", "t0", {}), ("message.user", "t0", {"content": "go"}),
+        *launch("u1", "child-1"), *launch("u2", "refused", error=True),
+        ("tool.use", "t0", {"tool_use_id": "u3", "name": "Bash", "input": {}}),
+        ("subagent.started", "t0", {"task_id": "worker-1", "worker_session_id": "worker-1",
+                                    "description": "Look", "prompt_preview": "p" * 400}))
+    gone = turn("gone", text="removed")
+    add(*launch("u4", "child-of-removed-turn"))
+    add(("transcript.rewound", None, {"from_seq": gone + 1}))
+    end = turn("t1")
+    rows = se.get_launches_before(session, end)
+    assert [(row["event_type"], row["payload"]) for row in rows] == [
+        ("tool.use", {"tool_use_id": "u1", "name": "mcp__builtins__StartSession",
+                      "input": {"title": "Title of child-1"}}),
+        ("tool.result", {"tool_use_id": "u1", "is_error": False,
+                         "content_preview": '{"session_id": "child-1"}'}),
+        ("subagent.started", {"task_id": "worker-1", "worker_session_id": "worker-1", "description": "Look"}),
+    ]
+
+
 def test_history_without_turn_markers_loads_whole(session):
     for i in range(50):
         add(("message.user", "backfill", {"content": f"q{i}"}),
@@ -132,7 +235,7 @@ async def test_the_window_is_the_end_of_the_full_replay(session, gw):
     full, window = await load(tail_only=False), await load()
     assert "window_start" not in [f["event"] for f in full]
     marker = window[0]
-    assert (marker["event"], marker["data"]) == ("window_start", {"seq": starts[10]})
+    assert (marker["event"], marker["data"]) == ("window_start", {"seq": starts[10], "launches": []})
     assert "id" not in marker
     assert window[1:-1] == [f for f in full if f.get("id", 0) >= starts[10]]
     # Same cursor and epoch, so a reconnect is the same either way.
@@ -172,7 +275,7 @@ async def test_a_reset_resume_opens_at_the_newest_turns(session, gw):
     stream = event_stream(SESSION, 4, "another-log", True)
     try:
         assert parse_frame(await stream.__anext__())["event"] == "reset"
-        assert parse_frame(await stream.__anext__())["data"] == {"seq": starts[10]}
+        assert parse_frame(await stream.__anext__())["data"] == {"seq": starts[10], "launches": []}
     finally:
         await stream.aclose()
 
@@ -190,6 +293,15 @@ async def test_the_later_of_the_window_and_the_compacted_prefix_wins(
 
 
 @pytest.mark.asyncio
+async def test_the_full_replay_leaves_out_no_compacted_prefix(session, gw, monkeypatch):
+    starts = [turn(f"t{i}") for i in range(40)]
+    first_kept = starts[20] + 1
+    monkeypatch.setattr(events_api, "_compacted_replay_start", lambda _s: (first_kept, first_kept - 1, 2))
+    whole = await load(full=True)
+    assert [f["id"] for f in whole[:-1]] == list(range(1, starts[39] + 4))
+
+
+@pytest.mark.asyncio
 async def test_the_switch_restores_the_full_load(session, gw, monkeypatch):
     for i in range(40):
         turn(f"t{i}")
@@ -201,8 +313,8 @@ async def test_the_switch_restores_the_full_load(session, gw, monkeypatch):
 async def test_the_route_reads_the_option(session, monkeypatch):
     seen = {}
 
-    async def fake(session_id, from_seq, epoch, tail_only):
-        seen.update(from_seq=from_seq, tail_only=tail_only)
+    async def fake(session_id, from_seq, epoch, tail_only, full):
+        seen.update(from_seq=from_seq, tail_only=tail_only, full=full)
         yield "event: caught_up\ndata: {}\n\n"
 
     monkeypatch.setattr(events_api, "event_stream", fake)
@@ -211,6 +323,6 @@ async def test_the_route_reads_the_option(session, monkeypatch):
         return None
 
     monkeypatch.setattr(events_api, "require_transcript_session", allowed)
-    response = await events_api.stream_session_events(None, SESSION, 0, None, True, "token")
+    response = await events_api.stream_session_events(None, SESSION, 0, None, True, True, "token")
     await asyncio.wait_for(anext(aiter(response.body_iterator)), 5)
-    assert seen == {"from_seq": 0, "tail_only": True}
+    assert seen == {"from_seq": 0, "tail_only": True, "full": True}

@@ -54,6 +54,9 @@ export interface SseFeedOptions {
 	/** Let a load from the start of a long log open at its newest turns
 	 *  (`tail=1`). The server then sends a `window_start` frame first. */
 	tail?: boolean;
+	/** Ask a load from the start for every event, also those a compacted chat
+	 *  otherwise leaves out (`full=1`). */
+	full?: boolean;
 	/** A one-off history read next to the session's live feed: it neither
 	 *  closes that feed nor counts as it (see the single-feed invariant). */
 	background?: boolean;
@@ -356,7 +359,8 @@ export function createSseFeed(sessionId: string, options: SseFeedOptions): SseFe
 		const url =
 			`${apiBase()}/sessions/${encodeURIComponent(sessionId)}/events?from_seq=${from}` +
 			(sentEpoch ? `&epoch=${encodeURIComponent(sentEpoch)}` : '') +
-			(options.tail && from === 0 ? '&tail=1' : '');
+			(options.tail && from === 0 ? '&tail=1' : '') +
+			(options.full && from === 0 ? '&full=1' : '');
 
 		try {
 			const res = await fetch(url, withAuth({

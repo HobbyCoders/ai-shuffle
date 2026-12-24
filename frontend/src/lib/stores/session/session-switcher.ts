@@ -899,6 +899,8 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			isHydrationSlow: false,
 			historyStall: null,
 			olderHistory: null,
+			historyPartial: false,
+			earlierLaunches: [],
 			// LAST: on a cache hit this replaces messages / isStreaming / usage /
 			// the loading flags above with the cached session's own exact values.
 			// On a miss it is null and the reset stands unchanged.
@@ -1292,6 +1294,8 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			isHydrationSlow: false,
 			historyStall: null,
 			olderHistory: null,
+			historyPartial: false,
+			earlierLaunches: [],
 			fastAppliesTurnId: null,
 			// Words and attachments of sends withdrawn while this chat was not open.
 			pendingRestorePrompt: null, pendingRestoreUploadPaths: undefined, pendingRestoreUploadReferences: undefined,

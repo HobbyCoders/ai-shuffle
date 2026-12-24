@@ -7,6 +7,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { reduceAll, type V2SessionState, type WireEvent } from './reducer';
+import { windowStarts, type StoredEvent } from './__fixtures__/replay-server';
 
 /** Numbers and stamps events like the log does. */
 function log(...parts: Array<Record<string, unknown> | Record<string, unknown>[]>): WireEvent[] {
@@ -62,6 +63,9 @@ const awkward: Record<string, WireEvent[]> = {
 		turn('t0'), [started('t1'), user('t1'), text('t1', 'half')],
 		[{ type: 'system.note', turn_id: 't1', subtype: 'provider_retry', data: { cause: 'connection_dropped', settled: true, app_stopped: true } }],
 		[started('t1'), text('t1', 'whole'), done('t1')], turn('t2')),
+	'a crash retry that repeats its prompt (older logs)': log(
+		turn('t0'), [started('t1'), user('t1', 'go'), text('t1', 'half')],
+		[started('t1'), user('t1', 'go'), text('t1', 'whole'), done('t1')], turn('t2')),
 	'a voice exchange inside a turn': log(
 		turn('t0'), [started('t1'), user('t1'), text('t1', 'a')],
 		[started('voice-1'), user('voice-1', 'hi'), { type: 'message.assistant', turn_id: 'voice-1', content: 'hello' }, { type: 'turn.completed', turn_id: 'voice-1' }],
@@ -69,16 +73,7 @@ const awkward: Record<string, WireEvent[]> = {
 	'a chat that is still answering': log(turn('t0'), turn('t1'), [started('t2'), user('t2'), text('t2', 'part')]),
 };
 
-/** The turns the server may start at (`get_tail_window_start`, any size). */
-function starts(events: WireEvent[]): number[] {
-	const cuts = events.filter(e => e.type === 'transcript.rewound').map(e => [e.seq!, e.from_seq as number]);
-	const survives = (seq: number) => !cuts.some(([at, from]) => seq < at && seq >= from);
-	return events.filter(e => e.type === 'turn.started' && !e.continued && survives(e.seq!) && !String(e.turn_id).startsWith('voice-')
-		&& events.some((p, i) => p.type === 'message.user' && p.turn_id === e.turn_id && p.seq! > e.seq! && survives(p.seq!)
-			&& p.checkpoint_backed !== false
-			&& !events.slice(e.seq!, i).some(between => between.type === 'turn.started'))
-	).map(e => e.seq!);
-}
+const starts = (events: WireEvent[]) => windowStarts(events as unknown as StoredEvent[]);
 
 function expectSameEnd(events: WireEvent[], start: number) {
 	const full = reduceAll(events);

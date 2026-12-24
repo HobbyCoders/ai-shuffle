@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 import uuid
@@ -628,6 +629,64 @@ TAIL_WINDOW_BYTES = 4 * 1024 * 1024
 # loaded whole never has to load its older part later.
 TAIL_WINDOW_MIN_SKIPPED_ROWS = 1000
 _TAIL_SCAN_PAGE = 500
+# As in the page's startedSessionId (frontend/src/lib/utils/background-work.ts).
+_STARTED_SESSION = re.compile(r'"session_id"\s*:\s*"[^"]+"')
+# Every other task state reads as running (TASK_STATE_MAP in the reducer).
+_ENDED_TASK_STATES = (
+    "completed", "done", "success", "failed", "error", "killed", "cancelled",
+)
+
+
+def _oldest_open_owner(session_id: str) -> Optional[int]:
+    """Seq of the oldest thing still open in this log, or ``None`` when all is done.
+
+    Open means the page lists it or lets the owner act on it: a background
+    task, subagent or swarm whose last ``task.updated`` is not an end, and an
+    unanswered question or approval. A prompt row whose request never reached
+    the log has no place in it, so it counts as seq 0 and no window covers it.
+    """
+    from app.db.interactions import get_pending_interactions
+
+    pending = [
+        "interaction-requested:" + row["id"]
+        for row in get_pending_interactions(session_id)
+        if row["kind"] in ("permission", "question")
+    ]
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT MIN(first_seq) AS seq FROM ("
+            "SELECT payload->>'state' AS state, "
+            "MIN(seq) OVER (PARTITION BY payload->>'task_id') AS first_seq, "
+            "ROW_NUMBER() OVER (PARTITION BY payload->>'task_id' ORDER BY seq DESC) AS position "
+            "FROM session_events WHERE session_id = %s AND event_type = 'task.updated'"
+            ") AS tasks WHERE position = 1 AND state NOT IN ("
+            + ", ".join(["%s"] * len(_ENDED_TASK_STATES)) + ")",
+            (session_id, *_ENDED_TASK_STATES),
+        )
+        task_seq = cursor.fetchone()["seq"]
+        seqs = [] if task_seq is None else [int(task_seq)]
+        if pending:
+            cursor.execute(
+                "SELECT seq FROM session_events WHERE session_id = %s AND id IN ("
+                + ", ".join(["%s"] * len(pending)) + ")",
+                (session_id, *pending),
+            )
+            asked = [int(row["seq"]) for row in cursor.fetchall()]
+            seqs += asked if len(asked) == len(pending) else [0]
+    return min(seqs, default=None)
+
+
+def _first_turn_starts(session_id: str) -> Dict[str, int]:
+    """Where each turn began: its first ``turn.started``, not a re-run's."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT turn_id, MIN(seq) AS seq FROM session_events "
+            "WHERE session_id = %s AND event_type = 'turn.started' GROUP BY turn_id",
+            (session_id,),
+        )
+        return {row["turn_id"]: int(row["seq"]) for row in cursor.fetchall()}
 
 
 def get_tail_window_start(session_id: str) -> Optional[int]:
@@ -635,14 +694,20 @@ def get_tail_window_start(session_id: str) -> Optional[int]:
 
     Reads newest first and stops at :data:`TAIL_WINDOW_TURNS` turns or before
     the turn that would pass :data:`TAIL_WINDOW_BYTES`; the newest turn is
-    always whole, whatever its size. The answer is the ``turn.started`` of a
-    turn that still shows its own prompt, so the caller can fold from there to
-    the end of the log. These are never a start:
+    always whole, whatever its size. It goes on past that many turns until it
+    holds every turn that still owns something open (:func:`_oldest_open_owner`),
+    and answers ``None`` when that does not fit: a slower open is fine, a list
+    of running work that misses some of it is not.
+
+    The answer is the ``turn.started`` of a turn that still shows its own
+    prompt, so the caller can fold from there to the end of the log. These are
+    never a start:
 
     * a turn a later ``transcript.rewound`` removed. The cut is the PROMPT's
       seq, so the removed turn's ``turn.started`` survives it as an empty shell;
-    * a run that carries on an older turn (``continued``, a re-run after a
-      crash) or has no prompt of its own (a wake-up), nor a steer's position;
+    * any later run of a turn: one carried on (``continued``) or run again
+      after a crash. The turn's rows belong to its first start;
+    * a wake-up, which has no prompt of its own, or a steer's position;
     * a voice exchange or a brief, which can land inside another turn.
 
     Rows of removed turns still count towards the size: they are sent too.
@@ -650,6 +715,8 @@ def get_tail_window_start(session_id: str) -> Optional[int]:
     from app.db.session_questions import is_transcript_only_turn
 
     start: Optional[int] = None
+    open_from: Optional[int] = None
+    first_starts: Dict[str, int] = {}
     turns = 0
     size = 0
     cut: Optional[int] = None
@@ -669,11 +736,17 @@ def get_tail_window_start(session_id: str) -> Optional[int]:
                 (session_id, *(() if before is None else (before,)), _TAIL_SCAN_PAGE),
             )
             rows = rows_to_list(cursor.fetchall())
+        if before is None:
+            if not rows or int(rows[0]["seq"]) <= TAIL_WINDOW_MIN_SKIPPED_ROWS:
+                return None
+            open_from = _oldest_open_owner(session_id)
+            first_starts = _first_turn_starts(session_id)
         for row in rows:
             seq, kind, turn_id = int(row["seq"]), row["event_type"], row["turn_id"]
             size += int(row["size"] or 0)
+            covered = start is not None and (open_from is None or start <= open_from)
             if start is not None and size > TAIL_WINDOW_BYTES:
-                return start
+                return start if covered else None
             before = seq
             if kind not in ("turn.started", "message.user", "transcript.rewound"):
                 continue
@@ -687,14 +760,81 @@ def get_tail_window_start(session_id: str) -> Optional[int]:
             elif kind == "message.user":
                 if payload.get("checkpoint_backed") is not False:
                     prompt_turn = turn_id
-            elif turn_id and prompt_turn == turn_id and not payload.get("continued"):
+            elif turn_id and prompt_turn == turn_id and first_starts.get(turn_id) == seq:
                 prompt_turn = None
                 start = seq
                 turns += 1
-                if turns == TAIL_WINDOW_TURNS:
+                if turns >= TAIL_WINDOW_TURNS and (open_from is None or start <= open_from):
                     return start if start > TAIL_WINDOW_MIN_SKIPPED_ROWS else None
         if len(rows) < _TAIL_SCAN_PAGE:
             return None
+
+
+def get_launches_before(session_id: str, before_seq: int) -> List[Dict[str, Any]]:
+    """The chats and agents started before ``before_seq``, as slim event rows.
+
+    A window (:func:`get_tail_window_start`) leaves their cards out, yet a chat
+    started long ago can be working now, or be woken by a message later. The
+    page needs to know every one of them to list it, stop it, open its
+    transcript and name it. Only what that takes is kept: no prompts or
+    results. Launches a rewind removed are gone from the full transcript too.
+    """
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"SELECT {', '.join(_EVENT_COLUMNS)} FROM session_events WHERE session_id = %s AND seq < %s "
+            "AND (event_type = 'subagent.started' "
+            "OR (event_type = 'tool.use' AND payload->>'name' LIKE '%%StartSession')) ORDER BY seq",
+            (session_id, before_seq),
+        )
+        launches = rows_to_list(cursor.fetchall())
+        if not launches:
+            return []
+        for row in launches:
+            row["payload"] = _parse_payload(row["payload"])
+        uses = [row for row in launches if row["event_type"] == "tool.use"]
+        results: Dict[str, Dict[str, Any]] = {}
+        if uses:
+            tool_ids = [str(row["payload"].get("tool_use_id")) for row in uses]
+            cursor.execute(
+                "SELECT payload FROM session_events WHERE session_id = %s AND seq > %s "
+                "AND event_type = 'tool.result' AND payload->>'tool_use_id' IN ("
+                + ", ".join(["%s"] * len(tool_ids)) + ") ORDER BY seq",
+                (session_id, uses[0]["seq"], *tool_ids),
+            )
+            for row in cursor.fetchall():
+                payload = _parse_payload(row["payload"])
+                results[str(payload.get("tool_use_id"))] = payload
+        cursor.execute(
+            "SELECT seq, payload FROM session_events "
+            "WHERE session_id = %s AND event_type = 'transcript.rewound'",
+            (session_id,),
+        )
+        cuts = [
+            (_parse_payload(row["payload"]).get("from_seq"), int(row["seq"]))
+            for row in cursor.fetchall()
+        ]
+    kept: List[Dict[str, Any]] = []
+    for row in launches:
+        seq, payload = int(row["seq"]), row["payload"]
+        if any(isinstance(cut, int) and cut <= seq < at for cut, at in cuts):
+            continue
+        if row["event_type"] == "subagent.started":
+            kept.append({**row, "payload": {k: v for k, v in payload.items() if k != "prompt_preview"}})
+            continue
+        done = results.get(str(payload.get("tool_use_id")), {})
+        started = _STARTED_SESSION.search(str(done.get("content_preview") or ""))
+        if done.get("is_error") or not started:
+            continue
+        kept.append({**row, "payload": {
+            "tool_use_id": payload.get("tool_use_id"), "name": payload.get("name"),
+            "input": {"title": (payload.get("input") or {}).get("title")},
+        }})
+        kept.append({**row, "id": f"{row['id']}-result", "event_type": "tool.result", "payload": {
+            "tool_use_id": payload.get("tool_use_id"), "is_error": False,
+            "content_preview": "{" + started.group(0) + "}",
+        }})
+    return kept
 
 
 def get_turn_terminal(session_id: str, turn_id: str) -> Optional[Dict[str, Any]]:

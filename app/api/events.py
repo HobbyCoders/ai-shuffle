@@ -118,6 +118,7 @@ from app.db.session_events import (
     can_backfill_events,
     get_compaction_events_before,
     get_events,
+    get_launches_before,
     get_log_check,
     get_reader_epoch,
     get_rewrite_token,
@@ -237,13 +238,17 @@ def _boundary_frame(
 _TAIL_OPEN_ENV = "AI_SHUFFLE_PERF_TAIL_OPEN"
 
 
-def _window_start_frame(start_seq: int) -> str:
+def _window_start_frame(session_id: str, start_seq: int) -> str:
     """Names the first seq of a load that starts at the newest turns.
 
-    Everything before it was left out, not lost: a load without ``tail`` sends
-    it. No SSE ``id:``, so the reconnect cursor only moves on stored events.
+    Everything before it was left out, not lost: a ``full`` load sends it.
+    ``launches`` are the chats and agents started in that part, for the lists
+    that must be complete (``get_launches_before``). No SSE ``id:``, so the
+    reconnect cursor only moves on stored events.
     """
-    return f"event: window_start\ndata: {json.dumps({'seq': start_seq})}\n\n"
+    launches = [_wire(row) for row in get_launches_before(session_id, start_seq)]
+    data = json.dumps({"seq": start_seq, "launches": launches}, default=str)
+    return f"event: window_start\ndata: {data}\n\n"
 
 
 def _frame(row: Dict[str, Any]) -> str:
@@ -631,7 +636,7 @@ def _resume_check(
 
 async def event_stream(
     session_id: str, from_seq: int = 0, epoch: Optional[str] = None,
-    tail_only: bool = False,
+    tail_only: bool = False, full: bool = False,
 ):
     """Yield SSE frames for a session: backfill from ``from_seq``, then tail.
 
@@ -647,6 +652,9 @@ async def event_stream(
     The stream then opens with ``event: window_start``. Everything after that
     is the ordinary feed from there to the end of the log, so the client's
     fold of it is one fold; a resume ignores the option.
+
+    ``full`` asks a fresh load for every stored event: no window, and no
+    compacted prefix left out either.
     """
     # Attach to the session's shared reader FIRST so no event can fall between
     # the backfill snapshot and the live tail.
@@ -688,7 +696,7 @@ async def event_stream(
         #    reconnect keeps its own cursor and must never apply fresh-load
         #    elision.  The synthetic marker has no SSE id, so reconnect state is
         #    still advanced only by real persisted events.
-        if cursor == 0:
+        if cursor == 0 and not full:
             first_kept, elided_events, tier = await asyncio.to_thread(
                 _compacted_replay_start, session_id
             )
@@ -696,7 +704,9 @@ async def event_stream(
                 get_tail_window_start, session_id
             ) if tail_only and _perf_switch_on(_TAIL_OPEN_ENV) else None
             if window_start is not None and window_start > first_kept:
-                yield _window_start_frame(window_start)
+                yield await asyncio.to_thread(
+                    _window_start_frame, session_id, window_start
+                )
                 cursor = window_start - 1
             elif first_kept > 0:
                 # Compaction rewrites the model's view, not its audit trail.
@@ -934,13 +944,15 @@ async def stream_session_events(
     from_seq: int = 0,
     epoch: Optional[str] = None,
     tail: bool = False,
+    full: bool = False,
     token: str = Depends(require_auth),
 ):
     """Stream the session event log as SSE, backfilling from ``from_seq``.
 
     ``epoch`` is the log epoch from the client's last ``caught_up``; a resume
     whose epoch is stale gets ``event: reset`` and a full reload.
-    ``tail=1`` opens a long chat at its newest turns (``event_stream``).
+    ``tail=1`` opens a long chat at its newest turns, ``full=1`` sends every
+    event even when the chat was compacted (``event_stream``).
     """
     await require_transcript_session(request, session_id)
     from app.network import transcripts
@@ -960,7 +972,7 @@ async def stream_session_events(
         if named.isascii():
             headers["X-Log-Epoch"] = named
     return PassiveEventResponse(
-        _batch_backfill(event_stream(session_id, from_seq, epoch, tail)),
+        _batch_backfill(event_stream(session_id, from_seq, epoch, tail, full)),
         media_type="text/event-stream",
         headers=headers,
     )
