@@ -432,6 +432,7 @@ async def test_a_call_that_ends_as_send_now_lands_delivers_the_message_once(stop
     rig = _Rig([_calls(("1", A), ("2", B)), _text("ok")])
 
     async def press():
+        await asyncio.sleep(0.01)  # the engine waits on this call and on a cut
         await rig.steer()
         assert await rig.loop.send_steer_now("q1")
 
