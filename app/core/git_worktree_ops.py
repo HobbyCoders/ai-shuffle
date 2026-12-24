@@ -445,6 +445,95 @@ def forget_stale_worktree_metadata(main_dir: str, worktree_path: str) -> None:
         directory.rmdir()
 
 
+# Below this many files, re-reading them all costs a status only a few milliseconds.
+SETTLE_INDEX_MIN_FILES = 500
+
+
+class FreshIndex:
+    """Stops every ``git status`` in a new checkout from re-reading every file.
+
+    Git writes a new checkout's files and index within one second, then cannot
+    tell by timestamp whether a file changed after the index was written, so it
+    reads them all. The app's reads never save what they learned
+    (``GIT_OPTIONAL_LOCKS=0``), so each one paid again.
+
+    ``git update-index --refresh`` fixes that, but takes as long as such a
+    status and holds ``index.lock``, which would fail an agent's ``git add``.
+    Where the index can be touched through an open file, :meth:`settle` instead
+    waits for the next second, proves from the timestamps that no file changed
+    since the index was written, and moves the index's own timestamp forward.
+    That takes no lock and can run beside the agent:
+
+    - a file changed later has a later second than the index recorded for it,
+      which Git sees by itself;
+    - a file changed before that is newer than the index, so nothing is done;
+    - an index written meanwhile is another file, and is not touched.
+
+    Create this before anyone can use the checkout. Elsewhere (Windows) it runs
+    the plain refresh there and then, and there is nothing left to settle.
+    """
+
+    def __init__(self, run_git, path: str):
+        self.run_git, self.path = run_git, path
+        self.fd: Optional[int] = None
+        try:
+            found = run_git(path, ["rev-parse", "--git-path", "index"], timeout=10)
+            if found.returncode or not found.stdout.strip():
+                return
+            index = os.path.join(path, found.stdout.strip())
+            with open(index, "rb") as handle:
+                header = handle.read(12)
+            if len(header) < 12 or int.from_bytes(header[8:12], "big") < SETTLE_INDEX_MIN_FILES:
+                return
+            if os.utime not in os.supports_fd:
+                run_git(path, ["update-index", "-q", "--refresh"], timeout=30)
+                return
+            self.fd = os.open(index, os.O_RDONLY)
+            self.written_ns = os.fstat(self.fd).st_mtime_ns
+            # A change made from now on must get a later file timestamp than
+            # the index has: kernels stamp files from a clock with coarse ticks.
+            age = time.time_ns() - self.written_ns
+            if 0 <= age < 20_000_000:
+                time.sleep(.02)
+        except Exception as exc:  # noqa: BLE001 - only speed is at stake
+            logger.debug("Could not prepare the index of %s: %s", path, exc)
+            self.close()
+
+    def settle(self) -> bool:
+        """Do the rest, up to about a second later. True if statuses are fast now."""
+        if self.fd is None:
+            return False
+        try:
+            second = self.written_ns // 1_000_000_000
+            if self.written_ns % 1_000_000_000 == 0:
+                return False  # This filesystem keeps whole seconds only: nothing to prove with.
+            wait = second + 1 - time.time()
+            if 0 < wait <= 1:
+                time.sleep(wait + .01)
+            listed = self.run_git(self.path, ["ls-files", "-z"], timeout=30)
+            if listed.returncode:
+                return False
+            for name in listed.stdout.split("\0"):
+                if name:
+                    info = os.lstat(os.path.join(self.path, name))
+                    if max(info.st_mtime_ns, info.st_ctime_ns) > self.written_ns:
+                        return False
+            if time.time() < second + 1:
+                return False  # The clock was set back.
+            os.utime(self.fd)
+            return True
+        except Exception as exc:  # noqa: BLE001 - a missing file, or the checkout is gone
+            logger.debug("Left the index of %s as it was: %s", self.path, exc)
+            return False
+        finally:
+            self.close()
+
+    def close(self) -> None:
+        fd, self.fd = self.fd, None
+        if fd is not None:
+            os.close(fd)
+
+
 class GitWorktreeMixin:
     """Mixin providing worktree operations for GitService."""
 

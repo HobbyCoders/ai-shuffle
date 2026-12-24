@@ -42,6 +42,7 @@ import re
 import stat
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -52,6 +53,7 @@ from app.core.fs_utils import force_rmtree
 from app.core.git_service import git_service
 from app.core.git_worktree_ops import (
     BaseBranchUnavailableError,
+    FreshIndex,
     WorktreeAddError,
     repo_worktree_lock,
     worktree_error_detail,
@@ -1048,8 +1050,14 @@ def _ensure_branch_checkout(
             "checkout_manager: runtime provisioning raised for %s: %s", dest_str, e
         )
 
-    # Provisioning may take long enough for another process to change HEAD.
-    _accept_branch_checkout(dest_str, project_id, runner_id, branch)
+    fresh_index = FreshIndex(git_service._run_git, dest_str)
+    try:
+        # Provisioning may take long enough for another process to change HEAD.
+        _accept_branch_checkout(dest_str, project_id, runner_id, branch)
+    except BaseException:
+        fresh_index.close()
+        raise
+    _run_after_creation(dest_str, fresh_index)
     logger.info(
         "checkout_manager: materialized branch checkout for project %s "
         "(branch %r) at %s",
@@ -1058,6 +1066,17 @@ def _ensure_branch_checkout(
         dest_str,
     )
     return dest_str
+
+
+def _run_after_creation(path: str, fresh_index: FreshIndex) -> None:
+    """Finish what an agent need not wait for, on a thread of its own.
+
+    Nothing here is needed for the checkout to be correct, so it is not
+    recorded or retried: a restart in between only leaves a slower status.
+    """
+    if fresh_index.fd is None:
+        return
+    threading.Thread(target=fresh_index.settle, name="checkout-after", daemon=True).start()
 
 
 # ---------------------------------------------------------------------------
