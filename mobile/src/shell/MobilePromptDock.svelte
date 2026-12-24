@@ -343,9 +343,12 @@
 						{#if guardrail.suggestedByApp}<small>suggested by AI Shuffle</small>{/if}
 					</p>
 					<p class="p-note">{guardrail.hint}{#if guardrail.partialDiscarded} The partial reply was discarded.{/if}</p>
-					<SlideToAnswer approveLabel={guardrail.continueLabel} denyLabel="Stop" disabled={answered} {armed}
-						onApprove={() => answerPermission(request, 'allow')}
-						onDeny={() => answerPermission(request, 'deny')} />
+					<!-- One slider per request: a slide begun on one never answers the next. -->
+					{#key currentId}
+						<SlideToAnswer approveLabel={guardrail.continueLabel} denyLabel="Stop" disabled={answered} {armed}
+							onApprove={() => answerPermission(request, 'allow')}
+							onDeny={() => answerPermission(request, 'deny')} />
+					{/key}
 				{:else}
 				<!-- What will happen in one plain line, the exact input under it
 				     (permission-summary.ts, shared with the desktop prompt). -->
@@ -407,9 +410,11 @@
 					</div>
 					{#if kept !== 'none'}<p class="scope-hint" class:warn={kept === 'profile'}>{scopeHint(kept, request.tool_name)}</p>{/if}
 				{/if}
-				<SlideToAnswer approveLabel={labels.allow} denyLabel={labels.deny} disabled={answered} {armed}
-					onApprove={() => answerPermission(request, 'allow')}
-					onDeny={() => answerPermission(request, 'deny')} />
+				{#key currentId}
+					<SlideToAnswer approveLabel={labels.allow} denyLabel={labels.deny} disabled={answered} {armed}
+						onApprove={() => answerPermission(request, 'allow')}
+						onDeny={() => answerPermission(request, 'deny')} />
+				{/key}
 				</div>
 				{/if}
 			{:else if current.kind === 'access'}
@@ -426,9 +431,11 @@
 				{#if item.subagent}<p class="p-from">Asked by subagent <strong>{item.subagent}</strong></p>{/if}
 				<p class="p-body">{item.detail}</p>
 				{#if item.kind === 'action' && summary?.decide}
-					<SlideToAnswer approveLabel="Allow" disabled={answered} {armed}
-						onApprove={() => answerAccess(item, true)}
-						onDeny={() => answerAccess(item, false)} />
+					{#key currentId}
+						<SlideToAnswer approveLabel="Allow" disabled={answered} {armed}
+							onApprove={() => answerAccess(item, true)}
+							onDeny={() => answerAccess(item, false)} />
+					{/key}
 				{:else}
 					<button type="button" class="review-btn" onclick={() => summary?.open()}>Review</button>
 				{/if}

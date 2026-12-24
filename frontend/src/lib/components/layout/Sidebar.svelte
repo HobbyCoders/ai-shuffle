@@ -133,6 +133,7 @@
 	import WorkspaceCustomize from './sidebar/WorkspaceCustomize.svelte';
 	import ChatActionsSheet from './sidebar/ChatActionsSheet.svelte';
 	import SnoozePicker from './sidebar/SnoozePicker.svelte';
+	import { startChatIn } from './sidebar/start-chat-in';
 	import BroadcastDialog, { type BroadcastCandidate } from './sidebar/BroadcastDialog.svelte';
 	import { broadcastDialog, hostBroadcastDialog, openBroadcastDialog, closeBroadcastDialog } from '$lib/stores/broadcast-dialog.svelte';
 	import type { SheetAnchor } from './sidebar/sheet-anchor';
@@ -149,20 +150,17 @@
 	import { buildWorkspacePickerItems, selectedPickerId } from './workspace-catalog';
 	import {
 		branchLabel,
-		deriveStatus,
+		rowStatus,
 		sessionStartedAt,
 		projectIdentity,
 		sessionTimestamp,
 		sessionDeviceId,
-		sessionPrState,
 		foldedProjectKeys,
 		groupedProjectKey,
 		isVisibleSidebarSession,
 		isAttentionStatus,
 		sidebarGroup,
 		snoozeUntilMs,
-		lastWorkFailed,
-		lastWorkStopped,
 		openSessionNeeds,
 		sessionNeedsInput,
 		liveProjectKeys,
@@ -646,23 +644,17 @@
 			.map((s) => {
 				const branch = branchLabel(s);
 				const prSet = branch && s.project_id ? openPrBranches.get(s.project_id) : undefined;
+				const openPr = !!(branch && prSet?.has(branch));
 				return {
 					session: s,
-					openPr: !!(branch && prSet?.has(branch)),
-					status: deriveStatus({
-						remoteRuntimeState: s.is_remote ? s.remote_runtime_state ?? 'unknown' : null,
+					openPr,
+					status: rowStatus(s, {
 						streaming: isStreaming(s.id),
-						startQueued: !!s.start_queued,
 						optimisticStreaming: activeStreamingId === s.id,
-						backgroundWork: !!s.has_running_tasks,
-						parked: !!s.parked_task_kind,
-						attention: $backgroundPermissions.get(s.id) ?? null,
-						vault: ($vaultPending.get(s.id) ?? 0) > 0,
-						prState: sessionPrState(s),
-						openPr: !s.pr_state && !!(branch && prSet?.has(branch)),
+						attention: $backgroundPermissions.get(s.id),
+						vaultPending: $vaultPending.get(s.id),
+						openPr,
 						isActive: rowActive(s),
-						failed: lastWorkFailed(s),
-						stopped: lastWorkStopped(s),
 						open: sessionNeedsInput(
 							s.id === openNeedsId,
 							openNeedsNow,
@@ -1000,16 +992,13 @@
 	// online worker can start in has none.
 	const pickerItems = $derived(phone ? buildWorkspacePickerItems($projects, $clusterProjects) : []);
 	function newChatIn(group: ProjectGroup): (() => void) | null {
-		if (group.key === UNGROUPED_PROJECT) return startNew;
+		if (group.key === UNGROUPED_PROJECT) return () => startChatIn(startNew, null);
 		const localId = projectOptions.find((o) => o.id === group.key)?.ids[0] ?? null;
 		const sharedId = group.rows.find((r) => r.session.project_v2_id)?.session.project_v2_id ?? null;
 		const id = selectedPickerId(localId, sharedId, pickerItems);
 		const item = pickerItems.find((i) => i.id === id);
 		if (!item) return null;
-		return () => {
-			startNew();
-			activeSession.setProject(item.project, item.projectV2Id, { user: true });
-		};
+		return () => startChatIn(startNew, item);
 	}
 
 	let customizeOpen = $state(false);
@@ -1420,6 +1409,14 @@
 
 	function snoozeSelected() {
 		openSnooze(selectedRows.filter((r) => rowActive(r.session) || rowSnoozed(r.session)).map((r) => r.session.id));
+	}
+
+	/** The phone's Chat actions sheet gives up its Back step before the picker takes one. */
+	async function snoozeFromActions() {
+		const ids = [...selected];
+		sheet = null;
+		await tick();
+		openSnooze(ids);
 	}
 
 	async function applySnooze(at: Date) {
@@ -1918,7 +1915,7 @@
 			<ChatActionsSheet
 				open={sheet === 'chat' && !!loneRow}
 				session={loneSession}
-				onSnooze={anySelectedSettleable ? undefined : () => openSnooze([...selected])}
+				onSnooze={anySelectedSettleable ? undefined : snoozeFromActions}
 				onDone={() => { sheet = null; cancelSelection(); }}
 				onClose={() => (sheet = null)}
 			/>

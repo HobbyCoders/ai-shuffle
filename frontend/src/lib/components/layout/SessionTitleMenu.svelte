@@ -21,11 +21,12 @@
 	 * the worker, and a page with the chat ID and the exports. Renders nothing
 	 * for an unbound chat.
 	 */
-	import { onDestroy, tick } from 'svelte';
+	import { onDestroy, tick, untrack } from 'svelte';
 	import { AlarmClock, Check, ChevronDown, ChevronRight, Copy, FileDown, GitFork, Pencil, Power, Server, Trash2, Undo2 } from 'lucide-svelte';
 	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import PhoneSheet from '$lib/components/ui/PhoneSheet.svelte';
 	import { sessions } from '$lib/stores/app-data.svelte';
+	import { closeOnBack } from '$lib/navigation/close-on-back.svelte';
 	import { workerInstalls, refreshWorkerPresence } from '$lib/stores/worker-presence';
 	import { forkTargets, type ForkTarget } from './fork-targets';
 	import { activeSession } from '$lib/stores/active-session';
@@ -326,9 +327,34 @@
 		}
 	}
 
-	function startDelete() {
-		if (sheet) closeSheet();
-		else closeMenu();
+	// Sheet: Android Back answers Delete and Retire with Cancel, a step of their
+	// own. The question also goes when another chat opens under it: it named the
+	// chat it was asked about.
+	let askedAbout: string | null = null;
+	const asking = $derived(sheet && (pendingDelete || pendingRetire));
+	function cancelAsking() {
+		pendingDelete = pendingRetire = false;
+	}
+	if (untrack(() => sheet)) {
+		closeOnBack('chatActionsConfirm', { key: () => null, isOpen: () => asking, close: cancelAsking, reopen: () => false });
+	}
+	$effect.pre(() => {
+		if (asking && sessionId !== askedAbout) untrack(cancelAsking);
+	});
+
+	/** The sheet gives up its Back step before the question takes one. */
+	async function leaveForQuestion() {
+		if (!sheet) {
+			closeMenu();
+			return;
+		}
+		askedAbout = sessionId;
+		closeSheet();
+		await tick();
+	}
+
+	async function startDelete() {
+		await leaveForQuestion();
 		pendingDelete = true;
 	}
 
@@ -343,9 +369,8 @@
 		pendingDelete = false;
 	}
 
-	function startRetire() {
-		if (sheet) closeSheet();
-		else closeMenu();
+	async function startRetire() {
+		await leaveForQuestion();
 		pendingRetire = true;
 	}
 

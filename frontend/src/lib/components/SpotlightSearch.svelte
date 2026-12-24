@@ -169,8 +169,10 @@
    }
    const settled = await Promise.allSettled(loads);
    if (cancelled) return;
+   // The phone's chats are up already, maybe with a further page added.
+   const shown = phone ? results.find(group => group.id === 'sessions') : undefined;
    results = settled.flatMap((result, index) => result.status === 'fulfilled'
-    ? [{ id: currentSources[index].id, label: currentSources[index].label, items: result.value, total: currentSources[index].total, hasMore: currentSources[index].hasMore, nextOffset: currentSources[index].nextOffset }] : []);
+    ? [shown?.id === currentSources[index].id ? shown : { id: currentSources[index].id, label: currentSources[index].label, items: result.value, total: currentSources[index].total, hasMore: currentSources[index].hasMore, nextOffset: currentSources[index].nextOffset }] : []);
    failures = settled.flatMap((result, index) => result.status === 'rejected' ? [currentSources[index].label] : []);
    searching = false;
   }, 250);

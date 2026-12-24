@@ -31,7 +31,7 @@
 	import { observeSessionRows, proseQuestionDismissals, proseQuestionSessions } from '$lib/stores/session/prose-questions';
 	import { openProseSetAside, waitingProseSessions } from '$lib/stores/session/prose-waits';
 	import { vaultPending } from '$lib/stores/vault';
-	import { needsYouCount as countNeedsYou, deriveStatus, isVisibleSidebarSession, lastWorkFailed, liveProjectKeys, openSessionNeeds, sessionNeedsInput, attentionTitle } from './session-card-data';
+	import { needsYouCount as countNeedsYou, isSnoozeDue, isVisibleSidebarSession, liveProjectKeys, openSessionNeeds, rowStatus, sessionNeedsInput, sidebarGroup, snoozeUntilMs, attentionTitle } from './session-card-data';
 	import { agentNeedsYou } from './sidebar/agent-row';
 	import { chatPreferences } from '$lib/stores/chatPreferences.svelte';
 	import { appMode } from '$lib/stores/sessionMode.svelte';
@@ -671,28 +671,44 @@
 	// The phone's app bar, search and new-chat screen show which chats wait while
 	// the drawer is closed. They follow the sidebar's lane (`sidebarGroup`): no
 	// settled or unlisted chat, and a failed one counts.
-	const liveKeys = $derived($projectCatalogReady ? liveProjectKeys($projects, $clusterProjects) : null);
-	const laneChats = $derived($sessions.filter((s) =>
-		s.is_active && s.id !== agentChatId && isVisibleSidebarSession(s, liveKeys, $clusterCatalogIncomplete)));
-	const failedIds = $derived(laneChats.filter((s) => !needsYouBySession.has(s.id) && lastWorkFailed(s) && deriveStatus({
-		remoteRuntimeState: s.is_remote ? s.remote_runtime_state ?? 'unknown' : null,
-		streaming: $streamingSessions.has(s.id) || (s.id === openId && !!$activeSession?.optimisticStreaming),
-		startQueued: !!s.start_queued,
-		optimisticStreaming: s.id === openId && !!$activeSession?.optimisticStreaming,
-		backgroundWork: !!s.has_running_tasks,
-		parked: !!s.parked_task_kind,
-		attention: null,
-		isActive: true,
-		failed: true
-	}) === 'failed').map((s) => s.id).join(' '));
-	const waitingIds = $derived([
-		...(agentNeeds && agentChatId ? [agentChatId] : []),
-		...laneChats.filter((s) => needsYouBySession.has(s.id)).map((s) => s.id)
-	].join(' '));
+	const phone = $derived(platform.isMobile);
+	const liveKeys = $derived(phone && $projectCatalogReady ? liveProjectKeys($projects, $clusterProjects) : null);
+	/** As in the sidebar: only a send of this tab's bridges the wait for the server's run start. */
+	const sendingId = $derived($activeSession?.optimisticStreaming ? openId : null);
+	// A snooze that has run out counts as Active at once, as in the drawer; the
+	// server's wake lands a moment later.
+	let now = $state(Date.now());
 	$effect(() => {
-		const failed = failedIds ? failedIds.split(' ') : [];
+		if (!phone) return;
+		const soonest = Math.min(...$sessions.map((s) => snoozeUntilMs(s) ?? Infinity).filter((at) => at > now));
+		if (!Number.isFinite(soonest)) return;
+		const timer = setTimeout(() => (now = Date.now()), Math.min(Math.max(soonest - Date.now() + 50, 0), 2 ** 31 - 1));
+		return () => clearTimeout(timer);
+	});
+	/** "waiting ids|failed ids": one string, so a change that moves no chat stops here. */
+	const phoneLane = $derived.by(() => {
+		if (!phone) return '|';
+		const waiting = agentNeeds && agentChatId ? [agentChatId] : [];
+		const failed: string[] = [];
+		for (const s of $sessions) {
+			const active = !!s.is_active || isSnoozeDue(s, now);
+			if (!active || s.id === agentChatId || !isVisibleSidebarSession(s, liveKeys, $clusterCatalogIncomplete)) continue;
+			const status = rowStatus(s, {
+				streaming: $streamingSessions.has(s.id) || s.id === sendingId,
+				optimisticStreaming: s.id === sendingId,
+				attention: $backgroundPermissions.get(s.id),
+				vaultPending: $vaultPending.get(s.id),
+				isActive: active,
+				open: openInput(s.id)
+			});
+			if (sidebarGroup(status, active) === 'needs') (status === 'failed' ? failed : waiting).push(s.id);
+		}
+		return `${waiting.join(' ')}|${failed.join(' ')}`;
+	});
+	$effect(() => {
+		const [waiting, failed] = phoneLane.split('|').map((ids) => (ids ? ids.split(' ') : []));
 		needsYou.failed = failed;
-		needsYou.ids = [...(waitingIds ? waitingIds.split(' ') : []), ...failed];
+		needsYou.ids = [...waiting, ...failed];
 	});
 	$effect(() => () => { needsYou.ids = []; needsYou.failed = []; });
 </script>

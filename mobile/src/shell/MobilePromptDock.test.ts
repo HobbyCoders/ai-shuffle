@@ -129,6 +129,22 @@ describe('permission prompt', () => {
 		expect(screen.getAllByRole('radio').map((r) => r.textContent?.trim())).toEqual(['Once', 'This chat']);
 	});
 
+	it('drops a slide when another request takes its place before the finger lifts', async () => {
+		const { onPermission, rerender } = renderDock({ permissions: [bash, edit] });
+		const knob = screen.getByRole('slider');
+		await fireEvent.pointerDown(knob, { pointerId: 3, button: 0, clientX: 200, clientY: 10 });
+		await fireEvent.pointerMove(knob, { pointerId: 3, clientX: 360, clientY: 10 });
+		// Answered on another device: the next request is on show, under the finger.
+		await rerender({ permissions: [edit] });
+		expect(document.querySelector('.p-headline')?.textContent).toMatch(/edit|linux\.md/i);
+		for (const node of [knob, screen.getByRole('slider')]) {
+			await fireEvent.pointerUp(node, { pointerId: 3, clientX: 360, clientY: 10 });
+		}
+		expect(onPermission).not.toHaveBeenCalled();
+		await slide(160);
+		expect(onPermission).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ request_id: 'p2', decision: 'allow' }));
+	});
+
 	it('starts the next request at Once', async () => {
 		const { onPermission } = renderDock({ permissions: [bash, { ...edit, remember_scopes: ALL_SCOPES }] });
 		await armed();

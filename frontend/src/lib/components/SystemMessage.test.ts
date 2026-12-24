@@ -451,13 +451,23 @@ describe('SystemMessage — readable labels (#1346)', () => {
 		expect(container.textContent).not.toContain('away_decision');
 	});
 
-	it('shows a settled chat as one plain line, not an empty payload', () => {
-		const { container } = render(SystemMessage, { message: makeMessage({
+	it('shows a settled chat as one plain line on the phone, and keeps the card on the web', () => {
+		const settled = () => ({ message: makeMessage({
 			systemSubtype: 'session_settled', content: 'Session settled; pending prompts dismissed.', systemData: {},
 		}) });
-		expect(screen.getByText('Chat settled')).toBeTruthy();
-		expect(container.textContent).not.toContain('{}');
-		expect(container.textContent).not.toMatch(/session/i);
+		const web = render(SystemMessage, settled());
+		expect(screen.queryByText('Chat settled')).toBeNull();
+		expect(web.container.querySelector('.compact-summary')).toBeNull();
+		web.unmount();
+		platform.set('mobile');
+		try {
+			const { container } = render(SystemMessage, settled());
+			expect(screen.getByText('Chat settled')).toBeTruthy();
+			expect(container.textContent).not.toContain('{}');
+			expect(container.textContent).not.toMatch(/session/i);
+		} finally {
+			platform.set('desktop');
+		}
 	});
 
 	it('never shows an unknown subtype by its raw name', () => {

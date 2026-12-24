@@ -118,6 +118,20 @@ vi.mock('$lib/stores/notifications', async (importOriginal) => ({
 	}),
 }));
 
+// The real overlay entries, with the order they take and give up Back steps noted.
+const backSteps = vi.hoisted(() => [] as string[]);
+vi.mock('$lib/navigation/app-history.svelte', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('$lib/navigation/app-history.svelte')>();
+	const overlayEntry: typeof actual.overlayEntry = (marker, ...rest) => {
+		const entry = actual.overlayEntry(marker, ...rest);
+		const { opened, dismissed } = entry;
+		entry.opened = () => { backSteps.push(`${marker} opens`); opened.call(entry); };
+		entry.dismissed = () => { if (entry.live) backSteps.push(`${marker} leaves`); dismissed.call(entry); };
+		return entry;
+	};
+	return { ...actual, overlayEntry };
+});
+
 vi.mock('$lib/api/github', () => ({
 	getPullRequests: mocks.getPullRequests,
 }));
@@ -1785,5 +1799,23 @@ describe('The phone app’s drawer', () => {
 		await tick();
 		expect(screen.queryByRole('dialog', { name: 'Delete chat' })).toBeNull();
 		expect(screen.getByRole('dialog', { name: 'Chat actions' })).toBeTruthy();
+	});
+
+	it('gives up the actions sheet’s Back step before the snooze picker takes its own', async () => {
+		mocks.sessions.set([session('a', 'A chat', null, false)]);
+		sidebarGroups.set({ ...sidebarGroups.current, settled: false });
+		render(Sidebar, { props: sidebarProps });
+		vi.useFakeTimers();
+		onTestFinished(() => { vi.useRealTimers(); });
+		await fireEvent.pointerDown(cardFrame('A chat').querySelector('.scard')!, { pointerType: 'touch', pointerId: 1, isPrimary: true, button: 0, clientX: 10, clientY: 10 });
+		await vi.advanceTimersByTimeAsync(900);
+		await fireEvent.pointerUp(cardFrame('A chat').querySelector('.scard')!, { pointerType: 'touch', pointerId: 1, isPrimary: true, button: 0, clientX: 10, clientY: 10 });
+		await press('More actions');
+		backSteps.length = 0;
+		await fireEvent.click(within(screen.getByRole('dialog', { name: 'Chat actions' })).getByRole('button', { name: 'Snooze' }));
+		await tick();
+		await tick();
+		expect(screen.getByRole('dialog', { name: 'Snooze chat' })).toBeTruthy();
+		expect(backSteps).toEqual(['drawerChatActions leaves', 'drawerSnooze opens']);
 	});
 });

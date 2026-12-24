@@ -77,6 +77,28 @@ describe('phone search', () => {
 		expect(screen.getByRole('region', { name: 'Quick actions' })).toBeTruthy();
 	});
 
+	it('keeps a further page of chats when a slower source answers after it', async () => {
+		let answerSlow!: (rows: unknown) => void;
+		mocks.get.mockReturnValue(new Promise((resolve) => { answerSlow = resolve; }));
+		mocks.sessions.mockImplementation(async (_query: string, { offset = 0, limit = 20 }: { offset?: number; limit?: number }) => ({
+			items: Array.from({ length: limit }, (_, i) => ({ ...chat(`m${offset + i}`, `Match ${offset + i}`, 900), match_type: 'title' })),
+			total: 120, has_more: true, offset, limit
+		}));
+		render(SpotlightSearch, { props: props() });
+		await fireEvent.input(field(), { target: { value: 'tea' } });
+		await vi.advanceTimersByTimeAsync(260);
+		await tick();
+		await fireEvent.click(screen.getByRole('button', { name: 'More chat results' }));
+		await vi.advanceTimersByTimeAsync(1);
+		await tick();
+		expect(titles('Chats')).toHaveLength(40);
+		answerSlow([]);
+		await vi.advanceTimersByTimeAsync(1);
+		await tick();
+		expect(titles('Chats')).toHaveLength(40);
+		expect(titles('Chats').at(-1)).toBe('Match 39');
+	});
+
 	it('still shows the local results when the chat search fails', async () => {
 		mocks.sessions.mockRejectedValue(new Error('offline'));
 		render(SpotlightSearch, { props: props() });

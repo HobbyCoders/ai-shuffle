@@ -56,6 +56,7 @@ import { needsYou, needsYouElsewhere } from '$lib/stores/needs-you.svelte';
 import { activeView, layout, sidebarCollapsed, sidebarOverlay } from '$lib/stores/layout.svelte';
 import { activeSession } from '$lib/stores/active-session';
 import { isAdmin } from '$lib/stores/auth.svelte';
+import { platform } from '$lib/stores/platform.svelte';
 import { sessions as sessionList } from '$lib/stores/app-data.svelte';
 import { backgroundPermissions, streamingSessions } from '$lib/stores/active-session';
 const active = activeSession as unknown as Writable<{ sessionId: string | null; draft: string; project: null }>;
@@ -85,7 +86,7 @@ beforeEach(() => {
  mocks.openFeaturePage.mockImplementation(type => views.set({ type }));
  mocks.openSession.mockImplementation(id => { views.set({ type: 'session', sessionId: id }); active.set({ sessionId: id, draft: '', project: null }); });
 });
-afterEach(() => { cleanup(); vi.unstubAllEnvs(); });
+afterEach(() => { cleanup(); vi.unstubAllEnvs(); platform.set('desktop'); });
 
 describe('AppPage initial landing', () => {
  // #371 step 5: the Assistant landing is gone; an empty start is the new-session composer.
@@ -301,7 +302,35 @@ describe('AppPage tab title', () => {
   expect(get(proseQuestionSessions).has('work')).toBe(false);
  });
 
+ it('works the waiting list out only for the phone shell', async () => {
+  list.set([{ id: 'asks', status: 'active', is_active: true }]);
+  attention.set(new Map([['asks', { count: 1, kind: 'question' }]]));
+  await boot();
+  await waitFor(() => expect(document.title).toBe('(1) AI Shuffle'));
+  expect(needsYou.ids).toEqual([]);
+ });
+
+ it('leaves out a chat whose remembered question a new, queued or stopped turn has passed, as the drawer does', async () => {
+  platform.set('mobile');
+  const row = (id: string, more: object = {}) => ({ id, status: 'active', is_active: true, ...more });
+  const rows = [row('waits'), row('runs'), row('queued', { start_queued: true }), row('stopped', { last_turn_stopped: true })];
+  list.set(rows);
+  for (const { id } of rows) rememberLeavingProseQuestion(id, asked as never);
+  streaming.set(new Map([['runs', {}]]));
+  await boot();
+  await waitFor(() => expect(needsYou.ids).toEqual(['waits']));
+ });
+
+ it('counts a waiting chat from the moment its snooze runs out, before the server wakes it', async () => {
+  platform.set('mobile');
+  list.set([{ id: 'late', status: 'active', is_active: false, snoozed_until: new Date(Date.now() + 400).toISOString(), last_turn_failed: true },
+   { id: 'later', status: 'active', is_active: false, snoozed_until: new Date(Date.now() + 3_600_000).toISOString(), last_turn_failed: true }]);
+  await boot();
+  await waitFor(() => expect(needsYou.failed).toEqual(['late']), { timeout: 2000 });
+ });
+
  it('names the waiting chats for the phone shell, without the settled or the open one', async () => {
+  platform.set('mobile');
   list.set([{ id: 'asks', status: 'active', is_active: true }, { id: 'settled', status: 'active', is_active: false }, { id: 'quiet', status: 'active', is_active: true }]);
   attention.set(new Map([['asks', { count: 2, kind: 'question' }], ['settled', { count: 1, kind: 'permission' }]]));
   await boot();
@@ -313,6 +342,7 @@ describe('AppPage tab title', () => {
  });
 
  it('names a failed chat with the waiting ones, as the sidebar lane does, and leaves the title to prompts', async () => {
+  platform.set('mobile');
   const row = (id: string, more: object = {}) => ({ id, status: 'active', is_active: true, ...more });
   list.set([row('failed', { last_turn_failed: true }), row('asks'), row('retrying', { last_turn_failed: true }),
    row('settled', { last_turn_failed: true, is_active: false }), row('hidden', { last_turn_failed: true, hidden: true })]);

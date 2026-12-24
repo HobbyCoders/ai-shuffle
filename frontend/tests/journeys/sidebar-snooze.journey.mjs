@@ -409,7 +409,8 @@ await runJourney({
 				await mark('swipe an active row right: the picker opens, the row stays');
 				await swipeRow(page, id, 1, expectSnoozeLane);
 				await snoozePicker(page).waitFor({ timeout: 10_000 });
-				await snoozePicker(page).getByRole('heading', { name: 'Snooze until' }).waitFor();
+				// The phone app's sheet carries the heading; the web picker has its own.
+				await snoozePicker(page).getByRole('heading', { name: mobileShell ? 'Snooze chat' : 'Snooze until' }).waitFor();
 				await expectRowInPlace(page, id);
 				expect(await laneOf(page, id) === 'active', 'the row stays in Active until a time is picked');
 

@@ -235,9 +235,15 @@
 	}
 
 	// Get formatted content based on subtype
+	const settledLine = $derived(platform.isMobile && message.systemSubtype === 'session_settled');
+
 	function getFormattedContent(): { title: string; content: string; badge?: string; badgeColor?: string; hidden?: boolean; compact?: boolean; collapsible?: boolean; rawOutput?: string; rawInput?: string; taskStatus?: string; failure?: FailureView } {
 		const subtype = message.systemSubtype || 'system';
 		const data: Record<string, unknown> = message.systemData || {};
+
+		// The phone app: a chat that was put away is one quiet line. The web UI
+		// keeps its card.
+		if (settledLine) return { title: 'Chat settled', content: '', badgeColor: 'gray', compact: true };
 
 		switch (subtype) {
 			case 'status': {
@@ -667,10 +673,6 @@
 					compact: true
 				};
 			}
-
-			case 'session_settled':
-				// The chat was put away: one quiet line, never its empty payload.
-				return { title: 'Chat settled', content: '', badgeColor: 'gray', compact: true };
 
 			case 'agent_message':
 				return {
@@ -1471,7 +1473,7 @@
 						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
 					</svg>
 				{/if}
-				{#if message.systemSubtype !== 'session_settled'}
+				{#if !settledLine}
 					<!-- Hook icon (lightning bolt) -->
 					<svg class="w-4 h-4 text-primary shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
 						<path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />

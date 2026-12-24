@@ -441,7 +441,7 @@ describe('SessionTitleMenu', () => {
 			await waitFor(() => expect(sheet()).toBeNull());
 			await openSheet();
 			await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
-			expect(screen.getByRole('heading', { name: 'Delete chat' })).toBeTruthy();
+			expect(await screen.findByRole('heading', { name: 'Delete chat' })).toBeTruthy();
 			await waitFor(() => expect(screen.getAllByRole('button', { name: 'Delete' })).toHaveLength(1));
 			await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 			expect(mocks.deleteSession).toHaveBeenCalledWith('session-a');
