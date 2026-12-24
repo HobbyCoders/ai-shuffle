@@ -870,6 +870,68 @@ def after_effects(bench: Bench) -> None:
             wait(hidden, 2)
 
 
+def typing_effects(bench: Bench) -> None:
+    """Typing into a rich text field: which messages are needed, and which of
+    them leave the page frozen the next time the person brings it to the front?"""
+    app, top = bench.app, bench.app.hwnd
+    R = app.rects()
+    field, p, x, y = mid(R["ce"]), mid(R["list"]), *n.rect(top)[:2]
+    act, focus, kill = n.WM_ACTIVATE, n.WM_SETFOCUS, n.WM_KILLFOCUS
+    click, text, chord = "click", "text", "chord"
+
+    def play(steps):
+        for step in steps:
+            if step == click:
+                post_click(top, field, gap=0.03)
+                time.sleep(0.1)
+            elif step == text:
+                post_text(top, TYPED)
+                time.sleep(0.05)
+            elif step == chord:
+                attached_do(top, None, lambda: post_chord(top, 0x41, False), 0x11)
+            else:
+                n.send(top, *step)
+    for name, steps in (
+            ("click only", (click,)),
+            ("text only", (text,)),
+            ("click, text", (click, text)),
+            ("click, click, text", (click, click, text)),
+            ("setfocus, click, text", ((focus,), click, text)),
+            ("setfocus, click, text, killfocus", ((focus,), click, text, (kill,))),
+            ("activate, click, text", ((act, 1), click, text)),
+            ("activate, click, text, deactivate", ((act, 1), click, text, (act, 0))),
+            ("activate, setfocus, click, text, killfocus", ((act, 1), (focus,), click, text, (kill,))),
+            ("activate, setfocus, click, text, deactivate", ((act, 1), (focus,), click, text, (act, 0))),
+            ("all, as in the matrix", ((act, 1), (focus,), click, text, (kill,), (act, 0))),
+            ("Ctrl+A, click then keys", (click, chord)),
+            ("nothing", ())):
+        bench.cover_up()
+        app.cmd("reset")
+        time.sleep(0.05)
+        bench.cover.cmd("lock")
+        mark = bench.obs.mark()
+        s0 = app.state()
+        play(steps)
+        typed, _ = wait(lambda: app.state().get("ce") == TYPED, 1 if text in steps else 0.1)
+        s1 = app.state()
+        kept = n.fg() == bench.cover.hwnd and len(bench.obs.front) == mark[3]
+        n.force_foreground(top)
+        seen, seen_s = wait(lambda: app.state().get("visibility") == "visible", 3)
+        fixed = None
+        if not seen:  # does a 1 px move make Chromium look again?
+            for dx in (1, 0):
+                n.user32.SetWindowPos(top, 0, x + dx, y, 0, 0, 0x1 | 0x4 | 0x10)
+                time.sleep(0.1)
+            fixed, _ = wait(lambda: app.state().get("visibility") == "visible", 2)
+        before = app.state()["scroll"]
+        n.real_wheel(p, -3)
+        scrolled, _ = wait(lambda: app.state()["scroll"] > before, 1)
+        log(f"rich text [{name}]: typed {typed} got {s1.get('ce', '')[:20]!r}, field focused "
+            f"{s1.get('active') == 'ce'}, page thought it had focus {s1.get('focused')} (was {s0.get('focused')}), "
+            f"foreground kept {kept} | then brought to front: page awake {seen} {seen_s * 1000:.0f} ms, "
+            f"fixed by a 1 px move {fixed}, scrolls {scrolled}")
+
+
 def awake_rows(bench: Bench) -> None:
     """The browser cells that failed while the page was asleep, with it awake."""
     app, cell, top = bench.app, bench.cell, bench.app.hwnd
@@ -1280,6 +1342,7 @@ def app_probe(kind: str, work: Path) -> None:
         elif isinstance(app, WebApp):
             parts.insert(1, lambda: reveal_rows(bench))
             parts.insert(2, lambda: after_effects(bench))
+            parts.insert(3, lambda: typing_effects(bench))
             parts.append(lambda: awake_rows(bench))
         for part in parts:
             try:
