@@ -708,7 +708,9 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 
 		// Tear down the active SSE feed for the session we're leaving so a late
 		// event can't write into the target session's state.
-		if (feedController.isFeeding()) {
+		// A deep link opens its feed at page load and switches to the same chat a
+		// moment later: that load carries on, and start() below keeps it.
+		if (feedController.isFeeding() && !feedController.isOpening?.(sessionId)) {
 			feedController.stop();
 		}
 

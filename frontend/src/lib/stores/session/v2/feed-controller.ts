@@ -157,6 +157,8 @@ let hydrationSlow = false;
 // stopped reader can still deliver an already-buffered frame; callbacks from
 // that obsolete reader must never fold or complete the replacement hydration.
 let feedGeneration = 0;
+/** How long `isOpening` holds; after it, opening the chat again starts over. */
+const OPENING_MS = 2_000;
 // Set around a restart whose reader already had the whole history, so the
 // reload brings all of it back.
 let wholeHistory = false;
@@ -1024,6 +1026,9 @@ export interface FeedController {
 	/** Whether this session's transcript holds only its newest turns, so sums
 	 *  over it are not the session's. */
 	isWindowed?: (sessionId: string) => boolean;
+	/** This session's feed was opened moments ago and its history is still on its
+	 *  way, so opening the chat again needs no second request. */
+	isOpening?: (sessionId: string) => boolean;
 	/** True when currently feeding (optionally: feeding this specific session). */
 	isFeeding: (sessionId?: string) => boolean;
 	/** This worker's prompt rows changed (a peer's question or approval was
@@ -1592,6 +1597,10 @@ export const feedController: FeedController = {
 	isWindowed(sessionId: string) {
 		if (currentSessionId === sessionId) return windowStart !== null;
 		return (readCachedTranscript(sessionId)?.windowStart ?? null) !== null;
+	},
+
+	isOpening(sessionId: string) {
+		return feed !== null && currentSessionId === sessionId && !caughtUp && Date.now() - hydrationStartedAt < OPENING_MS;
 	},
 
 	isFeeding(sessionId?: string) {

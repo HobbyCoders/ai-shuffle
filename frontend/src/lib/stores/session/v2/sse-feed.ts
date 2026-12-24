@@ -199,6 +199,9 @@ export function createSseFeed(sessionId: string, options: SseFeedOptions): SseFe
 
 	let running = true;
 	let lastReviveAt = 0;
+	const openedAt = Date.now();
+	/** The server has answered this feed at least once. */
+	let answered = false;
 	let lastSeq = typeof options.fromSeq === 'number' ? Math.max(0, options.fromSeq) : 0;
 	// `nextFrom` is the from_seq to use for the NEXT connect attempt. First
 	// connect replays from the seed cursor; reconnects resume at lastSeq. The
@@ -241,6 +244,9 @@ export function createSseFeed(sessionId: string, options: SseFeedOptions): SseFe
 		if (!running) return;
 		const now = Date.now();
 		if (now - lastReviveAt < REVIVE_COALESCE_MS) return;
+		// At page load the socket connects moments after the feed opens: that
+		// first request is still on its way and there is nothing to revive.
+		if (!answered && now - openedAt < REVIVE_COALESCE_MS) return;
 		lastReviveAt = now;
 		if (reconnectTimer !== null) {
 			clearTimeout(reconnectTimer);
@@ -359,6 +365,7 @@ export function createSseFeed(sessionId: string, options: SseFeedOptions): SseFe
 				signal: ac.signal,
 			}));
 
+			answered = true;
 			if (!ownsAttempt()) {
 				try {
 					await res.body?.cancel();

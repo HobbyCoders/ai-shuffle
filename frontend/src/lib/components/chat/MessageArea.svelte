@@ -11,7 +11,9 @@
 	// Whether each session was following the bottom (true) or the reader had
 	// scrolled up (false) when it was last on screen.
 	const autoScrollCache = new Map<string, boolean>();
-	const mountedRangeCache = new Map<string, { start: number; end: number; leadingGap?: number; first?: string }>();
+	const mountedRangeCache = new Map<string, { start: number; end: number; leadingGap?: number }>();
+	// The key of the first mounted row, which names that range when its indices moved.
+	const firstRowCache = new Map<string, string>();
 	// Rewind can make a real reading offset depend on trailing room. Keep the
 	// layout identity, not a pixel height, so a remount computes its own reserve.
 	const rewindReadingCache = new Map<string, {
@@ -895,19 +897,31 @@
 	let leadingGap = $state(0);
 	let earlierRowRef = $state<HTMLDivElement | null>(null);
 
-	function rememberMountedRange(sessionKey: string, range: { start: number; end: number; leadingGap?: number }) {
-		const first = displayItems[range.start];
-		mountedRangeCache.set(sessionKey, { ...range, first: first && displayItemKey(first) });
-		evictOldest(mountedRangeCache, SCROLL_CACHE_MAX);
+	/** Bring in the turns this chat left out when it opened. True once they are
+	 *  in and the same chat is still on screen. */
+	async function bringOlderTurns(): Promise<boolean> {
+		const sessionId = $activeSession.sessionId;
+		if (!sessionId || sessionId !== $liveActiveSession.sessionId) return false;
+		if (!(await liveActiveSession.loadFullHistory())) return false;
+		await tick();
+		return !!containerRef && sessionId === $activeSession.sessionId;
+	}
+	/** Page up once the older turns are in, if the reader still waits at the top. */
+	function pageOlderOnceLoaded(page: () => void) {
+		if ($activeSession.olderHistory === 'loading') return;
+		void bringOlderTurns().then((loaded) => {
+			if (loaded && mountedStart > 0 && !windowShifting && !shouldAutoScroll &&
+				olderEdgeDistance(containerRef!.scrollTop) < 900) page();
+		});
 	}
 
 	/** The saved range, where its rows are now: older turns may have come in
 	 *  above them while this view was away. */
 	function savedMountedRange(sessionKey: string) {
-		const saved = mountedRangeCache.get(sessionKey);
+		const saved = mountedRangeCache.get(sessionKey), first = firstRowCache.get(sessionKey);
 		const at = displayItems[saved?.start ?? -1];
-		if (!saved?.first || !at || displayItemKey(at) === saved.first) return saved;
-		const start = displayItems.findIndex((item) => displayItemKey(item) === saved.first);
+		if (!saved || !first || !at || displayItemKey(at) === first) return saved;
+		const start = displayItems.findIndex((item) => displayItemKey(item) === first);
 		return start < 0 ? saved : { ...saved, start, end: start + saved.end - saved.start };
 	}
 
@@ -927,7 +941,8 @@
 			chatColumnRef?.querySelector<HTMLElement>(':scope > [data-transcript-key]')?.dataset.transcriptKey === displayItemKey(displayItems[next.start])) {
 			mountedRange = next;
 			if (windowSessionKey) {
-				rememberMountedRange(windowSessionKey, leadingGap ? { ...next, leadingGap } : next);
+				mountedRangeCache.set(windowSessionKey, leadingGap ? { ...next, leadingGap } : next);
+				evictOldest(mountedRangeCache, SCROLL_CACHE_MAX);
 			}
 			return;
 		}
@@ -952,7 +967,8 @@
 					leadingGap = gap;
 					mountedRange = next;
 					if (windowSessionKey) {
-						rememberMountedRange(windowSessionKey, { ...next, leadingGap: gap });
+						mountedRangeCache.set(windowSessionKey, { ...next, leadingGap: gap });
+						evictOldest(mountedRangeCache, SCROLL_CACHE_MAX);
 					}
 					return;
 				}
@@ -994,7 +1010,8 @@
 		mountedRange = next;
 		leadingGap = 0;
 		if (windowSessionKey) {
-			rememberMountedRange(windowSessionKey, next);
+			mountedRangeCache.set(windowSessionKey, next);
+			evictOldest(mountedRangeCache, SCROLL_CACHE_MAX);
 		}
 		void tick().then(async () => {
 			if (version !== windowShiftVersion) return;
@@ -1027,7 +1044,7 @@
 						leadingGap = shortfall;
 						// Saved with the range so a chat switch-back restores the same
 						// geometry its cached scrollTop was measured against.
-						if (shiftSessionKey) rememberMountedRange(shiftSessionKey, { ...next, leadingGap: shortfall });
+						if (shiftSessionKey) mountedRangeCache.set(shiftSessionKey, { ...next, leadingGap: shortfall });
 						await tick();
 						if (version !== windowShiftVersion || container !== containerRef) return;
 						delta = -container.scrollTop - roundingError;
@@ -1082,23 +1099,6 @@
 		});
 	}
 
-	/** Bring in the turns this chat left out when it opened. True once they are
-	 *  in and the same chat is still on screen. */
-	async function bringOlderTurns(): Promise<boolean> {
-		const sessionId = $activeSession.sessionId;
-		if (!sessionId || sessionId !== $liveActiveSession.sessionId) return false;
-		if (!(await liveActiveSession.loadFullHistory())) return false;
-		await tick();
-		return !!containerRef && sessionId === $activeSession.sessionId;
-	}
-	/** Page up once the older turns are in, if the reader still waits at the top. */
-	function pageOlderOnceLoaded(page: () => void) {
-		if ($activeSession.olderHistory === 'loading') return;
-		void bringOlderTurns().then((loaded) => {
-			if (loaded && mountedStart > 0 && !windowShifting && !shouldAutoScroll &&
-				olderEdgeDistance(containerRef!.scrollTop) < 900) page();
-		});
-	}
 	function loadOlderItems() {
 		disengageAutoScroll();
 		if (mountedStart === 0) return pageOlderOnceLoaded(loadOlderItems);
@@ -1121,6 +1121,13 @@
 		applyMountedRange(transcriptWindow.windowAround(itemIndex), false);
 		await tick();
 	}
+
+	$effect(() => {
+		const first = displayItems[mountedStart];
+		if (!first || !windowSessionKey) return;
+		firstRowCache.set(windowSessionKey, displayItemKey(first));
+		evictOldest(firstRowCache, SCROLL_CACHE_MAX);
+	});
 
 	/** What the last run of the effect below saw, to tell when turns were added
 	 *  in FRONT of the ones on screen. */
@@ -1155,7 +1162,7 @@
 				// the same keyed DOM under new indices, so nothing on screen moves.
 				olderTurnsArrived = true;
 				mountedRange = transcriptWindow.prepend(added, count);
-				rememberMountedRange(sessionKey, leadingGap ? { ...mountedRange, leadingGap } : mountedRange);
+				mountedRangeCache.set(sessionKey, leadingGap ? { ...mountedRange, leadingGap } : mountedRange);
 				const held = rewindReadingCache.get(sessionKey);
 				if (held) rewindReadingCache.set(sessionKey, { ...held, start: held.start + added, end: held.end + added });
 				if (!shouldAutoScroll || mountedRange.end === count) return;
