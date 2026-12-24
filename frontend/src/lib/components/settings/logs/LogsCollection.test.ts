@@ -16,7 +16,7 @@ vi.mock('$lib/stores/layout.svelte', async () => {
 });
 vi.mock('$lib/stores/auth.svelte', async () => {
 	const { writable } = await import('svelte/store');
-	return { isAdmin: writable(true) };
+	return { isAdmin: writable(true), auth: { current: { status: null } } };
 });
 
 import { api, fetchAndDownload } from '$lib/api/client';

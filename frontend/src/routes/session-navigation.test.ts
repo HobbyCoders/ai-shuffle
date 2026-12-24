@@ -14,7 +14,7 @@ vi.mock('$lib/stores/session/v2/feed-controller', () => ({
 		noteOptimisticSend: vi.fn(), clearOptimisticSend: vi.fn() },
 }));
 vi.mock('$lib/stores/auth.svelte', () => ({
-	isAuthenticated: writable(true), isAdmin: writable(true),
+	isAuthenticated: writable(true), isAdmin: writable(true), auth: { current: { status: null } },
 }));
 // A browser history model for shallow-routing entries (Back/Forward, #859).
 const chatHistory = vi.hoisted(() => ({ entries: [{}] as Record<string, unknown>[], index: 0 }));

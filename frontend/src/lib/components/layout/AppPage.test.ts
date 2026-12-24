@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('$lib/stores/auth.svelte', async () => {
  const { writable } = await import('svelte/store');
- return { isAuthenticated: writable(true), isAdmin: writable(true) };
+ return { isAuthenticated: writable(true), isAdmin: writable(true), auth: { current: { status: null } } };
 });
 vi.mock('$lib/stores/active-session', async () => {
  const { writable } = await import('svelte/store');
