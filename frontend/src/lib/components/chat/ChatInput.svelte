@@ -74,6 +74,7 @@
 	import ComposerContextLine from './phone/ComposerContextLine.svelte';
 	import NewChatSetupCallout from '$lib/components/layout/NewChatSetupCallout.svelte';
 	import { draftIsGitRepo } from './contextPills';
+	import { createEarlyBaseFetch, newBranchBase } from './early-base-fetch';
 	import './phone/phone-composer.css';
 	import { platform } from '$lib/stores/platform.svelte';
 	import Banner from '$lib/components/Banner.svelte';
@@ -979,6 +980,15 @@
 		if (phone && newSession && ($activeSession.project || $activeSession.projectV2Id) && !draftIsGitRepo($git, $activeSession) && $activeSession.worktreeIntent !== 'local') {
 			activeSession.setWorktreeIntent('local', { persist: false });
 		}
+	});
+	// A first message being written for a new branch: fetch its base meanwhile.
+	const earlyBase = createEarlyBaseFetch();
+	onDestroy(() => earlyBase.stop());
+	$effect(() => {
+		const written = inputValue.trim().length > 0;
+		// Only writing asks: a draft left open must not fetch on every Git poll.
+		untrack(() => earlyBase.typed(
+			written && newSession && draftIsGitRepo($git, $activeSession) ? newBranchBase($activeSession) : null));
 	});
 	const mobileCollapsed = $derived(
 		composerShell().shouldCollapse({

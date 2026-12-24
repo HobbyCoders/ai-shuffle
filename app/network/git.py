@@ -5,6 +5,7 @@ stable legacy instance ID; neither checkouts nor Git job queues are replicated.
 """
 from __future__ import annotations
 
+import logging
 import uuid
 from typing import Any
 
@@ -13,6 +14,8 @@ from app.db import checkouts, git_ops
 from app.db import network as store
 from app.db.async_database import run_sync
 from app.network import control, engine, membership
+
+logger = logging.getLogger(__name__)
 
 
 def device_id(runner_id: str) -> str:
@@ -95,6 +98,32 @@ async def enqueue(runner_id: str, operation: str, *, project_v2_id: str, params:
     return {"id": row["id"], "runner_id": target}
 
 
+async def refresh_base(runner_id: str, project_v2_id: str, base_branch: str | None) -> bool:
+    """Fetch what a new branch would fork from, on the worker that will create it.
+
+    Only a head start, so it leaves no queued operation behind and a worker
+    that is away, or too old to know it, is not an error.
+    """
+    from app.core import checkout_manager
+    from app.db import projects_v2
+
+    try:
+        ctx = engine.context()
+        target = await run_sync(device_id, runner_id)
+        if ctx and target != ctx.device_id:
+            answer = await control.call(target, "git-op", {
+                "operation": "refresh_base", "project_v2_id": project_v2_id,
+                "params": {"base_branch": base_branch}, "request_id": "gitop-" + uuid.uuid4().hex,
+            })
+            return bool(answer.get("fresh"))
+        project = await run_sync(projects_v2.get_project_v2, project_v2_id)
+        return bool(project) and await run_sync(
+            checkout_manager.refresh_new_branch_base, project, base_branch)
+    except Exception as exc:  # noqa: BLE001 - creating the branch fetches for itself
+        logger.debug("Early base fetch skipped: %s", type(exc).__name__)
+        return False
+
+
 async def handle_state(body: dict, from_device: str) -> dict:
     project_id = str(body.get("project_v2_id") or "")
     if not project_id:
@@ -108,15 +137,21 @@ async def handle_op(body: dict, from_device: str) -> dict:
         raise PermissionError("Worker is not enrolled")
     await run_sync(device_id, ctx.device_id)  # Reject work after local revocation as well.
     operation = body.get("operation")
-    if operation not in {"refresh_status", "ensure_worktree"}:
+    if operation not in {"refresh_status", "ensure_worktree", "refresh_base"}:
         raise ValueError("Unsupported remote Git operation")
     project_id = str(body.get("project_v2_id") or "")
     if not project_id or not await run_sync(checkouts.has_active_base_checkout, project_id, settings.effective_instance_id):
         raise ValueError("Project has no active base checkout on this worker")
     params = body.get("params") or {}
-    allowed = {"branch", "base_branch", "create_new_branch", "session_id"} if operation == "ensure_worktree" else set()
+    allowed = {"ensure_worktree": {"branch", "base_branch", "create_new_branch", "session_id"},
+               "refresh_base": {"base_branch"}}.get(operation, set())
     if not isinstance(params, dict) or set(params) - allowed:
         raise ValueError("Unsupported Git operation parameters")
+    if operation == "refresh_base":
+        base = params.get("base_branch")
+        if base is not None and not (isinstance(base, str) and 0 < len(base) <= 255):
+            raise ValueError("Invalid base branch")
+        return {"fresh": await refresh_base(ctx.device_id, project_id, base), "runner_id": ctx.device_id}
     session_id = params.get("session_id")
     if session_id is not None and not (isinstance(session_id, str) and 0 < len(session_id) <= 80):
         raise ValueError("Invalid Git operation session ID")

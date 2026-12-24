@@ -6,19 +6,41 @@ import logging
 from pathlib import Path
 import re
 import subprocess
+import threading
 import time
 
 from app.core import checkout_transfer
 from app.core.git_service import git_service
-from app.core.git_worktree_ops import repo_worktree_lock
+from app.core.git_worktree_ops import _common_git_dir, repo_worktree_lock
 
 logger = logging.getLogger(__name__)
 FETCH_TIMEOUT = 5
 CHAT_FETCH_TIMEOUT = 60
 COMMIT_FETCH_TIMEOUT = 30
 FETCH_COALESCE_SECONDS = 10
-# Access for a key is serialized by that repository's worktree lock.
-_recent_fetches: dict[tuple[str, str], float] = {}
+
+
+class _Moment:
+    """An instant whose age counts the time a computer slept as well."""
+
+    def __init__(self) -> None:
+        self.monotonic, self.wall = time.monotonic(), time.time()
+
+    def age(self) -> float:
+        return max(time.monotonic() - self.monotonic, abs(time.time() - self.wall))
+
+
+# A new chat's branch may start from a base this old, so that a fetch made
+# while its message was typed still counts when it is sent.
+CHAT_BASE_MAX_AGE_SECONDS = 60
+# When each fetch that succeeded was started, by (repository, origin URL,
+# branch): a changed origin never answers with the old one's fetch. In memory
+# only. Access for a key is serialized by that repository's worktree lock.
+_recent_fetches: dict[tuple[str, str, str], _Moment] = {}
+# The default branch origin last named, and when it was asked.
+_origin_defaults: dict[tuple[str, str], tuple[str, _Moment]] = {}
+_origin_default_locks: dict[str, threading.Lock] = {}
+_origin_default_guard = threading.Lock()
 
 
 @lru_cache(maxsize=32)
@@ -33,11 +55,39 @@ def _log_legacy_fetch() -> None:
     logger.warning("Git older than 2.29: checkout fetch uses compatible flags and may update FETCH_HEAD")
 
 
-def fetch_base(path: str, branch: str | None = None, *,
-               timeout: float | None = None) -> tuple[str, bool]:
+def _origin_url(path: str) -> str:
+    # Used only as a key; it may hold credentials, so never log it.
+    found = git_service._run_git(path, ["config", "--get", "remote.origin.url"], timeout=5)
+    return found.stdout.strip() if found.returncode == 0 else ""
+
+
+def origin_default_lock(path: str) -> threading.Lock:
+    """One question to origin about its default branch per repository at a time,
+    so a send waits for the lookup its composer already started."""
+    root = str(_common_git_dir(path))
+    with _origin_default_guard:
+        return _origin_default_locks.setdefault(root, threading.Lock())
+
+
+def recent_origin_default(path: str, max_age: float) -> str | None:
+    known = _origin_defaults.get((str(_common_git_dir(path)), _origin_url(path)))
+    return known[0] if known and known[1].age() < max_age else None
+
+
+def remember_origin_default(path: str, branch: str, asked: _Moment) -> None:
+    root = str(_common_git_dir(path))
+    for key in [key for key in _origin_defaults if key[0] == root]:
+        _origin_defaults.pop(key, None)
+    _origin_defaults[(root, _origin_url(path))] = (branch, asked)
+
+
+def fetch_base(path: str, branch: str | None = None, *, timeout: float | None = None,
+               max_age: float = FETCH_COALESCE_SECONDS, quiet: bool = False) -> tuple[str, bool]:
     """Fetch only the requested/default origin branch, with bounded tree cleanup.
 
-    Successful fetches coalesce for ten seconds under the repository lock. The
+    A successful fetch started within ``max_age`` seconds (ten unless the caller
+    accepts more) counts, under the repository lock. ``quiet`` is for fetches
+    nobody waits for: being offline is then not worth a warning. The
     old relative git-common-dir form also works before Git 2.31. Never expose
     credential-helper output in logs or fallback receipts.
     """
@@ -48,8 +98,9 @@ def fetch_base(path: str, branch: str | None = None, *,
             raise ValueError("Git common directory unavailable")
         root = str((Path(path) / common.stdout.strip()).resolve().parent)
         with repo_worktree_lock(root):
-            key = (root, branch)
-            if time.monotonic() - _recent_fetches.get(key, float("-inf")) < FETCH_COALESCE_SECONDS:
+            key = (root, _origin_url(path), branch)
+            started = _Moment()
+            if key in _recent_fetches and _recent_fetches[key].age() < max_age:
                 return branch, True
             flags = ["--no-tags"]
             if _git_version(root) >= (2, 29):
@@ -64,16 +115,17 @@ def fetch_base(path: str, branch: str | None = None, *,
                 timeout=FETCH_TIMEOUT if timeout is None else timeout,
             )
             if result.returncode == 0:
-                now = time.monotonic()
                 for expired, stamp in list(_recent_fetches.items()):
-                    if now - stamp >= FETCH_COALESCE_SECONDS:
+                    if stamp.age() >= CHAT_BASE_MAX_AGE_SECONDS:
                         _recent_fetches.pop(expired, None)
-                _recent_fetches[key] = now
+                # From its start: what origin got later is not in it.
+                _recent_fetches[key] = started
                 logger.debug("Fetched checkout base origin/%s", branch)
                 return branch, True
     except (subprocess.SubprocessError, OSError, ValueError):
         pass
-    logger.warning("Checkout base fetch failed or timed out; using existing refs")
+    logger.log(logging.DEBUG if quiet else logging.WARNING,
+               "Checkout base fetch failed or timed out; using existing refs")
     return branch, False
 
 

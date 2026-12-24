@@ -33,6 +33,7 @@ Reuses ``git_service`` and ``worktree_manager._sanitize_branch_name`` by import.
 from __future__ import annotations
 
 from contextlib import nullcontext
+import contextvars
 import json
 import logging
 import ntpath
@@ -43,6 +44,7 @@ import stat
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -55,6 +57,7 @@ from app.core.git_worktree_ops import (
     BaseBranchUnavailableError,
     FreshIndex,
     WorktreeAddError,
+    _wait_for_lock,
     repo_worktree_lock,
     worktree_error_detail,
 )
@@ -405,6 +408,7 @@ def _fork_default(base_dir: str) -> Tuple[Optional[str], bool]:
         # chat for the full fetch deadline before the fetch itself times out.
         learned = _learn_origin_default(
             base_dir, ls_remote_timeout=ORIGIN_HEAD_REVALIDATE_TIMEOUT if confirmed else None,
+            guess=confirmed,
         )
         if learned:
             return learned, True
@@ -465,19 +469,68 @@ def revalidate_origin_head(base_dir: str) -> None:
     _git_cache.invalidate(f"default_branch:{base_dir}")
 
 
-def _learn_origin_default(base_dir: str, *, ls_remote_timeout: Optional[float] = None) -> Optional[str]:
-    """Ask origin for its HEAD branch, fetch it and record ``origin/HEAD``."""
+def _learn_origin_default(
+    base_dir: str, *, ls_remote_timeout: Optional[float] = None, guess: Optional[str] = None,
+    fetch_timeout: Optional[float] = None, max_age: Optional[float] = None, quiet: bool = False,
+) -> Optional[str]:
+    """Ask origin for its HEAD branch, fetch it and record ``origin/HEAD``.
+
+    ``guess`` (the recorded default) is fetched while origin answers: it is
+    right unless the default was renamed. An answer up to ``max_age`` seconds
+    old counts, whoever asked; a question already on its way is waited for.
+    """
+    from app.core import git_fork_base as fork_base
+
+    lock = fork_base.origin_default_lock(base_dir)
+    fetch_timeout = fetch_timeout or fork_base.CHAT_FETCH_TIMEOUT
+    max_age = fork_base.CHAT_BASE_MAX_AGE_SECONDS if max_age is None else max_age
+    _wait_for_lock(lambda: lock.acquire(blocking=False), blocking=True,
+                   deadline=time.monotonic() + 2 * fork_base.CHAT_FETCH_TIMEOUT)
+    try:
+        known = fork_base.recent_origin_default(base_dir, max_age)
+        if known:
+            # Fetches again if only the name is recent enough.
+            if fork_base.fetch_base(base_dir, known, timeout=fetch_timeout, max_age=max_age, quiet=quiet)[1]:
+                return known
+        return _ask_origin_default(
+            base_dir, ls_remote_timeout or fork_base.CHAT_FETCH_TIMEOUT, guess, fetch_timeout, max_age, quiet)
+    finally:
+        lock.release()
+
+
+def _ask_origin_default(
+    base_dir: str, ls_remote_timeout: float, guess: Optional[str], fetch_timeout: float,
+    max_age: float, quiet: bool,
+) -> Optional[str]:
     from app.core import checkout_transfer
     from app.core.git_cache import _git_cache
-    from app.core.git_fork_base import CHAT_FETCH_TIMEOUT, fetch_base
+    from app.core.git_fork_base import _Moment, fetch_base, remember_origin_default
 
-    branch = _origin_head_branch(base_dir, ls_remote_timeout or CHAT_FETCH_TIMEOUT)
+    asked = _Moment()
+    answer: List[Optional[str]] = [None]
+
+    def ask() -> None:
+        answer[0] = _origin_head_branch(base_dir, ls_remote_timeout)
+
+    if guess:
+        asking = threading.Thread(target=contextvars.copy_context().run, args=(ask,),
+                                  name="origin-default", daemon=True)
+        asking.start()
+        try:
+            fetch_base(base_dir, guess, timeout=fetch_timeout, max_age=max_age, quiet=True)
+        finally:
+            asking.join()
+    else:
+        ask()
+    branch = answer[0]
     if not branch:
         return None
     # Once origin has named its default, that is the base even if fetching it
     # fails; the caller reports an unavailable base rather than substitute a
-    # local master. fetch_base keeps FETCH_HEAD and coalesces the next fetch.
-    _, fetched = fetch_base(base_dir, branch, timeout=CHAT_FETCH_TIMEOUT)
+    # local master. fetch_base keeps FETCH_HEAD and reuses the fetch above.
+    _, fetched = fetch_base(base_dir, branch, timeout=fetch_timeout, max_age=max_age, quiet=quiet)
+    if fetched:
+        remember_origin_default(base_dir, branch, asked)
     tracking = f"refs/remotes/origin/{branch}"
     if fetched and git_service._run_git(
             base_dir, ["rev-parse", "--verify", "--quiet", tracking], timeout=5).returncode == 0:
@@ -487,6 +540,40 @@ def _learn_origin_default(base_dir: str, *, ls_remote_timeout: Optional[float] =
             pass  # Only a cache of origin's answer; the branch is still right.
         _git_cache.invalidate(f"default_branch:{base_dir}")
     return branch
+
+
+# Nobody waits for the early fetch, so it gives up soon; and it is not
+# repeated while the last one leaves a sender this much of its minute.
+EARLY_FETCH_TIMEOUT = 15
+EARLY_FETCH_MAX_AGE = 30
+
+
+def refresh_new_branch_base(project_v2_row: Dict[str, Any], base_branch: Optional[str] = None) -> bool:
+    """Fetch what a new branch will fork from, before it is asked for.
+
+    Called when someone starts writing a chat that will get a new branch. Never
+    clones, creates a branch or touches a working tree. Returns whether the
+    base is fresh; False (offline, no repository here) needs no handling, as
+    creating the branch does its own fetch.
+    """
+    from app.core.git_fork_base import fetch_base
+
+    rows = checkouts_db.list_checkouts_with_legacy_fallback(
+        project_v2_row["id"], settings.effective_instance_id)
+    path = next((resolved for row in rows if row.get("path")
+                 and _dir_is_worktree(resolved := _resolve_checkout_path(row["path"]))), None)
+    if not path or not git_service.has_origin(path):
+        return False
+    if not base_branch:
+        return bool(_learn_origin_default(
+            path, guess=git_service.known_default_branch(path, confirmed=True),
+            ls_remote_timeout=EARLY_FETCH_TIMEOUT, fetch_timeout=EARLY_FETCH_TIMEOUT,
+            max_age=EARLY_FETCH_MAX_AGE, quiet=True))
+    if base_branch.startswith("-") or git_service._run_git(
+            path, ["check-ref-format", "--branch", base_branch], timeout=5).returncode:
+        return False
+    return fetch_base(path, base_branch, timeout=EARLY_FETCH_TIMEOUT,
+                      max_age=EARLY_FETCH_MAX_AGE, quiet=True)[1]
 
 
 def _branch_plan(
@@ -514,14 +601,15 @@ def _branch_plan(
           fabricating an empty branch off the base HEAD (the pre-fix bug).
     """
     if create_new_branch:
-        from app.core.git_fork_base import CHAT_FETCH_TIMEOUT, fetch_base
+        from app.core.git_fork_base import CHAT_BASE_MAX_AGE_SECONDS, CHAT_FETCH_TIMEOUT, fetch_base
 
         named_by_origin = False
         if base_branch:
             target = base_branch
         else:
             target, named_by_origin = _fork_default(base_dir)
-        fetched_branch, fetched = fetch_base(base_dir, target, timeout=CHAT_FETCH_TIMEOUT)
+        fetched_branch, fetched = fetch_base(
+            base_dir, target, timeout=CHAT_FETCH_TIMEOUT, max_age=CHAT_BASE_MAX_AGE_SECONDS)
         if base_branch == "main" and not fetched and not _ref_exists(base_dir, "main"):
             # Older composers (and saved drafts) send ``main`` when nothing was
             # picked. If the repository has no main, use its real default
@@ -530,7 +618,8 @@ def _branch_plan(
             logger.info("checkout_manager: legacy base 'main' not found; using the default branch")
             base_branch = None
             target, named_by_origin = _fork_default(base_dir)
-            fetched_branch, fetched = fetch_base(base_dir, target, timeout=CHAT_FETCH_TIMEOUT)
+            fetched_branch, fetched = fetch_base(
+                base_dir, target, timeout=CHAT_FETCH_TIMEOUT, max_age=CHAT_BASE_MAX_AGE_SECONDS)
         if base_branch or fetched:
             return True, base_branch or fetched_branch
         # Offline, prefer the same default branch if either cached ref exists;

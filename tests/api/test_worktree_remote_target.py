@@ -573,3 +573,37 @@ async def test_remote_existing_branch_intent_still_shares_the_branch(project):
     assert by_session[None]["params"] == {
         "branch": "feat/x", "base_branch": "main", "create_new_branch": False,
     }
+
+
+async def test_early_base_fetch_checks_access_like_the_create(project, monkeypatch):
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(swt, "get_api_user_from_request", lambda req: {"id": "u1", "project_id": "elsewhere"})
+    monkeypatch.setattr("app.network.git.refresh_base", MagicMock(side_effect=AssertionError("fetched")))
+    with pytest.raises(HTTPException) as exc:
+        await swt.refresh_new_branch_base(
+            MagicMock(), swt.NewBranchBase(project_v2_id=project["pv2"]["id"]), token="tok")
+    assert exc.value.status_code == 403
+
+
+async def test_early_base_fetch_runs_once_at_a_time(project, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(swt, "get_api_user_from_request", lambda req: None)
+    calls, release = [], asyncio.Event()
+
+    async def refresh(*args):
+        calls.append(args)
+        await release.wait()
+        return True
+
+    monkeypatch.setattr("app.network.git.refresh_base", refresh)
+    body = swt.NewBranchBase(project_v2_id=project["pv2"]["id"], base_branch=" ")
+    first = asyncio.create_task(swt.refresh_new_branch_base(MagicMock(), body, token="tok"))
+    while not calls:
+        await asyncio.sleep(0)
+    assert await swt.refresh_new_branch_base(MagicMock(), body, token="tok") == {"fresh": False}
+    release.set()
+    assert await first == {"fresh": True}
+    assert calls == [(ME, project["pv2"]["id"], None)]
+    assert await swt.refresh_new_branch_base(MagicMock(), body, token="tok") == {"fresh": True}

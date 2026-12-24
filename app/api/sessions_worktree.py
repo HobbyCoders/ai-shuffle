@@ -875,6 +875,47 @@ async def opening_receipt(request: Request, body: OpeningReceipt, token: str = D
     return {"session_id": session_id}
 
 
+class NewBranchBase(BaseModel):
+    project_id: Optional[str] = None
+    project_v2_id: Optional[str] = None
+    base_branch: Optional[str] = Field(default=None, max_length=255)
+    target_instance_id: Optional[str] = None
+
+
+_base_refreshes: set[tuple[str, str, str]] = set()
+
+
+@worktree_router.post("/with-worktree/base")
+async def refresh_new_branch_base(
+    request: Request, body: NewBranchBase, token: str = Depends(require_auth),
+):
+    """Fetch the base of the new branch a chat being written will get.
+
+    The composer calls it when writing starts, so that sending need not wait
+    for the network. Always answers 200: ``fresh`` is false when the worker or
+    the repository's origin can't be reached, and creating the branch then
+    does its own fetch.
+    """
+    from app.core.config import settings
+    from app.network import git as network_git
+
+    access = await run_sync(
+        require_origin_access, api_user=get_api_user_from_request(request),
+        project_id=body.project_id, project_v2_id=body.project_v2_id)
+    project = access["project_v2"]
+    if not project:
+        return {"fresh": False}
+    base = (body.base_branch or "").strip()
+    key = (project["id"], (body.target_instance_id or "").strip() or settings.effective_instance_id, base)
+    if key in _base_refreshes:
+        return {"fresh": False}  # On its way already; the send joins it.
+    _base_refreshes.add(key)
+    try:
+        return {"fresh": await network_git.refresh_base(key[1], project["id"], base or None)}
+    finally:
+        _base_refreshes.discard(key)
+
+
 @worktree_router.post("/with-worktree", response_model=WorktreeSessionResponse)
 async def create_session_with_worktree(
     request: Request,

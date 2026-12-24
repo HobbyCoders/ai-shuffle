@@ -202,3 +202,27 @@ def test_owner_marker_from_a_failed_attempt_does_not_admit_another_chats_checkou
             options = build_options(sid)
             pytest.fail(f"turn resolved to {options.cwd} (chat-2's checkout: {chat2_cwd})")
     assert "will not use another chat's checkout" in str(refused.value)
+
+
+def test_early_base_fetch_runs_on_the_worker_that_will_create_the_branch(pair, tmp_path):
+    from app.network import git as network_git
+
+    a, b, a_project, b_project, _ = pair
+    repo, origin = b_project["path"], tmp_path / "origin.git"
+    git(tmp_path, "clone", "-q", "--bare", str(repo), str(origin))
+    git(repo, "remote", "add", "origin", str(origin))
+
+    def ask(base):
+        with a.active():
+            store.touch_member(b.device_id, endpoints=["http://peer.local:8000"])
+            transport.note_contact(b.device_id)
+            return asyncio.run(network_git.refresh_base(b.device_id, a_project["pv2"]["id"], base))
+
+    assert ask("main") is True
+    assert git(repo, "rev-parse", "origin/main") == git(origin, "rev-parse", "main")
+    with b.active():
+        assert git_ops_db.list_ops_for_runner(LEGACY_B, "refresh_base") == []
+    # A base origin lacks, and a worker too old to know the operation: no error.
+    assert ask("no-such-branch") is False
+    with patch.object(network_git, "handle_op", side_effect=ValueError("Unsupported remote Git operation")):
+        assert ask("main") is False

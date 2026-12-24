@@ -1129,3 +1129,13 @@ curl -X POST http://localhost:8000/api/v1/sessions/with-worktree \
     "base_branch": "main"
   }'
 ```
+
+A new branch starts from its base as `origin` has it, fetched at most a minute earlier. When `origin` can't be reached, it starts from the last copy fetched.
+
+### POST /api/v1/sessions/with-worktree/base
+
+Fetch the base of a new branch ahead of time, so that creating the session need not wait for the network. The app calls it while a first message is being written. It creates nothing, and calling it is optional.
+
+**Auth:** Required
+
+Body: `project_id` or `project_v2_id` (not both), and optionally `base_branch` (default: the repository's default branch) and `target_instance_id`, with the values the session will be created with. Returns `{"fresh": true}`, or `{"fresh": false}` when the device or `origin` can't be reached or the same fetch is already running.

@@ -393,3 +393,117 @@ def test_unreachable_origin_uses_the_recorded_default(trunk_repo):
     path = checkout_manager.ensure_checkout(r["project"], "chore/chat-offline-recorded", base_branch=None,
                                             create_new_branch=True, provision_runtime=False)
     assert path and git(path, "rev-parse", "HEAD") == r["tip"]
+
+
+def _origin_calls(monkeypatch):
+    """Commands that reach origin, in order."""
+    from app.core import checkout_transfer
+    calls, run = [], checkout_transfer._run
+
+    def counted(cwd, *args, **kwargs):
+        if args[0] in ("ls-remote", "fetch"):
+            calls.append(args[0])
+        return run(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(checkout_transfer, "_run", counted)
+    return calls
+
+
+def _new_chat(r, name, **kwargs):
+    path = checkout_manager.ensure_checkout(r["project"], f"chore/chat-{name}", create_new_branch=True,
+                                            provision_runtime=False, **kwargs)
+    return git(path, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("base", [None, "trunk"])
+def test_a_base_fetched_while_writing_counts_for_a_minute(trunk_repo, monkeypatch, base):
+    from app.core import git_fork_base
+    r = trunk_repo
+    calls = _origin_calls(monkeypatch)
+    assert checkout_manager.refresh_new_branch_base(r["project"], base) is True
+    asked = list(calls)
+    assert asked.count("fetch") == 1
+
+    seed = clone(r["origin"], r["base"].parent / "later-seed")
+    later = commit_and_push(seed, "later.txt")
+    assert _new_chat(r, "in-time", base_branch=base) == r["tip"]
+    assert calls == asked, "the send must not wait for origin again"
+
+    # A minute later, also when the computer slept through it (only the wall
+    # clock moved), the branch gets what origin has now.
+    wall = git_fork_base.time.time
+    monkeypatch.setattr(git_fork_base.time, "time", lambda: wall() + 61)
+    assert _new_chat(r, "too-late", base_branch=base) == later
+
+
+def test_origin_is_asked_for_its_default_while_the_recorded_one_is_fetched(trunk_repo, monkeypatch):
+    """Both commands must be under way at once, or this times out."""
+    import threading
+    from app.core import checkout_transfer
+    both, run = threading.Barrier(2, timeout=20), checkout_transfer._run
+
+    def together(cwd, *args, **kwargs):
+        if args[0] in ("ls-remote", "fetch"):
+            both.wait()
+        return run(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(checkout_transfer, "_run", together)
+    assert _new_chat(trunk_repo, "together") == trunk_repo["tip"]
+
+
+def test_a_renamed_default_wins_over_the_guess(trunk_repo):
+    r = trunk_repo
+    seed = clone(r["origin"], r["base"].parent / "rename-seed")
+    git(seed, "checkout", "-q", "-b", "next")
+    tip = commit(seed, "next.txt", "next\n")
+    git(seed, "push", "-q", "origin", "next")
+    git(r["origin"], "symbolic-ref", "HEAD", "refs/heads/next")
+    assert _new_chat(r, "renamed") == tip
+
+
+def test_a_changed_origin_is_not_answered_from_the_old_ones_fetch(trunk_repo):
+    r = trunk_repo
+    assert checkout_manager.refresh_new_branch_base(r["project"]) is True
+    other = r["base"].parent / "other-origin.git"
+    git(r["base"].parent, "clone", "-q", "--bare", str(r["origin"]), str(other))
+    seed = clone(other, r["base"].parent / "other-seed")
+    tip = commit_and_push(seed, "other.txt")
+    git(r["base"], "remote", "set-url", "origin", str(other))
+    assert _new_chat(r, "other-origin") == tip
+
+
+def test_early_fetch_is_silent_offline_and_never_clones(trunk_repo, tmp_path, caplog):
+    r = trunk_repo
+    git(r["base"], "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    caplog.set_level("INFO")
+    assert checkout_manager.refresh_new_branch_base(r["project"]) is False
+    assert checkout_manager.refresh_new_branch_base(r["project"], "trunk") is False
+    assert checkout_manager.refresh_new_branch_base(r["project"], "--upload-pack=x") is False
+    unknown = projects_v2.upsert_project("local:nowhere", name="Nowhere")
+    assert checkout_manager.refresh_new_branch_base(unknown) is False
+    assert not [record for record in caplog.records if record.name.startswith("app.core")]
+    # And the send still starts from what is cached here.
+    assert _new_chat(r, "still-offline") == r["tip"]
+
+
+def test_a_send_joins_the_fetch_its_composer_started(trunk_repo, monkeypatch):
+    import threading
+    from app.core import checkout_transfer
+    r = trunk_repo
+    calls, started, go, run = [], threading.Event(), threading.Event(), checkout_transfer._run
+
+    def slow(cwd, *args, **kwargs):
+        if args[0] in ("ls-remote", "fetch"):
+            calls.append(args[0])
+            started.set()
+            assert go.wait(20)
+        return run(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(checkout_transfer, "_run", slow)
+    early = threading.Thread(target=checkout_manager.refresh_new_branch_base, args=(r["project"],))
+    early.start()
+    assert started.wait(20)
+    threading.Timer(.3, go.set).start()
+    assert _new_chat(r, "joined") == r["tip"]
+    early.join(20)
+    assert sorted(calls) == ["fetch", "ls-remote"]
