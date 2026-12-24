@@ -37,7 +37,7 @@
 	import { attachComposerDictation, detachComposerDictation, startComposerDictation } from '$lib/services/composerDictation';
 	import { clearError as clearSttError } from '$lib/services/globalStt';
 	import { flushPendingDraft, holdPendingDraft, readDraft, releasePendingDraft, writeDraft } from '$lib/stores/session/draft-persistence';
-	import { appendToChatDraft, sentRowIdsOnScreen, takeUnfinishedRestores } from '$lib/stores/session/restored-draft';
+	import { appendToChatDraft, hasUnfinishedRestores, sentRowIdsOnScreen, takeUnfinishedRestores } from '$lib/stores/session/restored-draft';
 	import type { JSONContent } from '@tiptap/core';
 	import { rewoundWordsKeptApart } from '$lib/stores/session/rewound-words';
 	import { trackSend } from '$lib/stores/session/message-sender';
@@ -569,10 +569,16 @@
 	// right now is left to that restore.
 	let unfinishedRestoresCheckedFor: string | null = null;
 	$effect(() => {
-		const { sessionId, messages, isLoadingSession, isRestoringSession, error, wsReconnectRequired, historyStall } = $activeSession;
+		const { sessionId, messages, isLoadingSession, isRestoringSession, error, wsReconnectRequired, historyStall, olderHistory } = $activeSession;
 		if (sessionId === unfinishedRestoresCheckedFor) return;
 		unfinishedRestoresCheckedFor = null;
 		if (!sessionId || !editorRef || !ownsComposer() || isLoadingSession || isRestoringSession || error || wsReconnectRequired || historyStall) return;
+		// A long chat opens without its older rows, so a row missing here may still
+		// be in the chat. Only the whole history can say it is gone.
+		if (olderHistory && hasUnfinishedRestores(sessionId)) {
+			void activeSession.loadFullHistory();
+			return;
+		}
 		unfinishedRestoresCheckedFor = sessionId;
 		// What the owner had in the composer before anything is recovered: a
 		// rewind's words stay apart from words typed since its confirm (#1083).
@@ -629,6 +635,8 @@
 	/** Step through earlier prompts; true when the key was used. */
 	function recallPrompt(direction: 'up' | 'down'): boolean {
 		const history = promptHistory(get(activeSession).messages);
+		// Older prompts join the end of this newest-first list, so the cursor holds.
+		if (get(activeSession).olderHistory && composerIsEmpty()) void activeSession.loadFullHistory();
 		const step = recall.step(direction, history, composerIsEmpty());
 		if (!step) return false;
 		if (step.text) editorRef?.setPlainText(step.text);

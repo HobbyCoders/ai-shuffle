@@ -11,7 +11,7 @@
 	 *  and the transcript jumps to it once the finger rests on it or lifts. */
 	import type { UserTurnNavigationItem } from '$lib/utils/transcript-navigation';
 	import { resolveTurnNavigationIndex } from '$lib/utils/transcript-navigation';
-	import { tick as nextTick } from 'svelte';
+	import { tick as nextTick, untrack } from 'svelte';
 
 	interface Props {
 		items: UserTurnNavigationItem[];
@@ -20,9 +20,13 @@
 		/** Turns waiting on the reader (spec §5 "Needs you"): their ticks
 		 *  carry the amber dot the sidebar's Needs-you rows use. */
 		needsYouIds?: readonly string[];
+		/** A long chat opens on its newest turns: earlier ones are not in `items`. */
+		olderTurns?: 'available' | 'loading' | null;
+		/** Load them, then go to the turn before the first one here (or the chat's first). */
+		onOlder?: (first: boolean) => Promise<void>;
 	}
 
-	let { items, currentIndex, onSelect, needsYouIds = [] }: Props = $props();
+	let { items, currentIndex, onSelect, needsYouIds = [], olderTurns = null, onOlder }: Props = $props();
 	let focused = $state(false);
 	let hoveredIndex = $state<number | null>(null);
 	// Roving tab stop: one tick is in the Tab order (the focused one, else the
@@ -404,7 +408,29 @@
 		};
 	});
 
+	/** Past the first tick, in a chat whose earlier turns are not here yet. */
+	async function selectOlder(first: boolean, keyboard: boolean) {
+		await onOlder?.(first);
+		// The control is gone and the ticks are new: put keyboard focus on the turn reached.
+		if (!keyboard) return;
+		await nextTick();
+		tickAt(resolvedIndex)?.focus({ preventScroll: true });
+	}
+
+	// Older turns arriving under a finger renumber every tick: end that scrub.
+	let firstId: string | undefined;
+	$effect(() => {
+		const id = items[0]?.id;
+		if (firstId !== undefined && id !== firstId) untrack(() => endScrub(false));
+		firstId = id;
+	});
+
 	function onKeydown(event: KeyboardEvent, index: number) {
+		if (olderTurns && (event.key === 'Home' || (event.key === 'ArrowUp' && index === 0))) {
+			event.preventDefault();
+			void selectOlder(event.key === 'Home', true);
+			return;
+		}
 		let destination: number;
 		if (event.key === 'Home' || event.key === 'End') {
 			destination = event.key === 'Home' ? 0 : items.length - 1;
@@ -446,6 +472,18 @@
 	onpointerup={onRailPointerEnd}
 	onpointercancel={onRailPointerEnd}
 >
+	{#if olderTurns}
+		<button
+			type="button"
+			class="older-turns"
+			aria-label={olderTurns === 'loading' ? 'Loading earlier turns' : 'Earlier turns'}
+			title="Earlier turns"
+			aria-busy={olderTurns === 'loading'}
+			onclick={(event) => void selectOlder(false, event.detail === 0)}
+		>
+			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6" /></svg>
+		</button>
+	{/if}
 	<div
 		bind:this={rail}
 		class="turn-rail"
@@ -513,6 +551,30 @@
 		display: flex;
 		flex-direction: column;
 		pointer-events: auto;
+	}
+
+	/* The way to turns a long chat has not loaded yet; shows with the rail. */
+	.older-turns {
+		flex: none;
+		display: grid;
+		place-items: center;
+		width: 24px;
+		height: 24px;
+		color: var(--muted-foreground);
+		border-radius: var(--radius-sm, 6px);
+		opacity: 0;
+		transition: opacity 180ms ease, color 120ms ease;
+	}
+	.older-turns svg { width: 14px; height: 14px; }
+	.older-turns:hover { color: var(--foreground); }
+	.older-turns:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+	.older-turns[aria-busy='true'] { cursor: progress; }
+	.turn-nav:hover .older-turns,
+	.turn-nav.is-focused .older-turns,
+	.turn-nav.is-scrubbing .older-turns,
+	.turn-nav.is-scrolling .older-turns,
+	.turn-nav.needs-you .older-turns {
+		opacity: 1;
 	}
 
 	/* At rest the rail is invisible: it answers to the pointer, to the keyboard

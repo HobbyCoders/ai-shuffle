@@ -374,6 +374,12 @@ export interface ActiveSessionState {
 	 *  feed-controller; cleared by any hydration that confirms history, a
 	 *  restart and a session switch. */
 	historyStall?: 'timeout' | 'error' | null;
+	/** A long chat opened on its newest turns: 'available' while the earlier
+	 *  ones are not in `messages`, 'loading' while they are being read, null
+	 *  once the whole history is here. Whatever needs an earlier turn, or
+	 *  counts over the whole chat, awaits `feedController.loadFullHistory`
+	 *  first. Written only by feed-controller. */
+	olderHistory?: 'available' | 'loading' | null;
 }
 
 /** Minimal shape persisted to the backend.
@@ -489,6 +495,7 @@ function defaultState(): ActiveSessionState {
 		isRestoringSession: false,
 		isLoadingSession: false,
 		historyStall: null,
+		olderHistory: null,
 		isHydrationSlow: false,
 	};
 }
@@ -1707,6 +1714,9 @@ export const activeSession = {
 	clearWorktreeError: draftManager.clearWorktreeError,
 	catchUpTranscript: draftManager.catchUpTranscript,
 	reloadSession: draftManager.reloadSession,
+	/** Bring in the turns a long chat left out when it opened (`olderHistory`).
+	 *  True once the open chat's transcript is whole. */
+	loadFullHistory: () => feedController.loadFullHistory(_state.sessionId),
 	addSystemMessage: draftManager.addSystemMessage,
 
 	// ── Execution Mode & Worktree ───────────────────────────────────

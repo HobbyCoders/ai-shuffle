@@ -460,12 +460,13 @@ async function loadSelectionFromBackend(): Promise<{ selectedProfile: string; se
  */
 export function gateSnapshotPatch(
 	patch: Partial<ActiveSessionState>,
-	context: { feedOwnsUsage: boolean; currentTitle: string; currentTaskCount?: number }
+	context: { feedOwnsUsage: boolean; feedIsWindowed?: boolean; currentTitle: string; currentTaskCount?: number }
 ): Partial<ActiveSessionState> {
 	const gated: Partial<ActiveSessionState> = { ...patch };
 	if (context.feedOwnsUsage) {
 		delete gated.totalTokensIn;
-		delete gated.totalTokensOut;
+		// A feed that holds only the newest turns cannot sum the whole session.
+		if (!context.feedIsWindowed) delete gated.totalTokensOut;
 		delete gated.totalCacheCreationTokens;
 		delete gated.totalCacheReadTokens;
 		delete gated.contextUsed;
@@ -895,6 +896,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			optimisticStreaming: false,
 			isHydrationSlow: false,
 			historyStall: null,
+			olderHistory: null,
 			// LAST: on a cache hit this replaces messages / isStreaming / usage /
 			// the loading flags above with the cached session's own exact values.
 			// On a miss it is null and the reset stands unchanged.
@@ -1181,6 +1183,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			if (s.sessionId !== sessionId) return s;
 			const gated = gateSnapshotPatch(patch, {
 				feedOwnsUsage: feedController.hasAppliedUsage(sessionId),
+				feedIsWindowed: feedController.isWindowed?.(sessionId),
 				currentTitle: s.title,
 				currentTaskCount: (s.activeTasks ?? []).length,
 			});
@@ -1286,6 +1289,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			optimisticStreaming: false,
 			isHydrationSlow: false,
 			historyStall: null,
+			olderHistory: null,
 			fastAppliesTurnId: null,
 			// Words and attachments of sends withdrawn while this chat was not open.
 			pendingRestorePrompt: null, pendingRestoreUploadPaths: undefined, pendingRestoreUploadReferences: undefined,

@@ -11,7 +11,7 @@
 	// Whether each session was following the bottom (true) or the reader had
 	// scrolled up (false) when it was last on screen.
 	const autoScrollCache = new Map<string, boolean>();
-	const mountedRangeCache = new Map<string, { start: number; end: number; leadingGap?: number }>();
+	const mountedRangeCache = new Map<string, { start: number; end: number; leadingGap?: number; first?: string }>();
 	// Rewind can make a real reading offset depend on trailing room. Keep the
 	// layout identity, not a pixel height, so a remount computes its own reserve.
 	const rewindReadingCache = new Map<string, {
@@ -516,7 +516,11 @@
 	// Computed ONCE for the whole transcript by buildTranscriptModel (it already
 	// walks the array); this is the O(1) read. It used to be an O(N) scan run
 	// per rendered user row per streaming fold — see work-log.ts.
-	function userPromptOccurrence(messageIndex: number): number {
+	//
+	// Null while the chat's older turns are not here: a count that starts at the
+	// first loaded row names the wrong prompt. MessageActions loads them first.
+	function userPromptOccurrence(messageIndex: number): number | null {
+		if ($activeSession.olderHistory) return null;
 		return promptOccurrence[messageIndex] ?? 0;
 	}
 
@@ -868,6 +872,9 @@
 	const mountedStart = $derived(mountedRange.start);
 	const mountedEnd = $derived(mountedRange.end);
 	const visibleItems = $derived(displayItems.slice(mountedStart, mountedEnd));
+	/** Something is above the first mounted row: a row not mounted, or turns a
+	 *  long chat left out when it opened (`olderHistory`). */
+	const earlierShown = $derived(mountedStart > 0 || !!$activeSession.olderHistory);
 	/** The turn that ends the transcript, when it is on screen and drawn as
 	 *  runs. It keeps its height while it is last, and the turn's status line
 	 *  ("Working for 12s") is drawn in its action slot, where the running call's
@@ -888,6 +895,22 @@
 	let leadingGap = $state(0);
 	let earlierRowRef = $state<HTMLDivElement | null>(null);
 
+	function rememberMountedRange(sessionKey: string, range: { start: number; end: number; leadingGap?: number }) {
+		const first = displayItems[range.start];
+		mountedRangeCache.set(sessionKey, { ...range, first: first && displayItemKey(first) });
+		evictOldest(mountedRangeCache, SCROLL_CACHE_MAX);
+	}
+
+	/** The saved range, where its rows are now: older turns may have come in
+	 *  above them while this view was away. */
+	function savedMountedRange(sessionKey: string) {
+		const saved = mountedRangeCache.get(sessionKey);
+		const at = displayItems[saved?.start ?? -1];
+		if (!saved?.first || !at || displayItemKey(at) === saved.first) return saved;
+		const start = displayItems.findIndex((item) => displayItemKey(item) === saved.first);
+		return start < 0 ? saved : { ...saved, start, end: start + saved.end - saved.start };
+	}
+
 	function applyMountedRange(next: TranscriptRange, preserveAnchor = true, keepLeadingSpace = false, allowFollowerAppend = false) {
 		// Once the budget was reached, keep the clear affordance stable until
 		// the native selection ends, even if this reprice itself fits the window.
@@ -904,8 +927,7 @@
 			chatColumnRef?.querySelector<HTMLElement>(':scope > [data-transcript-key]')?.dataset.transcriptKey === displayItemKey(displayItems[next.start])) {
 			mountedRange = next;
 			if (windowSessionKey) {
-				mountedRangeCache.set(windowSessionKey, leadingGap ? { ...next, leadingGap } : next);
-				evictOldest(mountedRangeCache, SCROLL_CACHE_MAX);
+				rememberMountedRange(windowSessionKey, leadingGap ? { ...next, leadingGap } : next);
 			}
 			return;
 		}
@@ -923,15 +945,14 @@
 			if (retained && first) {
 				// The control starts in flow only on the first eviction. Its measured
 				// height (including responsive text) is not an estimated row height.
-				const control = mountedStart === 0 ? earlierRowRef.getBoundingClientRect().height
+				const control = !earlierShown ? earlierRowRef.getBoundingClientRect().height
 					+ (parseFloat(getComputedStyle(chatColumnRef).rowGap) || 0) : 0;
 				const gap = leadingGap + retained.getBoundingClientRect().top - first.getBoundingClientRect().top - control;
 				if (gap >= 0) {
 					leadingGap = gap;
 					mountedRange = next;
 					if (windowSessionKey) {
-						mountedRangeCache.set(windowSessionKey, { ...next, leadingGap: gap });
-						evictOldest(mountedRangeCache, SCROLL_CACHE_MAX);
+						rememberMountedRange(windowSessionKey, { ...next, leadingGap: gap });
 					}
 					return;
 				}
@@ -973,8 +994,7 @@
 		mountedRange = next;
 		leadingGap = 0;
 		if (windowSessionKey) {
-			mountedRangeCache.set(windowSessionKey, next);
-			evictOldest(mountedRangeCache, SCROLL_CACHE_MAX);
+			rememberMountedRange(windowSessionKey, next);
 		}
 		void tick().then(async () => {
 			if (version !== windowShiftVersion) return;
@@ -1007,7 +1027,7 @@
 						leadingGap = shortfall;
 						// Saved with the range so a chat switch-back restores the same
 						// geometry its cached scrollTop was measured against.
-						if (shiftSessionKey) mountedRangeCache.set(shiftSessionKey, { ...next, leadingGap: shortfall });
+						if (shiftSessionKey) rememberMountedRange(shiftSessionKey, { ...next, leadingGap: shortfall });
 						await tick();
 						if (version !== windowShiftVersion || container !== containerRef) return;
 						delta = -container.scrollTop - roundingError;
@@ -1062,12 +1082,31 @@
 		});
 	}
 
+	/** Bring in the turns this chat left out when it opened. True once they are
+	 *  in and the same chat is still on screen. */
+	async function bringOlderTurns(): Promise<boolean> {
+		const sessionId = $activeSession.sessionId;
+		if (!sessionId || sessionId !== $liveActiveSession.sessionId) return false;
+		if (!(await liveActiveSession.loadFullHistory())) return false;
+		await tick();
+		return !!containerRef && sessionId === $activeSession.sessionId;
+	}
+	/** Page up once the older turns are in, if the reader still waits at the top. */
+	function pageOlderOnceLoaded(page: () => void) {
+		if ($activeSession.olderHistory === 'loading') return;
+		void bringOlderTurns().then((loaded) => {
+			if (loaded && mountedStart > 0 && !windowShifting && !shouldAutoScroll &&
+				olderEdgeDistance(containerRef!.scrollTop) < 900) page();
+		});
+	}
 	function loadOlderItems() {
 		disengageAutoScroll();
+		if (mountedStart === 0) return pageOlderOnceLoaded(loadOlderItems);
 		applyMountedRange(transcriptWindow.loadOlder());
 	}
 	function loadOlderItemsAutomatically() {
 		disengageAutoScroll();
+		if (mountedStart === 0) return pageOlderOnceLoaded(loadOlderItemsAutomatically);
 		// Near-edge scrolls (including unmarked browser/layout scrolls) must not
 		// undo a reprice by evicting the dominant reply still in the viewport.
 		// The explicit earlier button above remains free to navigate away.
@@ -1083,14 +1122,46 @@
 		await tick();
 	}
 
+	/** What the last run of the effect below saw, to tell when turns were added
+	 *  in FRONT of the ones on screen. */
+	let seenItems: DisplayItem[] = [];
+	let seenWithoutOlder = false;
+	/** Set with that: the added rows are not new messages to follow. */
+	let olderTurnsArrived = false;
+
+	/** How many items now stand in front of the first mounted row. */
+	function itemsAddedInFront(before: DisplayItem[]): number {
+		for (let i = mountedStart; i < Math.min(mountedEnd, before.length); i++) {
+			const key = displayItemKey(before[i]);
+			const now = displayItems.findLastIndex((item) => displayItemKey(item) === key);
+			if (now >= 0) return now - i;
+		}
+		return 0;
+	}
+
 	$effect.pre(() => {
 		const sessionKey = $activeSession.sessionId ?? 'new';
-		const count = displayItems.length;
+		const items = displayItems;
+		const count = items.length;
 		const streaming = $activeSession.isStreaming;
+		const withoutOlder = !!$activeSession.olderHistory;
 		untrack(() => {
 			const isNewSession = sessionKey !== windowSessionKey;
+			const added = !isNewSession && seenWithoutOlder && !withoutOlder ? itemsAddedInFront(seenItems) : 0;
+			seenItems = items;
+			seenWithoutOlder = withoutOlder;
+			if (added > 0) {
+				// The older turns of a long chat came in above. The mounted rows are
+				// the same keyed DOM under new indices, so nothing on screen moves.
+				olderTurnsArrived = true;
+				mountedRange = transcriptWindow.prepend(added, count);
+				rememberMountedRange(sessionKey, leadingGap ? { ...mountedRange, leadingGap } : mountedRange);
+				const held = rewindReadingCache.get(sessionKey);
+				if (held) rewindReadingCache.set(sessionKey, { ...held, start: held.start + added, end: held.end + added });
+				if (!shouldAutoScroll || mountedRange.end === count) return;
+			}
 			if (isNewSession) { readingTranscriptKey = null; leadingGap = 0; }
-			const saved = isNewSession ? mountedRangeCache.get(sessionKey) : undefined;
+			const saved = isNewSession ? savedMountedRange(sessionKey) : undefined;
 			windowSessionKey = sessionKey;
 			transcriptWindow.onStreamingChange(streaming);
 			let next = transcriptWindow.setItemCount(count, {
@@ -1277,6 +1348,14 @@
 		};
 		if (needsNewestTickRoom) void tick().then(applyScroll);
 		else applyScroll();
+	}
+
+	/** The rail asked for a turn before the first one it shows. */
+	async function navigateToOlderTurn(first: boolean) {
+		const from = turnNavigationItems[0]?.id;
+		if (!(await bringOlderTurns())) return;
+		const index = turnNavigationItems.findIndex((item) => item.id === from);
+		await navigateToTurn(first ? 0 : Math.max(0, index - 1));
 	}
 
 	$effect(() => {
@@ -1986,7 +2065,7 @@
 			// anchor restoration or a rail jump.
 			if (!windowShifting && Date.now() >= manualNavigationReleaseUntil) {
 				const previousTop = lastScrollMetrics?.scrollTop ?? currentScrollTop;
-				if (currentScrollTop < previousTop && mountedStart > 0 && olderEdgeDistance(currentScrollTop) < 900) {
+				if (currentScrollTop < previousTop && earlierShown && olderEdgeDistance(currentScrollTop) < 900) {
 					loadOlderItemsAutomatically();
 				} else if (currentScrollTop > previousTop && mountedEnd < displayItems.length &&
 					containerRef.scrollHeight - currentScrollTop - containerRef.clientHeight < 900) {
@@ -2094,7 +2173,7 @@
 		if (isUserScrollUpGesture(e.deltaY, 0)) disengageAutoScroll();
 		// At the boundary the browser cannot emit another scroll event. This
 		// also covers a gesture arriving during the last programmatic frame.
-		if (e.deltaY < 0 && containerRef && olderEdgeDistance(containerRef.scrollTop) <= 1 && mountedStart > 0 && !windowShifting) loadOlderItemsAutomatically();
+		if (e.deltaY < 0 && containerRef && olderEdgeDistance(containerRef.scrollTop) <= 1 && earlierShown && !windowShifting) loadOlderItemsAutomatically();
 	}
 
 	// Touch: accumulate downward travel from the gesture's lowest clientY.
@@ -2110,7 +2189,7 @@
 		touchLastY = Math.min(touchLastY, y);
 		if (isUserScrollUpGesture(0, touchDeltaY)) {
 			disengageAutoScroll();
-			if (containerRef && olderEdgeDistance(containerRef.scrollTop) <= 1 && mountedStart > 0 && !windowShifting) loadOlderItemsAutomatically();
+			if (containerRef && olderEdgeDistance(containerRef.scrollTop) <= 1 && earlierShown && !windowShifting) loadOlderItemsAutomatically();
 			touchLastY = y;
 		}
 	}
@@ -2778,6 +2857,7 @@
 
 	// Track previous values to detect actual content changes (not just re-renders)
 	let prevMessagesLength = $state(0);
+	let prevNewestId: string | undefined;
 	let prevLastContent = $state('');
 	let prevLastMetadata = $state<string | null>(null);
 
@@ -2858,6 +2938,12 @@
 		const currentLength = $activeSession.messages.length;
 		const currentContent = lastMessageContent;
 		const currentMetadata = lastMessageMetadata;
+
+		// Older turns loaded above the ones on screen are not new messages.
+		const newestId = $activeSession.messages[currentLength - 1]?.id;
+		if (olderTurnsArrived && newestId === prevNewestId) prevMessagesLength = currentLength;
+		olderTurnsArrived = false;
+		prevNewestId = newestId;
 
 		// Only scroll if there's an actual change (new message, content update, or metadata added)
 		const hasNewMessage = currentLength !== prevMessagesLength;
@@ -3040,11 +3126,11 @@
 		>
 			<!-- Measure out of flow before the first eviction; expose the same paging
 			     control once older rows exist, without changing the retained origin. -->
-			<div class="earlier-row" class:earlier-measure={mountedStart === 0} bind:this={earlierRowRef}
-				inert={mountedStart === 0} aria-hidden={mountedStart === 0}
+			<div class="earlier-row" class:earlier-measure={!earlierShown} bind:this={earlierRowRef}
+				inert={!earlierShown} aria-hidden={!earlierShown}
 				style:margin-top={leadingGap ? `${leadingGap}px` : undefined}>
 				<button type="button" class="earlier-button" onclick={loadOlderItems}>
-					Show earlier messages
+					{mountedStart === 0 && $activeSession.olderHistory === 'loading' ? 'Loading earlier messages…' : 'Show earlier messages'}
 				</button>
 			</div>
 			{#each visibleItems as item, i (displayItemKey(item))}
@@ -3212,11 +3298,13 @@
 		</div>
 	{/if}
 
-	{#if turnNavigationItems.length >= 2}
+	{#if turnNavigationItems.length >= 2 || (turnNavigationItems.length && $activeSession.olderHistory)}
 		<TurnNavigator
 			items={turnNavigationItems}
 			currentIndex={currentTurnIndex}
 			onSelect={navigateToTurn}
+			olderTurns={$activeSession.olderHistory ?? null}
+			onOlder={navigateToOlderTurn}
 			needsYouIds={needsYouTurns}
 		/>
 	{/if}

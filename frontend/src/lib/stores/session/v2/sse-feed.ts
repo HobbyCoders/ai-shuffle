@@ -51,6 +51,12 @@ export interface SseFeedOptions {
 	 *  with a `reset` frame instead of serving events past a cursor that no longer
 	 *  means anything. */
 	epoch?: string | null;
+	/** Let a load from the start of a long log open at its newest turns
+	 *  (`tail=1`). The server then sends a `window_start` frame first. */
+	tail?: boolean;
+	/** A one-off history read next to the session's live feed: it neither
+	 *  closes that feed nor counts as it (see the single-feed invariant). */
+	background?: boolean;
 }
 
 export interface SseFeed {
@@ -189,7 +195,7 @@ export const REVIVE_COALESCE_MS = 1_000;
 export function createSseFeed(sessionId: string, options: SseFeedOptions): SseFeed {
 	// Idempotent per (device, session): a previous live feed for this session
 	// is closed before the new one opens.
-	liveFeeds.get(sessionId)?.stop();
+	if (!options.background) liveFeeds.get(sessionId)?.stop();
 
 	let running = true;
 	let lastReviveAt = 0;
@@ -343,7 +349,8 @@ export function createSseFeed(sessionId: string, options: SseFeedOptions): SseFe
 		const sentEpoch = from > 0 ? epoch : null;
 		const url =
 			`${apiBase()}/sessions/${encodeURIComponent(sessionId)}/events?from_seq=${from}` +
-			(sentEpoch ? `&epoch=${encodeURIComponent(sentEpoch)}` : '');
+			(sentEpoch ? `&epoch=${encodeURIComponent(sentEpoch)}` : '') +
+			(options.tail && from === 0 ? '&tail=1' : '');
 
 		try {
 			const res = await fetch(url, withAuth({
@@ -512,6 +519,6 @@ export function createSseFeed(sessionId: string, options: SseFeedOptions): SseFe
 			teardownReviveListeners();
 		},
 	};
-	liveFeeds.set(sessionId, feed);
+	if (!options.background) liveFeeds.set(sessionId, feed);
 	return feed;
 }

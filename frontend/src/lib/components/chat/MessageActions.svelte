@@ -77,10 +77,12 @@
 
 	let copied = $state(false);
 	let copiedTimer: ReturnType<typeof setTimeout> | null = null;
-	onDestroy(() => { if (copiedTimer) clearTimeout(copiedTimer); });
+	let destroyed = false;
+	onDestroy(() => { destroyed = true; if (copiedTimer) clearTimeout(copiedTimer); });
 	let copyError = $state('');
 	let showRewindDialog = $state(false);
 	let isRewinding = $state(false);
+	let loadingHistory = $state(false);
 	// A restored not-sent row leaves on its own feed event; until then a second
 	// click would hand the same words to the composer again.
 	let restored = $state(false);
@@ -185,7 +187,18 @@
 		rewindCancelled = false;
 		showRewindDialog = true;
 		rewindError = null;
+		if (needsWholeChat()) void activeSession.loadFullHistory();
 		return true;
+	}
+
+	/**
+	 * Without a uuid the prompt is found by which of the chat's identical prompts
+	 * it is. A long chat opens on its newest turns, and a count over those names
+	 * an EARLIER prompt, so that path waits for the whole chat.
+	 */
+	function needsWholeChat(): boolean {
+		const open = get(activeSession);
+		return !messageUuid && !notSentMessageId && messageRole === 'user' && open.sessionId === sessionId && !!open.olderHistory;
 	}
 
 	// A row whose chat has left the screen never calls its callback: the parent
@@ -226,7 +239,20 @@
 
 	async function handleRewindConfirm() {
 		// One rewind per confirm: a second press while it runs is ignored.
-		if (isRewinding || !sessionId || !rewindEligible || !canAct()) return;
+		if (isRewinding || loadingHistory || !sessionId || !rewindEligible || !canAct()) return;
+		if (needsWholeChat()) {
+			const asked = { sessionId, rowId };
+			loadingHistory = true;
+			rewindError = null;
+			await activeSession.loadFullHistory();
+			await tick(); // this row's count over the whole chat
+			loadingHistory = false;
+			if (destroyed || !showRewindDialog || sessionId !== asked.sessionId || !rewindEligible || !canAct()) return;
+			if (needsWholeChat() || rowId !== asked.rowId) {
+				rewindError = "Couldn't load the whole chat, so nothing was rewound. Try again.";
+				return;
+			}
+		}
 
 		// Rewind prefers the message's JSONL entry uuid — the exact, unambiguous
 		// truncation target. Live v2 `message.user` events carry NO uuid, so a
@@ -654,9 +680,9 @@
 					data-rewind-confirm
 					class="px-3 py-1.5 text-sm rounded-sm bg-destructive text-destructive-foreground hover:bg-destructive/90 transition-colors aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
 					onclick={handleRewindConfirm}
-					aria-disabled={isRewinding || undefined}
+					aria-disabled={isRewinding || loadingHistory || undefined}
 				>
-					{isRewinding ? 'Rewinding…' : 'Rewind'}
+					{isRewinding ? 'Rewinding…' : loadingHistory ? 'Loading chat…' : 'Rewind'}
 				</button>
 			</div>
 		</div>

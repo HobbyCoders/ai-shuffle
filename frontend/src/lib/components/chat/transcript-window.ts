@@ -280,6 +280,14 @@ export function createTranscriptWindow({ cap = TRANSCRIPT_WINDOW_CAP, step = 30,
 			if (hidden && count >= range.end) return range;
 			return followsTail ? endingAt(count) : reprice(countChanged);
 		},
+		/** `added` items arrived in FRONT of the ones here (a long chat's older
+		 *  turns): keep exactly the same rows mounted, under their new indices. */
+		prepend(added: number, next: number): TranscriptRange {
+			count = next;
+			range = { start: range.start + added, end: range.end + added };
+			if (jumpPair) jumpPair = range;
+			return range;
+		},
 		extendOlder,
 		loadOlder: extendOlder,
 		extendNewer(): TranscriptRange {
