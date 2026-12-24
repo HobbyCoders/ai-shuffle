@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Optional, Dict, Any, Callable, Awaitable
 from app.core.agent_types import AgentOptions
 
 from app.core.provider.types import mcp_servers_equivalent
+from app.core.session_context import set_current_session_id
 
 if TYPE_CHECKING:
     from app.core.provider.harness_adapter import HarnessAdapter
@@ -332,7 +333,18 @@ async def retire_if_replaced(pool: Any, session_id: str) -> None:
     would drop the whole turn's writes without a word, so the gate builds a new
     one instead. A client mid-turn is left to finish, and a failed check keeps
     the client: this must not be what fails a turn.
+
+    Last, wait for a client of this chat that is still closing after an
+    eviction: two CLIs must never write one transcript. Nothing may suspend
+    between that wait and the caller's ``pool.get``.
     """
+    await _retire_replaced(pool, session_id)
+    wait_closed = getattr(pool, "wait_closed", None)
+    if inspect.iscoroutinefunction(wait_closed):
+        await wait_closed(session_id)
+
+
+async def _retire_replaced(pool: Any, session_id: str) -> None:
     state = pool.get(session_id)
     if state is None or state.is_streaming:
         return
@@ -711,6 +723,52 @@ async def reap_closed_subprocess(pid: Optional[int], descendants: Optional[list]
         return 0
 
 
+def _start_time(pid: Optional[int]) -> Optional[float]:
+    """The start time of ``pid``, which tells it from a later holder of the number."""
+    try:
+        import psutil
+
+        return psutil.Process(pid).create_time() if pid else None
+    except Exception:  # noqa: BLE001 — gone, unreadable, or no psutil
+        return None
+
+
+def _kill_process_tree(client: "_ClosingClient") -> None:
+    """SIGKILL a closing CLI that outlived its time limit, and its descendants.
+
+    Only a process whose start time still matches is signalled, as in the
+    reaper above. Blocking psutil work: call it off the event loop.
+    """
+    tree = list(client.descendants)
+    if client.started is not None and _is_same_process(_start_time(client.pid), client.started):
+        tree += [*snapshot_descendants(client.pid), (client.pid, client.started)]
+    for pid, started in dict(tree).items():
+        try:
+            import psutil
+
+            proc = psutil.Process(pid)
+            if _is_same_process(proc.create_time(), started):
+                proc.kill()
+        except Exception:  # noqa: BLE001 — already gone, or not ours to signal
+            continue
+
+
+@dataclass(eq=False)
+class _ClosingClient:
+    """A client that left the pool while its process may still be running."""
+
+    session_id: str
+    lane: str
+    pid: Optional[int]
+    #: An evicted chat waits for this before it connects again.
+    evicted: bool
+    descendants: list = field(default_factory=list)
+    started: Optional[float] = None
+
+    def __post_init__(self) -> None:
+        self.started = _start_time(self.pid)
+
+
 # ─── Tiered idle policy ───────────────────────────────────────────────────
 #
 # One pooled session == one long-lived Node CLI subprocess at 100-300+MB RSS,
@@ -902,10 +960,14 @@ class SessionPool:
         # NOTE: dead-eviction (evict_dead) does NOT go through _do_evict and is
         # cleaned by the resource monitor directly, so it does not double-fire here.
         self._eviction_callback: Optional[Callable[[str, str], Awaitable[None]]] = None
-        # Strong refs to remove_broken's fire-and-forget teardown tasks — the
-        # event loop only holds weak refs, so an unreferenced task can be GC'd
+        # Strong refs to teardown tasks nobody has to await — the event loop
+        # only holds weak refs, so an unreferenced task can be GC'd
         # mid-disconnect.
         self._background_teardowns: set[asyncio.Task] = set()
+        # The teardowns whose process may still be alive. They hold no pool
+        # slot, so every count of live processes adds them, a chat waits for
+        # its own before reconnecting, and shutdown waits for or kills them.
+        self._closing: Dict[asyncio.Task, _ClosingClient] = {}
         # session_id -> monotonic deadline for a WAKE that has been enqueued but
         # has not claimed the client yet. See note_wake_pending.
         self._wake_pending: Dict[str, float] = {}
@@ -1206,14 +1268,18 @@ class SessionPool:
         (see _finish_evict), so concurrent new-session admissions are never
         stalled behind a multi-second disconnect and a callback that re-enters
         the pool cannot deadlock on the lock.
+
+        The caller does not wait for the teardown either: the slot is free, and
+        the evicted chat is not the one starting. Only when the closing
+        processes exceed the warm size by more than ``MAX_OVERLAPPING_CLOSES``
+        does it wait for one to end, and never longer than for its own victim.
+        A start that takes a slot somebody else just freed follows the same
+        rule, or a burst of starts would pass the bound that way.
         """
         if incoming_lane == NATIVE_LANE:
             return None
         async with self._eviction_lock:
             delegated_size = self.delegated_size
-            if delegated_size < self._max_size:
-                return None
-
             victim: Optional[tuple[str, SessionState, str]] = None
 
             # Find the LRU session that is neither streaming, NOR held by the
@@ -1227,7 +1293,8 @@ class SessionPool:
             # concurrently-scheduled code (remove/remove_broken/evict_dead run
             # WITHOUT this lock) can never raise "dictionary changed size during
             # iteration".
-            for session_id, state in list(self._pool.items()):
+            full = delegated_size >= self._max_size
+            for session_id, state in list(self._pool.items()) if full else ():
                 if state.lane == NATIVE_LANE:
                     continue
                 if (
@@ -1239,7 +1306,7 @@ class SessionPool:
                     victim = (session_id, state, "lru")
                     break
 
-            if victim is None:
+            if victim is None and full:
                 # Every subprocess session is busy (streaming, held by an idle
                 # reader, or running a background sub-agent). Grow past the warm
                 # size rather than tear down live work.
@@ -1251,13 +1318,95 @@ class SessionPool:
 
             # Remove the entry while still holding the lock so concurrent
             # evict_if_needed callers immediately see the freed slot.
-            session_id, state, reason = victim
-            self._pop_session(session_id)
+            if victim is not None:
+                self._pop_session(victim[0])
 
         # Slow work (subprocess teardown, eviction callback) happens OUTSIDE the
-        # critical section. The evicted id is still returned only after teardown
-        # completes, so per-caller semantics are unchanged.
-        return await self._finish_evict(session_id, state, reason)
+        # critical section, in a tracked task.
+        own = self._begin_evict(*victim) if victim is not None else None
+        while own is None or not own.done():
+            closing = [task for task, client in self._closing.items()
+                       if client.lane != NATIVE_LANE and not task.done()]
+            spare = max(0, self._max_size - 1 - self.delegated_size)
+            if len(closing) - spare <= self.MAX_OVERLAPPING_CLOSES:
+                break
+            await asyncio.wait(closing, return_when=asyncio.FIRST_COMPLETED)
+        return victim[0] if victim is not None else None
+
+    # ─── Clients still closing ───────────────────────────────────────────
+
+    #: How many evicted CLIs may still be exiting while new ones start. Each
+    #: holds 100-300 MB, so this is the memory a burst of starts may borrow.
+    MAX_OVERLAPPING_CLOSES = 2
+    #: How long a chat waits for its own old process before that is killed. A
+    #: close is bounded well under this (exit grace, engine deadline, reap).
+    CLOSE_WAIT_SECONDS = 15.0
+    #: Shutdown: wait this long for closing clients, then cancel (which ends
+    #: the CLI) and give that this long, then kill.
+    SHUTDOWN_CLOSE_SECONDS = 8.0
+    SHUTDOWN_CLOSE_CANCEL_SECONDS = 2.0
+
+    def _track_closing(self, client: _ClosingClient, teardown: Awaitable[None]) -> asyncio.Task:
+        """Run ``teardown`` in a task the pool holds until it has finished."""
+
+        async def run() -> None:
+            # The task copies the context of whoever caused the eviction: an
+            # error it logs must name the chat that is closing.
+            set_current_session_id(client.session_id)
+            await teardown
+
+        def done(finished: asyncio.Task) -> None:
+            self._closing.pop(finished, None)
+            self._background_teardowns.discard(finished)
+            if not finished.cancelled() and finished.exception() is not None:
+                logger.warning("[Pool] Closing session %s failed", client.session_id,
+                               exc_info=finished.exception())
+
+        task = asyncio.create_task(run())
+        self._closing[task] = client
+        self._background_teardowns.add(task)
+        task.add_done_callback(done)
+        return task
+
+    def closing_pids(self) -> set[int]:
+        """PIDs of CLIs that left the pool but may still be exiting."""
+        return {client.pid for client in self._closing.values() if client.pid}
+
+    async def wait_closed(self, session_id: str) -> None:
+        """Return once no evicted client of this chat is still closing.
+
+        A process that outlives ``CLOSE_WAIT_SECONDS`` is killed, so the caller
+        never goes on beside it. Costs nothing when nothing is closing.
+        """
+        current = asyncio.current_task()
+        own = {task: client for task, client in list(self._closing.items())
+               if client.evicted and client.session_id == session_id and task is not current}
+        if not own:
+            return
+        _, late = await asyncio.wait(own, timeout=self.CLOSE_WAIT_SECONDS)
+        for task in late:
+            client = own[task]
+            logger.warning("[Pool] Session %s was still closing after %.0fs; killing its process",
+                           session_id, self.CLOSE_WAIT_SECONDS)
+            await asyncio.to_thread(_kill_process_tree, client)
+
+    async def _finish_closing(self, budget: float) -> None:
+        """Shutdown: wait up to ``budget`` seconds for closing clients, end the rest."""
+        pending = dict(self._closing)
+        if not pending:
+            return
+        budget = max(0.0, budget)
+        unwind = min(self.SHUTDOWN_CLOSE_CANCEL_SECONDS, budget / 4)
+        _, late = await asyncio.wait(pending, timeout=budget - unwind)
+        if not late:
+            return
+        logger.warning("[Pool] %d session(s) still closing at shutdown; ending them now", len(late))
+        for task in late:
+            task.cancel()
+        await asyncio.wait(late, timeout=unwind)
+        for task in late:
+            client = pending[task]
+            await asyncio.to_thread(_kill_process_tree, client)
 
     async def _do_evict(
         self, session_id: str, state: SessionState, reason: str = "evicted"
@@ -1273,15 +1422,27 @@ class SessionPool:
         NOTE: does NOT take ``_eviction_lock`` — callers (evict_idle,
         evict_orphaned_worktree_sessions) run without it, and the removal itself
         is a single sync dict op (atomic on the event loop). evict_if_needed does
-        its own locked removal and calls _finish_evict directly.
+        its own locked removal and calls _begin_evict directly.
+
+        Returns after the teardown. A caller cancelled meanwhile leaves it
+        running: the pool still holds the task.
         """
         if self._pop_session(session_id, expected_state=state) is None:
             return session_id
-        return await self._finish_evict(session_id, state, reason)
+        await asyncio.shield(self._begin_evict(session_id, state, reason))
+        return session_id
+
+    def _begin_evict(self, session_id: str, state: SessionState, reason: str) -> asyncio.Task:
+        """Start the teardown of a client the caller has just popped."""
+        was_connected = state.is_connected
+        state.is_connected = False
+        client = _ClosingClient(session_id, state.lane, subprocess_pid(state), evicted=True)
+        return self._track_closing(
+            client, self._finish_evict(client, state, reason, was_connected))
 
     async def _finish_evict(
-        self, session_id: str, state: SessionState, reason: str
-    ) -> str:
+        self, client: _ClosingClient, state: SessionState, reason: str, was_connected: bool,
+    ) -> None:
         """Teardown half of eviction: disconnect the subprocess + fire the callback.
 
         The pool entry has ALREADY been removed by the caller. Deliberately runs
@@ -1295,12 +1456,10 @@ class SessionPool:
         # the parent is still alive and its children are discoverable) so the
         # dead-tree reaper can clean up any orphaned descendants (e.g. subagent
         # node CLIs) that outlive the parent after disconnect terminates it.
-        was_connected = state.is_connected
-        state.is_connected = False
-        pid = subprocess_pid(state)
+        session_id, pid = client.session_id, client.pid
         # psutil's recursive children() scans the whole process table — off
-        # the loop (this runs on the new-session admission path).
-        descendants = await asyncio.to_thread(snapshot_descendants, pid)
+        # the loop.
+        descendants = client.descendants = await asyncio.to_thread(snapshot_descendants, pid)
         if was_connected and is_subprocess_alive(state):
             try:
                 await graceful_disconnect(state.adapter, session_id)
@@ -1317,7 +1476,6 @@ class SessionPool:
                 logger.warning(
                     f"[Pool] Eviction callback failed for {session_id}", exc_info=True
                 )
-        return session_id
 
     def _pop_session(
         self, session_id: str, *, expected_state=None,
@@ -1345,9 +1503,14 @@ class SessionPool:
 
         Explicit close, clear and delete retain destructive teardown by default.
         ``deadline`` (event-loop time) bounds the session's workflow close.
+
+        With no client left in the pool, it still waits for one that an
+        eviction is closing: callers delete the checkout or rewrite the
+        transcript next, and need the process gone.
         """
         state = self._pop_session(session_id)
         if state is None:
+            await self.wait_closed(session_id)
             return None
         was_connected = state.is_connected
         state.is_connected = False
@@ -1414,13 +1577,14 @@ class SessionPool:
             return None
         state.is_connected = False
         pid = subprocess_pid(state)
+        client = _ClosingClient(session_id, state.lane, pid, evicted=False)
 
         async def _teardown() -> None:
             # Snapshot while the parent is still alive (the disconnect below is
             # what ends it) — orphans are undiscoverable after it exits.
             # psutil's recursive children() scans the whole process table, so
             # it runs off the loop.
-            descendants = await asyncio.to_thread(snapshot_descendants, pid)
+            descendants = client.descendants = await asyncio.to_thread(snapshot_descendants, pid)
             try:
                 await graceful_disconnect(
                     state.adapter, session_id, preserve_session=preserve_session,
@@ -1428,9 +1592,7 @@ class SessionPool:
             finally:
                 await reap_closed_subprocess(pid, descendants)
 
-        task = asyncio.create_task(_teardown())
-        self._background_teardowns.add(task)
-        task.add_done_callback(self._background_teardowns.discard)
+        self._track_closing(client, _teardown())
         logger.info(
             f"[Pool] Removed broken session {session_id} (pool size: {len(self._pool)}); "
             f"subprocess teardown continues in background"
@@ -1966,6 +2128,10 @@ class SessionPool:
         (``query_shutdown.CLEANUP_RESERVE_SECONDS``, kept for connectors,
         pending event writes and database teardown). One cut off is retried
         when its chat next closes (fluid.codemode.journal.finish_drains).
+
+        Clients evicted or force-closed just before this left the pool but may
+        still be exiting: they are waited for next, and what is left at the
+        cutoff is killed, so no CLI outlives the app.
         """
         from fluid.codemode import journal
 
@@ -1977,20 +2143,32 @@ class SessionPool:
                     await self.remove(session_id, deadline=deadline)
                 except Exception as e:
                     logger.warning(f"[Pool] Error during shutdown for session {session_id}: {e}")
-        budget = journal.SHUTDOWN_DRAIN_SECONDS
-        if deadline is not None:
+
+        def within(seconds: float) -> float:
+            if deadline is None:
+                return seconds
             from app.core.query_shutdown import CLEANUP_RESERVE_SECONDS
 
-            cutoff = deadline - CLEANUP_RESERVE_SECONDS
-            budget = min(budget, cutoff - asyncio.get_running_loop().time())
+            return min(seconds, deadline - CLEANUP_RESERVE_SECONDS - asyncio.get_running_loop().time())
+
         try:
-            await journal.finish_drains(budget)
+            await self._finish_closing(within(self.SHUTDOWN_CLOSE_SECONDS))
+        except Exception as e:
+            logger.warning(f"[Pool] Error ending sessions still closing: {e}")
+        try:
+            await journal.finish_drains(within(journal.SHUTDOWN_DRAIN_SECONDS))
         except Exception as e:
             logger.warning(f"[Pool] Error waiting for session reflections: {e}")
         logger.info("[Pool] Shutdown complete")
 
     def contains(self, session_id: str) -> bool:
-        return session_id in self._pool
+        """Whether this chat has a client here, or an evicted one still closing.
+
+        A caller that must have the process gone asks this, then
+        :meth:`remove`, which waits for either.
+        """
+        return session_id in self._pool or any(
+            client.evicted and client.session_id == session_id for client in self._closing.values())
 
     def __len__(self) -> int:
         return len(self._pool)

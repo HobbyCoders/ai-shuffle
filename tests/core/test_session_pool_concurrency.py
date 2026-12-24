@@ -13,7 +13,8 @@ Two hazards are covered:
      (non-reentrant) `_eviction_lock` across graceful_disconnect — up to
      several seconds of subprocess exit-grace — stalling every new-session
      admission behind it. The lock must now cover ONLY victim selection +
-     dict removal; teardown and the eviction callback run after release.
+     dict removal; teardown and the eviction callback run after release, in a
+     tracked task (test_session_pool_background_close.py).
 
 No Postgres / SDK needed — adapters are mocked and disconnect is an AsyncMock,
 matching tests/core/test_session_pool_eviction_guard.py.
@@ -105,6 +106,7 @@ async def test_removed_state_invalidated_before_teardown_suspends(monkeypatch, r
     finally:
         finish_snapshot.set()
         await asyncio.wait_for(task, timeout=2)
+        await asyncio.wait_for(pool.wait_closed("removed"), timeout=2)
 
     state.adapter.disconnect.assert_awaited_once()
 
@@ -125,6 +127,7 @@ async def test_eviction_callback_runs_outside_lock():
 
     evicted = await asyncio.wait_for(pool.evict_if_needed(), timeout=2)
     assert evicted == "a"
+    await asyncio.wait_for(pool.wait_closed("a"), timeout=2)
     assert reentered == [None]  # callback ran and re-acquired the lock fine
 
 
@@ -186,5 +189,6 @@ async def test_concurrent_evict_and_remove_same_session_single_teardown():
 
     assert not any(isinstance(r, Exception) for r in results), results
     assert "contested" not in pool
+    await asyncio.wait_for(pool.wait_closed("contested"), timeout=2)
     # Exactly one of the two paths won the pop and disconnected.
     assert state.adapter.disconnect.await_count == 1

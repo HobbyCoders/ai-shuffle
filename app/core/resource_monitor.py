@@ -293,7 +293,10 @@ async def _collect_metrics() -> dict:
             refusal = pool.admission_check()
             if refusal:
                 metrics["pool_admission_refusal"] = refusal
-            tracked_pids = {p for p in map(subprocess_pid, list(pool._pool.values())) if p}
+            # Evicted CLIs still exiting hold no slot, but they are live processes.
+            closing_pids = pool.closing_pids()
+            metrics["pool_closing"] = len(closing_pids)
+            tracked_pids = {p for p in map(subprocess_pid, list(pool._pool.values())) if p} | closing_pids
             try:
                 (metrics["session_cli_processes"],
                  metrics["session_cli_untracked"]) = await asyncio.to_thread(
