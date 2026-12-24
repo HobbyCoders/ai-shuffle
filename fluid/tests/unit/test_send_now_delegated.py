@@ -12,13 +12,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from fluid.context.steering import STEER_SKIP_TEXT
+from fluid.context.steering import STEER_SKIP_TEXT, STOPPED_CALL_TEXT
 from fluid.engine import delegated
 from fluid.engine.delegated import _CompactionTxn
 from fluid.engine.delegated_proto import PermissionBridge
-from fluid.events import RespondPermission, SteerDelivered
-from fluid.events.ops import Steer
+from fluid.events import (
+    BlockStart, RespondPermission, SteerDelivered, TextDelta, ToolResult, TurnComplete,
+)
+from fluid.events.model import Interrupted
+from fluid.events.ops import Interrupt, Steer
 
+from tests.unit.test_delegated_scripted_cli import Scripted
 from tests.unit.test_deny_carries_steer import _armed_loop, _pre_tool_use as _request
 
 
@@ -329,3 +333,137 @@ async def test_a_turn_that_ends_during_the_wait_cuts_nothing_later(monkeypatch) 
     _over(loop)
     await asyncio.sleep(0.05)
     assert loop.interrupts == 0 and loop.step_cut.ended
+
+
+# ─── a Stop closes the turn before it takes the message back ─────────────────
+
+
+@pytest.mark.parametrize("send_now", [False, True], ids=["default", "send now"])
+@pytest.mark.parametrize("policy", [None, "allow"])
+async def test_after_a_stop_every_call_the_cli_asks_about_is_denied(send_now, policy) -> None:
+    """Between the press and the interrupt the CLI may ask to start the next
+    call of the batch, with nothing left waiting that would hold it back."""
+    loop, mapper = await _loop(STEER)
+    if policy:
+        async def approved(_input, _call):
+            return {"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "allow"}}
+        loop._cli_pre_tool_use = approved
+    if send_now:
+        assert await loop.send_steer_now("q1")
+    loop._main_tools_open.add("toolu_main")
+    loop.close_dispatch()
+    assert await loop.recall_steer("q1")
+    loop.answers.clear()
+    await loop._answer_hook_request(_pre_tool_use("toolu_main"), mapper=mapper)
+    assert [_denial(a) for a in loop.answers] == [STOPPED_CALL_TEXT]
+    assert "toolu_main" not in loop._running_calls and _receipts(loop) == []
+    # The app's own tools ask here. A background agent outlives a Stop that
+    # keeps background work (a chat being settled), so its calls are not named.
+    assert loop.call_dropped("toolu_main") and not loop.call_dropped("toolu_sub")
+    loop._end_cut()
+
+
+async def test_a_yes_that_lands_after_the_stop_does_not_start_the_call() -> None:
+    loop, mapper = await _loop()
+    asked = asyncio.create_task(loop._handle_permission(PermissionBridge(
+        cli_request_id="r1", fluid_request_id="p1", tool_name="Bash", input={},
+        tool_use_id="toolu_main"), mapper=mapper))
+    async with asyncio.timeout(5):
+        while "p1" not in loop._pending_permissions:
+            await asyncio.sleep(0)
+    loop.close_dispatch()
+    await loop.submit(RespondPermission(request_id="p1", decision="allow"))
+    await asyncio.wait_for(asked, 5)
+    assert loop.answers[-1] == {"behavior": "deny", "message": STOPPED_CALL_TEXT}
+
+
+def _cut_turn(*steps) -> list[dict]:
+    """The CLI finishes well just as the interrupt reaches it."""
+    return [*steps, {"op": "wait_interrupt"}, {
+        "op": "result", "cost": 0.004, "num_turns": 1,
+        "usage": {"input_tokens": 9, "output_tokens": 3,
+                  "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}]
+
+
+async def _send_now_on(run, wanted):
+    async def on_event(event):
+        if isinstance(event, wanted) and run.loop.step_cut is None:
+            run.loop._pending_peers.append(STEER)
+            assert await run.loop.send_steer_now("q1")
+    return on_event
+
+
+async def test_a_stop_that_beats_the_continuation_ends_the_turn_with_its_bill(tmp_path) -> None:
+    run = Scripted(tmp_path, {"turns": [_cut_turn({"op": "stream_text", "text": "Done", "chunks": 2})]},
+                   partial=True)
+    go_on = run.loop._continue_after_cut
+
+    async def stopped_first(*args):
+        await run.loop.submit(Interrupt())
+        return await go_on(*args)
+
+    run.loop._continue_after_cut = stopped_first
+    try:
+        events = await run.turn("go", on_event=await _send_now_on(run, TextDelta))
+        assert isinstance(events[-1], Interrupted)
+        assert events[-1].cost_usd == pytest.approx(0.004)
+        assert events[-1].usage["output_tokens"] == 3 and events[-1].num_model_calls == 1
+        assert not [e for e in events if isinstance(e, SteerDelivered)]
+    finally:
+        await run.aclose()
+
+
+# ─── a call that never ran teaches nothing ───────────────────────────────────
+
+
+async def test_a_skipped_read_is_no_use_of_the_skill(monkeypatch) -> None:
+    from fluid.tools.builtins import skill
+
+    used = []
+    monkeypatch.setattr(skill, "note_skill_file_read", lambda path, *_: used.append(path))
+    loop, mapper = await _loop(STEER)
+    mapper.tool_inputs = {c: {"file_path": f"/s/{c}/SKILL.md"} for c in ("toolu_main", "toolu_ran")}
+    assert await loop.send_steer_now("q1")
+    frame = {"message": {"content": [{
+        "type": "tool_result", "tool_use_id": "toolu_main", "is_error": True,
+        "content": delegated._CLI_CUT_TEXTS[0]}]}}
+    loop._as_skipped(frame)
+    [block] = frame["message"]["content"]
+    assert block["content"] == STEER_SKIP_TEXT and block["is_error"] is False
+    for call in ("toolu_main", "toolu_ran"):
+        loop._note_skill_read(ToolResult(
+            session_id="s", tool_use_id=call, name="Read", output=block["content"]), mapper)
+    await asyncio.gather(*loop._skill_read_tasks)
+    assert used == ["/s/toolu_ran/SKILL.md"]
+    loop._end_cut()
+
+
+async def test_a_half_written_call_stays_out_of_the_tool_journal(tmp_path) -> None:
+    recorded = []
+    journal = SimpleNamespace(
+        begin_turn=lambda: None, record_event=lambda *_: None,
+        record_tool=lambda name, *_: recorded.append(name), drain=lambda *_a, **_k: None)
+
+    def stream(event):
+        return {"op": "frame", "frame": {"type": "stream_event", "parent_tool_use_id": None, "event": event}}
+
+    half = [
+        stream({"type": "message_start", "message": {
+            "id": "msg_1", "role": "assistant", "model": "claude-fake", "content": [],
+            "usage": {"input_tokens": 9, "output_tokens": 1}}}),
+        stream({"type": "content_block_start", "index": 0, "content_block": {
+            "type": "tool_use", "id": "toolu_half", "name": "Write", "input": {}}}),
+        stream({"type": "content_block_delta", "index": 0, "delta": {
+            "type": "input_json_delta", "partial_json": "{\"file_path\": \"/x"}}),
+    ]
+    run = Scripted(tmp_path, {"turns": [
+        _cut_turn(*half), [{"op": "text", "text": "Doing B"}, {"op": "result"}]]}, partial=True)
+    run.loop._journal = journal
+    try:
+        events = await run.turn("go", on_event=await _send_now_on(run, BlockStart))
+        assert [e.output for e in events if isinstance(e, ToolResult)] == [STEER_SKIP_TEXT]
+        assert isinstance(events[-1], TurnComplete) and recorded == []
+    finally:
+        run.loop._journal = None
+        await run.aclose()

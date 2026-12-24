@@ -167,7 +167,7 @@ async def test_validation_retry_does_not_recapture_resumed_task(monkeypatch, mon
     assert task_registry.get_task(SESSION, monitor[1]) == resumed
 
 
-@pytest.mark.parametrize("resume_during", ["_begin_captured_user_stop", "enter_user_stop"])
+@pytest.mark.parametrize("resume_during", ["_begin_captured_user_stop", "stop_session_task"])
 async def test_first_stop_spares_resumed_worker_and_its_wake(monkeypatch, monitor, resume_during):
     from types import SimpleNamespace
     from app.core import provider_agent_supervisor, turn_scheduler
@@ -183,6 +183,7 @@ async def test_first_stop_spares_resumed_worker_and_its_wake(monkeypatch, monito
     receipt = turns.capture_stop_receipt(SESSION, turn["id"], None)
     scope = lifecycle.capture_stop_scope(SESSION)
     assert scope.worker_shells[worker] == {"captured-shell"}
+    scope.active.sort(key=lambda task: task["id"] == worker)  # the Monitor ends first
     sweep = AsyncMock(return_value=0)
     monkeypatch.setattr(builtin_tools, "stop_session_background_shells", sweep)
     stop_task = AsyncMock(wraps=lifecycle.stop_session_task)
@@ -198,8 +199,9 @@ async def test_first_stop_spares_resumed_worker_and_its_wake(monkeypatch, monito
 
     async def resume_after_wait(*args, **kwargs):
         result = await before_resume(*args, **kwargs)
-        if resume_during == "enter_user_stop":
-            # This was legitimately captured before quiescing yielded; its new
+        if resume_during == "stop_session_task":
+            # This was legitimately captured before the kill ahead of its own
+            # yielded (nothing else is waited for in between); its new
             # incarnation must re-arm the wake and stay untouched afterward.
             assert task_registry.is_wake_suppressed(SESSION, worker)
         task_registry.resume_task(SESSION, worker)

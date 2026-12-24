@@ -40,6 +40,8 @@ STEER_SKIP_TEXT = (
     "Not run: the user sent a message before this call started. Read the "
     "message first, then make this call again if it is still wanted."
 )
+# The result of a call a Stop kept from starting, or ended.
+STOPPED_CALL_TEXT = "Tool execution cancelled: the turn was interrupted."
 # Opens the result of a call the user cut short with "Send now".
 STEER_CUT_TEXT = (
     "Stopped before it finished: the user chose to send a message now. The "

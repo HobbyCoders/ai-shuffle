@@ -637,3 +637,118 @@ async def test_send_now_during_a_code_mode_cell_stops_the_call_inside_it() -> No
     assert "do B instead" in rig.sent(1)
     assert _receipts(events) == ["q1"]
     assert not any(isinstance(e, Interrupted) for e in events)
+
+
+# ─── a Stop closes the turn before it takes the message back ─────────────────
+
+
+async def _stopped_while_a_runs(rig, *, send_now=False):
+    """The host's order: nothing more starts, the message is taken back, and
+    the Interrupt comes only when the host is done with its own cleanup."""
+    running, release = asyncio.Event(), asyncio.Event()
+
+    async def hold():
+        running.set()
+        await release.wait()
+
+    rig.on_run["a"] = hold
+    turn = asyncio.create_task(rig.run())
+    await asyncio.wait_for(running.wait(), 5)
+    await rig.steer()
+    if send_now:
+        assert await rig.loop.send_steer_now("q1")
+    rig.loop.close_dispatch()
+    assert await rig.loop.recall_steer("q1")
+    release.set()
+    await asyncio.sleep(0.1)
+    return turn
+
+
+@pytest.mark.parametrize("send_now", [False, True], ids=["default", "send now"])
+async def test_after_a_stop_nothing_starts_before_the_interrupt(send_now) -> None:
+    rig = _Rig([_calls(("1", A), ("2", B)), _text("never asked for")])
+    turn = await _stopped_while_a_runs(rig, send_now=send_now)
+    assert rig.ran == ["a"] and len(rig.provider.requests) == 1 and not turn.done()
+    await rig.loop.submit(Interrupt())
+    events = await asyncio.wait_for(turn, 5)
+    assert rig.ran == ["a"] and len(rig.provider.requests) == 1
+    assert isinstance(events[-1], Interrupted) and _receipts(events) == []
+    assert set(_results(events)) == {"1", "2"}  # each call still has its result
+    # The next turn is its own.
+    rig.provider.scripts = [[], _calls(("3", B)), _text("ok")]
+    await rig.run()
+    assert rig.ran == ["a", "b"]
+    await rig.loop.aclose()
+
+
+async def test_a_stopped_turn_ends_even_if_the_interrupt_never_comes(monkeypatch) -> None:
+    from fluid.engine import step_cut
+
+    monkeypatch.setattr(step_cut, "STOP_SIGNAL_WAIT_S", 0.05)
+    rig = _Rig([_calls(("1", A), ("2", B)), _text("never asked for")])
+    events = await asyncio.wait_for(await _stopped_while_a_runs(rig), 5)
+    assert rig.ran == ["a"] and isinstance(events[-1], Interrupted)
+    await rig.loop.aclose()
+
+
+async def test_a_call_approved_as_the_user_pressed_stop_does_not_run() -> None:
+    from fluid.hooks.bus import PRE_TOOL_USE, HookBus, HookDecision
+
+    hooks, asked, answer = HookBus(), asyncio.Event(), asyncio.Event()
+
+    async def owner_says_yes(_event, _payload):
+        asked.set()
+        await answer.wait()
+        return HookDecision(action="allow", permission_decision="allow")
+
+    hooks.on(PRE_TOOL_USE, owner_says_yes)
+    rig = _Rig([_calls(("1", A)), _text("never asked for")], hooks=hooks)
+    turn = asyncio.create_task(rig.run())
+    await asyncio.wait_for(asked.wait(), 5)
+    rig.loop.close_dispatch()
+    answer.set()
+    await asyncio.sleep(0.1)
+    assert rig.ran == []
+    await rig.loop.submit(Interrupt())
+    events = await asyncio.wait_for(turn, 5)
+    assert rig.ran == [] and _results(events)["1"].is_error
+    await rig.loop.aclose()
+
+
+async def test_a_code_mode_cell_starts_nothing_more_after_a_stop() -> None:
+    async def stop(rig):
+        rig.loop.close_dispatch()
+        asyncio.get_running_loop().call_later(
+            0.1, lambda: asyncio.ensure_future(rig.loop.submit(Interrupt())))
+
+    rig, events = await _code_mode("from tools import a, b\nprint(a())\nprint(b())\n", stop)
+    assert rig.ran == ["a"]
+    assert any(isinstance(e, Interrupted) for e in events)
+
+
+async def test_resume_belongs_to_the_prompt_and_not_to_a_tool_result() -> None:
+    """The message sent into the turn is the last one stored; the node before
+    it holds a tool result, which has the user's role and none of his words."""
+    from fluid.events.model import TurnStarted
+    from fluid.events.ops import Resume
+
+    rig = _Rig([_calls(("1", A)), _text("ok"), _text("resumed")])
+    await rig.run()
+    store, sid = rig.loop.store, rig.loop.session_id
+    path = await store.load_path(sid)
+    assert [n.message.role for n in path] == ["user", "assistant", "user", "assistant"]
+    from fluid.messages import Message
+    from fluid.store.base import SessionNode
+
+    await store.append(sid, SessionNode(
+        node_id="node_mid", parent_id=path[2].node_id,
+        message=Message(role="user", content=[Text("do B instead")],
+                        provider_meta={MID_TURN_META_KEY: True})))
+    again = NativeLoop(provider=rig.provider, store=store, model="m", registry=rig.registry,
+                       permissions=PermissionEngine("never_ask"), session_id=sid)
+    await again.submit(Resume())
+    await asyncio.wait_for(again.wait_turn(), 5)
+    started = [e for e in await store.events_since(sid, 0) if isinstance(e, TurnStarted)]
+    assert started[-1].node_id == path[0].node_id
+    await again.aclose()
+    await rig.loop.aclose()

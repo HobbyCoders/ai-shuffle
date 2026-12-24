@@ -305,19 +305,24 @@ async def try_cancel_steer(session_id: str, turn_id: str, *, withdraw: bool = Fa
         return "not_submitted"
 
 
-async def settle_steers_for_stop(session_id: str, turn_ids: List[str]) -> None:
+async def settle_steers_for_stop(
+    session_id: str, turn_ids: List[str], input_cutoff: Optional[int] = None,
+) -> None:
     """Give each waiting message of a Stop one outcome before it leaves the queue.
 
     Only the engine knows whether the model was handed a message. One it was not
     is taken back here, so the Stop may call it "Not sent". One it was has a
     receipt in the engine's log, and is recorded and taken off the queue as
     delivered before this returns, so the Stop finds nothing to call unsent.
-    Never raises.
+    ``input_cutoff`` is the Stop's: a turn it reaches starts nothing more before
+    a message that held its next step back is taken away. Never raises.
     """
     runtime = _live_runtimes.get(session_id)
     if runtime is None:
         return
     try:
+        if input_cutoff is None or runtime.admission_order <= input_cutoff:
+            runtime.close_dispatch()
         await runtime.settle_steers_for_stop(turn_ids)
     except Exception:  # noqa: BLE001 - the Stop still clears the queue
         logger.warning("SessionRuntime: settling steers for a Stop failed for %s",
@@ -2498,6 +2503,12 @@ class SessionRuntime:
                 folded, self.session_id, self.turn_id,
             )
 
+    def close_dispatch(self) -> None:
+        """Keep this turn from starting anything more, ahead of its interrupt."""
+        close = getattr(self._live_adapter(), "close_dispatch", None)
+        if close is not None:
+            close()
+
     async def settle_steers_for_stop(self, turn_ids: List[str]) -> None:
         """See the module-level :func:`settle_steers_for_stop`."""
         submitted = [turn_id for turn_id in turn_ids if turn_id in self._steer_attempted]
@@ -3969,6 +3980,10 @@ class SessionRuntime:
         # With a newer turn already live, the older work still ends and its own
         # does not. One whose start this cannot place spares everything.
         successor = _live_runtimes.get(sid) if self._replaced_by_newer_runtime() else None
+        if mode == "stop" and successor is None:
+            # The interrupt itself follows the steps below, which record the Stop
+            # and end what it covers. No tool starts in the meantime.
+            self.close_dispatch()
         scope = capture_stop_scope(sid) if successor is None else capture_stop_scope(
             sid, before_turn=int(getattr(successor, "admission_order", 0) or
                                  (getattr(successor, "turn", None) or {}).get("insert_order") or 0),

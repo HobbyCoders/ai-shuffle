@@ -224,12 +224,16 @@ class _EngineAtStop(_CuttingAdapter):
 
     def __init__(self, *, handed_over, then=None):
         super().__init__()
-        self.handed_over, self.then = handed_over, then
+        self.handed_over, self.then, self.asked = handed_over, then, []
+
+    def close_dispatch(self):
+        self.asked.append("start nothing more")
 
     async def cancel_steer(self, id):
         raise AssertionError("a Stop outranks Send now: it recalls")
 
     async def recall_steer(self, id):
+        self.asked.append("give it back")
         if self.then is not None:
             self.receipt = asyncio.create_task(self.then())
         return not self.handed_over
@@ -286,12 +290,15 @@ async def _stop_right_after_send_now(sid, monkeypatch, *, now=True, handed_over,
         elif receipt == "dropped":
             runtime._steering_closed = True
 
-    with _pooled(_EngineAtStop(handed_over=handed_over, then=then if handed_over else None)):
+    engine = _EngineAtStop(handed_over=handed_over, then=then if handed_over else None)
+    with _pooled(engine):
         await runtime.steer_pending()
         if now:
             assert await session_runtime.try_send_now(sid, row["id"], live["id"]) is True
         turns_db.interrupt_turn(sid, "stop", stop_background=True, source="user_stop")
         await enter_user_stop(sid)
+    # The waiting message holds the next step back; without it one could start.
+    assert engine.asked[:2] == ["start nothing more", "give it back"]
     return live, runtime, turns_db.get_turn(row["id"])
 
 

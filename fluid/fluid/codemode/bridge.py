@@ -35,7 +35,7 @@ from typing import Any
 from dataclasses import dataclass, replace
 
 from fluid.codemode.kernel import HostReply, current_host_call_salvage
-from fluid.context.steering import STEER_SKIP_TEXT
+from fluid.context.steering import STEER_SKIP_TEXT, STOPPED_CALL_TEXT
 from fluid.hooks.bus import (
     HOOK_STOP_SKIP,
     POST_TOOL_USE,
@@ -178,6 +178,7 @@ class HostBridge:
         on_stop: OnStop | None = None,
         hook_payload: Callable[..., dict[str, Any]] | None = None,
         user_waiting: Callable[[], bool] | None = None,
+        stopping: Callable[[], Awaitable[bool]] | None = None,
     ) -> None:
         self._registry = registry
         # The engine's own tool-hook payload builder (session id, transcript
@@ -207,6 +208,8 @@ class HostBridge:
         # True while the user's own mid-turn message waits to be read: like the
         # rest of a tool batch, no further call of this cell starts then.
         self._user_waiting = user_waiting
+        # Whether a Stop ends the turn before this call starts.
+        self._stopping = stopping
         self._steer_skipped = 0
 
     def _stop(self, event: str, reason: str) -> None:
@@ -435,6 +438,9 @@ class HostBridge:
                             + input_error
                         ),
                     )
+
+        if self._stopping is not None and await self._stopping():
+            return HostReply(denied=True, message=STOPPED_CALL_TEXT)
 
         # The call is allowed, whatever decided it; observers hear of it
         # before it runs, as on the JSON path.

@@ -16,8 +16,8 @@ and even then the shell is spared but the session is still latched, because
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, patch
-
 
 from app.core.query_session_lifecycle import stop_all_background_tasks
 from app.core.task_registry import task_registry
@@ -176,6 +176,34 @@ async def test_worker_owned_shells_are_reaped_too():
         sup.reset()
 
     reap.assert_awaited_once_with("worker-a")
+
+
+async def test_a_message_still_being_written_does_not_hold_up_the_kills():
+    """Stop waits for a message the engine was handed to be stored. On a slow
+    database that takes a while; the work it ends must not live that long. The
+    result still waits for both."""
+    session_id = "stop-slow-write"
+    _seed(session_id, [("agent-1", "agent"), ("shell-1", "shell")])
+    writing, written = asyncio.Event(), asyncio.Event()
+
+    async def slow(sid, **_kwargs):
+        writing.set()
+        await written.wait()
+        return {"incomplete": True}
+
+    with _StopPatches() as p, patch(
+        "app.core.query_session_lifecycle.enter_user_stop", new=slow,
+    ):
+        stop = asyncio.create_task(stop_all_background_tasks(session_id, user_stop=True))
+        async with asyncio.timeout(5):
+            await writing.wait()
+            while sorted(p.stopped) != ["agent-1", "shell-1"]:
+                await asyncio.sleep(0.01)
+        assert task_registry.is_user_stopped(session_id)
+        assert not stop.done() and not written.is_set()
+        written.set()
+        results = await asyncio.wait_for(stop, 5)
+    assert [r["skipped"] for r in results if r.get("incomplete")] == ["stop receipt unavailable"]
 
 
 async def test_non_user_stop_paths_are_unchanged():

@@ -725,7 +725,7 @@ async def enter_user_stop(session_id: str, *, stop: Optional[_UserStop] = None) 
 
     STOP SEMANTICS. Stop means: everything this session is doing ends
     now, and nothing restarts it until the user sends a new message. Killing the
-    background tasks (``stop_all_background_tasks``, which calls this first) is
+    background tasks (``stop_all_background_tasks``, which runs this beside them) is
     only half of that — a stopped session has four other ways to come back to
     life on its own, and all four are closed here:
 
@@ -794,7 +794,7 @@ async def enter_user_stop(session_id: str, *, stop: Optional[_UserStop] = None) 
         if turn_ids:
             from app.core.session_runtime import settle_steers_for_stop
 
-            await settle_steers_for_stop(session_id, turn_ids)
+            await settle_steers_for_stop(session_id, turn_ids, receipt.get("input_cutoff"))
             removed = await asyncio.to_thread(turns_db.stop_queued_turns, session_id, turn_ids)
             queued_aborted = len(removed)
     except Exception:  # noqa: BLE001
@@ -940,10 +940,11 @@ async def stop_all_background_tasks(
     WORKER's session id and are children of the APP process, so killing the
     worker leaves them running. On the ``user_stop`` path they are reaped too.
 
-    On the ``user_stop`` path this also calls :func:`enter_user_stop` FIRST, so
-    the session-wide stop latch is set, armed wakeups are dropped, queued turns
-    are aborted and stale parked rows are settled before a single task is
-    touched. Every task it kills then gets a guaranteed terminal registry row, a
+    On the ``user_stop`` path the session-wide stop latch is set FIRST, before
+    a single task is touched. :func:`enter_user_stop` then drops armed wakeups,
+    settles waiting messages, aborts queued turns and settles stale parked rows
+    beside the kills: a database that is slow to take them delays the result of
+    this call, never the end of the work. Every task it kills then gets a guaranteed terminal registry row, a
     terminal chip, and an engine retirement (``retire_task_terminals``) so
     fluid's ``_background_pending`` set does not keep listing the dead task and
     park on it forever.
@@ -1062,11 +1063,15 @@ async def stop_all_background_tasks(
 
         turn_scheduler.discard_queued_task_wakes(session_id, task_ids)
 
+    quiescing: Optional[asyncio.Task] = None
     if stop is not None:
-        quiesced = await enter_user_stop(session_id, stop=stop)
-        if quiesced.get("incomplete") or quiesced.get("retryable"):
-            spared.append({"ok": False, "incomplete": True, "skipped": "stop receipt unavailable",
-                           **({"retryable": True} if quiesced.get("retryable") else {})})
+        from app.core.turn_recorder import start_detached
+
+        # Beside the kills, not ahead of them: it waits for messages the engine
+        # was handed to be written, and work must not outlive a Stop for that.
+        # The latch and the suppressed wakes above already keep the session quiet.
+        await stop.bind()
+        quiescing = start_detached(enter_user_stop(session_id, stop=stop))
 
     # Checkpoints belong to the pooled engine, not the task registry. Idle
     # sessions have no turn runtime to interrupt, but Stop/archive must still
@@ -1196,6 +1201,12 @@ async def stop_all_background_tasks(
             logger.debug(
                 "Stop: engine retirement failed for %s", session_id, exc_info=True,
             )
+    if quiescing is not None:
+        # Shielded: a caller that gives up leaves it to finish what it recorded.
+        quiesced = await asyncio.shield(quiescing)
+        if quiesced.get("incomplete") or quiesced.get("retryable"):
+            results.append({"ok": False, "incomplete": True, "skipped": "stop receipt unavailable",
+                            **({"retryable": True} if quiesced.get("retryable") else {})})
     if user_stop and any(r.get("incomplete") or r.get("ok") is False for r in results):
         # A live/parked owner receipt writes its durable note when consumed.
         # Idle sessions have no owner receipt, so this is their producing path.
