@@ -371,6 +371,14 @@ tokens. They were restored on the owner's decision with the policy above;
 whether Anthropic supports this use is not established (see
 [Documentation and remaining acceptance](#documentation-and-remaining-acceptance)).
 
+A claim's answer counts only when it says that a reset was used or that none
+was. Any other answer (no reply, an unreadable body, a `result` the app does
+not know, a refusal with a `reason` it does not know, `unavailable` without a
+`reason`) is a 502 that says the reset may or may not have been used, and an
+agent's claim keeps the owner's message spent. The ChatGPT and SuperGrok credit
+claims follow the same rule, and so does Settings when its own connection to the
+worker fails during a claim.
+
 A banked claim reuses its idempotency key on retry, so an ambiguous failure
 cannot spend a second reset. After a successful reset the app refills only the
 windows the panel already shows, and the next CLI report replaces them.

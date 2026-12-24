@@ -141,11 +141,15 @@ def test_session_block():
                    "next_available_at": None, "weekly_resets_at": None, "resets_per_week": 1}
 
 
-def test_claim_results_fall_back_to_unavailable():
-    assert crr.normalize_weekly_claim({"result": "exploded"})["result"] == "unavailable"
+def test_only_a_known_claim_result_is_an_answer():
     assert crr.normalize_session_claim({"result": "reset"})["result"] == "reset"
-    with pytest.raises(ClaudeResetsError):
-        crr.normalize_weekly_claim([])
+    # A new reason beside a reset that did happen is not a doubt about it.
+    assert crr.normalize_weekly_claim({"result": "reset", "reason": "brand_new"})["result"] == "reset"
+    assert crr.normalize_weekly_claim({"result": "unavailable", "reason": "paused"})["result"] == "unavailable"
+    for normalize in (crr.normalize_weekly_claim, crr.normalize_session_claim):
+        for payload in ({"result": "exploded"}, {"result": None}, {"ok": True}, {"result": "unavailable"}):
+            assert _kind(normalize, payload) == "unconfirmed"
+        assert _kind(normalize, []) == "invalid_contract"
 
 
 # ---------------------------------------------------------------------------

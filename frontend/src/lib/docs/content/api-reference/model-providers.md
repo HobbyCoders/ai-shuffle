@@ -641,7 +641,7 @@ curl -X POST http://localhost:8000/api/v1/model-providers/5f0c2a7e-1b3d-4c8e-9a6
 
 **Response:** `{"outcome": "reset", "windows_reset": 1}`. `outcome` is `reset`, `nothing_to_reset`, `no_credit` or `already_redeemed`. After a `reset`, the provider's used-up windows are cleared from [usage limits](/docs/api-reference/miscellaneous#usage-limits).
 
-**Errors:** `404` provider not found. `400` wrong provider kind, or credential storage unavailable. `409` the sign-in is missing or expired (sign in again). `502` the upstream reset-credit service is unavailable.
+**Errors:** `404` provider not found. `400` wrong provider kind, or credential storage unavailable. `409` the sign-in is missing or expired (sign in again). `502` the upstream reset-credit service is unavailable; on a consume request it means the provider did not confirm the reset, which may or may not have been used, so read the credits again before retrying.
 
 ## Usage tracking keys
 

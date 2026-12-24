@@ -92,10 +92,13 @@ def test_signed_out_cli_never_reads_the_token(authenticated_client, cli):
     ("token_unavailable", 409, "claude.ai"),
     ("missing_scope", 409, "Sign in to Claude Code again"),
     ("rate_limited", 429, "Too many"),
-    ("upstream_status", 502, "unavailable"),
-    ("invalid_contract", 502, "unavailable"),
+    # The claim was sent, so none of these says whether the reset was used.
+    ("upstream_status", 502, "may or may not have been used"),
+    ("invalid_contract", 502, "may or may not have been used"),
+    ("timeout", 502, "may or may not have been used"),
+    ("unconfirmed", 502, "may or may not have been used"),
 ])
-def test_error_messages(authenticated_client, cli, monkeypatch, kind, code, needle):
+def test_claim_error_messages(authenticated_client, cli, monkeypatch, kind, code, needle):
     async def _fail(*_a, **_kw):
         raise ClaudeResetsError(kind, status_code=500)
 
@@ -103,6 +106,15 @@ def test_error_messages(authenticated_client, cli, monkeypatch, kind, code, need
     res = authenticated_client.post(f"{ROOT}/session")
     assert res.status_code == code
     assert needle in res.json()["detail"]
+
+
+def test_a_failed_status_read_does_not_talk_about_a_claim(authenticated_client, cli, monkeypatch):
+    async def _fail(*_a, **_kw):
+        raise ClaudeResetsError("timeout")
+
+    monkeypatch.setattr(resets, "get_status", _fail)
+    res = authenticated_client.get(ROOT)
+    assert res.status_code == 502 and res.json()["detail"] == "Claude's reset service is unavailable right now."
 
 
 def test_weekly_claim_passes_the_key_and_refreshes_meters(authenticated_client, cli, monkeypatch):
