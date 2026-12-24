@@ -252,6 +252,8 @@ async def claim_once() -> int:
         # ONLY an explicit ("runner", me) decision is claimable here — see the
         # module docstring for why "local" must never be acted on by this loop.
         if decision.kind == "runner" and decision.runner_id == me:
+            if turn_scheduler.claim_batched_wake(sid):
+                continue  # Completions are still joining this wake; it kicks itself.
             logger.info(
                 "turn_claim: claiming session %s (%s)", sid, decision.reason
             )

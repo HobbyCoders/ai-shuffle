@@ -63,9 +63,11 @@ import logging
 import re
 import time
 from contextlib import nullcontext
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from weakref import WeakValueDictionary
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from uuid import uuid4
 
 from app.db import turns as turns_db
@@ -368,32 +370,129 @@ def _kick_done(task: asyncio.Task) -> None:
 # two of each other would each wake a separate turn, because the first wake has
 # already started running by the time the second terminal arrives and there is
 # nothing left to merge into. Holding the kick for a breath keeps the
-# row mergeable for exactly as long as a burst takes to land. Nothing is
-# delayed but the START of a wake turn, which is never the thing a user waits
-# on; a user message kicks the session on its own path regardless.
+# row mergeable for as long as a burst takes to land. The window closes early
+# once nothing that could still report to the session is left
+# (:func:`_more_completions_coming`), so a lone completion wakes it at once.
+# A user message kicks the session on its own path regardless.
 TERMINAL_BATCH_WINDOW_SECONDS = 2.0
 
-# session_id -> the open batch window's timer task (at most one per session).
-_batch_kick_tasks: Dict[str, asyncio.Task] = {}
+# Once the claim sweep asks for the wake (:func:`claim_batched_wake`), the
+# window closes after this long without another completion joining it.
+TERMINAL_BURST_GAP_SECONDS = 0.5
+
+
+@dataclass
+class _BatchWindow:
+    """A session's open batch window; its times are on the event loop's clock."""
+    closes: float
+    last_joined: float
+    task: Optional[asyncio.Task] = None
+    claimed: bool = False
+    changed: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def seconds_left(self, now: float) -> float:
+        closes = self.closes
+        if self.claimed:
+            closes = min(closes, self.last_joined + TERMINAL_BURST_GAP_SECONDS)
+        return max(0.0, closes - now)
+
+
+# session_id -> its open batch window (at most one per session).
+_batch_kick_tasks: Dict[str, _BatchWindow] = {}
+
+
+def claim_batched_wake(session_id: str) -> bool:
+    """The claim sweep found ``session_id``'s queued wake. True while a batch
+    window holds it: the window then kicks it itself as soon as the burst
+    pauses, instead of the sweep splitting the burst over two wakes."""
+    window = _batch_kick_tasks.get(session_id)
+    if window is None or window.task is None or window.task.done():
+        return False
+    window.claimed = True
+    window.changed.set()
+    return True
+
+
+def _open_work_elsewhere(session_id: str, since: datetime) -> Tuple[Set[str], Set[str], bool]:
+    """Blocking: (tasks the queued wake reports, durable running tasks, whether
+    another worker or a chat this one started is at work or ended after ``since``)."""
+    wake = _queued_unpark_turn(session_id) or {}
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT task_id FROM background_tasks WHERE session_id=%s AND status='running'", (session_id,))
+        running = {row["task_id"] for row in cursor.fetchall()}
+        cursor.execute(
+            "SELECT 1 FROM remote_tasks WHERE owner_session_id=%s "
+            "AND (completion_id IS NULL OR delivered_at > %s) LIMIT 1", (session_id, since.isoformat()))
+        busy = cursor.fetchone() is not None
+        if not busy:
+            cursor.execute(
+                "SELECT 1 FROM turns began JOIN turns work ON work.session_id = began.session_id "
+                "WHERE began.command_id LIKE 'orchestration:start:%%' AND began.payload ->> 'orchestration_sender' = %s "
+                "AND (work.state NOT IN ('completed', 'aborted') OR work.ended_at > %s) LIMIT 1", (session_id, since))
+            busy = cursor.fetchone() is not None
+    return set((wake.get("payload") or {}).get("task_ids") or []), running, busy
+
+
+async def _more_completions_coming(session_id: str) -> bool:
+    """Whether another completion could still join ``session_id``'s queued wake.
+
+    True while its own background work runs (a serving process never reports),
+    while work that ended inside the window is not in the wake yet (its frame
+    is on the way), and when that cannot be read: the window then runs its
+    full length."""
+    from app.core.task_registry import task_registry
+
+    def still_running() -> bool:
+        return any(
+            task_registry.is_own_background_task(session_id, task["id"])
+            and not task_registry.is_serving_monitor(session_id, task["id"])
+            and not task_registry.is_wake_suppressed(session_id, task["id"])
+            for task in task_registry.get_active(session_id)
+        )
+
+    try:
+        if still_running():
+            return True
+        since = datetime.now(timezone.utc) - timedelta(seconds=TERMINAL_BATCH_WINDOW_SECONDS)
+        reported, durable, busy = await asyncio.to_thread(_open_work_elsewhere, session_id, since)
+        # Everything below reads memory, with no await before the caller kicks.
+        if busy or still_running():
+            return True
+        # A running row this process does not know: a restart left it, and the
+        # park watchdog reports such rows one at a time.
+        if any(task_registry.get_task(session_id, task_id, durable=False) is None for task_id in durable):
+            return True
+        return any(
+            task["id"] not in reported and datetime.fromisoformat(task["updatedAt"]) > since
+            for task in task_registry.finished_awaiting_report(session_id)
+        )
+    except Exception:  # noqa: BLE001 — unknown keeps the window open
+        logger.debug("turn_scheduler: open-work check failed for %s", session_id, exc_info=True)
+        return True
 
 
 def _kick_after_batch_window(session_id: str) -> None:
-    """Kick ``session_id`` once the terminal-batching window closes.
+    """Kick ``session_id`` once the terminal-batching window closes: when
+    nothing else can join the wake, at the latest after
+    ``TERMINAL_BATCH_WINDOW_SECONDS``.
 
-    A no-op when a window is already open for the session: the terminal that
-    opened it will do the kicking, and this one has just merged into the same
-    wake row. Falls back to an immediate :func:`kick` when the window is
+    With a window already open for the session, the terminal that opened it
+    does the kicking: this one has just merged into the same wake row and only
+    has it look again. Falls back to an immediate :func:`kick` when the window is
     disabled or there is no loop to schedule on.
     """
     if TERMINAL_BATCH_WINDOW_SECONDS <= 0:
         kick(session_id)
         return
     open_window = _batch_kick_tasks.get(session_id)
-    if open_window is not None and not open_window.done():
+    if open_window is not None and open_window.task is not None and not open_window.task.done():
         logger.debug(
             "turn_scheduler: %s already inside a terminal batch window — the "
             "wake it merged into is kicked when that window closes", session_id,
         )
+        open_window.last_joined = asyncio.get_running_loop().time()
+        open_window.changed.set()
         return
     try:
         loop = asyncio.get_running_loop()
@@ -401,15 +500,27 @@ def _kick_after_batch_window(session_id: str) -> None:
         kick(session_id)
         return
 
+    now = loop.time()
+    window = _batch_kick_tasks[session_id] = _BatchWindow(now + TERMINAL_BATCH_WINDOW_SECONDS, now)
+
     async def _kick_when_closed() -> None:
         try:
-            await asyncio.sleep(TERMINAL_BATCH_WINDOW_SECONDS)
+            while True:
+                window.changed.clear()
+                if not await _more_completions_coming(session_id):
+                    break
+                left = window.seconds_left(loop.time())
+                if not left:
+                    break
+                try:
+                    await asyncio.wait_for(window.changed.wait(), left)
+                except asyncio.TimeoutError:
+                    break
         finally:
             _batch_kick_tasks.pop(session_id, None)
         kick(session_id)
 
-    task = loop.create_task(_kick_when_closed())
-    _batch_kick_tasks[session_id] = task
+    task = window.task = loop.create_task(_kick_when_closed())
     _kick_tasks.add(task)
     # NEVER read task.exception() here: the task was created one line ago and
     # is always PENDING, so the read raises InvalidStateError and would abort
