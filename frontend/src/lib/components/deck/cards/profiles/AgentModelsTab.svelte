@@ -93,10 +93,16 @@
 		stash = { ...stash, [stored]: models };
 	}
 
-	/** A model for the open choice; it replaces the models of another one. */
+	/**
+	 * A model for the open choice; the first one replaces the models of the saved
+	 * choice. An empty pick there (the picker reports one even when it is already
+	 * the value) chooses nothing, so the saved models stay.
+	 */
 	function setAgentModel(key: string, model: string) {
 		if (mode === stored) return setProviderModel(key, model);
+		if (!model) return;
 		setAside();
+		picked = null;
 		onModelsChange({ ...voiceOnly(), [key]: model });
 	}
 
@@ -112,6 +118,8 @@
 			return;
 		}
 		setAside();
+		// Used up: later edits must not be undone by an older copy.
+		stash = { ...stash, [next]: undefined };
 		picked = null;
 		onModelsChange({ ...saved, ...voiceOnly() });
 	}
@@ -138,6 +146,7 @@
 		{@const display = getProviderDisplay(provider)}
 		<SettingRow label={display.name} hint={display.subtext || provider.name}>
 			<ModelPicker
+				label={display.name}
 				value={subagentPickerValue(provider.id, providerModels[provider.id])}
 				allowEmpty
 				emptyLabel="Not offered"
@@ -151,6 +160,7 @@
 		     onto another provider (e.g. GPT on ChatGPT); dispatch honours it. -->
 		<SettingRow label="Claude" hint="Callers on native Claude.">
 			<ModelPicker
+				label="Claude"
 				value={subagentPickerValue(NATIVE_PROVIDER_KEY, providerModels[NATIVE_PROVIDER_KEY])}
 				allowEmpty
 				emptyLabel="Not offered"
@@ -164,6 +174,7 @@
 		     the empty rows above fall back to. -->
 		<SettingRow label="Any other provider" hint="Callers without a row above.">
 			<ModelPicker
+				label="Any other provider"
 				value={providerModels[ANY_PROVIDER_KEY]}
 				allowEmpty
 				emptyLabel="Not set"
@@ -246,6 +257,7 @@
 					<div class="pins">
 						<SettingRow label="Model" hint="For work other agents hand to this one.">
 							<ModelPicker
+								label="Model"
 								value={stored === 'single' ? providerModels[ANY_PROVIDER_KEY] : ''}
 								allowCustom={false}
 								onSelect={(value) => value && setAgentModel(ANY_PROVIDER_KEY, value)}
@@ -274,6 +286,7 @@
 	     leg and is what makes the agent dispatchable from a call at all. -->
 	<SettingRow label="Voice" hint="When voice hands off.">
 		<ModelPicker
+			label="Voice"
 			value={providerModels[VOICE_PROVIDER_KEY] || ''}
 			allowEmpty
 			emptyLabel="Not in voice calls"
