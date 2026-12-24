@@ -801,6 +801,7 @@ class HarnessAdapter:
             cli_env = apply_delegated_cli_limits(await run_sync(
                 inject_claude_code_auth, dict(options.env or {}),
                 options.extra.get("provider_id"),
+                sign_in=getattr(self._sdk_options, "aih_claude_sign_in", None),
             ))
             self._bound_cli_projects = None
             if CONFIG_DIR_ENV in cli_env.get(UNSET_ENV, "").split(","):
@@ -3485,7 +3486,11 @@ class HarnessAdapter:
         return f"<system-reminder>\n{delivery.text}\n</system-reminder>" if delivery else None
 
     def _memory_eligible_lines(self) -> list[str]:
-        """Live candidates through the same owner/scope/safety screen as base."""
+        """Live candidates through the same owner/scope/safety screen as base.
+
+        The same rendering as :meth:`_memory_section`, which the store ranks
+        once. A learned behaviour rule is not among them: it has its own
+        section, in full, for the model families it applies to."""
         extra = getattr(self._options, "extra", None) or {}
         if self._options is None or extra.get("assistant_proactive") is not None:
             return []
@@ -3495,8 +3500,12 @@ class HarnessAdapter:
             if not sid:
                 return []
             store, project = session_memory(sid, self._options.cwd)
-            return store.memory_snapshot_plan(project, checkout=self._options.cwd,
-                                              task_query=getattr(self, "_memory_initial_task", ""))["eligible_lines"]
+            plan: Dict[str, Any] = {}
+            store.render_memory_section(project, checkout=self._options.cwd,
+                                        task_query=getattr(self, "_memory_initial_task", ""),
+                                        model=self._options.model or self._current_model or "",
+                                        plan_out=plan)
+            return plan.get("eligible_lines", [])
         except Exception:  # noqa: BLE001 — uncertainty cannot expose extra facts
             logger.warning("[HarnessAdapter] task memory candidates failed", exc_info=True)
             return []

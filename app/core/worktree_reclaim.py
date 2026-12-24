@@ -37,7 +37,8 @@ from app.core.git_worktree_ops import (
 logger = logging.getLogger(__name__)
 GRACE_SECONDS = 15 * 60
 # Every pass visits every local project; each stays bounded by MAX_ITEMS and
-# PASS_SECONDS. A pass costs about one PR lookup per candidate.
+# PASS_SECONDS. A pass costs about one PR lookup per checkout candidate and per
+# branch that is new or changed (``_kept_branches``).
 INTERVAL_SECONDS = 5 * 60
 MAX_ITEMS = 50
 PASS_SECONDS = 120
@@ -1225,6 +1226,15 @@ APP_BRANCH_PATTERN = re.compile(
     r"|pr\d+[a-z]?|pr-\d+")
 
 
+#: The automatic pass remembers why it kept a branch, so it does not ask GitHub
+#: about the same unchanged branch every few minutes. Bounded because a PR can
+#: be closed without anything changing here; until then the branch only stays
+#: longer. Only "keep" is remembered, never a reason to delete. In memory:
+#: ``(repository path, branch) -> (what the verdict was based on, expiry, row)``.
+KEPT_BRANCH_SECONDS = 2 * 3600
+_kept_branches: dict[tuple[str, str], tuple[tuple, float, dict]] = {}
+
+
 def _app_branch(name):
     return bool(APP_BRANCH_PATTERN.fullmatch(name or ""))
 
@@ -1261,15 +1271,17 @@ def _branch_heads(repo, name, sha):
     return sorted(heads)
 
 
-def _branch_pulls(context, repo, name, sha):
+def _branch_pulls(context, repo, name, sha, heads=None):
     pulls = []
-    for head in _branch_heads(repo, name, sha):
+    for head in _branch_heads(repo, name, sha) if heads is None else heads:
         if head.casefold() != context["default_branch"].casefold():
             pulls.extend(_pulls(context, head))
     return [*pulls, *_commit_pulls(context, sha)]
 
 
-def _plan_branch(source, context, name, sha, *, pulls=None):
+def _plan_branch(source, context, name, sha, *, pulls=None, remember=False):
+    """``remember`` (the automatic pass's first look) may answer "keep" from
+    ``_kept_branches``; the recheck before a delete never does."""
     repo = source["path"]
     row = {"branch": name, "head_sha": sha, "decision": "keep", "reason": "safety unknown", "applied": False}
 
@@ -1288,6 +1300,20 @@ def _plan_branch(source, context, name, sha, *, pulls=None):
     sessions = _bound_sessions(context, None, name)
     if blocker := _session_blocker(sessions):
         return keep(blocker)
+    if remember:
+        heads = _branch_heads(repo, name, sha)
+        basis = (sha, context["default_branch"], context["default_sha"], context["github_repo"],
+                 tuple(heads), tuple(_remote_refs_at(repo, sha)))
+        known = _kept_branches.get((repo, name))
+        if known and known[0] == basis and time.monotonic() < known[1]:
+            return dict(known[2])
+        verdict = _plan_branch(source, context, name, sha,
+                               pulls=_branch_pulls(context, repo, name, sha, heads))
+        if verdict["decision"] == "keep":
+            _kept_branches[repo, name] = (basis, time.monotonic() + KEPT_BRANCH_SECONDS, dict(verdict))
+        else:
+            _kept_branches.pop((repo, name), None)
+        return verdict
     prs = _branch_pulls(context, repo, name, sha) if pulls is None else pulls
     if len(prs) >= 100:
         return keep("PR history truncated; status unknown")
@@ -1361,6 +1387,9 @@ async def reclaim_branches(project_id, *, dry_run=True, limit=MAX_ITEMS, offset=
         context = await asyncio.to_thread(_context, source)
         branches = [(name, sha) for name, sha in await asyncio.to_thread(_local_branches, source["path"])
                     if name.casefold() != context["default_branch"].casefold()]
+        names = {name for name, _ in branches}
+        for gone in [k for k in _kept_branches if k[0] == source["path"] and k[1] not in names]:
+            del _kept_branches[gone]
         items = []
         started = time.monotonic()
         for name, sha in branches[offset:offset + min(max(limit, 1), 200)]:
@@ -1368,7 +1397,8 @@ async def reclaim_branches(project_id, *, dry_run=True, limit=MAX_ITEMS, offset=
                 break
             row = {"branch": name, "head_sha": sha, "decision": "keep", "reason": "safety unknown", "applied": False}
             try:
-                row = await asyncio.to_thread(_plan_branch, source, context, name, sha)
+                row = await asyncio.to_thread(_plan_branch, source, context, name, sha,
+                                              remember=observations is not None)
                 if observations is not None:
                     row = _observe(observations, _branch_key(source, name), row, True, time.time())
                 if not dry_run and row["decision"] == "delete":

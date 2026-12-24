@@ -96,6 +96,13 @@ class TurnStartupTiming:
         self._turn_id = turn_id
         self._parts: dict[str, float] = {}
         self._details: dict[str, dict[str, float]] = {}
+        # What the owner waits for (see ``first_visible``); ms from entry.
+        self.queued_ms: float | None = None
+        self.engine: dict[str, str] = {}
+        self._text_ms: float | None = None
+        self._block: tuple[str, float] | None = None
+        self._usage: tuple[int, int] | None = None
+        self._visible_logged = False
 
     def detail(self, name: str, values: dict[str, float]) -> None:
         """Attach ``values`` (ms) to the next ``mark`` as ``<name>_parts=k:v,...``."""
@@ -123,3 +130,56 @@ class TurnStartupTiming:
         self._previous = self._part_previous = now
         self._parts = {}
         self._details = {}
+
+    def shown(self, kind: str, content: str = "-") -> None:
+        """Called where a turn sends the owner a frame of the main conversation
+        that draws something: ``text``, ``thinking`` or ``tool_use``.
+
+        The call sits beside the frame, so the metric cannot count what the
+        screen never gets (a start-up frame, a block that only opened, thinking
+        the provider withholds, a subagent's output). Blank content draws nothing.
+        """
+        if self._visible_logged or not content.strip():
+            return
+        now = (self._clock() - self._start) * 1000
+        if kind == "text":
+            self._text_ms = now if self._text_ms is None else self._text_ms
+        elif self._block is None:
+            self._block = (kind, now)
+
+    def call_tokens(self, message: object) -> None:
+        """Keep the token counts of the first model call that has them."""
+        self._usage = self._usage or _call_tokens(message)
+
+    def first_visible(self) -> None:
+        """Log what became visible, once, when the turn ends: either kind may
+        come first, and the token counts follow the text."""
+        if self._visible_logged or (self._text_ms is None and self._block is None):
+            return
+        self._visible_logged = True
+        first = min(ms for ms in (self._text_ms, self._block and self._block[1]) if ms is not None)
+        queued = self.queued_ms or 0.0
+        fields = [f"elapsed_ms={first:.3f}", f"since={'start' if self.queued_ms is None else 'send'}"]
+        if self._text_ms is not None:
+            fields.append(f"text_ms={queued + self._text_ms:.1f}")
+        if self._block is not None:
+            fields.append(f"block={self._block[0]} block_ms={queued + self._block[1]:.1f}")
+        fields += [f"{name}={value}" for name, value in self.engine.items()]
+        if self._usage is not None:
+            fields.append(f"cache_read={self._usage[0]} input={self._usage[1]}")
+        logger.info("perf.agent_startup session=%s turn=%s stage=first_visible %s",
+                    self._session_id, self._turn_id, " ".join(fields))
+
+
+def _call_tokens(message: object) -> tuple[int, int] | None:
+    """(read from cache, all input) of a main-lane call whose provider counted them."""
+    from app.core.provider.events import AssistantMessage
+
+    if not isinstance(message, AssistantMessage) or message.parent_tool_use_id is not None:
+        return None
+    usage = message.usage or {}
+    if usage.get("usage_estimated"):
+        return None
+    cached = usage.get("cache_read_input_tokens") or 0
+    total = (usage.get("input_tokens") or 0) + cached + (usage.get("cache_creation_input_tokens") or 0)
+    return (cached, total) if total else None

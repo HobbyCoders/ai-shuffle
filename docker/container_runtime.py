@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import pwd
@@ -159,6 +160,10 @@ WAL_SETTINGS = ("max_wal_size=4GB", "checkpoint_timeout=15min",
     # Per-start defaults also reach existing managed clusters. Maintenance may
     # explicitly raise statement_timeout; lease transactions set shorter limits.
     "statement_timeout=30s", "lock_timeout=5s", "idle_in_transaction_session_timeout=30s")
+# For a throwaway cluster only (see Database): nothing waits for the disk. A
+# PostgreSQL crash can lose its last commits and a machine crash can corrupt it;
+# its data is deleted anyway. A clean stop and a later start lose nothing.
+UNFLUSHED_SETTINGS = ("fsync=off", "synchronous_commit=off", "full_page_writes=off")
 # Offline commands retain their existing 900s/1800s process deadlines. Do not
 # cancel an index restore or FILE_COPY at the ordinary 30s query deadline.
 OFFLINE_SQL_OPTIONS = (
@@ -526,12 +531,15 @@ def warn_disposable_shm_pressure():
 
 
 class Database:
-    def __init__(self, settings, *, port=5432, disposable=False):
+    def __init__(self, settings, *, port=5432, disposable=False, durable=False):
         self.settings = settings
         # Explicit launcher opt-in only. Installed/production clusters retain
         # PostgreSQL's defaults; never infer this from inherited environment.
+        # ``durable`` keeps real disk flushes on a disposable cluster, for work
+        # that measures write timing; any other cluster is always durable.
         self.disposable = disposable
         self.dsm_settings = ("dynamic_shared_memory_type=mmap",) if disposable else ()
+        self.flush_settings = UNFLUSHED_SETTINGS if disposable and not durable else ()
         self.mode = "embedded"
         self.root = Path(settings.effective_data_dir).absolute()
         self.pg = self.root / "postgres"
@@ -976,6 +984,7 @@ class Database:
         # is too late on a full /dev/shm. Persist it in this disposable cluster.
         self.command(["initdb", "-D", str(self.data), "--username=" + ADMIN,
             "--auth-local=trust", "--auth-host=scram-sha-256", "--encoding=UTF8", "--locale=C",
+            *(("--no-sync",) if self.flush_settings else ()),
             *(arg for setting in self.dsm_settings for arg in ("-c", setting))], timeout=60)
         self.identifier = self.control_identifier()
         self.set_url()
@@ -1005,7 +1014,7 @@ class Database:
             "-p", str(self.port), "-k", str(self.socket), "-c", "unix_socket_permissions=0700",
             "-c", "hba_file=" + str(hba), "-c", "password_encryption=scram-sha-256",
             "-c", "log_statement=none", "-c", "log_min_error_statement=panic",
-            *(arg for setting in (*WAL_SETTINGS, *self.dsm_settings) for arg in ("-c", setting))],
+            *(arg for setting in (*WAL_SETTINGS, *self.dsm_settings, *self.flush_settings) for arg in ("-c", setting))],
             env=client_env(""), stdout=self.pg_log, stderr=self.pg_log, start_new_session=True,
             **isolation().service_spawn())
 
@@ -1811,6 +1820,34 @@ def _live_url(ready_url):
     return ready_url[:-len(suffix)] + "/health/live" if ready_url.endswith(suffix) else None
 
 
+TEST_PROBE_VARIABLE = "AI_SHUFFLE_TEST_ONLY_READY_PROBE_SECONDS"
+
+
+def apply_test_probe_interval():
+    """CI's updater lane probes more often, so it does not wait for a 30 s timer.
+
+    Nothing else sets the variable, and without it nothing here changes. Every
+    limit counted in probes grows by the same factor, so it lasts as long as before."""
+    global READY_PROBE_INTERVAL, READY_PROBE_FAILURES, READY_PROBE_STARTUP_FAILURES, LIVE_PROBE_FAILURES
+    value = os.environ.get(TEST_PROBE_VARIABLE)
+    if value is None:
+        return
+    try:
+        seconds = float(value)
+    except ValueError:
+        seconds = 0
+    if not 1 <= seconds < READY_PROBE_INTERVAL:
+        log(f"WARNING: ignoring the invalid test-only setting {TEST_PROBE_VARIABLE}")
+        return
+    log(f"WARNING: {TEST_PROBE_VARIABLE} is set: the application is probed every {seconds:g}s instead of "
+        f"{READY_PROBE_INTERVAL:g}s, which shortens the time an update can be rolled back. For tests only; remove it")
+    factor = READY_PROBE_INTERVAL / seconds
+    READY_PROBE_FAILURES = math.ceil(READY_PROBE_FAILURES * factor)
+    READY_PROBE_STARTUP_FAILURES = math.ceil(READY_PROBE_STARTUP_FAILURES * factor)
+    LIVE_PROBE_FAILURES = math.ceil(LIVE_PROBE_FAILURES * factor)
+    READY_PROBE_INTERVAL = seconds
+
+
 class ReadinessMonitor:
     """Counts consecutive health failures; `check` says when to restart the app.
 
@@ -2316,6 +2353,7 @@ def run(settings, action, filename=None):
             app = start_current(current, updates, env, before_start=select_chrome)
             return app
 
+        apply_test_probe_interval()
         log("authenticated database ready; application started")
         return watch(app, db, chrome, ReadinessMonitor(f"http://127.0.0.1:{settings.port}/health/ready"), updates,
                      restart, relaunch, chrome_current=lambda: chrome)
