@@ -128,9 +128,7 @@ def message_allowed(cls, child, action):
         return name in {"edit", "richedit20w", "richedit50w"}
     if action == "left_click_drag":
         return not forms and name in {"static", "canvas"}
-    if action == "left_click" and forms and name == "button":
-        return False
-    return action in ("left_click", "right_click", "scroll") and name in {
+    return action == "scroll" and name in {
         "button", "edit", "static", "canvas", "listbox", "syslistview32", "systreeview32",
         "richedit20w", "richedit50w", *({"window"} if forms else set())}
 
@@ -172,7 +170,9 @@ def packed(x, y):
 
 
 def message(win, cls, action, p, point, end, inputs, validate):
-    if action not in ("left_click", "right_click", "scroll", "type", "left_click_drag"):
+    # A posted right-click can open an unfocused menu which promptly
+    # disappears when the next step borrows focus to select its item.
+    if action not in ("scroll", "type", "left_click_drag"):
         return False
     if chromium(cls) or unsafe_patterns(cls) or p.get("path") or p.get("button", "left") != "left":
         return False
@@ -216,9 +216,8 @@ def message(win, cls, action, p, point, end, inputs, validate):
         for _ in range(int(p.get("scroll_amount", 3))):
             post(0x20A if direction in ("up", "down") else 0x20E, packed(0, delta), packed(*point))
     else:
-        right = action == "right_click"
         last = coords(point)
-        post(0x204 if right else 0x201, 2 if right else 1, last)
+        post(0x201, 1, last)
         try:
             if end:
                 for step in range(1, 13):
@@ -226,7 +225,7 @@ def message(win, cls, action, p, point, end, inputs, validate):
                     last = coords(tuple(round(a + (b - a) * step / 12) for a, b in zip(point, end)))
                     post(0x200, 1, last)
         finally:
-            post(0x205 if right else 0x202, 0, last, release=True)
+            post(0x202, 0, last, release=True)
     return True
 
 

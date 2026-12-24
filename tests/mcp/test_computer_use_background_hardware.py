@@ -324,7 +324,19 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
         if kind in ("win32", "forms"):
             # The inactive thread can report no keyboard focus. Never guess
             # which edit to send a WM_CHAR to; require covered typing to work.
-            await run("type", text="Z", view=False)
+            if kind == "win32":
+                # This fixture does not restore focus to its unmanaged Edit
+                # on activation. Refuse rather than typing into its parent.
+                lost = await tools["type"]({"text":"Z", "view":False})
+                error = json.loads(lost["content"][0]["text"])
+                assert error["code"] == "TARGET_CHANGED" and error["outcome"] == "rejected", error
+                assert ":typed:Y" in win32gui.GetWindowText(win.id)
+                restored()
+                await run("computer_batch", actions=[
+                    {"action":"click_element", "element_id":control("Edit"), "route":"mouse"},
+                    {"action":"key", "text":"End"}, {"action":"type", "text":"Z"}], view=False)
+            else:
+                await run("type", text="Z", view=False)
             wait(lambda: ":typedZ:Y" in win32gui.GetWindowText(win.id))
             restored()
             # With an actual focused Edit, prove WM_CHAR delivery and verify

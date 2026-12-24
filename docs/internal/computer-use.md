@@ -267,10 +267,13 @@ foreground control too.
 
 For a granted window the host first tries a UI Automation pattern (`uia`).
 It uses `CUIAutomation8` with automatic focus disabled and finds controls by
-bounds within the target, not by asking which window covers that point. It
-avoids Tk patterns and legacy menu Invoke. Some classic controls can instead
-receive a posted click, scroll or text in a focused edit (`message`). Chromium
-windows never receive posted clicks. Use `set_value` for a whole field.
+bounds within the target. Visible points must agree with the control under
+the pointer. Covered points must match one chain of controls. Otherwise it
+borrows a click. It avoids Tk patterns and legacy menu Invoke. Some classic
+controls can receive a posted scroll, canvas drag or text in a focused edit
+(`message`). Right-clicks borrow so the menu and the pick share focus. If an
+edit loses focus, batch the click and typing together. Use `set_value` for a
+whole field.
 
 A step that needs the real mouse or keyboard (`borrowed`) waits up to three
 seconds for one second without physical input. `USER_BUSY` means that step

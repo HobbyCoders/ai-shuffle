@@ -12,6 +12,7 @@ def test_routes():
     assert bg.pattern('Chrome_WidgetWin_1', button) == 'invoke'
     assert bg.pattern('TkTopLevel', button) is None
     assert bg.pattern('Frame', uia.Element((2,), 'MenuItem', 'Open', actions=('invoke',))) is None
+    assert not bg.message_allowed('WindowsForms10.Window', 'WindowsForms10.Window.app', 'right_click')
     assert bg.message_allowed('Frame', 'Edit', 'type')
     assert bg.message_allowed('WindowsForms10.Window', 'WindowsForms10.EDIT.app', 'type')
     for cls in ('Chrome_WidgetWin_1', 'HwndWrapper[app]', 'TkTopLevel'):

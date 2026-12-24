@@ -566,6 +566,9 @@ def create_computer_use_server(
     # Never replay a pattern click just to acquire focus: it may toggle,
     # submit or delete. Verify focus before the following keystroke.
     pending_focus = {}
+    # Some native Edit children lose focus on deactivation. Never continue
+    # typing into the frame or a different child when borrowing it again.
+    native_edit = {}
 
     # Refresh geometry once per action, not by opening mss on every drag step.
     action_displays = []
@@ -1104,6 +1107,11 @@ def create_computer_use_server(
             if (not pid or pid != windows.owner_pid(target) or windows.class_name(target) != cls
                     or windows.window_blocks_input(target) is True):
                 raise bg.changed()
+            if action == "type" and (target, pid) in native_edit:
+                if not loan.active or inputs.before_send:
+                    child = bg.focused_child(target)
+                    if (loan.active or child) and child != native_edit[target, pid]:
+                        raise ActionError("TARGET_CHANGED", "The edit lost focus. Batch a click and typing together.")
             inputs.check()
 
         validate()
@@ -1153,7 +1161,7 @@ def create_computer_use_server(
                             if current.after.toggle_state:
                                 out["toggle_state"] = current.after.toggle_state
                             break
-            elif (not element and action != "left_click" and not p.get("hold") and not p.get("drop_delay")
+            elif (not element and not p.get("hold") and not p.get("drop_delay")
                   and not (keyboard_action and (target, pid) in pending_focus)
                   and bg.message(win, cls, action, p, point, end, inputs, validate)):
                 route = "message"
@@ -1215,6 +1223,13 @@ def create_computer_use_server(
                 inputs.before_send = None
             if action in _CLICKS or element:
                 pending_focus.pop((target, pid), None)
+                native_edit.pop((target, pid), None)
+                if cls.startswith("WindowsForms10.") and point and action in ("left_click", "click_element"):
+                    child = bg.child_at(target, point)
+                    if child and child != target and bg.message_allowed(cls, windows.class_name(child), "type"):
+                        native_edit[target, pid] = child
+            elif action == "key" and "tab" in str(p.get("text", "")).lower():
+                native_edit.pop((target, pid), None)
             if action == "mouse_move":
                 _check_pointer(point, action)
             if action == "window_control" or action.endswith(("_down", "_up")) or action == "mouse_move":
@@ -2056,6 +2071,7 @@ def create_computer_use_server(
                 mgr._map.clear()
                 pinned["window"] = None
                 pending_focus.clear()
+                native_edit.clear()
             inputs.token = token
             inputs.check()
             others = set(activity.active_sessions()) - {session_id or "_global"}
