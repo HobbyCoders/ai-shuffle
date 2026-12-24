@@ -691,6 +691,37 @@ async def test_a_repetitive_call_that_is_already_complete_is_run() -> None:
     assert result.output == f"wrote {len(content)} bytes" and not result.is_error
 
 
+# Nested deeper than the JSON decoder can follow: it raises RecursionError, not
+# a decode error.
+_BRACKETS = '{"items":' + "[" * 32_768
+
+
+async def test_a_loop_of_opening_brackets_is_abandoned_retried_and_booked() -> None:
+    provider, events = await _run_scripts(
+        _tool_call([_BRACKETS])[:-3], _text_call("recovered"))
+
+    assert [e for e in events if isinstance(e, ProviderRetry)]
+    assert provider.calls == 2
+    assert next(e for e in events if isinstance(e, TurnComplete)).stop_reason == "end_turn"
+    [aborted] = [
+        e for e in events
+        if isinstance(e, Usage) and e.raw.get("tool_arg_stream_aborted")
+    ]
+    assert "repeating pattern" in aborted.raw["tool_arg_stream_aborted"]
+    assert aborted.output_tokens > 8_000 and aborted.raw["output_tokens_estimated"] is True
+
+
+async def test_a_finished_call_too_deep_to_decode_is_a_tool_error() -> None:
+    off = ToolArgStreamGuard(max_bytes=None, stall_bytes=None, stall_seconds=None)
+    provider, events = await _run_scripts(
+        _tool_call([_BRACKETS]), _text_call("recovered"), guard=off)
+
+    assert provider.calls == 2
+    [result] = [e for e in events if isinstance(e, ToolResult)]
+    assert result.is_error and "not valid JSON" in result.output
+    assert next(e for e in events if isinstance(e, TurnComplete)).stop_reason == "end_turn"
+
+
 async def test_repetition_in_text_and_thinking_is_never_cut() -> None:
     """The guard reads tool arguments only: an answer or a train of thought is
     the model's own, however long or repetitive."""

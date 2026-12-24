@@ -1177,7 +1177,7 @@ def _json_object_complete(raw_args: str) -> bool:
     """True when the accumulated argument text is already a whole JSON object."""
     try:
         return isinstance(json.loads(raw_args), dict)
-    except (json.JSONDecodeError, ValueError):
+    except (ValueError, RecursionError):  # RecursionError: endless "[[[["
         return False
 
 
@@ -1232,7 +1232,7 @@ def _parse_tool_args(raw_args: str) -> tuple[dict[str, Any], str | None]:
         return {}, None
     try:
         decoded = json.loads(raw_args)
-    except (json.JSONDecodeError, ValueError) as exc:
+    except (ValueError, RecursionError) as exc:
         preview = raw_args[:_ARG_PREVIEW_CHARS]
         if len(raw_args) > _ARG_PREVIEW_CHARS:
             preview += "…"
