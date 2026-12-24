@@ -82,7 +82,8 @@ draft skips. Which of them a run starts depends on the files the change touches
   the buyer compose file). The gate requires all three. The updater group's
   image holds a placeholder page instead of the UI: that group's synthetic
   release builds the real UI itself, and the other two groups build it into
-  their image. Each group builds with
+  their image. That group also confirms its update after 3 s of ready answers;
+  an install, and the release paths' own check, wait 30 s. Each group builds with
   the engine's own builder on the containerd image store, so the image needs no
   export and reload. Pull requests read main's cache and do not write it; main
   and the daily run write it, and a failed cache write does not fail the check.

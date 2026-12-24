@@ -351,7 +351,7 @@ class _WatchClock:
 
         monitor_type = runtime.ReadinessMonitor
         with patch.object(runtime, "ReadinessMonitor",
-                          lambda url: monitor_type(url, probe=probe, live_probe=live_probe)):
+                          lambda url, **kwargs: monitor_type(url, probe=probe, live_probe=live_probe, **kwargs)):
             return runtime.watch(Mock(poll=Mock(return_value=None)), Mock(process=None), None,
                                  runtime.ReadinessMonitor("http://127.0.0.1:1/health/ready"), updates,
                                  relaunch=relaunch)
@@ -379,7 +379,7 @@ def test_a_start_that_takes_minutes_is_left_alone_and_confirmed_at_once(monkeypa
     running = [at for at in clock.probes if at >= minutes * 60]
     assert all(30 <= later - earlier < 30.5 for earlier, later in zip(running, running[1:])), running
     err = capsys.readouterr().err
-    assert err.count("application not ready 30s after it was started; waiting up to 900s") == 1
+    assert err.count("application still not ready after 30s; waiting up to 900s") == 1
     assert "application ready after a slow start" in err and "degraded" not in err
 
 
@@ -395,7 +395,7 @@ def test_a_start_that_never_becomes_ready_is_restarted_after_fifteen_minutes(mon
     assert clock.watch(lambda elapsed: False, updates=updates) == 0
     assert len(clock.relaunches) == 1 and 900 <= clock.relaunches[0] < 902
     assert healthy == [], "an update that never served is not confirmed, so relaunch rolls it back"
-    assert "application not ready 900s after it was started; restarting the application" in capsys.readouterr().err
+    assert "application still not ready after 900s; restarting the application" in capsys.readouterr().err
 
 
 def test_an_app_that_was_ready_and_then_fails_keeps_the_running_limits(monkeypatch):
@@ -409,6 +409,15 @@ def test_an_app_that_was_ready_and_then_fails_keeps_the_running_limits(monkeypat
     assert clock.watch(lambda elapsed: 5 <= elapsed < 7 or bool(clock.relaunches), live=lambda elapsed: False) == 0
     assert len(clock.relaunches) == 1 and 300 <= clock.relaunches[0] < 310
     assert [at for at in clock.probes if at <= 1.2], "the replacement's first probe is quick too"
+
+
+def test_an_updated_supervisor_is_confirmed_no_sooner_than_30s_after_it_started(monkeypatch):
+    # Its marker makes the next container start fall back to the image's supervisor.
+    clock, confirmed = _WatchClock(monkeypatch, until=100), []
+    _, updates = _updates(clock)
+    monkeypatch.setattr(runtime, "confirm_handover", lambda root: confirmed.append(clock.elapsed))
+    assert clock.watch(lambda elapsed: elapsed >= 4, updates=updates) == 0
+    assert 30 <= confirmed[0] < 40
 
 
 def test_time_the_app_could_not_run_does_not_use_up_its_start(monkeypatch):
@@ -553,8 +562,8 @@ def test_watch_restarts_a_crashed_or_unready_app_in_place_within_a_budget(monkey
             runtime.STOP.set()
         return answer
     monitor_type = runtime.ReadinessMonitor
-    def monitor(url):
-        return monitor_type(url, probe=probe, startup_seconds=0.02)
+    def monitor(url, **kwargs):
+        return monitor_type(url, probe=probe, startup_seconds=0.02, **kwargs)
     monkeypatch.setattr(runtime, "ReadinessMonitor", monitor)
     replaced = []
     def relaunch_hung(current):
@@ -566,7 +575,7 @@ def test_watch_restarts_a_crashed_or_unready_app_in_place_within_a_budget(monkey
     finally:
         runtime.STOP.clear()
     assert replaced == [hung]
-    assert "not ready 0s after it was started; restarting the application" in capsys.readouterr().err
+    assert "still not ready after 0s; restarting the application" in capsys.readouterr().err
 
 
 def test_watch_budget_forgets_old_restarts(monkeypatch):

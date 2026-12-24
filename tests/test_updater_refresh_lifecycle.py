@@ -126,7 +126,7 @@ def test_watch_refuses_stale_refresh_intent_without_restarting(healthy, monkeypa
 
     monkeypatch.setattr(healthy, "publish", Mock(side_effect=refuse))
     app = SimpleNamespace(poll=lambda: None)
-    monitor = SimpleNamespace(ever_ready=True, failures=0, live_failures=0, check=lambda: False)
+    monitor = SimpleNamespace(confirmed=True, failures=0, live_failures=0, interval=30, check=lambda: False)
     try:
         assert runtime.watch(app, SimpleNamespace(process=None), None, monitor=monitor, updates=healthy,
                              restart=restart, relaunch=relaunch) == 0

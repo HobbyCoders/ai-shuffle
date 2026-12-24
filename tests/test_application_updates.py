@@ -1540,7 +1540,7 @@ def test_supervisor_restart_failure_boundary(feed, monkeypatch, tmp_path, failur
         monkeypatch.setattr(supervisor, "READY_PROBE_INTERVAL", 1000)
         monkeypatch.setattr(supervisor, "READY_PROBE_STARTUP_INTERVAL", 1000)
         monitor_type = supervisor.ReadinessMonitor
-        monkeypatch.setattr(supervisor, "ReadinessMonitor", lambda url: monitor_type(url, probe=lambda _: False))
+        monkeypatch.setattr(supervisor, "ReadinessMonitor", lambda url, **kwargs: monitor_type(url, probe=lambda _: False, **kwargs))
         safe = failure in {"busy", "policy", "files", "preflight-timeout"}
         def still_supervising(_):
             if safe:

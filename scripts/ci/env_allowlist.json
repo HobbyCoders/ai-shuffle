@@ -291,6 +291,11 @@
     "reason": "Existing internal build/test protocol or source identifier (not a deployment option); conservative literal scan baseline.",
     "base_settings": false
   },
+  "AI_SHUFFLE_TEST_ONLY_UPDATE_HOLD_SECONDS": {
+    "kind": "internal",
+    "reason": "Test only: CI's updater lane shortens the 30 s an update must stay ready before it is confirmed; never set on an install",
+    "base_settings": false
+  },
   "AI_SHUFFLE_TRANSCRIPT_PRODUCER": {
     "kind": "internal",
     "reason": "Default-off opt-in for installation-local shadow transcript production; enables background work only, never enables derived reads",

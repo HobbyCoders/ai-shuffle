@@ -108,10 +108,12 @@ jobs:
         run: docker compose config --quiet
       # lifecycle: boot, UI, restart, backup and restore, PostgreSQL failure,
       # identity and inherited-environment checks. updater: the synthetic
-      # signed source update and the controlled restart that loads it.
+      # signed source update and the controlled restart that loads it. An
+      # update is confirmed after 30 s of ready answers; this lane alone waits
+      # 3 s, and the release paths check the real wait.
       - name: Verify actual container lifecycle and UI
         if: matrix.lane != 'install'
-        run: python scripts/verify_container_postgres.py --phases "$LANE" --image ai-shuffle:postgres-candidate --artifacts "$RUNNER_TEMP/container-postgres"
+        run: python scripts/verify_container_postgres.py --phases "$LANE" ${{ matrix.lane == 'updater' && '--test-only-update-hold 3' || '' }} --image ai-shuffle:postgres-candidate --artifacts "$RUNNER_TEMP/container-postgres"
         env:
           LANE: ${{ matrix.lane }}
       # Opt-in agent isolation (#1957) on the same image: an install switched

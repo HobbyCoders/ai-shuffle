@@ -31,11 +31,14 @@ MAJOR = "16"
 # Health supervision: `restart: unless-stopped` only restarts an exited
 # container, so the application is probed here every READY_PROBE_INTERVAL.
 # Until the first successful /health/ready it is probed every
-# READY_PROBE_STARTUP_INTERVAL, so an update is confirmed as soon as it serves.
-# A start still not ready after READY_PROBE_STARTUP_SECONDS (15 minutes) will
-# not finish, and the app is restarted (an update's failed first start rolls
-# back). That limit is time, not a number of probes: how often the app is
-# probed must never decide how long a slow but healthy start may take.
+# READY_PROBE_STARTUP_INTERVAL. A start not ready for
+# READY_PROBE_STARTUP_SECONDS (15 minutes) will not finish, and the app is
+# restarted (an update's failed first start rolls back). That limit is time,
+# not a number of probes: how often the app is probed must never decide how
+# long a slow but healthy start may take.
+# An update's first start is confirmed, and its rollback copy of the database
+# deleted, only after UPDATE_HOLD_SECONDS of ready answers without a failed
+# one. Until then it counts as starting: a crash rolls it back.
 # After that, readiness only reports: a worker busy with many agents can miss
 # /health/ready (database or executor saturated) and is never killed for it
 # (#436). It is restarted only when /health/live, answered by the event loop
@@ -47,6 +50,8 @@ READY_PROBE_TIMEOUT = 5.0
 READY_PROBE_FAILURES = 4  # consecutive readiness failures logged as "not ready"
 READY_PROBE_STARTUP_INTERVAL = 1.0
 READY_PROBE_STARTUP_SECONDS = 900.0
+UPDATE_HOLD_SECONDS = 30.0
+UPDATE_HOLD_TEST_VARIABLE = "AI_SHUFFLE_TEST_ONLY_UPDATE_HOLD_SECONDS"
 LIVE_PROBE_TIMEOUT = 10.0
 LIVE_PROBE_FAILURES = 10
 # Thread states, a SIGUSR1 stack dump and (when installed) py-spy are captured
@@ -1823,16 +1828,39 @@ def _live_url(ready_url):
     return ready_url[:-len(suffix)] + "/health/live" if ready_url.endswith(suffix) else None
 
 
+def update_hold():
+    """Seconds an update must stay ready before it is confirmed.
+
+    CI's updater lane shortens the wait through a test-only variable; nothing
+    else sets it. It can only shorten the wait, and says so in the log."""
+    value = os.environ.get(UPDATE_HOLD_TEST_VARIABLE)
+    if value is None:
+        return UPDATE_HOLD_SECONDS
+    try:
+        seconds = float(value)
+    except ValueError:
+        seconds = -1
+    if not 0 <= seconds < UPDATE_HOLD_SECONDS:
+        log(f"WARNING: ignoring the invalid test-only setting {UPDATE_HOLD_TEST_VARIABLE}")
+        return UPDATE_HOLD_SECONDS
+    log(f"WARNING: {UPDATE_HOLD_TEST_VARIABLE} is set: an update is confirmed after {seconds:g}s instead of "
+        f"{UPDATE_HOLD_SECONDS:g}s and can then no longer be rolled back. It is for tests only; remove it")
+    return seconds
+
+
 class ReadinessMonitor:
     """Counts consecutive health failures; `check` says when to restart the app.
 
-    Before the first ready answer, READY_PROBE_STARTUP_SECONDS without one
-    restart it. After that only liveness counts: a live but unready app is
-    reported, never restarted (#436)."""
+    The app is starting until it is `confirmed`: at its first ready answer, or
+    with ``hold`` (an update's first start) once it has answered ready for
+    that many seconds without a failure. While starting,
+    READY_PROBE_STARTUP_SECONDS of not being ready restart it. After that only
+    liveness counts: a live but unready app is reported, never restarted (#436)."""
 
     def __init__(self, url, *, probe=probe_ready, live_probe=probe_live, failures=None, startup_seconds=None,
-                 live_failures=None):
+                 live_failures=None, hold=0.0):
         self.url = url
+        self.hold = hold
         self.live_url = _live_url(url)
         self.probe = probe
         self.live_probe = live_probe
@@ -1841,35 +1869,40 @@ class ReadinessMonitor:
         self.live_limit = LIVE_PROBE_FAILURES if live_failures is None else live_failures
         self.failures = 0
         self.live_failures = 0
-        self.ever_ready = False
-        self.starting_for = 0.0
+        self.confirmed = False
+        self.ready_for = None  # seconds of unbroken ready answers while starting
+        self.starting_for = 0.0  # seconds it was not ready while starting
         self.checked_at = time.monotonic()
 
     @property
     def interval(self):
         """Seconds until the next probe."""
-        return READY_PROBE_INTERVAL if self.ever_ready else min(READY_PROBE_STARTUP_INTERVAL, READY_PROBE_INTERVAL)
+        return READY_PROBE_INTERVAL if self.confirmed else min(READY_PROBE_STARTUP_INTERVAL, READY_PROBE_INTERVAL)
 
     def check(self):
         ready = self.probe(self.url)
-        if ready or not self.ever_ready or self.live_url is None:
+        if ready or not self.confirmed or self.live_url is None:
             return self.record(ready)
         return self.record(False, live=self.live_probe(self.live_url))
 
     def record(self, ready, live=None):
         """``live`` is the liveness answer for an unready app: True, False, or
         None when there is none, so readiness decides as it did before."""
+        # A paused container adds one long gap in which the app did not run, so a
+        # gap counts for no more than the longest one between two probes.
+        now = time.monotonic()
+        gap = now - self.checked_at
+        self.checked_at = now
         if ready:
             self.failures = self.live_failures = 0
-            self.ever_ready = True
+            if not self.confirmed:
+                self.ready_for = 0.0 if self.ready_for is None else self.ready_for + min(gap, READY_PROBE_STARTUP_INTERVAL)
+                self.confirmed = self.ready_for >= self.hold
             return False
         self.failures += 1
-        if not self.ever_ready:
-            # One gap never counts for more than READY_PROBE_INTERVAL: after the
-            # container was paused, the app gets its remaining time to start.
-            now = time.monotonic()
-            self.starting_for += min(now - self.checked_at, READY_PROBE_INTERVAL)
-            self.checked_at = now
+        if not self.confirmed:
+            self.ready_for = None
+            self.starting_for += min(gap, READY_PROBE_INTERVAL)
             return self.starting_for >= self.startup_limit
         if live is None:
             return self.failures >= self.limit
@@ -1976,7 +2009,8 @@ def watch(app, db, chrome, monitor=None, updates=None, restart=None, relaunch=No
     start, and returns the new process (None when the worker cannot run).
     At most RELAUNCH_LIMIT relaunches per RELAUNCH_WINDOW; then, or without
     ``relaunch``, the supervisor exits and the restart policy takes over."""
-    next_probe = time.monotonic() + (monitor.interval if monitor is not None else 0)
+    hold, started = update_hold(), time.monotonic()
+    next_probe = started + (monitor.interval if monitor is not None else 0)
     next_update = time.monotonic() + 1
     relaunched = []
     while not STOP.is_set():
@@ -1994,29 +2028,33 @@ def watch(app, db, chrome, monitor=None, updates=None, restart=None, relaunch=No
         elif monitor is not None and time.monotonic() >= next_probe:
             probed_at = time.monotonic()
             previous_failures, previous_live_failures = monitor.failures, monitor.live_failures
-            was_ready, previous_starting = monitor.ever_ready, monitor.starting_for
+            was_confirmed, previous_starting = monitor.confirmed, monitor.starting_for
+            was_answering = monitor.ready_for is not None
             must_restart = monitor.check()
             next_probe = probed_at + monitor.interval
             if must_restart:
                 probe_failure = True
-                if not monitor.ever_ready:
-                    failure = f"application not ready {monitor.starting_for:.0f}s after it was started"
+                if not monitor.confirmed:
+                    failure = f"application still not ready after {monitor.starting_for:.0f}s"
                 elif monitor.live_failures:
                     failure = f"application liveness probe failed {monitor.live_failures} times in a row"
                 else:
                     failure = f"application readiness probe failed {monitor.failures} times in a row"
             else:
-                if not was_ready:
+                if not was_confirmed:
                     # Not ready yet is normal while starting: say so once, when it is slow.
-                    if monitor.ever_ready:
+                    if monitor.confirmed:
                         if previous_starting >= READY_PROBE_INTERVAL:
                             log(f"application ready after a slow start (over {previous_starting:.0f}s)")
+                    elif monitor.failures and was_answering:
+                        log(f"the updated application stopped answering within its first {monitor.hold:g}s; "
+                            "not confirmed until it stays ready that long")
                     elif previous_starting < READY_PROBE_INTERVAL <= monitor.starting_for:
-                        log(f"application not ready {monitor.starting_for:.0f}s after it was started; "
+                        log(f"application still not ready after {monitor.starting_for:.0f}s; "
                             f"waiting up to {monitor.startup_limit:.0f}s")
                 elif monitor.failures == 1:
                     log("application readiness degraded; waiting for subsequent probes")
-                elif monitor.failures == monitor.limit and monitor.ever_ready and monitor.live_failures == 0:
+                elif monitor.failures == monitor.limit and monitor.confirmed and monitor.live_failures == 0:
                     log(f"application not ready for {monitor.failures} probes in a row but still live; "
                         "leaving it running")
                 elif previous_failures and monitor.failures == 0:
@@ -2029,9 +2067,11 @@ def watch(app, db, chrome, monitor=None, updates=None, restart=None, relaunch=No
                 if monitor.live_failures == FREEZE_CAPTURE_AT:
                     log(f"application liveness probe failed {monitor.live_failures} times in a row; capturing diagnostics")
                     capture_freeze(app)
-                if updates is not None and monitor.ever_ready and monitor.failures == 0:
+                if updates is not None and monitor.confirmed and monitor.failures == 0:
                     updates.healthy()
-                    confirm_handover(updates.root)
+                    # An updated supervisor proves itself as long as an updated app.
+                    if time.monotonic() - started >= hold:
+                        confirm_handover(updates.root)
         if failure is None and updates is not None and time.monotonic() >= next_update:
             next_update = time.monotonic() + 1
             if getattr(updates, "refresh_requested", None) is not None and updates.refresh_requested.is_set():
@@ -2047,7 +2087,7 @@ def watch(app, db, chrome, monitor=None, updates=None, restart=None, relaunch=No
                 updates.install_requested.clear()
                 try:
                     app = restart(app)
-                    monitor = ReadinessMonitor(monitor.url)
+                    monitor = ReadinessMonitor(monitor.url, hold=hold)
                     next_probe = time.monotonic() + monitor.interval
                 except RestartRejected as exc:
                     updates.publish("ready", error=exc.reason or "Could not restart for the update. Finish active sessions, check Allow updates, then retry.")
@@ -2059,7 +2099,7 @@ def watch(app, db, chrome, monitor=None, updates=None, restart=None, relaunch=No
                     failure = "application update restart failed after preflight"
                     update_failure = ("The update could not be started, so this worker went back to the "
                                       "version it was running. Try again later.")
-            elif monitor.ever_ready and monitor.failures == 0:
+            elif monitor.confirmed and monitor.failures == 0:
                 updates.tick()
             elif updates.request_path.exists():
                 # HTTP readiness can precede our first periodic probe. Service
