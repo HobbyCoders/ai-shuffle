@@ -1,0 +1,111 @@
+/* PhoneSheet.svelte: the phone app's one bottom sheet and the rows inside it.
+   Global classes, so any sheet's content can use the grouped rows. The values
+   are the composer sheets' own (MobileComposerControlsSheet, `.mcp`). */
+
+.phone-sheet-scrim {
+	position: fixed;
+	inset: 0;
+	z-index: 120;
+	background: var(--modal-overlay);
+	animation: phone-sheet-fade 0.3s ease;
+	transition: opacity 0.2s ease;
+}
+.phone-sheet-scrim.leaving { opacity: 0; pointer-events: none; }
+
+.phone-sheet {
+	--phone-sheet-ease: cubic-bezier(0.22, 1, 0.36, 1);
+	position: fixed;
+	inset-inline: 0;
+	/* Ends at the keyboard's top edge. */
+	bottom: max(0px, calc(100dvh - var(--app-viewport-height, 100dvh)));
+	z-index: 121;
+	display: flex;
+	flex-direction: column;
+	max-height: min(85dvh, calc(var(--app-viewport-height, 100dvh) - 56px));
+	overflow: hidden;
+	border-top: 1px solid var(--border-strong);
+	border-radius: calc(var(--radius) * 2) calc(var(--radius) * 2) 0 0;
+	background: var(--popover);
+	color: var(--foreground);
+	box-shadow: var(--shadow-l);
+	outline: none;
+	/* `translate` follows the finger and composes with the entry animation. */
+	translate: 0 var(--sheet-drag, 0px);
+	transition: translate 0.32s var(--phone-sheet-ease);
+	animation: phone-sheet-up 0.36s var(--phone-sheet-ease);
+}
+.phone-sheet.tall { top: calc(env(safe-area-inset-top, 0px) + 56px); max-height: none; }
+.phone-sheet.dragging { transition: none; user-select: none; -webkit-user-select: none; }
+.phone-sheet.leaving { translate: 0 100%; transition: translate 0.22s cubic-bezier(0.4, 0, 1, 1); }
+
+.phone-sheet-head { flex: none; padding: 8px 18px 6px; }
+.phone-sheet-grab { display: block; width: 38px; height: 5px; margin: 0 auto 6px; border-radius: 3px; background: var(--border-strong); }
+.phone-sheet-bar { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: center; min-height: 44px; }
+.phone-sheet-titles { grid-column: 2; grid-row: 1; min-width: 0; text-align: center; }
+.phone-sheet-title { margin: 0; overflow: hidden; font-size: 17px; font-weight: 650; line-height: 22px; letter-spacing: -0.01em; text-overflow: ellipsis; white-space: nowrap; }
+.phone-sheet-subtitle { margin: 1px 0 0; overflow: hidden; font-size: 12.5px; line-height: 16px; color: var(--muted-foreground); text-overflow: ellipsis; white-space: nowrap; }
+.phone-sheet-btn {
+	display: grid;
+	grid-row: 1;
+	place-items: center;
+	width: 44px;
+	height: 44px;
+	padding: 0;
+	border: 0;
+	border-radius: 50%;
+	background: transparent;
+	color: var(--muted-foreground);
+	cursor: pointer;
+	-webkit-tap-highlight-color: transparent;
+}
+.phone-sheet-btn.back { grid-column: 1; color: var(--foreground); }
+.phone-sheet-btn.close { grid-column: 3; }
+.phone-sheet-btn:active { background: var(--active-overlay); color: var(--foreground); }
+
+.phone-sheet-body {
+	flex: 1;
+	min-height: 0;
+	padding: 0 16px calc(16px + env(safe-area-inset-bottom, 0px));
+	overflow: hidden auto;
+	overscroll-behavior: contain;
+	scrollbar-width: none;
+}
+.phone-sheet-body::-webkit-scrollbar { display: none; }
+
+/* ── Grouped rows ─────────────────────────────────────────────────────── */
+.phone-sheet-label { margin: 0; padding: 4px 8px 7px; font-size: 13px; font-weight: 500; color: var(--muted-foreground); }
+.phone-sheet-group { overflow: hidden; border: 1px solid var(--border); border-radius: calc(var(--radius) * 1.15); background: var(--card); }
+.phone-sheet-group + :is(.phone-sheet-group, .phone-sheet-label) { margin-top: 16px; }
+.phone-sheet-group > * + * { border-top: 1px solid var(--border); }
+.phone-sheet-row {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	width: 100%;
+	min-height: 48px;
+	padding: 8px 14px;
+	border: 0;
+	background: transparent;
+	color: var(--foreground);
+	font: inherit;
+	font-size: 15px;
+	line-height: 22px;
+	text-align: left;
+	text-decoration: none;
+	cursor: pointer;
+	-webkit-tap-highlight-color: transparent;
+}
+.phone-sheet-row > svg { flex: none; color: var(--muted-foreground); }
+.phone-sheet-row > .grow { flex: 1; min-width: 0; }
+.phone-sheet-row small { display: block; margin-top: 1px; font-size: 12.5px; line-height: 16px; color: var(--muted-foreground); }
+.phone-sheet-row > .value { flex: none; max-width: 50%; overflow: hidden; font-size: 14px; color: var(--muted-foreground); text-overflow: ellipsis; white-space: nowrap; }
+.phone-sheet-row.danger, .phone-sheet-row.danger > svg { color: var(--destructive); }
+.phone-sheet-row:active:not(:disabled, [aria-disabled='true']) { background: var(--muted); }
+.phone-sheet-row:is(:disabled, [aria-disabled='true']) { opacity: 0.5; cursor: default; }
+.phone-sheet :is(.phone-sheet-row, .phone-sheet-btn):focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+
+@keyframes phone-sheet-up { from { transform: translateY(100%); } }
+@keyframes phone-sheet-fade { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+	.phone-sheet, .phone-sheet-scrim { animation: none; transition: none; }
+}
