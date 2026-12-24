@@ -283,6 +283,17 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install PyYAML==6.0.3
+      # The program that uploads the pass records below, fetched now while the
+      # other jobs run, so nothing waits for it at the end.
+      - name: Get the artifact uploader
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          repository: actions/upload-artifact
+          ref: v4
+          path: .upload-artifact
+          sparse-checkout: dist/upload
+          persist-credentials: false
       - name: Judge every job as it finishes
         id: verdict
         env:
@@ -329,109 +340,21 @@ jobs:
           python tests/scripts/test_ci_parallel_gates.py --desktop-evidence "$EVIDENCE"
       # One tiny artifact per area that passed, named for the files the area
       # reads (scripts/ci/plan.py), so no later run repeats it on the same
-      # files. Losing one only loses the shortcut.
+      # files. Losing one only loses the shortcut. One step uploads them all at
+      # once; the backend and Windows only when their receipts passed above.
       - name: Write the pass record
         if: ${{ !cancelled() }}
         run: echo "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" > pass.txt
-      - name: Record that backend passed on these files
-        if: ${{ !cancelled() && steps.verdict.outputs.pass-backend != '' && steps.backend-receipts.outcome == 'success' }}
+      - name: Record the areas that passed on these files
+        if: ${{ !cancelled() && contains(toJSON(steps.verdict.outputs), '"pass-') }}
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/github-script@v7
+        env:
+          VERDICT: ${{ toJSON(steps.verdict.outputs) }}
+          BACKEND_RECEIPTS: ${{ steps.backend-receipts.outcome }}
+          WINDOWS_RECEIPTS: ${{ steps.windows-receipts.outcome }}
         with:
-          name: ${{ steps.verdict.outputs.pass-backend }}
-          path: pass.txt
-          retention-days: 7
-          overwrite: true
-      - name: Record that javascript-checks passed on these files
-        if: ${{ !cancelled() && steps.verdict.outputs.pass-javascript-checks != '' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.verdict.outputs.pass-javascript-checks }}
-          path: pass.txt
-          retention-days: 7
-          overwrite: true
-      - name: Record that fluid passed on these files
-        if: ${{ !cancelled() && steps.verdict.outputs.pass-fluid != '' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.verdict.outputs.pass-fluid }}
-          path: pass.txt
-          retention-days: 7
-          overwrite: true
-      - name: Record that windows passed on these files
-        if: ${{ !cancelled() && steps.verdict.outputs.pass-windows != '' && steps.windows-receipts.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.verdict.outputs.pass-windows }}
-          path: pass.txt
-          retention-days: 7
-          overwrite: true
-      - name: Record that desktop passed on these files
-        if: ${{ !cancelled() && steps.verdict.outputs.pass-desktop != '' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.verdict.outputs.pass-desktop }}
-          path: pass.txt
-          retention-days: 7
-          overwrite: true
-      - name: Record that desktop-source passed on these files
-        if: ${{ !cancelled() && steps.verdict.outputs.pass-desktop-source != '' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.verdict.outputs.pass-desktop-source }}
-          path: pass.txt
-          retention-days: 7
-          overwrite: true
-      - name: Record that browser-workspace passed on these files
-        if: ${{ !cancelled() && steps.verdict.outputs.pass-browser-workspace != '' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.verdict.outputs.pass-browser-workspace }}
-          path: pass.txt
-          retention-days: 7
-          overwrite: true
-      - name: Record that container passed on these files
-        if: ${{ !cancelled() && steps.verdict.outputs.pass-container != '' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.verdict.outputs.pass-container }}
-          path: pass.txt
-          retention-days: 7
-          overwrite: true
-      - name: Record that identity passed on these files
-        if: ${{ !cancelled() && steps.verdict.outputs.pass-identity != '' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.verdict.outputs.pass-identity }}
-          path: pass.txt
-          retention-days: 7
-          overwrite: true
-      - name: Record that android passed on these files
-        if: ${{ !cancelled() && steps.verdict.outputs.pass-android != '' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.verdict.outputs.pass-android }}
-          path: pass.txt
-          retention-days: 7
-          overwrite: true
-      - name: Record that android-minified passed on these files
-        if: ${{ !cancelled() && steps.verdict.outputs.pass-android-minified != '' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.verdict.outputs.pass-android-minified }}
-          path: pass.txt
-          retention-days: 7
-          overwrite: true
+          script: await require('./scripts/ci/record_passes.cjs')({ core })
       # Cancelled journey shards still upload their receipts; the cancel stops
       # the verdict step too, so this waits in its own step (at once when the
       # verdict was reached: every job has finished then). GitHub force-stops a

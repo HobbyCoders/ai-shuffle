@@ -64,6 +64,13 @@ CALLER_GATED = {
 }
 PASSED = ("success", "skipped")
 POLL_SECONDS = 20
+# Once this few jobs are left the run is about to end: read more often, so the
+# pull request does not wait up to POLL_SECONDS after its last job.
+LAST_JOBS = 3
+LAST_POLL_SECONDS = 5
+# Every run's token shares one hourly request limit per repository (1,000).
+# With less than this left, every gate goes back to POLL_SECONDS (180 an hour).
+REQUESTS_RESERVED = 500
 CONFIRM_SECONDS = 5
 # Every listed job finished yet an expected one never appeared: fail, naming it.
 STALL_SECONDS = 300
@@ -81,6 +88,10 @@ UNREADABLE = (urllib.error.URLError, http.client.HTTPException, TimeoutError, Va
 EXPRESSION = re.compile(r"\$\{\{.*?\}\}")
 
 
+# What GitHub's last answer said is left of the hourly limit; None until one says.
+QUOTA = {"remaining": None}
+
+
 def request(method, path, token, urlopen=urllib.request.urlopen):
     call = urllib.request.Request(API + path, method=method, headers={
         "Authorization": f"Bearer {token}",
@@ -89,6 +100,8 @@ def request(method, path, token, urlopen=urllib.request.urlopen):
     })
     with urlopen(call, timeout=30) as response:
         body = response.read()
+        left = response.headers.get("X-RateLimit-Remaining") or ""
+    QUOTA["remaining"] = int(left) if left.isdigit() else None
     return json.loads(body) if body else {}
 
 
@@ -578,6 +591,15 @@ def settle(plan, repository, run, attempt, token, call, sleep, clock, out):
     return False
 
 
+def pause(plan, jobs):
+    """Seconds until the next read: short once the run is about to end and requests are left."""
+    left = sum(job.get("status") != "completed" for job in jobs)
+    if left > LAST_JOBS or left + len(missing(plan, jobs)) > LAST_JOBS:
+        return POLL_SECONDS
+    remaining = QUOTA["remaining"]
+    return POLL_SECONDS if remaining is None or remaining < REQUESTS_RESERVED else LAST_POLL_SECONDS
+
+
 def watch(plan, repository, run, attempt, token, call=request, sleep=time.sleep, clock=time.monotonic,
           out=sys.stdout, summary_path=None, stop_early=True, seen=None):
     """Poll until the run is decided. Return the judged jobs, or raise SystemExit(1).
@@ -634,7 +656,7 @@ def watch(plan, repository, run, attempt, token, call=request, sleep=time.sleep,
         else:
             stalled_since = None
         confirming = None
-        sleep(POLL_SECONDS)
+        sleep(pause(plan, jobs))
 
 
 def write_outputs(environ, values):
