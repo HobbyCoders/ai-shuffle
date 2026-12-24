@@ -52,6 +52,7 @@ vi.mock('$lib/components/ImportSessionModal.svelte', () => ({ default: () => ({}
 vi.mock('$lib/components/TagManager.svelte', () => ({ default: () => ({}) }));
 vi.mock('$lib/components/SpotlightSearch.svelte', () => ({ default: () => ({}) }));
 import AppPage from './AppPage.svelte';
+import { needsYou, needsYouElsewhere } from '$lib/stores/needs-you.svelte';
 import { activeView, layout, sidebarCollapsed, sidebarOverlay } from '$lib/stores/layout.svelte';
 import { activeSession } from '$lib/stores/active-session';
 import { isAdmin } from '$lib/stores/auth.svelte';
@@ -297,6 +298,17 @@ describe('AppPage tab title', () => {
   list.set([{ id: 'work', status: 'active', ...rev(6) }, { id: 'other', status: 'active' }]);
   await waitFor(() => expect(document.title).toBe('AI Shuffle'));
   expect(get(proseQuestionSessions).has('work')).toBe(false);
+ });
+
+ it('names the waiting chats for the phone shell, without the settled or the open one', async () => {
+  list.set([{ id: 'asks', status: 'active', is_active: true }, { id: 'settled', status: 'active', is_active: false }, { id: 'quiet', status: 'active', is_active: true }]);
+  attention.set(new Map([['asks', { count: 2, kind: 'question' }], ['settled', { count: 1, kind: 'permission' }]]));
+  await boot();
+  await waitFor(() => expect(needsYou.ids).toEqual(['asks']));
+  expect(needsYouElsewhere('quiet')).toEqual(['asks']);
+  expect(needsYouElsewhere('asks')).toEqual([]);
+  attention.set(new Map());
+  await waitFor(() => expect(needsYou.ids).toEqual([]));
  });
 
  it('counts the agent once while its row says Needs you, whatever waits there', async () => {

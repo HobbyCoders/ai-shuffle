@@ -24,6 +24,7 @@
 	import { isAuthenticated, isAdmin } from '$lib/stores/auth.svelte';
 	import { memoryHealth } from '$lib/stores/memory-health.svelte';
 	import { ownerAgent } from '$lib/stores/agent.svelte';
+	import { needsYou } from '$lib/stores/needs-you.svelte';
 	import { agentActions } from '$lib/stores/agentActions.svelte';
 	import { activeSession, backgroundPermissions } from '$lib/stores/active-session';
 	import { observeSessionRows, proseQuestionDismissals, proseQuestionSessions } from '$lib/stores/session/prose-questions';
@@ -649,14 +650,26 @@
 			open: openInput(session.id)
 		} : null);
 	});
-	const needsYouCount = $derived(
-		$sessions.reduce((total, s) => total + (s.hidden || s.id === agentChatId ? 0 : countNeedsYou(
-			s,
-			$backgroundPermissions.get(s.id),
-			$vaultPending.get(s.id),
-			openInput(s.id)
-		)), agentNeeds ? 1 : 0)
+	const needsYouBySession = $derived.by(() => {
+		const counts = new Map<string, number>();
+		if (agentNeeds && agentChatId) counts.set(agentChatId, 1);
+		for (const s of $sessions) {
+			if (s.hidden || s.id === agentChatId) continue;
+			const count = countNeedsYou(s, $backgroundPermissions.get(s.id), $vaultPending.get(s.id), openInput(s.id));
+			if (count > 0) counts.set(s.id, count);
+		}
+		return counts;
+	});
+	const needsYouCount = $derived([...needsYouBySession.values()].reduce((total, count) => total + count, 0));
+	// The phone's app bar, search and new-chat screen show which chats wait while
+	// the drawer is closed. A settled chat stays out, as in the sidebar's lane.
+	const needsYouIds = $derived(
+		[...needsYouBySession.keys()].filter((id) => id === agentChatId || !!$sessions.find((s) => s.id === id)?.is_active).join(' ')
 	);
+	$effect(() => {
+		needsYou.ids = needsYouIds ? needsYouIds.split(' ') : [];
+	});
+	$effect(() => () => { needsYou.ids = []; });
 </script>
 
 <svelte:head>
