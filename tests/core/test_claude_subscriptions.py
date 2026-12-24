@@ -924,6 +924,11 @@ def _folder_removed(turn, monkeypatch):
     home.remove(turn.account)
 
 
+def _transcripts_no_longer_shared(turn, monkeypatch):
+    # Not a sign-in file: only the folder's own check notices it.
+    (turn.folder / "projects").unlink()
+
+
 def _login_ended_in_the_app(turn, monkeypatch):
     turn.world.signed[str(turn.folder)] = "free@example.com"
     cs.invalidate()
@@ -943,7 +948,8 @@ def _changed_where_no_file_shows_it(turn, monkeypatch):
 
 @pytest.mark.parametrize("change", [
     _login_elsewhere, _login_elsewhere_in_place_with_an_older_time, _logout_elsewhere, _settings_now_name_a_key,
-    _folder_removed, _login_ended_in_the_app, _changed_unseen_after_a_long_wait, _changed_where_no_file_shows_it,
+    _folder_removed, _transcripts_no_longer_shared, _login_ended_in_the_app, _changed_unseen_after_a_long_wait,
+    _changed_where_no_file_shows_it,
 ])
 def test_a_sign_in_that_changes_during_a_turn_start_never_launches(turn, monkeypatch, change):
     from app.core.environment import ProviderTurnRefused
