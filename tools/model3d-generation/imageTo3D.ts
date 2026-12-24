@@ -200,6 +200,7 @@ export async function imageTo3D(input: ImageTo3DInput): Promise<ImageTo3DRespons
       model_urls: result.model_urls,
       file_path: result.file_path,
       filename: result.filename,
+      ...(result.note && { note: result.note }),
       status: result.status,
       progress: result.progress,
       thumbnail_url: result.thumbnail_url,

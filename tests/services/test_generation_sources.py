@@ -210,8 +210,18 @@ async def test_api_user_cannot_discover_owner_plans_or_peers(backend, monkeypatc
     assert await backend.catalog("image", source="plan-a") == []
 
 
+def not_estimated_by_fal(monkeypatch, model="fake/model", output_type="image"):
+    """fal has said it cannot estimate ``model``: only then is its listed rate a price."""
+    from app.services.fal_catalog import CatalogModel, catalog_service
+    row = CatalogModel(model, "Fake", f"text-to-{output_type}", "", output_type=output_type, details_for="",
+                       estimator=False, estimator_at=9e9)
+    monkeypatch.setattr(catalog_service, "_cache", [row])
+    return row
+
+
 async def test_flat_fal_prices_count_canonical_options_and_unknown_is_not_zero(backend, monkeypatch):
     # Exercise the real pricing adapter, not the fixture's priced catalog.
+    not_estimated_by_fal(monkeypatch)
     monkeypatch.delattr(backend, "fal_price")
     response = {"prices": [{"endpoint_id": "fake/model", "unit_price": "0.05", "unit": "image", "currency": "USD"}]}
     requests = []
@@ -235,6 +245,7 @@ async def test_admission_prices_from_a_fresh_rate_never_the_discovery_cache(back
     # Discovery cached $0.05; fal then raised the rate to $0.50. Preparing a run
     # (cap, confirmation, the peer's equality check) must see $0.50, and a
     # failed read at admission is unknown, never the cached figure.
+    not_estimated_by_fal(monkeypatch)
     monkeypatch.delattr(backend, "fal_price")
     reply = {"status": 200, "unit_price": "0.05"}
     def transport(request):
@@ -259,6 +270,7 @@ async def test_a_named_run_or_quote_never_waits_on_the_listing_rate_lock(backend
     import asyncio
     from app.api import generation_choices
     from app.services import fal_pricing
+    not_estimated_by_fal(monkeypatch)
     monkeypatch.delattr(backend, "fal_price")
     def transport(request):
         return httpx.Response(200, json={"prices": [
@@ -406,11 +418,17 @@ async def test_chat_uploads_reach_the_worker_as_the_checked_path(backend, monkey
         await prepared_in_chat(backend, monkeypatch, {"loras": [{"path": str(chat_uploads.parent / "secret.png")}]})
 
 
-def test_chat_guard_names_the_same_local_files_as_the_node_worker(chat_uploads):
+def test_chat_guard_and_price_requests_name_the_same_local_files_as_the_node_worker(chat_uploads):
     import json
+    from app.services.fal_pricing import estimate_input
+    from app.services.fal_schema import SAMPLE_MEDIA
     from app.services.generation_sources import _chat_media
+    plain = ModelSchema("fake/model", [], None)
     fixture = Path(__file__).parents[2] / "tools/tests/fixtures/local-file-rule.json"
     for key, value, local in json.loads(fixture.read_text(encoding="utf-8")):
+        # A price request carries neither a path nor a file's bytes.
+        kept = not local and not value.startswith("data:")
+        assert estimate_input(plain, {"nested": [{key: value}]}, None)[0]["nested"] == [{key: value if kept else SAMPLE_MEDIA}]
         if local:
             with pytest.raises(ValueError, match="chat uploads"):
                 _chat_media({key: value})

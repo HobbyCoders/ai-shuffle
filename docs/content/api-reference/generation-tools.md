@@ -83,7 +83,8 @@ inapplicable rate (`rate_not_listed`, for example
 Seedance at 4k) never qualifies. The prompt shows fal's rate, what a run usually
 costs when fal knows it, and says the total is not bounded. The largest of one
 billing unit, `typical` and `at_least` is reserved against the daily cap
-first, and a full cap refuses it. Remote workers, unattended runs and clients
+first, and a full cap refuses it. A rate of $0 never qualifies. An approval covers
+the rate and `at_least`: if either changes, you are asked again. Remote workers, unattended runs and clients
 without a prompt keep refusing. If fal's price differs after any approval,
 the call returns `reason: "price_changed"` with the new price and submits
 nothing. The choice card never remembers an unpriced pick.
@@ -204,8 +205,8 @@ or one of another kind, is a `422`.
 workers. fal is listed once per worker that holds a fal key, each row with that
 `worker`, its `worker_name` and its `model_count`, because each worker lists its
 own catalog: the user picks the worker. A worker running older code that cannot
-page or filter by operation is its own unavailable row with the reason "Update
-<worker> to browse its fal.ai models here." With no keyed worker there is one
+page or filter by operation, or that prices fal models from their base rate, is its
+own unavailable row with the reason "Update <worker> to run fal.ai models there." With no keyed worker there is one
 unavailable fal row saying so; while images use the ChatGPT plan, fal rows are
 unavailable with that reason. Plan accounts only generate from a prompt, so they
 are not offered for edit, reference, extend or image-to operations. A fal row is
@@ -222,13 +223,13 @@ means this worker). The response has `models`, `total`, `offset`, `limit`,
 model's price at default options, and prices older than a day are read again behind
 it. A model not priced yet is `unpriced` with `price.reason: "not_quoted"` and, when
 known, the raw `price.rate`. With a key other than the owner's, a page reads fal's
-rates in one batch instead. A model fal
+rates in one batch instead and shows a total only for models fal cannot estimate. A model fal
 has no rate for keeps its own reason (for example `no_pricing_row`). When fal's
 pricing service is rate limited, the page keeps rates it already knows and marks
 the rest `pricing_request_failed`. Unknown totals are null, never zero. fal pages
 come only from the named worker, never another, so pages never mix two catalogs; a
 search with no match there is simply empty. When that worker cannot answer
-(offline, no longer keyed, or running older code that cannot page), the page is
+(offline, no longer keyed, or running older code), the page is
 empty with `available: false` and a `notice` saying why; the picker keeps the rows
 it already shows and offers a reload.
 
@@ -490,7 +491,10 @@ workers cannot independently spend the same generation budget. Spending by
 coordination chats and the work they start is included using the existing
 accounting rules.
 
-Worker presence advertises `generation: 2`. Versioned catalog, prepare,
+Worker presence advertises `generation: 2` and `fal_estimates: 1`. A worker without
+`fal_estimates` knows only fal's base rates, so it runs no fal model for another
+worker: the call is refused with "Update <worker> to run fal.ai models there." Its
+subscription accounts still work. Versioned catalog, prepare,
 reservation, overrun accounting and execution use authenticated worker controls. An old
 worker refuses with an update message; there is no fallback provider or replay
 of an uncertain paid submission. Native media and fal outputs are returned as
@@ -504,12 +508,15 @@ to 10 MB of files per run travel inside the request; the rest are uploaded to
 fal first. A named file that does not exist is refused before anything is
 submitted. A run returns the model's product first and its other files after
 it: a 3D run returns the GLB before other formats, never a thumbnail in its
-place. A file over 100 MB is not kept with the chat; its saved path or fal's link is
-returned instead. Reply data longer than 60,000 characters is cut, with
+place. A finished run is always a success. A file that cannot be downloaded, is over
+100 MB or cannot be stored is returned by its saved path or by fal's own link, with a
+`note` saying so. fal's links stop working after a while, so download the file soon. Reply data longer than 60,000 characters is cut, with
 `data_truncated` and the whole reply at `data_url`.
 
 A fal run may take 30 minutes. Past that the call ends with an error saying that fal
 may still finish and bill the run; it must not be repeated without the user's word.
+The same goes for a run whose answer is lost after fal accepted it: the error says the
+outcome is unknown and gives fal's request ID.
 
 ## Current limits of this backend draft
 

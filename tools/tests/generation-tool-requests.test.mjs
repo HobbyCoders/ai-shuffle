@@ -147,3 +147,23 @@ test('imageToVideo sends Kling the length that was priced', async () => {
   }
   assert.deepEqual(calls.map(({ input }) => input.duration), ['5', '10']);
 });
+
+test("a finished run whose file cannot be saved is a success with fal's link, for every handler", async () => {
+  current = { declared: ['prompt', 'image_url'], required: ['image_url'] };
+  const link = 'https://fal.test/out';
+  const replies = {
+    editImage: ['image_url', { images: [{ url: link }] }], generateWithReference: ['image_url', { image: { url: link } }],
+    imageToVideo: ['video_url', { video: { url: link } }], extendVideo: ['video_url', { video: { url: link } }],
+    audioToAudio: ['audio_url', { audio: { url: link } }], imageTo3D: ['model_url', { model_glb: { url: link } }],
+  };
+  const schemaFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => (String(url) === link ? new Response('', { status: 500 }) : schemaFetch(url));
+  for (const [tool, [field, data]] of Object.entries(replies)) {
+    fal.subscribe = async () => ({ data });
+    const result = await FULL[tool]({});
+    assert.equal(result.success, true, `${tool}: ${result.error}`);
+    assert.equal(result[field], link, tool);
+    assert.match(result.note, /could not be saved here/, tool);
+    assert.equal(result.file_path, undefined, tool);
+  }
+});

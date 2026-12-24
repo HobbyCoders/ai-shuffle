@@ -132,11 +132,15 @@ export interface GeneratedImage {
   /** URL to access the image (for display in chat) */
   image_url: string;
   /** Local file path where image was saved */
-  file_path: string;
+  file_path?: string;
   /** Filename of the generated image */
-  filename: string;
+  filename?: string;
   /** MIME type (e.g., 'image/png') */
   mime_type: string;
+  /** fal's own URL of the file (it stops working after a while) */
+  provider_url?: string;
+  /** Why the file is at fal's URL and not saved here */
+  note?: string;
 }
 
 /**
@@ -152,6 +156,10 @@ export interface ImageResult {
   filename?: string;
   /** MIME type of first/primary image */
   mime_type?: string;
+  /** fal's own URL of the file (it stops working after a while) */
+  provider_url?: string;
+  /** Why the file is at fal's URL and not saved here */
+  note?: string;
   /** All generated images (when number_of_images > 1) */
   images?: GeneratedImage[];
   /** Error message if failed */
@@ -283,6 +291,10 @@ export interface VideoResult {
   filename?: string;
   /** MIME type (typically 'video/mp4') */
   mime_type?: string;
+  /** fal's own URL of the file (it stops working after a while) */
+  provider_url?: string;
+  /** Why the file is at fal's URL and not saved here */
+  note?: string;
   /** Actual duration of generated video */
   duration_seconds?: number;
   /** Reference for extending this video (provider-specific URI) */
@@ -401,6 +413,10 @@ export interface TTSResult {
   filename?: string;
   /** MIME type (e.g., 'audio/mpeg') */
   mime_type?: string;
+  /** fal's own URL of the file (it stops working after a while) */
+  provider_url?: string;
+  /** Why the file is at fal's URL and not saved here */
+  note?: string;
   /** Duration in seconds */
   duration_seconds?: number;
   /** Error message if failed */
@@ -597,6 +613,8 @@ export interface Model3DResult {
   file_path?: string;
   /** Filename of the saved model */
   filename?: string;
+  /** Why the model is at fal's URL and not saved here */
+  note?: string;
   /** Generation progress (0-100) */
   progress?: number;
   /** Current task status */

@@ -80,7 +80,38 @@ export async function downloadToFile(
 
     return { file_path: filePath, filename };
   } catch (error) {
+    // A disk error names the local path, which a result must not carry to another worker.
+    const { code, path } = error as NodeJS.ErrnoException;
+    if (path) return { error: `The file could not be written to disk (${code})` };
     return { error: error instanceof Error ? error.message : 'Failed to download file from fal.ai' };
+  }
+}
+
+// ============================================================================
+// Running a model
+// ============================================================================
+
+/** What is known about a failed run: fal refused it, or it may still finish and be billed. */
+type RunStage = 'refused' | 'unknown';
+
+/**
+ * `fal.subscribe`, with a failure marked by whether fal took the run. A
+ * request without an answer, or one that fails after fal queued it, has an
+ * unknown outcome.
+ */
+export async function runFal(endpoint: string, input: Record<string, any>): Promise<any> {
+  let requestId = '';
+  try {
+    return await fal.subscribe(endpoint, { input, onEnqueue: (id: string) => { requestId = id; } });
+  } catch (error) {
+    const status = Number((error as any)?.status ?? 0);
+    const refused = !requestId && status >= 400 && status < 500 && status !== 408;
+    // fal reports with these why a run it took made nothing.
+    const finished = status === 400 || status === 422;
+    if (error && typeof error === 'object') {
+      Object.assign(error, { runStage: (refused || finished ? 'refused' : 'unknown') satisfies RunStage, falRequestId: requestId });
+    }
+    throw error;
   }
 }
 
@@ -138,6 +169,11 @@ export function handleFalError(error: unknown): string {
     const lower = rawMsg.toLowerCase();
     const suffix = detail ? ` Detail: ${detail}` : '';
 
+    if (err.runStage === 'unknown') {
+      return `The outcome of this run is unknown: ${rawMsg.slice(0, 300) || 'fal.ai stopped answering'}${status ? ` (HTTP ${status})` : ''}. `
+        + 'It may still finish and be billed; its result is then in the request history at fal.ai'
+        + `${err.falRequestId ? ` (request ${err.falRequestId})` : ''}.${suffix}`;
+    }
     if (status === 404 || lower.includes('not found')) {
       return `fal.ai endpoint not found (404). The endpoint_id is likely wrong — use the searchModels tool to look up the exact ID instead of guessing.${suffix}`;
     }
@@ -145,7 +181,7 @@ export function handleFalError(error: unknown): string {
       return 'fal.ai API key is invalid, expired, or lacks access to this model (401/403).';
     }
     if (status === 429 || lower.includes('rate limit') || lower.includes('429')) {
-      return 'fal.ai rate limit exceeded (429). Please wait a moment and try again.';
+      return 'fal.ai refused the request because of its rate limit (429); nothing was run. It can be asked again in a moment.';
     }
     if (/safety|blocked|nsfw|content[ _-]?polic/i.test(`${lower} ${detail}`)) {
       return `Generation was blocked by content safety filters. Try a different prompt.${suffix}`;
@@ -153,10 +189,6 @@ export function handleFalError(error: unknown): string {
     if (status === 422) {
       return `fal.ai rejected the input (422 Unprocessable Entity).${detail ? ` ${detail}` : ' No detail was provided — likely an invalid or missing input field, or a content-safety block.'}`;
     }
-    if (lower.includes('timeout')) {
-      return 'Generation timed out. Please try again.';
-    }
-
     if (rawMsg) {
       return `fal.ai error${status ? ` (${status})` : ''}: ${rawMsg}${suffix}`;
     }

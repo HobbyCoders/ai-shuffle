@@ -112,11 +112,15 @@ export interface EditedImage {
   /** URL to access the edited image (for display in chat) */
   image_url: string;
   /** Local file path where the edited image was saved */
-  file_path: string;
+  file_path?: string;
   /** Filename of the edited image */
-  filename: string;
+  filename?: string;
   /** MIME type of the image (e.g., 'image/png') */
   mime_type: string;
+  /** fal's own URL of the image */
+  provider_url?: string;
+  /** Why the image is at fal's URL and not saved here */
+  note?: string;
 }
 
 export interface EditImageResponse {
@@ -134,6 +138,10 @@ export interface EditImageResponse {
 
   /** MIME type of the image (e.g., 'image/png') - first image when multiple */
   mime_type?: string;
+  /** fal's own URL of the image */
+  provider_url?: string;
+  /** Why the image is at fal's URL and not saved here */
+  note?: string;
 
   /** All edited images when number_of_images > 1 */
   images?: EditedImage[];
@@ -211,6 +219,8 @@ function toResponse(
     file_path: result.file_path,
     filename: result.filename,
     mime_type: result.mime_type,
+    provider_url: result.provider_url,
+    ...(result.note && { note: result.note }),
     ...(result.images && { images: result.images as EditedImage[] }),
     provider_used: providerId,
     model_used: modelId

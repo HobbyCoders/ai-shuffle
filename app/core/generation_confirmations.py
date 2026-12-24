@@ -26,7 +26,9 @@ def _expired(value, now):
 
 
 def spend_request(kind, candidate, prompt) -> dict:
-    """The request the owner approves, which also identifies its retry (#523)."""
+    """The request the owner approves, which also identifies its retry (#523).
+    The least a run costs is part of it; what one usually costs is only shown
+    (``unpriced_question``), as a failed look-up of it changes nothing."""
     from app.core.generation_resolver import canonical_price
 
     price = canonical_price(candidate.price or {})
@@ -38,8 +40,8 @@ def spend_request(kind, candidate, prompt) -> dict:
         # An unpriced run (generation_resolver.INTERACTIVE_UNPRICED_APPROVAL).
         request["price"] = "not bounded"
         request["rate"] = rate_text(rate)
-        if usual := typical_text(price):
-            request["typical"] = usual
+        if price.get("at_least"):
+            request["at_least"] = f"${price['at_least']}"
     return request
 
 

@@ -203,3 +203,36 @@ async def test_a_prompt_answered_while_the_call_still_waits_needs_no_wake(
     await ph.permission_handler.respond(request["request_id"], home_id, "allow", broadcast_func=AsyncMock())
     assert (await asyncio.wait_for(task, 12.0))["status"] == "completed"
     assert _executed(backend) == 1 and _wakes(home_id) == []
+
+
+@pytest.mark.parametrize("fresh,runs", [
+    ({"at_least": "8.46"}, False),       # the least it costs has doubled
+    ({}, False),                         # or is no longer known
+    ({"at_least": "4.230", "typical": "9"}, True),  # what it usually costs is only shown
+])
+async def test_an_unpriced_approval_covers_the_least_the_run_costs(
+    home: Home, monkeypatch: pytest.MonkeyPatch, fresh: Dict[str, Any], runs: bool,  # noqa: F811
+) -> None:
+    from app.core.generation_resolver import UNKNOWN_PRICE
+    home_id, _ = home
+    _steers(monkeypatch)
+    unpriced = {**UNKNOWN_PRICE, "reason": "depends_on_input", "detail": "It depends.", "rate": {"amount": "0.14", "unit": "seconds"}}
+    entry = replace(candidate(source="fal", account="fal-ai", model="vendor/model"), price={**unpriced, "at_least": "4.23"})
+    backend = FakeBackend([entry])
+    backend.local_worker = lambda: entry.worker
+    backend.reserve_amount = AsyncMock(return_value=True)
+    resolver, args = Resolver(backend), {"prompt": "a tree", "source": "fal", "model": entry.model}
+
+    first = asyncio.create_task(resolver.generate("image", args, _context_for(home_id, {"turn_source": "user"})))
+    [request] = await _pending(home_id)
+    await owner_says(home_id, "and also check CI")
+    assert (await asyncio.wait_for(first, 12.0))["status"] == "refused"
+    await decide(home_id, request, "allow")
+    [wake] = _wakes(home_id)
+    assert confirm.arm_pass(home_id, wake["payload"], wake["id"])
+    wake_context = _context_for(home_id, {
+        "turn_source": "wakeup", "continues_approved_generation": continues_approved_generation(wake["payload"])})
+
+    entry.price = {**unpriced, **fresh}
+    output = await asyncio.wait_for(resolver.generate("image", args, wake_context), 5.0)
+    assert (_executed(backend) == 1) is runs and (output["status"] == "completed") is runs, output

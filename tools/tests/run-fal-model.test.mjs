@@ -168,14 +168,65 @@ test('a failed download never loses the product or fal\'s link', async () => {
   assert.match(kept.filename, /\.glb$/);
   assert.deepEqual(kept.files, [{ key: 'thumbnail', url: 'https://fal.test/t.png' }]);
   failing('m.glb');
-  const lost = await executeFalModel({ endpoint_id: 'x', input: {}, output_type: '3d' });
-  assert.equal(lost.success, false, 'a thumbnail is not the model');
-  assert.match(lost.error, /HTTP 500.*https:\/\/fal\.test\/m\.glb/);
+  const linked = await executeFalModel({ endpoint_id: 'x', input: {}, output_type: '3d' });
+  assert.equal(linked.success, true, 'the run is paid for and its model is at fal');
+  assert.equal(linked.output_url, 'https://fal.test/m.glb', 'a thumbnail is not the model');
+  assert.equal(linked.file_path, undefined);
+  assert.match(linked.note, /could not be saved here/);
   response = { data: { images: [file('1.png'), file('2.png')] } };
   failing('1.png');
   const second = await executeFalModel({ endpoint_id: 'x', input: {}, output_type: 'image' });
   assert.equal(second.success, true);
-  assert.deepEqual(second.files, [{ key: 'output', url: 'https://fal.test/1.png' }]);
+  assert.equal(second.provider_url, 'https://fal.test/2.png');
+  assert.deepEqual(second.outputs.map((output) => [output.provider_url, Boolean(output.file_path)]),
+    [['https://fal.test/2.png', true], ['https://fal.test/1.png', false]]);
+});
+
+test('results have the shape Sources._artifact_result is tested with', async () => {
+  const cases = JSON.parse(readFileSync(new URL('./fixtures/run-fal-model-results.json', import.meta.url), 'utf8'));
+  for (const [name, { output_type, reply, failing, result }] of Object.entries(cases)) {
+    response = { data: reply };
+    globalThis.fetch = async (url) => new Response(body, { status: failing.some((file) => String(url).endsWith(file)) ? 500 : 200 });
+    let text = JSON.stringify(await executeFalModel({ endpoint_id: 'm', input: {}, output_type }));
+    for (const [index, { file_path }] of [JSON.parse(text)].entries()) {
+      if (!file_path) continue;
+      const made = `/made/${index}.${file_path.split('.').pop()}`;
+      const inJson = (value) => JSON.stringify(value).slice(1, -1);
+      text = text.replaceAll(inJson(file_path), made).replaceAll(encodeURIComponent(file_path), encodeURIComponent(made))
+        .replaceAll(file_path.split(/[/\\]/).pop(), made.split('/').pop());
+    }
+    assert.deepEqual(JSON.parse(text), result, name);
+  }
+});
+
+test('a disk error does not name the local path', async () => {
+  response = { data: { image: { url: `data:image/png;base64,${UNKNOWN.toString('base64')}` } } };
+  globalThis.fetch = realFetch;
+  process.env.GENERATED_IMAGES_DIR = join(dir, 'a-file');
+  writeFileSync(join(dir, 'a-file'), 'x');
+  const result = await executeFalModel({ endpoint_id: 'x', input: {}, output_type: 'image' });
+  assert.equal(result.success, false, 'inline data has no link to fall back on');
+  assert.match(result.error, /could not be written to disk/);
+  assert.doesNotMatch(result.error, /a-file/);
+});
+
+test('a run fal took has an unknown outcome when the answer is lost, and no error invites another', async () => {
+  const run = async (error, enqueued) => {
+    fal.subscribe = async (_endpoint, options) => {
+      if (enqueued) options.onEnqueue('req-1');
+      throw Object.assign(new Error(error.message), error);
+    };
+    return (await executeFalModel({ endpoint_id: 'x', input: {}, output_type: 'image' })).error;
+  };
+  for (const [error, enqueued] of [[{ status: 429, message: 'Too many requests' }, true], [{ status: 504, message: 'Gateway timeout' }, true],
+    [{ message: 'fetch failed: timeout' }, true], [{ message: 'fetch failed: timeout' }, false], [{ status: 504, message: 'Gateway timeout' }, false]]) {
+    const text = await run(error, enqueued);
+    assert.match(text, /outcome of this run is unknown.*may still finish and be billed/);
+    assert.doesNotMatch(text, /try again|asked again/i);
+    assert.equal(text.includes('req-1'), enqueued);
+  }
+  assert.match(await run({ status: 429, message: 'Too many requests' }, false), /nothing was run.*asked again in a moment/);
+  assert.match(await run({ status: 422, message: 'Unprocessable', body: { detail: 'bad size' } }, true), /rejected the input.*bad size/);
 });
 
 test('files found by search carry their key and the reply; odd formats use the files route', async () => {

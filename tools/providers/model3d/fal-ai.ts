@@ -15,11 +15,11 @@ import {
   ProviderCredentials,
 } from '../types.js';
 import {
-  downloadToFile,
   handleFalError,
-  getGeneratedModelsDir,
+  runFal,
   applyExtraParams,
 } from '../shared/fal-helpers.js';
+import { saveMedia } from '../fal-generic.js';
 
 // ============================================================================
 // Helpers
@@ -49,11 +49,9 @@ function extractModelUrls(result: any): Record<string, string> {
   const urls: Record<string, string> = {};
 
   // Meshy via fal returns model_urls or similar
-  if (result.model_urls) {
-    if (result.model_urls.glb) urls.glb = result.model_urls.glb;
-    if (result.model_urls.fbx) urls.fbx = result.model_urls.fbx;
-    if (result.model_urls.obj) urls.obj = result.model_urls.obj;
-    if (result.model_urls.usdz) urls.usdz = result.model_urls.usdz;
+  for (const format of ['glb', 'fbx', 'obj', 'usdz']) {
+    const file = result.model_urls?.[format];
+    if (file) urls[format] = file.url ?? file;
   }
 
   // Hunyuan-3D returns a glb field directly
@@ -64,6 +62,25 @@ function extractModelUrls(result: any): Record<string, string> {
   if (result.model_url) urls.glb = result.model_url;
 
   return urls;
+}
+
+/** Save the primary model of a finished run; fal's links to every format are in `model_urls`. */
+async function model3DResult(result: any, prefix: string): Promise<Model3DResult> {
+  const outputs = await saveMedia(result, '3d', prefix, 1);
+  if ('error' in outputs) return { success: false, error: outputs.error };
+  const [{ url, provider_url, file_path, filename, note }] = outputs;
+  const data = result?.data ?? result;
+  const urls = extractModelUrls(data);
+  return {
+    success: true,
+    model_urls: Object.keys(urls).length > 0 ? urls : { glb: provider_url ?? url },
+    file_path,
+    filename,
+    ...(note ? { note } : {}),
+    status: 'SUCCEEDED',
+    progress: 100,
+    thumbnail_url: data.thumbnail_url || data.thumbnail?.url,
+  };
 }
 
 // ============================================================================
@@ -113,42 +130,9 @@ export const fal3DProvider: Model3DProvider = {
         if (input.target_polycount) falInput.target_polycount = input.target_polycount;
       }
 
-      const result = await fal.subscribe(model, {
-        input: applyExtraParams(falInput, input.extra_params),
-      }) as any;
+      const result = await runFal(model, applyExtraParams(falInput, input.extra_params));
 
-      const data = result.data || result;
-      const modelUrls = extractModelUrls(data);
-
-      if (Object.keys(modelUrls).length === 0) {
-        return { success: false, error: 'No 3D model was generated. Please try a different prompt.' };
-      }
-
-      // Download the primary model (GLB preferred)
-      const primaryUrl = modelUrls.glb || Object.values(modelUrls)[0];
-      const format = modelUrls.glb ? 'glb' : 'fbx';
-      const outputDir = getGeneratedModelsDir();
-      const downloaded = await downloadToFile(primaryUrl, outputDir, 'fal-3d', format);
-
-      if ('error' in downloaded) {
-        // Model generated but download failed — return URLs for manual download
-        return {
-          success: true,
-          model_urls: modelUrls,
-          error: `Model generated but failed to save locally: ${downloaded.error}`,
-          status: 'SUCCEEDED',
-        };
-      }
-
-      return {
-        success: true,
-        model_urls: modelUrls,
-        file_path: downloaded.file_path,
-        filename: downloaded.filename,
-        status: 'SUCCEEDED',
-        progress: 100,
-        thumbnail_url: data.thumbnail_url || data.thumbnail?.url,
-      };
+      return model3DResult(result, 'fal-3d');
 
     } catch (error) {
       return { success: false, error: handleFalError(error) };
@@ -183,40 +167,9 @@ export const fal3DProvider: Model3DProvider = {
 
       if (input.prompt) falInput.prompt = input.prompt.trim();
 
-      const result = await fal.subscribe(i3dModel, {
-        input: applyExtraParams(falInput, input.extra_params),
-      }) as any;
+      const result = await runFal(i3dModel, applyExtraParams(falInput, input.extra_params));
 
-      const data = result.data || result;
-      const modelUrls = extractModelUrls(data);
-
-      if (Object.keys(modelUrls).length === 0) {
-        return { success: false, error: 'No 3D model was generated from image.' };
-      }
-
-      const primaryUrl = modelUrls.glb || Object.values(modelUrls)[0];
-      const format = modelUrls.glb ? 'glb' : 'fbx';
-      const outputDir = getGeneratedModelsDir();
-      const downloaded = await downloadToFile(primaryUrl, outputDir, 'fal-i2-3d', format);
-
-      if ('error' in downloaded) {
-        return {
-          success: true,
-          model_urls: modelUrls,
-          error: `Model generated but failed to save locally: ${downloaded.error}`,
-          status: 'SUCCEEDED',
-        };
-      }
-
-      return {
-        success: true,
-        model_urls: modelUrls,
-        file_path: downloaded.file_path,
-        filename: downloaded.filename,
-        status: 'SUCCEEDED',
-        progress: 100,
-        thumbnail_url: data.thumbnail_url || data.thumbnail?.url,
-      };
+      return model3DResult(result, 'fal-i2-3d');
 
     } catch (error) {
       return { success: false, error: handleFalError(error) };

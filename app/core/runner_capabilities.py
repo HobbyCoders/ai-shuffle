@@ -33,6 +33,8 @@ Shape::
         "handoff_receipt": int,  # source syncs the commit token with ownership
         "handoff_plain_folder": int,  # moves history only for a project folder without Git
         "terminal": int,
+        "generation": int,  # unified generation protocol
+        "fal_estimates": int,  # fal runs priced by fal's estimate of the request
     }
 
 ``computer_use`` is whether computer use is switched on for this worker and
@@ -68,6 +70,9 @@ logger = logging.getLogger(__name__)
 
 # v2 adds founder-side reconciliation of provider-reported generation overruns.
 GENERATION_VERSION = 2
+# Prices fal runs with fal's own estimate of the request, and waits for a long
+# run. A worker without it knows only the base rate, up to 14 times too low.
+FAL_ESTIMATES_VERSION = 1
 
 
 def _detect_os() -> str:
@@ -270,4 +275,5 @@ def detect_capabilities() -> Dict[str, Any]:
         "session_plan": 1,  # transactional plan/receipts included in ownership handoff
         "terminal": _detect_terminal(),
         "generation": GENERATION_VERSION,
+        "fal_estimates": FAL_ESTIMATES_VERSION,
     }

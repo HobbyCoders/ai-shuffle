@@ -213,7 +213,7 @@ async def _fal_providers(backend, kind: str, op) -> list[dict]:
     per peer whose older code cannot be browsed. Availability comes from the
     credential, the operation and catalog presence, never from one model's
     schema or price. No keyed worker at all is one unavailable row."""
-    from app.network.generation import fal_pages, stale_notice
+    from app.network.generation import fal_pages, update_notice
 
     rows: list[dict] = []
 
@@ -233,7 +233,7 @@ async def _fal_providers(backend, kind: str, op) -> list[dict]:
         for _, total, _, device, name in sorted(served, key=lambda s: (s[4].lower(), s[3])):
             add(device, name, total)
         for device, name in stale:
-            add(device, name, reason=stale_notice(name))
+            add(device, name, reason=update_notice(name))
     if not rows:
         rows = [{"source": "fal", "account": "fal-ai", "worker": None, "worker_name": None, "workers": [],
                  "available": False, "native": False,

@@ -1,0 +1,117 @@
+{
+ "one video, saved": {
+  "output_type": "video",
+  "reply": {
+   "video": {
+    "url": "https://v3.fal.media/files/out.mp4",
+    "content_type": "video/mp4"
+   }
+  },
+  "failing": [],
+  "result": {
+   "success": true,
+   "file_path": "/made/0.mp4",
+   "filename": "0.mp4",
+   "mime_type": "video/mp4",
+   "provider_url": "https://v3.fal.media/files/out.mp4",
+   "model_used": "m",
+   "video_url": "/api/generated-videos/by-path?path=%2Fmade%2F0.mp4"
+  }
+ },
+ "one video, not saved": {
+  "output_type": "video",
+  "reply": {
+   "video": {
+    "url": "https://v3.fal.media/files/out.mp4",
+    "content_type": "video/mp4"
+   }
+  },
+  "failing": [
+   "out.mp4"
+  ],
+  "result": {
+   "success": true,
+   "mime_type": "video/mp4",
+   "provider_url": "https://v3.fal.media/files/out.mp4",
+   "note": "The run finished, but this file could not be saved here. This is fal.ai's own link, which stops working after a while: download the file soon. Do not run it again for this.",
+   "model_used": "m",
+   "video_url": "https://v3.fal.media/files/out.mp4"
+  }
+ },
+ "two images, the first not saved": {
+  "output_type": "image",
+  "reply": {
+   "images": [
+    {
+     "url": "https://v3.fal.media/files/1.png"
+    },
+    {
+     "url": "https://v3.fal.media/files/2.png"
+    }
+   ]
+  },
+  "failing": [
+   "1.png"
+  ],
+  "result": {
+   "success": true,
+   "file_path": "/made/0.png",
+   "filename": "0.png",
+   "mime_type": "image/png",
+   "provider_url": "https://v3.fal.media/files/2.png",
+   "model_used": "m",
+   "image_url": "/api/generated-images/by-path?path=%2Fmade%2F0.png",
+   "outputs": [
+    {
+     "url": "/api/generated-images/by-path?path=%2Fmade%2F0.png",
+     "file_path": "/made/0.png",
+     "filename": "0.png",
+     "mime_type": "image/png",
+     "provider_url": "https://v3.fal.media/files/2.png"
+    },
+    {
+     "url": "https://v3.fal.media/files/1.png",
+     "mime_type": "image/png",
+     "note": "The run finished, but this file could not be saved here. This is fal.ai's own link, which stops working after a while: download the file soon. Do not run it again for this.",
+     "provider_url": "https://v3.fal.media/files/1.png"
+    }
+   ]
+  }
+ },
+ "a model, not saved, with a thumbnail": {
+  "output_type": "3d",
+  "reply": {
+   "model_glb": {
+    "url": "https://v3.fal.media/files/m.glb"
+   },
+   "thumbnail": {
+    "url": "https://v3.fal.media/files/t.png"
+   }
+  },
+  "failing": [
+   "m.glb"
+  ],
+  "result": {
+   "success": true,
+   "mime_type": "model/gltf-binary",
+   "provider_url": "https://v3.fal.media/files/m.glb",
+   "note": "The run finished, but this file could not be saved here. This is fal.ai's own link, which stops working after a while: download the file soon. Do not run it again for this.",
+   "model_used": "m",
+   "output_url": "https://v3.fal.media/files/m.glb",
+   "files": [
+    {
+     "key": "thumbnail",
+     "url": "https://v3.fal.media/files/t.png"
+    }
+   ],
+   "data": {
+    "model_glb": {
+     "url": "https://v3.fal.media/files/m.glb"
+    },
+    "thumbnail": {
+     "url": "https://v3.fal.media/files/t.png"
+    }
+   }
+  }
+ }
+}

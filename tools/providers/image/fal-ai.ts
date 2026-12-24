@@ -17,11 +17,11 @@ import {
 } from '../types.js';
 import {
   configureFal,
-  downloadToFile,
   handleFalError,
-  getGeneratedImagesDir,
+  runFal,
   applyExtraParams,
 } from '../shared/fal-helpers.js';
+import { saveMedia, type SavedOutput } from '../fal-generic.js';
 
 // ============================================================================
 // Helpers
@@ -53,11 +53,9 @@ function mapImageSize(aspectRatio?: string, imageSize?: string): string | { widt
   }
 }
 
-function getExtensionFromContentType(contentType?: string): string {
-  if (!contentType) return 'png';
-  if (contentType.includes('jpeg') || contentType.includes('jpg')) return 'jpg';
-  if (contentType.includes('webp')) return 'webp';
-  return 'png';
+function imageResult(outputs: SavedOutput[]): ImageResult {
+  const images: GeneratedImage[] = outputs.map(({ url, ...image }) => ({ image_url: url, ...image }));
+  return { success: true, ...images[0], ...(images.length > 1 && { images }) };
 }
 
 import { readFileSync, existsSync } from 'fs';
@@ -344,46 +342,10 @@ export const falImageProvider: ImageProvider = {
         falInput.seed = input.seed;
       }
 
-      const result = await fal.subscribe(model, {
-        input: applyExtraParams(falInput, input.extra_params),
-      }) as any;
+      const result = await runFal(model, applyExtraParams(falInput, input.extra_params));
 
-      const images = result.data?.images || result.images || [];
-
-      if (images.length === 0) {
-        return { success: false, error: 'No image was generated. Please try a different prompt.' };
-      }
-
-      const outputDir = getGeneratedImagesDir();
-      const generatedImages: GeneratedImage[] = [];
-
-      for (const img of images) {
-        const ext = getExtensionFromContentType(img.content_type);
-        const downloaded = await downloadToFile(img.url, outputDir, 'fal-image', ext);
-
-        if ('error' in downloaded) {
-          return { success: false, error: downloaded.error };
-        }
-
-        const encodedPath = encodeURIComponent(downloaded.file_path);
-        generatedImages.push({
-          image_url: `/api/generated-images/by-path?path=${encodedPath}`,
-          file_path: downloaded.file_path,
-          filename: downloaded.filename,
-          mime_type: img.content_type || 'image/png',
-        });
-      }
-
-      const firstImage = generatedImages[0];
-      return {
-        success: true,
-        image_url: firstImage.image_url,
-        file_path: firstImage.file_path,
-        filename: firstImage.filename,
-        mime_type: firstImage.mime_type,
-        ...(generatedImages.length > 1 && { images: generatedImages }),
-      };
-
+      const outputs = await saveMedia(result, 'image', 'fal-image');
+      return 'error' in outputs ? { success: false, error: outputs.error } : imageResult(outputs);
     } catch (error) {
       return { success: false, error: handleFalError(error) };
     }
@@ -420,32 +382,10 @@ export const falImageProvider: ImageProvider = {
         falInput.seed = input.seed;
       }
 
-      const result = await fal.subscribe(editModel, {
-        input: applyExtraParams(falInput, input.extra_params),
-      }) as any;
+      const result = await runFal(editModel, applyExtraParams(falInput, input.extra_params));
 
-      const images = result.data?.images || result.images || [];
-      if (images.length === 0) {
-        return { success: false, error: 'No edited image was generated.' };
-      }
-
-      const outputDir = getGeneratedImagesDir();
-      const img = images[0];
-      const ext = getExtensionFromContentType(img.content_type);
-      const downloaded = await downloadToFile(img.url, outputDir, 'fal-edit', ext);
-
-      if ('error' in downloaded) {
-        return { success: false, error: downloaded.error };
-      }
-
-      const encodedPath = encodeURIComponent(downloaded.file_path);
-      return {
-        success: true,
-        image_url: `/api/generated-images/by-path?path=${encodedPath}`,
-        file_path: downloaded.file_path,
-        filename: downloaded.filename,
-        mime_type: img.content_type || 'image/png',
-      };
+      const outputs = await saveMedia(result, 'image', 'fal-edit');
+      return 'error' in outputs ? { success: false, error: outputs.error } : imageResult(outputs);
     } catch (error) {
       return { success: false, error: handleFalError(error) };
     }
@@ -486,44 +426,10 @@ export const falImageProvider: ImageProvider = {
         falInput.seed = input.seed;
       }
 
-      const result = await fal.subscribe(referenceModel, {
-        input: applyExtraParams(falInput, input.extra_params) as any,
-      }) as any;
+      const result = await runFal(referenceModel, applyExtraParams(falInput, input.extra_params));
 
-      const images = result.data?.images || result.images || [];
-      if (images.length === 0) {
-        return { success: false, error: 'No image was generated with reference.' };
-      }
-
-      const outputDir = getGeneratedImagesDir();
-      const generatedImages: GeneratedImage[] = [];
-
-      for (const img of images) {
-        const ext = getExtensionFromContentType(img.content_type);
-        const downloaded = await downloadToFile(img.url, outputDir, 'fal-ref', ext);
-
-        if ('error' in downloaded) {
-          return { success: false, error: downloaded.error };
-        }
-
-        const encodedPath = encodeURIComponent(downloaded.file_path);
-        generatedImages.push({
-          image_url: `/api/generated-images/by-path?path=${encodedPath}`,
-          file_path: downloaded.file_path,
-          filename: downloaded.filename,
-          mime_type: img.content_type || 'image/png',
-        });
-      }
-
-      const firstImage = generatedImages[0];
-      return {
-        success: true,
-        image_url: firstImage.image_url,
-        file_path: firstImage.file_path,
-        filename: firstImage.filename,
-        mime_type: firstImage.mime_type,
-        ...(generatedImages.length > 1 && { images: generatedImages }),
-      };
+      const outputs = await saveMedia(result, 'image', 'fal-ref');
+      return 'error' in outputs ? { success: false, error: outputs.error } : imageResult(outputs);
     } catch (error) {
       return { success: false, error: handleFalError(error) };
     }

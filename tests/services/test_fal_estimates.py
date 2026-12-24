@@ -3,6 +3,7 @@ there is none. fal's replies are faked in their real shape; nothing is run."""
 import json
 from dataclasses import replace
 from decimal import Decimal
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import httpx
@@ -108,6 +109,23 @@ async def test_a_partly_priced_run_is_unknown_and_reserves_what_is_certain(fal, 
     reserve.assert_awaited_once_with(Decimal("4.23"))
 
 
+PART = {**NO_QUANTITY, "status": "partial", "error": None, "cost_total": "4.230000000"}
+
+
+@pytest.mark.parametrize("second,least", [
+    (NO_QUANTITY, "4.23"), (NOT_SUPPORTED, "4.23"), ({**PART, "cost_total": "1"}, "4.23"), ({**PART, "cost_total": "9"}, "9")])
+async def test_the_least_a_run_costs_is_the_most_either_estimate_could_price(fal, second, least):
+    price = await priced(fal([PART, second], DURATION), {"duration": "auto"})
+    assert price["total"] is None and price["at_least"] == least and price["rate"]["amount"] == "0.06"
+
+
+async def test_a_model_once_estimated_never_falls_back_to_its_base_rate(fal):
+    price = await priced(fal([NOT_SUPPORTED], DURATION, supported=True), {"duration": "5"})
+    assert price["total"] is None and catalog_service.get(MODEL).supports_estimate
+    price = await priced(fal([NO_QUANTITY, NOT_SUPPORTED], DURATION), {"duration": "auto"})
+    assert price["total"] is None and price["reason"] == "billed_by_usage"
+
+
 async def test_a_model_fal_cannot_estimate_is_priced_by_its_rate(fal):
     price = await priced(fal([NOT_SUPPORTED], DURATION), {"duration": "5"})
     assert price["total"] == "0.30" and catalog_service.get(MODEL).supports_estimate is False
@@ -143,6 +161,17 @@ async def test_fal_is_sent_no_path_or_file_bytes_and_a_refused_sample_is_not_the
         "loras": [{"path": "owner/style", "scale": 1}, {"path": SAMPLE_MEDIA}], "voice": "alloy"}
 
 
+@pytest.mark.parametrize("prompt", ["data:text/plain;base64,QUJD", "C:/clips/take.wav", "Data: a fox"])
+async def test_the_main_input_is_held_to_the_same_file_rule(fal, prompt):
+    source = fal([complete("0.1")])
+    declared = schema_service.get_schema.return_value
+    declared.fields[0].name = declared.primary_text_field = "audio_url" if prompt.startswith("C:") else "text"
+    await priced(source, {}, prompt)
+    [sent] = source.asked[0].values()
+    # Text may be billed by its length, so its stand-in is as long.
+    assert sent == {"d": "x" * len(prompt), "C": SAMPLE_MEDIA, "D": prompt}[prompt[0]]
+
+
 async def test_the_usual_cost_informs_the_approval_but_is_never_a_price(fal, monkeypatch):
     source = fal([NOT_SUPPORTED] * 3, unit="video segments", rate=0.0001, usual=33.33)
     price = await priced(source, {})
@@ -154,7 +183,7 @@ async def test_the_usual_cost_informs_the_approval_but_is_never_a_price(fal, mon
     assert output["status"] == "completed", output
     candidate = ask.await_args.args[1]
     assert "usually about $0.0034 per run, can be more" in unpriced_question("video", candidate)
-    assert spend_request("video", candidate, "a fox")["typical"] == "about $0.0034 per run"
+    assert "typical" not in spend_request("video", candidate, "a fox")  # shown, not approved
     reserve.assert_awaited_once_with(Decimal("0.003333"))
     source.node.call.reset_mock()
     refused_run = await Resolver(source).generate("video", args, replace(CONTEXT, unattended=True, job_choice={
@@ -305,13 +334,51 @@ def test_a_file_too_large_for_the_chat_is_still_returned(monkeypatch, tmp_path, 
     monkeypatch.setattr(generation_sources, "ARTIFACT_BYTES", 3)
     path = tmp_path / "scene.glb"
     path.write_bytes(b"large")
-    link = "https://v3.fal.media/files/scene.glb"
+    link, route = "https://v3.fal.media/files/scene.glb", f"/api/generated-files/by-path?path={path}"
     output = Sources._artifact_result({
-        "success": True, "file_path": str(path), "output_url": link, "files": [{"key": "texture", "url": link}],
-        "data": {"seed": 7}}, "3d", "s", with_paths)
-    assert output["success"] and output["output_url"] == link and "Too large" in output["outputs"][0]["note"]
+        "success": True, "file_path": str(path), "output_url": route, "provider_url": link,
+        "files": [{"key": "texture", "url": link}], "data": {"seed": 7}}, "3d", "s", with_paths)
+    assert output["success"] and "Too large" in output["outputs"][0]["note"]
+    assert output["output_url"] == (route if with_paths else link)
     assert output["data"] == {"seed": 7} and output["files"][0]["key"] == "texture"
     assert (str(path) in json.dumps(output)) is with_paths
+
+
+NODE_RESULTS = json.loads((Path(__file__).parents[2] / "tools/tests/fixtures/run-fal-model-results.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", NODE_RESULTS)
+@pytest.mark.parametrize("state", ["kept", "storage_error", "copy_missing"])
+@pytest.mark.parametrize("with_paths", [True, False])
+def test_every_file_of_a_paid_run_is_returned_whatever_fails_here(monkeypatch, tmp_path, case, state, with_paths):
+    """The executor's own results (its test pins the same file): what it saved is
+    kept with the chat, and anything else is fal's link. A worker's path and
+    by-path route stay on it."""
+    from app.core import artifact_store
+
+    def store(data, **kw):
+        if state == "storage_error":
+            raise OSError("No space left on device")
+        return {"hash": "abc"}
+    monkeypatch.setattr(artifact_store, "store_bytes", store)
+    result = json.loads(json.dumps(NODE_RESULTS[case]["result"]).replace("/made/", f"{tmp_path.as_posix()}/"))
+    kind, items = NODE_RESULTS[case]["output_type"], result.get("outputs") or [result]
+    for item in items:
+        if item.get("file_path") and state != "copy_missing":
+            Path(item["file_path"]).write_bytes(b"made")
+    output = Sources._artifact_result(result, kind, "s", with_paths)
+    assert output["success"] and len(output["outputs"]) == len(items)
+    for item, shown in zip(items, output["outputs"]):
+        if item.get("file_path") and state == "kept":
+            assert shown["url"].startswith("/api/v1/artifacts/abc")
+        elif item.get("file_path") and state == "storage_error" and with_paths:
+            assert "by-path" in shown["url"] and "could not be kept" in shown["note"]
+        else:
+            assert shown["url"] == item["provider_url"] and "fal.ai's own link" in shown["note"]
+    if not with_paths:
+        assert tmp_path.as_posix() not in json.dumps(output) and "by-path" not in json.dumps(output)
+    if kind == "3d":  # a thumbnail is never offered as the product
+        assert output["output_url"].endswith("m.glb") and output["files"] == [{"key": "thumbnail", "url": items[0]["provider_url"].replace("m.glb", "t.png")}]
 
 
 async def test_a_run_past_its_limit_may_still_bill_and_is_not_retried(monkeypatch):

@@ -335,7 +335,8 @@ def money_text(value) -> str:
 
 
 def typical_total(price, field="typical") -> Decimal | None:
-    """What one run of an unpriced model usually costs, or costs ``at_least``.
+    """What one run of an unpriced model usually costs, or costs ``at_least``,
+    or a rate's ``amount``; None unless it is above zero.
     For the owner to read and for the cap's reserve; never a price that
     admits a run."""
     try:
@@ -351,7 +352,7 @@ def canonical_price(price):
     if not isinstance(price, dict):
         return price
     return {key: canonical_price(value) if isinstance(value, dict)
-            else money_text(value) if key in ("amount", "total") and type(value) in (str, int, float) else value
+            else money_text(value) if key in ("amount", "total", "at_least") and type(value) in (str, int, float) else value
             for key, value in price.items()}
 
 
@@ -470,12 +471,12 @@ class Resolver:
         """INTERACTIVE_UNPRICED_APPROVAL applies: see its comment."""
         local = getattr(self.backend, "local_worker", None)
         price = candidate.price or {}
-        rate = price.get("rate")
         reason = price.get("reason")
         return (INTERACTIVE_UNPRICED_APPROVAL and not context.unattended and context.spend_prompt is not None
                 and (reason in UNPRICED_APPROVABLE_REASONS
                      or reason == "unsupported_unit" and typical_total(price) is not None)
-                and candidate.source == "fal" and isinstance(rate, dict) and local is not None
+                # A $0 rate would reserve nothing, which a day at its cap allows.
+                and candidate.source == "fal" and typical_total(price.get("rate"), "amount") is not None and local is not None
                 and hasattr(self.backend, "reserve_amount") and candidate.worker == local())
 
     async def _run_unpriced(self, kind, candidate, prompt, context) -> dict:

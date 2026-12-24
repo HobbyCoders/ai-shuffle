@@ -15,6 +15,8 @@ export interface Model3DResponse {
   model_url?: string;
   file_path?: string;
   filename?: string;
+  /** Why the model is at fal's URL and not saved here */
+  note?: string;
   progress?: number;
   status?: 'PENDING' | 'IN_PROGRESS' | 'SUCCEEDED' | 'FAILED' | 'CANCELED';
   model_urls?: {

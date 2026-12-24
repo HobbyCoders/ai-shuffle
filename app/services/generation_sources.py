@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 from dataclasses import replace
 from decimal import Decimal
@@ -19,8 +20,12 @@ from app.core.generation_confirmations import Confirmations
 from app.core.generation_resolver import Candidate, DO_NOT_RETRY, INCLUDED_PRICE, RunContext, UNKNOWN_PRICE, price_total
 from app.db.async_database import run_sync
 
+logger = logging.getLogger(__name__)
+
 # The largest file kept as a session artifact, and the longest reply data shown.
 ARTIFACT_BYTES = 100 * 1024 * 1024
+FAL_LINK_NOTE = "This is fal.ai's own link, which stops working after a while: download the file soon."
+NO_LINK_NOTE = "fal.ai gave no link to it; the run is in the request history at fal.ai."
 DATA_CHARS = 60_000
 
 # Only these kinds have per-account stored Native generation settings.
@@ -42,16 +47,6 @@ async def stored_native_group(account, kind):
     return getattr(settings, kind, None) if kind in NATIVE_GROUPS else None
 
 
-# Which option values name a local file, at any depth. tools/providers/fal-generic.ts
-# reads local files by this same rule: change both together, or a chat could
-# read files outside its uploads.
-_FILE_KEY = re.compile(r"(?:.*_)?(?:ur[li]s?|images?|audios?|videos?|files?|masks?|mesh|meshes|frames?|keyframes?"
-                       r"|image_source)", re.I | re.S)
-_NAME_OR_PATH_KEY = re.compile(r"(?:.*_)?(?:paths?|checkpoint|control_method_url)", re.I | re.S)
-_EXPLICIT_PATH = re.compile(r"file:|[/\\~]|\.\.?[/\\]|[a-z]:[/\\]", re.I)
-_REMOTE_VALUE = re.compile(r"data:|(?!file:)[a-z][a-z0-9+.-]+://", re.I | re.A)
-
-
 def _chat_media(value, key=""):
     """Chat options with each local file checked against chat uploads and made
     absolute: the Node worker runs elsewhere, and must read the file checked here."""
@@ -59,9 +54,8 @@ def _chat_media(value, key=""):
         return {name: _chat_media(item, name) for name, item in value.items()}
     if isinstance(value, list):
         return [_chat_media(item, key) for item in value]
-    if not isinstance(value, str) or not value or _REMOTE_VALUE.match(value):
-        return value
-    if not (_EXPLICIT_PATH.match(value) if _NAME_OR_PATH_KEY.fullmatch(key) else _FILE_KEY.fullmatch(key)):
+    from app.services.fal_schema import names_local_file
+    if not isinstance(value, str) or not names_local_file(key, value):
         return value
     from app.core.config import settings
     from app.core.session_modes import chat_mode_read_permitted
@@ -213,12 +207,8 @@ class Sources:
                 price = m.price_view() or fal_pricing.unknown("not_quoted", row=m.rate)
             elif m.endpoint_id not in rows:
                 price = fal_pricing.unknown("pricing_request_failed")
-            elif schema is None:
-                price = fal_pricing.price_from_row(rows.get(m.endpoint_id), None, {}, None)
-                if price.get("reason") == "schema_unavailable":
-                    price = fal_pricing.unknown("not_quoted", row=rows.get(m.endpoint_id))
             else:
-                price = fal_pricing.price_from_row(rows.get(m.endpoint_id), schema, options, None)
+                price = self._rate_price(m, rows[m.endpoint_id], schema, options)
             entries.append(Candidate("fal", "fal-ai", worker, m.endpoint_id, kind, False, options=options,
                                      price=price, schema=schema.to_dict() if schema else None))
             details[m.endpoint_id] = {"name": m.display_name, "category": m.category,
@@ -260,10 +250,13 @@ class Sources:
                     rows = await fal_pricing.rates.rows(unpriced, key)
                 except fal_pricing.PricingRequestFailed:
                     rows = None
+            to_quote = []
             for m in models:
                 schema = await schema_service.get_schema(m.endpoint_id, key)
                 options = schema.defaults() if schema else {}
-                if schema and stored:
+                # As it is now: a refresh or another key may have replaced it.
+                m = catalog_service.get(m.endpoint_id) or m
+                if schema and stored and catalog_service.knows(key):
                     # Never the bare base rate: it is too low for many models.
                     price = m.price_view() or fal_pricing.unknown("pricing_request_failed", row=m.rate)
                     if prompt and price.get("reason") == "needs_prompt" and m.supports_estimate is False:
@@ -277,6 +270,10 @@ class Sources:
                                          options=options, price=price, schema=schema.to_dict() if schema else None,
                                          available=schema is not None,
                                          reason=None if schema else m.unavailable or "Model schema is unavailable."))
+                if prompt and listing_prices and price.get("reason") in ("needs_prompt", "not_quoted"):
+                    to_quote.append(entries[-1])
+            # A card shows these rows as quoted, so price them as they would run.
+            await asyncio.gather(*(self._quote_row(entry, prompt) for entry in to_quote))
         if not self.context.owner or op is None or not op.native:
             # Subscription accounts generate from a prompt only.
             return entries
@@ -324,6 +321,22 @@ class Sources:
                                          available=False, reason=capability.get("reason") or "No verified media schema is available for this account."))
         return entries
 
+    async def _quote_row(self, entry, prompt):
+        try:
+            entry.price = await self.fal_price(entry.model, entry.options, prompt=prompt, fresh=True)
+        except ValueError:
+            pass  # fal wants an option the defaults lack; the row stays unpriced
+
+    @staticmethod
+    def _rate_price(model, row, schema, options, prompt=None):
+        """A listing price from a key's own rate: only where fal says it cannot
+        estimate the model. Any other's base rate can be far too low, so it is
+        shown as a rate until the model is quoted."""
+        from app.services import fal_pricing
+        if row is not None and (schema is None or model is None or model.supports_estimate is not False):
+            return fal_pricing.unknown("not_quoted", row=row)
+        return fal_pricing.price_from_row(row, schema, options, prompt)
+
     async def fal_price(self, model, options, *, prompt=None, rows=None, fresh=False):
         """The price of ``options``. ``fresh`` (admission) asks fal to price
         this exact request (``fal_pricing.quote``); a listing price comes from
@@ -331,6 +344,7 @@ class Sources:
         rate cache.
         """
         from app.services import fal_pricing
+        from app.services.fal_catalog import catalog_service
         from app.services.fal_schema import schema_service
         key = await self.fal_key()
         try:
@@ -339,7 +353,9 @@ class Sources:
                 return await self._fresh_price(model, schema, options, prompt, key)
             if rows is None or model not in rows:
                 rows = await fal_pricing.rates.rows([model], key)
-            return fal_pricing.price_from_row(rows.get(model), schema, options, prompt)
+            if schema is None:
+                return fal_pricing.unknown("schema_unavailable", row=rows.get(model))
+            return self._rate_price(catalog_service.get(model), rows.get(model), schema, options, prompt)
         except fal_pricing.PricingRequestFailed as exc:
             return fal_pricing.unknown("pricing_request_failed", str(exc))
 
@@ -355,12 +371,14 @@ class Sources:
             return (await fal_pricing.rates.rows([model], key, fresh=True)).get(model)
 
         known = catalog_service.get(model)
-        price, supported = await fal_pricing.quote(schema, options, prompt, key, read_row,
+        asked = catalog_service.asked_of(known) if known else None
+        price, learned = await fal_pricing.quote(schema, options, prompt, key, read_row,
                                                    supported=known.supports_estimate if known else None)
         # A price that follows the prompt's length is not the model's default one.
         default = (known is not None and known.price_at and known.price.get("reason") != "needs_prompt"
                    and options == schema.defaults())
-        catalog_service.note_quote(model, key, supported, price if default else None)
+        if asked:
+            catalog_service.note_quote(asked, key, learned, price if default else None)
         if price["status"] == "unknown" and price.get("rate"):
             # What a run usually costs, for the owner deciding on one unpriced run.
             if usual := await catalog_service.typical(model, key):
@@ -447,10 +465,19 @@ class Sources:
     @staticmethod
     def _artifact_result(output, kind, session_id, with_paths=False):
         """A paid run's result with its files as session artifacts. A file
-        that cannot be one keeps its path (where paths may be shown) or fal's
-        own link, and a reply without files is the result itself: a run that
-        was paid for is never reported as failed here."""
+        that cannot be one is served from where it is saved (where paths may be
+        shown) or by fal's own link, and a reply without files is the result
+        itself: a run that was paid for is never reported as failed here."""
         from app.core.artifact_store import store_bytes
+
+        def stored(data, mime, filename):
+            """The hash of the stored copy; None when it cannot be stored."""
+            try:
+                return store_bytes(data() if callable(data) else data, mime=mime, filename=filename,
+                                   created_by_session=session_id)["hash"]
+            except Exception:  # noqa: BLE001 - disk or database: the paid result is still returned
+                logger.warning("Could not keep a generated file with its chat", exc_info=True)
+                return None
 
         key = {"image": "image_url", "video": "video_url", "audio": "audio_url"}.get(kind, "output_url")
         extra = {name: output[name] for name in ("files", "model_used") if output.get(name)}
@@ -459,28 +486,41 @@ class Sources:
             if len(text) <= DATA_CHARS:
                 extra["data"] = output["data"]
             else:
-                whole = store_bytes(text.encode(), mime="application/json", filename="reply.json", created_by_session=session_id)
-                extra |= {"data": text[:DATA_CHARS], "data_truncated": True,
-                          "data_url": f"/api/v1/artifacts/{whole['hash']}?" + urlencode({"session_id": session_id})}
-        if not output.get("outputs") and not output.get("file_path"):
+                extra |= {"data": text[:DATA_CHARS], "data_truncated": True}
+                if whole := stored(text.encode(), "application/json", "reply.json"):
+                    extra["data_url"] = f"/api/v1/artifacts/{whole}?" + urlencode({"session_id": session_id})
+        if not any(output.get(name) for name in ("outputs", "file_path", "provider_url")):
             return {"success": True, **extra}
         urls = []
         for item in output.get("outputs") or [output]:
-            path = Path(item["file_path"])
-            shown = {name: item[name] for name in ("key",) if item.get(name)}
-            if with_paths:
-                # Workspace paths let editImage/imageToVideo chain, as before.
-                shown["file_path"] = str(path)
-            if path.is_file() and path.stat().st_size <= ARTIFACT_BYTES:
-                artifact = store_bytes(path.read_bytes(), mime=item.get("mime_type"), filename=path.name, created_by_session=session_id)
-                suffix = "/video.mp4" if item.get("mime_type") == "video/mp4" else ""
-                url = f"/api/v1/artifacts/{artifact['hash']}{suffix}?" + urlencode({"session_id": session_id})
-            else:
-                url = item.get("url") or output.get(key) or output.get("output_url")
-                shown["note"] = "Too large to keep with this chat." if path.is_file() else "The saved copy is missing."
+            # ``url`` is this worker's own by-path route where the file was saved.
+            shown = {name: item[name] for name in ("key", "note") if item.get(name)}
+            path, url = Path(item["file_path"]) if item.get("file_path") else None, None
+            if path is not None:
+                try:
+                    size = path.stat().st_size if path.is_file() else None
+                except OSError:
+                    size = None
+                if size is None:
+                    shown["note"] = "The saved copy is missing."
+                elif size > ARTIFACT_BYTES:
+                    shown["note"] = "Too large to keep with this chat."
+                elif digest := stored(path.read_bytes, item.get("mime_type"), path.name):
+                    suffix = "/video.mp4" if item.get("mime_type") == "video/mp4" else ""
+                    url = f"/api/v1/artifacts/{digest}{suffix}?" + urlencode({"session_id": session_id})
+                else:
+                    shown["note"] = "It could not be kept with this chat."
+                if with_paths and size is not None:
+                    # Workspace paths let editImage/imageToVideo chain, as before.
+                    shown["file_path"] = str(path)
+                    url = url or item.get("url") or output.get(key) or output.get("output_url")
+            if url is None:
+                url = item.get("provider_url")
+                if path is not None or not url:  # else the executor's note says it
+                    shown["note"] = f"{shown.get('note', '')} {FAL_LINK_NOTE if url else NO_LINK_NOTE}".strip()
             urls.append({"url": url, **shown})
         result = {"success": True, key: urls[0]["url"], "output_url": urls[0]["url"], "outputs": urls, **extra}
-        if with_paths:
+        if "file_path" in urls[0]:
             result["file_path"] = urls[0]["file_path"]
         return result
 

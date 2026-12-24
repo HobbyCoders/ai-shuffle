@@ -165,6 +165,24 @@ def is_media_name(name: str, is_file: bool = False) -> bool:
     return is_file or name.lower().endswith(("_url", "_urls"))
 
 
+# Which option values name a local file, at any depth. tools/providers/fal-generic.ts
+# reads local files by this same rule: change both together, or a chat could read
+# files outside its uploads and a price request could carry a path.
+# tools/tests/fixtures/local-file-rule.json holds both to the same answers.
+_FILE_KEY = re.compile(r"(?:.*_)?(?:ur[li]s?|images?|audios?|videos?|files?|masks?|mesh|meshes|frames?|keyframes?"
+                       r"|image_source)", re.I | re.S)
+# These also take a name ("owner/repo", "v2", "canny"): only an explicit path is a file.
+_NAME_OR_PATH_KEY = re.compile(r"(?:.*_)?(?:paths?|checkpoint|control_method_url)", re.I | re.S)
+_EXPLICIT_PATH = re.compile(r"file:|[/\\~]|\.\.?[/\\]|[a-z]:[/\\]", re.I)
+_REMOTE_VALUE = re.compile(r"data:|(?!file:)[a-z][a-z0-9+.-]+://", re.I | re.A)
+
+
+def names_local_file(key: str, value: str) -> bool:
+    if not value or _REMOTE_VALUE.match(value):
+        return False
+    return bool(_EXPLICIT_PATH.match(value) if _NAME_OR_PATH_KEY.fullmatch(key) else _FILE_KEY.fullmatch(key))
+
+
 def _size_of(value) -> Decimal | None:
     """A declared length or resolution as a comparable number ("10s", "1080p", "4K")."""
     match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(s|sec|seconds?|p|k)?", str(value).strip().casefold())

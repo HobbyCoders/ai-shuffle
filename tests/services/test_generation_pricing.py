@@ -8,7 +8,7 @@ import pytest
 
 from app.core.generation_resolver import Resolver, UNKNOWN_PRICE
 from app.services.fal_schema import ModelSchema, ParamField
-from tests.services.test_generation_sources import backend, CONTEXT
+from tests.services.test_generation_sources import backend, CONTEXT, not_estimated_by_fal
 
 
 def schema(*fields):
@@ -94,6 +94,7 @@ async def test_real_fal_unit_rate_prices_choose_and_confirmed_execution(backend,
 async def test_fal_preset_defaults_are_normalized_and_priced_like_saved_options(backend, monkeypatch):
     from app.services.fal_schema import normalize_openapi, schema_service
     monkeypatch.delattr(backend, "fal_price")
+    not_estimated_by_fal(monkeypatch)
     # The real fal input shape is an object-or-enum union, not a plain enum
     # ParamField. Exercise normalization and default resolution before quoting.
     declared = normalize_openapi("fake/model", {

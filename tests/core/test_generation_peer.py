@@ -245,3 +245,39 @@ async def test_a_cap_refusal_names_the_worker_that_keeps_the_limit(monkeypatch, 
     assert text.endswith(" That limit is kept on the worker worker-a; change it there.")
     assert "daily spending cap was reached" in text and "Limit per day in Settings > Usage > Spending" in text
     assert ("estimated at $0.25" in text) if founder_is_current else text.startswith(DAILY_CAP_MESSAGE)
+
+
+GROK_VIDEO = Candidate("fal", "fal-ai", "peer-worker", "xai/grok-imagine-video", "video", False, options={"duration": 6},
+                       price={"currency": "USD", "unit": "video", "amount": "0.06", "total": "0.06", "status": "estimated"})
+
+
+async def test_a_worker_that_prices_fal_by_its_base_rate_runs_no_fal_model(network, monkeypatch):
+    """Its real reply: protocol 2, $0.06 for a request fal bills at $0.84."""
+    from app.network import control
+    row, _ = network
+    row["device_name"] = "Studio"
+    asked = []
+
+    async def old_peer(worker, action, body, **kw):
+        asked.append(body["operation"])
+        fal, plan = asdict(GROK_VIDEO), asdict(replace(ENTRY, kind="video"))
+        return {"catalog": {"version": 2, "candidates": [fal, plan]}, "prepare": {"version": 2, "candidate": fal},
+                "execute": {"version": 2, "result": {"success": True}}}[body["operation"]]
+    monkeypatch.setattr(control, "call", old_peer)
+    listed, plan = await peer.catalog("video")
+    assert not listed.available and listed.price["total"] is None and listed.reason == "Update Studio to run fal.ai models there."
+    assert plan.available and plan.price["total"] == "0.05"  # its own accounts are unaffected
+    asked.clear()
+    for attempt in (peer.prepare(GROK_VIDEO, {}, "a fox", CONTEXT), peer.execute(GROK_VIDEO, "a fox", CONTEXT)):
+        with pytest.raises(ValueError, match="^Update Studio to run fal.ai models there.$"):
+            await attempt
+    assert asked == []
+    source = Sources(SimpleNamespace(call=AsyncMock()), CONTEXT)
+    monkeypatch.setattr(source, "local_catalog", AsyncMock(return_value=[]))
+    output = await Resolver(source).generate("video", {"prompt": "a fox", "source": "fal", "model": GROK_VIDEO.model}, CONTEXT)
+    assert output["status"] == "refused" and "Update Studio to run fal.ai models there." in output["error"]
+    assert "execute" not in asked and "prepare" not in asked
+    # Updated, the same worker runs it.
+    row["capabilities"]["fal_estimates"] = 1
+    assert (await peer.prepare(GROK_VIDEO, {}, "a fox", CONTEXT)).price["total"] == "0.06"
+    assert (await peer.execute(GROK_VIDEO, "a fox", CONTEXT))["success"]

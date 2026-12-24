@@ -20,6 +20,7 @@ import {
   downloadToFile,
   type DownloadLimits,
   handleFalError,
+  runFal,
   getGeneratedImagesDir,
   getGeneratedVideosDir,
   getGeneratedModelsDir,
@@ -48,15 +49,12 @@ export interface GenericResult {
   filename?: string;
   /** MIME type of the output */
   mime_type?: string;
+  /** fal's own URL of the primary output */
+  provider_url?: string;
+  /** Why the primary output is at fal's URL and not saved here */
+  note?: string;
   /** Multiple outputs (for image models that generate multiple) */
-  outputs?: Array<{
-    url: string;
-    file_path: string;
-    filename: string;
-    mime_type: string;
-    /** Where the file was in the reply ("stems.0.audio"), when the model has no usual output key */
-    key?: string;
-  }>;
+  outputs?: SavedOutput[];
   /** The model's reply, when it is the result itself (text, a voice ID, ...) or says what the files are */
   data?: unknown;
   /** Files of the reply that were not saved here, at fal's own URLs */
@@ -105,6 +103,22 @@ function inferOutputType(endpointId: string): 'image' | 'video' | '3d' | 'audio'
 // ============================================================================
 // Media type detection (#2111)
 // ============================================================================
+
+/**
+ * An output of a finished run. `url` is this worker's own route to the saved
+ * file; when it could not be saved, fal's link, with a `note` and no path.
+ */
+export interface SavedOutput {
+  url: string;
+  mime_type: string;
+  file_path?: string;
+  filename?: string;
+  /** Where fal itself serves the file (absent for inline data). */
+  provider_url?: string;
+  note?: string;
+  /** Where the file was in the reply ("stems.0.audio"), when the model has no usual output key */
+  key?: string;
+}
 
 /** A file fal returned: its URL plus any type hints fal sent with it. */
 export interface FalOutputFile {
@@ -530,6 +544,64 @@ function getOutputDir(outputType: string): string {
   }
 }
 
+const NOT_SAVED = 'The run finished, but this file could not be saved here. '
+  + "This is fal.ai's own link, which stops working after a while: download the file soon. Do not run it again for this.";
+
+async function saveFile(
+  file: FalOutputFile, outputType: string, fallback: MediaType, prefix: string, limits?: DownloadLimits,
+): Promise<SavedOutput | { error: string }> {
+  const declared = expectedType(file, fallback);
+  const downloaded = await downloadToFile(file.url, getOutputDir(outputType), prefix, declared.extension, limits);
+  if ('error' in downloaded) return downloaded;
+  const item = settleMediaType(downloaded, declared);
+  return { url: `${getApiPath(outputType, item.filename)}?path=${encodeURIComponent(item.file_path)}`, ...item, ...origin(file) };
+}
+
+/** What a result says about where fal had the file. */
+function origin(file: FalOutputFile): Pick<SavedOutput, 'provider_url' | 'key'> {
+  const { key } = file as Partial<FoundFile>;
+  return { ...(file.url.startsWith('data:') ? {} : { provider_url: file.url }), ...(key ? { key } : {}) };
+}
+
+/**
+ * Save what a finished run made. The run is paid for, so a file that cannot be
+ * saved is still an output, at fal's own link; saved ones come first. Only
+ * inline data that cannot be saved is lost, with its reason in `failure`.
+ */
+async function saveProducts(
+  files: FalOutputFile[], outputType: string, fallback: MediaType, prefix: string,
+): Promise<{ outputs: SavedOutput[]; failure: string }> {
+  const saved: SavedOutput[] = [];
+  const linked: SavedOutput[] = [];
+  let failure = '';
+  for (let start = 0; start < files.length; start += DOWNLOAD_BATCH) {
+    const batch = files.slice(start, start + DOWNLOAD_BATCH);
+    const items = await Promise.all(batch.map((file) => saveFile(file, outputType, fallback, prefix)));
+    for (const [index, item] of items.entries()) {
+      const file = batch[index];
+      if (!('error' in item)) saved.push(item);
+      else if (file.url.startsWith('data:')) failure ||= item.error;
+      else linked.push({ url: file.url, mime_type: expectedType(file, fallback).mimeType, note: NOT_SAVED, ...origin(file) });
+    }
+  }
+  return { outputs: [...saved, ...linked], failure };
+}
+
+/** The products of a run whose reply must hold one kind of media, for the tools that expect it. */
+export async function saveMedia(
+  result: any, outputType: OutputKind, prefix: string, most = Infinity,
+): Promise<SavedOutput[] | { error: string }> {
+  const { files, fallback, products, found } = extractOutputs(result, outputType);
+  const made = files.slice(0, products).filter((file) => {
+    const { path } = file as FoundFile;
+    return !found || kindOf(declaredMediaType(file) ?? keyFormat(path), file.content_type, path) === outputType;
+  });
+  const { outputs, failure } = await saveProducts(made.slice(0, most), outputType, fallback, prefix);
+  if (outputs.length > 0) return outputs;
+  return { error: failure ? `The model ran, but its output could not be saved: ${failure}.`
+    : `The model ran, but its reply holds no ${outputType === '3d' ? '3D model' : outputType}. It replied: ${describeReply(result?.data ?? result)}` };
+}
+
 // ============================================================================
 // Main Executor
 // ============================================================================
@@ -541,7 +613,7 @@ function getOutputDir(outputType: string): string {
  * per-model provider implementations. It:
  * 1. Configures the fal client with the API key
  * 2. Sends local files named anywhere in the input as data URIs or uploads
- * 3. Calls fal.subscribe() with the endpoint and input
+ * 3. Runs the endpoint with the input (`runFal`)
  * 4. Extracts the output files from the response
  * 5. Downloads them to local disk ('text' output is returned as it is)
  * 6. Returns normalized results with URLs for display
@@ -572,9 +644,7 @@ export async function executeFalModel(input: RunFalModelInput): Promise<GenericR
     }
 
     // Execute the model
-    const result = await fal.subscribe(endpoint_id, {
-      input: prepared.input,
-    }) as any;
+    const result = await runFal(endpoint_id, prepared.input);
 
     // The run is paid for from here on: every return hands back what fal sent.
     const data = result?.data ?? result;
@@ -594,54 +664,18 @@ export async function executeFalModel(input: RunFalModelInput): Promise<GenericR
       };
     }
 
-    // Download outputs to local disk
-    const outputDir = getOutputDir(outputType);
-    const outputs: NonNullable<GenericResult['outputs']> = [];
-    const unsaved: FalOutputFile[] = [];
-    let failure = '';
-
-    const save = async (batch: FalOutputFile[], limits?: DownloadLimits) => {
-      const saved = await Promise.all(batch.map(async (file) => {
-        const declared = expectedType(file, fallback);
-        const downloaded = await downloadToFile(file.url, outputDir, 'fal-gen', declared.extension, limits);
-        return 'error' in downloaded ? downloaded : settleMediaType(downloaded, declared);
-      }));
-      for (const [index, item] of saved.entries()) {
-        if ('error' in item) {
-          failure ||= item.error;
-          unsaved.push(batch[index]);
-          continue;
-        }
-        const encodedPath = encodeURIComponent(item.file_path);
-        outputs.push({
-          url: `${getApiPath(outputType, item.filename)}?path=${encodedPath}`,
-          file_path: item.file_path,
-          filename: item.filename,
-          mime_type: item.mime_type,
-          ...(found ? { key: (batch[index] as FoundFile).key } : {}),
-        });
-      }
-    };
-
-    for (let start = 0; start < products; start += DOWNLOAD_BATCH) {
-      await save(files.slice(start, Math.min(start + DOWNLOAD_BATCH, products)));
-    }
-    const companions = files.slice(products);
-    // Without its product a run failed: a companion is never presented as the result.
-    const wanted = outputs.length > 0 ? MAX_COMPANIONS : 0;
-    unsaved.push(...companions.slice(wanted));
-    await save(companions.slice(0, wanted), { maxBytes: COMPANION_BYTES, signal: AbortSignal.timeout(COMPANION_MS) });
-
-    const links = falLinks([...unsaved, ...others]);
+    const { outputs, failure } = await saveProducts(files.slice(0, products), outputType, fallback, 'fal-gen');
     if (outputs.length === 0) {
-      return {
-        success: false,
-        error: `The model ran, but its output could not be saved: ${failure}. Do not run it again; the files are still at fal.ai: `
-          + links.slice(0, 10).map((link) => link.url).join(' '),
-        files: links,
-        model_used: endpoint_id,
-      };
+      return { success: false, error: `The model ran, but its output could not be saved: ${failure}.`, model_used: endpoint_id };
     }
+
+    // Companions are extra: saved within limits once a product is, else linked.
+    const companions = files.slice(products);
+    const wanted = outputs[0].file_path ? companions.slice(0, MAX_COMPANIONS) : [];
+    const limits = { maxBytes: COMPANION_BYTES, signal: AbortSignal.timeout(COMPANION_MS) };
+    const items = await Promise.all(wanted.map((file) => saveFile(file, outputType, fallback, 'fal-gen', limits)));
+    outputs.push(...items.filter((item): item is SavedOutput => !('error' in item)));
+    const links = falLinks([...wanted.filter((_, index) => 'error' in items[index]), ...companions.slice(wanted.length), ...others]);
 
     const primary = outputs[0];
 
@@ -651,6 +685,8 @@ export async function executeFalModel(input: RunFalModelInput): Promise<GenericR
       file_path: primary.file_path,
       filename: primary.filename,
       mime_type: primary.mime_type,
+      provider_url: primary.provider_url,
+      ...(primary.note ? { note: primary.note } : {}),
       model_used: endpoint_id,
     };
 

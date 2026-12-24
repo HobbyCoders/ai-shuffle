@@ -193,6 +193,7 @@ export async function textTo3D(input: TextTo3DInput): Promise<TextTo3DResponse> 
       model_urls: result.model_urls,
       file_path: result.file_path,
       filename: result.filename,
+      ...(result.note && { note: result.note }),
       status: result.status,
       progress: result.progress,
       thumbnail_url: result.thumbnail_url,

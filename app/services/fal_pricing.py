@@ -24,7 +24,8 @@ import httpx
 
 from app.core.generation_resolver import UNKNOWN_PRICE
 from app.services.fal_schema import (
-    SAMPLE_MEDIA, FalRequestFailed, PricingUnknown, _TOKEN_MARGIN, is_media_name, retry_after as _retry_after,
+    SAMPLE_MEDIA, FalRequestFailed, PricingUnknown, _TOKEN_MARGIN, is_media_name, names_local_file,
+    retry_after as _retry_after,
 )
 
 PRICING_URL = "https://api.fal.ai/v1/models/pricing"
@@ -68,13 +69,14 @@ def unknown(reason: str, detail: str | None = None, row: dict | None = None) -> 
 
 
 def rate_of(row: dict | None) -> dict | None:
+    """fal's usable rate. $0 is not one: it would admit a run that reserves nothing."""
     if not isinstance(row, dict) or row.get("currency") != "USD" or not isinstance(row.get("unit"), str):
         return None
     try:
         amount = Decimal(str(row["unit_price"]))
     except (KeyError, InvalidOperation, ValueError):
         return None
-    if not amount.is_finite() or amount < 0:
+    if not amount.is_finite() or amount <= 0:
         return None
     return {"amount": str(amount), "unit": row["unit"].strip()}
 
@@ -86,8 +88,6 @@ def price_from_row(row: dict | None, schema, options: dict | None, prompt: str |
     rate = rate_of(row)
     if rate is None:
         return unknown("no_pricing_row", "fal lists no usable USD rate for this model.")
-    if not Decimal(rate["amount"]):
-        return unknown("no_pricing_row", "fal lists a rate of $0 for this model, which is not a price.")
     if schema is None:
         return unknown("schema_unavailable", row=row)
     defaults = schema.defaults()
@@ -111,22 +111,21 @@ def price_from_row(row: dict | None, schema, options: dict | None, prompt: str |
     return price
 
 
-# A local path (absolute, home, Windows, file:) or a bare media file name.
-_LOCAL = re.compile(r"(?:data:|file:|[/~\\]|\.{1,2}[/\\]|[A-Za-z]:[/\\])"
-                    r"|[^\s:]+\.(?:png|jpe?g|webp|gif|bmp|heic|mp4|mov|webm|mkv|wav|mp3|m4a|flac|ogg|glb|gltf|obj|fbx|ply|usdz|pdf|zip"
-                    r"|safetensors)$", re.I)
+# A data: URI ("data:," with a media type or parameters), not text that starts with "Data: ".
+_INLINE = re.compile(r"data:(?:[\w.+-]+/[\w.+-]+)?(?:;[\w.+=-]+)*,", re.I)
 
 
 def _public(value, name: str, is_file: bool = False):
-    """``value`` with every file that is not on the web replaced by a sample
-    address: fal needs the shape of the request, never our paths or bytes."""
+    """``value`` with every file that is not on the web (the executor's own
+    rule) replaced by a sample address: fal needs the shape of the request,
+    never our paths or bytes."""
     if isinstance(value, dict):
         return {key: _public(item, str(key)) for key, item in value.items()}
     if isinstance(value, list):
         return [_public(item, name, is_file) for item in value]
-    if not isinstance(value, str) or not value or value.startswith(("https://", "http://")):
+    if not isinstance(value, str) or not value or value.lower().startswith(("https://", "http://")):
         return value
-    return SAMPLE_MEDIA if is_media_name(name, is_file) or _LOCAL.match(value) else value
+    return SAMPLE_MEDIA if is_file or names_local_file(name, value) or _INLINE.match(value) else value
 
 
 def estimate_input(schema, options: dict, prompt: str | None) -> tuple[dict, set]:
@@ -134,8 +133,11 @@ def estimate_input(schema, options: dict, prompt: str | None) -> tuple[dict, set
     files = {f.name for f in schema.fields if f.is_file}
     body = {name: _public(value, name, name in files) for name, value in options.items()}
     sampled = {name for name, value in body.items() if value != options[name] or SAMPLE_MEDIA in str(value)}
-    if prompt and schema.primary_text_field:
-        body[schema.primary_text_field] = prompt
+    if prompt and (primary := schema.primary_text_field):
+        # Text can be billed by its length, so a stand-in for inline data keeps it.
+        body[primary] = "x" * len(prompt) if _INLINE.match(prompt) else _public(prompt, primary)
+        if body[primary] != prompt:
+            sampled.add(primary)
     return body, sampled
 
 
@@ -235,57 +237,71 @@ def read_estimate(item: dict, sampled: set, notes: list | None = None, *, strict
     return unknown("pricing_request_failed", "fal could not estimate this request right now.")
 
 
-def not_estimated(body: dict, item: dict | None = None) -> dict:
-    """fal knows how it bills this request but not how much it will use.
-    The part it could price is the least the run costs (``at_least``)."""
+def _part_cost(item: dict) -> Decimal:
+    """What fal could price of a request it could not price in full."""
     try:
-        least = Decimal(str((item or {}).get("cost_total")))
+        cost = Decimal(str(item.get("cost_total")))
     except InvalidOperation:
-        least = Decimal(0)
-    if least.is_finite() and least > 0:
-        text = f"{least.normalize():f}"
-        return {**unknown("depends_on_input", f"fal can price only part of this run in advance: at least ${text}."), "at_least": text}
-    if any(is_media_name(name) and any(m in name for m in ("video", "audio")) for name in body):
-        return unknown("depends_on_input")
-    return unknown("billed_by_usage")
+        return Decimal(0)
+    return cost if item.get("status") != "complete" and cost.is_finite() and cost > 0 else Decimal(0)
+
+
+def settle(price: dict | str, body: dict, *replies: dict) -> dict:
+    """The price of a request to a model fal estimates, from every reply about
+    it. ``price``: the last one as read. NOT_SUPPORTED or QUANTITY_UNAVAILABLE
+    mean fal does not know how much the run will use, never the base rate. The
+    most any reply could price is the least the run costs (``at_least``)."""
+    if isinstance(price, str):
+        by_media = any(is_media_name(name) and any(m in name for m in ("video", "audio")) for name in body)
+        price = unknown("depends_on_input" if by_media else "billed_by_usage")
+    least = max(map(_part_cost, replies), default=Decimal(0))
+    if not least or price["status"] != "unknown" and Decimal(price["total"]) >= least:
+        return price
+    text = f"{least.normalize():f}"
+    if price.get("reason") != "pricing_request_failed":
+        price = unknown("depends_on_input", f"fal can price only part of this run in advance: at least ${text}.")
+    return {**price, "at_least": text}
 
 
 async def quote(schema, options: dict, prompt: str | None, api_key: str | None, read_row, *,
                 supported: bool | None = None) -> tuple[dict, bool | None]:
-    """The price of running exactly these ``options``, and whether fal
-    estimates requests to this model (``supported``: what is known already).
+    """The price of running exactly these ``options``, and whether fal just
+    said it estimates requests to this model (None: it was not asked, or did
+    not answer). ``supported`` is what is known already.
 
     ``read_row`` reads fal's current rate row. It prices a run only where fal
     says it cannot estimate the model; otherwise it is only shown.
     """
-    price = None
+    price, learned = None, None
     if supported is not False:
         try:
             async with asyncio.timeout(FRESH_READ_SECONDS):
                 notes: list[str] = []
                 body, sampled = estimate_input(schema, options, prompt)
-                item = (await estimate([(schema.endpoint_id, body)], api_key, retry=True))[0]
-                price = read_estimate(item, sampled)
+                replies = await estimate([(schema.endpoint_id, body)], api_key, retry=True)
+                price = read_estimate(replies[0], sampled)
+                learned = price != NOT_SUPPORTED
                 if price == QUANTITY_UNAVAILABLE and (largest := schema.largest_options(body, notes)):
-                    item = (await estimate([(schema.endpoint_id, largest)], api_key, retry=True))[0]
-                    price = read_estimate(item, sampled, notes, strict=False)
+                    replies += await estimate([(schema.endpoint_id, largest)], api_key, retry=True)
+                    price = read_estimate(replies[1], sampled, notes, strict=False)
         except (PricingRequestFailed, TimeoutError) as exc:
-            return unknown("pricing_request_failed", str(exc) or f"fal pricing did not answer within {FRESH_READ_SECONDS} s."), supported
-        supported = price != NOT_SUPPORTED
-        if price == QUANTITY_UNAVAILABLE:
-            price = not_estimated(body, item)
-        if supported and (price["status"] != "unknown" or price["reason"] in ("pricing_request_failed", "no_pricing_row")):
-            return price, True
+            return unknown("pricing_request_failed", str(exc) or f"fal pricing did not answer within {FRESH_READ_SECONDS} s."), learned
+        # Shown once is enough: its base rate is then known to be too low.
+        supported = supported or learned
+        if supported:
+            price = settle(price, body, *replies)
+            if price["status"] != "unknown" or price["reason"] in ("pricing_request_failed", "no_pricing_row"):
+                return price, learned
     try:
         row = await read_row()
     except PricingRequestFailed as exc:
         # Without the rate the owner cannot be asked about an unpriced run.
-        return (price if supported else unknown("pricing_request_failed", str(exc))), supported
+        return (price if supported else unknown("pricing_request_failed", str(exc))), learned
     if not supported:
-        return price_from_row(row, schema, options, prompt), False
+        return price_from_row(row, schema, options, prompt), learned
     if rate := rate_of(row):
         price["rate"] = rate
-    return price, True
+    return price, learned
 
 
 class FalRates:
