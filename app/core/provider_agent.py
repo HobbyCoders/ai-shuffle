@@ -2997,6 +2997,7 @@ async def _dispatch_worker(
         label=title,
         provider_id=provider_id,
         model_id=model_id,
+        caller_session_id=owner_session_id,
     )
     # --- end approval routing ----------------------------------------------
 

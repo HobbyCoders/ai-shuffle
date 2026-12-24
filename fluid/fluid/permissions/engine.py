@@ -66,6 +66,10 @@ NON_INTERACTIVE_DENIAL = (
     "--approval-policy never_ask, or add a permission rule for {name} in "
     ".fluid/config.toml. Do not retry the same action through another tool."
 )
+HOST_DENIES_UNREAD = (
+    "Denied: the saved permission rules could not be read just now. Nothing "
+    "was run. Try this call again."
+)
 PROMPT_DENIAL = (
     "permission denied by the user at the prompt. Do not retry the same "
     "action through another tool; ask the user how to proceed if it matters."
@@ -117,20 +121,26 @@ class PermissionEngine:
         # allow rule, an earlier allow_always, a hook's allow) stands in for
         # that answer; a rule's or a hook's deny still wins. None = no check.
         self.owner_first: Callable[..., Any] | None = None
-        # The host's own deny rules, for a call a PreToolUse hook allowed:
+        # The host's own deny rules, which the native loop and the code-mode
+        # bridge read for every call nothing here denied:
         # ``await host_denies(spec, input) -> denial text | None``.
         self.host_denies: Callable[..., Any] | None = None
 
-    async def judge_hook_allow(self, spec: Any, input: dict[str, Any]) -> tuple[str | None, str | None]:
-        """``(hook permission, denial text)`` for a call a hook allowed. The
-        text refuses it. A check that fails leaves the hook no opinion."""
+    async def host_denial(self, spec: Any, input: dict[str, Any]) -> str | None:
+        """:attr:`host_denies`'s refusal of this call, or None.
+
+        The gates ask it whatever else would allow the call (the policy, a
+        rule, an earlier allow_always, a hook, a prompt), so a read-only call
+        that would run without a prompt is refused too. A check that fails
+        refuses this one call under every policy; the next call checks again.
+        """
         if self.host_denies is None:
-            return "allow", None
+            return None
         try:
-            return "allow", await self.host_denies(spec, input)
+            return await self.host_denies(spec, input)
         except Exception:  # noqa: BLE001 - doubt never allows
-            log.warning("host deny check failed for %s", spec.name, exc_info=True)
-            return None, None
+            log.warning("host deny check failed for %s; refusing it", spec.name, exc_info=True)
+            return HOST_DENIES_UNREAD
 
     async def owner_first_reason(self, spec: Any, input: dict[str, Any]) -> str | None:
         """:attr:`owner_first`'s reason for this call, or None. A check that

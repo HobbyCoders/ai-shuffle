@@ -640,6 +640,20 @@ def _home_of_start(session_id, start):
     return home if sessions.get_session(home) is None else None
 
 
+def parent_or_starter(session_id):
+    """The chat a Task worker belongs to, or the one that started this chat, or None.
+
+    Whatever state that chat is in (``started_by_owner`` asks who can be told).
+    A read that fails raises.
+    """
+    from app.db import sessions
+    row = sessions.get_session(session_id) or {}
+    if row.get("is_worker"):
+        return row.get("parent_session_id")
+    payload = (_start_turn(session_id) or {}).get("payload") or {}
+    return None if payload.get("orchestration_remote_origin") else payload.get("orchestration_sender")
+
+
 def started_by_owner(session_id):
     """The owner starter to report/route approvals to, not a permission grant.
 
