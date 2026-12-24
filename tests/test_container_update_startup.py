@@ -1,4 +1,4 @@
-"""HTTP-ready update commands must not wait for the first periodic health probe."""
+"""HTTP-ready update commands must not wait for the supervisor's first successful health probe."""
 
 import sys
 
@@ -34,7 +34,7 @@ def test_actual_producer_and_consumer_install_before_first_readiness_probe(tmp_p
     assert updater.request_path.exists()
     stop = SimpleNamespace(is_set=lambda: clock.now >= 12, wait=clock.sleep)
     monkeypatch.setattr(runtime, "STOP", stop)
-    monitor = runtime.ReadinessMonitor("http://unused/health/ready", probe=lambda _: True)
+    monitor = runtime.ReadinessMonitor("http://unused/health/ready", probe=lambda _: False)
     restarted = []
     app = SimpleNamespace(poll=lambda: None)
 
@@ -65,7 +65,7 @@ def test_explicit_check_and_download_are_consumed_before_first_probe(tmp_path, m
     monkeypatch.setattr(updater, "tick", updater.service)
     producer.enqueue(action)
     monkeypatch.setattr(runtime, "STOP", SimpleNamespace(is_set=lambda: clock.now >= 3, wait=clock.sleep))
-    monitor = runtime.ReadinessMonitor("http://unused/health/ready", probe=lambda _: True)
+    monitor = runtime.ReadinessMonitor("http://unused/health/ready", probe=lambda _: False)
     runtime.watch(SimpleNamespace(poll=lambda: None), SimpleNamespace(process=None), None,
                   monitor=monitor, updates=updater)
     check.assert_called_once_with(download=action == "download")
@@ -94,7 +94,7 @@ def test_startup_does_not_accept_expired_or_disabled_install(tmp_path, monkeypat
         updater.request_path.write_text(json.dumps(request))
     restart = Mock()
     monkeypatch.setattr(runtime, "STOP", SimpleNamespace(is_set=lambda: clock.now >= 12, wait=clock.sleep))
-    monitor = runtime.ReadinessMonitor("http://unused/health/ready", probe=lambda _: True)
+    monitor = runtime.ReadinessMonitor("http://unused/health/ready", probe=lambda _: False)
     runtime.watch(SimpleNamespace(poll=lambda: None), SimpleNamespace(process=None), None,
                   monitor=monitor, updates=updater, restart=restart)
     restart.assert_not_called()

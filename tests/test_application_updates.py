@@ -1538,6 +1538,7 @@ def test_supervisor_restart_failure_boundary(feed, monkeypatch, tmp_path, failur
         clock = iter(range(100))
         monkeypatch.setattr(supervisor, "time", SimpleNamespace(monotonic=lambda: next(clock)))
         monkeypatch.setattr(supervisor, "READY_PROBE_INTERVAL", 1000)
+        monkeypatch.setattr(supervisor, "READY_PROBE_STARTUP_INTERVAL", 1000)
         monitor_type = supervisor.ReadinessMonitor
         monkeypatch.setattr(supervisor, "ReadinessMonitor", lambda url: monitor_type(url, probe=lambda _: False))
         safe = failure in {"busy", "policy", "files", "preflight-timeout"}

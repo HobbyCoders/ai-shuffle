@@ -5,8 +5,9 @@ import os
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -303,20 +304,119 @@ def test_readiness_monitor_counts_consecutive_failures_only():
     # DESK-04: a live but unready application is reported after N failures in
     # a row; any success resets the count; first boot gets a larger allowance.
     answers = []
-    monitor = runtime.ReadinessMonitor("http://127.0.0.1:8000/health/ready", probe=lambda url: answers.pop(0), failures=4, startup_failures=6)
-    answers[:] = [False] * 5
-    assert [monitor.check() for _ in range(5)] == [False] * 5, "before the first success the startup allowance applies"
-    answers[:] = [False]
-    assert monitor.check() is True
     # An application without /health/live (404) keeps the readiness limit.
     monitor = runtime.ReadinessMonitor("http://127.0.0.1:8000/health/ready", probe=lambda url: answers.pop(0),
-                                       live_probe=lambda url: None, failures=4, startup_failures=6)
+                                       live_probe=lambda url: None, failures=4)
     answers[:] = [True, False, False, False, True, False, False, False, False]
     assert [monitor.check() for _ in range(8)] == [False] * 8
     assert monitor.failures == 3
     assert monitor.check() is True
     assert monitor.failures == 4
-    assert runtime.READY_PROBE_STARTUP_FAILURES >= runtime.READY_PROBE_FAILURES
+
+
+class _WatchClock:
+    """Runs `watch` on simulated time: only STOP.wait moves the clock."""
+
+    def __init__(self, monkeypatch, *, until):
+        self.now, self.until = 1000.0, 1000.0 + until
+        self.started, self.probes, self.live_probes, self.relaunches = 1000.0, [], [], []
+        self.jumps = {}  # {elapsed: seconds the clock leaps, as after `docker pause`}
+        monkeypatch.setattr(runtime, "time", SimpleNamespace(monotonic=lambda: self.now))
+        monkeypatch.setattr(runtime, "STOP", SimpleNamespace(is_set=lambda: self.now >= self.until, wait=self.wait))
+        monkeypatch.setattr(runtime, "capture_freeze", lambda process: None)
+
+    @property
+    def elapsed(self):
+        return self.now - self.started
+
+    def wait(self, seconds):
+        self.now = round(self.now + seconds, 3)
+        for at in [at for at in self.jumps if at <= self.elapsed]:
+            self.now += self.jumps.pop(at)
+
+    def watch(self, ready, live=lambda elapsed: True, updates=None):
+        """`ready` and `live` answer for the seconds since the current app was started."""
+        def probe(url):
+            self.probes.append(self.elapsed)
+            return ready(self.elapsed)
+
+        def live_probe(url):
+            self.live_probes.append(self.elapsed)
+            return live(self.elapsed)
+
+        def relaunch(app):
+            self.relaunches.append(self.elapsed)
+            self.started = self.now
+            return Mock(poll=Mock(return_value=None))
+
+        monitor_type = runtime.ReadinessMonitor
+        with patch.object(runtime, "ReadinessMonitor",
+                          lambda url: monitor_type(url, probe=probe, live_probe=live_probe)):
+            return runtime.watch(Mock(poll=Mock(return_value=None)), Mock(process=None), None,
+                                 runtime.ReadinessMonitor("http://127.0.0.1:1/health/ready"), updates,
+                                 relaunch=relaunch)
+
+
+def _updates(clock):
+    healthy = []
+    return healthy, Mock(refresh_requested=None, install_requested=Mock(is_set=lambda: False),
+                         healthy=lambda: healthy.append(clock.elapsed), request_path=Path("/nonexistent"),
+                         root=Path("/nonexistent"))
+
+
+@pytest.mark.parametrize("minutes", [2, 7, 14.5])
+def test_a_start_that_takes_minutes_is_left_alone_and_confirmed_at_once(monkeypatch, capsys, minutes):
+    # Probing every second must not shorten the 15 minutes: a slow but healthy
+    # update would be rolled back.
+    clock = _WatchClock(monkeypatch, until=minutes * 60 + 200)
+    healthy, updates = _updates(clock)
+    assert clock.watch(lambda elapsed: elapsed >= minutes * 60, updates=updates) == 0
+    assert clock.relaunches == []
+    assert clock.probes[0] <= 1.2, "the first probe does not wait for the running interval"
+    starting = [at for at in clock.probes if at < minutes * 60]
+    assert len(starting) > runtime.READY_PROBE_INTERVAL * minutes, "probed about every second while starting"
+    assert healthy[0] - minutes * 60 <= 1.2, "an update is confirmed as soon as it serves"
+    running = [at for at in clock.probes if at >= minutes * 60]
+    assert all(30 <= later - earlier < 30.5 for earlier, later in zip(running, running[1:])), running
+    err = capsys.readouterr().err
+    assert err.count("application not ready 30s after it was started; waiting up to 900s") == 1
+    assert "application ready after a slow start" in err and "degraded" not in err
+
+
+def test_a_quick_start_logs_nothing(monkeypatch, capsys):
+    clock = _WatchClock(monkeypatch, until=100)
+    assert clock.watch(lambda elapsed: elapsed >= 8) == 0
+    assert clock.relaunches == [] and capsys.readouterr().err == ""
+
+
+def test_a_start_that_never_becomes_ready_is_restarted_after_fifteen_minutes(monkeypatch, capsys):
+    clock = _WatchClock(monkeypatch, until=1000)
+    healthy, updates = _updates(clock)
+    assert clock.watch(lambda elapsed: False, updates=updates) == 0
+    assert len(clock.relaunches) == 1 and 900 <= clock.relaunches[0] < 902
+    assert healthy == [], "an update that never served is not confirmed, so relaunch rolls it back"
+    assert "application not ready 900s after it was started; restarting the application" in capsys.readouterr().err
+
+
+def test_an_app_that_was_ready_and_then_fails_keeps_the_running_limits(monkeypatch):
+    # Busy after its start: not ready but live. Reported, never restarted.
+    clock = _WatchClock(monkeypatch, until=3600)
+    assert clock.watch(lambda elapsed: 5 <= elapsed < 7) == 0
+    assert clock.relaunches == [] and len(clock.probes) < 130, "back to one probe every 30 s"
+    # Frozen after its start: restarted after five minutes of failed liveness, then the
+    # replacement is probed as a start again.
+    clock = _WatchClock(monkeypatch, until=400)
+    assert clock.watch(lambda elapsed: 5 <= elapsed < 7 or bool(clock.relaunches), live=lambda elapsed: False) == 0
+    assert len(clock.relaunches) == 1 and 300 <= clock.relaunches[0] < 310
+    assert [at for at in clock.probes if at <= 1.2], "the replacement's first probe is quick too"
+
+
+def test_time_the_app_could_not_run_does_not_use_up_its_start(monkeypatch):
+    # The container is paused for an hour 10 s into a start that needs 60 s more.
+    clock = _WatchClock(monkeypatch, until=3600 + 200)
+    clock.jumps[10] = 3600
+    assert clock.watch(lambda elapsed: elapsed >= 3600 + 70) == 0
+    assert clock.relaunches == []
 
 
 def test_busy_but_live_app_is_never_restarted_and_a_frozen_one_is():
@@ -454,7 +554,7 @@ def test_watch_restarts_a_crashed_or_unready_app_in_place_within_a_budget(monkey
         return answer
     monitor_type = runtime.ReadinessMonitor
     def monitor(url):
-        return monitor_type(url, probe=probe, failures=2, startup_failures=2)
+        return monitor_type(url, probe=probe, startup_seconds=0.02)
     monkeypatch.setattr(runtime, "ReadinessMonitor", monitor)
     replaced = []
     def relaunch_hung(current):
@@ -466,7 +566,7 @@ def test_watch_restarts_a_crashed_or_unready_app_in_place_within_a_budget(monkey
     finally:
         runtime.STOP.clear()
     assert replaced == [hung]
-    assert "readiness probe failed 2 times in a row; restarting the application" in capsys.readouterr().err
+    assert "not ready 0s after it was started; restarting the application" in capsys.readouterr().err
 
 
 def test_watch_budget_forgets_old_restarts(monkeypatch):
