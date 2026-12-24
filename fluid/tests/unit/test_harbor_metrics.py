@@ -220,7 +220,7 @@ def _run_metrics(adapter, tmp_path, monkeypatch, provider, *, configure=None, ar
     return rc, context, records
 
 
-def test_terminal_counts_a_truncated_call_without_a_per_call_record(adapter, tmp_path, monkeypatch):
+def test_a_truncated_call_is_recorded_as_an_estimate_and_counted_once(adapter, tmp_path, monkeypatch):
     class Provider:
         name = "anthropic"
         caps = ProviderCaps()
@@ -252,11 +252,16 @@ def test_terminal_counts_a_truncated_call_without_a_per_call_record(adapter, tmp
 
     rc, context, records = _run_metrics(adapter, tmp_path, monkeypatch, Provider())
     assert rc == 0
-    assert [record["type"] for record in records] == ["usage", "status"]
+    assert [record["type"] for record in records] == ["usage", "usage", "status"]
     assert context.metadata["num_model_calls"] == 2
     assert context.cost_usd == 0.375
-    assert (context.n_input_tokens, context.n_cache_tokens, context.n_output_tokens) == (53, 31, 3)
-    assert records[0]["turn_id"] == records[1]["turn_id"]
+    cut, answered, status = records
+    # The cut call never reported its output, so that much is an estimate.
+    assert cut["output_tokens"] > 0 and cut["output_tokens_estimated"] is True
+    assert answered["output_tokens"] == 3 and "output_tokens_estimated" not in answered
+    assert (context.n_input_tokens, context.n_cache_tokens) == (53, 31)
+    assert context.n_output_tokens == cut["output_tokens"] + 3
+    assert cut["turn_id"] == answered["turn_id"] == status["turn_id"]
 
 
 @pytest.mark.parametrize("reported", [False, True], ids=["absent", "explicit-zero"])

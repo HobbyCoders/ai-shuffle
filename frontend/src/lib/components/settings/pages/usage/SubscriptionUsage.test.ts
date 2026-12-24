@@ -132,6 +132,46 @@ describe('Use', () => {
 		expect(mocks.consume).toHaveBeenLastCalledWith('chatgpt-1', { credit_id: 'credit-1', idempotency_key: key });
 		expect(banked.consumeError).toBeNull();
 	});
+	it('a claim the provider did not confirm is not announced as unused', async () => {
+		const detail = 'ChatGPT did not confirm the reset, so it may or may not have been used. Refresh the resets to check.';
+		mocks.list.mockResolvedValue({ available_count: 0, credits: [] });
+		mocks.consume.mockRejectedValueOnce({ status: 502, detail });
+		const banked = new BankedResets(() => chatgptRow());
+		await banked.consume('credit-1');
+		expect(banked.consumeError).toBe(detail);
+		expect(banked.liveMessage).toBe(detail);
+	});
+	it('a refusal by the worker is still told as one', async () => {
+		mocks.consume.mockRejectedValueOnce({ status: 429, detail: 'Too many requests' });
+		const banked = new BankedResets(() => chatgptRow());
+		await banked.consume('credit-1');
+		expect(banked.consumeError).toBe('Too many requests');
+		expect(banked.liveMessage).toBe('The banked reset could not be used. Too many requests');
+	});
+	const REPLIES: [string, () => Promise<unknown>][] = [
+		['a lost connection', () => Promise.reject(new TypeError('Failed to fetch'))],
+		['an unreadable reply', () => Promise.reject(new SyntaxError('Unexpected token <'))],
+		['a worker error', () => Promise.reject({ status: 500, detail: 'Internal server error' })],
+		['an empty reply', () => Promise.resolve(undefined)],
+		['an answer it does not know', () => Promise.resolve({ outcome: 'exploded', windows_reset: 0 })]
+	];
+	it.each([
+		...REPLIES.map((r) => ['ChatGPT', ...r] as const),
+		...REPLIES.map((r) => ['SuperGrok', ...r] as const)
+	])('%s: %s leaves open whether the reset was used, and keeps the key', async (name, _reply, reply) => {
+		const grok = name === 'SuperGrok';
+		const consume = grok ? mocks.consumeGrok : mocks.consume;
+		consume.mockImplementation(reply);
+		const banked = new BankedResets(() => (grok ? grokRow({ needs_reauth: false }) : chatgptRow()));
+		await banked.consume('credit-1');
+		expect(banked.consumeError).toMatch(/^The reset may or may not have been used\./);
+		expect(banked.liveMessage).toBe(banked.consumeError);
+		expect(banked.outcomeMessage).toBeNull();
+		expect(banked.retryPending('credit-1')).toBe(true);
+		await banked.consume('credit-1');
+		const [first, second] = consume.mock.calls.map((c) => c[1].idempotency_key);
+		expect(second).toBe(first);
+	});
 	it('asks first, and Cancel disarms without spending', async () => {
 		mocks.list.mockResolvedValue({ available_count: 1, credits: [credit()] });
 		const { getByRole, getByText, queryByText } = mount();

@@ -178,11 +178,11 @@ class PermissionRule:
             return fnmatch.fnmatch(command, pattern)
 
         elif self.tool_name in ("Read", "Write", "Edit", "Glob"):
-            file_path = tool_input.get("file_path", "") or tool_input.get("path", "")
+            file_path = tool_input.get("file_path") or tool_input.get("path") or ""
             return fnmatch.fnmatch(file_path, pattern)
 
         elif self.tool_name == "Grep":
-            path = tool_input.get("path", "")
+            path = tool_input.get("path") or ""
             return fnmatch.fnmatch(path, pattern)
 
         elif self.tool_name == "WebFetch":
@@ -1274,14 +1274,31 @@ class PermissionHandler:
         tool_name: str,
         tool_input: Dict[str, Any],
     ) -> Optional[PermissionRule]:
-        """The saved rule (session-level first, then the agent's) that decides
-        this call, or None. Blocking (a DB read for the agent's rules).
+        """The saved rule that decides this call, or None: a Deny in either
+        scope, else the first match, session-level before the agent's.
+        Blocking (a DB read for the agent's rules).
 
         The approver consults it before a permission MODE approves a call on
         its own: a remembered Deny beats Accept Edits (and the CLI's Auto) the
         way Claude Code's deny rules beat its modes. Bypass never asks.
         """
         return self._check_rules(session_id or "", profile_id or "", tool_name, tool_input)
+
+    def sessions_denying(self, tool_name: str, tool_input: Dict[str, Any]) -> set:
+        """The sessions holding a remembered Deny for this call. In memory only."""
+        names = self._rule_names(tool_name)
+        return {
+            session_id for session_id, rules in list(self._session_rules.items())
+            if any(rule.decision == PermissionDecision.DENY and rule.matches(name, tool_input)
+                   for rule in rules for name in names)
+        }
+
+    @staticmethod
+    def _rule_names(tool_name: str) -> List[str]:
+        """The names a saved rule for ``tool_name`` may carry (see ``_check_rules``)."""
+        if tool_name.startswith(_BRIDGE_PREFIX):
+            return [tool_name]
+        return [tool_name, _BRIDGE_PREFIX + tool_name]
 
     def _check_rules(
         self,
@@ -1292,6 +1309,9 @@ class PermissionHandler:
     ) -> Optional[PermissionRule]:
         """Check if any saved rule matches this tool use.
 
+        A matching Deny wins over every matching Allow, whichever scope each
+        was saved in and whichever is newer.
+
         A rule saved under the bridge's spelling of the same tool
         (``mcp__fluid_bundled__<name>``) applies when no rule names it
         directly: Antigravity cards carried that spelling before they named
@@ -1299,15 +1319,16 @@ class PermissionHandler:
         in either spelling is also enforced ahead of this approver
         (``HarnessAdapter._saved_rule_decision``).
         """
-        names = [tool_name]
-        if not tool_name.startswith(_BRIDGE_PREFIX):
-            names.append(_BRIDGE_PREFIX + tool_name)
+        names = self._rule_names(tool_name)
         db_rules = None
+        first = None
         for name in names:
             # Check session-level rules first (more specific)
             for rule in self._session_rules.get(session_id, ()):
                 if rule.matches(name, tool_input):
-                    return rule
+                    if rule.decision == PermissionDecision.DENY:
+                        return rule
+                    first = first or rule
 
             # Check profile-level rules from database
             if db_rules is None:
@@ -1322,9 +1343,11 @@ class PermissionHandler:
                     decision=PermissionDecision(rule_data["decision"])
                 )
                 if rule.matches(name, tool_input):
-                    return rule
+                    if rule.decision == PermissionDecision.DENY:
+                        return rule
+                    first = first or rule
 
-        return None
+        return first
 
     def get_pending_requests(self, session_id: str) -> List[Dict[str, Any]]:
         """Get all pending permission requests for a session"""

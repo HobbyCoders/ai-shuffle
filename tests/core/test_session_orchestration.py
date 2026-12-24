@@ -944,6 +944,23 @@ def test_started_chat_never_stores_its_own_project_as_an_extra_folder(peers):
     assert normalize_workspace_project_ids(child["workspace_project_ids"]) == ["docs"]
 
 
+def test_a_running_agent_still_starts_and_messages_while_another_agent_is_queued(peers):
+    """The queued message already saved its agent on the chat; the running one keeps its tools."""
+    from app.core import turn_manager
+    database.create_profile("next", "Next", None, {"model": "sonnet"})
+    live = turns.enqueue_turn("caller", "user", prompt="work", profile_id="agent")
+    assert turns.start_turn(live["id"])
+    turn_manager.submit("caller", "user", prompt="then this", profile_id="next", no_kick=True)
+    assert sessions.get_session("caller")["profile_id"] == "next"
+
+    started = orch._queue("caller", {"title": "Work", "prompt": "go", "request_id": "s"}, "start")
+    assert sessions.get_session(started["session_id"])["profile_id"] == "agent"
+    assert turns.get_turn(started["turn_id"])["profile_id"] == "agent"
+    sent = orch._queue("caller", {"session_id": "peer", "message": "hi", "request_id": "m"}, "message")
+    assert sent["delivery_status"] == "queued"
+    assert sessions.get_session("caller")["profile_id"] == "next"
+
+
 @pytest.mark.parametrize("snoozed", [True, False])
 def test_a_snoozed_chat_keeps_its_orchestration_tools_but_is_no_peer(peers, snoozed):
     with get_db() as conn:

@@ -54,12 +54,15 @@ def completed_agent(monkeypatch, tmp_path):
 def test_a_long_report_is_bounded_and_points_at_the_file(mock_db, completed_agent):
     from app.core.task_dispatch import SYNC_REPORT_HEAD_CHARS
 
-    long_body = "z" * (SYNC_REPORT_HEAD_CHARS + 5_000)
+    long_body = "z" * (SYNC_REPORT_HEAD_CHARS + 5_000) + "\n\nCorrection: MERGE."
     written = completed_agent(long_body)
 
     body = _get()
 
     assert len(body["report_head"]) == SYNC_REPORT_HEAD_CHARS
+    assert body["report_head"].startswith("zzz")
+    assert body["report_head"].endswith("zzz\n\nCorrection: MERGE.")
+    assert "start and end" in body["note"]
     assert body["report_chars"] == len(long_body)
     assert body["report_path"] == str(written)
     assert "report_path" in body["note"]

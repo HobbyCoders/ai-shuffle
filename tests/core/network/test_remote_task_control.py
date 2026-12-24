@@ -332,7 +332,7 @@ def test_an_interrupted_child_reports_a_failure(workers, monkeypatch, kicks):
         assert remote_tasks.get_dispatch(child)["status"] == "failed"
 
 
-def test_a_long_report_wakes_with_its_head_and_the_file(workers, monkeypatch, kicks):
+def test_a_long_report_wakes_with_its_start_its_end_and_the_file(workers, monkeypatch, kicks):
     a, b, _ = network(workers, monkeypatch)
     child = started_child(a, b)
     long_text = "Findings. " + "x" * 2990
@@ -342,7 +342,7 @@ def test_a_long_report_wakes_with_its_head_and_the_file(workers, monkeypatch, ki
     with b.active():
         [wake] = wakes()
         record = remote_tasks.get_dispatch(child)
-        assert f"first 2000 of {len(long_text)} characters" in wake["prompt"]
+        assert f"start and end of a report of {len(long_text)} characters" in wake["prompt"]
         assert record["report_path"] in wake["prompt"] and long_text not in wake["prompt"]
 
 

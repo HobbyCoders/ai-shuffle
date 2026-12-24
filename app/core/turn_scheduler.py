@@ -63,6 +63,7 @@ import logging
 import re
 import time
 from contextlib import nullcontext
+from pathlib import Path
 from weakref import WeakValueDictionary
 from typing import Any, Callable, Dict, List, Optional, Set
 from uuid import uuid4
@@ -3484,7 +3485,6 @@ def _extract_final_assistant_text(output_file: str) -> Optional[str]:
     """
     if not output_file:
         return None
-    from pathlib import Path
     from app.core.jsonl_parser import parse_agent_history
 
     try:
@@ -3540,6 +3540,16 @@ def _session_report_block(note: Dict[str, Any], esc: Any, summary: str) -> str:
         f"  <note>{note_text}</note>\n"
         "</task-notification>"
     )
+
+
+def _is_whole_report(text: str, report_path: str, report_chars: int) -> bool:
+    """Whether ``text`` is the saved report itself, so its path adds nothing."""
+    if len(text) != report_chars:
+        return False
+    try:
+        return Path(report_path).read_text(encoding="utf-8") == text
+    except (OSError, UnicodeDecodeError):
+        return False
 
 
 def _build_task_notification_prompt(pending: list, kind: str = "own") -> str:
@@ -3685,11 +3695,11 @@ def _build_task_notification_prompt(pending: list, kind: str = "own") -> str:
                 return fence_shell_output(text, "Monitor")
             return text
 
+        shown_summary = _payload(summary_text) if result_is_summary else _label(summary_text)
+        summary_xml = f"  <summary>{framed(shown_summary)}</summary>\n"
         if result_is_summary:
-            summary_xml = f"  <summary>{framed(_payload(summary_text))}</summary>\n"
             result_xml = ""
         else:
-            summary_xml = f"  <summary>{framed(_label(summary_text))}</summary>\n"
             result_xml = f"  <result>{framed(_payload(result_text))}</result>\n"
         # Empty identity elements are omitted, not emitted blank. A shell
         # monitor has neither a tool-use id nor an output file, and
@@ -3705,6 +3715,12 @@ def _build_task_notification_prompt(pending: list, kind: str = "own") -> str:
             f"  <output-file>{_esc(output_file)}</output-file>\n"
             if _esc(output_file) else ""
         )
+        # A Task worker's summary is usually only its report's headline.
+        report_path, report_chars = note.get("report_path"), note.get("report_chars") or 0
+        report_xml = (
+            f"  <report>Full report ({report_chars} characters): {_esc(report_path)}</report>\n"
+            if report_path and not _is_whole_report(shown_summary, report_path, report_chars) else ""
+        )
         note_xml = f"  <note>{note_text}</note>\n" if is_pump or index == last_own else ""
         blocks.append(
             "<task-notification>\n"
@@ -3714,6 +3730,7 @@ def _build_task_notification_prompt(pending: list, kind: str = "own") -> str:
             f"{tool_use_xml}"
             f"{output_file_xml}"
             f"{summary_xml}"
+            f"{report_xml}"
             f"{note_xml}"
             f"{result_xml}"
             f"{usage_xml}"

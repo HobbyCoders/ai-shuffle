@@ -160,8 +160,9 @@ interface SessionSwitcher {
 	switchSession: (sessionId: string, projectId?: string | null, worktreeInfo?: SessionWorktreeInfo | null, title?: string | null, projectV2Id?: string | null, leavingOpening?: boolean) => Promise<void>;
 	refreshSessionMetadata: (sessionId: string) => Promise<void>;
 	/** Re-read the open chat's stored project from `/live` (#1725): the
-	 *  chat has no sidebar row, so a handoff that changed it is seen only so. */
-	revalidateStoredProject: (sessionId: string) => Promise<void>;
+	 *  chat has no sidebar row, so a handoff that changed it is seen only so.
+	 *  Resolves to the saved agent the answer named, seen only so too. */
+	revalidateStoredProject: (sessionId: string) => Promise<string | null | undefined>;
 	/** Re-read the task registry's running list and reconcile the running
 	 *  strip with it (#320). For a reconnect, which resumes the feed at its
 	 *  cursor without a fresh `/live` snapshot. */
@@ -938,11 +939,11 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 	 *  under another stored id. Unconfirmed (no answer, or none naming it),
 	 *  the record stops counting (no agents beat another checkout's agents)
 	 *  but stays, so the next sessions change checks it again. */
-	async function revalidateStoredProject(sessionId: string) {
+	async function revalidateStoredProject(sessionId: string): Promise<string | null | undefined> {
 		if (getState().sessionId !== sessionId || getState().liveStoredProject?.sessionId !== sessionId) return;
 		const generation = _switchGeneration;
 		const read = ++_storedProjectReads;
-		let meta: { project_id?: string | null; project_v2_id?: string | null } | undefined;
+		let meta: { project_id?: string | null; project_v2_id?: string | null; profile_id?: string | null } | undefined;
 		try {
 			const snap = await api.get<LiveSnapshot>(
 				`/sessions/${encodeURIComponent(sessionId)}/live?since_update_id=0&include_messages=false&owner_fields=true`
@@ -957,6 +958,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 		const liveStoredProject = meta?.project_id !== undefined ? storedProjectOf(sessionId, meta)
 			: { sessionId, projectV2Id: null, projectId: null, unconfirmed: true };
 		update(s => s.sessionId === sessionId ? { ...s, liveStoredProject } : s);
+		return meta?.profile_id;
 	}
 
 	async function applyMetadataSnapshot(sessionId: string, generation: number, revisionClaim: number | null = null) {

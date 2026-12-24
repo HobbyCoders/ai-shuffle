@@ -495,6 +495,7 @@ class TestConsumeOutcomes:
             json={"credit_id": "credit", "idempotency_key": "idem"},
         )
         assert response.status_code == 502
+        assert "did not confirm the reset" in response.json()["detail"]
 
 
 class TestUpstreamFailureSanitization:

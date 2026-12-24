@@ -8,6 +8,7 @@ import hashlib
 import json
 from typing import Any
 
+from fluid.swarm import bound_result
 from fluid.tools.hardening import defang_harness_markers
 
 from app.db import working_record as store
@@ -60,7 +61,7 @@ def record_report(starter_id: str, frame: dict[str, Any], *, started_here: bool 
     key = hashlib.sha256(f"{child}:{turn}".encode()).hexdigest()
     # Persist only bounded text and richness flags, not provider usage blobs or local paths.
     metadata = {"status": str(frame.get("status") or "finished")[:40],
-                "summary": str(frame.get("summary") or "")[:1400].replace("\x00", "␀"),
+                "summary": bound_result(str(frame.get("summary") or ""), 1400).replace("\x00", "␀"),
                 "title": str(frame.get("title") or "")[:160].replace("\x00", "␀"),
                 "reason": "park_watchdog" if frame.get("reason") == "park_watchdog" else None,
                 "usage": bool(frame.get("usage")), "output_file": bool(frame.get("output_file"))}
@@ -87,7 +88,8 @@ def record_completion(session_id: str, settled: dict[str, Any], outcome: str) ->
     row = sessions.get_session(session_id)
     if outcome != "completed" or not orch.is_owner_session(row):
         return
-    status, report, needs = orch._turn_report(session_id, settled["id"], outcome, settled["id"])
+    status, report, needs = orch._turn_report(session_id, settled["id"], outcome, settled["id"],
+                                              reported=store.reported_turns(session_id))
     record_report(session_id, {"task_id": session_id, "agent_message_turn_id": settled["id"],
                               "status": status, "summary": report, "needs_owner": needs,
                               "title": row.get("title")})

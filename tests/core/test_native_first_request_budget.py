@@ -155,8 +155,11 @@ async def _first_request(monkeypatch, tmp_path, *, code_mode: bool,
     ))
     try:
         engine = adapter._engine
-        # The chat lane never builds code mode, whatever the setting says.
-        assert (engine._codemode is not None) is (code_mode and session_mode != "chat")
+        # Neither the chat lane nor a tool list without run_python builds code
+        # mode, whatever the setting says.
+        listed = restrictions.get("tool_allowlist")
+        assert (engine._codemode is not None) is (
+            code_mode and session_mode != "chat" and (listed is None or "run_python" in listed))
         reported = await engine.get_context_usage()
         await adapter.send_query("hello")
         async for _ in adapter.receive_events():
@@ -412,8 +415,8 @@ async def test_allowlist_without_tool_search_defers_nothing_it_permits(
     monkeypatch, tmp_path, code_mode
 ):
     """A profile's "allow only selected" list or a Task agent's tools: list
-    that omits ToolSearch: every permitted tool stays loaded, because a
-    code-mode session whose kernel fails falls back to JSON tool calls."""
+    that omits ToolSearch: every permitted tool stays loaded and is sent, also
+    where code mode is on, since a list without run_python gets no kernel."""
     allow = ["Read", "Edit", "Bash", "SessionSearch", "Remember",
              "mcp__builtins__TaskOutput", "mcp__chat-access__ChatResources"]
     engine, request, _reported = await _first_request(
@@ -423,7 +426,6 @@ async def test_allowlist_without_tool_search_defers_nothing_it_permits(
     unreachable = {s.name for s in engine.registry.deferred_tools()
                    if engine._tool_wired(s.name)}
     assert not unreachable, sorted(unreachable)
-    if not code_mode:
-        # Every permitted tool whose host capability is wired here is sent.
-        wired = {name for name in allow if engine._tool_wired(name)}
-        assert wired and wired <= _tool_names(request), sorted(_tool_names(request))
+    # Every permitted tool whose host capability is wired here is sent.
+    wired = {name for name in allow if engine._tool_wired(name)}
+    assert wired and wired == _tool_names(request), sorted(_tool_names(request))

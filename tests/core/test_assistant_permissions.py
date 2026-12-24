@@ -1,7 +1,7 @@
 """The owner's assistant runs in Bypass; the app asks the owner for high-risk calls."""
 import os
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -325,6 +325,28 @@ async def test_native_prompt_with_no_approver_is_denied_not_allowed_by_bypass():
         tool_use_id="t1", name="Bash", input={"command": "gh pr merge 3"}, risk="write"))
     args, kwargs = adapter.respond_to_permission.await_args
     assert args[1] is False and kwargs["message"] == ap.NO_OWNER_DENIAL
+
+
+async def test_native_prompt_with_no_approver_is_denied_when_the_rules_cannot_be_read():
+    adapter = _adapter(None)
+    adapter._options.permission_mode = "acceptEdits"
+    adapter.respond_to_permission = AsyncMock()
+    adapter._saved_rule_decision = AsyncMock(side_effect=RuntimeError("db down"))
+    await adapter._allow_without_approver(PermissionRequestEvent(
+        tool_use_id="t1", name="Write", input={"file_path": "a.txt", "content": "x"}, risk="write"))
+    args, kwargs = adapter.respond_to_permission.await_args
+    assert args[1] is False and "Try this call again" in kwargs["message"]
+
+
+async def test_a_saved_rule_lookup_raises_when_its_chat_cannot_be_found_out(monkeypatch):
+    """Without the chat's id its remembered Denies would be skipped in silence."""
+    adapter = _adapter(None)
+    adapter._options.extra = {}
+    adapter._sdk_session_id = "ses_1"
+    monkeypatch.setattr(database, "get_session_by_sdk_id", MagicMock(side_effect=RuntimeError("db down")))
+    assert adapter._resolve_app_session_id() is None
+    with pytest.raises(RuntimeError, match="db down"):
+        await adapter._saved_rule_decision("Bash", {"command": "ls"})
 
 
 async def test_approver_puts_the_call_to_the_owner_past_bypass_and_saved_rules(tmp_path):

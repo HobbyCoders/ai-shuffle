@@ -355,6 +355,15 @@ class TestNetwork:
             )
         assert out == {"outcome": outcome, "windows_reset": 0}
 
+    @pytest.mark.parametrize("body", [b"", frame_grpc_web(b""), frame_grpc_web(tokens_resp(token_msg("restok_1")))])
+    async def test_consume_without_a_grpc_status_is_no_answer(self, body):
+        async with _client(lambda r: httpx.Response(200, content=body)) as client:
+            with pytest.raises(GrokResetCreditsError) as exc:
+                await grok.consume_reset_credit(
+                    ACCESS, credit_id="restok_1", idempotency_key="idem", client=client
+                )
+        assert exc.value.kind == "invalid_contract"
+
     async def test_consume_unauthenticated_propagates(self):
         async with _client(lambda r: grpc_trailers_only(16)) as client:
             with pytest.raises(GrokResetCreditsError) as exc:

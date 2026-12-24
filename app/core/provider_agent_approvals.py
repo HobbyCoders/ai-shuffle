@@ -93,6 +93,8 @@ class WorkerApprovalRoute:
     provider_id: Optional[str] = None
     model_id: Optional[str] = None
     requester: str = "ProviderAgent worker"
+    #: Who called Task. A nested worker's prompts go past it, to the root.
+    caller_session_id: Optional[str] = None
 
     @property
     def display_label(self) -> str:
@@ -137,6 +139,7 @@ def register_route(
     label: str = "",
     provider_id: Optional[str] = None,
     model_id: Optional[str] = None,
+    caller_session_id: Optional[str] = None,
 ) -> Optional[WorkerApprovalRoute]:
     """Record that ``worker_session_id``'s approvals belong to its parent.
 
@@ -152,6 +155,7 @@ def register_route(
         label=label or "",
         provider_id=provider_id,
         model_id=model_id,
+        caller_session_id=caller_session_id,
     )
     _ROUTES.pop(worker_session_id, None)
     _ROUTES[worker_session_id] = route
@@ -376,12 +380,23 @@ def assistant_route(
     )
 
 
-def prompt_session(session_id: Optional[str]) -> Optional[str]:
-    """The session ``route_permission`` raises this one's prompts on. A rule
-    remembered on such a prompt is kept there. Blocking DB read."""
-    route = get_route(session_id)
-    route = assistant_route(session_id, route) or route
-    return route.parent_session_id if route is not None else session_id
+def lineage(session_id: str) -> list[str]:
+    """``session_id`` and every chat its work descends from: the callers of a
+    Task worker, and the chat that started a chat, all the way up.
+
+    For saved Denies, which hold for all work under the chat they were saved
+    on. Not where a prompt goes: Away mode and a settled chat change that, and
+    must not lift a Deny. Blocking DB reads; one that fails raises.
+    """
+    from app.core.session_orchestration import parent_or_starter
+
+    chats = [session_id]
+    for chat in chats:  # Grows as it climbs.
+        route = get_route(chat)
+        above = ({route.caller_session_id, route.parent_session_id} if route
+                 else {parent_or_starter(chat)})
+        chats += [c for c in above if c and c not in chats]
+    return chats
 
 
 def _assistant_confirm(

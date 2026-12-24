@@ -16,7 +16,7 @@ from fluid.codemode.bridge import HostBridge
 from fluid.engine.native import NativeLoop
 from fluid.events import PermissionRequest, RespondPermission, ToolResult, UserTurn
 from fluid.hooks.bus import PRE_TOOL_USE, HookBus, HookDecision
-from fluid.permissions.engine import PermissionEngine
+from fluid.permissions.engine import HOST_DENIES_UNREAD, PermissionEngine
 from fluid.permissions.rules import Rule
 from fluid.store.base import MemoryStore
 from fluid.tools.inproc import create_inproc_server, tool
@@ -294,9 +294,12 @@ async def test_bundled_bridge_hook_allow_never_overrides_a_deny_rule() -> None:
 # ─── the host's own deny rules (``PermissionEngine.host_denies``) ───────────
 
 
-async def _allowed_by_hook(surface, permissions, answer=None):
-    """One call a hook allows: ``(prompted, refusal text or None, times run)``."""
-    bus, registry, _seen, ran = _recording_bus(hook=HookDecision(permission_decision="allow"))
+HOOK_ALLOWS = HookDecision(permission_decision="allow")
+
+
+async def _one_call(surface, permissions, answer=None, hook=HOOK_ALLOWS):
+    """One call, by default one a hook allows: ``(prompted, refusal text or None, times run)``."""
+    bus, registry, _seen, ran = _recording_bus(hook=hook)
     if surface == "native":
         _sid, prompted, result = await _native_turn(bus, registry, permissions, answer=answer)
         return prompted, result.output if result.is_error else None, len(ran)
@@ -319,23 +322,60 @@ SURFACES = pytest.mark.parametrize("surface", ["native", "code-mode"])
 async def test_a_host_deny_refuses_a_call_a_hook_allowed(surface, policy) -> None:
     permissions = PermissionEngine(policy)
     permissions.host_denies = AsyncMock(return_value="Refused by the host")
-    assert await _allowed_by_hook(surface, permissions) == (False, "Refused by the host", 0)
+    assert await _one_call(surface, permissions) == (False, "Refused by the host", 0)
     permissions.host_denies.return_value = None
-    assert await _allowed_by_hook(surface, permissions) == (False, None, 1)
+    assert await _one_call(surface, permissions) == (False, None, 1)
+
+
+def _allowed_by(source) -> PermissionEngine:
+    """An engine that runs the call without a prompt, for the named reason."""
+    if source == "policy":
+        return PermissionEngine("never_ask")
+    if source == "rule":
+        return PermissionEngine("on_write", rules=[Rule(tool=TOOL, decision="allow")])
+    permissions = PermissionEngine("on_write")
+    permissions.allow_always(TOOL)
+    return permissions
 
 
 @SURFACES
-@pytest.mark.parametrize("policy, asks", [("on_write", True), ("never_ask", False)])
-async def test_a_failing_host_deny_check_leaves_the_hook_no_opinion(surface, policy, asks) -> None:
-    permissions = PermissionEngine(policy)
-    permissions.host_denies = AsyncMock(side_effect=RuntimeError("database down"))
-    prompted, refusal, ran = await _allowed_by_hook(surface, permissions, answer="deny" if asks else None)
-    assert (prompted, refusal is not None, ran) == ((True, True, 0) if asks else (False, False, 1))
+@pytest.mark.parametrize("source", ["policy", "rule", "allow_always"])
+async def test_a_host_deny_refuses_a_call_no_hook_saw(surface, source) -> None:
+    permissions = _allowed_by(source)
+    permissions.host_denies = AsyncMock(return_value="Refused by the host")
+    assert await _one_call(surface, permissions, hook=None) == (False, "Refused by the host", 0)
+    permissions.host_denies.return_value = None
+    assert await _one_call(surface, permissions, hook=None) == (False, None, 1)
 
 
 @SURFACES
-async def test_an_owner_first_approval_is_not_put_to_the_host_deny_check(surface) -> None:
+async def test_a_host_deny_refuses_a_call_before_anyone_is_asked(surface) -> None:
+    permissions = PermissionEngine("on_write")
+    permissions.host_denies = AsyncMock(return_value="Refused by the host")
+    assert await _one_call(surface, permissions, hook=None) == (False, "Refused by the host", 0)
+
+
+@SURFACES
+@pytest.mark.parametrize("hook", [None, HOOK_ALLOWS], ids=["no-hook", "hook-allows"])
+@pytest.mark.parametrize("source", ["policy", "rule", "allow_always", "prompt"])
+async def test_a_failing_host_deny_check_refuses_that_one_call(surface, hook, source) -> None:
+    """Doubt never allows, whatever would have, and nobody is asked about it."""
+    permissions = PermissionEngine("on_write") if source == "prompt" else _allowed_by(source)
+    permissions.host_denies = AsyncMock(side_effect=[RuntimeError("database down"), None])
+    assert await _one_call(surface, permissions, hook=hook) == (False, HOST_DENIES_UNREAD, 0)
+    # The failure is not remembered: the same call works once the rules can be read.
+    asks = source == "prompt" and hook is None
+    answer = "allow" if asks else None
+    assert await _one_call(surface, permissions, answer=answer, hook=hook) == (asks, None, 1)
+
+
+@SURFACES
+async def test_a_host_deny_refuses_an_owner_first_call_before_the_owner_is_asked(surface) -> None:
     permissions = PermissionEngine("on_write")
     permissions.owner_first = lambda spec, tool_input: "needs the owner"
     permissions.host_denies = AsyncMock(return_value="Refused by the host")
-    assert await _allowed_by_hook(surface, permissions, answer="allow") == (True, None, 1)
+    assert await _one_call(surface, permissions) == (False, "Refused by the host", 0)
+    permissions.host_denies.side_effect = RuntimeError("database down")
+    assert await _one_call(surface, permissions) == (False, HOST_DENIES_UNREAD, 0)
+    permissions.host_denies = AsyncMock(return_value=None)
+    assert await _one_call(surface, permissions, answer="allow") == (True, None, 1)

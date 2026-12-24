@@ -8,7 +8,7 @@ import logging
 from collections.abc import AsyncIterator
 from typing import Any
 from fluid.swarm import (
-    RESULT_LIMIT, TERMINAL, SwarmCoordinator, current_launch, now, recover, validate,
+    TERMINAL, SwarmCoordinator, bound_result, current_launch, now, recover, validate,
 )
 from fluid.tools.registry import ToolOutcome
 
@@ -406,10 +406,10 @@ def _worker_outcome(session_id: str, task: dict) -> tuple[str, str]:
     if path:
         try:
             with open(path, encoding="utf-8") as report:
-                return "completed", report.read(RESULT_LIMIT)
+                return "completed", bound_result(report.read())
         except OSError:
             pass
-    return "completed", str(record.get("summary") or "")[:RESULT_LIMIT]
+    return "completed", bound_result(str(record.get("summary") or ""))
 
 
 def _reconcile_items(
@@ -778,13 +778,14 @@ def make_handler(session_id_supplier):
         try:
             if data.get("action") == "start":
                 from app.core.agent_provider_models import caller_subagents_refusal
-                from app.db import database
+                from app.db import database, turns
 
                 # The input this start came from, read before any await: a
                 # Stop of it, or a newer turn going live, may land meanwhile.
                 origin = _queued_turn_order(session_id)
                 caller = await asyncio.to_thread(database.get_session, session_id)
-                refusal = caller_subagents_refusal((caller or {}).get("profile_id"))
+                refusal = caller_subagents_refusal(await asyncio.to_thread(
+                    turns.running_agent, session_id, (caller or {}).get("profile_id")))
                 if refusal is not None:
                     return ToolOutcome(text=refusal[1], is_error=True)
                 validate(data)

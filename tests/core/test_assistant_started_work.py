@@ -2,7 +2,7 @@
 and Away-style handling. Since #371 every owner chat's started chats get the
 Away-style handling the retired assistant home's did."""
 import json
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fluid.tools.registry import ToolCtx
@@ -76,6 +76,129 @@ def wakes(session_id):
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM turns WHERE session_id=%s AND source='unpark' ORDER BY position", (session_id,))
         return [turns._row(row) for row in cursor.fetchall()]
+
+
+VERDICT = "Verdict: DO NOT MERGE."
+
+
+def write(sid, turn_id, source, text, end="turn.completed", **payload):
+    session_events.append_events(sid, [
+        {"type": "turn.started", "turn_id": turn_id, "payload": {"source": source}},
+        {"type": "message.user", "turn_id": turn_id, "payload": {"source": source, "content": "input"}},
+        {"type": "assistant.text_delta", "turn_id": turn_id, "payload": {"text": text}},
+        {"type": end, "turn_id": turn_id, "payload": payload}])
+
+
+async def parked_chat(home):
+    """A started chat that wrote its verdict and parked on its Monitors."""
+    result = json.loads((await call(home[0], "start", start_args())).text)
+    sid, first = result["session_id"], result["turn_id"]
+    assert turns.start_turn(first)
+    write(sid, first, "agent_message", VERDICT, "turn.parked")
+    assert turns.park_turn(first, ["monitor"])
+    await turn_scheduler.on_turn_settled(sid, first, "parked")
+    assert wakes(home[0]) == []
+    return sid
+
+
+def start_wake(sid, queued=None):
+    """A Monitor ended. The execution binding changed since the chat parked,
+    so its wake runs as a turn of its own."""
+    from app.core.session_runtime import SessionRuntime
+
+    queued = queued or turns.enqueue_turn(sid, "unpark", prompt="exit 0", profile_id="assistant-agent",
+                                          overrides={"effort": "low"})
+    running = turns.start_turn(queued["id"], can_resume=SessionRuntime._can_resume_parked)
+    assert running["id"] == queued["id"]
+    turns.settle_parked_turns(sid, exclude_turn_id=queued["id"])
+    return queued
+
+
+async def finish_wake(home, sid, turn, text, **payload):
+    """End the wake through the settlement hook; what the starter got so far."""
+    write(sid, turn["id"], "unpark", text, **payload)
+    turns.settle_turn(turn["id"], "completed")
+    await turn_scheduler.on_turn_settled(sid, turn["id"], "completed")
+    return "".join(row["prompt"] for row in wakes(home[0]))
+
+
+def restart(monkeypatch):
+    """Everything this process knew is gone; the database is not."""
+    from app.core import task_registry as registry
+
+    monkeypatch.setattr(registry, "task_registry", registry.TaskRegistry())
+    turn_scheduler._terminal_delivery_locks.clear()
+    orch._report_locks.clear()
+
+
+async def test_a_parked_report_replaced_by_its_wake_is_sent_once(home):
+    sid = await parked_chat(home)
+    assert f"{VERDICT}\n\nServer stopped." in await finish_wake(home, sid, start_wake(sid), "Server stopped.")
+    sent = await finish_wake(home, sid, start_wake(sid), "Logs archived.")
+    assert "Logs archived." in sent
+    assert sent.count(VERDICT) == 1 and sent.count("Server stopped.") == 1
+
+
+@pytest.mark.parametrize("restarted", [False, True], ids=["running", "restart_between_wakes"])
+@pytest.mark.parametrize("texts", [("Server stopped.", "Logs archived."),
+                                   ("Server stopped.", "Logs archived.", "Ports closed.")])
+async def test_a_wake_queued_behind_another_loses_nothing(home, monkeypatch, texts, restarted):
+    """The queue drains before a completed wake reports, so its text and the
+    verdict before it go out with the last wake, each once."""
+    sid = await parked_chat(home)
+    turn = start_wake(sid)
+    for text in texts[:-1]:
+        behind = turns.enqueue_turn(sid, "unpark", prompt="exit 0", profile_id="assistant-agent",
+                                    overrides={"effort": "low"})
+        assert await finish_wake(home, sid, turn, text) == ""
+        if restarted:
+            restart(monkeypatch)
+        turn = start_wake(sid, behind)
+    sent = await finish_wake(home, sid, turn, texts[-1])
+    assert "\n\n".join((VERDICT, *texts)) in sent
+    # Sent now: a later wake brings only its own text.
+    if restarted:
+        restart(monkeypatch)
+    sent = await finish_wake(home, sid, start_wake(sid), "Disk cleaned.")
+    assert "Disk cleaned." in sent
+    assert [sent.count(text) for text in (VERDICT, *texts)] == [1] * (len(texts) + 1)
+
+
+@pytest.mark.parametrize("steered", [False, True])
+async def test_a_sent_report_is_known_without_the_other_record(home, monkeypatch, steered):
+    """A mid-turn steer writes no admission receipt, and a stop right after the
+    admission leaves no note on the turn. Either one alone is enough."""
+    sid = await parked_chat(home)
+    if steered:
+        monkeypatch.setattr(turn_scheduler, "_try_steer_terminal_notification", AsyncMock(return_value=True))
+    else:
+        monkeypatch.setattr(orch, "note_report_sent", lambda *args: None)
+    first = start_wake(sid)
+    await finish_wake(home, sid, first, "Server stopped.")
+    assert bool(turns.get_turn(first["id"])["payload"].get("report_sent")) is steered
+    _, _, frame = orch.build_started_report(sid, turns.get_turn(first["id"]), "completed")
+    assert frame["summary"] == f"{VERDICT}\n\nServer stopped."
+    later = start_wake(sid)
+    write(sid, later["id"], "unpark", "Logs archived.")
+    _, _, frame = orch.build_started_report(sid, turns.settle_turn(later["id"], "completed"), "completed")
+    assert frame["summary"] == "Logs archived."
+
+
+async def test_a_report_the_starter_never_got_goes_with_the_next_one(home):
+    """A starter at rest defers the report onto the started chat."""
+    sid = await parked_chat(home)
+    database.set_session_active(home[0], False)
+    assert await finish_wake(home, sid, start_wake(sid), "Server stopped.") == ""
+    database.set_session_active(home[0], True)
+    assert f"{VERDICT}\n\nServer stopped.\n\nLogs archived." in await finish_wake(
+        home, sid, start_wake(sid), "Logs archived.")
+
+
+async def test_a_failed_wake_reported_its_error_not_the_verdict(home):
+    sid = await parked_chat(home)
+    sent = await finish_wake(home, sid, start_wake(sid), "", is_error=True, errors="overloaded")
+    assert "overloaded" in sent and VERDICT not in sent
+    assert VERDICT in await finish_wake(home, sid, start_wake(sid), "Logs archived.")
 
 
 # ---------------------------------------------------------------------------
@@ -422,6 +545,44 @@ async def test_away_off_cancels_only_away_not_assistant_started_autonomy(home):
     assert approvals.assistant_route(new_id) is not None
     away_mode.record_context_delivery(new_id, note, "started-off")
     assert away_mode.turn_note(new_id) == away_mode.ASSISTANT_WORK_NOTE
+
+
+async def test_the_chats_a_worker_descends_from(home, monkeypatch):
+    """A saved Deny on any of them covers the worker's calls."""
+    from app.db import sessions
+
+    home_id, _ = home
+    new_id = json.loads((await call(home_id, "start", start_args())).text)["session_id"]
+    for worker in ("outer", "inner"):  # Dispatch records the top chat as the parent of both.
+        database.create_session(worker, "assistant-agent", parent_session_id=new_id, is_worker=True)
+        approvals.register_route(worker_session_id=worker, parent_session_id=new_id,
+                                 caller_session_id="outer" if worker == "inner" else new_id)
+    assert approvals.lineage(home_id) == [home_id]
+    assert approvals.lineage(new_id) == [new_id, home_id]
+    assert approvals.lineage("outer") == ["outer", new_id, home_id]
+    assert sorted(approvals.lineage("inner")) == sorted(["inner", "outer", new_id, home_id])
+    approvals.reset_routes()  # As after a restart: the worker's own row still names its chat.
+    assert approvals.lineage("outer") == ["outer", new_id, home_id]
+
+    down = MagicMock(side_effect=RuntimeError("database down"))
+    for owner, name in ((orch, "_start_turn"), (sessions, "get_session")):
+        with monkeypatch.context() as broken:
+            broken.setattr(owner, name, down)
+            with pytest.raises(RuntimeError, match="database down"):
+                approvals.lineage(new_id)
+            assert approvals.assistant_route(new_id) is None  # A prompt stays where it is.
+
+
+async def test_a_chat_does_not_descend_from_a_fork_source_or_a_remote_sender(mock_db):
+    database.create_profile("agent", "Agent", None, {"model": "sonnet"})
+    chat("caller")
+    chat("fork", parent_session_id="caller")
+    chat("remote")
+    turns.enqueue_turn("remote", "orchestration", prompt="work", profile_id="agent",
+                       payload={"orchestration_sender": "caller", "orchestration_remote_origin": "device"},
+                       command_id="orchestration:start:" + "a" * 64)
+    assert approvals.lineage("fork") == ["fork"]
+    assert approvals.lineage("remote") == ["remote"]
 
 
 @pytest.mark.parametrize("starter_state", ["settled", "legacy_archive_input", "legacy_archived_row", "deleted"])

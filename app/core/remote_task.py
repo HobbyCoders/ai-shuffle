@@ -1277,8 +1277,12 @@ def _child_report(session_id: str) -> Tuple[Optional[Dict[str, Any]], List[str]]
     elif status == "failed" and _shut_down(settled):
         report = _cut_off_report(report, shutdown=True, bound=False)
         reason = WORKER_SHUTDOWN_REASON
-    from app.core.provider_agent import bound_report
+    from app.core.provider_agent import _load_session_events, bound_report, closing_text, report_headline
     from app.core.turn_recorder import _bound_subagent_result
+
+    # The caller cannot tell the report's blocks apart, so name its headline here.
+    headline = (report_headline(closing_text(_load_session_events(session_id), settled["id"])[0])
+                if status == "completed" else None)
 
     # Keep a target-only upstream fetch failure visible in the durable report.
     checkout_note = (report_owed(session_id) or {}).get("checkout_note")
@@ -1295,6 +1299,7 @@ def _child_report(session_id: str) -> Tuple[Optional[Dict[str, Any]], List[str]]
         "status": status,
         "report": report,
         "truncated": truncated,
+        **({"headline": headline} if headline else {}),
         "card_result": card_result,
         "card_result_truncated": card_result_truncated,
         "needs_owner": needs,
@@ -1639,6 +1644,8 @@ class _Report:
     reason: Optional[str] = None
     card_result: Optional[str] = None
     card_result_truncated: bool = False
+    #: The headline the target chose; None from an older release.
+    headline: Optional[str] = None
 
 
 def accept_task_report(body: Mapping[str, Any], from_device: str) -> _Report:
@@ -1674,24 +1681,25 @@ def accept_task_report(body: Mapping[str, Any], from_device: str) -> _Report:
     else:
         card_result = report
         card_result_truncated = bool(cut or body.get("truncated") is True)
+    headline = body.get("headline")
+    headline = defang_harness_markers(headline)[:400] if isinstance(headline, str) and status == "completed" else None
     return _Report(worker_id, completion_id, status, report, bool(cut or body.get("truncated") is True),
                    needs, dispatch, member.name or from_device, reason,
-                   card_result, card_result_truncated)
+                   card_result, card_result_truncated, headline)
 
 
 def _wake_summary(report: _Report, report_path: Optional[str]) -> str:
-    from app.core.task_dispatch import SYNC_REPORT_HEAD_CHARS
+    from app.core.task_dispatch import report_glance
 
-    head = report.report[:SYNC_REPORT_HEAD_CHARS]
-    parts = [f"Ran on {report.worker_name}. {head}"]
-    if report_path and len(report.report) > SYNC_REPORT_HEAD_CHARS:
-        parts.append(f"[This is the first {SYNC_REPORT_HEAD_CHARS} of {len(report.report)} characters; "
-                     f"the full report is at {report_path}. Read more of it only if this does not "
+    # Without a file the notice is the only copy, so it carries all of it.
+    glance = report_glance(report.report) if report_path else report.report
+    parts = [f"Ran on {report.worker_name}. {glance}"]
+    if glance != report.report:
+        parts.append(f"[This is the start and end of a report of {len(report.report)} characters; "
+                     f"the middle is in the file at {report_path}. Read it only if this does not "
                      "answer your question.]")
     elif report_path:
         parts.append(f"[The same report is at {report_path}.]")
-    elif len(report.report) > SYNC_REPORT_HEAD_CHARS:
-        parts.append(report.report[SYNC_REPORT_HEAD_CHARS:])
     if report.truncated:
         parts.append("[The subagent's reply was longer and was cut at the report limit.]")
     if report.needs_owner:
@@ -2075,7 +2083,7 @@ async def _settle_tracked(dispatch: Mapping[str, Any], report: "_Report",
     await feed.completed(status, result_preview=report.report,
                          result=report.card_result, result_truncated=report.card_result_truncated,
                          summary=record.get("model") or dispatch.get("label"))
-    summary = _completion_summary(report.report)
+    summary = report.headline or _completion_summary(report.report)
     for session_id in dict.fromkeys((root, owner)):
         task_registry.complete_task(
             session_id, worker_id, status, summary=summary,

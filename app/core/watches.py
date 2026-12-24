@@ -7,7 +7,7 @@ import json
 import uuid
 from datetime import timedelta
 
-from app.db import database, watches as store
+from app.db import database, turns, watches as store
 from app.db.async_database import run_sync
 from app.db.base import get_db
 from app.core import watch_sources as sources
@@ -203,7 +203,8 @@ def prepare(
         owner="admin",
         creating_session_id=session_id,
         worker_id=worker,
-        agent_id=session["profile_id"],
+        # A watch being made now runs as the agent making it.
+        agent_id=session["profile_id"] if _existing else turns.running_agent(session_id, session["profile_id"]),
         description=description,
         source=source,
         filter=filter,

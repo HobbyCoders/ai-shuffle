@@ -19,9 +19,12 @@ import {
 } from '$lib/api/model-providers';
 import { providers } from '$lib/stores/providers.svelte';
 import { randomUUID } from '$lib/utils/id';
+import { claimFailure, requireAnswer } from './reset-claim';
 
 export const GROK_DEFAULT_DESCRIPTION =
 	"A reset clears your weekly usage once. Resets don't stack and expire on their date.";
+
+const OUTCOMES = ['reset', 'nothing_to_reset', 'no_credit', 'already_redeemed'];
 
 export function isGrokSubscription(provider: Pick<ModelProvider, 'provider_type' | 'auth_mode'>): boolean {
 	return provider.provider_type === 'grok' || provider.auth_mode === 'grok';
@@ -165,6 +168,7 @@ export class BankedResets {
 			const result = this.isGrok
 				? await consumeGrokRateLimitResetCredit(id, body)
 				: await consumeCodexRateLimitResetCredit(id, body);
+			requireAnswer(result?.outcome, OUTCOMES);
 			this.outcomeMessage = this.outcome(result);
 			this.liveMessage = this.outcomeMessage;
 			this.armedCreditId = null;
@@ -173,8 +177,9 @@ export class BankedResets {
 			// After a reset the server marked the windows refilled: show them here and in the usage panel.
 			await Promise.all([this.refresh(), result.outcome === 'reset' ? providers.loadUsage() : undefined]);
 		} catch (error) {
-			this.consumeError = getErrorMessage(error);
-			this.liveMessage = `The banked reset could not be used. ${this.consumeError}`;
+			const { shown, live } = claimFailure(error, 'The banked reset could not be used.');
+			this.consumeError = shown;
+			this.liveMessage = live;
 			if (isApiError(error) && error.status === 409) {
 				try {
 					await providers.refreshProviders();

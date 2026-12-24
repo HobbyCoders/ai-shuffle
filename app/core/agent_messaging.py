@@ -539,28 +539,20 @@ def _turn_report(session_id, turn, outcome, events):
     """``(status, report, summary)`` for ``turn``'s continuation report."""
     from app.core import provider_agent
 
-    events = [event for event in events if event.get("turn_id") == turn["id"]]
-    pieces: list[tuple[bool, str]] = []
-    # Every text of the turn: the report when nothing follows the last
-    # input (a message delivered after the worker's closing text).
-    turn_text: list[tuple[bool, str]] = []
-    for event in events:
+    blocks, everything = provider_agent.closing_text(events, turn["id"])
+    text = "\n\n".join(blocks) or everything
+    for event in reversed(events):
+        if event.get("turn_id") != turn["id"]:
+            continue
         payload = event.get("payload") or {}
-        piece = provider_agent.assistant_text_piece(event)
-        if piece is not None:
-            pieces.append(piece)
-            turn_text.append(piece)
-        elif event.get("event_type") in ("tool.result", "message.user"):
-            # The report is what follows the last tool result or input (a
-            # parked worker's wake reuses this turn id).
-            pieces = []
-        elif event.get("event_type") == "turn.aborted":
-            pieces = [(False, payload.get("message") or "Worker continuation interrupted")]
-        elif event.get("event_type") == "turn.completed" and payload.get("is_error"):
-            outcome = "error"
-            pieces = [(False, str(payload.get("errors") or "Worker continuation failed"))]
-    text = (provider_agent.join_assistant_text(pieces).strip()
-            or provider_agent.join_assistant_text(turn_text).strip())
+        if event.get("event_type") == "turn.aborted":
+            text = payload.get("message") or "Worker continuation interrupted"
+            break
+        if event.get("event_type") == "turn.completed":
+            if payload.get("is_error"):
+                outcome = "error"
+                text = str(payload.get("errors") or "Worker continuation failed")
+            break
     status = "completed" if outcome == "completed" else "error"
     report = text or "Worker continuation ended without a report"
     summary, _ = provider_agent.bound_report(report)

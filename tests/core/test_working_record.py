@@ -383,3 +383,11 @@ def test_legacy_handoff_receipt_still_carries_job_budget(owner):
                     ("previous", sid, "turn", datetime.now(UTC).isoformat(), 58 * 60000))
     assert not _job_over_time(sid, 60, datetime.now(UTC), coordination=True)
     assert _job_over_time(sid, 59, datetime.now(UTC), coordination=True)
+
+
+def test_a_long_report_keeps_its_closing_correction_in_the_record(owner):
+    working_record.record_report(owner["id"], {
+        "task_id": "child", "agent_message_turn_id": "t", "status": "completed",
+        "summary": "Findings. " + "detail " * 400 + "Correction: MERGE."})
+    [report] = [item for item in store.items() if item["kind"] == "report"]
+    assert "Findings." in report["content"] and "Correction: MERGE." in report["content"]

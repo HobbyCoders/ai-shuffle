@@ -599,6 +599,8 @@ async def test_owner_project_runs_on_the_worker_with_the_checkout_and_reports_ba
             database.set_session_active("caller", False)
     with a.active():
         await orch.report_settled_start(new_id, turns.get_turn(turn["id"]), "completed")
+        # A settled starter deferred it: this chat's next report carries the text.
+        assert (orch._reported_turns(new_id) == set()) is settled_starter
     with b.active():
         with get_db() as conn:
             cursor = conn.cursor()
@@ -710,6 +712,7 @@ async def test_a_report_cancelled_before_it_was_sent_is_kept_on_the_started_chat
             await task
         kept = [e for e in session_events.get_events(new_id) if e["event_type"] == "orchestration.report_deferred"]
         noted = [n for n in notifications.list_notifications("admin") if n["session_id"] == new_id]
+        assert orch._reported_turns(new_id) == ({turn["id"]} if cancelled_while == "sent" else set())
     if cancelled_while == "sent":
         assert kept == [] and noted == []
         return
@@ -720,6 +723,23 @@ async def test_a_report_cancelled_before_it_was_sent_is_kept_on_the_started_chat
     assert noted
     if cancelled_while != "connecting":
         assert link._request.await_count == 1
+
+
+@pytest.mark.parametrize(("error", "counts_as_sent"), [
+    (None, True), (control.MaybeApplied("timed out"), True),
+    (control.RunnerUnreachable("offline"), False), (control.ControlRefused("no such report"), False)])
+async def test_the_next_remote_report_repeats_only_what_cannot_have_arrived(
+        workers, monkeypatch, kicks, error, counts_as_sent):
+    a, b, _ = network(workers, monkeypatch)
+    with b.active():
+        new_id = json.loads((await start(ARGS)).text)["session_id"]
+    with a.active():
+        [turn] = agent_turns(new_id)
+        assert turns.start_turn(turn["id"])
+        assert turns.settle_turn(turn["id"], "completed")
+        monkeypatch.setattr(control, "call", AsyncMock(return_value={"delivered": True}, side_effect=error))
+        await orch.report_settled_start(new_id, turns.get_turn(turn["id"]), "completed")
+        assert orch._reported_turns(new_id) == ({turn["id"]} if counts_as_sent else set())
 
 
 async def test_chat_remote_start_without_a_project_is_refused(workers, monkeypatch, kicks):

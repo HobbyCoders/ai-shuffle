@@ -108,6 +108,18 @@ def test_unterminated_tool_call_with_partial_json_restores_text() -> None:
 # ─── history round-trip serialization ────────────────────────────────────────
 
 
+def test_arguments_too_deep_to_decode_never_raise() -> None:
+    """The JSON decoder answers a loop of opening brackets with RecursionError."""
+    deep = "[" * 32_768
+    raw = '<tool_call>{"name": "Bash", "arguments": {"items": ' + deep
+    assert _text(_events(raw)) == raw
+    [call] = _calls(_events(raw + "</tool_call>"))
+    assert call[1] == "Bash" and call[2]["error"].startswith("malformed JSON")
+    double = json.dumps({"name": "Bash", "arguments": deep})
+    [call] = _calls(_events(f"<tool_call>{double}</tool_call>"))
+    assert call[1:] == ("Bash", {"value": deep})
+
+
 def test_round_trip_call_text_reparses() -> None:
     # What we write into history must reparse to the identical call.
     text = tool_call_text("Read", {"path": "a.txt", "limit": 5})

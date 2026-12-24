@@ -17,6 +17,8 @@ should have kept going or kept a turn going that should have ended:
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -24,8 +26,10 @@ import httpx
 import pytest
 
 from fluid.context import compaction as compaction_module
+from fluid.context.cache_probe import CacheProbeConfig
 from fluid.context.compaction import CompactionConfig, Compactor, SPAN_DIGEST
 from fluid.context.trim import TrimConfig
+from fluid.engine import native
 from fluid.engine.native import (
     NativeLoop,
     ToolArgStreamGuard,
@@ -33,6 +37,7 @@ from fluid.engine.native import (
     _is_transient_error,
 )
 from fluid.events import (
+    CacheMissAlert,
     ErrorEvent,
     Interrupt,
     Interrupted,
@@ -46,7 +51,7 @@ from fluid.events import (
     Usage,
     UserTurn,
 )
-from fluid.messages import Message, Text
+from fluid.messages import Message, Text, ToolUseBlock
 from fluid.permissions.engine import PermissionEngine
 from fluid.providers._retry import RetryPolicy
 from fluid.providers._transport import with_deadline
@@ -503,7 +508,374 @@ async def test_an_ordinary_call_with_indentation_is_left_alone() -> None:
     assert not result.is_error
 
 
+# ─── arguments that repeat one pattern ───────────────────────────────────────
+
+LOOP_UNIT = "0 0   0 . 0 "
+
+
+def _split(text: str, size: int = 2) -> list[str]:
+    """Token-sized fragments, some of them blank, as the provider sends them."""
+    return [text[i:i + size] for i in range(0, len(text), size)]
+
+
+def _looping_call(units: list[str]) -> list[StreamChunk]:
+    return _tool_call(['{"code":"x = ', *_split("".join(units))], name="run_python")
+
+
+class _Counting(_Scripted):
+    """Counts the argument characters the engine read off the stream."""
+
+    read = 0
+
+    async def stream(self, request: ProviderRequest) -> AsyncIterator[StreamChunk]:
+        async for chunk in super().stream(request):
+            if chunk.kind == "tool_args_delta":
+                self.read += len(chunk.payload["partial_json"])
+            yield chunk
+
+
+async def _run_scripts(
+    *scripts: list[StreamChunk], guard: ToolArgStreamGuard | None = None,
+    store: MemoryStore | None = None,
+) -> tuple[_Counting, list[Any]]:
+    provider = _Counting(list(scripts))
+    loop = NativeLoop(
+        provider=provider, store=store or MemoryStore(), model=MODEL,
+        registry=_write_registry(), permissions=PermissionEngine("never_ask"),
+        tool_arg_guard=guard,
+    )
+    try:
+        return provider, await _run(loop)
+    finally:
+        await loop.aclose()
+
+
+@pytest.mark.parametrize(
+    "units",
+    [
+        # The production loop: 77 KB of one 12-character unit.
+        [LOOP_UNIT] * 6_400,
+        # The same loop with a slightly different unit every 20th time.
+        [LOOP_UNIT if i % 20 else "0 0  0 . 0 " for i in range(6_400)],
+    ],
+    ids=["exact", "drifting"],
+)
+async def test_a_repeating_unit_is_abandoned_and_the_call_retried(units, caplog) -> None:
+    """Every blank run is short, so the whitespace limits never see this: the
+    model repeats one unit until the provider cuts the connection."""
+    provider, events = await _run_scripts(_looping_call(units), _text_call("recovered"))
+
+    assert [e for e in events if isinstance(e, ProviderRetry)]
+    assert provider.calls == 2
+    assert next(e for e in events if isinstance(e, TurnComplete)).stop_reason == "end_turn"
+    assert provider.read < 11_000  # stopped early, not at the end
+    aborted = next(
+        e for e in events
+        if isinstance(e, Usage) and e.raw.get("tool_arg_stream_aborted")
+    )
+    assert aborted.output_tokens > 0
+    # The cause is named as it is, to the model and in the log.
+    explained = aborted.raw["tool_arg_stream_aborted"]
+    assert "repeating pattern" in explained
+    assert "whitespace" not in explained and "padding" not in explained
+    assert "repeating pattern" in caplog.text
+
+
+async def test_a_second_repeating_call_is_explained_to_the_model() -> None:
+    loop_call = _looping_call([LOOP_UNIT] * 2_000)
+    provider, events = await _run_scripts(loop_call, loop_call, _text_call("gave up"))
+
+    assert provider.calls == 3
+    [result] = [e for e in events if isinstance(e, ToolResult)]
+    assert result.is_error and "was not run" in result.output
+    assert "repeating pattern" in result.output and "padding" not in result.output
+
+
+async def test_thinking_before_an_abandoned_call_is_not_shown_as_the_answer() -> None:
+    """A reply that is all thinking has its thinking promoted to the answer. An
+    abandoned call is no such reply, on the retried attempt or the last one."""
+    thought = "private reasoning"
+    call = [
+        StreamChunk("message_start", {"usage": {"input_tokens": 1200}}),
+        StreamChunk("block_start", {"index": 5, "block_type": "thinking"}),
+        StreamChunk("thinking_delta", {"index": 5, "text": thought}),
+        StreamChunk("block_stop", {"index": 5}),
+        *_tool_call(['{"code":"x = ', *[LOOP_UNIT * 50] * 40], name="run_python")[1:],
+    ]
+    store = MemoryStore()
+    provider, events = await _run_scripts(call, call, _text_call("gave up"), store=store)
+
+    assert provider.calls == 3
+    assert [e.text for e in events if isinstance(e, ThinkingDelta)] == [thought] * 2
+    assert "".join(e.text for e in events if isinstance(e, TextDelta)) == "gave up"
+    path = await store.load_path(events[0].session_id)
+    assert not [n for n in path if thought in n.message.text()]
+
+
+@pytest.mark.parametrize("padding", [LOOP_UNIT * 2_000, " " * 24_000], ids=["loop", "blank"])
+async def test_an_unfinished_sibling_of_an_abandoned_call_is_not_stored(padding: str) -> None:
+    """Two calls stream together and the second runs away. The first never
+    finished, so it never ran: stored without a result, it would come back to
+    the model as a call whose result was lost."""
+    call = [
+        *_tool_call(['{"file_path":"/first.txt","content":"hel'])[:3],
+        StreamChunk("block_start", {
+            "index": 1, "block_type": "tool_use",
+            "tool_name": "Write", "tool_use_id": "call_2",
+        }),
+        *[
+            StreamChunk("tool_args_delta", {"index": 1, "partial_json": part})
+            for part in ['{"file_path":"/second.txt"', *_split(padding, 25)]
+        ],
+    ]
+    store = MemoryStore()
+    provider, events = await _run_scripts(call, call, _text_call("gave up"), store=store)
+
+    assert provider.calls == 3
+    [result] = [e for e in events if isinstance(e, ToolResult)]
+    assert result.tool_use_id == "call_2" and result.is_error
+    path = await store.load_path(events[0].session_id)
+    stored = [b.id for n in path for b in n.message.content if isinstance(b, ToolUseBlock)]
+    assert stored == ["call_2"]
+
+
+async def test_a_guard_switched_off_lets_a_repeating_unit_through() -> None:
+    off = ToolArgStreamGuard(max_bytes=None, stall_bytes=None, stall_seconds=None)
+    provider, events = await _run_scripts(
+        _looping_call([LOOP_UNIT] * 2_000), _text_call(), guard=off)
+
+    assert not [e for e in events if isinstance(e, ProviderRetry)]
+    assert provider.read > 24_000
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "\n".join(f"| {i:04d} | pending | pending | pending | pending |" for i in range(1_500)),
+        json.dumps([
+            {"id": i, "enabled": True, "tags": [], "name": f"row-{i}"} for i in range(1_200)
+        ]),
+        "\n".join(
+            f'    "node_modules/pkg-{i}": {{\n      "version": "1.0.{i % 9}",\n'
+            f'      "integrity": "sha512-{hashlib.sha256(str(i).encode()).hexdigest()}",\n'
+            '      "license": "MIT"\n    },'
+            for i in range(400)
+        ),
+        "\n".join(
+            "[" + ", ".join("1" if (r * 7 + c * 13) % 41 == 0 else "0" for c in range(64)) + "],"
+            for r in range(200)
+        ),
+    ],
+    ids=["table", "json-list", "lockfile", "sparse-grid"],
+)
+async def test_a_large_repetitive_write_is_left_alone(content: str) -> None:
+    args = json.dumps({"file_path": "/a.txt", "content": content})
+    assert len(args) > 30_000
+    _provider, events = await _run_scripts(_tool_call(_split(args, 40)), _text_call())
+
+    assert not [e for e in events if isinstance(e, ProviderRetry)]
+    [result] = [e for e in events if isinstance(e, ToolResult)]
+    assert not result.is_error
+    assert result.output == f"wrote {len(content)} bytes"
+
+
+async def test_a_repetitive_call_that_is_already_complete_is_run() -> None:
+    """Some providers send a call's arguments whole. Nothing is running away
+    once the object is complete, however repetitive its content."""
+    content = LOOP_UNIT * 2_000
+    provider, events = await _run_scripts(
+        _tool_call([json.dumps({"file_path": "/a.txt", "content": content})]), _text_call())
+
+    assert provider.calls == 2
+    [result] = [e for e in events if isinstance(e, ToolResult)]
+    assert result.output == f"wrote {len(content)} bytes" and not result.is_error
+
+
+# Nested deeper than the JSON decoder can follow: it raises RecursionError, not
+# a decode error.
+_BRACKETS = '{"items":' + "[" * 32_768
+
+
+async def test_a_loop_of_opening_brackets_is_abandoned_retried_and_booked() -> None:
+    provider, events = await _run_scripts(
+        _tool_call([_BRACKETS])[:-3], _text_call("recovered"))
+
+    assert [e for e in events if isinstance(e, ProviderRetry)]
+    assert provider.calls == 2
+    assert next(e for e in events if isinstance(e, TurnComplete)).stop_reason == "end_turn"
+    [aborted] = [
+        e for e in events
+        if isinstance(e, Usage) and e.raw.get("tool_arg_stream_aborted")
+    ]
+    assert "repeating pattern" in aborted.raw["tool_arg_stream_aborted"]
+    assert aborted.output_tokens > 8_000 and aborted.raw["output_tokens_estimated"] is True
+
+
+async def test_a_finished_call_too_deep_to_decode_is_a_tool_error() -> None:
+    off = ToolArgStreamGuard(max_bytes=None, stall_bytes=None, stall_seconds=None)
+    provider, events = await _run_scripts(
+        _tool_call([_BRACKETS]), _text_call("recovered"), guard=off)
+
+    assert provider.calls == 2
+    [result] = [e for e in events if isinstance(e, ToolResult)]
+    assert result.is_error and "not valid JSON" in result.output
+    assert next(e for e in events if isinstance(e, TurnComplete)).stop_reason == "end_turn"
+
+
+async def test_repetition_in_text_and_thinking_is_never_cut() -> None:
+    """The guard reads tool arguments only: an answer or a train of thought is
+    the model's own, however long or repetitive."""
+    body = LOOP_UNIT * 3_000
+    script = [
+        StreamChunk("message_start", {"usage": {"input_tokens": 1200}}),
+        StreamChunk("block_start", {"index": 0, "block_type": "thinking"}),
+        *[StreamChunk("thinking_delta", {"index": 0, "text": part}) for part in _split(body, 40)],
+        StreamChunk("block_stop", {"index": 0}),
+        StreamChunk("block_start", {"index": 1, "block_type": "text"}),
+        *[StreamChunk("text_delta", {"index": 1, "text": part}) for part in _split(body, 40)],
+        StreamChunk("block_stop", {"index": 1}),
+        *_text_call()[-2:],
+    ]
+    provider, events = await _run_scripts(script)
+
+    assert provider.calls == 1
+    assert not [e for e in events if isinstance(e, ProviderRetry)]
+    assert "".join(e.text for e in events if isinstance(e, TextDelta)) == body
+    assert "".join(e.text for e in events if isinstance(e, ThinkingDelta)) == body
+
+
 # ─── an abandoned call still costs money ─────────────────────────────────────
+
+
+_DROPPED = {
+    "message": "RemoteProtocolError: incomplete chunked read", "retriable": False,
+    "transport_failure": {"chunks_delivered": True, "elapsed_seconds": 898.0},
+}
+_CUT_SHORT = {
+    "message": "stream ended before the provider sent a terminal usage chunk",
+    "retriable": False,
+}
+
+
+def _failing_call(error: dict[str, Any]) -> list[StreamChunk]:
+    """Arguments still streaming, and no usage reported, when the call fails."""
+    return [
+        StreamChunk("message_start", {"usage": {}}),
+        *_tool_call(_split('{"content":"' + " ".join(map(str, range(2_500))), 50))[1:-3],
+        StreamChunk("error", error),
+    ]
+
+
+@pytest.mark.parametrize("error", [_DROPPED, _CUT_SHORT], ids=["dropped", "cut-short"])
+async def test_a_dropped_call_is_booked_once_as_an_estimate(error, monkeypatch) -> None:
+    """The provider charges for what it generated before the connection went,
+    but its usage report never arrives, so the call used to be booked at 0."""
+    monkeypatch.setattr(native, "_empty_retry_delay", lambda attempt: 0.0)
+    provider, events = await _run_scripts(_failing_call(error), _text_call("recovered"))
+
+    assert provider.calls == 2
+    dropped, answered = [e for e in events if isinstance(e, Usage)]
+    assert dropped.output_tokens > 2_000 and dropped.input_tokens > 0
+    assert dropped.raw["output_tokens_estimated"] is True
+    assert dropped.raw["input_tokens_estimated"] is True
+    assert dropped.raw["partial_usage_reason"] == "dropped_stream"
+    assert (dropped.raw["model_call_index"], answered.raw["model_call_index"]) == (1, 2)
+    # The retry is booked at what the provider reported, unflagged.
+    assert (answered.input_tokens, answered.output_tokens) == (1200, 40)
+    assert "output_tokens_estimated" not in answered.raw
+    # Neither lost nor counted twice in the turn's total.
+    done = next(e for e in events if isinstance(e, TurnComplete))
+    assert done.usage["output_tokens"] == dropped.output_tokens + 40
+    assert done.usage["input_tokens"] == dropped.input_tokens + 1200
+
+
+@pytest.mark.parametrize(
+    ("opening", "final", "booked", "estimated"),
+    [
+        (1, None, None, True),         # only message_start's opening count
+        (9_000, None, 9_000, True),    # never below a count already seen
+        (1, 3_210, 3_210, False),      # the report came, then the drop
+    ],
+    ids=["opening-only", "opening-above-estimate", "final-report"],
+)
+async def test_an_opening_output_count_is_not_the_bill(
+    opening, final, booked, estimated, monkeypatch,
+) -> None:
+    """Anthropic opens a stream with the measured prompt and a token or so of
+    output. Only a later usage report says what the output came to."""
+    monkeypatch.setattr(native, "_empty_retry_delay", lambda attempt: 0.0)
+    call = _failing_call(_DROPPED)
+    call[0] = StreamChunk("message_start", {
+        "usage": {"input_tokens": 1200, "output_tokens": opening}})
+    if final is not None:
+        call.insert(-1, StreamChunk("usage", {
+            "usage": {"output_tokens": final}, "stop_reason": "tool_use"}))
+    _provider, events = await _run_scripts(call, _text_call("recovered"))
+
+    dropped = next(e for e in events if isinstance(e, Usage))
+    assert dropped.input_tokens == 1200 and "input_tokens_estimated" not in dropped.raw
+    if booked is None:
+        assert dropped.output_tokens > 2_000
+    else:
+        assert dropped.output_tokens == booked
+    assert dropped.raw.get("output_tokens_estimated", False) is estimated
+
+
+async def test_a_call_that_never_recovers_books_every_attempt_once(monkeypatch) -> None:
+    monkeypatch.setattr(native, "_empty_retry_delay", lambda attempt: 0.0)
+    provider, events = await _run_scripts(*[_failing_call(_CUT_SHORT)] * 4)
+
+    assert provider.calls == 4
+    booked = [e.output_tokens for e in events if isinstance(e, Usage)]
+    assert len(booked) == 4 and all(booked)
+    error = next(e for e in events if isinstance(e, ErrorEvent))
+    assert error.usage["output_tokens"] == sum(booked)
+
+
+async def test_an_estimated_prompt_is_not_read_as_a_cache_miss(monkeypatch) -> None:
+    """An estimate has no cache split. Reading its zero cached tokens as a miss
+    would raise an alert about the provider's cache for a dropped connection."""
+    monkeypatch.setattr(native, "_empty_retry_delay", lambda attempt: 0.0)
+    provider = _Scripted([_failing_call(_DROPPED), _failing_call(_DROPPED), _text_call()])
+    loop = NativeLoop(
+        provider=provider, store=MemoryStore(), model=MODEL,
+        registry=_write_registry(), permissions=PermissionEngine("never_ask"),
+        cache_probe=CacheProbeConfig(min_input_tokens=100),
+    )
+    try:
+        events = await _run(loop, "long prompt " * 700)
+    finally:
+        await loop.aclose()
+
+    dropped = [e for e in events if isinstance(e, Usage) and e.raw.get("transport_failure")]
+    assert len(dropped) == 2 and all(e.input_tokens > 2_000 for e in dropped)
+    assert not [e for e in dropped if "cache_miss" in e.raw]
+    assert not [e for e in events if isinstance(e, CacheMissAlert)]
+
+
+async def test_a_resumed_session_does_not_measure_its_window_from_an_estimate(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(native, "_empty_retry_delay", lambda attempt: 0.0)
+    store = MemoryStore()
+    first = NativeLoop(
+        provider=_Scripted([_failing_call(_DROPPED)] * 3), store=store, model=MODEL,
+        registry=_write_registry(), permissions=PermissionEngine("never_ask"),
+    )
+    try:
+        events = await _run(first)
+        sid = first.session_id
+    finally:
+        await first.aclose()
+    assert [e for e in events if isinstance(e, Usage) and e.input_tokens]
+
+    resumed = NativeLoop(provider=_Scripted([]), store=store, model=MODEL, session_id=sid)
+    try:
+        nodes = await store.load_path(sid)
+        assert await resumed._rehydrate_last_call_usage(sid, nodes) is None
+        assert not getattr(resumed, "_p_cold_seed", {})
+    finally:
+        await resumed.aclose()
 
 
 class _Hanging:

@@ -24,6 +24,7 @@ log = logging.getLogger(__name__)
 
 TERMINAL = {"completed", "failed", "blocked", "cancelled", "interrupted"}
 RESULT_LIMIT = 12000
+_OMITTED = " [truncated; consult worker report] "
 MAX_TASKS = 64
 #: How long ``aclose`` waits for a start handshake still under way.
 ADMISSION_DRAIN_S = 10.0
@@ -104,6 +105,19 @@ class Launch:
 current_launch = contextvars.ContextVar("fluid_swarm_launch", default=None)
 
 
+def _head_and_tail(text, keep, tail=None):
+    """``keep`` characters of ``text`` around a marker: the last ``tail`` (half
+    when not given) and the rest from the start."""
+    tail = keep // 2 if tail is None else tail
+    return text[:keep - tail] + _OMITTED + (text[-tail:] if tail else "")
+
+
+def bound_result(text, limit=RESULT_LIMIT, *, tail=None):
+    """``text`` within ``limit`` characters. A result can end in a correction
+    or a verdict, so its end is kept as well as its start."""
+    return text if len(text) <= limit else _head_and_tail(text, limit - len(_OMITTED), tail)
+
+
 def dependency_results(rows, dependencies):
     prior = {key: rows[key]["result"] for key in dependencies}
     encoded = json.dumps(prior)
@@ -113,18 +127,17 @@ def dependency_results(rows, dependencies):
     # Slicing the combined JSON would drop later dependencies entirely.
     overhead = len(json.dumps(dict.fromkeys(dependencies, "")))
     budget = (RESULT_LIMIT - overhead) // len(dependencies) + 2
-    marker = " [truncated; consult worker report]"
     for key, result in prior.items():
         if len(json.dumps(result)) <= budget:
             continue
         low, high = 0, len(result)
         while low < high:
             middle = (low + high + 1) // 2
-            if len(json.dumps(result[:middle] + marker)) <= budget:
+            if len(json.dumps(_head_and_tail(result, middle))) <= budget:
                 low = middle
             else:
                 high = middle - 1
-        prior[key] = result[:low] + marker
+        prior[key] = _head_and_tail(result, low)
     return json.dumps(prior)
 
 
@@ -380,7 +393,7 @@ class SwarmCoordinator:
                 status, result = ("failed" if outcome.is_error else "completed"), outcome.text
             task["status"] = ("cancelled" if key in self.cancelled else
                 "completed" if status in {"completed", "finished", "success"} else "failed")
-            task["result" if task["status"] == "completed" else "error"] = str(result)[:RESULT_LIMIT]
+            task["result" if task["status"] == "completed" else "error"] = bound_result(str(result))
         except asyncio.CancelledError:
             # Cancellation may arrive after the host created a worker but
             # before it returned the receipt. Drain only that acknowledgement,

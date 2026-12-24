@@ -72,6 +72,15 @@ def add(kind: str, content: str, session_id: str, *, item_id: str | None = None,
     return item_id
 
 
+def reported_turns(session_id: str) -> set[str]:
+    """The turns of ``session_id`` whose report is in the record."""
+    with get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT source_turn_id FROM owner_working_items "
+                    "WHERE kind='report' AND source_session_id=%s", (session_id,))
+        return {row["source_turn_id"] for row in cur.fetchall()}
+
+
 def report_text(frame: dict[str, Any]) -> str:
     return (str(frame.get("status") or "finished") + ": " + str(frame.get("summary") or "")[:1400]
             + "\nTitle: " + str(frame.get("title") or "")[:160]).replace("\x00", "␀")[:2000]

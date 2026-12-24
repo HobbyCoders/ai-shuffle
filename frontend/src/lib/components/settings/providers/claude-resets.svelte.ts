@@ -25,6 +25,7 @@ import {
 } from '$lib/api/claude-resets';
 import { providers } from '$lib/stores/providers.svelte';
 import { randomUUID } from '$lib/utils/id';
+import { claimFailure, requireAnswer } from './reset-claim';
 
 /** The armed or running claim: a weekly grant id, or the 5-hour reset. */
 export const SESSION_RESET = 'five_hour';
@@ -88,6 +89,9 @@ export const RESET_KINDS: Record<ClaudeResetKind, { name: string; done: string; 
 	},
 	full: { name: 'Full reset', done: '5-hour and weekly limits reset.', limit: 'your limits' }
 };
+
+const SESSION_RESULTS = ['reset', 'already_used', 'not_limited', 'ineligible', 'unavailable'];
+const WEEKLY_RESULTS = [...SESSION_RESULTS, 'cooldown'];
 
 export function weeklyOutcome(result: ClaudeWeeklyResetResponse, kind: ClaudeResetKind = 'weekly'): string {
 	const about = RESET_KINDS[kind];
@@ -299,6 +303,7 @@ export class ClaudeResets {
 		const kind = this.weekly?.grants.find((g) => g.id === grantId)?.kind ?? 'weekly';
 		await this.#claim(grantId, `Using ${RESET_KINDS[kind].name}…`, async () => {
 			const result = await claimClaudeWeeklyReset({ grant_id: grantId, idempotency_key: key, ...this.#account() });
+			requireAnswer(result?.result, WEEKLY_RESULTS);
 			this.#pending.delete(grantId);
 			return weeklyOutcome(result, kind);
 		});
@@ -306,9 +311,11 @@ export class ClaudeResets {
 
 	async useSession(): Promise<void> {
 		if (this.busy) return;
-		await this.#claim(SESSION_RESET, 'Using 5-hour reset…', async () =>
-			sessionOutcome(await claimClaudeSessionReset(this.#account()))
-		);
+		await this.#claim(SESSION_RESET, 'Using 5-hour reset…', async () => {
+			const result = await claimClaudeSessionReset(this.#account());
+			requireAnswer(result?.result, SESSION_RESULTS);
+			return sessionOutcome(result);
+		});
 	}
 
 	async #claim(id: string, progress: string, run: () => Promise<string>): Promise<void> {
@@ -321,8 +328,9 @@ export class ClaudeResets {
 			this.liveMessage = this.outcomeMessage;
 			this.armed = null;
 		} catch (error) {
-			this.claimError = getErrorMessage(error);
-			this.liveMessage = this.#claimFailure = `The reset could not be used. ${this.claimError}`;
+			const { shown, live } = claimFailure(error, 'The reset could not be used.');
+			this.claimError = shown;
+			this.liveMessage = this.#claimFailure = live;
 			return;
 		} finally {
 			this.claiming = null;

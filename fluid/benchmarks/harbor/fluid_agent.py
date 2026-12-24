@@ -433,7 +433,7 @@ class FluidAgent(BaseInstalledAgent):
         totals = outside_turn_totals.copy()
         for turn in per_call.keys() | terminal.keys():
             # Terminal counters include calls that may not have emitted a
-            # record (e.g. truncated and retried). Use per-call sums only for
+            # record (e.g. empty and retried). Use per-call sums only for
             # counters the terminal did not report, or for unfinished turns.
             totals.update({**per_call.get(turn, {}), **terminal.get(turn, {})})
         cache_read = totals.get("cache_read_tokens")

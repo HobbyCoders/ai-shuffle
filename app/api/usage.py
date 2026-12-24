@@ -656,6 +656,11 @@ _CLAUDE_RESET_MESSAGES = {
     ),
 }
 _CLAUDE_RESET_UNAVAILABLE = (status.HTTP_502_BAD_GATEWAY, "Claude's reset service is unavailable right now.")
+# The same failure of a claim: it was sent, and no answer says what became of it.
+_CLAUDE_RESET_UNCONFIRMED = (
+    status.HTTP_502_BAD_GATEWAY,
+    "Claude did not confirm the reset, so it may or may not have been used. Refresh the resets to check.",
+)
 
 
 class ClaudeWeeklyGrant(BaseModel):
@@ -758,9 +763,10 @@ class ClaudeSessionResetResponse(BaseModel):
     next_available_at: Optional[str] = None
 
 
-def _claude_reset_http_error(exc: Exception) -> HTTPException:
+def _claude_reset_http_error(exc: Exception, claim: bool) -> HTTPException:
     kind = getattr(exc, "kind", "")
-    code, detail = _CLAUDE_RESET_MESSAGES.get(kind, _CLAUDE_RESET_UNAVAILABLE)
+    code, detail = _CLAUDE_RESET_MESSAGES.get(
+        kind, _CLAUDE_RESET_UNCONFIRMED if claim else _CLAUDE_RESET_UNAVAILABLE)
     return HTTPException(status_code=code, detail=detail)
 
 
@@ -775,7 +781,7 @@ def _claude_resets_owner(request: Request, token: str = Depends(require_admin)) 
     return token
 
 
-async def _claude_reset_call(request_call, expected_account: Optional[str] = None):
+async def _claude_reset_call(request_call, expected_account: Optional[str] = None, *, claim: bool = False):
     """Read the CLI's sign-in for this one request and run *request_call*.
 
     *expected_account* is the ``account_key`` a claim's resets were listed
@@ -810,7 +816,7 @@ async def _claude_reset_call(request_call, expected_account: Optional[str] = Non
             # The next status read asks the CLI again instead of a stale cache.
             claude_cli_status.invalidate()
         logger.info("Claude reset request failed: %s (status %s)", exc.kind, exc.status_code)
-        raise _claude_reset_http_error(exc) from exc
+        raise _claude_reset_http_error(exc, claim) from exc
 
 
 @router.get("/claude/resets", response_model=ClaudeResetsResponse)
@@ -842,7 +848,7 @@ async def claim_claude_weekly_reset(
             token, cli_version, org_id, grant_id=body.grant_id, request_id=body.idempotency_key
         )
 
-    result, _cli = await _claude_reset_call(_request, body.account_key)
+    result, _cli = await _claude_reset_call(_request, body.account_key, claim=True)
     if result["result"] == "reset" and result["cleared"]:
         weekly_at = result.get("weekly_resets_at")
         await usage_limits_monitor.note_reset_and_broadcast(
@@ -862,7 +868,7 @@ async def claim_claude_session_reset(
     async def _request(token, cli_version, org_id):
         return await resets.claim_session(token, cli_version, org_id)
 
-    result, _cli = await _claude_reset_call(_request, body.account_key if body else None)
+    result, _cli = await _claude_reset_call(_request, body.account_key if body else None, claim=True)
     if result["result"] == "reset":
         await usage_limits_monitor.note_reset_and_broadcast(["five_hour"])
     return ClaudeSessionResetResponse(**result)
