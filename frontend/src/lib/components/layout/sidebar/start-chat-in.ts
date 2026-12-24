@@ -12,7 +12,8 @@ import { activeSession } from '$lib/stores/active-session';
 import { notify } from '$lib/stores/notifications';
 
 export interface ChatPlace {
-	project: string | null;
+	/** Its id on this worker; empty when only the shared catalog knows it. */
+	project: string;
 	projectV2Id: string | null;
 }
 
