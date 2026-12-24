@@ -107,7 +107,11 @@ async function finger(page, { x, y }, { hold = 0, dy = 0, steps = 12, beforeLift
 	const touch = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
 	try {
 		await touch('touchStart', [{ x, y }]);
-		if (hold) await page.waitForTimeout(hold);
+		if (hold) {
+			await page.waitForTimeout(hold);
+			// A slow page lifts the row later; a finger that travels first only scrolls.
+			await page.locator('.scard-frame.held').waitFor({ timeout: 5_000 });
+		}
 		for (let step = 1; dy && step <= steps; step++) {
 			await touch('touchMove', [{ x, y: y + (dy * step) / steps }]);
 			await page.waitForTimeout(16);
