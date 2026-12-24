@@ -69,6 +69,41 @@ def test_several_wakes_keep_the_report_and_say_a_repeated_line_once(monkeypatch)
     assert _final(monkeypatch, events) == BOTH
 
 
+def test_a_result_that_comes_back_is_not_a_repeat(monkeypatch):
+    events = [*_started("t1", "user"), _text("t1", "Tests failed."), _end("t1", "turn.parked"),
+              *_wake("t1", _text("t1", "Tests passed.")), _end("t1", "turn.parked"),
+              *_wake("t1", _text("t1", "Tests failed.")), _end("t1")]
+    assert _final(monkeypatch, events) == "Tests failed.\n\nTests passed.\n\nTests failed."
+
+
+def test_a_request_answered_only_before_a_tool_never_returns_the_older_report(monkeypatch):
+    events = [
+        *_reported(), _end("t1"),
+        *_wake("t2", _text("t2", ACK), resumed=False), _end("t2", "turn.parked"),
+        *_started("t2", "agent_message"), _text("t2", "Request B is done."), _tool("t2"), _end("t2"),
+    ]
+    assert _final(monkeypatch, events) == "Request B is done."
+
+
+def test_a_late_message_nobody_answered_leaves_the_report_standing(monkeypatch):
+    events = [*_reported(), _end("t1", "turn.parked"), *_wake("t1", _text("t1", ACK)),
+              *_started("t1", "agent_message")[1:], _tool("t1"), _end("t1")]
+    assert _final(monkeypatch, events) == BOTH
+    assert session_orchestration._turn_report("w1", "t1", "completed", "t1")[1] == BOTH
+
+
+@pytest.mark.parametrize(("blocks", "headline"), [
+    ([REPORT, ACK], f"Findings (then: {ACK})"),
+    (["Waiting for background checks.", "Checks failed: 3 of 40. Do not merge."],
+     "Checks failed: 3 of 40. Do not merge."),
+    (["Waiting for checks.", REPORT, "Correction: MERGE."], "Findings (then: Correction: MERGE.)"),
+    (["Tests failed.", "Tests passed."], "Tests passed."),
+    ([], None),
+])
+def test_the_headline_is_the_result_not_the_remark_around_it(blocks, headline):
+    assert provider_agent.report_headline(blocks) == headline
+
+
 def test_a_correction_after_the_wake_reaches_the_parent(monkeypatch):
     correction = "Correction: bug 3 was my setup. Verdict: MERGE"
     events = [*_reported(), _end("t1", "turn.parked"), *_wake("t1", _text("t1", correction)), _end("t1")]
@@ -121,7 +156,8 @@ def test_a_remote_child_reports_all_of_it_and_a_started_chat_never_repeats_itsel
             {"type": event["event_type"], "turn_id": event["turn_id"], "payload": event["payload"]}])
     monkeypatch.setattr(remote_task, "_settled_outcome", lambda sid: {**wake, "_outcome": "completed"})
     monkeypatch.setattr("app.db.remote_tasks.latest_resume_turn", lambda sid: first["id"])
-    assert remote_task.build_child_report("child")["report"] == BOTH
+    body = remote_task.build_child_report("child")
+    assert (body["report"], body["headline"]) == (BOTH, f"Findings (then: {ACK})")
     _, report, _ = session_orchestration._turn_report("child", wake["id"], "completed", first["id"])
     assert report == ACK
 

@@ -539,10 +539,8 @@ def _turn_report(session_id, turn, outcome, events):
     """``(status, report, summary)`` for ``turn``'s continuation report."""
     from app.core import provider_agent
 
-    closing, everything = provider_agent.closing_text(events, turn["id"])
-    # Every text of the turn is the report when nothing follows the last
-    # input (a message delivered after the worker's closing text).
-    text = closing or everything
+    blocks, everything = provider_agent.closing_text(events, turn["id"])
+    text = "\n\n".join(blocks) or everything
     for event in reversed(events):
         if event.get("turn_id") != turn["id"]:
             continue

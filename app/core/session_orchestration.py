@@ -2290,19 +2290,21 @@ def _origin_turn(session_id, settled):
         return turns._row(cursor.fetchone())
 
 
-def _turn_report(session_id, turn_id, outcome, origin_id, *, bound=True, earlier_wakes=False):
+def _turn_report(session_id, turn_id, outcome, origin_id, *, bound=True, reports_once=False):
     """``(status, report text, needs-owner items)`` for one settled turn.
 
     Needs-owner items are approvals deferred since ``origin_id`` began.
-    ``earlier_wakes`` is for a caller that reports once, after the last turn:
-    the report then includes what earlier turns closed with before this one was
-    woken. A caller that reports every turn has sent that already."""
+    A wake's report includes what the turns before it closed with. By default
+    that is only what was never reported (a turn that parked and was replaced
+    by its wake); ``reports_once`` is for a caller that reports after the last
+    turn alone."""
     from app.core import provider_agent
     from app.core.away_mode import DECISION_SUBTYPE
     from app.core.task_registry import task_registry
     events = provider_agent._load_session_events(session_id)
     turn_events = [event for event in events if event.get("turn_id") == turn_id]
-    text, _ = provider_agent.closing_text(events if earlier_wakes else turn_events, turn_id)
+    blocks, _ = provider_agent.closing_text(events, turn_id, skip_reported=not reports_once)
+    text = "\n\n".join(blocks)
     failed = outcome == "aborted"
     for event in turn_events:
         payload = event.get("payload") or {}

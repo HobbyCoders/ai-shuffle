@@ -505,6 +505,36 @@ async def test_a_report_goes_to_the_task_without_a_turn_in_the_conversation(
     assert "Added the price column" in card(task)["text"]
 
 
+async def test_a_handoffs_parked_report_reaches_the_task_when_its_wake_is_a_new_turn(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+) -> None:
+    from app.db.session_events import append_events
+
+    task = await handoff_task(chat)
+    await approve(await propose(task))
+    await agent_actions.run_once()
+    [row] = handoff_rows(task)
+    sid, first = row["session_id"], row["start_turn_id"]
+
+    def write(turn_id: str, source: str, text: str, end_type: str) -> None:
+        append_events(sid, [
+            {"type": "turn.started", "turn_id": turn_id, "payload": {"source": source}},
+            {"type": "message.assistant", "turn_id": turn_id, "payload": {"content": text}},
+            {"type": end_type, "turn_id": turn_id, "payload": {}}])
+
+    assert turns.start_turn(first)
+    write(first, "user", "Added the price column.", "turn.parked")
+    assert turns.park_turn(first, ["monitor"])
+    wake = turns.enqueue_turn(sid, "unpark", prompt="exit 0", profile_id="default")
+    assert turns.start_turn(wake["id"])
+    turns.settle_parked_turns(sid, exclude_turn_id=wake["id"])
+    write(wake["id"], "unpark", "Server stopped.", "turn.completed")
+    settled = turns.settle_turn(wake["id"], "completed")
+    await orch.report_settled_start(sid, settled, "completed")
+    progress = task_store.get(task["task_id"])["progress"]
+    assert "Added the price column. Server stopped." in progress
+
+
 async def test_a_conversation_start_for_a_task_runs_in_ask_mode_and_counts(
     owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
     monkeypatch: MonkeyPatch,

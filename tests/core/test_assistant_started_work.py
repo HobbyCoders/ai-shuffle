@@ -78,6 +78,44 @@ def wakes(session_id):
         return [turns._row(row) for row in cursor.fetchall()]
 
 
+async def test_a_parked_report_replaced_by_its_wake_is_sent_once(home):
+    """The execution binding changed while the chat was parked, so its wake runs
+    as a new turn and the parked turn settles without reporting (S4)."""
+    from app.core.session_runtime import SessionRuntime
+
+    result = json.loads((await call(home[0], "start", start_args())).text)
+    sid = result["session_id"]
+
+    def write(turn_id, source, *events):
+        session_events.append_events(sid, [
+            {"type": "turn.started", "turn_id": turn_id, "payload": {"source": source}},
+            {"type": "message.user", "turn_id": turn_id, "payload": {"source": source, "content": "input"}},
+            *({"type": kind, "turn_id": turn_id, "payload": payload} for kind, payload in events)])
+
+    async def wake(text):
+        queued = turns.enqueue_turn(sid, "unpark", prompt="exit 0", profile_id="assistant-agent",
+                                    overrides={"effort": "low"})
+        running = turns.start_turn(queued["id"], can_resume=SessionRuntime._can_resume_parked)
+        assert running["id"] == queued["id"]
+        turns.settle_parked_turns(sid, exclude_turn_id=queued["id"])
+        write(queued["id"], "unpark", ("assistant.text_delta", {"text": text}), ("turn.completed", {}))
+        turns.settle_turn(queued["id"], "completed")
+        await turn_scheduler.on_turn_settled(sid, queued["id"], "completed")
+        return "".join(row["prompt"] for row in wakes(home[0]))
+
+    assert turns.start_turn(result["turn_id"])
+    write(result["turn_id"], "agent_message",
+          ("assistant.text_delta", {"text": "Verdict: DO NOT MERGE."}), ("turn.parked", {}))
+    assert turns.park_turn(result["turn_id"], ["monitor"])
+    await turn_scheduler.on_turn_settled(sid, result["turn_id"], "parked")
+    assert wakes(home[0]) == []
+
+    assert "Verdict: DO NOT MERGE.\n\nServer stopped." in await wake("Server stopped.")
+    sent = await wake("Logs archived.")
+    assert "Logs archived." in sent
+    assert sent.count("DO NOT MERGE") == 1 and sent.count("Server stopped.") == 1
+
+
 # ---------------------------------------------------------------------------
 # Ordinary chats: the same started-chat handling as the legacy home
 # ---------------------------------------------------------------------------

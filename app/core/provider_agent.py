@@ -587,6 +587,11 @@ def final_assistant_text(session_id: str) -> str:
     turn of the last assistant text event when nothing completed. Never raises
     (returns "").
     """
+    return "\n\n".join(final_report_blocks(session_id))
+
+
+def final_report_blocks(session_id: str) -> List[str]:
+    """:func:`final_assistant_text` as the blocks it is joined from."""
     events = _load_session_events(session_id)
 
     target_turn_id = None
@@ -600,9 +605,9 @@ def final_assistant_text(session_id: str) -> str:
                 target_turn_id = ev.get("turn_id")
                 break
     if target_turn_id is None:
-        return ""
-    closing, everything = closing_text(events, target_turn_id)
-    return closing or everything
+        return []
+    blocks, everything = closing_text(events, target_turn_id)
+    return blocks or ([everything] if everything else [])
 
 
 #: What the event log records as the source of a turn, or of an input resuming
@@ -612,56 +617,75 @@ _WAKE_EVENT_SOURCE = "unpark"
 
 
 def closing_text(
-    events: Sequence[Mapping[str, Any]], turn_id: str,
-) -> Tuple[str, str]:
-    """``(closing, everything)``: what the work ending in ``turn_id`` reported.
+    events: Sequence[Mapping[str, Any]], turn_id: str, *, skip_reported: bool = False,
+) -> Tuple[List[str], str]:
+    """``(blocks, everything)``: what the work ending in ``turn_id`` reported.
 
-    ``closing`` is the text after the last tool result. A new request (a
-    prompt, a SendMessage) starts it over: the answer to that request is the
-    report. A wake from the session's own background work asks for nothing, so
-    what was written before it stays, followed by what was written after it. A
-    worker often reports while a Monitor is still shutting down and answers the
-    wake with one line; that line may also correct the report. A wake can
-    resume the parked turn or run as a turn of its own, and both count.
+    ``blocks`` are the closing texts, each the text after the last tool result.
+    A new request (a prompt, a SendMessage) starts over: the answer to that
+    request is the report. A wake from the session's own background work asks
+    for nothing, so what was written before it stays and what was written after
+    it is the next block. A worker often reports while a Monitor is still
+    shutting down and answers the wake with one line; that line may also
+    correct the report. A wake can resume the parked turn or run as a turn of
+    its own, and both count. A message the worker wrote nothing after leaves
+    the report before it standing.
 
-    ``everything`` is all text of the same turns, tool narration included.
+    ``skip_reported`` is for a caller that reports every turn that completes:
+    earlier turns count only back to the last one that did. A turn that parked
+    and was then replaced by its wake never completed, so it still counts.
+
+    ``everything`` is all text since the same request, tool narration included.
     """
     opened: Dict[Any, Any] = {}
+    completed = set()
     for ev in events:
+        payload = ev.get("payload") or {}
         if ev.get("event_type") == "turn.started":
-            opened.setdefault(ev.get("turn_id"), (ev.get("payload") or {}).get("source"))
+            opened.setdefault(ev.get("turn_id"), payload.get("source"))
+        elif ev.get("event_type") == "turn.completed" and not payload.get("is_error"):
+            completed.add(ev.get("turn_id"))
     order = list(opened)
     turn_ids = {turn_id}
     index = order.index(turn_id) if turn_id in opened else 0
     while index > 0 and opened[order[index]] == _WAKE_EVENT_SOURCE:
         index -= 1
+        if skip_reported and order[index] in completed:
+            break
         turn_ids.add(order[index])
 
-    kept: List[str] = []
-    #: Text since the last ``tool.result`` or input.
-    tail: List[Tuple[bool, str]] = []
-    parts: List[Tuple[bool, str]] = []
+    #: One ``(tail, parts)`` per input since the last request: the text after
+    #: the last ``tool.result``, and all text.
+    inputs: List[Tuple[List[Any], List[Any]]] = [([], [])]
+    answered = inputs
     for ev in events:
         if ev.get("turn_id") not in turn_ids:
             continue
         etype = ev.get("event_type")
         if etype in ("turn.started", "message.user"):
             if (ev.get("payload") or {}).get("source") == _WAKE_EVENT_SOURCE:
-                kept.append(join_assistant_text(tail).strip())
-                tail = []
+                inputs.append(([], []))
             elif etype == "message.user":
-                kept, tail = [], []
+                if any(parts for _, parts in inputs):
+                    answered = inputs
+                inputs = [([], [])]
         elif etype == "tool.result":
-            tail = []
+            inputs[-1][0].clear()
         else:
             piece = assistant_text_piece(ev)
             if piece is not None:
-                parts.append(piece)
-                tail.append(piece)
-    kept.append(join_assistant_text(tail).strip())
-    # A worker that only says the same thing again after a wake said it once.
-    closing = "\n\n".join(dict.fromkeys(filter(None, kept)))
-    return closing, join_assistant_text(parts).strip()
+                for texts in inputs[-1]:
+                    texts.append(piece)
+    if not any(parts for _, parts in inputs):
+        inputs = answered
+
+    blocks: List[str] = []
+    for tail, _ in inputs:
+        text = join_assistant_text(tail).strip()
+        if text and blocks[-1:] != [text]:
+            blocks.append(text)
+    everything = "\n\n".join(filter(None, (join_assistant_text(parts).strip() for _, parts in inputs)))
+    return blocks, everything
 
 
 def assistant_text_piece(event: Mapping[str, Any]) -> Optional[Tuple[bool, str]]:
@@ -2344,6 +2368,22 @@ def _completion_summary(report: Optional[str]) -> Optional[str]:
     return None
 
 
+def report_headline(blocks: Sequence[str]) -> Optional[str]:
+    """:func:`_completion_summary` of a report made of ``closing_text`` blocks.
+
+    The longest block (the latest on a tie) leads, so a waiting remark before
+    the report or an acknowledgement after it does not. Whatever closed the
+    work is named too: it may be a correction.
+    """
+    if not blocks:
+        return None
+    main = max(range(len(blocks)), key=lambda index: (len(blocks[index]), index))
+    headline = _completion_summary(blocks[main])
+    if main != len(blocks) - 1:
+        headline = f"{headline} (then: {_completion_summary(blocks[-1])})"
+    return headline
+
+
 def _persist_worker_report(
     parent_row: Optional[Mapping[str, Any]],
     worker_session_id: str,
@@ -3644,7 +3684,8 @@ async def _dispatch_worker(
         # The card has its own 64-KiB paragraph-aware bound. Do not feed it the
         # Task report's independent 60,000-character head/tail truncation.
         preview = final_text.strip()
-        completion_summary = _completion_summary(report)
+        completion_summary = (report_headline(final_report_blocks(worker_session_id))
+                              or _completion_summary(report))
         if background:
             # A SYNC dispatch still returns its report inline to a live caller
             # frame, and ``task_dispatch`` writes the file from there. A
