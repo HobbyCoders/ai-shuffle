@@ -15,6 +15,7 @@ import sys
 import pytest
 
 from app.core import (
+    away_mode,
     provider_agent,
     provider_agent_approvals,
     session_orchestration,
@@ -23,6 +24,8 @@ from app.core import (
 from app.core.confined_files import upload
 from app.core.permission_handler import permission_handler
 from app.core.provider import delegated_saved_rules
+from app.core.provider.harness_adapter import HarnessAdapter
+from app.core.provider.types import SessionOptions
 from app.core.query_engine import execute_query
 from app.core.session_modes import (
     CALLER_PREVIEW,
@@ -124,8 +127,8 @@ async def test_a_saved_deny_stops_a_command_no_prompt_would_ask_about(
 async def test_without_a_matching_deny_the_command_still_runs_unasked(
     provider, project, test_db, monkeypatch, call, project_id,
 ):
-    # No chat remembers a Deny, so the call does not look its parent chat up.
-    monkeypatch.setattr(provider_agent_approvals, "prompt_session", _unreadable)
+    # No chat remembers a Deny, so the call does not look the chats above up.
+    monkeypatch.setattr(provider_agent_approvals, "lineage", _unreadable)
     _chat(project, "default", project_id)
     database.add_permission_rule("agent-1", "run_python", None, "allow")
     database.add_permission_rule("agent-1", "Bash", "git push*", "deny")
@@ -270,66 +273,119 @@ async def test_a_task_worker_obeys_a_deny_saved_on_its_agent_or_its_parent_chat(
     assert _interactions(test_db, SID) == []
 
 
-def _started_by_another_chat(monkeypatch):
-    """This chat was begun by ``starter``, whose prompt holds a remembered Deny."""
-    database.create_session("starter", "agent-1", title="s", mode="code")
-    database.set_session_active("starter", True)
+def _started_by(starter, monkeypatch, *, holder, tool="Bash", decision="deny"):
+    """This chat was begun by ``starter``; ``holder`` remembers a rule for its prompts."""
+    database.create_session(starter, "agent-1", title="s", mode="code")
+    database.set_session_active(starter, True)
     start = turns.enqueue_turn(
         SID, "orchestration", prompt="work", profile_id="agent-1",
-        payload={"orchestration_sender": "starter"}, command_id="orchestration:start:" + "a" * 64)
+        payload={"orchestration_sender": starter}, command_id="orchestration:start:" + "a" * 64)
     turns.start_turn(start["id"])
     turns.settle_turn(start["id"], "completed")
-    monkeypatch.setitem(permission_handler._session_rules, "starter", [])
-    permission_handler._add_session_rule_idempotent("starter", "Bash", None, "deny")
-    assert provider_agent_approvals.prompt_session(SID) == "starter"
+    _remembered(monkeypatch, holder, tool, decision)
 
 
-def _first_route_read_fails(monkeypatch):
-    """The database drops out while the first Deny check looks for the starter."""
-    lookup, asked = provider_agent_approvals.prompt_session, []
+def _remembered(monkeypatch, holder, tool="Bash", decision="deny"):
+    monkeypatch.setitem(permission_handler._session_rules, holder, [])
+    permission_handler._add_session_rule_idempotent(holder, tool, None, decision)
 
-    def prompt_session(session_id):
+
+async def _dispatch(**kwargs):
+    outcome = await asyncio.wait_for(provider_agent.dispatch_worker(
+        parent_session_id=SID, profile_id="agent-1", prompt="run it", label="Worker", **kwargs), 30)
+    assert outcome.ok, outcome
+    return outcome.session_id
+
+
+ASKERS = pytest.mark.parametrize("worker", [False, True], ids=["the-chat", "its-task-worker"])
+
+
+@pytest.mark.parametrize("state", ["open", "away", "away-unreadable", "starter-settled"])
+@pytest.mark.parametrize("worker, holder", [(False, "starter"), (True, "starter"), (True, SID)])
+async def test_a_deny_on_any_chat_above_holds_whatever_state_that_chat_is_in(
+    provider, project, test_db, monkeypatch, worker, holder, state,
+):
+    _chat(project, "default")
+    _started_by("starter", monkeypatch, holder=holder)
+    if state.startswith("away"):
+        database.set_session_run_binding(SID, away_mode=True)
+    if state == "away-unreadable":  # ``is_away`` answers False when its read fails.
+        monkeypatch.setattr(away_mode, "is_away", lambda _sid: False)
+    if state == "starter-settled":
+        database.set_session_active("starter", False)
+    provider.script(_json_call("Bash", ECHO), Messages.text("Done."))
+
+    await (_dispatch() if worker else _turn(None, "run it"))
+
+    assert DENIED in _result_text(provider, 1)
+    assert _interactions(test_db, SID) == _interactions(test_db, "starter") == []
+
+
+async def test_a_nested_worker_obeys_a_deny_on_the_worker_that_called_it(
+    provider, project, monkeypatch,
+):
+    """Its prompts skip that worker: they go to the chat at the top."""
+    _chat(project, "default")
+    provider.script(Messages.text("Ready."), _json_call("Bash", ECHO), Messages.text("Done."))
+    caller = await _dispatch()
+    _remembered(monkeypatch, caller)
+
+    nested = await _dispatch(context_session_id=caller)
+
+    assert provider_agent_approvals.get_route(nested).parent_session_id == SID
+    assert DENIED in _result_text(provider, 2)
+
+
+@ASKERS
+async def test_a_deny_on_an_unrelated_chat_does_not_apply(provider, project, monkeypatch, worker):
+    _chat(project, "default")
+    _started_by("starter", monkeypatch, holder="unrelated")
+    provider.script(_json_call("Bash", ECHO), Messages.text("Done."))
+
+    await (_dispatch() if worker else _turn(None, "run it"))
+
+    assert "QA_ECHO" in _result_text(provider, 1) and DENIED not in _result_text(provider, 1)
+
+
+@pytest.mark.parametrize("holder", ["starter", SID])
+async def test_an_allow_on_a_chat_above_is_no_rule_of_a_worker(project, monkeypatch, holder):
+    _chat(project, "default")
+    _started_by("starter", monkeypatch, holder=holder, tool="Write", decision="allow")
+    provider_agent_approvals.register_route(worker_session_id="worker", parent_session_id=SID)
+    adapter = HarnessAdapter()
+    adapter._options = SessionOptions(model="m", extra={"app_session_id": "worker", "profile_id": "agent-1"})
+    write = ("Write", {"file_path": "a.txt", "content": "x"})
+    try:
+        assert await adapter._saved_rule_decision(*write) is None
+        permission_handler._add_session_rule_idempotent(holder, "Write", None, "deny")
+        assert await adapter._saved_rule_decision(*write) == "deny"
+    finally:
+        provider_agent_approvals.reset_routes()
+
+
+@CALLS
+@ASKERS
+async def test_a_call_is_refused_until_the_chats_above_can_be_looked_up(
+    provider, project, test_db, monkeypatch, call, worker,
+):
+    _chat(project, "default")
+    database.add_permission_rule("agent-1", "run_python", None, "allow")
+    _started_by("starter", monkeypatch, holder="starter")
+    lineage, asked = provider_agent_approvals.lineage, []
+
+    def first_read_fails(session_id):
         asked.append(session_id)
         with monkeypatch.context() as down:
             if len(asked) == 1:
                 down.setattr(session_orchestration, "_start_turn", _unreadable)
-            return lookup(session_id)
+            return lineage(session_id)
 
-    monkeypatch.setattr(provider_agent_approvals, "prompt_session", prompt_session)
-    return asked
-
-
-@CALLS
-async def test_a_starters_deny_is_not_missed_when_its_chat_cannot_be_looked_up(
-    provider, project, test_db, monkeypatch, call,
-):
-    _chat(project, "default")
-    database.add_permission_rule("agent-1", "run_python", None, "allow")
-    _started_by_another_chat(monkeypatch)
-    asked = _first_route_read_fails(monkeypatch)
+    monkeypatch.setattr(provider_agent_approvals, "lineage", first_read_fails)
     provider.script(call("Bash", ECHO), call("Bash", ECHO), Messages.text("Done."))
 
-    await _turn(None, "run it", asked_on="starter")
+    await (_dispatch() if worker else _turn(None, "run it"))
 
-    assert asked == [SID, SID]
-    assert UNREAD in _result_text(provider, 1)
-    assert DENIED in _result_text(provider, 2)
-    assert _interactions(test_db, SID) == _interactions(test_db, "starter") == []
-
-
-async def test_a_task_worker_of_a_started_chat_does_not_miss_the_starters_deny(
-    provider, project, test_db, monkeypatch,
-):
-    _chat(project, "default")
-    _started_by_another_chat(monkeypatch)
-    asked = _first_route_read_fails(monkeypatch)
-    provider.script(_json_call("Bash", ECHO), _json_call("Bash", ECHO), Messages.text("Worker done."))
-
-    outcome = await asyncio.wait_for(provider_agent.dispatch_worker(
-        parent_session_id=SID, profile_id="agent-1", prompt="run it", label="Worker"), 30)
-
-    assert outcome.ok, outcome
-    assert asked == [outcome.session_id] * 2
+    assert len(asked) == 2
     assert UNREAD in _result_text(provider, 1)
     assert DENIED in _result_text(provider, 2)
     assert _interactions(test_db, SID) == _interactions(test_db, "starter") == []

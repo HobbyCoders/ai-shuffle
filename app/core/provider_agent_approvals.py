@@ -93,6 +93,8 @@ class WorkerApprovalRoute:
     provider_id: Optional[str] = None
     model_id: Optional[str] = None
     requester: str = "ProviderAgent worker"
+    #: Who called Task. A nested worker's prompts go past it, to the root.
+    caller_session_id: Optional[str] = None
 
     @property
     def display_label(self) -> str:
@@ -137,6 +139,7 @@ def register_route(
     label: str = "",
     provider_id: Optional[str] = None,
     model_id: Optional[str] = None,
+    caller_session_id: Optional[str] = None,
 ) -> Optional[WorkerApprovalRoute]:
     """Record that ``worker_session_id``'s approvals belong to its parent.
 
@@ -152,6 +155,7 @@ def register_route(
         label=label or "",
         provider_id=provider_id,
         model_id=model_id,
+        caller_session_id=caller_session_id,
     )
     _ROUTES.pop(worker_session_id, None)
     _ROUTES[worker_session_id] = route
@@ -344,15 +348,13 @@ ASSISTANT_REQUESTER = "a chat your assistant started"
 
 def assistant_route(
     session_id: Optional[str], worker_route: Optional[WorkerApprovalRoute] = None,
-    *, strict: bool = False,
 ) -> Optional[WorkerApprovalRoute]:
     """Route approvals of a chat the owner's assistant started to its home.
 
     ``worker_route`` is set when the asker is a Task worker whose parent is that
     chat; its prompt goes one level further up, to the assistant. None for
     every other session, and when that chat is in Away mode itself (Away then
-    defers the prompt as usual). Never raises, unless ``strict`` and a read
-    fails.
+    defers the prompt as usual). Never raises.
     """
     chat = worker_route.parent_session_id if worker_route else session_id
     if not session_id or not chat:
@@ -362,14 +364,11 @@ def assistant_route(
         from app.core.session_orchestration import approval_starter
         from app.db import sessions
 
-        home = approval_starter(chat, strict=strict)
-        # An unreadable Away flag answers False, which still names the home.
+        home = approval_starter(chat)
         if not home or is_away(chat):
             return None
         title = str((sessions.get_session(chat) or {}).get("title") or "").strip() or "Started chat"
     except Exception:  # noqa: BLE001 — an ordinary prompt stays where it is
-        if strict:
-            raise
         logger.debug("Assistant approval route lookup failed for %s", session_id, exc_info=True)
         return None
     label = f"{worker_route.display_label} in {title}" if worker_route else title
@@ -381,13 +380,23 @@ def assistant_route(
     )
 
 
-def prompt_session(session_id: Optional[str]) -> Optional[str]:
-    """The session ``route_permission`` raises this one's prompts on. A rule
-    remembered on such a prompt is kept there. Blocking DB read. Raises when it
-    fails: its caller enforces saved Denies, and "no other chat" would miss one."""
-    route = get_route(session_id)
-    route = assistant_route(session_id, route, strict=True) or route
-    return route.parent_session_id if route is not None else session_id
+def lineage(session_id: str) -> list[str]:
+    """``session_id`` and every chat its work descends from: the callers of a
+    Task worker, and the chat that started a chat, all the way up.
+
+    For saved Denies, which hold for all work under the chat they were saved
+    on. Not where a prompt goes: Away mode and a settled chat change that, and
+    must not lift a Deny. Blocking DB reads; one that fails raises.
+    """
+    from app.core.session_orchestration import parent_or_starter
+
+    chats = [session_id]
+    for chat in chats:  # Grows as it climbs.
+        route = get_route(chat)
+        above = ({route.caller_session_id, route.parent_session_id} if route
+                 else {parent_or_starter(chat)})
+        chats += [c for c in above if c and c not in chats]
+    return chats
 
 
 def _assistant_confirm(

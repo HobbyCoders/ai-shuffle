@@ -4663,14 +4663,14 @@ class HarnessAdapter:
         ``tool_name`` is the name as the engine reports it; bundled CLI
         aliases resolve to the registered name first. Session rules are keyed
         by the app session id, the agent's by this turn's profile id; an
-        adapter without either sees no rules. A Deny remembered on a prompt
-        this session raised on its parent chat counts too. Runs in a thread
+        adapter without either sees no rules. A Deny remembered for any chat
+        this one descends from counts too. Runs in a thread
         (the app session id fallback and the agent's rules are DB reads) and
         raises when the lookup fails.
         """
         from app.core.permission_handler import permission_handler
         from app.core.provider.delegated_saved_rules import saved_rule_decision
-        from app.core.provider_agent_approvals import prompt_session
+        from app.core.provider_agent_approvals import lineage
 
         name = self._permission_tool_name(tool_name)
         extra = (self._options.extra or {}) if self._options is not None else {}
@@ -4684,11 +4684,10 @@ class HarnessAdapter:
             found = [saved_rule_decision(sid, profile, n, tool_input or {}) for n in names]
             if "deny" in found:
                 return "deny"
-            # Only a Deny counts from the parent chat (an Allow there answers
-            # nothing outside a prompt), and the agent's rules are the same
-            # ones: its route is read only when some chat's Deny names the call.
+            # Only a Deny counts from the chats above, and they are looked up
+            # only when some other chat holds one for this call.
             denying = {s for n in names for s in permission_handler.sessions_denying(n, tool_input or {})}
-            if denying - {sid} and prompt_session(sid) in denying:
+            if sid and denying and denying.intersection(lineage(sid)):
                 return "deny"
             return next((d for d in found if d), None)
 

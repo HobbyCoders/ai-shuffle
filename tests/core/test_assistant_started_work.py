@@ -2,7 +2,7 @@
 and Away-style handling. Since #371 every owner chat's started chats get the
 Away-style handling the retired assistant home's did."""
 import json
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fluid.tools.registry import ToolCtx
@@ -424,37 +424,42 @@ async def test_away_off_cancels_only_away_not_assistant_started_autonomy(home):
     assert away_mode.turn_note(new_id) == away_mode.ASSISTANT_WORK_NOTE
 
 
-@pytest.mark.parametrize("failing", ["start turn", "owner label", "chat row"])
-@pytest.mark.parametrize("worker", [False, True], ids=["started-chat", "its-task-worker"])
-async def test_a_failed_starter_lookup_raises_only_for_a_saved_deny(home, monkeypatch, failing, worker):
-    """A prompt being routed stays on its own chat; a Deny check must know the read failed."""
+async def test_the_chats_a_worker_descends_from(home, monkeypatch):
+    """A saved Deny on any of them covers the worker's calls."""
     from app.db import sessions
 
     home_id, _ = home
     new_id = json.loads((await call(home_id, "start", start_args())).text)["session_id"]
-    asker = new_id
-    if worker:
-        asker = "worker"
-        approvals.register_route(worker_session_id=asker, parent_session_id=new_id, label="Worker")
-    assert approvals.prompt_session(asker) == home_id
+    for worker in ("outer", "inner"):  # Dispatch records the top chat as the parent of both.
+        database.create_session(worker, "assistant-agent", parent_session_id=new_id, is_worker=True)
+        approvals.register_route(worker_session_id=worker, parent_session_id=new_id,
+                                 caller_session_id="outer" if worker == "inner" else new_id)
+    assert approvals.lineage(home_id) == [home_id]
+    assert approvals.lineage(new_id) == [new_id, home_id]
+    assert approvals.lineage("outer") == ["outer", new_id, home_id]
+    assert sorted(approvals.lineage("inner")) == sorted(["inner", "outer", new_id, home_id])
+    approvals.reset_routes()  # As after a restart: the worker's own row still names its chat.
+    assert approvals.lineage("outer") == ["outer", new_id, home_id]
 
-    def down(*_args, **_kwargs):
-        raise RuntimeError("database down")
+    down = MagicMock(side_effect=RuntimeError("database down"))
+    for owner, name in ((orch, "_start_turn"), (sessions, "get_session")):
+        with monkeypatch.context() as broken:
+            broken.setattr(owner, name, down)
+            with pytest.raises(RuntimeError, match="database down"):
+                approvals.lineage(new_id)
+            assert approvals.assistant_route(new_id) is None  # A prompt stays where it is.
 
-    owner, name = {"start turn": (orch, "_start_turn"), "owner label": (orch, "_principal"),
-                   "chat row": (sessions, "get_session")}[failing]
-    with monkeypatch.context() as broken:
-        broken.setattr(owner, name, down)
-        with pytest.raises(RuntimeError, match="database down"):
-            approvals.prompt_session(asker)
-        assert orch.started_by_owner(new_id) is None and orch.approval_starter(new_id) is None
-        assert approvals.assistant_route(asker, approvals.get_route(asker)) is None
-        monkeypatch.setattr(approvals, "_remote_parent", AsyncMock(return_value=None))
-        request = AsyncMock(return_value="answered")
-        assert await approvals.route_permission(
-            {"session_id": asker, "request_id": "r", "tool_name": "Bash"}, request) == "answered"
-        assert request.await_args.kwargs["session_id"] == new_id
-    assert approvals.prompt_session(asker) == home_id
+
+async def test_a_chat_does_not_descend_from_a_fork_source_or_a_remote_sender(mock_db):
+    database.create_profile("agent", "Agent", None, {"model": "sonnet"})
+    chat("caller")
+    chat("fork", parent_session_id="caller")
+    chat("remote")
+    turns.enqueue_turn("remote", "orchestration", prompt="work", profile_id="agent",
+                       payload={"orchestration_sender": "caller", "orchestration_remote_origin": "device"},
+                       command_id="orchestration:start:" + "a" * 64)
+    assert approvals.lineage("fork") == ["fork"]
+    assert approvals.lineage("remote") == ["remote"]
 
 
 @pytest.mark.parametrize("starter_state", ["settled", "legacy_archive_input", "legacy_archived_row", "deleted"])
@@ -477,7 +482,6 @@ async def test_started_chat_routes_approvals_by_starter_membership(mock_db, monk
             conn.cursor().execute("UPDATE sessions SET status='archived' WHERE id=%s", ("caller",))
     if starter_state != "legacy_archived_row":
         assert orch.approval_starter(new_id) is None
-        assert approvals.prompt_session(new_id) == new_id  # "Not found" is no failure.
         assert not away_mode.answers_questions(new_id)
         assert away_mode.turn_note(new_id) is None
     else:

@@ -91,7 +91,7 @@ Subagents, Swarm tasks and chats an agent starts begin in the starting chat's cu
 - A prompt nobody answers within 5 minutes is denied, and the agent carries on.
 - Above the buttons, pick how long your answer lasts. It applies to Approve and to Deny, and covers every call of that tool, not only the one on screen:
   - **Just this once** (the default): the agent asks again next time.
-  - **This chat until it goes idle**: later calls of the tool in this chat get the same answer until the chat goes idle or the worker restarts.
+  - **This chat until it goes idle**: later calls of the tool in this chat get the same answer until the chat goes idle or the worker restarts. A Deny also covers the subagents and chats this chat starts, even while they are Away.
   - **Always for this agent**: a permanent rule for that agent in every chat, on every worker. The buttons change to **Always allow** and **Always deny** so you can see what you are saving. Only do this for tools you always want handled the same way.
 - Some prompts can only be answered once and show no choice: a prompt relayed from a subagent on another worker, a model switch, and safety checks. A prompt from a chat with no agent offers **Just this once** and **This chat** only. The choice appears a moment after the prompt, once the app has checked which ones the request allows.
 
