@@ -306,6 +306,7 @@ def uwp(work: Path) -> None:
     from tests.mcp.background_control_probe import run as r
     from tests.mcp.background_control_probe import wgc
     bench = r.Bench("uwp", work)
+    uia = r.Uia()  # before Windows.Graphics.Capture, which picks another COM mode
     before = set(n.top_windows())
     subprocess.run(["cmd", "/c", "start", "ms-settings:"], check=False)
 
@@ -356,7 +357,6 @@ def uwp(work: Path) -> None:
                  f"{100 * hist[0] / (crop.width * crop.height):.0f}%")
         except Exception as exc:  # noqa: BLE001
             _log(f"uwp capture {name}: {exc!r}")
-    uia = r.Uia()
     t0 = time.perf_counter()
     flat = uia.snapshot(top)
     _log(f"uwp tree {len(flat)} elements in {(time.perf_counter() - t0) * 1000:.0f} ms")

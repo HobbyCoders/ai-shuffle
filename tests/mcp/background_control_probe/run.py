@@ -732,6 +732,125 @@ def reveal_rows(bench: Bench) -> None:
         trial(f"letting {px} px stick out",
               lambda left=left: u.SetWindowPos(app.hwnd, 0, left, y, 0, 0, flags | 0x4), lower, colour)
 
+    # Without moving it: on top of everything, but see-through and click-through.
+    ghost = Ghost(app.hwnd, bench.cover.hwnd)
+
+    def screen():
+        return screen_pixel(canvas)
+    seen = screen()
+
+    def on():
+        ghost.on()
+        time.sleep(0.1)
+        log("  screen under the ghost", screen(), "before", seen, "| clicks there reach the cover",
+            n.root_at(canvas) == bench.cover.hwnd)
+    trial("ghosting it on top", on, ghost.off, "a0a020")
+    w, h = n.rect(bench.cover.hwnd)[2:]
+    u.SetWindowPos(bench.cover.hwnd, 0, 0, 0, u.GetSystemMetrics(0), u.GetSystemMetrics(1), 0x4 | 0x10)
+    time.sleep(0.3)
+    trial("ghosting it over a cover as large as the screen", on, ghost.off, "20a020")
+    u.SetWindowPos(bench.cover.hwnd, 0, 0, 0, w, h, 0x4 | 0x10)
+
+
+def screen_pixel(pt):
+    import mss
+    with mss.mss() as sct:
+        return sct.grab({"left": pt[0], "top": pt[1], "width": 1, "height": 1}).pixel(0, 0)
+
+
+class Ghost:
+    """Topmost, 1/255 opaque and click-through, so a browser counts itself visible."""
+
+    def __init__(self, hwnd, below):
+        self.hwnd, self.below = hwnd, below
+
+    def on(self):
+        self.style = n.user32.GetWindowLongPtrW(self.hwnd, -20)
+        n.user32.SetWindowLongPtrW(self.hwnd, -20, self.style | 0x80000 | 0x20)
+        n.user32.SetLayeredWindowAttributes(self.hwnd, 0, 1, 2)
+        n.user32.SetWindowPos(self.hwnd, -1, 0, 0, 0, 0, 0x1 | 0x2 | 0x10)
+
+    def off(self):
+        n.user32.SetWindowPos(self.hwnd, -2, 0, 0, 0, 0, 0x1 | 0x2 | 0x10)
+        n.user32.SetWindowPos(self.hwnd, self.below, 0, 0, 0, 0, 0x1 | 0x2 | 0x10)
+        n.user32.SetWindowLongPtrW(self.hwnd, -20, self.style)
+
+
+def awake_rows(bench: Bench) -> None:
+    """The browser cells that failed while the page was asleep, with it awake."""
+    app, cell, top = bench.app, bench.cell, bench.app.hwnd
+    R = app.rects()
+    ghost = Ghost(top, bench.cover.hwnd)
+    p, moved = mid(R["list"]), inc("scroll")
+    r = R["canvas"]
+    a, b = (r[0] + 40, r[1] + 40), (r[0] + 220, r[1] + 180)
+
+    def awake():
+        ok, _ = wait(lambda: app.state().get("visibility") == "visible", 3)
+        time.sleep(0.05)
+        return ok
+
+    def dragged(s0, s1):
+        end = s1.get("up_at") or [0, 0]
+        return s1["ups"] > s0["ups"] and s1["moves"] - s0["moves"] >= 3 and abs(end[0] - 220) < 8
+
+    def ghosted(fn):
+        def act():
+            ghost.on()
+            try:
+                if not awake():
+                    raise RuntimeError("page stayed hidden")
+                fn()
+                time.sleep(0.15)
+            finally:
+                ghost.off()
+        return act
+
+    def active(fn):
+        def act():
+            with activated(top):
+                fn()
+        return act
+
+    def wheel():
+        n.post(top, n.WM_MOUSEWHEEL, (-360 & 0xFFFF) << 16, n.lparam(*p))
+
+    def hover_wheel():
+        n.post(top, n.WM_MOUSEMOVE, 0, n.lparam(*n.to_client(top, p)))
+        time.sleep(0.05)
+        wheel()
+
+    def real(fn):
+        return lambda: borrow(bench, lambda: (awake(), fn()), 0.15)
+    for action, check, variants in (
+            ("scroll", moved, (
+                ("awake + posted wheel to top-level", ghosted(wheel)),
+                ("awake + posted hover + wheel to top-level", ghosted(hover_wheel)),
+                ("awake + fake-activate + hover + wheel", ghosted(active(hover_wheel))),
+                ("BORROWED, page awake first", real(lambda: n.real_wheel(p, -3))))),
+            ("click canvas", inc("ups"), (
+                ("awake + fake-activate + posted to top-level",
+                 ghosted(active(lambda: post_click(top, mid(r), gap=0.03)))),)),
+            ("drag in canvas", dragged, (
+                ("awake + posted to top-level", ghosted(lambda: post_drag(top, a, b))),
+                ("awake + fake-activate + posted to top-level",
+                 ghosted(active(lambda: post_drag(top, a, b)))),
+                ("BORROWED, page awake first", real(lambda: n.real_drag(a, b))))),
+            ("system drag and drop", inc("drops"), (
+                ("awake + fake-activate + key state + posted", ghosted(active(
+                    lambda: post_drag(top, mid(R["src"]), mid(R["dst"]), True)))),
+                ("BORROWED, page awake first",
+                 real(lambda: n.real_drag(mid(R["src"]), mid(R["dst"]), 20, 0.02)))))):
+        for method, act in variants:
+            for lock in (False, True):
+                if lock and method.startswith("BORROWED"):
+                    continue
+                cell(action, method + (", foreground locked" if lock else ""), act, check, lock=lock)
+            if action.startswith("system"):
+                n.key(0x1B)
+                n.key(0x1B, up=True)
+                time.sleep(0.3)
+
 
 def matrix(bench: Bench, uia: Uia) -> None:
     app, cell = bench.app, bench.cell
@@ -1059,6 +1178,7 @@ def app_probe(kind: str, work: Path) -> None:
             parts = parts[:1]
         elif isinstance(app, WebApp):
             parts.insert(1, lambda: reveal_rows(bench))
+            parts.append(lambda: awake_rows(bench))
         for part in parts:
             try:
                 part()
