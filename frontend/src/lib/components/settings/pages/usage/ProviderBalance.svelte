@@ -1,3 +1,13 @@
+<script module lang="ts">
+	/**
+	 * The last key change by provider, until its outcome has been shown: the page
+	 * can be left before the answer and reopened before or after it. Holds only
+	 * why the change was refused ('' when it was not), never the key.
+	 */
+	const changes = new Map<string, Promise<string>>();
+	const forget = (id: string, change: Promise<string>) => { if (changes.get(id) === change) changes.delete(id); };
+</script>
+
 <script lang="ts">
 	/**
 	 * Settings > Usage, an xAI API key: the prepaid balance, this cycle's usage
@@ -26,7 +36,10 @@
 	let status = $state<ProviderBalance | null>(null);
 	let now = $state(Date.now());
 	let busy = $state(false);
+	/** Why the balance could not be read; the next reading clears it. */
 	let error = $state('');
+	/** Why the last key change was refused; only a new change clears it. */
+	let changeError = $state('');
 	const reading = $derived(!error && !status?.last_error_kind && !status?.needs_reauth && status?.status === 'fresh' && status.fetched_at && now <= (status.fresh_until ?? status.fetched_at) ? status.credits : null);
 	// Sign first and in the warning colour at zero or below, as everywhere a balance shows.
 	const balance = $derived(reading ? balanceDisplay(reading.balance_remaining) : null);
@@ -74,6 +87,8 @@
 
 	onMount(() => {
 		void refresh();
+		const pending = changes.get(providerId);
+		if (pending) void follow(pending);
 		const clock = setInterval(tick, 10_000);
 		return () => { disposed = true; clearInterval(clock); clearTimeout(reread); };
 	});
@@ -81,18 +96,35 @@
 	async function change(request: () => Promise<ProviderBalance>) {
 		if (busy || access.readOnly) return;
 		busy = true;
-		error = '';
+		error = changeError = '';
 		latest++; // A read already on its way describes the previous key.
 		clearTimeout(reread);
+		const id = providerId;
+		const sent = request();
+		const outcome = sent.then(() => '', (e) => getErrorMessage(e));
+		changes.set(id, outcome);
 		try {
-			status = await request();
+			status = await sent;
 			await refresh();
 		} catch (e) {
-			lastRead = Date.now(); // Leaves the message up before the next automatic read.
-			error = getErrorMessage(e);
+			if (disposed) return; // Nobody sees it: it waits for the page to come back.
+			changeError = getErrorMessage(e);
+			await refresh(); // The change can be saved although its answer is an error.
 		} finally {
 			busy = false;
 		}
+		forget(id, outcome);
+	}
+
+	/** Shows the outcome of a change sent before this page was last left. */
+	async function follow(outcome: Promise<string>) {
+		const refusal = await outcome;
+		if (disposed) return;
+		if (refusal && changes.get(providerId) === outcome) { // Else a newer change took its place.
+			changeError = refusal;
+			forget(providerId, outcome);
+		}
+		await refresh();
 	}
 
 	/** Answers at once, so the row clears the write-only key on dispatch, even if the save then fails. */
@@ -137,4 +169,5 @@
 		<a class="pv-link" href="https://console.x.ai/" target="_blank" rel="noopener noreferrer">Open xAI console<ExternalLink /></a>
 	</p>
 {/if}
+{#if changeError}<p class="pv-msg err" role="alert">{changeError}</p>{/if}
 {#if error}<p class="pv-msg err" role="alert">{error}</p>{/if}

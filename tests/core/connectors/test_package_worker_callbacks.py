@@ -5,6 +5,10 @@ import sys
 from pathlib import Path
 from unittest.mock import AsyncMock
 
+import pytest
+
+from app.core.connectors.base import SIGN_IN_AGAIN_MESSAGE
+
 FAKE_CONNECTOR = '''
 import asyncio, sys, threading
 from app.core.connectors.base import BaseConnector, IncomingMessage
@@ -41,6 +45,31 @@ class FakeConnector(BaseConnector):
         probe = await asyncio.wait_for(asyncio.to_thread(lambda: "free"), 5)
         return [repr(r) if isinstance(r, BaseException) else r for r in results] + [probe]
 '''
+
+
+REFUSED_CONNECTOR = FAKE_CONNECTOR + '''
+    async def _do_connect(self):
+        raise ValueError(self.config["raises"])
+'''
+
+
+@pytest.mark.parametrize("raises,reason", [
+    ("invalid_grant: Token has been expired or revoked.", SIGN_IN_AGAIN_MESSAGE),
+    ("Bank authorization expired. Reconnect this institution through Plaid Link.", SIGN_IN_AGAIN_MESSAGE),
+    ("http://mac.local/?password=hunter2", "Connector could not connect. Check its account settings."),
+])
+async def test_a_refused_sign_in_crosses_the_package_boundary(tmp_path: Path, monkeypatch, raises, reason) -> None:
+    from app.core import connector_packages
+    from app.core.connectors import package_proxy
+    package = tmp_path / "package"
+    package.mkdir()
+    (package / "fake_connector.py").write_text(REFUSED_CONNECTOR, encoding="utf-8")
+    monkeypatch.setattr(connector_packages, "_verify", lambda *args: None)
+    monkeypatch.setattr(package_proxy, "interpreter", lambda path: Path(sys.executable))
+    cls = package_proxy.proxy_class("webhook", package, {"module": "fake_connector", "class": "FakeConnector"})
+    proxy = cls("fake-id", "webhook", {"raises": raises}, AsyncMock(), AsyncMock())
+    assert await proxy.connect() is False
+    assert proxy.status_message == reason
 
 
 async def test_incoming_callback_outlasts_the_short_limit_without_holding_threads(tmp_path: Path) -> None:

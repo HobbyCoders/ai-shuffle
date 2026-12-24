@@ -19,7 +19,7 @@ import httpx
 import pytest
 
 from app.core.connectors import spotify as spotify_module
-from app.core.connectors.base import ConnectorStatus, OutgoingMessage
+from app.core.connectors.base import SIGN_IN_AGAIN_MESSAGE, ConnectorStatus, OutgoingMessage
 from app.core.connectors.spotify import SpotifyConnector
 from tests.core.helpers import deliver_queued_replies
 from tests.fakes.http import mock_transport_client
@@ -186,6 +186,12 @@ class TestConnect:
         assert conn._poll_task is not None
         await conn.disconnect()
         assert conn._http_client is None and conn.status == ConnectorStatus.DISCONNECTED
+
+    async def test_revoked_sign_in_asks_to_sign_in_again(self, monkeypatch):
+        patch_async_client(monkeypatch, FakeSpotify({("POST", "token"): (400, {"error": "invalid_grant"})}))
+        conn = make_spotify()
+        assert await conn.connect() is False
+        assert conn.status_message == SIGN_IN_AGAIN_MESSAGE
 
 
 # ---------------------------------------------------------------------------

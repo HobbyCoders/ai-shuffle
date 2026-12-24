@@ -21,6 +21,16 @@ logger = logging.getLogger(__name__)
 #: Every round is a paid agent turn with no person in it.
 MAX_COMMAND_ROUNDS = 5
 
+#: Shown to the owner when the provider no longer accepts an account's saved sign-in.
+SIGN_IN_AGAIN_MESSAGE = "Sign in to this account again. Its saved sign-in expired or was revoked."
+
+
+def _sign_in_refused(exc: BaseException) -> bool:
+    """OAuth's ``invalid_grant`` (in the text or the response), or the Plaid connector's own wording."""
+    text = f"{exc} {getattr(getattr(exc, 'response', None), 'text', '')}"
+    return "invalid_grant" in text or "authorization expired" in text
+
+
 # The message whose turn reply ``send_message`` is running; see ``replying_to``.
 _REPLYING_TO: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
     "connector_replying_to", default=None)
@@ -501,7 +511,7 @@ class BaseConnector(ABC):
 
         except Exception as exc:
             self._status = ConnectorStatus.ERROR
-            self._status_message = str(exc)
+            self._status_message = SIGN_IN_AGAIN_MESSAGE if _sign_in_refused(exc) else str(exc)
             logger.exception(
                 "%s %s failed to connect", self.__class__.__name__, self.connector_id,
             )

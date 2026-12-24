@@ -14,7 +14,13 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.core.connectors import manager as manager_module
-from app.core.connectors.base import BaseConnector, ConnectorCapabilities, ConnectorStatus, IncomingMessage
+from app.core.connectors.base import (
+    SIGN_IN_AGAIN_MESSAGE,
+    BaseConnector,
+    ConnectorCapabilities,
+    ConnectorStatus,
+    IncomingMessage,
+)
 from app.core.connectors.manager import (
     CONNECTOR_NEEDS_API_USER_MESSAGE,
     CONNECTOR_NEEDS_PROFILE_MESSAGE,
@@ -246,8 +252,33 @@ class TestStartConnector:
         FakeConnector.connect_error = None
         FakeConnector.connect_result = False
         assert await mgr.start_connector("c1") is False
-        assert db.update_connector_status.call_args.kwargs == {"error": "connect() returned False"}
+        assert db.update_connector_status.call_args.kwargs == {
+            "status_message": None, "error": "connect() returned False"}
         assert mgr.get_running_instance("c1") is None
+
+    async def test_refused_sign_in_is_the_saved_reason(self, mgr, db, not_enrolled, fake_registry, monkeypatch):
+        db.get_connector.return_value = connector_row()
+
+        async def refused(self):
+            raise ValueError("invalid_grant: Token has been expired or revoked.")
+
+        monkeypatch.setattr(FakeConnector, "connect", BaseConnector.connect)
+        monkeypatch.setattr(FakeConnector, "_do_connect", refused)
+        assert await mgr.start_connector("c1") is False
+        assert db.update_connector_status.call_args.kwargs == {
+            "status_message": SIGN_IN_AGAIN_MESSAGE, "error": SIGN_IN_AGAIN_MESSAGE}
+
+    async def test_other_connect_failures_do_not_save_raw_error_text(self, mgr, db, not_enrolled, fake_registry, monkeypatch):
+        """BlueBubbles authenticates in the query string, so its error text can hold the password."""
+        db.get_connector.return_value = connector_row()
+
+        async def unreachable(self):
+            raise RuntimeError("Client error for url 'http://mac.local/api?password=hunter2'")
+
+        monkeypatch.setattr(FakeConnector, "connect", BaseConnector.connect)
+        monkeypatch.setattr(FakeConnector, "_do_connect", unreachable)
+        assert await mgr.start_connector("c1") is False
+        assert "hunter2" not in str(db.update_connector_status.call_args_list)
 
     @pytest.mark.parametrize("change", ["fenced", "owned_elsewhere", "deleted", "ownership_down"])
     async def test_start_rule_is_rechecked_after_connect(self, mgr, db, fake_registry, monkeypatch, change):
