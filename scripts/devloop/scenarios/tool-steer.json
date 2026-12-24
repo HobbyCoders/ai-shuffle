@@ -1,0 +1,25 @@
+{
+  "description": "A long Bash call and a second one behind it, then the final text. A message sent meanwhile is read once the first ends (the second never starts), or at once with Send now.",
+  "steps": [
+    {
+      "text": "Starting the long check.",
+      "tool_calls": [
+        {
+          "name": "Bash",
+          "input": {
+            "command": "echo long-check-started; sleep 12; echo long-check-finished"
+          }
+        },
+        {
+          "name": "Bash",
+          "input": {
+            "command": "echo second-check-ran"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Read your message and carried on."
+    }
+  ]
+}

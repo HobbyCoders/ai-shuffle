@@ -54,6 +54,7 @@ from fluid.codemode.subprocess_kernel import KernelConfig, SubprocessKernel
 from fluid.codemode.truncate import FULL_STDOUT_MAX
 from fluid.codemode.verify import verify_sources, verify_store
 from fluid.context.screening import clip_redacted, redact_text
+from fluid.context.steering import STEER_CUT_TEXT, STEER_SKIP_TEXT
 from fluid.events.model import HookEvent, ToolResult, ToolUse
 from fluid.permissions.engine import PermissionEngine
 from fluid.store.base import new_id
@@ -630,6 +631,7 @@ class CodeModeSession:
             tool_filter=self.tool_filter,
             on_stop=on_stop,
             hook_payload=hook_payload,
+            user_waiting=getattr(loop, "_user_steer_waiting", None),
             # What this surface actually delivers: a result over the ref
             # threshold reaches the cell as a ResultRef stub, not as text the
             # model reads (see ToolCtx.result_budget).
@@ -708,7 +710,8 @@ class CodeModeSession:
                 if reply.result is not None:
                     out, is_error = reply.result, False
                 elif reply.denied:
-                    out, is_error = reply.message or "permission denied", True
+                    out = reply.message or "permission denied"
+                    is_error = out != STEER_SKIP_TEXT
                 else:
                     out, is_error = reply.error or "tool error", True
                 if self._skills is not None:
@@ -745,7 +748,8 @@ class CodeModeSession:
                         await loop._emit(ToolResult(
                             session_id=sid, turn_id=turn_id, tool_use_id=tool_use_id,
                             name=name, is_error=True,
-                            output=(
+                            # "Send now" stopped the cell while this call ran.
+                            output=STEER_CUT_TEXT if getattr(loop, "cut_in_flight", False) else (
                                 f"{name} was cancelled before it returned (per-call "
                                 "ceiling or turn watchdog); the cell stops here."
                             ),
@@ -834,7 +838,8 @@ class CodeModeSession:
             text = "\n\n".join([*place_attachments(collected_attachments), text])
         return ToolOutcome(
             text=text,
-            is_error=bool(result.error),
+            # A cell the user's message ended early did not fail.
+            is_error=bool(result.error) and STEER_SKIP_TEXT not in result.error,
             images=tuple(collected_images),
             audio=tuple(collected_audio),
         )

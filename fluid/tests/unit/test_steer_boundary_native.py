@@ -393,3 +393,67 @@ async def test_send_now_moves_a_sync_subagent_to_the_background() -> None:
     assert result.output.startswith("moved to the background") and "do B instead" in result.output
     assert rig.ran == []
     await rig.loop.aclose()
+
+
+# ─── code mode: one cell can start many calls ────────────────────────────────
+
+
+def _cell(code: str) -> list[StreamChunk]:
+    script = _calls(("1", "run_python"))
+    script[2] = StreamChunk("tool_args_delta", {"index": 0, "partial_json": json.dumps({"code": code})})
+    return script
+
+
+async def _code_mode(code: str, on_first) -> tuple[_Rig, list]:
+    from fluid.codemode.session import CodeModeSession
+
+    rig = _Rig([_cell(code), _text("ok")])
+    rig.on_run["a"] = lambda: on_first(rig)
+    rig.loop = NativeLoop(
+        provider=rig.provider, store=MemoryStore(), model="m", registry=rig.registry,
+        permissions=PermissionEngine("never_ask"), codemode=CodeModeSession(rig.registry),
+    )
+    try:
+        return rig, await rig.run()
+    finally:
+        await rig.loop.aclose()
+
+
+async def test_a_message_during_a_code_mode_cell_stops_its_later_calls() -> None:
+    rig, events = await _code_mode(
+        "from tools import a, b\nprint(a())\nprint(b())\n", lambda rig: rig.steer())
+
+    assert rig.ran == ["a"]
+    results = _results(events)
+    skipped = next(r for r in results.values() if r.name == B)
+    assert skipped.output == STEER_SKIP_TEXT and not skipped.is_error
+    # The cell ended early for the user, which is not a failure to show.
+    assert not results["1"].is_error
+    sent = rig.sent(1)
+    assert "a finished" in sent and "1 later tool call(s) in it did not run" in sent
+    assert "do B instead" in sent
+    assert _receipts(events) == ["q1"]
+
+
+async def test_a_notice_during_a_code_mode_cell_stops_nothing() -> None:
+    async def notice(rig):
+        await rig.loop.submit(Steer(text="a job finished", id="n1", origin="system"))
+
+    rig, _ = await _code_mode("from tools import a, b\nprint(a())\nprint(b())\n", notice)
+    assert rig.ran == ["a", "b"]
+
+
+async def test_send_now_during_a_code_mode_cell_stops_the_call_inside_it() -> None:
+    async def press(rig):
+        await rig.steer()
+        assert await rig.loop.send_steer_now("q1")
+        await asyncio.sleep(30)
+
+    rig, events = await _code_mode("from tools import a, b\nprint(a())\nprint(b())\n", press)
+    assert rig.ran == ["a"]
+    results = _results(events)
+    assert next(r for r in results.values() if r.name == A).output == STEER_CUT_TEXT
+    assert results["1"].output.startswith(STEER_CUT_TEXT)
+    assert "do B instead" in rig.sent(1)
+    assert _receipts(events) == ["q1"]
+    assert not any(isinstance(e, Interrupted) for e in events)

@@ -10,6 +10,11 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 
 ## Next release
 
+### Chats and sessions
+
+- A message you send while an agent works is read as soon as the running step finishes, before the agent starts anything else.
+- **Send now** on a waiting message replaces **Interrupt**. It stops the current step and the agent carries on with your message in the same turn. Background work keeps running.
+
 ### Agents and providers
 
 - Your always-on agent says **Needs you**, and alerts your phone, only when it cannot go on without you: a question or permission card, an action to decide, or a duty that is stuck until you answer. Reports, the morning brief, finished tasks and questions it merely types no longer do. Deciding the last action clears it without a reply.

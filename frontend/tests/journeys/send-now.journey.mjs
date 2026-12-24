@@ -1,0 +1,164 @@
+// Journey: a message sent while the agent works, and "Send now" on it.
+//
+// By default the running command finishes and the agent reads the message
+// before it starts anything else: the call it had lined up behind is "Not run".
+// "Send now" cuts the running step (a command, or the reply being written) and
+// the SAME turn carries on with the message. Either way the words show once,
+// the chat never looks stopped in between, and nothing reads as a failure.
+//
+// Cases:
+//   next-step       the message waits for the running command, then is read
+//   send-now-tool   Send now during a long command
+//   send-now-reply  Send now while a long reply is streaming
+
+import { fakeAiTag, runJourney } from './runner.mjs';
+import {
+	PROJECT,
+	SLOW_REPLY,
+	countUserRows,
+	expect,
+	openNewChat,
+	pickAccess,
+	scriptTag,
+	typeAndSend,
+	uniq,
+	waitChat,
+	waitTurnSettled,
+	watchUserText
+} from './lib/app.mjs';
+import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
+import { STOP_SELECTOR, expectStopFollowsStreaming, markTime } from './lib/timeline.mjs';
+
+const PENDING = '.pending-messages [role="article"]';
+const READ_IT = 'Read your message and carried on.';
+
+const pendingRow = (page) => page.locator('.pending-messages .pending-actions');
+
+/** A project chat, so commands have a checkout; Bypass, so none of them asks. */
+async function openToolChat(ctx) {
+	await openNewChat(ctx, { project: PROJECT });
+	await pickAccess(ctx.page, 'Bypass');
+	await ctx.page.waitForTimeout(800);
+}
+
+/** Send a second message while the first turn runs; resolves once it is queued. */
+async function sendMeanwhile(page, text) {
+	const seen = await watchUserText(page, text);
+	await typeAndSend(page, text);
+	await page.locator(PENDING).filter({ hasText: text }).waitFor({ timeout: 5000 });
+	await page.locator('.pending-messages [data-queue-confirmed="true"]').waitFor({ timeout: 15_000 });
+	return seen;
+}
+
+/** Start the two-command turn and wait until the long one is running. */
+async function startLongCommand(page, variant) {
+	await typeAndSend(page, `check tok-${uniq()} ${fakeAiTag(variant, 'tool-steer')}`);
+	await waitChat(page, { streaming: 'true' });
+	await page.getByRole('button', { name: /long-check-started.*Running/ }).first().waitFor({ timeout: 60_000 });
+}
+
+async function pressSendNow(page) {
+	const button = pendingRow(page).getByRole('button', { name: 'Send now' });
+	const box = await button.boundingBox();
+	await button.click();
+	// The press answers at once, and nothing in the row moves under the finger.
+	await pendingRow(page).getByText('Sending now…').waitFor({ timeout: 1000 });
+	const after = await button.boundingBox().catch(() => null);
+	expect(!after || Math.abs(after.y - box.y) < 1, 'the row keeps its height when the hint changes');
+}
+
+/** The cards of the two commands, read from the opened work log. */
+async function expectCards(page, labels) {
+	const log = page.getByRole('region', { name: 'Work log' }).last();
+	const toggle = log.getByRole('button', { name: /work details/ }).first();
+	if ((await toggle.count()) && (await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+	for (const label of labels) await page.getByRole('button', { name: label }).first().waitFor({ timeout: 10_000 });
+	expect((await page.getByRole('button', { name: /^Bash: .*Failed$/ }).count()) === 0, 'no command reads as failed');
+}
+
+async function expectDeliveredOnce(page, text, seen) {
+	const peak = await seen();
+	expect(peak.max === 1, `the message showed ${peak.max} times at once (at ${peak.at}ms)`);
+	expect((await countUserRows(page, text)) === 1, 'the message is delivered once');
+	expect((await page.locator(PENDING).count()) === 0, 'no pending bubble left behind');
+}
+
+const verifyStop = ({ recording }) =>
+	expectStopFollowsStreaming(recording, { from: markTime(recording, 'send the first') });
+
+await runJourney({
+	name: 'send-now',
+	throttles: ['fast'],
+	recorder: { selectors: [STOP_SELECTOR, `pending=${PENDING}`] },
+	cases: [
+		{
+			name: 'next-step',
+			viewports: ['desktop'],
+			setup: openToolChat,
+			async act({ page, mark, variant }) {
+				await mark('send the first');
+				await startLongCommand(page, variant);
+				await mark('send while it runs');
+				const text = `instead tok-${uniq()}`;
+				const seen = await sendMeanwhile(page, text);
+				await pendingRow(page).getByText(/^Waiting for /).waitFor({ timeout: 5000 });
+				await waitTurnSettled(page, { text: READ_IT, messagesAtLeast: 3 });
+				await expectDeliveredOnce(page, text, seen);
+				await mark('open the work log');
+				await expectCards(page, [/long-check-started.*Complete$/, /second-check-ran.*Not run$/]);
+			},
+			verify: verifyStop
+		},
+		{
+			name: 'send-now-tool',
+			setup: openToolChat,
+			async act({ page, mark, variant, log }) {
+				await mark('send the first');
+				await startLongCommand(page, variant);
+				await mark('send while it runs');
+				const text = `instead tok-${uniq()}`;
+				const seen = await sendMeanwhile(page, text);
+				await mark('send now');
+				const t0 = Date.now();
+				await pressSendNow(page);
+				await page.getByText(READ_IT, { exact: false }).last().waitFor({ timeout: 8000 });
+				log(`answered ${Date.now() - t0}ms after Send now`);
+				await waitTurnSettled(page, { text: READ_IT, messagesAtLeast: 3 });
+				await expectDeliveredOnce(page, text, seen);
+				await mark('open the work log');
+				// The stopped command's cell never reached the second one.
+				await expectCards(page, [/long-check-started.*Stopped$/]);
+				expect((await page.getByRole('button', { name: /second-check-ran/ }).count()) === 0, 'the command behind it never started');
+			},
+			verify: verifyStop
+		},
+		{
+			name: 'send-now-reply',
+			async setup(ctx) {
+				await openNewChat(ctx);
+				await ctx.page.waitForTimeout(800);
+			},
+			async act({ page, mark, variant, log }) {
+				await mark('send the first');
+				await typeAndSend(page, `first tok-${uniq()} ${scriptTag(variant, 'slow', { tps: 2 })}`);
+				await page.getByText(SLOW_REPLY.start, { exact: false }).first().waitFor({ timeout: 60_000 });
+				await waitChat(page, { streaming: 'true' });
+				await mark('send while it streams');
+				const text = `instead tok-${uniq()}`;
+				const seen = await sendMeanwhile(page, text);
+				await mark('send now');
+				const t0 = Date.now();
+				await pressSendNow(page);
+				await page.locator(PENDING).waitFor({ state: 'detached', timeout: 8000 });
+				log(`delivered ${Date.now() - t0}ms after Send now`);
+				await waitTurnSettled(page, { messagesAtLeast: 4 });
+				await expectDeliveredOnce(page, text, seen);
+				// What was already written stays; the rest of it never came.
+				expect((await page.getByText(SLOW_REPLY.start, { exact: false }).count()) > 0, 'the partial reply is kept');
+				expect((await page.getByText(SLOW_REPLY.end, { exact: false }).count()) === 0, 'the old reply did not go on');
+			},
+			verify: verifyStop
+		}
+	],
+	allow: DEV_INSTANCE_NOISE
+});

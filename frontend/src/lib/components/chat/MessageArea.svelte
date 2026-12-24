@@ -146,6 +146,7 @@
 	import { notesFromToolMessage } from '$lib/utils/note-tool';
 	import { UI_MOUNT } from '$lib/utils/ui-signature';
 	import { runningToolName } from '$lib/utils/tool-preview';
+	import { steerOutcome } from '$lib/utils/steer-outcome';
 	import MediaLightbox from './MediaLightbox.svelte';
 	import PendingMessages from './PendingMessages.svelte';
 	import PendingStatusAnnouncer from './PendingStatusAnnouncer.svelte';
@@ -3374,7 +3375,7 @@
 			status={message.toolStatus || 'running'}
 			streaming={message.streaming}
 		/>
-	{:else if message.type === 'tool_use' && message.toolName === 'run_python' && message.toolStatus !== 'error'}
+	{:else if message.type === 'tool_use' && message.toolName === 'run_python' && (message.toolStatus !== 'error' || steerOutcome(message.toolResult))}
 		<!-- Code mode: a run_python cell is plumbing, not work. The tool calls it
 		     makes are reported by their own cards as they fire, so the cell itself
 		     adds a wall of Python and nothing else - while it runs as much as once

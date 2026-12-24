@@ -707,11 +707,12 @@ export function summarizeWorkCompact(rows: WorkLogEntry[]): string | null {
  * A code-mode cell has no row of its own in the transcript unless it failed, so
  * it must not appear in the fold's tally either — only the tool calls made from
  * inside it are real work, and those arrive as their own rows while the cell is
- * still running. A failed cell renders, and counts.
+ * still running. A failed cell renders, and counts; one the reader's own message
+ * skipped or stopped did not fail.
  */
 function isHiddenCodeModeCell(message: ChatMessage): boolean {
 	if (message.type !== 'tool_use' || message.toolName !== 'run_python') return false;
-	return message.toolStatus !== 'error';
+	return message.toolStatus !== 'error' || steerOutcome(message.toolResult) !== null;
 }
 
 /**
