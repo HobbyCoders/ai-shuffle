@@ -2511,7 +2511,7 @@ def create_builtin_tools_server(
                         try:
                             from app.core import provider_agent as pa
 
-                            outcome = pa.final_turn_outcome(tid)
+                            outcome = await asyncio.to_thread(pa.final_turn_outcome, tid)
                             if outcome.get("terminal_found"):
                                 payload["worker_status"] = (
                                     "interrupted" if outcome.get("interrupted")
@@ -2519,7 +2519,7 @@ def create_builtin_tools_server(
                                 )
                                 if outcome.get("error"):
                                     payload["worker_error"] = outcome["error"]
-                                report = pa.final_assistant_text(tid)
+                                report = await asyncio.to_thread(pa.final_assistant_text, tid)
                                 if report:
                                     payload["report"], payload["truncated"] = pa.bound_report(report)
                             else:
@@ -2770,7 +2770,7 @@ def create_builtin_tools_server(
         # the call for a parent that was just woken about its child.
         if record is not None and record.get("kind") == "agent":
             if record.get("status") == "completed":
-                out.update(_agent_report_fields(tid, record))
+                out.update(await asyncio.to_thread(_agent_report_fields, tid, record))
             # ALWAYS present, null when there is no readable file, so a
             # caller's `j['report_path']` never raises KeyError (which, in a
             # code cell, would take the rest of the cell with it).
