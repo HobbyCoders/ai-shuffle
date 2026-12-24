@@ -35,6 +35,7 @@ import { dismissSettledSessionPrompts } from './settle-prompts';
 import { sessionEphemeralCache } from '../session-cache';
 import { markBindingHydrated } from './composer-binding';
 import { unmarkQuestionSent } from './sent-questions';
+import { serverAttention, withAttention, withQueue, type AttentionMap, type SessionAttention } from './attention';
 import { keepStopRecovery } from '$lib/utils/not-sent-hold';
 import { retireSends } from './send-run';
 import { takeSentEffortPin } from './sent-effort-pin';
@@ -78,16 +79,6 @@ export interface InternalMutableState {
 }
 
 
-/** Per-session outstanding-prompt state behind the sidebar attention indicator. */
-export interface SessionAttention {
-	/** Outstanding prompts (permissions + questions) for the session. */
-	count: number;
-	/** Which kind arrived most recently — drives the sidebar card's label. */
-	kind: 'permission' | 'question';
-	/** Prompts seen on their own frames since the server last sent a count. */
-	requestIds?: ReadonlySet<string>;
-}
-
 /**
  * Dependencies injected from the active-session store factory.
  */
@@ -111,7 +102,7 @@ export interface MessageHandlerDeps {
 		mark: (sessionId: string, compacting: boolean) => void;
 	};
 	backgroundPermissions: {
-		update: (fn: (m: Map<string, SessionAttention>) => Map<string, SessionAttention>) => void;
+		update: (fn: (m: AttentionMap) => AttentionMap) => void;
 	};
 
 	// Callbacks for git
@@ -367,56 +358,14 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 		}));
 	}
 
-	function setNeedsAttention(
-		sessionId: string | null | undefined,
-		count: number,
-		kind: SessionAttention['kind'] = 'permission'
-	): void {
-		if (!sessionId) return;
-		backgroundPermissions.update(map => {
-			const next = new Map(map);
-			if (count > 0) next.set(sessionId, { count, kind });
-			else next.delete(sessionId);
-			return next;
-		});
+	function clearAttention(sessionId: string): void {
+		backgroundPermissions.update(map => withAttention(map, sessionId, null));
 	}
 
-	/** The two prompt queues arrive independently on a switch, even after a
-	 *  cached transcript has loaded. One queue cannot clear the other's dot. */
-	function clearAttentionKind(sessionId: string | null | undefined, kind: SessionAttention['kind']): void {
-		if (!sessionId) return;
-		backgroundPermissions.update(map => {
-			const prev = map.get(sessionId);
-			if (prev?.kind !== kind) return map;
-			const next = new Map(map);
-			next.delete(sessionId);
-			return next;
-		});
-	}
-
-	/** A prompt frame for a chat that is not open. The same prompt arrives on two
-	 *  sockets, and the server's own count (session_attention) usually lands first
-	 *  and already includes it, so neither may add to the other. */
-	function notePrompt(sessionId: string, requestId: string, kind: SessionAttention['kind']): void {
-		backgroundPermissions.update(map => {
-			const prev = map.get(sessionId);
-			if (prev?.requestIds?.has(requestId)) return map;
-			const requestIds = new Set(prev?.requestIds).add(requestId);
-			return new Map(map).set(sessionId, { count: Math.max(prev?.count ?? 0, requestIds.size), kind, requestIds });
-		});
-	}
-
-	/** One queue's reply that landed after its chat was left. It knows nothing of
-	 *  the other queue, so it may not lower the total or clear the other's dot. */
-	function noteQueueReply(sessionId: string, count: number, kind: SessionAttention['kind']): void {
-		if (count === 0) return clearAttentionKind(sessionId, kind);
-		backgroundPermissions.update(map => {
-			const prev = map.get(sessionId);
-			return new Map(map).set(sessionId, {
-				count: Math.max(prev?.count ?? 0, count),
-				kind: prev?.kind === 'permission' ? 'permission' : kind,
-			});
-		});
+	/** The two prompt queues are reported independently (a switch asks for both,
+	 *  and an update names one): each sets its own part and leaves the other. */
+	function setQueueAttention(sessionId: string | null | undefined, kind: SessionAttention['kind'], size: number): void {
+		if (sessionId) backgroundPermissions.update(map => withQueue(map, sessionId, kind, size));
 	}
 
 	// ── Handler: done ────────────────────────────────────────────────
@@ -469,11 +418,8 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 		// It can arrive after a successor's user_streaming_changed(true) on the
 		// other socket. Only the durable run-status channel may clear that map.
 
-		// A finished turn can't still be waiting on a permission. Clear that dot
-		// here too, in case the backend's count=0 broadcast was missed (dead
-		// socket); otherwise it sticks until the user opens the session. A
-		// question dot stays: a posted question outlives the turn that asked it.
-		clearAttentionKind(doneSessionId, 'permission');
+		// Nothing here clears Needs you: a posted question and a worker's approval
+		// (held by its parent) outlive the turn. The server's count clears it.
 
 		// A completed turn only moves the row's last-activity time (and with it
 		// its place in the sidebar order) — patch that in rather than re-paging
@@ -512,10 +458,7 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 		// As with done, a late stop/interrupt acknowledgement must not clear a
 		// newer run's user-wide streaming state.
 
-		// A stopped/interrupted turn can't be waiting on a permission — clear a
-		// stale permission dot (mirrors handleDone; guards against a missed
-		// count=0). A posted question is still pending, so its dot stays.
-		clearAttentionKind(stoppedSessionId, 'permission');
+		// Needs you stays the server's to clear, as with done.
 	}
 
 	// ── Main dispatch ────────────────────────────────────────────────
@@ -808,7 +751,7 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 				feedController.restart(sessionId);
 			}
 			// A cleared conversation has nothing left awaiting the user's input.
-			setNeedsAttention(sessionId, 0);
+			clearAttention(sessionId);
 			forgetProseQuestion(sessionId, { cleared: true });
 			// This tab's clock: sorts the row, never orders revisions (#2263).
 			const clearedAt = new Date().toISOString();
@@ -851,7 +794,7 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 				onNewChat();
 			}
 			// After the switch away, which records the leaving session.
-			setNeedsAttention(sessionId, 0);
+			clearAttention(sessionId);
 			forgetProseQuestion(sessionId);
 			pendingQueue.forgetSession(sessionId);
 			return;
@@ -933,11 +876,11 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 		// map: live session_attention frames missed while disconnected would
 		// otherwise leave stale dots, and a fresh page load has no other source.
 		if (msgType === 'session_attention_snapshot') {
-			const sessions = data.sessions as Array<{ session_id?: string; count?: number; kind?: string }> | undefined;
-			const next = new Map<string, SessionAttention>();
+			const sessions = data.sessions as Array<{ session_id?: string; count?: number; kind?: string; questions?: number }> | undefined;
+			const next: AttentionMap = new Map();
 			for (const s of sessions ?? []) {
-				if (!s.session_id || !s.count || s.count <= 0) continue;
-				next.set(s.session_id, { count: s.count, kind: s.kind === 'question' ? 'question' : 'permission' });
+				const entry = serverAttention(s);
+				if (s.session_id && entry) next.set(s.session_id, entry);
 			}
 			backgroundPermissions.update(() => next);
 			return;
@@ -1432,7 +1375,10 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 				const requestSessionId = data.session_id as string | undefined;
 				const currentSessionId = getState().sessionId;
 				if (requestSessionId && requestSessionId !== currentSessionId) {
-					notePrompt(requestSessionId, data.request_id as string, 'permission');
+					// `queue_total` is the server's own count of this queue, so the
+					// echo on the second socket changes nothing. An older worker
+					// publishes no other count for a prompt relayed to its parent.
+					setQueueAttention(requestSessionId, 'permission', Math.max(1, Number(data.queue_total) || 1));
 					break;
 				}
 				const request = {
@@ -1469,7 +1415,7 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 					break;
 				}
 
-				setNeedsAttention(request.session_id, 0);
+				setQueueAttention(request.session_id, 'permission', 0);
 				onNotifyWaitingForResponse('permission', { toolName: request.tool_name });
 				// The live frame never says how long an answer may be kept; only
 				// the pending_permissions projection does (`remember_scopes`).
@@ -1492,7 +1438,7 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 				const queueSessionId = data.session_id as string | undefined;
 				if (queueSessionId && queueSessionId !== getState().sessionId) {
 					const remainingCount = data.remaining_count as number | undefined;
-					if (remainingCount !== undefined) setNeedsAttention(queueSessionId, remainingCount);
+					if (remainingCount !== undefined) setQueueAttention(queueSessionId, 'permission', remainingCount);
 					break;
 				}
 				// The requeue reply names `requeued_ids` and carries no `resolved_ids`;
@@ -1565,7 +1511,7 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 				const deferred = mapPermissionRequests(deferredRaw, pendingSessionId);
 
 				if (pendingSessionId && pendingSessionId !== getState().sessionId) {
-					noteQueueReply(pendingSessionId, requests.length, 'permission');
+					setQueueAttention(pendingSessionId, 'permission', requests.length);
 					break;
 				}
 				update(s => ({
@@ -1573,17 +1519,15 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 					pendingPermissions: requests,
 					deferredPermissions: deferred,
 				}));
-				clearAttentionKind(pendingSessionId, 'permission');
+				setQueueAttention(pendingSessionId, 'permission', 0);
 				break;
 			}
 
 			case 'user_question': {
 				const questionSessionId = data.session_id as string | undefined;
 				const currentSessionId = getState().sessionId;
-				if (questionSessionId && questionSessionId !== currentSessionId) {
-					notePrompt(questionSessionId, data.request_id as string, 'question');
-					break;
-				}
+				// The server's count follows this frame and marks a chat that is not open.
+				if (questionSessionId && questionSessionId !== currentSessionId) break;
 				const rawQuestions = data.questions as Array<Record<string, unknown>>;
 				const normalizedQuestions = rawQuestions.map((q, idx) => ({
 					question: q.question as string || '',
@@ -1605,7 +1549,7 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 					nonblocking: data.nonblocking === true,
 				} as UserQuestionRequest;
 
-				setNeedsAttention(request.session_id, 0);
+				setQueueAttention(request.session_id, 'question', 0);
 				onNotifyWaitingForResponse('question', { questionCount: request.questions.length });
 				// Dedup by request_id: a reconnect resync (get_pending_questions ->
 				// pending_questions) can race with this live event, and without this
@@ -1674,7 +1618,7 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 					pendingSessionId
 				);
 				if (pendingSessionId && pendingSessionId !== getState().sessionId) {
-					noteQueueReply(pendingSessionId, questions.length, 'question');
+					setQueueAttention(pendingSessionId, 'question', questions.length);
 					break;
 				}
 				update(s => {
@@ -1684,7 +1628,7 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 					if (same) return s;
 					return { ...s, pendingQuestions: questions };
 				});
-				clearAttentionKind(pendingSessionId, 'question');
+				setQueueAttention(pendingSessionId, 'question', 0);
 				break;
 			}
 
@@ -1708,9 +1652,8 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 				// the user's input. Reaches every one of the user's devices, so the
 				// sessions board lights up regardless of which tab owns the query.
 				const attnSessionId = data.session_id as string | undefined;
-				const count = (data.count as number | undefined) ?? 0;
-				const kindRaw = data.kind as string | undefined;
-				const kind: SessionAttention['kind'] = kindRaw === 'question' ? 'question' : 'permission';
+				if (!attnSessionId) break;
+				const entry = serverAttention(data);
 				// The active session surfaces the prompt through its own modal, not a
 				// background dot. But session_attention is the ONE signal that always
 				// reaches us: the per-socket user_question/permission_request event is
@@ -1720,7 +1663,7 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 				// resync trigger — ask the server to replay the pending queues for the
 				// active session. The pending_permissions/pending_questions replies
 				// REPLACE by request_id, so re-requesting never double-shows a modal.
-				if (count > 0 && attnSessionId === getState().sessionId) {
+				if (entry && attnSessionId === getState().sessionId) {
 					const cs = getState();
 					if (!cs.pendingPermissions || cs.pendingPermissions.length === 0) {
 						wsSend({ type: 'get_pending_permissions' });
@@ -1730,7 +1673,7 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 					}
 					break;
 				}
-				setNeedsAttention(attnSessionId, count, kind);
+				backgroundPermissions.update(map => withAttention(map, attnSessionId, entry));
 				break;
 			}
 

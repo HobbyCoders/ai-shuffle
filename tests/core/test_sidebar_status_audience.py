@@ -62,10 +62,10 @@ async def test_owner_frames_reach_web_and_paired_sockets(engine, sender):
     await engine.register_user_device("paired:phone-1", "dev-phone", phone)
     await engine.register_user_device("key-1", "dev-key", key)
 
-    await engine.broadcast_session_attention(sender, "s1", 1, kind="question")
+    await engine.broadcast_session_attention(sender, "s1", 1, kind="question", questions=1)
     # session_attention coalesces per session while queued; let ON land first.
     assert await _until(lambda: len(web.sent) == 1 and len(phone.sent) == 1)
-    await engine.broadcast_session_attention(sender, "s1", 0, kind="question")
+    await engine.broadcast_session_attention(sender, "s1", 0, kind="question", questions=0)
 
     assert await _until(lambda: len(web.sent) == 2 and len(phone.sent) == 2)
     for sock in (web, phone):
@@ -81,7 +81,7 @@ async def test_api_key_frames_stay_in_the_keys_bucket(engine):
     await engine.register_user_device("admin", "dev-web", web)
     await engine.register_user_device("key-1", "dev-key", key)
 
-    await engine.broadcast_session_attention("key-1", "s1", 1)
+    await engine.broadcast_session_attention("key-1", "s1", 1, questions=1)
 
     assert await _until(lambda: len(key.sent) == 1)
     await asyncio.sleep(0.02)
@@ -94,7 +94,7 @@ async def test_source_device_is_excluded_across_owner_buckets(engine):
     await engine.register_user_device("admin", "dev-web", web)
     await engine.register_user_device("paired:phone-1", "dev-phone", phone)
 
-    await engine.broadcast_session_attention("admin", "s1", 1, source_device_id="dev-phone")
+    await engine.broadcast_session_attention("admin", "s1", 1, source_device_id="dev-phone", questions=1)
 
     assert await _until(lambda: len(web.sent) == 1)
     await asyncio.sleep(0.02)
@@ -138,11 +138,11 @@ def test_attention_snapshot_counts_pending_rows_per_owner(mock_db):
     for user in ("admin", "paired:phone-1"):
         snapshot = sorted(uqh.get_user_attention_snapshot(user), key=lambda r: r["session_id"])
         assert snapshot == [
-            {"session_id": "s-pq", "count": 2, "kind": "permission"},
-            {"session_id": "s-q", "count": 1, "kind": "question"},
+            {"session_id": "s-pq", "count": 2, "kind": "permission", "questions": 1},
+            {"session_id": "s-q", "count": 1, "kind": "question", "questions": 1},
         ]
     assert uqh.get_user_attention_snapshot("u1") == [
-        {"session_id": "s-key", "count": 1, "kind": "question"},
+        {"session_id": "s-key", "count": 1, "kind": "question", "questions": 1},
     ]
     assert uqh.get_user_attention_snapshot("nobody") == []
 
@@ -151,8 +151,8 @@ def test_session_attention_is_addressed_to_the_owner(mock_db):
     _owner_and_key_sessions(mock_db)
     interactions.create_interaction("s-key", "question", {"request_id": "q"}, None)
 
-    assert uqh.get_session_attention("s-q") == ("admin", 0, "question")
-    assert uqh.get_session_attention("s-key") == ("u1", 1, "question")
+    assert uqh.get_session_attention("s-q") == ("admin", 0, "question", 0)
+    assert uqh.get_session_attention("s-key") == ("u1", 1, "question", 1)
     assert uqh.get_session_attention("missing") is None
 
 
@@ -178,8 +178,7 @@ def _attention_calls(mock):
 
 @pytest.mark.asyncio
 async def test_posted_question_publishes_durable_attention(mock_db, quiet_delivery):
-    """Nonblocking questions never enter the turn's counter, so the post
-    itself must light the sidebar, and answering must clear it."""
+    """Posting a question must light the sidebar, and answering must clear it."""
     database.create_session(session_id="s1", profile_id="default")
     handler = uqh.UserQuestionHandler()
     kwargs = dict(tool_use_id="tu", session_id="s1", broadcast_func=AsyncMock())
@@ -221,3 +220,100 @@ async def test_retiring_a_timed_out_question_publishes_the_count(mock_db, quiet_
     await uqh.UserQuestionHandler._retire_unanswered("s1", row["id"], "q")
 
     assert _attention_calls(quiet_delivery) == [("admin", "s1", 0, "question")]
+
+
+@pytest.fixture
+def frames(monkeypatch):
+    """Everything the owner's devices receive about prompts, in sending order."""
+    from app.core import away_mode, connector_permissions
+    from app.core.sync_engine import sync_engine
+
+    sent: list = []
+
+    async def attention(user_id, session_id, count, kind="question", *, questions):
+        sent.append((session_id, count, kind, questions))
+
+    async def prompt(user_id, frame, **_):
+        sent.append(frame["type"])
+
+    monkeypatch.setattr(sync_engine, "broadcast_session_attention", attention)
+    monkeypatch.setattr(sync_engine, "broadcast_user_permission", prompt)
+    monkeypatch.setattr(sync_engine, "broadcast_user_question", prompt)
+    monkeypatch.setattr(connector_permissions, "deliver_permission_prompt", AsyncMock())
+    monkeypatch.setattr(away_mode, "answers_questions_async", AsyncMock(return_value=False))
+    monkeypatch.setattr("app.core.interaction_wait._ensure_listener", lambda: None)
+    return sent
+
+
+def _ask_permission(handler, request_id, session_id="s1", command="ls"):
+    return asyncio.create_task(handler.request_permission(
+        request_id=request_id, session_id=session_id, profile_id="default", tool_name="Bash",
+        tool_input={"command": command}, broadcast_func=AsyncMock()))
+
+
+@pytest.mark.asyncio
+async def test_a_permission_beside_a_posted_question_counts_both(mock_db, frames):
+    """The count follows the row it is about: published before the insert, it
+    said 1 while a question and a permission both waited."""
+    from app.core.permission_handler import PermissionHandler
+
+    database.create_session(session_id="s1", profile_id="default")
+    handler = PermissionHandler()
+    interactions.create_interaction("s1", "question", {"request_id": "q", "nonblocking": True}, None)
+
+    call = _ask_permission(handler, "p")
+    assert await _until(lambda: len(frames) == 2)
+    assert frames == ["permission_request", ("s1", 2, "permission", 1)]
+
+    frames.clear()
+    await handler.respond("p", "s1", "allow")
+    await asyncio.wait_for(call, 5)
+    assert frames == [("s1", 1, "question", 1)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [{"decision": "defer"}, {"decision": "allow", "remember": "session"}])
+async def test_a_deferred_prompt_and_remembered_siblings_leave_the_count(mock_db, frames, answer):
+    from app.core.permission_handler import PermissionHandler
+
+    database.create_session(session_id="s1", profile_id="default")
+    for rid in ("a", "b"):
+        interactions.create_interaction("s1", "permission", {
+            "request_id": rid, "profile_id": "default", "tool_name": "Bash", "tool_input": {}}, 300)
+
+    result = await PermissionHandler().respond("a", "s1", **answer)
+
+    left = 1 if answer["decision"] == "defer" else 0
+    assert result["auto_resolved_count"] == 1 - left
+    assert frames[-1][:2] == ("s1", left)
+
+
+@pytest.mark.asyncio
+async def test_a_swept_prompt_leaves_the_count(mock_db, frames):
+    from app.core import interaction_sweeper
+
+    database.create_session(session_id="s1", profile_id="default")
+    interactions.create_interaction("s1", "permission", {"request_id": "p"}, -10)
+
+    assert await interaction_sweeper.sweep_once() == 1
+
+    assert frames == [("s1", 0, "question", 0)]
+
+
+@pytest.mark.asyncio
+async def test_an_older_count_never_lands_after_a_newer_one(monkeypatch):
+    from app.core.sync_engine import sync_engine
+
+    counts, sent = iter([1, 0]), []
+
+    async def slow_first(user_id, session_id, count, **_):
+        if count:
+            await asyncio.sleep(0.05)
+        sent.append(count)
+
+    monkeypatch.setattr(uqh, "get_session_attention", lambda sid: ("admin", next(counts), "permission", 0))
+    monkeypatch.setattr(sync_engine, "broadcast_session_attention", slow_first)
+
+    await asyncio.gather(uqh.publish_session_attention("s1"), uqh.publish_session_attention("s1"))
+
+    assert sent == [1, 0]

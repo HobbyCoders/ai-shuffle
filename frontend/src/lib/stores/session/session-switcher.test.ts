@@ -11,7 +11,8 @@ import { openChatStoredProjectId } from './session-project';
 import { feedController } from './v2/feed-controller';
 import { pendingQueue } from './pending-queue';
 import type { ActiveSessionState, PersistedSession } from '../active-session';
-import type { InternalMutableState, SessionAttention } from './ws-message-handlers';
+import type { InternalMutableState } from './ws-message-handlers';
+import type { SessionAttention } from './attention';
 import type { SessionEphemeral } from '../session-cache';
 import type { ChatMessage } from '../types';
 import { appMode } from '../sessionMode.svelte';
@@ -188,13 +189,13 @@ describe('leaving a chat that waits on the user', () => {
 
 	it.each(['another chat', 'New chat'] as const)('keeps its prompts under Needs you when %s opens', async (to) => {
 		for (const [prompts, expected] of [
-			[{ pendingQuestions: [question] }, { count: 1, kind: 'question' }],
-			[{ pendingPermissions: [permission] }, { count: 1, kind: 'permission' }],
-			[{ pendingPermissions: [permission], pendingQuestions: [question] }, { count: 2, kind: 'permission' }],
+			[{ pendingQuestions: [question] }, { count: 1, kind: 'question', questions: 1 }],
+			[{ pendingPermissions: [permission] }, { count: 1, kind: 'permission', questions: 0 }],
+			[{ pendingPermissions: [permission], pendingQuestions: [question] }, { count: 2, kind: 'permission', questions: 1 }],
 			// Prompts can arrive while the transcript still loads.
-			[{ pendingQuestions: [question], isLoadingSession: true }, { count: 1, kind: 'question' }],
-		] as const) {
-			const s = makeSwitcher(fullState(prompts as Partial<ActiveSessionState>));
+			[{ pendingQuestions: [question], isLoadingSession: true }, { count: 1, kind: 'question', questions: 1 }],
+		] satisfies [Partial<ActiveSessionState>, SessionAttention][]) {
+			const s = makeSwitcher(fullState(prompts));
 			await leave[to](s);
 			expect(s.attention().get('session-A')).toEqual(expected);
 			expect(s.getState().pendingQuestions).toEqual([]);

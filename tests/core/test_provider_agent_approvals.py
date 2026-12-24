@@ -542,6 +542,34 @@ class TestCancelWorkerPrompts:
         assert approvals.cancel_worker_prompts(WORKER_A, PARENT) == 0
 
 
+async def test_the_count_follows_the_parent_that_holds_the_prompt(
+    mock_db, monkeypatch, unpooled_parent
+):
+    """The owner's other screens learn that a worker's approval waits, and that
+    the phone answered it, on the PARENT: the worker's chat holds nothing."""
+    from app.core.sync_engine import sync_engine
+    from app.db import database
+
+    published = AsyncMock()
+    monkeypatch.setattr(sync_engine, "broadcast_session_attention", published)
+    monkeypatch.setattr(sync_engine, "broadcast_user_permission", AsyncMock())
+    counts = lambda: [c.args[1:3] for c in published.await_args_list]  # noqa: E731
+    for sid in (PARENT, WORKER_A):
+        database.create_session(session_id=sid, profile_id="default")
+    _route()
+
+    call = asyncio.create_task(_route_perm(_kwargs(request_id="r-w")))
+    row = (await _wait_pending(PARENT))[0]
+    async with asyncio.timeout(5):
+        while not counts():
+            await asyncio.sleep(0.01)
+    assert counts() == [(PARENT, 1)]
+
+    await ph.permission_handler.respond(row["payload"]["request_id"], PARENT, "allow")
+    assert isinstance(await asyncio.wait_for(call, 12.0), PermissionResultAllow)
+    assert counts() == [(PARENT, 1), (PARENT, 0)]
+
+
 class TestDismissWorkerPrompts:
     """Cancelling the rows is not enough: the parent's open card for a stopped
     worker must close too, on every device, without a reload."""
@@ -554,7 +582,8 @@ class TestDismissWorkerPrompts:
 
         legs = {
             "socket": AsyncMock(), "fanout": AsyncMock(),
-            "expired": AsyncMock(), "attention": AsyncMock(),
+            "expired": AsyncMock(wraps=interaction_events.emit_interaction_expired),
+            "attention": AsyncMock(),
         }
         monkeypatch.setattr(se.sync_engine, "broadcast_user_permission", legs["fanout"])
         monkeypatch.setattr(interaction_events, "emit_interaction_expired", legs["expired"])
@@ -587,7 +616,7 @@ class TestDismissWorkerPrompts:
             (PARENT, mine_1["id"], "r-a1", "cancelled"),
             (PARENT, mine_2["id"], "r-a2", "cancelled"),
         ])
-        ui["attention"].assert_awaited_once_with(PARENT)
+        assert {c.args for c in ui["attention"].await_args_list} == {(PARENT,)}
         assert _state(sibling["id"]) == "pending"
 
     async def test_an_unpooled_parent_still_reaches_the_owners_devices(

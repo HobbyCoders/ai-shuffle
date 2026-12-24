@@ -5,7 +5,8 @@
  * map, so these tests see what the modal queue and the sessions board show.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { createMessageHandlers, type MessageHandlerDeps, type SessionAttention } from './ws-message-handlers';
+import { createMessageHandlers, type MessageHandlerDeps } from './ws-message-handlers';
+import type { SessionAttention } from './attention';
 import type { ActiveSessionState } from '../active-session';
 import type { PermissionRequest } from '$lib/api/client';
 import { get } from 'svelte/store';
@@ -68,7 +69,7 @@ describe('permission queue frames', () => {
 		// lights the sessions board with the remaining count and clears at zero.
 		h.handleMessage({ type: 'permission_queue_update', session_id: 'bg', resolved_ids: ['b'], remaining_count: 2 });
 		expect(h.pendingIds()).toEqual(['b']);
-		expect(h.attention().get('bg')).toEqual({ count: 2, kind: 'permission' });
+		expect(h.attention().get('bg')).toEqual({ count: 2, kind: 'permission', questions: 0 });
 		h.handleMessage({ type: 'permission_queue_update', session_id: 'bg', resolved_ids: ['x'], remaining_count: 0 });
 		expect(h.attention().has('bg')).toBe(false);
 	});
@@ -85,59 +86,79 @@ describe('permission queue frames', () => {
 		expect(counts().has('bg')).toBe(false);
 	});
 
-	// Every prompt reaches a page up to three times: the count the server keeps
-	// (session_attention) and the prompt itself on two sockets.
-	it.each([
-		['permission', { type: 'permission_request', tool_name: 'Bash', tool_input: {} }],
-		['question', { type: 'user_question', tool_use_id: 't', questions: [{ question: '?' }] }],
-	] as const)('counts one background %s once, however many frames carry it', (kind, frame) => {
-		const h = harness();
-		const count = () => h.attention().get('bg')?.count;
-		h.handleMessage({ type: 'session_attention', session_id: 'bg', count: 1, kind });
-		h.handleMessage({ ...frame, session_id: 'bg', request_id: 'a' });
-		h.handleMessage({ ...frame, session_id: 'bg', request_id: 'a' });
-		expect(count()).toBe(1);
-		h.handleMessage({ type: 'session_attention', session_id: 'bg', count: 2, kind });
-		h.handleMessage({ ...frame, session_id: 'bg', request_id: 'b' });
-		h.handleMessage({ ...frame, session_id: 'bg', request_id: 'b' });
-		expect(count()).toBe(2);
-		h.handleMessage({ type: 'session_attention', session_id: 'bg', count: 1, kind });
-		expect(count()).toBe(1);
-		h.handleMessage({ type: 'session_attention', session_id: 'bg', count: 0, kind });
-		expect(h.attention().has('bg')).toBe(false);
+	// What a worker sends for a chat that is not open, in the order it sends it:
+	// the prompt itself on two sockets, then the count its new row left. A worker
+	// from before the split sends no `questions`.
+	const permission = (request_id: string, queue_total: number) => ({ type: 'permission_request', session_id: 'bg', request_id, tool_name: 'Bash', tool_input: {}, queue_total });
+	const question = (request_id: string) => ({ type: 'user_question', session_id: 'bg', request_id, tool_use_id: 't', questions: [{ question: '?' }] });
+	const published = (permissions: number, questions: number) => ({
+		type: 'session_attention', session_id: 'bg', count: permissions + questions,
+		kind: permissions ? 'permission' : 'question', questions,
 	});
 
-	it('counts different background prompts apart when no count came with them', () => {
+	it('counts one background prompt once, however many frames carry it', () => {
 		const h = harness();
-		for (const request_id of ['a', 'a', 'b']) {
-			h.handleMessage({ type: 'permission_request', session_id: 'bg', request_id, tool_name: 'Bash', tool_input: {} });
-		}
-		expect(h.attention().get('bg')).toMatchObject({ count: 2, kind: 'permission' });
+		const send = (...frames: Record<string, unknown>[]) => {
+			for (const f of frames) h.handleMessage(f);
+			return h.attention().get('bg');
+		};
+		expect(send(permission('a', 1), permission('a', 1))).toMatchObject({ count: 1, kind: 'permission' });
+		expect(send(published(1, 0))).toMatchObject({ count: 1 });
+		expect(send(permission('b', 2), permission('b', 2), published(2, 0))).toMatchObject({ count: 2 });
+		expect(send(question('q'), question('q'), published(2, 1))).toMatchObject({ count: 3, kind: 'permission' });
+		expect(send(published(0, 1))).toMatchObject({ count: 1, kind: 'question' });
+		expect(send(published(0, 0))).toBeUndefined();
 	});
 
-	it('a queue reply that lands after the chat was left never drops the other queue\'s prompts', () => {
+	it('a permission joins a question already waiting, and answering one leaves the other', () => {
+		const h = harness();
+		const attention = () => h.attention().get('bg');
+		h.handleMessage(question('q'));
+		h.handleMessage(published(0, 1));
+		// Two wait from the prompt's own frame on, before the count follows.
+		h.handleMessage(permission('p', 1));
+		expect(attention()).toEqual({ count: 2, kind: 'permission', questions: 1 });
+		h.handleMessage(published(1, 1));
+		expect(attention()).toEqual({ count: 2, kind: 'permission', questions: 1 });
+
+		// Answered on another device: the queue update knows permissions only.
+		h.handleMessage({ type: 'permission_queue_update', session_id: 'bg', resolved_ids: ['p'], remaining_count: 0 });
+		expect(attention()).toEqual({ count: 1, kind: 'question', questions: 1 });
+		h.handleMessage(published(0, 1));
+		expect(attention()).toEqual({ count: 1, kind: 'question', questions: 1 });
+	});
+
+	it('a queue reply that lands after the chat was left replaces that queue only', () => {
 		const h = harness();
 		const permissions = (requests: unknown[]) => h.handleMessage({ type: 'pending_permissions', session_id: 'bg', requests });
 		const questions = (items: unknown[]) => h.handleMessage({ type: 'pending_questions', session_id: 'bg', questions: items });
+		const q = { request_id: 'q', questions: [] };
 
 		permissions([perm('p', 'bg')]);
 		questions([]);
-		expect(h.attention().get('bg')).toEqual({ count: 1, kind: 'permission' });
-
-		// One of each: the server's total stands, and a permission names it.
-		h.handleMessage({ type: 'session_attention', session_id: 'bg', count: 2, kind: 'permission' });
-		permissions([perm('p', 'bg')]);
-		questions([{ request_id: 'q', questions: [] }]);
-		expect(h.attention().get('bg')).toEqual({ count: 2, kind: 'permission' });
-
+		expect(h.attention().get('bg')).toEqual({ count: 1, kind: 'permission', questions: 0 });
+		questions([q]);
+		expect(h.attention().get('bg')).toEqual({ count: 2, kind: 'permission', questions: 1 });
 		permissions([]);
+		expect(h.attention().get('bg')).toEqual({ count: 1, kind: 'question', questions: 1 });
+		questions([]);
+		expect(h.attention().has('bg')).toBe(false);
+	});
+
+	it('takes the count of an older worker, which does not split it', () => {
+		const h = harness();
+		h.handleMessage({ type: 'session_attention', session_id: 'bg', count: 2, kind: 'permission' });
+		expect(h.attention().get('bg')).toMatchObject({ count: 2, kind: 'permission' });
+		h.handleMessage({ type: 'session_attention', session_id: 'bg', count: 1, kind: 'question' });
+		expect(h.attention().get('bg')).toMatchObject({ count: 1, kind: 'question' });
+		h.handleMessage({ type: 'session_attention', session_id: 'bg', count: 0, kind: 'permission' });
 		expect(h.attention().has('bg')).toBe(false);
 	});
 
 	it('a deleted open chat leaves no attention behind, though leaving it records its prompts', () => {
 		const h = harness({ pendingPermissions: [perm('a')] }, {
 			appLoadSessions: vi.fn(),
-			onNewChat: () => h.deps.backgroundPermissions.update(() => new Map([['current', { count: 1, kind: 'permission' }]])),
+			onNewChat: () => h.deps.backgroundPermissions.update(() => new Map([['current', { count: 1, kind: 'permission', questions: 0 }]])),
 		});
 		h.handleMessage({ type: 'user_session_deleted', session_id: 'current' });
 		expect(h.attention().has('current')).toBe(false);

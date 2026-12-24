@@ -71,7 +71,7 @@ const state = activeSession as unknown as Writable<ActiveSessionState>;
 const views = activeView as unknown as Writable<{ type: 'session'; sessionId: string | null } | null>;
 const shell = createRawSnippet<[AppShellProps]>(() => ({ render: () => '<div>shell</div>' }));
 const base = () => ({ sessionId: null, title: 'New Chat', mode: 'chat', draft: '', profile: 'dev-agent', project: '', projectV2Id: null,
-	messages: [], queuedMessages: [], pendingPeerMessages: [], activeTasks: [], worktreeIntent: 'local', worktreeBranch: '',
+	messages: [], queuedMessages: [], pendingPermissions: [], pendingQuestions: [], pendingPeerMessages: [], activeTasks: [], worktreeIntent: 'local', worktreeBranch: '',
 	worktreeBaseBranch: 'main', worktreeMode: 'new', worktreeId: null, contextWindowChoice: 'standard', bindingUnhydrated: {},
 	isStreaming: false, isRestoringSession: false, error: null } as unknown as ActiveSessionState);
 function deferred<T>() {

@@ -11,7 +11,7 @@
  * fresh and any new prompt arrives through the usual frames.
  */
 import type { ActiveSessionState } from '../active-session';
-import type { SessionAttention } from './ws-message-handlers';
+import type { SessionAttention } from './attention';
 import { dismissProseQuestions, proseQuestionKeys } from './prose-questions';
 
 export interface SettlePromptDeps {

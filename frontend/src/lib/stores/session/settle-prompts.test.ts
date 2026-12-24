@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ActiveSessionState } from '../active-session';
-import type { SessionAttention } from './ws-message-handlers';
+import type { SessionAttention } from './attention';
 import { dismissSettledSessionPrompts, snapshotSessionPrompts } from './settle-prompts';
 import {
 	_resetProseQuestions,
@@ -52,7 +52,7 @@ function harness(sessionId = 's1') {
 describe('settle prompt dismissal', () => {
 	it('settle frame, then reactivation with a new permission, then the late PATCH keeps the new permission', () => {
 		const h = harness();
-		h.setAttention({ count: 1, kind: 'permission' });
+		h.setAttention({ count: 1, kind: 'permission', questions: 0 });
 		h.addPermission('old');
 
 		// Client A sends the settle: snapshot what it may dismiss.
@@ -64,18 +64,18 @@ describe('settle prompt dismissal', () => {
 		expect(h.state.pendingPermissions).toEqual([]);
 
 		// Client B unsettles and starts a turn; its permission reaches A.
-		h.setAttention({ count: 1, kind: 'permission' });
+		h.setAttention({ count: 1, kind: 'permission', questions: 0 });
 		h.addPermission('new');
 
 		// A's settle PATCH finally resolves.
 		dismissSettledSessionPrompts('s1', h.deps, snap);
-		expect(h.attention.get('s1')).toEqual({ count: 1, kind: 'permission' });
+		expect(h.attention.get('s1')).toEqual({ count: 1, kind: 'permission', questions: 0 });
 		expect(h.state.pendingPermissions.map((p) => p.request_id)).toEqual(['new']);
 	});
 
 	it('the PATCH clears what it snapshotted when no frame beat it', () => {
 		const h = harness();
-		h.setAttention({ count: 2, kind: 'question' });
+		h.setAttention({ count: 2, kind: 'question', questions: 2 });
 		h.addPermission('p1');
 		h.addQuestion('q1');
 		const snap = snapshotSessionPrompts('s1', h.attention, h.state);
@@ -88,15 +88,15 @@ describe('settle prompt dismissal', () => {
 
 	it('a question that arrives mid-PATCH survives while the snapshotted permission goes', () => {
 		const h = harness();
-		h.setAttention({ count: 1, kind: 'permission' });
+		h.setAttention({ count: 1, kind: 'permission', questions: 0 });
 		h.addPermission('p1');
 		const snap = snapshotSessionPrompts('s1', h.attention, h.state);
 
-		h.setAttention({ count: 2, kind: 'question' });
+		h.setAttention({ count: 2, kind: 'question', questions: 2 });
 		h.addQuestion('q-new');
 
 		dismissSettledSessionPrompts('s1', h.deps, snap);
-		expect(h.attention.get('s1')).toEqual({ count: 2, kind: 'question' });
+		expect(h.attention.get('s1')).toEqual({ count: 2, kind: 'question', questions: 2 });
 		expect(h.state.pendingPermissions).toEqual([]);
 		expect(h.state.pendingQuestions.map((q) => q.request_id)).toEqual(['q-new']);
 	});

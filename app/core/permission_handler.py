@@ -707,9 +707,6 @@ class PermissionHandler:
             except Exception:  # noqa: BLE001 — delivery is best-effort
                 logger.warning("Permission timeout fan-out failed (session=%s request=%s)",
                                session_id, request_id, exc_info=True)
-        from app.core.user_question_handler import publish_session_attention
-
-        await publish_session_attention(session_id)
         return True
 
     async def _respond_v2(

@@ -12,7 +12,8 @@
 import { get } from 'svelte/store';
 import { apiBase, withAuth } from '$lib/api/runtime';
 import type { ActiveSessionState, PersistedSession } from '../active-session';
-import type { InternalMutableState, SessionAttention } from './ws-message-handlers';
+import type { InternalMutableState } from './ws-message-handlers';
+import { attentionOf, withAttention, type AttentionMap } from './attention';
 import type { SessionEphemeral } from '../session-cache';
 import type { ExecutionMode, Task } from '../types';
 import { api } from '$lib/api/client';
@@ -79,7 +80,7 @@ export interface SessionSwitcherDeps {
 
 	/** Where a chat that is not open keeps its waiting prompts. Absent: nowhere. */
 	backgroundPermissions?: {
-		update: (fn: (m: Map<string, SessionAttention>) => Map<string, SessionAttention>) => void;
+		update: (fn: (m: AttentionMap) => AttentionMap) => void;
 	};
 
 	// Shared mutable state
@@ -674,13 +675,9 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 	 *  only copy, and the server sends its count again only when it changes. */
 	function rememberLeavingPrompts(sessionId: string, state: ActiveSessionState) {
 		const sent = get(sentQuestions);
-		const permissions = state.pendingPermissions.length;
 		const questions = state.pendingQuestions.filter((q) => !sent.has(q.request_id)).length;
-		if (permissions + questions === 0) return;
-		deps.backgroundPermissions?.update((map) => new Map(map).set(sessionId, {
-			count: permissions + questions,
-			kind: permissions > 0 ? 'permission' : 'question',
-		}));
+		const entry = attentionOf(state.pendingPermissions.length, questions);
+		if (entry) deps.backgroundPermissions?.update((map) => withAttention(map, sessionId, entry));
 	}
 
 	/** Keep what the leaving session waits on the user for: prompts, then its

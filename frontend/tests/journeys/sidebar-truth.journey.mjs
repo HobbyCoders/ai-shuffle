@@ -291,13 +291,14 @@ const LEAVE_WAITING = {
 	async setup(ctx) {
 		const { page, variant } = ctx;
 		await openNewChat(ctx);
-		ctx.before = await titleCount(page);
 		await pickAccess(page, 'Bypass');
 		const token = `leave-${uniq()}`;
-		await typeAndSend(page, `decide ${token} ${scriptTag(variant, 'ask-question')}`);
+		await typeAndSend(page, `decide ${token} ${scriptTag(variant, 'ask-question', { latency_ms: 3000 })}`);
+		ctx.asked = await chatIdByToken(page, token);
+		// The chat exists, so the socket is up and has said what already waits.
+		ctx.before = await titleCount(page);
 		await page.getByRole('form', { name: 'Answer questions' }).waitFor({ timeout: 90_000 });
 		await waitChat(page, { streaming: 'false' });
-		ctx.asked = await chatIdByToken(page, token);
 	},
 	async act({ page, mark, variant, asked, before }) {
 		await expectTitleCount(page, before + 1, 'the open chat asks');
@@ -342,7 +343,9 @@ const STOP_QUESTION = {
 	throttles: ['fast'],
 	async setup(ctx) {
 		const { page } = ctx;
-		// Under Ask the CLI's own call holds the turn until the question is answered.
+		// The fake CLI's AskUser blocks: under Ask it holds the turn until it is
+		// answered, so Stop must retire it. Claude Code's real AskUserQuestion is
+		// posted instead, holds nothing, and rightly survives a Stop.
 		ctx.chat = await makeChat(ctx, 'stop-question', { agent: CLAUDE_AGENT, model: CLAUDE_MODEL, access: 'Ask first' });
 		ctx.before = await titleCount(page);
 		await typeAndSend(page, 'decide [script:ask-question]');

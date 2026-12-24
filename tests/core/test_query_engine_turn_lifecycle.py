@@ -85,7 +85,7 @@ async def test_interactive_turn_replaces_a_pooled_client_that_has_no_approver(tm
 
 async def test_reuse_restamps_refs_and_pushes_mode_and_model_into_the_live_client(tmp_path):
     state = _pooled_state([_result()], connect_model="old", connect_mode="default")
-    state.callback_refs.update({"attention_count": 3, "permission_mode": "default"})
+    state.callback_refs.update({"permission_mode": "default"})
     broadcast = AsyncMock()
     with ExitStack() as stack:
         # The owner's Accept Edits send stored its pick as the binding.
@@ -101,7 +101,6 @@ async def test_reuse_restamps_refs_and_pushes_mode_and_model_into_the_live_clien
     assert ("update_session", (SID,), {"launched_model": "new"}) in b.run_sync_calls
     refs = state.callback_refs
     assert refs["permission_mode"] == "acceptEdits"
-    assert refs["attention_count"] == 0
     assert refs["user_id"] == "u-2"
     assert refs["broadcast_func"] is None  # cleared again at turn end
     assert state.is_streaming is False

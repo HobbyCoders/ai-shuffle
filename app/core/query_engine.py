@@ -2378,10 +2378,6 @@ async def _stream_to_websocket_turn(
                     # The provider row this turn runs on (the safety-check
                     # prompt offers a model from the same account).
                     "provider_id": getattr(options, "aih_provider_id", None),
-                    # Reset the outstanding-prompt counter at the start of each turn so a
-                    # prior turn that was hard-cancelled mid-prompt (its finally clear
-                    # interrupted) can't leave a leaked count that pins the indicator on.
-                    "attention_count": 0,
                 })
 
                 # Handle runtime-changeable options via adapter methods
@@ -2465,9 +2461,6 @@ async def _stream_to_websocket_turn(
             # the extra folders every turn.
             "cwd": getattr(options, "cwd", None),
             "add_dirs": list(getattr(options, "add_dirs", None) or ()),
-            # Reference count of prompts (questions + permissions) this session is
-            # currently blocked on. Drives the user-level "awaiting input" indicator.
-            "attention_count": 0,
         }
 
         # Create canUseTool callback that reads from callback_refs (mutable dict)
@@ -2603,69 +2596,8 @@ async def _stream_to_websocket_turn(
                     return PermissionResultDeny(message=safety_check_denial(_ctx_decision_reason))
                 _ctx_safety_check = safety_check_needs_person(_ctx_reason_type, _ctx_classifier_ok)
 
-                # User-level "awaiting input" indicator. The per-socket question /
-                # permission event only reaches the tab that owns this query; fanning
-                # a session_attention event out to every one of the user's devices
-                # lets the sessions board show which session is blocked on a prompt,
-                # no matter which tab the user is looking at.
-                async def _bump_attention(delta: int, kind: str):
-                    """Adjust this session's outstanding-prompt count and fan the new
-                    total out to every one of the user's devices. Reference-counted
-                    (not absolute) because a session can be blocked on several prompts
-                    at once — the SDK issues parallel tool calls, so two permission
-                    prompts (or a question + a permission) can be open simultaneously.
-                    If each prompt independently broadcast 0 on resolve, the first to
-                    finish would clear the indicator while its siblings were still
-                    pending. Counting up on enter and down on exit keeps the dot lit
-                    until the LAST prompt resolves. The counter update itself needs
-                    no lock (no await before it, single-threaded loop), but the
-                    durable read below does await, so the read and the broadcast
-                    run under a FIFO lock and re-read the counter: the last bump
-                    broadcasts last, with the newest in-memory and durable state,
-                    instead of a stale non-zero count landing after a zero."""
-                    if not _user_id:
-                        return
-                    callback_refs["attention_count"] = max(
-                        0, (callback_refs.get("attention_count") or 0) + delta
-                    )
-                    lock = callback_refs.get("attention_lock")
-                    if lock is None:
-                        lock = callback_refs["attention_lock"] = asyncio.Lock()
-                    async with lock:
-                        # Posted questions outlive this turn's counter, so never
-                        # report fewer than the durable pending rows: without this,
-                        # resolving a permission broadcast 0 and erased "Has
-                        # question" while its row was still pending.
-                        try:
-                            from app.core.user_question_handler import get_session_attention
-
-                            durable = await async_database.run_sync(get_session_attention, _sid)
-                        except Exception:
-                            durable = None
-                            logger.debug("[WS] durable attention read failed", exc_info=True)
-                        n = callback_refs.get("attention_count") or 0
-                        try:
-                            count, out_kind = n, kind
-                            if durable is not None:
-                                _owner, d_count, d_kind = durable
-                                if d_count > count:
-                                    count = d_count
-                                if delta < 0 or d_kind == "permission":
-                                    # The prompt just resolved (or a permission is
-                                    # open): label by what is still pending.
-                                    out_kind = d_kind if d_count else kind
-                            await sync_engine.broadcast_session_attention(
-                                _user_id, _sid, count, kind=out_kind
-                            )
-                        except Exception:
-                            logger.debug("[WS] session_attention broadcast failed", exc_info=True)
-
                 async def _request_permission(**kwargs):
-                    """Show a permission prompt, wrapped with the awaiting-input
-                    indicator so a backgrounded session blocked on approval is just
-                    as discoverable as one blocked on a question. Clears the
-                    indicator whether the prompt is answered, deferred, or the query
-                    is cancelled (session closed).
+                    """Show a permission prompt.
 
                     ``route_permission`` is a pass-through for every
                     ordinary session — it calls the SAME
@@ -2676,13 +2608,9 @@ async def _stream_to_websocket_turn(
                     worker's label. See ``app/core/provider_agent_approvals``."""
                     from app.core import provider_agent_approvals
 
-                    await _bump_attention(1, "permission")
-                    try:
-                        return await provider_agent_approvals.route_permission(
-                            kwargs, permission_handler.request_permission
-                        )
-                    finally:
-                        await _bump_attention(-1, "permission")
+                    return await provider_agent_approvals.route_permission(
+                        kwargs, permission_handler.request_permission
+                    )
 
                 if _guardrail:
                     # A provider's safety check declined a call: ask in every
@@ -2772,8 +2700,7 @@ async def _stream_to_websocket_turn(
                     # just the origin socket. The origin _broadcast reaches only the
                     # tab that owns this query — nobody on a headless turn, a socket
                     # that died on reconnect, or a query driven from another device.
-                    # Mirrors how _bump_attention fans session_attention to all the
-                    # user's devices; the frontend dedupes by request_id.
+                    # The frontend dedupes by request_id.
                     async def _fanout_question(payload):
                         if not _user_id:
                             return
@@ -2805,21 +2732,14 @@ async def _stream_to_websocket_turn(
                             ))
                         return PermissionResultAllow(updated_input={**tool_input, **posted})
 
-                    await _bump_attention(1, "question")
-                    try:
-                        answers = await user_question_handler.request_answers(
-                            request_id=request_id,
-                            tool_use_id=_ctx_tool_use_id or request_id,
-                            session_id=_sid,
-                            questions=questions,
-                            broadcast_func=_broadcast,
-                            fanout_func=_fanout_question
-                        )
-                    finally:
-                        # Decrement whether the question was answered, timed out, or
-                        # the query was cancelled (session closed). The indicator only
-                        # clears once every outstanding prompt in this session resolves.
-                        await _bump_attention(-1, "question")
+                    answers = await user_question_handler.request_answers(
+                        request_id=request_id,
+                        tool_use_id=_ctx_tool_use_id or request_id,
+                        session_id=_sid,
+                        questions=questions,
+                        broadcast_func=_broadcast,
+                        fanout_func=_fanout_question
+                    )
 
                     # The user closed the question modal ("X") instead of
                     # answering. There is no "no answer" value the

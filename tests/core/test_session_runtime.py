@@ -1550,6 +1550,42 @@ async def test_interrupt_cancels_only_the_question_the_turn_waits_on(mock_db):
     publish.assert_awaited_once_with("s9g")
 
 
+async def test_a_slow_interrupt_never_cancels_the_next_turns_question(mock_db, monkeypatch):
+    """The prompt sweep may outlive the interrupt's wait. A turn that took over
+    meanwhile keeps the question it asked."""
+    from app.db import interactions
+
+    turn = turns_db.enqueue_turn("s9h", "user", prompt="hi")
+    turns_db.start_turn(turn["id"], None, "runner")
+    turns_db.interrupt_turn("s9h", "stop")
+    turns_db.settle_turn(turn["id"], "aborted", "racer")
+    release, steps = asyncio.Event(), []
+    real_start = session_runtime.start_detached
+
+    async def slow_sweep(session_id):
+        await release.wait()
+        return 0
+
+    def start(coro):
+        steps.append(real_start(coro))
+        return steps[-1]
+
+    monkeypatch.setattr(session_runtime.permission_handler, "cancel_all_requests", slow_sweep)
+    monkeypatch.setattr(session_runtime, "INTERRUPT_STEP_WAIT_SECONDS", 0.01)
+    monkeypatch.setattr(session_runtime, "start_detached", start)
+
+    with _interrupt_env(evict=False):
+        await session_runtime.SessionRuntime(turn).interrupt(escalation_timeout=0.02)
+        monkeypatch.setitem(session_runtime._live_runtimes, "s9h", object())
+        asked = interactions.create_interaction(
+            "s9h", "question", {"request_id": "q-new", "questions": [{"question": "Next?"}]}, 300,
+        )
+        release.set()
+        await asyncio.gather(*steps)
+
+    assert interactions.get_interaction(asked["id"])["state"] == "pending"
+
+
 # ---------------------------------------------------------------------------
 # 7. Exactly-once settlement when a racer settled first
 # ---------------------------------------------------------------------------
