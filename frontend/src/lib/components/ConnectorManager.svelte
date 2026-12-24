@@ -578,6 +578,7 @@
 		try {
 			await deleteConnector(id);
 			deletingId = null;
+			onChanged?.();
 			await loadData();
 		} catch (e: any) {
 			notify(e.detail || 'Failed to delete connector', { severity: 'error' });

@@ -138,17 +138,21 @@ describe('ConnectorManager list', () => {
 	});
 
 	it('deletes after confirmation and reports a failure', async () => {
-		await loaded();
+		const onChanged = vi.fn();
+		render(ConnectorManager, { props: { onChanged } });
+		await screen.findByText('Family bot');
 		await fireEvent.click(screen.getByRole('button', { name: 'Delete Family bot' }));
 		await waitFor(() => expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(false));
 		await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 		await waitFor(() => expect(conn.deleteConnector).toHaveBeenCalledWith('c1'));
+		await waitFor(() => expect(onChanged).toHaveBeenCalledOnce()); // the page around it counts the accounts
 
 		conn.deleteConnector.mockRejectedValue({ detail: 'in use' });
 		await fireEvent.click(await screen.findByRole('button', { name: 'Delete Family bot' }));
 		await waitFor(() => expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(false));
 		await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 		await waitFor(() => expect(notify).toHaveBeenCalledWith('in use', { severity: 'error' }));
+		expect(onChanged).toHaveBeenCalledOnce();
 	});
 });
 
