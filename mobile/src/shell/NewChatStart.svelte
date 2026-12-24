@@ -101,7 +101,7 @@
 				{#each fittingChats as chat (chat.id)}
 					<button type="button" class="start-chat" onclick={() => openSessionFromList(chat.id)}>
 						<span class="start-title">{chatTitle(chat)}</span>
-						<small class="chat-place">{#if needsYou.ids.includes(chat.id)}<span class="chat-waits">Needs you</span>{' · '}{/if}{chatPlace(chat, $projects, now)}</small>
+						<small class="chat-place">{#if needsYou.ids.includes(chat.id)}<span class="chat-waits" class:failed={needsYou.failed.includes(chat.id)}>{needsYou.failed.includes(chat.id) ? 'Failed' : 'Needs you'}</span>{' · '}{/if}{chatPlace(chat, $projects, now)}</small>
 					</button>
 				{/each}
 			</section>

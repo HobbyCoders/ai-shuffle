@@ -57,7 +57,10 @@
 </script>
 
 <div class="snooze" class:phone>
-	<h4><AlarmClock size={14} strokeWidth={1.75} aria-hidden="true" />{heading}</h4>
+	<!-- The phone's sheet is already titled "Snooze chat". -->
+	{#if !phone || count > 1}
+		<h4><AlarmClock size={14} strokeWidth={1.75} aria-hidden="true" />{heading}</h4>
+	{/if}
 	<div class="presets" role="group" aria-label="Quick choices">
 		{#each presets as preset (preset.id)}
 			<button

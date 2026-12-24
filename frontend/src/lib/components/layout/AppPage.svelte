@@ -27,11 +27,11 @@
 	import { needsYou } from '$lib/stores/needs-you.svelte';
 	import { platform } from '$lib/stores/platform.svelte';
 	import { agentActions } from '$lib/stores/agentActions.svelte';
-	import { activeSession, backgroundPermissions } from '$lib/stores/active-session';
+	import { activeSession, backgroundPermissions, streamingSessions } from '$lib/stores/active-session';
 	import { observeSessionRows, proseQuestionDismissals, proseQuestionSessions } from '$lib/stores/session/prose-questions';
 	import { openProseSetAside, waitingProseSessions } from '$lib/stores/session/prose-waits';
 	import { vaultPending } from '$lib/stores/vault';
-	import { needsYouCount as countNeedsYou, isVisibleSidebarSession, openSessionNeeds, sessionNeedsInput, attentionTitle } from './session-card-data';
+	import { needsYouCount as countNeedsYou, deriveStatus, isVisibleSidebarSession, lastWorkFailed, liveProjectKeys, openSessionNeeds, sessionNeedsInput, attentionTitle } from './session-card-data';
 	import { agentNeedsYou } from './sidebar/agent-row';
 	import { chatPreferences } from '$lib/stores/chatPreferences.svelte';
 	import { appMode } from '$lib/stores/sessionMode.svelte';
@@ -40,7 +40,7 @@
 	import { followChatHistory, openSession as handleOpenSession, openSessionFromList, pushNewChatHistory } from '$lib/services/session-navigation';
 	import { followOverlays } from '$lib/navigation/app-history.svelte';
 	import { installOverlayHistory, openSettingsAddress } from '$lib/navigation/overlay-history.svelte';
-	import { appData, sessions, sessionsTagFilter } from '$lib/stores/app-data.svelte';
+	import { appData, clusterCatalogIncomplete, clusterProjects, projectCatalogReady, projects, sessions, sessionsTagFilter } from '$lib/stores/app-data.svelte';
 
 	import { layout, activeView, sidebarCollapsed, sidebarOverlay } from '$lib/stores/layout.svelte';
 	import type { ViewType } from '$lib/stores/layout.svelte';
@@ -669,14 +669,32 @@
 	});
 	const needsYouCount = $derived([...needsYouBySession.values()].reduce((total, count) => total + count, 0));
 	// The phone's app bar, search and new-chat screen show which chats wait while
-	// the drawer is closed. A settled chat stays out, as in the sidebar's lane.
-	const needsYouIds = $derived(
-		[...needsYouBySession.keys()].filter((id) => id === agentChatId || !!$sessions.find((s) => s.id === id)?.is_active).join(' ')
-	);
+	// the drawer is closed. They follow the sidebar's lane (`sidebarGroup`): no
+	// settled or unlisted chat, and a failed one counts.
+	const liveKeys = $derived($projectCatalogReady ? liveProjectKeys($projects, $clusterProjects) : null);
+	const laneChats = $derived($sessions.filter((s) =>
+		s.is_active && s.id !== agentChatId && isVisibleSidebarSession(s, liveKeys, $clusterCatalogIncomplete)));
+	const failedIds = $derived(laneChats.filter((s) => !needsYouBySession.has(s.id) && lastWorkFailed(s) && deriveStatus({
+		remoteRuntimeState: s.is_remote ? s.remote_runtime_state ?? 'unknown' : null,
+		streaming: $streamingSessions.has(s.id) || (s.id === openId && !!$activeSession?.optimisticStreaming),
+		startQueued: !!s.start_queued,
+		optimisticStreaming: s.id === openId && !!$activeSession?.optimisticStreaming,
+		backgroundWork: !!s.has_running_tasks,
+		parked: !!s.parked_task_kind,
+		attention: null,
+		isActive: true,
+		failed: true
+	}) === 'failed').map((s) => s.id).join(' '));
+	const waitingIds = $derived([
+		...(agentNeeds && agentChatId ? [agentChatId] : []),
+		...laneChats.filter((s) => needsYouBySession.has(s.id)).map((s) => s.id)
+	].join(' '));
 	$effect(() => {
-		needsYou.ids = needsYouIds ? needsYouIds.split(' ') : [];
+		const failed = failedIds ? failedIds.split(' ') : [];
+		needsYou.failed = failed;
+		needsYou.ids = [...(waitingIds ? waitingIds.split(' ') : []), ...failed];
 	});
-	$effect(() => () => { needsYou.ids = []; });
+	$effect(() => () => { needsYou.ids = []; needsYou.failed = []; });
 </script>
 
 <svelte:head>

@@ -24,7 +24,7 @@ vi.mock('$lib/stores/active-session', async () => {
 vi.mock('$lib/stores/app-data.svelte', async () => {
  const { writable } = await import('svelte/store');
  return {
-  profiles: writable([]), projects: writable([]), sessions: writable([]), sessionsTagFilter: writable(null),
+  profiles: writable([]), projects: writable([]), sessions: writable([]), sessionsTagFilter: writable(null), clusterProjects: writable([]), projectCatalogReady: writable(false), clusterCatalogIncomplete: writable(false),
   appData: { current: { profiles: [], profilesLoaded: true, sessions: [] }, loadProfiles: mocks.load, loadSessions: mocks.load,
    loadProjects: mocks.load, loadClusterProjects: mocks.load, loadApiUserSessions: mocks.load },
  };
@@ -57,7 +57,7 @@ import { activeView, layout, sidebarCollapsed, sidebarOverlay } from '$lib/store
 import { activeSession } from '$lib/stores/active-session';
 import { isAdmin } from '$lib/stores/auth.svelte';
 import { sessions as sessionList } from '$lib/stores/app-data.svelte';
-import { backgroundPermissions } from '$lib/stores/active-session';
+import { backgroundPermissions, streamingSessions } from '$lib/stores/active-session';
 const active = activeSession as unknown as Writable<{ sessionId: string | null; draft: string; project: null }>;
 const admin = isAdmin as unknown as Writable<boolean>;
 const views = activeView as unknown as Writable<ActiveView | null>;
@@ -278,8 +278,9 @@ describe('AppPage initial landing', () => {
 describe('AppPage tab title', () => {
  const list = sessionList as unknown as Writable<unknown[]>;
  const attention = backgroundPermissions as unknown as Writable<Map<string, { count: number; kind: string }>>;
+ const streaming = streamingSessions as unknown as Writable<Map<string, unknown>>;
  const asked = [{ id: 'u1', role: 'user', content: 'Deploy it' }, { id: 'a1', role: 'assistant', type: 'text', content: 'Staging too, or prod only?' }];
- afterEach(() => { list.set([]); attention.set(new Map()); _resetProseQuestions(); });
+ afterEach(() => { list.set([]); attention.set(new Map()); streaming.set(new Map()); _resetProseQuestions(); });
 
  it('drops a remembered prose question when a list refresh shows a later user message (#2249)', async () => {
   const rev = (seq: number) => ({ last_user_message_seq: seq, last_user_message_epoch: 'evt-1' });
@@ -309,6 +310,20 @@ describe('AppPage tab title', () => {
   expect(needsYouElsewhere('asks')).toEqual([]);
   attention.set(new Map());
   await waitFor(() => expect(needsYou.ids).toEqual([]));
+ });
+
+ it('names a failed chat with the waiting ones, as the sidebar lane does, and leaves the title to prompts', async () => {
+  const row = (id: string, more: object = {}) => ({ id, status: 'active', is_active: true, ...more });
+  list.set([row('failed', { last_turn_failed: true }), row('asks'), row('retrying', { last_turn_failed: true }),
+   row('settled', { last_turn_failed: true, is_active: false }), row('hidden', { last_turn_failed: true, hidden: true })]);
+  attention.set(new Map([['asks', { count: 1, kind: 'question' }]]));
+  streaming.set(new Map([['retrying', {}]]));
+  await boot();
+  await waitFor(() => expect(needsYou.ids).toEqual(['asks', 'failed']));
+  expect(needsYou.failed).toEqual(['failed']);
+  expect(document.title).toBe('(1) AI Shuffle');
+  streaming.set(new Map());
+  await waitFor(() => expect(needsYou.failed).toEqual(['failed', 'retrying']));
  });
 
  it('counts the agent once while its row says Needs you, whatever waits there', async () => {

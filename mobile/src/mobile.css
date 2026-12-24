@@ -343,6 +343,13 @@ html:root[data-platform='mobile'] .tiptap-editor {
 
 html:root[data-platform='mobile'] .top-row .top-arrow { opacity: 1;
 }
+/* The column headings are hidden here, so the first row is the top of its card. */
+html:root[data-platform='mobile'] .prov-head + .prov-row { padding-top: 0; border-top: 0; }
+html:root[data-platform='mobile'] .prov-row:last-child { padding-bottom: 0; }
+@media (max-width: 360px) {
+	html:root[data-platform='mobile'] .metrics > .metric { padding: 14px; }
+	html:root[data-platform='mobile'] .metrics .bignum { font-size: 22px; }
+}
 
 /* ── frontend/src/lib/components/git/ChangedFilesPanel.svelte ──────────────── */
 
@@ -804,6 +811,8 @@ html:root[data-platform='mobile'] .chat-waits::before {
 	background: var(--warning);
 	rotate: 45deg;
 }
+html:root[data-platform='mobile'] .chat-waits.failed { color: var(--destructive); }
+html:root[data-platform='mobile'] .chat-waits.failed::before { background: var(--destructive); }
 @media (prefers-reduced-motion: reduce) {
 	html:root[data-platform='mobile'] .new-chat-start section { animation: none; }
 }

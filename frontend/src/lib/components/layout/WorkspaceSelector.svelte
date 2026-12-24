@@ -296,7 +296,7 @@
 				entityType="projects"
 				selectedId={selectedId}
 				onSelect={handleSelect}
-				label={selectedId ? 'Switch project' : 'Add a project'}
+				label={sheetMode ? undefined : selectedId ? 'Switch project' : 'Add a project'}
 				addLabel="Add Project"
 				onAdd={openAddModal}
 				emptyMessage="No projects yet"

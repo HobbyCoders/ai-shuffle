@@ -48,6 +48,7 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	needsYou.ids = [];
+	needsYou.failed = [];
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 });
@@ -75,6 +76,13 @@ describe('NewChatStart', () => {
 		expect(texts('.start-title')).toEqual(['Chat 4', 'Chat 2', 'Chat 1']);
 		await fireEvent.click(screen.getByText('Chat 1'));
 		expect(calls.open).toHaveBeenCalledWith('1');
+	});
+
+	it('says a waiting chat failed when that is why it waits', async () => {
+		needsYou.ids = ['4', '2'];
+		needsYou.failed = ['2'];
+		await start();
+		expect(texts('.chat-waits')).toEqual(['Needs you', 'Failed']);
 	});
 
 	it('drops whole rows when there is little room, chats before projects', async () => {

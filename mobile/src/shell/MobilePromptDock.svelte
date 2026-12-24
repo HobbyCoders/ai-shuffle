@@ -717,7 +717,11 @@
 	:global(.input-slot:has(.ProseMirror-focused)) .prompt .q-foot { display: none; }
 	/* An input the headline could not say whole stays in view, two lines high. */
 	:global(.input-slot:has(.ProseMirror-focused)) .prompt { --cmd-lines: 2; }
-	@media (max-height: 720px) { .prompt { --cmd-lines: 3; } }
+	@media (max-height: 720px) {
+		.prompt { --cmd-lines: 3; }
+		.prompt:has(.q-form) { max-height: 64dvh; }
+		.q-form { margin-top: 4px; }
+	}
 
 	@media (prefers-reduced-motion: reduce) {
 		.prompt { animation: none; }

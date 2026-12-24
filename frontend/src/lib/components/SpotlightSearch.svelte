@@ -259,7 +259,7 @@
         <span class="grow">
          <span class="search-title">{item.label}</span>
          {#if item.session}
-          <small class="chat-place">{#if needsYou.ids.includes(item.id)}<span class="chat-waits">Needs you</span>{' · '}{/if}{chatPlace(item.session, $projects, openedAt)}</small>
+          <small class="chat-place">{#if needsYou.ids.includes(item.id)}<span class="chat-waits" class:failed={needsYou.failed.includes(item.id)}>{needsYou.failed.includes(item.id) ? 'Failed' : 'Needs you'}</span>{' · '}{/if}{chatPlace(item.session, $projects, openedAt)}</small>
          {/if}
          {#if item.description}<small class="search-snippet">{item.description}</small>{/if}
         </span>

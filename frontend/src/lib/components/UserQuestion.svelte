@@ -315,7 +315,9 @@
 	.touch .selection-hint, .touch .picker-hint { margin: -0.25rem 0 0.625rem; font-size: 0.75rem; }
 	.touch .choices label { flex-basis: 100%; gap: 0.625rem; min-height: 52px; padding: 0.625rem 0.875rem; font-size: 0.875rem; line-height: 1.35; background: var(--card); }
 	.touch .choices label:hover, .touch .choices label.selected { background: var(--muted); }
-	.touch .choices input { width: 18px; height: 18px; margin-top: 1px; }
+	/* The app's theme, not the system's: an unlit dark radio is a white disc that reads as chosen. */
+	.touch .choices input { width: 18px; height: 18px; margin-top: 1px; color-scheme: light; }
+	:global(.dark) .touch .choices input { color-scheme: dark; }
 	.touch .choices small { font-size: 0.75rem; }
 	.touch .answer-row { margin-top: 0.75rem; }
 	.touch .written-answer label { margin-bottom: 6px; font-size: 0.75rem; }
@@ -328,6 +330,16 @@
 	.touch .skip { gap: 6px; min-height: 44px; padding: 0 2px; font-size: 0.8125rem; }
 	.touch-actions .submit-btn { min-height: 44px; padding: 0 1rem; font-size: 0.875rem; }
 	.touch .picker-actions { bottom: 0; margin-bottom: 0; padding-bottom: 0; }
+	/* A short phone: closer rows, so the written answer shows above the pinned buttons. */
+	@media (max-height: 720px) {
+		.touch h3 { margin-bottom: 0.375rem; }
+		.touch .question-tabs { margin-bottom: 0.25rem; }
+		.touch .choices { gap: 0.375rem; }
+		.touch .choices label { min-height: 44px; padding: 0.3125rem 0.75rem; }
+		.touch .choices small { margin-top: 0; }
+		.touch .answer-row { margin-top: 0.5rem; }
+		.touch .written-answer label { margin-bottom: 3px; }
+	}
 	/* A small phone: keep Skip and Send on one row rather than stacking them. */
 	@media (max-width: 360px) {
 		.touch-actions { gap: 0.25rem 0.5rem; }

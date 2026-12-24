@@ -2269,7 +2269,8 @@
 	.sect-row > .sect { position: static; }
 	.sect-row > .sect-act { position: absolute; right: 28px; bottom: 1px; width: 28px; height: 28px; border-radius: var(--radius-control); }
 	/* 44px headers, and the space the lanes gain comes out of what is between them. */
-	.phone .sect { min-height: 44px; padding: 6px 8px 0 12px; }
+	/* The label sits low, where the fade would let rows show through it. */
+	.phone .sect { min-height: 44px; padding: 6px 8px 0 12px; background: var(--sidebar); }
 	.phone .sect:not(:first-child), .phone .sect-row:not(:first-child) { margin-top: 4px; }
 	.phone .sect-row > .sect { margin-top: 0; border-top: 0; }
 	.phone .sect-row > .sect-act { bottom: 0; width: 44px; height: 44px; padding-top: 6px; }

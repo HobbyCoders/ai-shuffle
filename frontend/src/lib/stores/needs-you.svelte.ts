@@ -1,10 +1,11 @@
 /**
- * The chats waiting on the reader right now, by session id: the ones the tab
- * title counts (`needsYouCount`), in the order the reader's list has them.
+ * The chats in the drawer's "Needs you" lane, by session id: the ones waiting on
+ * the reader, then the ones whose work failed (also in `failed`). The tab title
+ * counts prompts only, so it can say less.
  * AppPage works it out and writes it; the phone's app bar, search and new-chat
  * screen read it, because the drawer that lists them is usually closed there.
  */
-export const needsYou = $state<{ ids: readonly string[] }>({ ids: [] });
+export const needsYou = $state<{ ids: readonly string[]; failed: readonly string[] }>({ ids: [], failed: [] });
 
 /** The waiting chats other than the one on screen. */
 export function needsYouElsewhere(openId: string | null | undefined): readonly string[] {
