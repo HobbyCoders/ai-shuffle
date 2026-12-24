@@ -166,8 +166,11 @@ await runJourney({
 		},
 		{
 			name: 'send-now-stop',
-			setup: openToolChat,
-			async act({ page, mark, variant, log }) {
+			async setup(ctx) {
+				ctx.state = {};
+				await openToolChat(ctx);
+			},
+			async act({ page, mark, variant, log, state }) {
 				await mark('send the first');
 				await startLongCommand(page, variant);
 				const text = `instead tok-${uniq()}`;
@@ -181,14 +184,16 @@ await runJourney({
 				await page.waitForTimeout(1500); // a late second verdict would land here
 				const peak = await seen();
 				expect(peak.max === 1, `the message showed ${peak.max} times at once (at ${peak.at}ms)`);
-				const outcome = async () => {
+				state.outcome = async () => {
 					const shown = await countText(page, text);
 					expect(shown === 1, `the message shows once (${shown})`);
 					return (await page.locator('[data-not-sent="true"]').filter({ hasText: text }).count()) ? 'not sent' : 'read';
 				};
-				const live = await outcome();
-				log(`the message was ${live}`);
-				await mark('reload');
+				state.live = await state.outcome();
+				log(`the message was ${state.live}`);
+			},
+			// Not recorded: a reload replaces the page.
+			async verify({ page, state: { outcome, live } }) {
 				await page.reload();
 				await waitChat(page, { surface: 'active', streaming: 'false', messagesAtLeast: 2 });
 				expect((await outcome()) === live, `a reload still says ${live}`);

@@ -88,7 +88,7 @@ Other devices watching the same session receive the same control frames. Content
 | `load_session` | Load/switch to a session and receive its history | `session_id` |
 | `watch_session` | Follow a session without loading its history. The server answers with one `sync` `queue_updated` frame for it (see Message Queue below); send it again to retry when that frame says `queue_status: "unavailable"` | `session_id` |
 | `close_session` | Stop following the current session; replies `session_closed` (with a null `session_id` when none was selected) | — |
-| `stop` | Stop the current turn, its background work and queued messages. A `turn_id` for a turn parked on background work stops that work; one for a turn that has ended and left nothing running replies `stop_result` | `session_id`, `turn_id` (optional) |
+| `stop` | Stop the current turn, its background work and queued messages. A queued message the agent has already read stays in the chat as read; the others are kept as not sent. A `turn_id` for a turn parked on background work stops that work; one for a turn that has ended and left nothing running replies `stop_result` | `session_id`, `turn_id` (optional) |
 | `permission_response` | Approve, deny or defer a tool use | `request_id`, `session_id`, `decision`, `remember`, `pattern` |
 | `get_pending_permissions` | List open and deferred permission requests for the current session | — |
 | `requeue_deferred_permissions` | Send deferred permission requests again as new `permission_request` frames | `session_id` |
