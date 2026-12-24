@@ -53,7 +53,7 @@ The address depends on how you opened AI Shuffle, and Google sends you back to t
 3. Choose **Create** and copy the **Client ID** and **Client Secret**.
 4. Back in **Google app setup (administrator)**, paste both and choose **Save Google app settings**.
 
-You only do this once: your paired workers use the same client. Whoever runs the server can set these with the `SHUFFLE_GOOGLE_CLIENT_ID`, `SHUFFLE_GOOGLE_CLIENT_SECRET` and `SHUFFLE_GOOGLE_REDIRECT_URI` environment variables instead.
+You only do this once: your paired workers use the same client, and an account you connect works on all of them. Whoever runs the server can set these with the `SHUFFLE_GOOGLE_CLIENT_ID`, `SHUFFLE_GOOGLE_CLIENT_SECRET` and `SHUFFLE_GOOGLE_REDIRECT_URI` environment variables instead.
 
 ### 5. Connect your account
 
@@ -81,7 +81,7 @@ You can also enter a client ID, client secret and refresh token yourself under *
 
 ## What your agent can do
 
-While Gmail is on, every chat can use it. See [How AI actions work](/docs/connectors#how-ai-actions-work).
+While Gmail is on, every chat can use it. See [How AI actions work](/docs/connectors#how-ai-actions-work). With more than one account connected, tell your agent which one to use; it has to pick one before it can read or send.
 
 - **Write:** send, reply in the same thread and save drafts. Email is sent as plain text.
 - **Read:** search with Gmail search terms such as `from:alice is:unread newer_than:7d`, and read whole messages, including ones sent only as HTML. Attachments are not read.

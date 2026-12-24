@@ -614,6 +614,10 @@ class TestLifecycle:
 
     def test_restart(self, owner, fake_manager):
         cid = create(owner, name="Hook")["id"]
+        assert owner.post(f"{BASE}/{cid}/restart").status_code == 409  # off: nothing to restart
+        assert fake_manager.calls == []
+        owner.post(f"{BASE}/{cid}/activate")
+        fake_manager.calls.clear()
         response = owner.post(f"{BASE}/{cid}/restart")
         assert response.status_code == 200
         assert response.json()["id"] == cid and response.json()["applies_on"] is None

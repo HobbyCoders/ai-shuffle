@@ -43,8 +43,44 @@ def _err(message: str, **extra: Any) -> Dict[str, Any]:
 # Call-time resolution: session_id + connector_type -> running instance + ctx
 # ---------------------------------------------------------------------------
 
+def _pick_connection(
+    running: List[Tuple[str, Any]], connector_type: str, wanted: str
+) -> Tuple[Optional[str], Optional[Any], Optional[Dict[str, Any]]]:
+    """``(connector_id, instance, error)`` among the running connections of a type.
+
+    Two mailboxes are never told apart by which one started first: with several
+    and no usable ``wanted``, the caller is told what there is to choose from:
+    id, name, and the email address a Google sign-in saved. A connection set up
+    by hand has none (its client runs in the plugin's own process).
+    """
+    from app.db import database as _db
+
+    if len(running) == 1 and not wanted:
+        return (*running[0], None)
+    names: Dict[str, Dict[str, str]] = {}
+    for cid, instance in running:
+        row = _db.get_connector(cid) or {}
+        email = str((getattr(instance, "config", None) or {}).get("email_address") or "")
+        names[cid] = {"id": cid, "name": str(row.get("name") or ""), **({"email": email} if email else {})}
+    matches = [c for c in running
+               if wanted.lower() in {value.lower() for value in names[c[0]].values() if value}]
+    if wanted and len(matches) == 1:
+        return (*matches[0], None)
+    problem = (f"No single {connector_type} connection matches {wanted!r}." if wanted
+               else f"More than one {connector_type} connection is running.")
+    return None, None, _err(f"{problem} Pass the id of one as account.", accounts=list(names.values()))
+
+
+def _withhold_accounts(error: Dict[str, Any], work_actions: Optional[frozenset]) -> Dict[str, Any]:
+    """A work run that may not read the mailbox's identity is not told it by an error."""
+    if (work_actions is None or "get_profile" in work_actions
+            or "accounts" not in json.loads(error["content"][0]["text"])):
+        return error
+    return _err("This duty has to name the connection to use as account; it may not list them.")
+
+
 async def _resolve_gateway(
-    session_id: Optional[str], connector_type: str, allow_global: bool = False
+    session_id: Optional[str], connector_type: str, allow_global: bool = False, account: str = "",
 ) -> Tuple[Optional[Any], Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
     """Resolve ``(instance, context, error_envelope)`` for a gateway call.
 
@@ -54,8 +90,9 @@ async def _resolve_gateway(
 
     ``allow_global`` is set for non-messaging connectors (Home Assistant,
     Gmail, ...): when the session has no link to a connector of this type, the
-    first running instance of the type is used with no bound channel — the
-    same reach their legacy globally-registered tools had.
+    running instance of the type is used with no bound channel — the same
+    reach their legacy globally-registered tools had. ``account`` says which
+    one when there are several (``_pick_connection``).
     """
     if not session_id:
         return None, None, _err("No session context — connector tools require an active session.")
@@ -96,7 +133,10 @@ async def _resolve_gateway(
             return None, None, _err(
                 f"No {connector_type} connector is running on this device."
             )
-        connector_id, instance = running[0]
+        connector_id, instance, error = await asyncio.to_thread(
+            _pick_connection, running, connector_type, account)
+        if error:
+            return None, None, error
         context = {
             "session_id": session_id,
             "connector_id": connector_id,
@@ -261,6 +301,10 @@ def _build_pair_for_type(
     invoke_tool_name = f"{connector_type}_invoke"
 
     tool_kwargs = {"annotations": annotations} if annotations is not None else {}
+    account_property = {"account": {
+        "type": "string",
+        "description": "Which connection, by id, name or saved email address. Only needed when several are connected.",
+    }} if allow_global else {}
 
     @tool(
         actions_tool_name,
@@ -279,6 +323,7 @@ def _build_pair_for_type(
                     "type": "boolean",
                     "description": "Include full definitions of unavailable actions too.",
                 },
+                **account_property,
             },
             "required": [],
         },
@@ -288,9 +333,10 @@ def _build_pair_for_type(
         work_actions, err = await _work_run_gate(session_id, connector_type)
         if err:
             return err
-        instance, context, err = await _resolve_gateway(session_id, connector_type, allow_global)
+        instance, context, err = await _resolve_gateway(
+            session_id, connector_type, allow_global, str(args.get("account") or "").strip())
         if err:
-            return err
+            return _withhold_accounts(err, work_actions)
         try:
             availability = await instance.get_action_availability(context)
         except Exception as e:
@@ -337,6 +383,7 @@ def _build_pair_for_type(
             "properties": {
                 "action": {"type": "string", "description": "Action id from the catalog."},
                 "params": {"type": "object", "description": "Parameters per the action's input_schema."},
+                **account_property,
             },
             "required": ["action"],
         },
@@ -363,9 +410,10 @@ def _build_pair_for_type(
                 f"Allowed by this duty: {allowed}. Describe anything else in the outcome."
             )
 
-        instance, context, err = await _resolve_gateway(session_id, connector_type, allow_global)
+        instance, context, err = await _resolve_gateway(
+            session_id, connector_type, allow_global, str(args.get("account") or "").strip())
         if err:
-            return err
+            return _withhold_accounts(err, work_actions)
 
         action_def = next((a for a in instance.ACTIONS if a.id == action_id), None)
         if action_def is None:

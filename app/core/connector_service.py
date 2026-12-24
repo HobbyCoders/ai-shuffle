@@ -190,7 +190,8 @@ def mask_config(config: Dict, connector_type: str) -> Dict:
 def runs_here(connector: Dict[str, Any]) -> bool:
     """Whether THIS worker runs *connector*'s live client: the one rule every route uses (#1382).
 
-    On a worker network the owner device runs it (``ownership.decide_connector``):
+    On a worker network the owner device runs it, and every worker runs a
+    tools-only account such as Gmail (``ownership.decide_connector``):
     an unowned row is claimed only by the worker ``claim`` lets through. With
     no network, the install-runner rule: two installs can share one Postgres,
     so only the install pinned in ``runner_id`` (or the one that wins the

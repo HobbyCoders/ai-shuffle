@@ -142,6 +142,18 @@ def _bundled_source(filename: str) -> bytes:
     return _read_package_file(_SOURCE_DIR / filename)
 
 
+def _start_waiting(kind: str) -> None:
+    """Start the connections that synced here before their plugin was usable."""
+    from app.db import database
+    from app.network.startup import request_connector_reconcile
+    try:
+        ids = [c["id"] for c in database.get_all_connectors() if c["type"] == kind and c["is_active"]]
+        if ids:
+            request_connector_reconcile(ids)
+    except Exception:  # noqa: BLE001 - the plugin is installed; a restart starts them too
+        logger.warning("Could not start waiting %s connections", kind, exc_info=True)
+
+
 def install(kind: str, scope: str = "user", enabled: bool = True) -> PluginInfo:
     """Install or update a connector runtime. ``enabled`` applies to a first
     install only; an update keeps the state the owner left it in."""
@@ -192,6 +204,7 @@ def install(kind: str, scope: str = "user", enabled: bool = True) -> PluginInfo:
                             "spec": CATALOG["packages"][kind], "previous": previous,
                             "enabled": old.get("enabled", True) if old else bool(enabled),
                             "installed_at": (old or {}).get("installed_at", datetime.now(timezone.utc).isoformat())})
+    _start_waiting(kind)
     return info(kind)
 
 
@@ -205,6 +218,8 @@ def set_enabled(kind: str, enabled: bool) -> bool:
         else:
             _verify(root() / kind / state["release"], kind, state["spec"])
         _publish(kind, {**state, "enabled": enabled})
+    if enabled:
+        _start_waiting(kind)
     return True
 
 

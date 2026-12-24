@@ -524,7 +524,7 @@ async def test_gateway_revalidates_the_work_grant_on_every_call(
     sid = event["session_id"]
     fake = _FakeGmail(GMAIL_IDS)
 
-    async def resolve(session_id: Any, connector_type: Any, allow_global: Any) -> Any:
+    async def resolve(session_id: Any, connector_type: Any, allow_global: Any, account: Any = "") -> Any:
         return fake, {"bound_chat_id": ""}, None
 
     monkeypatch.setattr(gateway, "_resolve_gateway", resolve)
@@ -687,7 +687,7 @@ async def test_real_option_builder_gives_a_work_turn_exactly_its_ceiling(
     # The pair it is offered lists create_draft and nothing else.
     fake = _FakeGmail(GMAIL_IDS)
 
-    async def resolve(session_id: Any, connector_type: Any, allow_global: Any) -> Any:
+    async def resolve(session_id: Any, connector_type: Any, allow_global: Any, account: Any = "") -> Any:
         return fake, {"bound_chat_id": ""}, None
 
     monkeypatch.setattr(gateway, "_resolve_gateway", resolve)
@@ -1164,7 +1164,7 @@ async def test_a_replicated_reserved_id_is_an_ordinary_chat(
     assert modes.work_run_mail_actions(reserved) is None
     fake = _FakeGmail(GMAIL_IDS)
 
-    async def resolve(session_id: Any, connector_type: Any, allow_global: Any) -> Any:
+    async def resolve(session_id: Any, connector_type: Any, allow_global: Any, account: Any = "") -> Any:
         return fake, {"bound_chat_id": ""}, None
 
     monkeypatch.setattr(gateway, "_resolve_gateway", resolve)
@@ -1479,7 +1479,7 @@ async def test_gmail_invoke_is_filtered_by_action_for_work_runs(
     watch, event, meta = make_work(admitted, capabilities)
     fake = _FakeGmail(GMAIL_IDS)
 
-    async def resolve(session_id: Any, connector_type: Any, allow_global: Any) -> Any:
+    async def resolve(session_id: Any, connector_type: Any, allow_global: Any, account: Any = "") -> Any:
         return fake, {"bound_chat_id": ""}, None
 
     monkeypatch.setattr(gateway, "_resolve_gateway", resolve)

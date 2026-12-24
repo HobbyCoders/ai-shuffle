@@ -14,6 +14,10 @@ the move right after ``assign``, and on every other worker when the synced
 record is applied (``app/network/startup.py``). The worker that lost it
 disconnects, the new owner connects.
 
+The exception is a connector that is only a signed-in account for agent tools
+(``EVERY_WORKER_TYPES``): every worker runs its own client from the synced
+login. What must happen once (watching an inbox) stays with the owner.
+
 Outside a network (a worker that never joined one) these helpers fall back
 to the legacy install-affinity rules the callers already had.
 """
@@ -28,6 +32,9 @@ from app.network import engine
 logger = logging.getLogger(__name__)
 
 OWNED_TABLES = {"automations", "connectors"}
+# Nothing arrives through these: a client only answers agent tool calls, over
+# the internet, with a login that several clients may use at once.
+EVERY_WORKER_TYPES = frozenset({"gmail", "plaid"})
 
 
 def enrolled() -> bool:
@@ -171,4 +178,11 @@ def decide_connector(row: Mapping[str, Any]) -> Optional[str]:
         return "start"
     if owner is None:
         return "claim"
-    return "skip"
+    return "start" if (row or {}).get("type") in EVERY_WORKER_TYPES else "skip"
+
+
+def runs_for_tools_only(row: Mapping[str, Any]) -> bool:
+    """True when this worker runs a connector another worker owns: tools, no inbox watching."""
+    owner = owner_of(row)
+    return bool(enrolled() and owner and owner != my_device_id()
+                and row.get("type") in EVERY_WORKER_TYPES)
