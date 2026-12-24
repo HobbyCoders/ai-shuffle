@@ -520,10 +520,44 @@ async def test_boot_settles_orphan_completed_when_every_worker_finished(
     await _restart(sid)
     for wid in wids.values():
         await _finish_resumed_worker(sid, wid, tmp_path)
-    assert await startup_reconcile._settle_orphaned_swarms() == 1
+    assert await startup_reconcile._settle_orphaned_swarms() == (1, [])
     snapshot = (await swarm.snapshots(sid))[0]
     assert snapshot["status"] == "completed"
     assert {t["status"] for t in snapshot["tasks"]} == {"completed"}
+
+
+@pytest.mark.asyncio
+async def test_boot_reads_only_workflows_killed_since_the_last_sweep_or_left_open(
+        agents: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from app.db import background_tasks
+    sid = "orphan-later-boot"
+    await _start_blocked_swarm(agents, monkeypatch, sid)
+    await _restart(sid, hydrate=False)
+    original = background_tasks.get_background_task
+    def unreadable(task_id: str, session_id: str) -> dict | None:
+        if not task_id.startswith("swarm_"):
+            raise RuntimeError("database unavailable")
+        return original(task_id, session_id)
+    monkeypatch.setattr(background_tasks, "get_background_task", unreadable)
+    # Its outcome cannot be read yet, so this boot has to leave it open.
+    assert await swarm.settle_orphans_at_boot() == (0, [sid])
+    monkeypatch.setattr(background_tasks, "get_background_task", original)
+
+    later = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(sep=" ")
+    reads = []
+    read = swarm.snapshots
+    async def counted(session_id: str) -> list[dict]:
+        reads.append(session_id)
+        return await read(session_id)
+    monkeypatch.setattr(swarm, "snapshots", counted)
+    # Killed before the last sweep: only the remembered open one is read again.
+    assert await swarm.settle_orphans_at_boot(since=later) == (0, [])
+    assert reads == []
+    assert await swarm.settle_orphans_at_boot(since=later, unsettled=(sid,)) == (1, [])
+    assert reads == [sid]
+    assert (await read(sid))[0]["status"] == "interrupted"
 
 
 @pytest.mark.asyncio

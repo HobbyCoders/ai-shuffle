@@ -429,7 +429,7 @@ def list_stale_nonterminal_background_tasks(
 
 
 def list_sessions_with_killed_swarms(
-    session_id: Optional[str] = None, limit: int = 200,
+    session_id: Optional[str] = None, limit: int = 200, since: Optional[str] = None,
 ) -> List[str]:
     """Sessions holding a killed Swarm workflow row of THIS install, newest first.
 
@@ -439,12 +439,16 @@ def list_sessions_with_killed_swarms(
     ``running`` when something else ended that row: a restart reap, the stale
     sweep or a stop, all of which write ``killed``. Instance-scoped: another
     install's workflow is that install's to settle. Pass ``session_id`` to ask
-    about one session. Read-only and bounded.
+    about one session, ``since`` (a timestamp) for rows written after it.
+    Read-only and bounded.
     """
     scope = " AND session_id = %s" if session_id else ""
     params: tuple = (settings.effective_instance_id, "swarm_%")
     if session_id:
         params += (session_id,)
+    if since:
+        scope += " AND (updated_at IS NULL OR updated_at >= %s)"
+        params += (since,)
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute(

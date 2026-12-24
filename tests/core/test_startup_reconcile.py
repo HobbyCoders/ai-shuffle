@@ -15,6 +15,7 @@ Covers:
 import asyncio
 import json
 import uuid
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -553,6 +554,56 @@ async def test_boot_leaves_a_clean_pending_set_alone(mock_db, test_db):
     assert len(rows) == 2
 
 
+async def test_a_later_boot_reads_only_sessions_with_newly_ended_tasks(mock_db, test_db, monkeypatch):
+    """The event logs a finished sweep checked are not read again, while a
+    completion lost since then is still repaired before the app serves."""
+    from app.core import pending_reconcile, startup_reconcile as sr, swarm
+
+    read = []
+    real = pending_reconcile._subagent_event_rows
+    monkeypatch.setattr(pending_reconcile, "_subagent_event_rows",
+                        lambda fluid_id: read.append(fluid_id) or real(fluid_id))
+    first = _make_session(test_db)
+    _seed_orphan_pending(test_db, first, "ses_first")
+    assert (await reconcile_from_durable_truth())["engine_pending_repaired"] == 1
+    assert read == ["ses_first"]
+
+    # Older than the overlap between two sweeps.
+    test_db.execute("UPDATE background_tasks SET updated_at = '2026-01-01 00:00:00'")
+    test_db.commit()
+    read.clear()
+    assert (await reconcile_from_durable_truth())["engine_pending_repaired"] == 0
+    assert read == []
+
+    second = _make_session(test_db)
+    test_db.execute("UPDATE background_tasks SET task_id = 'old'")
+    _seed_orphan_pending(test_db, second, "ses_second")
+    assert (await reconcile_from_durable_truth())["engine_pending_repaired"] == 1
+    assert read == ["ses_second"]
+
+    # A failed Swarm sweep is not recorded, so the next boot checks everything.
+    monkeypatch.setattr(swarm, "settle_orphans_at_boot", AsyncMock(side_effect=RuntimeError("db")))
+    saved = sr._load_history_sweep()
+    await reconcile_from_durable_truth()
+    assert sr._load_history_sweep() == saved
+
+
+@pytest.mark.parametrize("stored", [None, "", "not json", "[]", '{"through": 5, "unsettled": []}',
+                                    '{"through": "2999-01-01T00:00:00+00:00", "unsettled": ["a"]}'])
+def test_an_unusable_sweep_record_means_check_everything(mock_db, monkeypatch, stored):
+    from app.core import startup_reconcile as sr
+
+    monkeypatch.setattr(database, "get_system_setting", lambda key: stored)
+    assert sr._load_history_sweep() == (None, ())
+
+
+def test_the_sweep_record_stays_on_this_worker():
+    from app.core import startup_reconcile as sr
+    from app.network.policy import is_shared_setting_key
+
+    assert not is_shared_setting_key(sr._sweep_key())
+
+
 # =============================================================================
 # #1711 part 3: an install awaiting approval still claims and runs turns, so
 # its boot still stops the processes its own previous run left behind. Every
@@ -578,9 +629,9 @@ async def test_reconcile_at_boot_gates_shared_state_on_approval(monkeypatch, app
     ran = []
 
     def _branch(name):
-        async def _async_stub():
+        async def _async_stub(*args):
             ran.append(name)
-            return 1
+            return (1, []) if name == "_settle_orphaned_swarms" else 1
 
         def _sync_stub(*, stop=None):
             ran.append(name)

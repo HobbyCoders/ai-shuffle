@@ -547,12 +547,16 @@ async def settle_orphans(
         return settled
 
 
-async def settle_orphans_at_boot(limit: int = 200) -> int:
+async def settle_orphans_at_boot(
+    limit: int = 200, *, since: str | None = None, unsettled: tuple[str, ...] = (),
+) -> tuple[int, list[str]]:
     """Boot arm of :func:`settle_orphans` for every session a restart hit.
 
     Sessions settle independently under their own lock, so a few run at once:
-    reading a long session's snapshots cold took up to a second and a half,
-    and these sessions are read again on every boot.
+    reading a long session's snapshots cold took up to a second and a half.
+    With ``since`` only sessions whose workflow row was killed after it are
+    read, plus the ``unsettled`` ones an earlier boot had to leave. Returns
+    the workflows settled and the sessions still unsettled now.
     """
     from app.db.background_tasks import list_sessions_with_killed_swarms
 
@@ -566,8 +570,10 @@ async def settle_orphans_at_boot(limit: int = 200) -> int:
                 logger.warning("Swarm: orphan settlement failed for %s", session_id, exc_info=True)
                 return 0
 
-    sessions = await asyncio.to_thread(list_sessions_with_killed_swarms, None, limit)
-    return sum(await asyncio.gather(*(settle(s) for s in sessions)))
+    listed = await asyncio.to_thread(list_sessions_with_killed_swarms, None, limit, since)
+    sessions = list(dict.fromkeys([*unsettled, *listed]))
+    settled = sum(await asyncio.gather(*(settle(s) for s in sessions)))
+    return settled, [s for s in sessions if s not in _orphan_free]
 
 
 async def record_worker_completion(session_id: str, worker_id: str) -> list[dict]:

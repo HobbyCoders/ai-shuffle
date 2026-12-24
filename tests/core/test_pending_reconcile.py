@@ -278,10 +278,36 @@ def test_boot_sweep_visits_this_installs_history_including_legacy_archived(mock_
         ],
     )
     test_db.commit()
+    for session_id in ("open", "gone", "noeng", "theirs"):
+        _task_row(session_id, "ended", "completed")
 
-    assert pending_reconcile.list_sessions_for_pending_repair() == [
-        ("open", "ses_open"), ("gone", "ses_gone")
+    assert sorted(pending_reconcile.list_sessions_for_pending_repair()) == [
+        ("gone", "ses_gone"), ("open", "ses_open")
     ]
+
+
+def test_boot_sweep_reads_only_logs_a_repair_could_change(mock_db, test_db):
+    for name in ("no_task", "still_running", "ended_before", "ended_after"):
+        test_db.execute(
+            "INSERT INTO sessions (id, sdk_session_id, instance_id, status) VALUES (?, ?, ?, 'active')",
+            (name, "ses_" + name, settings.effective_instance_id),
+        )
+    test_db.commit()
+    _task_row("still_running", "t", "running")
+    _task_row("ended_before", "t", "completed")
+    _task_row("ended_after", "t", "error")
+    test_db.execute("UPDATE background_tasks SET updated_at = '2026-01-01 00:00:00' "
+                    "WHERE session_id = 'ended_before'")
+    test_db.execute("UPDATE background_tasks SET updated_at = '2026-01-03 00:00:00' "
+                    "WHERE session_id = 'ended_after'")
+    test_db.commit()
+
+    # Nothing proves the first two have an ended task: a repair writes nothing.
+    listed = {app_id for app_id, _ in pending_reconcile.list_sessions_for_pending_repair()}
+    assert listed == {"ended_before", "ended_after"}
+    # A sweep already checked what ended before it.
+    assert pending_reconcile.list_sessions_for_pending_repair(
+        since="2026-01-02 00:00:00+00:00") == [("ended_after", "ses_ended_after")]
 
 
 async def test_boot_sweep_repairs_sessions_concurrently_and_isolates_failures(monkeypatch):
@@ -299,7 +325,7 @@ async def test_boot_sweep_repairs_sessions_concurrently_and_isolates_failures(mo
 
     monkeypatch.setattr(
         pending_reconcile, "list_sessions_for_pending_repair",
-        lambda limit: [("a", "ses_a"), ("bad", "ses_bad"), ("b", "ses_b")],
+        lambda limit, since: [("a", "ses_a"), ("bad", "ses_bad"), ("b", "ses_b")],
     )
     monkeypatch.setattr(pending_reconcile, "repair_fluid_pending_log", repair)
 

@@ -47,10 +47,13 @@ the incident is visible in the app's error UI / ``GetAppErrors``.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
+import time
 import traceback
-from typing import Any, Dict, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.config import settings
 from app.db.base import get_db
@@ -839,7 +842,46 @@ async def _force_stalled_park(
     return True
 
 
-async def _repair_orphaned_engine_pending() -> int:
+#: Task rows are stamped by this process's clock or the database's; a sweep
+#: overlaps the previous one by this much so a small difference loses nothing.
+_SWEEP_OVERLAP = timedelta(minutes=10)
+
+
+def _sweep_key() -> str:
+    # ``instance_`` settings never sync to other workers (network policy).
+    return "instance_history_sweep:" + settings.effective_instance_id
+
+
+def _load_history_sweep() -> Tuple[Optional[str], Tuple[str, ...]]:
+    """``(since, unsettled Swarm sessions)`` left by the last finished sweep.
+
+    The two history sweeps read whole event logs, and what they repair only
+    appears when a task ends. So a boot reads the sessions with a task that
+    ended since the last sweep instead of the same 200 every time. ``None``
+    (first start, unreadable, or a time in the future after a clock change)
+    means everything.
+    """
+    from app.db import database
+
+    try:
+        state = json.loads(database.get_system_setting(_sweep_key()) or "{}")
+        through = datetime.fromisoformat(state["through"])
+        if through > datetime.now(timezone.utc):
+            return None, ()
+        since = (through - _SWEEP_OVERLAP).isoformat(sep=" ")
+        return since, tuple(str(s) for s in state["unsettled"])
+    except (KeyError, TypeError, ValueError):
+        return None, ()
+
+
+def _save_history_sweep(through: datetime, unsettled: List[str]) -> None:
+    from app.db import database
+
+    database.set_system_setting(_sweep_key(), json.dumps(
+        {"through": through.isoformat(), "unsettled": unsettled}))
+
+
+async def _repair_orphaned_engine_pending(since: Optional[str] = None) -> int:
     """Clear phantom ids out of this install's engine pending sets.
 
     fluid's ``_background_pending`` is rebuilt from the ``SubagentEvent`` log on
@@ -856,7 +898,7 @@ async def _repair_orphaned_engine_pending() -> int:
     """
     from app.core import pending_reconcile
 
-    repaired = await pending_reconcile.sweep_orphaned_engine_pending()
+    repaired = await pending_reconcile.sweep_orphaned_engine_pending(since=since)
     if repaired:
         logger.warning(
             "Boot reconcile: repaired %d orphaned engine-pending task id(s)",
@@ -875,23 +917,26 @@ async def _repair_orphaned_engine_pending() -> int:
     return repaired
 
 
-async def _settle_orphaned_swarms() -> int:
+async def _settle_orphaned_swarms(
+    since: Optional[str] = None, unsettled: Tuple[str, ...] = (),
+) -> Tuple[int, List[str]]:
     """Settle Swarm workflows the previous process left ``running``.
 
     Their own task rows were just reaped, so the engine no longer lists them
     and nothing else would ever publish their end. Each item takes its
     worker's real outcome (``app.core.swarm.settle_orphans``). Returns the
-    number of workflows settled; never raises past the caller's guard.
+    number of workflows settled and the sessions it had to leave for later;
+    never raises past the caller's guard.
     """
     from app.core import swarm
 
-    settled = await swarm.settle_orphans_at_boot()
+    settled, left = await swarm.settle_orphans_at_boot(since=since, unsettled=unsettled)
     if settled:
         logger.warning(
             "Boot reconcile: settled %d Swarm workflow(s) orphaned by the "
             "previous process", settled,
         )
-    return settled
+    return settled, left
 
 
 def _reset_orphaned_session_statuses(*, stop=None) -> int:
@@ -1060,6 +1105,14 @@ async def reconcile_from_durable_truth() -> Dict[str, int]:
         "swarms_settled": 0,
         "orphan_processes_reaped": 0,
     }
+    phases: Dict[str, float] = {}
+    started = time.perf_counter()
+
+    def mark(phase: str, began: Optional[float] = None) -> None:
+        nonlocal started
+        now = time.perf_counter()
+        phases[phase] = (now - (started if began is None else began)) * 1000
+        started = now
 
     # V2 turns boot sweep: settle/requeue the previous process's dead-lease live
     # turns and kick affected sessions. Guarded independently.
@@ -1074,6 +1127,7 @@ async def reconcile_from_durable_truth() -> Dict[str, int]:
             detail=traceback.format_exc(),
             context={"reconcile": "turns_reap"},
         )
+    mark("turns")
 
     try:
         from app.db.async_database import run_maintenance
@@ -1087,6 +1141,7 @@ async def reconcile_from_durable_truth() -> Dict[str, int]:
             detail=traceback.format_exc(),
             context={"reconcile": "parked_task_kind"},
         )
+    mark("parked_markers")
 
     try:
         counts["background_task_rows_killed"] = await _mark_stale_background_task_rows()
@@ -1113,15 +1168,28 @@ async def reconcile_from_durable_truth() -> Dict[str, int]:
             detail=traceback.format_exc(),
             context={"reconcile": "never_started_remote_tasks"},
         )
+    mark("task_rows")
 
     # Pending-set repair. Runs AFTER the stale-row sweep above: that sweep is
     # what settles this install's leftover non-terminal rows, and the repair
     # only ever writes a terminal for an id the durable rows can prove is over.
     # A phantom lives in the fluid event log, so nothing but a write into that
     # log clears it — the session never repairs itself.
+    swept_through = datetime.now(timezone.utc)
+    left: Optional[List[str]] = None
+    engine_swept = False
+    try:
+        since, unsettled = await run_sync(_load_history_sweep)
+    except Exception:  # noqa: BLE001 — reconcile must never block boot
+        logger.warning("Boot reconcile: last sweep unreadable; checking everything", exc_info=True)
+        since, unsettled = None, ()
+
     async def _engine_pending() -> None:
+        nonlocal engine_swept
+        began = time.perf_counter()
         try:
-            counts["engine_pending_repaired"] = await _repair_orphaned_engine_pending()
+            counts["engine_pending_repaired"] = await _repair_orphaned_engine_pending(since)
+            engine_swept = True
         except Exception as exc:  # noqa: BLE001 — reconcile must never block boot
             logger.exception("Boot reconcile: engine pending-set repair failed")
             await run_sync(
@@ -1131,12 +1199,15 @@ async def reconcile_from_durable_truth() -> Dict[str, int]:
                 detail=traceback.format_exc(),
                 context={"reconcile": "engine_pending"},
             )
+        mark("engine_pending", began)
 
     # Swarm workflows whose coordinator died with the previous process. Runs
     # AFTER the stale-row sweep, whose reap is the proof that each one ended.
     async def _swarms() -> None:
+        nonlocal left
+        began = time.perf_counter()
         try:
-            counts["swarms_settled"] = await _settle_orphaned_swarms()
+            counts["swarms_settled"], left = await _settle_orphaned_swarms(since, unsettled)
         except Exception as exc:  # noqa: BLE001 — reconcile must never block boot
             logger.exception("Boot reconcile: orphaned Swarm settlement failed")
             await run_sync(
@@ -1146,12 +1217,18 @@ async def reconcile_from_durable_truth() -> Dict[str, int]:
                 detail=traceback.format_exc(),
                 context={"reconcile": "swarms"},
             )
+        mark("swarms", began)
 
     # The two only depend on the sweep above, not on each other (one appends
     # to the engine's event log, the other to the app transcript under its
-    # own append fence), and each took seconds on a long history: run them
-    # side by side.
+    # own append fence): run them side by side. Both finish before the app
+    # serves, so no chat can show a task that already ended as running.
     await asyncio.gather(_engine_pending(), _swarms())
+    if engine_swept and left is not None:
+        try:
+            await run_sync(_save_history_sweep, swept_through, left)
+        except Exception:  # noqa: BLE001 — the next boot checks these again
+            logger.warning("Boot reconcile: could not record the history sweep", exc_info=True)
 
     try:
         from app.db.async_database import run_maintenance
@@ -1165,6 +1242,7 @@ async def reconcile_from_durable_truth() -> Dict[str, int]:
             detail=traceback.format_exc(),
             context={"reconcile": "session_status"},
         )
+    mark("statuses")
 
     if _process_sweeps_enabled():
         try:
@@ -1184,7 +1262,11 @@ async def reconcile_from_durable_truth() -> Dict[str, int]:
         # Catches what the marker sweep above deliberately leaves alone, e.g.
         # a dev server orphaned when the server died.
         counts["orphan_processes_reaped"] = await _reap_previous_run_processes()
+        mark("processes")
 
+    # Content-free, like perf.app_startup: which branch the boot waited for.
+    # engine_pending and swarms run side by side.
+    logger.info("perf.boot_reconcile " + " ".join(f"{name}={ms:.0f}" for name, ms in phases.items()))
     if any(counts.values()):
         logger.info(f"Boot reconcile from durable truth: {counts}")
     else:

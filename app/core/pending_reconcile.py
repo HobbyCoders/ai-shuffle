@@ -61,8 +61,8 @@ _FLUID_TERMINAL_KIND = {
     "stopped": "cancelled",
 }
 
-#: Boot-sweep bounds. The sweep reads one indexed query per session, so it is
-#: cheap per session but must not turn a boot into a full-history scan.
+#: Boot-sweep bounds. Each session costs a read of its whole event log, so the
+#: sweep visits only sessions with a task that ended since the last one.
 MAX_REPAIR_SESSIONS = 200
 MAX_REPAIR_IDS_PER_SESSION = 100
 #: Sessions the boot sweep repairs at once. Each holds one pooled connection
@@ -494,28 +494,35 @@ def repair_fluid_pending_log(
 
 
 def list_sessions_for_pending_repair(
-    limit: int = MAX_REPAIR_SESSIONS,
+    limit: int = MAX_REPAIR_SESSIONS, since: Optional[str] = None,
 ) -> List[Tuple[str, str]]:
-    """``(app_session_id, fluid_session_id)`` for this install's open sessions.
+    """``(app_session_id, fluid_session_id)`` for sessions a repair could change.
 
-    "Open" is deliberately generous — anything not archived that has actually
-    run on a fluid engine — because a poisoned pending set is invisible until
-    the session is next used, and the whole point of the boot arm is to clear
-    it before the user gets there. Newest first, bounded.
+    A repair writes only for a task whose durable row says it ended, so a
+    session without such a row is never listed. With ``since`` (a timestamp)
+    only rows written after it count: an earlier sweep has checked the rest,
+    and nothing but a task ending can make another pending id provable. Newest
+    first, bounded. A session left out is not lost: connecting its engine runs
+    the same check (:func:`reconcile_engine_pending`).
     """
     try:
         from app.core.config import settings
         from app.db.base import get_db, rows_to_list
 
+        instance_id = settings.effective_instance_id
+        recent = " AND (updated_at IS NULL OR updated_at >= %s)" if since else ""
         with get_db() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                """SELECT id, sdk_session_id FROM sessions
+                f"""SELECT id, sdk_session_id FROM sessions
                      WHERE instance_id = %s
                        AND sdk_session_id IS NOT NULL
+                       AND id IN (SELECT session_id FROM background_tasks
+                                   WHERE instance_id = %s AND status <> %s{recent})
                      ORDER BY updated_at DESC
                      LIMIT %s""",
-                (settings.effective_instance_id, int(limit)),
+                (instance_id, instance_id, RUNNING_STATUS,
+                 *((since,) if since else ()), int(limit)),
             )
             rows = rows_to_list(cursor.fetchall())
     except Exception:  # noqa: BLE001
@@ -531,9 +538,13 @@ def list_sessions_for_pending_repair(
 
 
 async def sweep_orphaned_engine_pending(
-    limit: int = MAX_REPAIR_SESSIONS,
+    limit: int = MAX_REPAIR_SESSIONS, *, since: Optional[str] = None,
 ) -> int:
-    """Boot arm: repair every open session's poisoned pending set.
+    """Boot arm: repair the poisoned pending sets a task's end can prove.
+
+    Must finish before the app serves: a repair appends after the log's
+    highest ``seq``, and an engine running meanwhile would number its own next
+    event the same and lose it.
 
     Runs once, from ``startup_reconcile.reconcile_from_durable_truth``, AFTER
     the stale-row sweep has settled this install's non-terminal
@@ -560,5 +571,5 @@ async def sweep_orphaned_engine_pending(
                 return 0
         return len(ids)
 
-    sessions = await asyncio.to_thread(list_sessions_for_pending_repair, limit)
+    sessions = await asyncio.to_thread(list_sessions_for_pending_repair, limit, since)
     return sum(await asyncio.gather(*(repair(a, f) for a, f in sessions)))
