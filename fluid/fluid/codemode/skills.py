@@ -956,6 +956,21 @@ def validate_skill(name: str, source: str) -> str | None:
     return None
 
 
+@dataclass(frozen=True)
+class _RenderedMemory:
+    stamp: tuple
+    valid_until: float
+    section: str
+    plan: dict
+
+
+#: The latest renderings of ``# Memory`` (:meth:`SkillStore.render_memory_section`),
+#: one per store, project, checkout, task and model. In this process only.
+_rendered: OrderedDict[tuple, _RenderedMemory] = OrderedDict()
+_rendered_lock = threading.Lock()
+RENDERED_MEMORY_MAX = 32
+
+
 class SkillStore:
     def __init__(self, root: str | Path | None = None, *, owner: str = "local",
                  initialize: bool = True) -> None:
@@ -2010,12 +2025,54 @@ class SkillStore:
         injection screen (text and when-line); a finding replaces that entry
         with a note naming the file. Tool-harvested facts carry a short
         "unconfirmed" hint; conflicted entries stay out (Recall names them).
+
+        Reading and ranking the store costs tens of milliseconds and every
+        chat turn asks for this, so the result is kept and reused while
+        nothing it is made from has changed: the facts' stamp (any write,
+        correction, Forget or Recall, from any process), the next expiry, and
+        the arguments. ``task_query`` ranks only through its content words.
         """
+        from fluid.codemode.relevance import query_terms
+
+        key = (str(self.root), self._facts.owner, project, checkout_identity(checkout),
+               query_terms(task_query), model)
+        # Read before the facts: a write that lands in between leaves an old
+        # stamp on a newer rendering, which only costs one more render.
+        stamp = self._facts.stamp()
+        with _rendered_lock:
+            held = _rendered.get(key)
+            if held is not None and held.stamp == stamp and time.time() < held.valid_until:
+                _rendered.move_to_end(key)
+            else:
+                held = None
+        if held is None:
+            section, plan, valid_until = self._render_memory(project, checkout, task_query, model)
+            held = _RenderedMemory(stamp, valid_until, section, plan)
+            with _rendered_lock:
+                _rendered[key] = held
+                _rendered.move_to_end(key)
+                while len(_rendered) > RENDERED_MEMORY_MAX:
+                    _rendered.popitem(last=False)
+        if plan_out is not None:
+            plan_out.update({name: list(value) if isinstance(value, list) else value
+                             for name, value in held.plan.items()})
+        return held.section
+
+    def _render_memory(self, project: str | None, checkout: str | None, task_query: str,
+                       model: str | None) -> tuple[str, dict, float]:
+        """:meth:`render_memory_section` uncached: the section, its plan, and
+        when a fact's expiry next changes it."""
         from fluid.codemode.behavior import is_rule_key, render_section
-        from fluid.codemode.facts import visible_on
+        from fluid.codemode.facts import ARCHIVE_RETENTION, visible_on
         # One read for live and archived facts, so the counts agree. No lock
         # file: a prompt render never waits for a writer.
         doc = self._facts.snapshot(read_only=True)
+        valid_until = min((
+            float(e["expires_at"]) + kept_for
+            for state, kept_for in (("entries", 0), ("archived", ARCHIVE_RETENTION))
+            for e in doc[state]
+            if isinstance(e, dict) and not e.get("protected") and e.get("expires_at")
+        ), default=math.inf)
         local = doc["store_id"]
         entries = [self._facts._entry(e) for e in doc["entries"] if visible_on(e, local)]
         archived = [self._facts._entry(e) for e in doc["archived"]
@@ -2027,11 +2084,9 @@ class SkillStore:
         entries = [e for e in entries if not is_rule_key(e.key)]
         rules_suffix = f"\n\n{rules}" if rules else ""
         if not entries and not archived:
-            return EMPTY_MEMORY_SECTION + rules_suffix
+            return EMPTY_MEMORY_SECTION + rules_suffix, {}, valid_until
         plan = self.memory_snapshot_plan(project, checkout=checkout, entries=entries, archived=archived,
                                          task_query=task_query)
-        if plan_out is not None:
-            plan_out.update(plan)
         shown = plan["lines"]
         other_checkout, out_of_scope = plan["other_checkout"], plan["out_of_scope"]
         over_budget, held = plan["over_budget"], plan["held"]
@@ -2065,7 +2120,7 @@ class SkillStore:
                 f"Recall finds {'it' if in_archive == 1 else 'them'} by keyword.)"
             )
         if not shown and not over_budget and not held and not in_archive:
-            return EMPTY_MEMORY_SECTION + footer + rules_suffix
+            return EMPTY_MEMORY_SECTION + footer + rules_suffix, plan, valid_until
         if held:
             footer += (
                 f"\n\n({held} conflicted entr{'y' if held == 1 else 'ies'} "
@@ -2095,7 +2150,7 @@ class SkillStore:
             + body
             + footer
             + rules_suffix
-        )
+        ), plan, valid_until
 
     def memory_snapshot_plan(self, project: str | None = None, *, checkout: str | None = None,
                              entries: list[MemoryEntry] | None = None,
