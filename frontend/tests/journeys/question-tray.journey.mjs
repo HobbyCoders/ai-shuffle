@@ -315,7 +315,7 @@ await runJourney({
 	cases: [
 		{ ...withProbe(answerCase), viewports: ['desktop'], throttles: ['fast'] },
 		{ ...withProbe(answerTwoCase), viewports: ['desktop'], throttles: ['fast'] },
-		{ ...withProbe(skipTwoCase),viewports: ['desktop'], throttles: ['fast'] },
+		{ ...withProbe(skipTwoCase), viewports: ['desktop'], throttles: ['fast'] },
 		{ ...withProbe(relayOfflineCase), viewports: ['desktop'], throttles: ['fast'] },
 		// The dock's "Type an answer" exists only in the /mobile/ shell.
 		...(mobileShell ? [withProbe(relayOfflineTypedCase)] : [])
