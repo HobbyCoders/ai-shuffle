@@ -20,11 +20,12 @@ A request arrives as ``/<fal host>/<path>``:
 * ``v3b.fal.media``: the finished files.
 
 Test controls: ``POST /_fake/jobs`` ``{"seconds", "outcome", "bytes",
-"lost_files", "times"}`` sets how the next ``times`` submissions behave (default: all later ones).
+"lost_files", "answer_after", "times"}`` sets how the next ``times`` submissions behave (default: all later ones).
 ``outcome`` is ``ok``, ``fail`` (fal finishes the job with a 422),
 ``submit-504`` (the job is queued, but the submit answers 504) or
 ``submit-drop`` (queued, and the connection is closed without an answer);
-``bytes`` pads the main file; the first ``lost_files`` downloads answer 503.
+``bytes`` pads the main file; the first ``lost_files`` downloads answer 503;
+``answer_after`` holds the submit's answer for that many seconds after the job is queued.
 ``POST /_fake/outage`` ``{"seconds"}`` makes
 every queue read answer 503 for that long. ``GET /_fake/state`` lists each
 submission with its reads and downloads. Request bodies are logged by field
@@ -144,7 +145,7 @@ class State:
         self.lock = threading.Lock()
         self.log = log
         self.jobs: dict[str, dict] = {}
-        self.default = {"seconds": 1.0, "outcome": "ok", "bytes": 0, "lost_files": 0}
+        self.default = {"seconds": 1.0, "outcome": "ok", "bytes": 0, "lost_files": 0, "answer_after": 0}
         self.next: list[dict] = []
         self.outage_until = 0.0
 
@@ -216,6 +217,7 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
                                                     "type": "missing"}]})
             job = state.submit(endpoint, sorted(body))
             state.record(event="submit", endpoint=endpoint, request_id=job["request_id"], fields=job["fields"])
+            time.sleep(float(job["answer_after"]))
             if job["outcome"] == "submit-504":
                 return self._send(504, {"detail": "Gateway timeout"})
             if job["outcome"] == "submit-drop":

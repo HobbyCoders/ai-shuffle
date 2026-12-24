@@ -662,7 +662,8 @@ is stored if there is none, so nothing can reach or pay the real fal.ai. With
 The status file's `fake_fal` names its URL and log. `POST <url>/_fake/jobs`
 with `{"seconds": 400, "outcome": "ok", "times": 1}` sets how long the next job
 takes and how it ends (`fail`, `submit-504` and `submit-drop` are the
-failures; `"lost_files": 2` makes the first two downloads answer 503), `POST <url>/_fake/outage` with `{"seconds": 30}` makes the queue
+failures; `"lost_files": 2` makes the first two downloads answer 503, `"answer_after": 30`
+holds the submit's answer that long after the job is queued), `POST <url>/_fake/outage` with `{"seconds": 30}` makes the queue
 answer 503, and `GET <url>/_fake/state` lists every submission, so a test can
 check that a job was paid for once. The fake AI's default script answers the
 wake of a finished job by fetching it with `getGeneration`.

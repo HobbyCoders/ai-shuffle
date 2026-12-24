@@ -185,8 +185,9 @@ def output_of(row: dict) -> dict:
 
 
 def _asked(candidate, prompt: str) -> str:
-    """What was asked for, to recognise the same request made again."""
-    asked = [candidate.kind, candidate.choice(), prompt]
+    """What was asked for, to recognise the same request made again. Not by which
+    worker: this one is "local" until it has a device ID, which a restart may bring."""
+    asked = [candidate.kind, {**candidate.choice(), "worker": None}, prompt]
     return hashlib.sha256(json.dumps(asked, sort_keys=True).encode()).hexdigest()
 
 
