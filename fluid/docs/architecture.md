@@ -70,12 +70,14 @@ an external CLI or ACP agent. The rest of this page describes the native loop.
   and `cut_in_tool_args` select separate bounded retry counters and backoff in
   `_agent_loop`. Retry keeps the same turn and can drop cache affinity on a
   provider that opts into that behavior. The exhausted path becomes an error.
-  A runaway argument stream (`arg_stream_error`) has its own retry budget;
+  A runaway argument stream (`arg_stream_error`: padding, one repeating
+  pattern, or arguments over the size limit) has its own retry budget;
   when spent, Fluid returns an argument error tool result if it can, otherwise
   a turn error. An ordinary malformed completed payload goes back as a tool
   error rather than being executed.
 - **Replayable transport drop.** `_is_replayable_drop` gates a bounded resend
-  before tool dispatch. `_agent_loop` records failed-call usage and closes
+  before tool dispatch. `_agent_loop` records failed-call usage (estimated from
+  what streamed when the provider reported none, and flagged so) and closes
   any tool cards from the discarded attempt. Repeated long drops can get one
   more attempt at lower reasoning effort if a lower setting is available.
 - **Context overflow or rejected image payload.** `_is_context_overflow` can

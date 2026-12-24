@@ -217,7 +217,7 @@ class TextToolParser:
         raw_s = _INNER_FENCE_CLOSE_RE.sub("", raw_s).strip()
         try:
             data = json.loads(raw_s)
-        except (json.JSONDecodeError, ValueError):
+        except (ValueError, RecursionError):
             data = None
         if isinstance(data, dict) and isinstance(data.get("name"), str):
             args = data.get("arguments")
@@ -228,7 +228,7 @@ class TextToolParser:
                 try:
                     parsed = json.loads(args)
                     args = parsed if isinstance(parsed, dict) else {"value": parsed}
-                except (json.JSONDecodeError, ValueError):
+                except (ValueError, RecursionError):
                     args = {"value": args}
             if args is None:
                 args = {}
@@ -254,7 +254,7 @@ class TextToolParser:
         raw_s = raw.strip()
         try:
             data = json.loads(raw_s)
-        except (json.JSONDecodeError, ValueError):
+        except (ValueError, RecursionError):
             data = None
         if isinstance(data, dict) and isinstance(data.get("name"), str):
             return self._parse_call(raw)
