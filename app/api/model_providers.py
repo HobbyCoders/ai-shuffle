@@ -1852,13 +1852,24 @@ _GROK_RESET = _ResetSpec(
 )
 
 
+def _claim_spec(spec: _ResetSpec, name: str) -> _ResetSpec:
+    """*spec* for spending a credit: it was sent, so a failure without a usable
+    answer does not say whether the credit was used."""
+    return spec._replace(upstream_detail=(
+        f"{name} did not confirm the reset, so it may or may not have been used. Refresh the resets to check."))
+
+
+_CODEX_CLAIM = _claim_spec(_CODEX_RESET, "ChatGPT")
+_GROK_CLAIM = _claim_spec(_GROK_RESET, "SuperGrok")
+
+
 # The routes call these by name (tests replace them per provider).
-async def _codex_reset_request_with_refresh(provider_id: str, request_call):
-    return await _reset_request_with_refresh(provider_id, _CODEX_RESET, request_call)
+async def _codex_reset_request_with_refresh(provider_id: str, request_call, spec: _ResetSpec = _CODEX_RESET):
+    return await _reset_request_with_refresh(provider_id, spec, request_call)
 
 
-async def _grok_reset_request_with_refresh(provider_id: str, request_call):
-    return await _reset_request_with_refresh(provider_id, _GROK_RESET, request_call)
+async def _grok_reset_request_with_refresh(provider_id: str, request_call, spec: _ResetSpec = _GROK_RESET):
+    return await _reset_request_with_refresh(provider_id, spec, request_call)
 
 
 @router.get(
@@ -1898,7 +1909,7 @@ async def codex_consume_rate_limit_reset_credit(
             client=client,
         )
 
-    result = await _codex_reset_request_with_refresh(provider_id, _request)
+    result = await _codex_reset_request_with_refresh(provider_id, _request, _CODEX_CLAIM)
     # Show the exhausted window the reset refilled as refilled now, not after
     # the next reading.
     from app.core.provider_usage import note_banked_reset
@@ -1943,7 +1954,7 @@ async def grok_consume_rate_limit_reset_credit(
             client=client,
         )
 
-    result = await _grok_reset_request_with_refresh(provider_id, _request)
+    result = await _grok_reset_request_with_refresh(provider_id, _request, _GROK_CLAIM)
     # Show the exhausted window the reset refilled as refilled now, not after
     # the next reading.
     from app.core.provider_usage import note_banked_reset

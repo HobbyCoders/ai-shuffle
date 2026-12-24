@@ -366,20 +366,20 @@ curl -X POST http://localhost:8000/api/v1/usage/claude/resets/weekly \
 
 **Banked-reset response:** `{"result": "reset", "reason": null, "resets_left": 1, "cleared": ["seven_day"], "weekly_resets_at": null, "cooldown_until": null}`. `result` is `reset`, `already_used`, `not_limited`, `cooldown`, `ineligible` or `unavailable`.
 
-**5-hour response:** `{"result": "reset", "next_available_at": null}`. `result` is `reset`, `already_used`, `not_limited`, `ineligible` or `unavailable`.
+**5-hour response:** `{"result": "reset", "next_available_at": null}`. `result` is `reset`, `already_used`, `not_limited` or `ineligible`.
 
 After a `reset`, the cleared windows in [usage limits](#get-apiv1usagelimits) show as unused until the CLI next reports them.
 
-**Errors:** `409` the CLI is not signed in, its sign-in has expired, it cannot be read on this machine, it lacks the profile scope, or it is signed in to a different account or organization than the claim's `account_key`. `429` too many reset requests. `502` Claude's reset service is unavailable.
+**Errors:** `409` the CLI is not signed in, its sign-in has expired, it cannot be read on this machine, it lacks the profile scope, or it is signed in to a different account or organization than the claim's `account_key`. `429` too many reset requests. `502` Claude's reset service is unavailable. On a claim, `502` means that Claude did not confirm the reset (no answer, or one that does not say whether a reset was used): it may or may not have been used, so read the status again and retry a banked reset only with the same `idempotency_key`.
 
 ## Resets used by an agent
 
 An agent can use one of your resets with its `UseUsageReset` tool when you tell it to. The reset is for the account in use. For example, say "use a Claude reset" or "if usage is below 10%, use a ChatGPT reset". AI Shuffle checks two things itself before anything is used:
 
 - **Less than 10% left.** A limit the reset clears must have less than 10% left. AI Shuffle asks the provider at that moment, with the sign-in the reset will be used on. Otherwise the reset is refused, even if you asked for it.
-- **You asked.** Your newest message in that chat (or in the chat whose task it is) must be a plain request that names the provider, such as "use a Claude reset", "reset my Codex usage" or "if usage is below 10% use a ChatGPT reset, then keep going". It must be typed here by the owner of this install and be under 24 hours old. One message allows one reset per provider. Anything else, such as a longer message, a request that names no provider or two of them, or a newer message after it, gets you an approval prompt instead, in every permission mode. No saved rule answers that prompt, and only the owner can approve it, on its card in the app: not a preview link, an API key, someone else's device, a voice call or a chat reply.
+- **You asked.** Your newest message in that chat (or in the chat whose task it is) must be a plain request, written as an ordinary sentence, that names the provider, such as "use a Claude reset", "reset my Codex usage" or "if usage is below 10% use a ChatGPT reset, then keep going". It must be typed here by the owner of this install and be under 24 hours old. One message allows one reset per provider. Anything else, such as a longer message, a file name or list that spells the same words, a request that names no provider or two of them, or a newer message after it, gets you an approval prompt instead, in every permission mode. No saved rule answers that prompt, and only the owner can approve it, on its card in the app: not a preview link, an API key, someone else's device, a voice call or a chat reply.
 
-Sessions that run on an API key cannot use resets. If the provider does not confirm a reset, the agent is told not to try again: check **Settings > Usage**.
+Sessions that run on an API key cannot use resets. If the provider does not confirm whether a reset was used, your message counts as spent and the agent is told not to try again: check **Settings > Usage**. Another reset then needs a new message or your approval.
 
 ## Git Integration
 

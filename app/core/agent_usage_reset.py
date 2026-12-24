@@ -31,6 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import re
 import time
 import uuid
@@ -47,6 +48,9 @@ from app.db.async_database import run_sync
 logger = logging.getLogger(__name__)
 
 LOW_PERCENT = 10.0
+#: Decimals kept of a percentage: enough to compare it as the provider reported
+#: it, few enough that floating point noise cannot put 10% under 10%.
+_DECIMALS = 6
 MESSAGE_AGE = 24 * 3600
 
 #: The pseudo-tool the owner's prompt is raised under.
@@ -102,10 +106,14 @@ class Reading:
 # The owner's words
 # ---------------------------------------------------------------------------
 
+#: Between two parts of the request: a space or a new line, after a comma or a
+#: sentence end. Inside a part every word follows ONE SPACE, so that a file name,
+#: a path, a list or a column of words never reads as the sentence it spells.
+_SEP = r"(?:,|[.!]+)?[ \n]+"
 _KIND = "(?:" + "|".join(sorted(word for words in _KIND_WORDS.values() for word in words)) + ")(?: code)?"
 _LEAD = (
-    r"(?:(?:ok|okay|yes|yeah|yep|sure|hey|please|now|just|then) )*"
-    r"(?:(?:you can|you may|go ahead and|i want you to|i need you to|let s) )?(?:(?:please|just|now) )*"
+    rf"(?:(?:ok|okay|yes|yeah|yep|sure|hey|please|now|just|then){_SEP})*"
+    r"(?:(?:you can|you may|go ahead and|i want you to|i need you to|let's) )?(?:(?:please|just|now) )*"
 )
 #: The one condition the host checks itself. It names no provider: "if Claude
 #: usage is below 10% use a ChatGPT reset" is about a limit nobody checks.
@@ -116,31 +124,28 @@ _LOW = (r"(?:if|when|once) (?:(?:my|the|your|remaining) )*usage is (?:below|unde
 _DET = r"(?:(?:a|an|one|another|the|my|your|of|banked|saved|available) )*"
 _NOUN = r"(?:(?:usage|subscription|banked|saved|available) )*"
 _TAIL = (
-    r"(?: (?:now|please|right now))?"
-    r"(?:(?: and| then| and then| so you can)? (?:keep going|keep working|continue|carry on|resume|proceed)"
+    rf"(?:{_SEP}(?:now|please|right now))?"
+    rf"(?:{_SEP}(?:(?:and|then|and then|so you can) )?(?:keep going|keep working|continue|carry on|resume|proceed)"
     r"(?: with (?:it|this|(?:the|this|your) (?:work|task|job|rest)))?)?"
+    r"[.!]*"
 )
 #: Exactly one provider: "a Claude reset for Codex" and "my Claude and Codex
-#: resets" do not say which one reset to spend.
+#: resets" do not say which one reset to spend. Quotes, code, colons, brackets,
+#: bullets, tabs and question marks are nowhere in it: they make a message
+#: something other than a plain instruction.
 _REQUEST = re.compile(
-    rf"(?:{_LOW} (?:then )?)?{_LEAD}"
+    rf"(?:{_LOW}{_SEP})?{_LEAD}"
     rf"(?:(?:use|spend|redeem|claim) {_DET}(?:(?P<named>{_KIND}) {_NOUN}resets?"
     rf"|{_NOUN}resets? (?:on|for) (?:my |the )?(?P<target>{_KIND}))"
     rf"|reset (?:my |the )?(?P<usage>{_KIND}) (?:usage|limits?|usage limits?))"
-    rf"(?: {_LOW})?{_TAIL}")
-#: Letters, digits and plain punctuation, with an apostrophe or hyphen only
-#: inside a word. Quotes, code, colons, brackets, bullets and question marks
-#: make a message something other than a plain instruction.
-_PLAIN = re.compile(r"(?:[\w\s.,!%]|(?<=\w)['-](?=\w))*")
+    rf"(?:{_SEP}{_LOW})?{_TAIL}")
 
 
 def asked_for(text: str) -> str | None:
     """The one subscription a message asks to reset; None unless the WHOLE
     message is that request."""
-    text = str(text or "").replace("’", "'").lower()
-    if not _PLAIN.fullmatch(text):
-        return None
-    match = _REQUEST.fullmatch(" ".join(re.sub(r"[^\w%]+", " ", text).split()))
+    text = str(text or "").replace("’", "'").replace("\r\n", "\n").lower()
+    match = _REQUEST.fullmatch(re.sub("[ \u00a0]+", " ", text).strip(" \n"))
     if match is None:
         return None
     word = (match["named"] or match["target"] or match["usage"]).split()[0]
@@ -313,7 +318,7 @@ async def _read(target: Target) -> Reading:
         raise Refused(f"No reset was used: {exc.detail}") from exc
     except (httpx.HTTPError, ValueError) as exc:
         raise Refused(f"No reset was used: {target.label} did not report its usage. Try again in a minute.") from exc
-    left = {kind: round(100 - float(percent), 1) for kind, percent in used.items() if kind in _WINDOW_LABELS}
+    left = {kind: round(100 - float(percent), _DECIMALS) for kind, percent in used.items() if kind in _WINDOW_LABELS}
     if not account or not left:
         raise Refused(f"No reset was used: {target.label} reported no usage figures, so the app cannot tell that "
                       "less than 10% is left.")
@@ -330,18 +335,19 @@ def _low(target: Target, reading: Reading) -> dict[str, float]:
 
 
 def _describe(windows: dict[str, float]) -> str:
-    return ", ".join(f"{left:g}% of the {_WINDOW_LABELS[window]} left" for window, left in windows.items())
+    """Two decimals, rounded down: under 10% never reads as "10%"."""
+    return ", ".join(f"{math.floor(round(left * 100, _DECIMALS)) / 100:g}% of the {_WINDOW_LABELS[window]} left"
+                     for window, left in windows.items())
 
 
 # ---------------------------------------------------------------------------
 # The claim
 # ---------------------------------------------------------------------------
 
-#: Sends the claim: (was a reset used, None when the provider cannot say; what
-#: it answered; extra facts).
-Claim = Callable[[], Awaitable[tuple[bool | None, str, dict[str, Any]]]]
-#: Claude's answers that leave open whether the grant was spent.
-_UNCONFIRMED = frozenset({"reset_unconfirmed", "stamp_indeterminate"})
+#: Sends the claim: (was a reset used, what the provider answered, extra facts).
+#: The claims answer only what the provider confirmed either way; anything else
+#: raises a 502, which leaves open whether the reset was used.
+Claim = Callable[[], Awaitable[tuple[bool, str, dict[str, Any]]]]
 
 
 def _claude_claim(low: dict[str, float], reading: Reading) -> Claim:
@@ -371,8 +377,7 @@ def _claude_claim(low: dict[str, float], reading: Reading) -> Claim:
         done = await usage.claim_claude_weekly_reset(
             usage.ClaudeWeeklyResetRequest(grant_id=grant.id, idempotency_key=str(uuid.uuid4()), account_key=key),
             _="agent-tool")
-        used = None if done.reason in _UNCONFIRMED else done.result == "reset"
-        return used, done.reason or done.result, {
+        return done.result == "reset", done.reason or done.result, {
             "reset": grant.kind, "cleared": done.cleared, "resets_left": done.resets_left}
 
     return claim
@@ -443,11 +448,9 @@ async def use_reset(session_id: str, profile_id: str | None, provider: str) -> d
         if exc.status_code < 500:
             await give_back()
             raise Refused(f"No reset was used: {exc.detail}") from exc
-        used, answer, facts = None, str(exc.detail), {}
-    if used is None:
-        logger.warning("Agent usage reset for %s is unconfirmed (session %s): %s", target.kind, session_id, answer)
+        logger.warning("Agent usage reset for %s is unconfirmed (session %s): %s", target.kind, session_id, exc.detail)
         raise Refused(f"{target.label} did not confirm the reset, so it may or may not have been used. Do not retry: "
-                      "ask the owner to check Settings > Usage.")
+                      "ask the owner to check Settings > Usage.") from exc
     if not used:
         await give_back()
         raise Refused(f"No reset was used: {target.label} answered '{answer}'.")

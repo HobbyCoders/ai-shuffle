@@ -261,12 +261,15 @@ def parse_grpc_web_response(body: bytes) -> tuple[list[bytes], dict[str, str]]:
 
 
 def _grpc_status_from(
-    response: httpx.Response, trailers: dict[str, str]
+    response: httpx.Response, trailers: dict[str, str], *, claim: bool
 ) -> int:
     raw = trailers.get("grpc-status")
     if raw is None:
         raw = response.headers.get("grpc-status")
     if raw is None:
+        if claim:
+            # Cut short or not a gRPC reply: it does not say the token was used.
+            raise _contract_error()
         return _GRPC_OK
     try:
         return int(unquote(raw).strip())
@@ -274,14 +277,14 @@ def _grpc_status_from(
         raise _contract_error() from exc
 
 
-def _decode_response(response: httpx.Response) -> bytes:
+def _decode_response(response: httpx.Response, *, claim: bool = False) -> bytes:
     """Return the single response message, raising on HTTP/gRPC failure."""
     if not 200 <= response.status_code < 300:
         raise GrokResetCreditsError(
             "upstream_status", status_code=response.status_code
         )
     messages, trailers = parse_grpc_web_response(response.content)
-    grpc_status = _grpc_status_from(response, trailers)
+    grpc_status = _grpc_status_from(response, trailers, claim=claim)
     if grpc_status != _GRPC_OK:
         raise GrokResetCreditsError("grpc_status", grpc_status=grpc_status)
     if not messages:
@@ -412,7 +415,7 @@ async def consume_reset_credit(
         timeout=CONSUME_TIMEOUT,
     )
     try:
-        message = _decode_response(response)
+        message = _decode_response(response, claim=True)
     except GrokResetCreditsError as exc:
         if exc.grpc_status == _GRPC_NOT_FOUND:
             return {"outcome": "no_credit", "windows_reset": 0}

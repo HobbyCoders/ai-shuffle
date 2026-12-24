@@ -174,7 +174,11 @@ export class BankedResets {
 			await Promise.all([this.refresh(), result.outcome === 'reset' ? providers.loadUsage() : undefined]);
 		} catch (error) {
 			this.consumeError = getErrorMessage(error);
-			this.liveMessage = `The banked reset could not be used. ${this.consumeError}`;
+			// A 502 leaves open whether the reset was used: say only what it says.
+			this.liveMessage =
+				isApiError(error) && error.status === 502
+					? this.consumeError
+					: `The banked reset could not be used. ${this.consumeError}`;
 			if (isApiError(error) && error.status === 409) {
 				try {
 					await providers.refreshProviders();

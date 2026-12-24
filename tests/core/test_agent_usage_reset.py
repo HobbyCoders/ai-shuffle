@@ -53,6 +53,14 @@ CLI = SimpleNamespace(signed_in=True, org_id="org-1", email="owner@example.inval
     ("Use a Claude reset if my usage is under 10%, then continue with the task.", CLAUDE),
     ("reset my claude usage", CLAUDE),
     ("use a grok reset", aur.GROK),
+    ("Let's use a Claude reset.", CLAUDE), ("Let’s use a Claude reset, please!", CLAUDE),
+    ("Yes, please use a Claude reset", CLAUDE), ("Yes. Use a Claude reset.", CLAUDE),
+    ("Use a Claude reset please and keep going.", CLAUDE), ("Use a Claude reset. Keep going.", CLAUDE),
+    ("Use a Claude reset if usage is less than 10%", CLAUDE),
+    ("If usage is less than 10% left, use a Codex reset, then keep going.", CHATGPT),
+    ("If usage is below 10 percent, then use a grok reset", aur.GROK),
+    ("  Use a  Claude reset.\r\nKeep going with the task.\n", CLAUDE), ("ok\n\nuse a claude reset", CLAUDE),
+    ("use\u00a0a claude reset", CLAUDE),
 ])
 def test_requests(text, kinds):
     assert aur.asked_for(text) == kinds
@@ -77,6 +85,15 @@ def test_requests(text, kinds):
     "Use one of my Claude and Codex resets.", "use a claude and a codex reset",
     "Use a Claude reset and continue with Codex",
     "use a reset", "Continue with Codex. Use a reset.", "use a weekly claude reset", "use two claude resets",
+    # A name, a path or a list is not a sentence.
+    "use-a-claude-reset", "reset.claude.usage", "reset-claude-usage", "reset_claude_usage", "use_a_claude_reset",
+    "use.a.claude.reset", "Use-a claude reset", "use a claude-reset", "use a claude.reset", "reset claude-usage",
+    "use a claude reset.md", "use-a-claude-reset.", "./use a claude reset", "use/a/claude/reset",
+    "docs/use-a-claude-reset", "use,a,claude,reset", "use, a, claude, reset", "reset, claude, usage",
+    "use a claude, reset", "use\na\nclaude\nreset", "reset\nclaude\nusage", "use. a. claude. reset.",
+    "use\ta\tclaude\treset", "\tuse a claude reset", "yes-use a claude reset", "use a claude reset,continue",
+    "use a claude reset-and-continue", "use a claude reset.then.continue", "use a claude reset then keep-going",
+    "If usage is below .10% use a Claude reset", "use'a'claude'reset", "use\u200ba\u200bclaude\u200breset",
 ])
 def test_anything_but_the_plain_request_is_not_one(text):
     assert aur.asked_for(text) is None
@@ -93,11 +110,12 @@ def world(mock_db, monkeypatch):
     db.create_profile("agent", "Agent", None, {"model": "opus"})
     db.create_session(session_id="chat", profile_id="agent", title="Chat")
     state = SimpleNamespace(db=db, left={"seven_day": 4.0}, account=account_key_for(CLI), prompts=[], claims=[],
-                            answer=model_override.APPROVED, result={"result": "reset", "cleared": ["seven_day"]})
+                            answer=model_override.APPROVED, result={"result": "reset", "cleared": ["seven_day"]}, used=None)
 
     async def resets(_):
         return usage_api.ClaudeResetsResponse(
-            account_key=state.account, used_percent={kind: 100 - left for kind, left in state.left.items()}, weekly={
+            account_key=state.account,
+            used_percent=state.used or {kind: 100 - left for kind, left in state.left.items()}, weekly={
             "eligible": True, "at_limit": False, "exhausted": [], "grants": [
                 {"id": "full", "label": "", "resets_total": 1, "resets_left": 1, "kind": "full", "paused": False,
                  "clears": ["five_hour", "seven_day"], "gives_back_weekly": False, "usable_now": True,
@@ -116,6 +134,7 @@ def world(mock_db, monkeypatch):
         state.prompts.append(kwargs)
         return state.answer
 
+    state.real = {name: getattr(usage_api, name) for name in ("get_claude_resets", "claim_claude_weekly_reset")}
     monkeypatch.setattr(usage_api, "get_claude_resets", resets)
     monkeypatch.setattr(usage_api, "claim_claude_weekly_reset", claim)
     state.real_prompt = model_override.prompt_owner
@@ -174,6 +193,25 @@ async def test_ten_percent_or_more_left_is_refused_even_when_told(world, left):
     world.left = {"seven_day": left}
     with pytest.raises(aur.Refused, match="less than 10%"):
         await _use()
+    assert world.prompts == [] and world.claims == []
+
+
+@pytest.mark.parametrize("used, shown", [
+    (90.01, "9.99%"), (90.0001, "9.99%"), (90.05, "9.95%"), (96.0, "4%"), (99.99, "0.01%"),
+    (90.0, None), (89.99, "10.01%"), (89.96, "10.04%"), (89.9999, "10%"),
+    (90.00000000000001, None), (0.9 * 100 + 1e-13, None),  # 10% with floating point noise
+])
+async def test_the_limit_is_compared_unrounded(world, used, shown):
+    _say("use a claude reset")
+    world.used = {"seven_day": used}
+    if used > 90.00001:
+        assert (await _use())["before"] == f"{shown} of the weekly limit left"
+        return
+    with pytest.raises(aur.Refused) as refused:
+        await _use()
+    # What it says is left is never a figure the rule would have let through.
+    assert str(refused.value) == (f"No reset was used: resets need less than 10% left, and Claude has "
+                                  f"{shown or '10%'} of the weekly limit left.")
     assert world.prompts == [] and world.claims == []
 
 
@@ -299,7 +337,6 @@ async def test_a_yes_after_the_call_was_let_go_is_only_for_the_account_it_showed
     ({"result": "not_limited"}, False),
     (HTTPException(409, "Sign in again."), False),
     (HTTPException(502, "unavailable"), True),
-    ({"result": "unavailable", "reason": "reset_unconfirmed"}, True),
 ])
 async def test_a_failed_claim_keeps_the_request_only_when_nothing_was_used(world, result, spent):
     _say("use a claude reset")
@@ -309,6 +346,104 @@ async def test_a_failed_claim_keeps_the_request_only_when_nothing_was_used(world
     world.result = {"result": "reset"}
     await _use()
     assert len(world.prompts) == (1 if spent else 0)
+
+
+@pytest.fixture
+def anthropic(world, monkeypatch):
+    """The real Claude reads and claims against a fake Anthropic: ``program``
+    is the reset it offers and ``reply`` what it answers a claim with."""
+    from app.core import claude_cli_status
+    from app.core import claude_rate_limit_resets as resets
+    from app.core.usage_limits import usage_limits_monitor
+
+    cli = SimpleNamespace(**vars(CLI), auth_method="claude.ai", config_dir="/cfg", cli_version="2.1.355", org_name=None)
+    world.program, world.posts = "weekly", []
+
+    def answer(request):
+        if request.method == "POST":
+            world.posts.append(json.loads(request.content))
+            if isinstance(world.reply, Exception):
+                raise world.reply
+            return world.reply
+        body = {"five_hour": {"utilization": 96.0}, "seven_day": {"utilization": 96.0}}
+        if world.program == "weekly":
+            body["cedar_ember"] = {"eligible": True, "grants": [
+                {"id": "week", "resets_left": 3, "type": "weekly", "clears": ["seven_day"], "usable_now": True}]}
+        else:
+            body["juniper_tide"] = {"eligible": True, "available": True}
+        return httpx.Response(200, json=body)
+
+    async def status(force=False):
+        return cli
+
+    async def noted(*_args):
+        return None
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    for name in ("get_claude_resets", "claim_claude_weekly_reset"):
+        monkeypatch.setattr(usage_api, name, world.real[name])
+    monkeypatch.setattr(claude_cli_status, "get_status_async", status)
+    monkeypatch.setattr(resets, "read_cli_access_token", lambda _config_dir: "tok")
+    monkeypatch.setattr(resets, "get_http_client", lambda: client)
+    monkeypatch.setattr(usage_limits_monitor, "note_reset_and_broadcast", noted)
+    return world
+
+
+#: Answers that do not prove the reset is still there.
+UNPROVEN = [
+    httpx.Response(200, json={"result": "exploded"}), httpx.Response(200, json={"result": None}),
+    httpx.Response(200, json={"error": {"type": "api_error"}}), httpx.Response(200, json={"result": ["reset"]}),
+    httpx.Response(200, json={}), httpx.Response(200, json=[]), httpx.Response(200, text="<html>"),
+    httpx.Response(200, content=b""), httpx.Response(204), httpx.Response(500, json={"result": "not_limited"}),
+    httpx.Response(200, json={"result": "unavailable"}),
+    httpx.ReadTimeout("slow"), httpx.RemoteProtocolError("cut"),
+]
+
+
+async def _claims_once(world, provider="claude"):
+    """The unconfirmed claim is told as such, and a second call asks the owner."""
+    world.answer = "the owner declined the reset."
+    with pytest.raises(aur.Refused, match="may or may not have been used. Do not retry"):
+        await _use(provider)
+    with pytest.raises(aur.Refused, match="declined"):
+        await _use(provider)
+    assert len(world.posts) == 1 and len(world.prompts) == 1
+
+
+@pytest.mark.parametrize("program", ["weekly", "session"])
+@pytest.mark.parametrize("reply", UNPROVEN, ids=lambda r: repr(getattr(r, "content", r))[:40])
+async def test_an_answer_that_proves_nothing_never_allows_a_second_claim(anthropic, program, reply):
+    _say("use a claude reset")
+    anthropic.program, anthropic.reply = program, reply
+    await _claims_once(anthropic)
+
+
+@pytest.mark.parametrize("answer", [
+    {"result": "unavailable", "reason": "reset_unconfirmed"}, {"result": "ineligible", "reason": "stamp_indeterminate"},
+    {"result": "unavailable", "reason": "unavailable"}, {"result": "unavailable", "reason": "brand_new"},
+    {"result": "ineligible", "reason": "brand_new"}, {"result": "reset", "reason": "reset_unconfirmed"},
+])
+async def test_a_banked_claim_with_an_open_reason_is_unconfirmed(anthropic, answer):
+    _say("use a claude reset")
+    anthropic.reply = httpx.Response(200, json=answer)
+    await _claims_once(anthropic)
+
+
+@pytest.mark.parametrize("program, reply", [
+    *[(program, httpx.Response(200, json={"result": result}))
+      for program in ("weekly", "session") for result in ("already_used", "not_limited", "ineligible")],
+    ("weekly", httpx.Response(200, json={"result": "cooldown"})),
+    ("weekly", httpx.Response(200, json={"result": "unavailable", "reason": "paused"})),
+    ("weekly", httpx.Response(429)), ("session", httpx.Response(401)),
+])
+async def test_an_answer_that_nothing_was_used_keeps_the_request(anthropic, program, reply):
+    _say("use a claude reset")
+    anthropic.program, anthropic.reply = program, reply
+    with pytest.raises(aur.Refused, match="No reset was used"):
+        await _use()
+    anthropic.reply = httpx.Response(200, json={"result": "reset"})
+    assert (await _use())["allowed_by"] == "the owner's message"
+    assert len(anthropic.posts) == 2 and anthropic.prompts == []
 
 
 @pytest.fixture
@@ -360,6 +495,70 @@ async def test_chatgpt_uses_the_credit_that_expires_first(chatgpt):
     assert "Work ChatGPT" in chatgpt.prompts[0]["question"]
     with pytest.raises(aur.Refused, match="no SuperGrok subscription is signed in"):
         await _use("grok")
+
+
+@pytest.fixture
+def credits(world, monkeypatch, request):
+    """A signed-in ChatGPT or SuperGrok row against a fake provider; ``reply``
+    is what it answers a claim with."""
+    from app.core import encryption
+    from app.db.model_providers import set_codex_token_bundle
+    from tests.core.test_grok_rate_limit_resets import grpc_ok, token_msg, tokens_resp
+
+    kind = request.param
+    world.db.create_model_provider("sub", "Sub", kind, "https://example.invalid", models=[])
+    monkeypatch.setattr(encryption, "is_encryption_ready", lambda: True)
+    monkeypatch.setattr(encryption, "decrypt_value", lambda value: value.removeprefix("enc:"))
+    set_codex_token_bundle("sub", access_token="enc:tok", refresh_token="enc:r", account_id="a", auth_mode=kind)
+    world.kind, world.posts = kind, []
+
+    def answer(request):
+        path = request.url.path
+        if path.endswith(("/consume", "/RedeemReset")):
+            world.posts.append(path)
+            if isinstance(world.reply, Exception):
+                raise world.reply
+            return world.reply
+        if path.endswith("/GetRemainingResets"):
+            return grpc_ok(tokens_resp(token_msg("credit", end=int(time.time()) + 9999)))
+        if path.endswith("/rate-limit-reset-credits"):
+            return httpx.Response(200, json={"available_count": 1, "credits": [
+                {"id": "credit", "reset_type": "codex_rate_limits", "status": "available",
+                 "granted_at": "2026-12-01T00:00:00Z", "expires_at": None}]})
+        if kind == "grok":
+            return httpx.Response(200, json={"config": {"creditUsagePercent": 96}})
+        return httpx.Response(200, json={"rate_limit": {"primary_window": {
+            "used_percent": 96, "limit_window_seconds": 604800, "reset_at": int(time.time()) + 999}}})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    monkeypatch.setattr("app.core.http_client.get_http_client", lambda: client)
+    return world
+
+
+@pytest.mark.parametrize("credits", ["chatgpt", "grok"], indirect=True)
+@pytest.mark.parametrize("reply", [
+    *UNPROVEN, httpx.Response(200, json={"code": "brand_new"}), httpx.Response(200, json={"code": None}),
+    httpx.Response(200, content=b"\x00\x00\x00\x00\x00"),  # a gRPC reply cut before its status
+    httpx.Response(200, headers={"grpc-status": "13"}), httpx.Response(200, headers={"grpc-status": "?"}),
+], ids=lambda r: repr(getattr(r, "content", r))[:40])
+async def test_an_unproven_credit_claim_never_allows_a_second_one(credits, reply):
+    _say(f"use a {credits.kind} reset")
+    credits.reply = reply
+    await _claims_once(credits, credits.kind)
+
+
+@pytest.mark.parametrize("credits, reply", [
+    *[("chatgpt", httpx.Response(200, json={"code": code}))
+      for code in ("nothing_to_reset", "no_credit", "already_redeemed")],
+    *[("grok", httpx.Response(200, headers={"grpc-status": code})) for code in ("5", "6", "9")],
+], indirect=["credits"])
+async def test_a_credit_answer_that_nothing_was_used_keeps_the_request(credits, reply):
+    _say(f"use a {credits.kind} reset")
+    credits.reply = reply
+    for _ in range(2):
+        with pytest.raises(aur.Refused, match="No reset was used"):
+            await _use(credits.kind)
+    assert len(credits.posts) == 2 and credits.prompts == []
 
 
 async def test_a_stored_reading_of_the_previous_account_does_not_count(chatgpt):

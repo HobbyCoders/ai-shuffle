@@ -10,7 +10,7 @@
  */
 import { SvelteMap } from 'svelte/reactivity';
 
-import { getErrorMessage } from '$lib/api/client';
+import { getErrorMessage, isApiError } from '$lib/api/client';
 import {
 	claimClaudeSessionReset,
 	claimClaudeWeeklyReset,
@@ -322,7 +322,9 @@ export class ClaudeResets {
 			this.armed = null;
 		} catch (error) {
 			this.claimError = getErrorMessage(error);
-			this.liveMessage = this.#claimFailure = `The reset could not be used. ${this.claimError}`;
+			// A 502 leaves open whether the reset was used: say only what it says.
+			this.liveMessage = this.#claimFailure =
+				isApiError(error) && error.status === 502 ? this.claimError : `The reset could not be used. ${this.claimError}`;
 			return;
 		} finally {
 			this.claiming = null;

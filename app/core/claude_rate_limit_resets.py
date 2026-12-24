@@ -81,6 +81,11 @@ _WEEKLY_CLAIM_REASONS = _WEEKLY_INELIGIBLE | frozenset({
     "not_limited", "already_used", "cooldown", "stamp_indeterminate",
     "reset_unconfirmed",
 })
+# Reasons that settle a claim as refused. The rest leave open whether the reset
+# was spent, as does a reason this module does not know.
+_CLAIM_REFUSALS = _WEEKLY_CLAIM_REASONS - {
+    "stamp_indeterminate", "reset_unconfirmed", "unavailable", "unknown",
+}
 _SESSION_INELIGIBLE = frozenset({
     "tier", "tenure", "surface", "mobile", "cli_version", "not_at_wall",
     "weekly_limit", "no_weekly_limit", "other_experiment", "extra_usage",
@@ -100,7 +105,8 @@ class ClaudeResetsError(Exception):
 
     ``kind`` is one of ``not_signed_in``, ``token_unavailable``,
     ``token_expired``, ``missing_scope``, ``unauthorized``, ``rate_limited``,
-    ``upstream_status``, ``timeout``, ``transport``, ``invalid_contract``.
+    ``upstream_status``, ``timeout``, ``transport``, ``invalid_contract``,
+    ``unconfirmed`` (a claim's answer does not say whether a reset was used).
     """
 
     def __init__(self, kind: str, *, status_code: Optional[int] = None) -> None:
@@ -293,12 +299,33 @@ def normalize_session(block: Any) -> Optional[Dict[str, Any]]:
     }
 
 
+def _claim_result(payload: Any, allowed: frozenset, reason: Optional[str] = None) -> str:
+    """A claim's result, only when it proves that a reset was used or that none was.
+
+    A spent reset cannot be given back, so nothing here is guessed. A result
+    this module does not know, or a refusal with an open reason, is
+    ``unconfirmed``. So is ``unavailable`` alone: Claude also answers it when
+    it cannot tell.
+    """
+    result = _choice(payload.get("result"), allowed, None)
+    if result == "reset":
+        proven = reason not in ("stamp_indeterminate", "reset_unconfirmed")
+    elif result == "unavailable":
+        proven = reason in _CLAIM_REFUSALS
+    else:
+        proven = result is not None and (reason is None or reason in _CLAIM_REFUSALS)
+    if not proven:
+        raise ClaudeResetsError("unconfirmed")
+    return result
+
+
 def normalize_weekly_claim(payload: Any) -> Dict[str, Any]:
     if not isinstance(payload, dict):
         raise ClaudeResetsError("invalid_contract")
+    reason = _choice(payload.get("reason"), _WEEKLY_CLAIM_REASONS)
     return {
-        "result": _choice(payload.get("result"), _WEEKLY_RESULTS, "unavailable") or "unavailable",
-        "reason": _choice(payload.get("reason"), _WEEKLY_CLAIM_REASONS),
+        "result": _claim_result(payload, _WEEKLY_RESULTS, reason),
+        "reason": reason,
         "resets_left": _count(payload.get("resets_left")),
         "cleared": _windows(payload.get("cleared")),
         "weekly_resets_at": _text(payload.get("weekly_resets_at")),
@@ -310,7 +337,7 @@ def normalize_session_claim(payload: Any) -> Dict[str, Any]:
     if not isinstance(payload, dict):
         raise ClaudeResetsError("invalid_contract")
     return {
-        "result": _choice(payload.get("result"), _SESSION_RESULTS, "unavailable") or "unavailable",
+        "result": _claim_result(payload, _SESSION_RESULTS),
         "next_available_at": _text(payload.get("next_available_at")),
     }
 

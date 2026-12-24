@@ -320,6 +320,27 @@ describe('weekly', () => {
 		expect(mocks.randomUUID).toHaveBeenCalledTimes(1);
 	});
 
+	it('an unconfirmed claim says so and keeps its key, so Try again cannot spend a second reset', async () => {
+		const detail = 'Claude did not confirm the reset, so it may or may not have been used. Refresh the resets to check.';
+		mocks.get.mockResolvedValue(status());
+		mocks.randomUUID.mockReturnValueOnce('uuid-1').mockReturnValueOnce('uuid-2');
+		mocks.weekly.mockRejectedValue({ status: 502, detail });
+		const { getByRole, container } = mount();
+		await waitFor(() => expect(getByRole('button', { name: 'Use' })).toBeTruthy());
+		await fireEvent.click(getByRole('button', { name: 'Use' }));
+		await fireEvent.click(getByRole('button', { name: 'Use' }));
+		await waitFor(() => expect(getByRole('alert').textContent).toBe(detail));
+		// Not "could not be used": it may have been.
+		expect(container.querySelector('[aria-live="polite"]')?.textContent).toBe(detail);
+		// Checking the list keeps the key as well.
+		await fireEvent.click(getByRole('button', { name: 'Refresh resets' }));
+		await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
+		await fireEvent.click(getByRole('button', { name: 'Use' }));
+		await fireEvent.click(getByRole('button', { name: 'Try again' }));
+		await waitFor(() => expect(mocks.weekly).toHaveBeenCalledTimes(2));
+		expect(mocks.weekly.mock.calls.map((c) => c[0].idempotency_key)).toEqual(['uuid-1', 'uuid-1']);
+	});
+
 	it('a failed claim’s key is not retried on another account’s resets', async () => {
 		mocks.get.mockResolvedValueOnce(status(acct('a@example.com')));
 		mocks.get.mockResolvedValue(status(acct('b@example.com')));

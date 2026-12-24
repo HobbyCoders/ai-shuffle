@@ -132,6 +132,15 @@ describe('Use', () => {
 		expect(mocks.consume).toHaveBeenLastCalledWith('chatgpt-1', { credit_id: 'credit-1', idempotency_key: key });
 		expect(banked.consumeError).toBeNull();
 	});
+	it('a claim the provider did not confirm is not announced as unused', async () => {
+		const detail = 'ChatGPT did not confirm the reset, so it may or may not have been used. Refresh the resets to check.';
+		mocks.list.mockResolvedValue({ available_count: 0, credits: [] });
+		mocks.consume.mockRejectedValueOnce({ status: 502, detail });
+		const banked = new BankedResets(() => chatgptRow());
+		await banked.consume('credit-1');
+		expect(banked.consumeError).toBe(detail);
+		expect(banked.liveMessage).toBe(detail);
+	});
 	it('asks first, and Cancel disarms without spending', async () => {
 		mocks.list.mockResolvedValue({ available_count: 1, credits: [credit()] });
 		const { getByRole, getByText, queryByText } = mount();
