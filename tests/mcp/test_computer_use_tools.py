@@ -116,7 +116,7 @@ def notepad_elements():
 
 
 @pytest.fixture
-def desktop(monkeypatch):
+def desktop(monkeypatch, request):
     monkeypatch.setattr(abort, "_HALTED", {})
     monkeypatch.setattr(abort, "_GENERATIONS", {})
     monkeypatch.setattr(activity, "_sessions", {})
@@ -210,8 +210,53 @@ def desktop(monkeypatch):
     # No test using this fixture may inject native input or launch a real app.
     monkeypatch.setattr(windows, "unicode_available", lambda: False)
     monkeypatch.setattr(windows, "launch_app", lambda name, dispatch: False)
-    monkeypatch.setattr(scaling.DisplayManager, "reference", lambda *args: ({}, b""))
-    monkeypatch.setattr(scaling, "settle", lambda *args, **kwargs: (True, True))
+    quiet = getattr(request, "param", None) == "background"
+    monkeypatch.setattr(safety, "start_idle_watch", lambda sid: quiet)
+    if quiet:
+        from app.mcp.computer_use import window_capture
+        native.last_input = 202
+        native.refuse = set()
+        native.popup = None
+        native.frames = []
+        native.held = False
+
+        def surface(hwnd):
+            if native.popup and native.popup.id == hwnd:
+                return native.popup
+            return next((w for w in open_windows if w.id == hwnd), None)
+
+        def foreground(hwnd):
+            if hwnd in native.refuse or not surface(hwnd):
+                return False
+            return fake_focus(hwnd, None)
+
+        def bounds(hwnd):
+            win = surface(hwnd)
+            if win and win.bounds:
+                x, y, w, h = win.bounds
+                return x, y, x + w, y + h
+
+        def capture(win, region, validate):
+            validate(win)
+            color = native.frames.pop(0) if native.frames else screen.color
+            return Image.new("RGB", (region["width"], region["height"]), color)
+
+        monkeypatch.setattr(safety, "hooks_ready", lambda: True)
+        monkeypatch.setattr(safety, "physical_held", lambda: native.held)
+        monkeypatch.setattr(safety, "_physical", 0.)
+        monkeypatch.setattr(windows, "start_search_focused", lambda: False)
+        monkeypatch.setattr(windows, "foreground", foreground)
+        monkeypatch.setattr(windows, "popup_for", lambda win, displays: native.popup
+                            if native.popup and native.popup.owner == win.id else None)
+        monkeypatch.setattr(windows, "class_name", lambda hwnd: "Chrome_WidgetWin_1")
+        monkeypatch.setattr(windows, "owner_pid", lambda h: surface(h).pid if surface(h) else 0)
+        monkeypatch.setattr(windows, "_app_pid", lambda h, cls: windows.owner_pid(h))
+        monkeypatch.setattr(windows, "_frame_rect", bounds)
+        monkeypatch.setattr(windows, "_api", lambda: pytest.fail("native API in unit test"))
+        monkeypatch.setattr(window_capture, "capture", capture)
+    else:
+        monkeypatch.setattr(scaling.DisplayManager, "reference", lambda *args: ({}, b""))
+        monkeypatch.setattr(scaling, "settle", lambda *args, **kwargs: (True, True))
     tools = sdk.create_computer_use_server(enabled=True, permission_mode="bypassPermissions",
                                            session_id="test", virtual_size=(150, 100))
     # The session's first request was approved: these tests drive the actions.
@@ -247,8 +292,17 @@ async def test_screenshot_png_dimensions_mapping_and_display_switch(desktop):
     assert activity.snapshot()["cursor"] is None
 
 
-async def test_zoom_intersects_both_corners_and_preserves_full_image_coordinates(desktop):
+@pytest.mark.parametrize("desktop", ["foreground", "background"], indirect=True)
+async def test_zoom_intersects_both_corners_and_preserves_full_image_coordinates(desktop, monkeypatch):
     t = desktop.tools
+    moves = []
+    move = safety.SafeInput.move
+    def record(self, point):
+        move(self, point)
+        moves.append(self.mouse.position)
+    monkeypatch.setattr(safety.SafeInput, "move", record)
+    access.grant("test", ["Microsoft Edge"])
+    desktop.uia.window_hit = 202
     await t["switch_display"]({"display": "2"})
     await t["screenshot"]({})
     result = await t["zoom"]({"region": [-10, -10, 50, 30]})
@@ -259,8 +313,12 @@ async def test_zoom_intersects_both_corners_and_preserves_full_image_coordinates
     assert image.size == (400, 240)
     assert payload(result)["zoom_factor"] == 8.0
     assert "last full screenshot" in payload(result)["note"]
-    await t["mouse_move"]({"coordinate": [75, 50]})
-    assert desktop.mouse.position == (-150, 0)
+    moved = payload(await t["mouse_move"]({"coordinate": [75, 50]}))
+    assert moves[0] == (-150, 0)
+    if hasattr(desktop.native, "last_input"):
+        assert moved["route"] == "borrowed" and desktop.mouse.position == (20, 20)
+    else:
+        assert desktop.mouse.position == (-150, 0)
     assert (await t["zoom"]({"region": [200, 200, 250, 250]}))["isError"]
 
 

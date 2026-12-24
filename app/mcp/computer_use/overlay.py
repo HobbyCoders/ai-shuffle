@@ -169,8 +169,8 @@ class _OverlayManager:
         if not show or in_call:
             self._hide_chat()
             return
-        geometry, name = frame_for(snap)
-        self._draw(geometry, name, snap)
+        _, name = frame_for(snap)
+        self._draw(name, snap)
 
     def _hide_chat(self):
         for layer in (self._pill, self._pointer):
@@ -178,7 +178,7 @@ class _OverlayManager:
                 layer.window.destroy()
         self._pill = self._pointer = None
 
-    def _draw(self, geometry, name, snap):
+    def _draw(self, name, snap):
         from app.mcp.computer_use import call_paint, safety, windows
 
         if not self._pill:
@@ -295,10 +295,10 @@ def _protect(window, *, require_exclusion: bool = False) -> int:
         if user32.SetWindowDisplayAffinity(hwnd, 0x11):
             return hwnd
         logger.warning("Computer-use overlay could not be excluded from screenshots")
-    if require_exclusion:
-        raise RuntimeError("Could not exclude the call from capture")
     global capture_unreliable
     capture_unreliable = True
+    if require_exclusion:
+        raise RuntimeError("Could not exclude the call from capture")
     return hwnd
 
 

@@ -117,6 +117,7 @@ class Takeover:
 # quiet interval: the user may already be typing as we install the hooks.
 _physical = 0.0
 _mouse_listener = None
+_watchers: set[str] = set()
 _placement = None
 
 
@@ -135,12 +136,29 @@ def hooks_ready():
     return bool(escape_available() and _mouse_listener and _mouse_listener.is_alive())
 
 
-def start_idle_watch():
+def physical_held():
+    """High bit only. Includes mouse buttons and keys already down at hook install."""
+    from app.mcp.computer_use import windows
+    state = windows._api()[2].GetAsyncKeyState
+    return any(state(vk) & 0x8000 for vk in range(1, 255))
+
+
+def stop_idle_watch(session_id):
+    global _mouse_listener
+    with _listener_lock:
+        _watchers.discard(session_id or "_global")
+        if not _watchers and _mouse_listener:
+            listener, _mouse_listener = _mouse_listener, None
+            listener.stop()
+
+
+def start_idle_watch(session_id):
     global _mouse_listener, _physical
     if sys.platform != "win32" or not escape_available():
         return False
     with _listener_lock:
         if hooks_ready():
+            _watchers.add(session_id or "_global")
             return True
         try:
             from pynput.mouse import Listener
@@ -158,6 +176,7 @@ def start_idle_watch():
                 return False
             _physical = time.monotonic()
             _mouse_listener = listener
+            _watchers.add(session_id or "_global")
             return hooks_ready()
         except Exception:
             logger.warning("Mouse hook unavailable; using foreground input", exc_info=True)

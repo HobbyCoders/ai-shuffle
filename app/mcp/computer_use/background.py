@@ -36,12 +36,15 @@ def pattern(cls, el, mode="auto"):
 
 
 def hit(backend, hwnd, point, check, axis=None):
-    """Find the innermost cached control. ElementFromPoint sees the cover."""
+    """Only use a point pattern when the actual hit or its ancestry agrees."""
     def lookup(provider):
-        root = provider.auto.ElementFromHandle(hwnd)
-        nodes = root.FindAllBuildCache(4, provider.auto.CreateTrueCondition(), provider.cache)
-        best = None
-        for i in range(min(nodes.Length, 2000)):
+        auto = provider.auto
+        root = auto.ElementFromHandle(hwnd)
+        nodes = root.FindAllBuildCache(4, auto.CreateTrueCondition(), provider.cache)
+        if nodes.Length > 2000:
+            return None
+        hits = {}
+        for i in range(nodes.Length):
             node = nodes.GetElement(i)
             rect = node.GetCachedPropertyValue(30001)
             if not rect or len(rect) != 4:
@@ -49,13 +52,34 @@ def hit(backend, hwnd, point, check, axis=None):
             x, y, w, h = rect
             if x <= point[0] < x + w and y <= point[1] < y + h:
                 el = provider._element(node, True)
-                if el.offscreen or not el.runtime_id:
-                    continue
-                if axis is not None and (not el.scroll or el.scroll[axis] < 0):
-                    continue
-                if best is None or w * h <= best[0]:
-                    best = (w * h, el)
-        return best[1] if best else None
+                if not el.offscreen and el.runtime_id:
+                    hits[el.runtime_id] = (node, el)
+        if not hits:
+            return None
+        visible = windows.window_at(point) == hwnd
+        if visible:
+            # ElementFromPoint is authoritative only for an uncovered point.
+            node = auto.ElementFromPoint(provider.UIA.tagPOINT(*point))
+        else:
+            # FindAll returns descendants in tree order. Every other matching
+            # rectangle must be on this path, never an overlapping sibling.
+            node = next(reversed(hits.values()))[0]
+        match = None
+        for _ in range(64):
+            if not node:
+                break
+            rid = tuple(node.GetCurrentPropertyValue(30000) or ())
+            candidate = hits.pop(rid, None)
+            if candidate:
+                el = candidate[1]
+                if axis is None or (el.scroll and el.scroll[axis] >= 0):
+                    match = match or el
+            if visible and (axis is None or match):
+                return match
+            if not hits:
+                return match
+            node = auto.RawViewWalker.GetParentElement(node)
+        return None
 
     try:
         return backend.call(lookup, check)
@@ -78,8 +102,10 @@ def reread(provider, hwnd, result):
 def confirm(result, value):
     """None means the operation has no readable property; compare pixels."""
     old, new = result.element, result.after
+    if new is None:
+        return None  # action closed the window, or no property was readable
     if result.route == "set_value" and not old.password:
-        return bool(new and not new.password and new.value == value and len(value) < uia.TEXT_CHARS)
+        return bool(new and not new.password and new.value == uia.clip(value))
     if result.route == "toggle":
         return bool(new and old.toggle_state and new.toggle_state and new.toggle_state != old.toggle_state)
     if result.route == "select":
@@ -164,12 +190,16 @@ def message(win, cls, action, p, point, end, inputs, validate):
     if end and child_at(win.id, end) != child:
         return False
 
-    def post(msg, wp, lp):
-        validate()
-        if (windows.owner_pid(child) != win.pid or u.GetAncestor(child, 2) != win.id
+    def post(msg, wp, lp, *, release=False):
+        if not release:
+            validate()
+        if (windows.owner_pid(win.id) != win.pid or windows.owner_pid(child) != win.pid or u.GetAncestor(child, 2) != win.id
                 or windows.class_name(child) != target or (typing and focused_child(win.id) != child)):
             raise changed()
-        if not inputs.call(u.PostMessageW, child, msg, wp, lp):
+        # A release is cleanup, like SafeInput.release: never stop between
+        # down and up, but never post it to a recycled HWND either.
+        ok = u.PostMessageW(child, msg, wp, lp) if release else inputs.call(u.PostMessageW, child, msg, wp, lp)
+        if not ok:
             raise ActionError("ACTION_FAILED", "Window rejected a posted message.", outcome="unknown")
 
     def coords(pt):
@@ -196,7 +226,7 @@ def message(win, cls, action, p, point, end, inputs, validate):
                     last = coords(tuple(round(a + (b - a) * step / 12) for a, b in zip(point, end)))
                     post(0x200, 1, last)
         finally:
-            post(0x205 if right else 0x202, 0, last)
+            post(0x205 if right else 0x202, 0, last, release=True)
     return True
 
 
@@ -217,7 +247,7 @@ class Borrow:
             stamp = safety._physical
             if not safety.hooks_ready():
                 raise ActionError("USER_BUSY", "Input hooks stopped. No real input sent.")
-            if time.monotonic() - stamp >= QUIET:
+            if time.monotonic() - stamp >= QUIET and not safety.physical_held():
                 break
             if time.monotonic() >= until:
                 raise ActionError("USER_BUSY", "User still active. Nothing sent for this step.")
@@ -228,10 +258,31 @@ class Borrow:
             raise ActionError("DESKTOP_LOCKED", "Pointer unavailable.")
         self.front = windows.foreground_window()
         self.pid = windows.owner_pid(self.front)
+        self.target = self.owner = None
         self.active = True
         inputs.borrow_stamp = stamp
         inputs.check()
         self.status("borrowing")
+
+    def restore_focus(self):
+        current = windows.foreground_window()
+        if not self.front or current == self.front or not self.target:
+            return
+        hwnd, pid = self.target
+        if windows.owner_pid(current) != pid or (
+                current not in (hwnd, self.owner) and not windows.owned_by(hwnd, current)):
+            return  # user chose another window
+        if (not self.pid or windows.owner_pid(self.front) != self.pid
+                or not windows.foreground(self.front)):
+            raise ActionError("FOCUS_BLOCKED", "Input ended but Windows could not return focus. "
+                              "Tell the user and do not retry the action.", outcome="partial")
+
+    def dispatched(self):
+        # Launch polling isn't a borrow. Remember the old foreground, but
+        # physical input after dispatch must no longer interrupt this call.
+        self.inputs.borrow_stamp = None
+        self.active = False
+        self.status("working")
 
     def finish(self):
         inputs = self.inputs
@@ -239,14 +290,12 @@ class Borrow:
         if not self.active:
             return
         try:
-            inputs.release_all()
-            inputs.sleep(.016)
-            if self.front and windows.owner_pid(self.front) == self.pid:
-                inputs.check()
-                windows.foreground(self.front)
+            try:
+                inputs.release_all()
+                inputs.sleep(.016)
+            finally:
+                self.restore_focus()
             if inputs.mouse.position != self.pointer:
                 inputs.move(self.pointer)
         finally:
-            self.active = False
-            inputs.borrow_stamp = None
-            self.status("working")
+            self.dispatched()

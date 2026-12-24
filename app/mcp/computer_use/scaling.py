@@ -699,7 +699,8 @@ class DisplayManager:
                 and (self._checked_windows is None or m["id"] not in self._checked_windows)):
             from app.mcp.computer_use import windows
             try:
-                win = windows.find_window(m["window_id"], [geo])
+                lookup = windows.find_surface if self.window_source else windows.find_window
+                win = lookup(m["window_id"], [geo])
             except ValueError:
                 win = None
             if (win is None or win.bounds != m["window_bounds"] or win.display != self.selected_index

@@ -224,7 +224,7 @@ def test_another_chats_safety_frame_is_not_suppressed(desktop):
         geometry=dict(left=-920, top=0, width=920, height=800),
     )
     manager._update()
-    manager._draw.assert_called_once_with((-920, 0, 920, 800), "Display 2", snap)
+    manager._draw.assert_called_once_with("Display 2", snap)
     state.clear()
     manager._update()
     window.destroy.assert_called_once()
@@ -252,6 +252,7 @@ def test_unprotected_window_never_displays_or_logs_reply(desktop, caplog):
 
 def test_windows_requires_both_input_transparency_and_capture_exclusion(monkeypatch):
     import ctypes
+    monkeypatch.setattr(overlay, "capture_unreliable", False)
 
     user = Mock()
     user.GetParent.return_value = 25
@@ -267,3 +268,4 @@ def test_windows_requires_both_input_transparency_and_capture_exclusion(monkeypa
     with pytest.raises(RuntimeError, match="capture"):
         overlay._protect(Mock(), require_exclusion=True)
     user.SetWindowDisplayAffinity.assert_called_once_with(25, 0x11)
+    assert overlay.capture_unreliable

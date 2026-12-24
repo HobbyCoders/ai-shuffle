@@ -17,8 +17,9 @@ class BackgroundWindow {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     static extern int GetWindowText(IntPtr h, System.Text.StringBuilder value, int size);
 
+    static string outcome="";
     static string Report(bool check, string text, double scroll) {
-        return "QuietTest:" + (check ? "Y" : "N") + ":" + text + ":" + (scroll > 0 ? "Y" : "N");
+        return "QuietTest:" + (check ? "Y" : "N") + ":" + text + ":" + (scroll > 0 ? "Y" : "N") + outcome;
     }
     [STAThread] static void Main(string[] args) {
         if (args[0] == "wpf") {
@@ -27,7 +28,25 @@ class BackgroundWindow {
             var edit = new C.TextBox { Height=40 };
             var scroll = new C.ScrollViewer { Height=180, Content=new C.TextBlock { Text="Scroll here", Height=2000 } };
             root.Children.Add(check); root.Children.Add(edit); root.Children.Add(scroll);
-            var window = new W.Window { Top=100, Left=100, Width=450, Height=360, Content=root };
+            var layout = new C.Grid();
+            layout.Children.Add(root);
+            var pad = new C.Canvas { Width=100,Height=100,Background=W.Media.Brushes.Blue,
+                HorizontalAlignment=W.HorizontalAlignment.Left, VerticalAlignment=W.VerticalAlignment.Top,
+                Margin=new W.Thickness(310,100,0,0) };
+            layout.Children.Add(pad);
+            var menu = new C.ContextMenu();
+            var choice = new C.MenuItem { Header="Pick" };
+            choice.Click += delegate { outcome=":picked"; };
+            menu.Items.Add(choice); pad.ContextMenu=menu;
+            double down=-1;
+            pad.MouseLeftButtonDown += (s,e) => down=e.GetPosition(pad).X;
+            pad.MouseLeftButtonUp += (s,e) => { if (down>=0 && e.GetPosition(pad).X-down>25) outcome=":dragged"; };
+            var window = new W.Window { Top=100, Left=100, Width=450, Height=360, Content=layout };
+            window.PreviewKeyDown += (s,e) => {
+                if (e.Key==W.Input.Key.F8) {
+                    W.MessageBox.Show(window,"Answer","Question"); outcome=":answered";
+                }
+            };
             var timer = new System.Windows.Threading.DispatcherTimer { Interval=TimeSpan.FromMilliseconds(20) };
             timer.Tick += delegate { window.Title=Report(check.IsChecked==true, edit.Text, scroll.VerticalOffset); };
             timer.Start(); new W.Application().Run(window); return;
@@ -64,6 +83,22 @@ class BackgroundWindow {
             for (int i=0;i<100;i++) list.Items.Add("Row "+i);
             form.Controls.AddRange(new F.Control[]{check,edit,list});
             tick.Tick += delegate { form.Text=Report(check.Checked,edit.Text,list.TopIndex); };
+        }
+        if (args[0]!="cover") {
+            var surface=new F.Panel { Left=310,Top=100,Width=100,Height=100,BackColor=Color.Blue };
+            var popup=new F.ContextMenuStrip();
+            popup.Items.Add("Pick",null,delegate { outcome=":picked"; });
+            surface.ContextMenuStrip=popup;
+            int start=-1;
+            surface.MouseDown += (s,ev) => start=ev.X;
+            surface.MouseUp += (s,ev) => { if(start>=0 && ev.X-start>25) outcome=":dragged"; };
+            form.Controls.Add(surface);
+            form.KeyPreview=true;
+            form.KeyDown += (s,ev) => {
+                if (ev.KeyCode==F.Keys.F8) {
+                    F.MessageBox.Show(form,"Answer","Question"); outcome=":answered";
+                }
+            };
         }
         tick.Start(); F.Application.Run(form);
     }

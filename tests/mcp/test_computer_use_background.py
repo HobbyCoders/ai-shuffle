@@ -36,22 +36,9 @@ def test_hook_ignores_injected(monkeypatch):
 @pytest.fixture
 def desktop(monkeypatch):
     from tests.mcp import test_computer_use_tools as base
-    from app.mcp.computer_use import access, windows, window_capture
-    from PIL import Image
-
-    monkeypatch.setattr(safety, "start_idle_watch", lambda: True)
-    monkeypatch.setattr(safety, "hooks_ready", lambda: True)
-    monkeypatch.setattr(safety, "_physical", 0)
-    monkeypatch.setattr(windows, "class_name", lambda hwnd: "Chrome_WidgetWin_1")
-    monkeypatch.setattr(windows, "owner_pid", lambda hwnd: 1 if hwnd == 101 else 2)
-    monkeypatch.setattr(windows, "_app_pid", lambda h, cls: windows.owner_pid(h))
-    monkeypatch.setattr(windows, "_frame_rect", lambda hwnd: (10, 10, 110, 60))
-    monkeypatch.setattr(windows, "_api", lambda: pytest.fail("native API in unit test"))
-    monkeypatch.setattr(window_capture, "capture", lambda *args: Image.new("RGB", (100, 50), "blue"))
-    for d in base.desktop.__wrapped__(monkeypatch):
+    from app.mcp.computer_use import access
+    for d in base.desktop.__wrapped__(monkeypatch, SimpleNamespace(param="background")):
         access.grant("test", ["Notepad"])
-        monkeypatch.setattr(windows, "start_search_focused", lambda: False)
-        monkeypatch.setattr(windows, "foreground", lambda h: d.native.focused.append(h) or True)
         yield d
 
 
@@ -145,6 +132,9 @@ def test_loan(monkeypatch, desktop, stop, during):
         assert not inputs.sent
         return
     loan.begin()
+    from app.mcp.computer_use import windows
+    loan.target = 101, 1
+    assert windows.foreground(101)
     inputs.press(d.keyboard, "a")
     d.mouse.position = (30, 30)
     disturb()
@@ -156,6 +146,70 @@ def test_loan(monkeypatch, desktop, stop, during):
         loan.finish()
         assert d.mouse.position == (20, 20)
     assert not inputs.held
+    assert windows.foreground_window() == 202
+
+
+@pytest.mark.parametrize("value", ["x" * 250, "line one\nline two"])
+def test_value_matches_uia_display(value):
+    el = uia.Element((1,), "Edit", "Title", value=uia.clip(value))
+    assert bg.confirm(uia.ActResult("set_value", el, el), value)
+
+
+@pytest.mark.parametrize("case", ["refused", "held", "failed_restore", "switched"])
+async def test_real_focus_boundaries(monkeypatch, desktop, case):
+    from app.mcp.computer_use import windows
+    d = desktop
+    await call(d, "focus_window", window_id=101, view=False)
+    if case == "held":
+        d.native.held = True
+        monkeypatch.setattr(bg, "WAIT", .01)
+    elif case == "switched":
+        d.keyboard.press.side_effect = lambda key: windows.foreground(303)
+    else:
+        d.native.refuse.add(101 if case == "refused" else d.native.last_input)
+    result = await call(d, "key", text="a", view=False)
+    if case == "switched":
+        assert windows.foreground_window() == 303
+    else:
+        assert result["code"] == ("USER_BUSY" if case == "held" else "FOCUS_BLOCKED"), result
+        assert d.keyboard.press.called == (case == "failed_restore")
+
+
+async def test_owned_dialog_view_and_keys(desktop):
+    from dataclasses import replace
+    d = desktop
+    await call(d, "focus_window", window_id=101, view=False)
+    d.native.popup = replace(d.windows[0], id=404, owner=101, bounds=(12, 12, 80, 40))
+    shot = await call(d, "screenshot", window_id=101)
+    assert shot["dialog"] and shot["window_id"] == 404 and shot["physical_width"] == 80
+    d.uia.window_hit = 404
+    d.windows[1].foreground = False
+    d.windows[0].foreground = True
+    result = await call(d, "key", text="Return", view=False)
+    assert result["success"] and not result["confirmed"], result
+    d.keyboard.press.assert_called_once()
+
+
+async def test_unchanged_keys_continue_and_include_final_view(desktop):
+    import json
+    d = desktop
+    await call(d, "focus_window", window_id=101, view=False)
+    result = await d.tools["computer_batch"]({"actions": [
+        {"action": "key", "text": "ctrl+c"}, {"action": "key", "text": "b"}]})
+    assert not result.get("isError"), result
+    notes = [json.loads(i["text"]) for i in result["content"] if i["type"] == "text"]
+    assert not notes[0]["confirmed"] and not notes[1]["confirmed"]
+    assert notes[-1]["window_id"] == 101 and not notes[-1]["changed"]
+
+
+@pytest.mark.parametrize("deny", ["ui_tree", "click_element"])
+async def test_optional_deny_uses_real_click(monkeypatch, desktop, deny):
+    from app.core.provider import delegated_saved_rules as rules
+    monkeypatch.setattr(rules, "saved_rule_decision", lambda sid, profile, name, args:
+                        "deny" if name.endswith("__" + deny) else None)
+    await call(desktop, "screenshot", window_id=101)
+    result = await call(desktop, "left_click", coordinate=[30, 15], view=False)
+    assert result["route"] == "borrowed" and desktop.mouse.press.call_count == 1, result
 
 
 def test_guidance(monkeypatch, desktop):
@@ -182,8 +236,8 @@ async def test_no_hooks_falls_back_explicitly(monkeypatch):
     from app.mcp.computer_use import access
     from app.mcp import computer_use_sdk as sdk
 
-    monkeypatch.setattr(safety, "start_idle_watch", lambda: False)
-    for d in base.desktop.__wrapped__(monkeypatch):
+    monkeypatch.setattr(safety, "start_idle_watch", lambda sid: False)
+    for d in base.desktop.__wrapped__(monkeypatch, SimpleNamespace()):
         monkeypatch.setattr(sdk, "sys", SimpleNamespace(platform="win32"))
         access.grant("test", ["Notepad"])
         result = await call(d, "focus_window", window_id=101, view=False)
