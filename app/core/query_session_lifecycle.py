@@ -792,6 +792,9 @@ async def enter_user_stop(session_id: str, *, stop: Optional[_UserStop] = None) 
     try:
         turn_ids = receipt.get("queued") or []
         if turn_ids:
+            from app.core.session_runtime import settle_steers_for_stop
+
+            await settle_steers_for_stop(session_id, turn_ids)
             removed = await asyncio.to_thread(turns_db.stop_queued_turns, session_id, turn_ids)
             queued_aborted = len(removed)
     except Exception:  # noqa: BLE001

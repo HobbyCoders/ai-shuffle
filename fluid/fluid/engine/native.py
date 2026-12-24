@@ -2398,7 +2398,8 @@ class NativeLoop(BackgroundLifecycleMixin):
         unknown). Every delivery takes what it carries before its first wait,
         so there is no third answer.
         """
-        being_written = self._pending_peer_write[1] if self._pending_peer_write else ()
+        write = getattr(self, "_pending_peer_write", None)
+        being_written = write[1] if write else ()
         for index, op in enumerate(self._pending_steers):
             if steer_id and _steer_parts(op)[0] == steer_id and all(op is not w for w in being_written):
                 del self._pending_steers[index]

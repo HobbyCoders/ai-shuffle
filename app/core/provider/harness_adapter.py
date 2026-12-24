@@ -3657,6 +3657,12 @@ class HarnessAdapter:
             return False
         return bool(await cancel(id))
 
+    async def recall_steer(self, id: str) -> bool:
+        """``cancel_steer`` for a Stop, which outranks a "Send now" under way:
+        True when the model never got the message and now never will."""
+        recall = getattr(self._engine, "recall_steer", None)
+        return bool(await recall(id)) if recall is not None else await self.cancel_steer(id)
+
     async def send_steer_now(
         self, id: str, *, detach_tasks: Optional[Callable[[], bool]] = None,
     ) -> Optional[bool]:

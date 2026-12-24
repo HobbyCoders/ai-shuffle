@@ -215,6 +215,83 @@ async def test_the_watch_ends_with_its_turn(mock_db, monkeypatch):
     assert turns_db.get_turn(live["id"])["state"] == "running"  # not ended by the watch
 
 
+# ─── Stop just after it: one outcome for the message ─────────────────────────
+
+
+class _EngineAtStop(_CuttingAdapter):
+    """What a real engine says when a Stop asks for the message back."""
+
+    def __init__(self, *, handed_over, then=None):
+        super().__init__()
+        self.handed_over, self.then = handed_over, then
+
+    async def cancel_steer(self, id):
+        raise AssertionError("a Stop outranks Send now: it recalls")
+
+    async def recall_steer(self, id):
+        if self.then is not None:
+            self.receipt = asyncio.create_task(self.then())
+        return not self.handed_over
+
+
+def _shown(sid):
+    from app.db import session_events
+
+    return [(e["payload"]["content"], bool(e["payload"].get("not_sent")))
+            for e in session_events.get_events(sid) if e["event_type"] == "message.user"]
+
+
+async def _stop_right_after_send_now(sid, *, now=True, handed_over, receipted):
+    from app.core.query_session_lifecycle import enter_user_stop
+    from app.core.turn_recorder import TurnRecorder
+
+    live, runtime, [row] = _setup(sid, "do B")
+    recorder = TurnRecorder(sid, None, live["id"], None, "test")
+
+    async def then():
+        await asyncio.sleep(0.1)  # the Stop is already clearing the queue
+        if receipted:
+            await runtime._on_steer_delivered(recorder, {"steers": [{"id": row["id"], "text": "do B"}]})
+        else:
+            runtime._steering_closed = True  # the ending turn dropped it
+
+    with _pooled(_EngineAtStop(handed_over=handed_over, then=then if handed_over else None)):
+        await runtime.steer_pending()
+        if now:
+            assert await session_runtime.try_send_now(sid, row["id"], live["id"]) is True
+        turns_db.interrupt_turn(sid, "stop", stop_background=True, source="user_stop")
+        await enter_user_stop(sid)
+    return live, runtime, turns_db.get_turn(row["id"])
+
+
+@pytest.mark.parametrize("now", [True, False], ids=["send now", "default"])
+@pytest.mark.parametrize("handed_over, receipted, sent", [
+    (True, True, True), (True, False, False), (False, False, False),
+], ids=["delivered", "dropped with the turn", "never handed over"])
+async def test_a_stop_gives_the_message_one_outcome(mock_db, now, handed_over, receipted, sent):
+    sid = f"now-stop-{now}-{handed_over}-{receipted}"
+    _live, runtime, row = await _stop_right_after_send_now(
+        sid, now=now, handed_over=handed_over, receipted=receipted)
+    assert (row["state"], row["stop_reason"]) == (
+        ("completed", "steered") if sent else ("aborted", "removed_from_queue"))
+    assert _shown(sid) == [("do B", not sent)]
+    # Nothing hands it to the engine again while the turn is ending.
+    assert await runtime.steer_pending() == 0
+
+
+async def test_a_delivered_message_the_stop_named_does_not_run_after_it(mock_db):
+    """It was read by a turn that then ended with no answer. That is requeued
+    after an error, but this Stop withdrew every message waiting at the time."""
+    sid = "now-stop-unanswered"
+    live, runtime, _row = await _stop_right_after_send_now(sid, handed_over=True, receipted=True)
+    later = turns_db.enqueue_turn(sid, "user", prompt="sent after the Stop")
+    runtime._interrupt_requested_at = 0.0  # both were read by the ending turn
+    runtime._steer_absorbed[later["id"]] = (1.0, later)
+    turns_db.remove_queued_turn(later["id"])
+    await runtime._requeue_stranded_steers(sid)
+    assert [t["prompt"] for t in turns_db.get_queued_turns(sid)] == ["sent after the Stop"]
+
+
 # ─── the card of a call that was cut ─────────────────────────────────────────
 
 

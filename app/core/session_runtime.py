@@ -305,6 +305,24 @@ async def try_cancel_steer(session_id: str, turn_id: str, *, withdraw: bool = Fa
         return "not_submitted"
 
 
+async def settle_steers_for_stop(session_id: str, turn_ids: List[str]) -> None:
+    """Give each waiting message of a Stop one outcome before it leaves the queue.
+
+    Only the engine knows whether the model was handed a message. One it was not
+    is taken back here, so the Stop may call it "Not sent". One it was is left to
+    its receipt, which this waits for: that takes the row off the queue as
+    delivered, and the Stop then finds nothing to call unsent. Never raises.
+    """
+    runtime = _live_runtimes.get(session_id)
+    if runtime is None:
+        return
+    try:
+        await runtime.settle_steers_for_stop(turn_ids)
+    except Exception:  # noqa: BLE001 - the Stop still clears the queue
+        logger.warning("SessionRuntime: settling steers for a Stop failed for %s",
+                       session_id, exc_info=True)
+
+
 async def try_send_now(session_id: str, row_id: str, turn_id: Optional[str] = None) -> bool:
     """Get the queued message ``row_id`` read now by the turn that is running.
 
@@ -527,6 +545,10 @@ _MODEL_OUTPUT_FRAMES = frozenset({
 # Bounded retry for the absorb that retires a delivered steer's queue row.
 _ABSORB_ATTEMPTS = 3
 _ABSORB_BACKOFF = 0.2
+
+# How long a Stop waits for the receipt of a message the engine already handed
+# to the model. The receipt is on its way when this starts, so it takes a moment.
+_STEER_RECEIPT_WAIT_SECONDS = 3.0
 
 # Prepended to the prompt of a turn whose text fluid already delivered as a
 # mid-turn interjection but whose queue row could not be retired. The re-run is
@@ -898,6 +920,8 @@ class SessionRuntime:
         # whether an absorbed message died unanswered inside an interrupt.
         # Per-turn by construction, like ``_steer_attempted``.
         self._steer_absorbed: Dict[str, tuple] = {}
+        # Every row a receipt has taken off the queue (settle_steers_for_stop).
+        self._steers_retired: Set[str] = set()
         # Terminal task notifications steered into THIS turn and still awaiting
         # their delivery receipt: notification id → {"frames", "task_ids"}.
         # Unlike a user steer there is no queue row to fall back on, so an entry
@@ -2460,7 +2484,22 @@ class SessionRuntime:
                 folded, self.session_id, self.turn_id,
             )
 
-    async def cancel_steer(self, turn_id: str, *, withdraw: bool = False) -> str:
+    async def settle_steers_for_stop(self, turn_ids: List[str]) -> None:
+        """See the module-level :func:`settle_steers_for_stop`."""
+        handed_over = [
+            turn_id for turn_id in turn_ids
+            if await self.cancel_steer(turn_id, withdraw=True, stop=True) == "delivered"
+        ]
+        deadline = time.monotonic() + _STEER_RECEIPT_WAIT_SECONDS
+        # Its receipt is out or on its way. Once steering has closed every one is
+        # processed, and what the ending turn dropped was never delivered.
+        while (not self._steering_closed and time.monotonic() < deadline
+               and any(turn_id not in self._steers_retired for turn_id in handed_over)):
+            await asyncio.sleep(0.02)
+
+    async def cancel_steer(
+        self, turn_id: str, *, withdraw: bool = False, stop: bool = False,
+    ) -> str:
         """Try to recall the steer submitted for queued turn ``turn_id``.
 
         Returns ``"not_submitted"``, ``"cancelled"`` or ``"delivered"`` — see
@@ -2473,6 +2512,8 @@ class SessionRuntime:
         ``steer_pending`` pass of this turn. Decided here, on the event loop
         and before the caller's first await, so no pass can slip the message
         back into the engine while the row's removal is still being written.
+        ``stop`` is a Stop's: it also takes back one that "Send now" is cutting
+        the step for, which nothing else may.
         """
         if turn_id not in self._steer_attempted:
             if withdraw:
@@ -2495,7 +2536,8 @@ class SessionRuntime:
             # Barred BEFORE the engine is asked: ``adapter.cancel_steer`` may
             # suspend, and a pass running meanwhile must not re-submit it.
             self._steer_withdrawn.add(turn_id)
-        if await adapter.cancel_steer(self._steer_ids.get(turn_id, turn_id)):
+        recall = adapter.recall_steer if stop else adapter.cancel_steer
+        if await recall(self._steer_ids.get(turn_id, turn_id)):
             # Never delivered and never will be, so the row is free again — and
             # it must leave the attempted set, or a later steer_pending() pass
             # would skip a row that is genuinely still queued (a recall that
@@ -2962,7 +3004,9 @@ class SessionRuntime:
                     content, profile_id=profile_id, source=row.get("source") or "user",
                     upload_paths=upload_paths,
                 )
-            if await self._absorb_delivered_row(row_id):
+            retired = await self._absorb_delivered_row(row_id)
+            self._steers_retired.add(row_id)
+            if retired:
                 absorbed = True
                 if prepared.get("written"):
                     # The files the model was pointed at are the message's copy
@@ -3645,7 +3689,8 @@ class SessionRuntime:
         absorbed BEFORE it was one the model was genuinely working on when the
         user chose to stop — re-running it would answer a question they
         withdrew. A row absorbed at-or-after it was swallowed by a turn that was
-        already dying, and re-runs.
+        already dying, and re-runs, unless the Stop named it: that withdrew
+        every message waiting at the time, so none of them runs after it.
 
         The turn died on its own — a provider error, a crash. Nobody withdrew
         anything and there is no request time to compare against, so EVERY
@@ -3685,6 +3730,11 @@ class SessionRuntime:
             ),
             key=lambda item: item[0],
         )
+        if stranded and requested is not None:
+            turn = await asyncio.to_thread(turns_db.get_turn, self.turn_id)
+            receipt = ((turn or {}).get("payload") or {}).get(turns_db.STOP_RECEIPT_KEY) or {}
+            withdrawn = set(receipt.get("queued") or ())
+            stranded = [item for item in stranded if item[1] not in withdrawn]
         if not stranded:
             return
 
