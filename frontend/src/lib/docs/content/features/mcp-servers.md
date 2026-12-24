@@ -33,7 +33,7 @@ Values you enter, such as tokens and keys, are only shown to you as the owner. A
 
 A chat connects all its servers at the same time before its first reply. A server that fails costs the chat only that server's tools. An HTTP server gets 20 seconds to connect and list its tools, a command server 30.
 
-After an HTTP server refuses the connection, does not answer or stops part way through its tool list, chats skip it for a minute, and for up to five minutes while it keeps failing. A chat that skipped it tries it again once, with your next message after that time (when it skipped several servers, after the last of them). To try it sooner, save a change under **Settings → MCP servers** or refresh the list in an agent's **Tools** section. A chat that tried the server and got no answer goes on without it; start a new chat once the server is back.
+After an HTTP server refuses the connection, does not answer or stops part way through its tool list, new chats skip it for one minute, then for two while it keeps failing. To try it sooner, save a change under **Settings → MCP servers** or refresh the list in an agent's **Tools** section, then start a new chat. A chat that started without a server goes on without it, even once the server is back, until it connects again: after you change its settings or its servers, or when you return to a chat that was closed for being idle. Servers whose names are so alike that their tools could be mixed up, such as `team.east` and `team_east`, are never skipped.
 
 An agent that searches for a missing tool is told which server is not connected and why. The worker's log says the same. Command servers are started again for every new chat.
 

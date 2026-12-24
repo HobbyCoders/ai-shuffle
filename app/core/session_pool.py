@@ -33,7 +33,6 @@ from typing import TYPE_CHECKING, Optional, Dict, Any, Callable, Awaitable
 
 from app.core.agent_types import AgentOptions
 
-from app.core.provider.mcp_reachability import unreachable_servers
 from app.core.provider.types import mcp_servers_equivalent
 
 if TYPE_CHECKING:
@@ -297,9 +296,6 @@ class SessionState:
     # A bounded ``deque(maxlen=50)`` (see _wrap_stderr_capture) — an unbounded
     # list would leak for the subprocess's whole lifetime.
     cli_stderr_lines: "Optional[deque[str]]" = None
-
-    # This chat has had its one reconnect for skipped tool servers; set by put().
-    mcp_retry_used: bool = False
 
     @property
     def lane(self) -> str:
@@ -879,10 +875,6 @@ class SessionPool:
         self, max_size: int = 3, idle_policy: Optional[IdlePolicy] = None
     ):
         self._pool: OrderedDict[str, SessionState] = OrderedDict()
-        # Chats replaced once their skipped tool servers could all be tried.
-        # Kept for the life of the process: it is what stops a chat from being
-        # rebuilt again and again while servers stay down.
-        self._mcp_retried: set[str] = set()
         self._max_size = max(1, max_size)
         self._eviction_lock = asyncio.Lock()
         # Tiered idle policy — the single source of truth for "when may
@@ -1029,7 +1021,6 @@ class SessionPool:
 
         Call evict_if_needed() before put() for new sessions to maintain the size bound.
         """
-        state.mcp_retry_used = session_id in self._mcp_retried
         self._pool[session_id] = state
         self._pool.move_to_end(session_id)
         # A query is running against this session, so it is not abandoned:
@@ -1355,8 +1346,6 @@ class SessionPool:
         if expected_context is not _ANY_GENERATION_CONTEXT and context is not expected_context:
             return None
         self._pool.pop(session_id)
-        if _mcp_retry_due(state):
-            self._mcp_retried.add(session_id)
         clear_turn_context(session_id, expected=context)
         return state
 
@@ -2205,9 +2194,6 @@ def reconnect_option_names(state: SessionState, new_options: AgentOptions) -> li
     ):
         changed.append("hooks")
 
-    if _mcp_retry_due(state):
-        changed.append("mcp_server_retry")
-
     # NOTE: the CLI refreshing its own login is deliberately NOT a reconnect
     # reason. Respawning kills every background task/sub-agent parented to the
     # subprocess, and the delegated CLI handles its own re-auth in place.
@@ -2218,17 +2204,6 @@ def reconnect_option_names(state: SessionState, new_options: AgentOptions) -> li
     # and the native leg pins it per session from the recorded turns
     # (NativeLoop._resolve_session_thinking), so a rebuild could not apply it.
     return changed
-
-def _mcp_retry_due(state: SessionState) -> bool:
-    """Whether to connect a chat anew for the tool servers it left out.
-
-    At most once in a chat's life, because a new client loses the chat's Python
-    variables, and only when every one of them may be tried: servers whose skips
-    end at different times would otherwise take turns forcing a reconnect."""
-    skipped = getattr(state.adapter, "skipped_mcp_keys", None)
-    return (isinstance(skipped, frozenset) and bool(skipped) and not state.mcp_retry_used
-            and unreachable_servers.all_to_try(skipped))
-
 
 def requires_reconnect(state: SessionState, new_options: AgentOptions) -> bool:
     return bool(reconnect_option_names(state, new_options))

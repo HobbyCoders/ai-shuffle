@@ -8,14 +8,13 @@ import psutil
 import pytest
 
 import app.core.provider.harness_adapter as ha
-from app.core import session_pool
 from app.core.agent_types import AgentOptions
 from app.core.provider import mcp_reachability as reach
 from app.core.provider.types import SessionOptions
-from app.core.session_pool import SessionPool, SessionState, reconnect_option_names
+from app.core.session_pool import SessionState, reconnect_option_names
 from fluid.tools.mcp import client as mcp_client
 from fluid.tools.mcp.client import ToolDescriptor
-from fluid.tools.registry import ToolRegistry
+from fluid.tools.registry import ToolRegistry, api_tool_name
 
 from tests.core.helpers import FIXTURES
 
@@ -37,7 +36,6 @@ def clock(monkeypatch):
     clock = Clock()
     memory = reach.UnreachableServers(clock)
     monkeypatch.setattr(ha, "unreachable_servers", memory)
-    monkeypatch.setattr(session_pool, "unreachable_servers", memory)
     return clock
 
 
@@ -131,7 +129,6 @@ async def test_an_error_that_is_not_silence_is_never_remembered(servers, clock, 
     answers["s"] = exc
     for _ in range(2):
         adapter, registry = await _chat({"s": URL})
-        assert not adapter.skipped_mcp_keys
         await adapter.disconnect_transport()
     assert asked == ["s", "s"]
 
@@ -141,86 +138,70 @@ async def test_a_local_command_that_never_answers_is_not_skipped(servers, clock)
     answers["s"] = TimeoutError()
     for _ in range(2):
         adapter, _ = await _chat({"s": {"command": "s"}})
-        assert not adapter.skipped_mcp_keys
     assert asked == ["s", "s"]
 
 
-def _reconnects(adapter):
-    options = AgentOptions()
-    return reconnect_option_names(SessionState(adapter=adapter, connect_options=options), options)
-
-
-@pytest.mark.parametrize("over", ["time", "reset"])
-async def test_a_chat_that_skipped_a_server_connects_anew_once(servers, clock, over):
+async def test_a_chat_that_skipped_a_server_stays_as_it_is(servers, clock):
+    """It is not rebuilt for the server; the next connect has it."""
     answers, asked = servers
     answers["down"] = REFUSED
-    asked_it, _ = await _chat({"down": URL})
-    skipped_it, _ = await _chat({"down": URL})
-    assert asked == ["down"]
-    assert _reconnects(asked_it) == _reconnects(skipped_it) == []
-    if over == "time":
-        clock.now += 61
-    else:
-        clock.now += 1
-        ha.unreachable_servers.forget_all()
-    # The chat that did ask is as it was before the memory existed.
-    assert _reconnects(asked_it) == []
-    assert _reconnects(skipped_it) == ["mcp_server_retry"]
-
-    # Still down: the new client asked, so later turns leave it alone.
-    clock.now += 1
-    again, _ = await _chat({"down": URL})
-    clock.now += 3600
-    assert asked == ["down"] * 2 and _reconnects(again) == []
-    for adapter in (asked_it, skipped_it, again):
-        await adapter.disconnect_transport()
+    await _chat({"down": URL})
+    skipped_it, registry = await _chat({"down": URL})
+    answers["down"] = ["back"]
+    ha.unreachable_servers.forget_all()
+    options = AgentOptions(mcp_servers={"down": URL})
+    state = SessionState(adapter=skipped_it, connect_options=options)
+    assert reconnect_option_names(state, options) == [] and _mcp_tools(registry) == []
+    assert "down: it refused" in registry.unavailable_note()
+    # Changed server settings do reach an open chat, whatever was skipped.
+    changed = AgentOptions(mcp_servers={"down": {**URL, "headers": {"X-Key": "new"}}})
+    assert reconnect_option_names(state, changed) == ["mcp_servers"]
+    _, registry = await _chat({"down": URL})
+    assert _mcp_tools(registry) == ["mcp__down__back"] and registry.unavailable_note() == ""
 
 
-async def test_staggered_skips_connect_a_chat_anew_only_once_in_its_life(servers, clock):
+LONG = "s" * 60
+SHARED_NAMES = [  # (server that is down, its tool, server that is up, its tool): one name for both
+    ("team.east", "lookup", "team_east", "lookup"),
+    ("team_east", "lookup", "team~east", "lookup"),
+    ("team", "east__lookup", "team__east", "lookup"),
+    ("team__east", "lookup", "team", "east__lookup"),
+    ("team_", "lookup", "team", "_lookup"),
+    (LONG + "1", "lookup", LONG + "2", "lookup"),
+]
+
+
+@pytest.mark.parametrize("down, its_tool, up, tool", SHARED_NAMES)
+async def test_a_server_another_could_stand_in_for_is_never_skipped(
+    servers, clock, down, its_tool, up, tool,
+):
     answers, asked = servers
-    configs = {"a": URL, "b": {**URL, "url": "http://127.0.0.1:9/b"}}
-    answers.update(a=REFUSED, b=TimeoutError())
-    await _chat({"a": URL})
-    clock.now += 20
-    await _chat({"b": configs["b"]})  # each skip ends at its own time
+    answers.update({down: REFUSED, up: [tool]})
+    for _ in range(2):
+        _, registry = await _chat({down: URL, up: {"command": "up"}})
+    assert asked.count(down) == 2
+    assert _mcp_tools(registry) == [api_tool_name(down, its_tool, lambda name: False)]
+    # Alone, or beside a server that cannot take its names, it is skipped.
+    answers["other"] = ["x"]
+    await _chat({down: URL, "other": {"command": "other"}})
+    assert asked.count(down) == 2
 
-    pool, options, rebuilt = SessionPool(), AgentOptions(), []
 
-    async def turn():
-        state = pool.peek("chat")
-        if state is None or session_pool.requires_reconnect(state, options):
-            if state is not None:
-                rebuilt.append(clock.now)
-                await pool.remove("chat", preserve_session=True)
-            adapter, _ = await _chat(configs)
-            pool.put("chat", SessionState(adapter=adapter, connect_options=options))
-
-    async def others():  # new chats find both still down, 20 s apart
-        await _chat({"a": URL})
-        clock.now += 20
-        await _chat({"b": configs["b"]})
-
-    await turn()
-    assert len(pool.peek("chat").adapter.skipped_mcp_keys) == 2
-    clock.now += 45  # only a's skip is over
-    await turn()
-    assert rebuilt == []
-    clock.now += 20  # now b's is too
-    await turn()
-    assert len(rebuilt) == 1 and asked == ["a", "b", "a", "b"]
-
-    # Several more rounds, some with a client that had to skip them again.
-    for _ in range(4):
-        clock.now += 301
-        await others()
-        await turn()
-        await pool.remove("chat", preserve_session=True)  # say, another project folder
-        await turn()
-        assert len(pool.peek("chat").adapter.skipped_mcp_keys) == 2
-        for _ in range(4):
-            clock.now += 80
-            await turn()
-    assert len(rebuilt) == 1
+async def test_a_stalled_server_keeps_its_names_in_the_next_chat(http_server, clock, short_limit):
+    """The names an allow list or a saved grant holds stay bound to one server."""
+    stalled, asked = await http_server(pages=1, of=2, names=["lookup", "more"])
+    whole, _ = await http_server(names=["lookup"])
+    restricted = {"tool_allowlist": ["mcp__team_east__lookup"]}
+    permitted = ha._tool_predicate(SessionOptions(model="m", **restricted))
+    for restrictions in ({}, {}, restricted):
+        asked.clear()
+        adapter, registry = await _chat({"team_east": stalled, "team~east": whole}, **restrictions)
+        assert asked.is_set()
+        bound = {name: entry.server for name, entry in registry._entries.items()
+                 if entry.spec.source == "mcp"}
+        assert bound.pop("mcp__team_east__lookup") == "team_east"
+        assert list(bound.values()) == ["team~east"] and not any(map(permitted, bound))
+        await adapter.disconnect_transport()
 
 
 RESTRICTIONS = [
@@ -284,13 +265,18 @@ async def test_a_grant_that_could_be_another_servers_names_nobody(
 
 
 @pytest.fixture
+def short_limit(monkeypatch):
+    monkeypatch.setattr(mcp_client, "DEFAULT_ADDRESS_CONNECT_TIMEOUT_S", 2.0)
+
+
+@pytest.fixture
 async def http_server():
     """``serve(...)`` starts a small MCP server; returns its config and an event
-    set by each tools/list. ``pages``: how many pages of the list it answers,
+    set by each tools/list (or by the handshake it leaves unanswered). ``pages``: how many pages of the list it answers,
     or -1 to stay silent from the handshake on."""
     started = []
 
-    async def serve(status=200, pages=1, of=1):
+    async def serve(status=200, pages=1, of=1, names="xyz"):
         async def handle(reader, writer):
             try:
                 while head := await reader.readuntil(b"\r\n\r\n"):
@@ -303,6 +289,7 @@ async def http_server():
                     elif status == 200 and "id" not in ask:
                         code = 202
                     elif pages < 0:
+                        seen.set()
                         await reader.read()
                         return
                     elif status == 200:
@@ -312,7 +299,7 @@ async def http_server():
                             if page >= pages:
                                 await reader.read()
                                 return
-                            result = {"tools": [{"name": "xyz"[page], "inputSchema": {"type": "object"}}]}
+                            result = {"tools": [{"name": names[page], "inputSchema": {"type": "object"}}]}
                             if page + 1 < of:
                                 result["nextCursor"] = str(page + 1)
                         else:
@@ -352,9 +339,8 @@ async def test_a_refused_sign_in_is_reported_without_the_url(http_server, clock,
 
 
 async def test_a_server_that_never_lists_its_tools_times_out_and_is_skipped(
-    http_server, clock, monkeypatch,
+    http_server, clock, short_limit,
 ):
-    monkeypatch.setattr(mcp_client, "DEFAULT_ADDRESS_CONNECT_TIMEOUT_S", 0.5)
     silent, asked = await http_server(pages=0)
     healthy, _ = await http_server()
     async with asyncio.timeout(10):
@@ -367,21 +353,20 @@ async def test_a_server_that_never_lists_its_tools_times_out_and_is_skipped(
 
     asked.clear()
     adapter, registry = await _chat({"silent": silent, "healthy": healthy})
-    assert not asked.is_set() and adapter.skipped_mcp_keys
+    assert not asked.is_set()
     assert "silent: it did not answer in time" in registry.unavailable_note()
     await adapter.disconnect_transport()
 
 
-async def test_a_list_that_stalls_part_way_delays_one_chat_only(http_server, clock, monkeypatch):
-    monkeypatch.setattr(mcp_client, "DEFAULT_ADDRESS_CONNECT_TIMEOUT_S", 0.5)
+async def test_a_list_that_stalls_part_way_delays_one_chat_only(http_server, clock, short_limit):
     stalled, asked = await http_server(pages=1, of=2)
     whole, _ = await http_server(pages=2, of=2)
     configs = {"stalled": stalled, "whole": whole}
     async with asyncio.timeout(10):
         adapter, registry = await _chat(configs)
-    # The chat that waited keeps what arrived, and is not rebuilt for the rest.
+    # The chat that waited keeps what arrived, and is told of no missing server.
     assert _mcp_tools(registry) == ["mcp__stalled__x", "mcp__whole__x", "mcp__whole__y"]
-    assert registry.unavailable_note() == "" and not adapter.skipped_mcp_keys
+    assert registry.unavailable_note() == ""
     await adapter.disconnect_transport()
 
     asked.clear()
@@ -392,11 +377,12 @@ async def test_a_list_that_stalls_part_way_delays_one_chat_only(http_server, clo
 
 
 async def test_a_server_silent_past_its_own_call_timeout_is_skipped(http_server, clock):
-    silent, _ = await http_server(pages=-1)
+    silent, asked = await http_server(pages=-1)
     silent["call_timeout"] = 0.3  # the SDK gives up first, with an error of its own
-    for skipped in (0, 1):
+    for tried in (True, False):
+        asked.clear()
         adapter, _ = await _chat({"silent": silent})
-        assert len(adapter.skipped_mcp_keys) == skipped
+        assert asked.is_set() is tried
         await adapter.disconnect_transport()
 
 
@@ -448,7 +434,7 @@ async def test_closing_a_chat_while_servers_connect_leaves_no_process(tmp_path):
 # ── the memory itself ──
 
 
-def test_the_wait_grows_to_five_minutes_and_starts_over_after_a_success():
+def test_the_wait_grows_to_two_minutes_and_starts_over_after_a_success():
     clock = Clock()
     memory = reach.UnreachableServers(clock)
     waits = []
@@ -457,7 +443,7 @@ def test_the_wait_grows_to_five_minutes_and_starts_over_after_a_success():
         waits.append(memory.skip("k").until - clock.now)
         clock.now = memory.skip("k").until
         assert memory.skip("k") is None
-    assert waits == [60, 120, 240, 300, 300]
+    assert waits == [60, 120, 120, 120, 120]
     memory.reached("k")
     clock.now += 1
     memory.failed("k", reach.REFUSED, clock.now)

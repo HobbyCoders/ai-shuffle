@@ -103,6 +103,16 @@ def api_tool_name(server: str, tool: str, taken: Callable[[str], bool]) -> str:
     raise AssertionError("unreachable")
 
 
+def servers_may_share_names(a: str, b: str) -> bool:
+    """Whether some tool of ``a`` and some tool of ``b`` get the same name from
+    ``api_tool_name``: ``x.y`` and ``x_y``; ``x`` (tool ``y__t``) and ``x__y``;
+    two long names alike up to where a digest replaces the rest. Who then holds
+    the name depends on which of the two servers is connected."""
+    kept = API_TOOL_NAME_MAX - 7  # the digest and its underscore
+    a, b = api_server_prefix(a)[:kept], api_server_prefix(b)[:kept]
+    return a.startswith(b) or b.startswith(a)
+
+
 @dataclass
 class ToolCtx:
     """Per-session execution context threaded into every dispatch.

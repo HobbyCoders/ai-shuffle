@@ -549,8 +549,6 @@ class HarnessAdapter:
         # (fluid denies those after ``permission_timeout``).
         self._can_use_tool: Optional[Any] = None
         self._perm_bridge_tasks: set = set()
-        # Keys of the MCP servers this chat skipped (session_pool reads them).
-        self.skipped_mcp_keys: frozenset = frozenset()
         # httpx client injected into the native provider client purely to
         # capture upstream usage/quota headers (see _usage_capture_http_client).
         # The fluid client does not own it, so disconnect() closes it.
@@ -6970,9 +6968,7 @@ class HarnessAdapter:
         # Antigravity with bridge deferral (``host_mcp``) is the exception: its
         # agent gets only the servers that did not connect here.
         if native or host_mcp:
-            skipped = await self._connect_external_mcp(registry, external_mcp, options)
-            # An Antigravity agent is handed a skipped server to connect itself.
-            self.skipped_mcp_keys = skipped if native else frozenset()
+            await self._connect_external_mcp(registry, external_mcp, options)
 
         permitted = _tool_predicate(options) if native else None
         if permitted is not None and not permitted("ToolSearch") and not _expects_code_mode(options):
@@ -7003,17 +6999,21 @@ class HarnessAdapter:
 
     async def _connect_external_mcp(
         self, registry: ToolRegistry, servers: Dict[str, Any], options: SessionOptions,
-    ) -> frozenset:
+    ) -> None:
         """Connect the external MCP servers side by side, then register each in
         ``servers``' order, so tool order and collision names stay the same
-        whichever answers first. A server that fails costs only its own tools.
-        Returns the keys of the servers skipped because they did not answer a
-        moment ago.
+        whichever answers first. A server that fails costs only its own tools,
+        and one that did not answer a moment ago is not asked.
         """
         from app.core.native_browser_proxy import (
             register_native_browser_proxy, uses_native_browser_proxy,
         )
+        from fluid.tools.registry import servers_may_share_names
 
+        # Allow lists, deny lists and saved grants go by tool name. Never leave
+        # out a server by choice when another could then take one of its names.
+        always_ask = {name for name in servers if any(
+            other != name and servers_may_share_names(name, other) for other in servers)}
         configs: Dict[str, Any] = {}
         for name, config in servers.items():
             # Native browser discovery needs metadata + RPC forwarding, not
@@ -7031,10 +7031,10 @@ class HarnessAdapter:
         # ``return_exceptions`` also makes a cancelled connect wait for every
         # server's own cleanup before it goes on.
         opened = dict(zip(configs, await asyncio.gather(
-            *(_open_external_mcp(registry, name, config) for name, config in configs.items()),
+            *(_open_external_mcp(registry, name, config, may_skip=name not in always_ask)
+              for name, config in configs.items()),
             return_exceptions=True,
         )))
-        skipped = set()
         for name, config in servers.items():
             if name not in opened:
                 if name == "browser" and register_native_browser_proxy(registry, config):
@@ -7048,7 +7048,6 @@ class HarnessAdapter:
                 self._host_mcp_servers.add(name)
             except (Exception, asyncio.CancelledError) as exc:  # a bad server must not fail connect
                 if isinstance(exc, _McpServerSkipped):
-                    skipped.add(server_key(configs[name]))
                     reason = exc.skip.reason
                     logger.warning(
                         "[HarnessAdapter] MCP server %s skipped for now: %s when last tried; "
@@ -7060,7 +7059,6 @@ class HarnessAdapter:
                 tools = _known_mcp_tools(options, name, {*servers, *(options.mcp_servers or {})})
                 if tools is not None:
                     registry.set_server_unavailable(name, reason, tools)
-        return frozenset(skipped)
 
     def _guard_assistant_dispatch(self, registry: ToolRegistry, options: SessionOptions, *,
                                   native: bool = False) -> None:
@@ -7350,13 +7348,15 @@ class _McpServerSkipped(Exception):
         self.retry_in = retry_in
 
 
-async def _open_external_mcp(registry: ToolRegistry, name: str, config: Any) -> Any:
+async def _open_external_mcp(
+    registry: ToolRegistry, name: str, config: Any, *, may_skip: bool,
+) -> Any:
     """``registry.open_mcp``, unless the server is known not to answer right now."""
     key = server_key(config)
     if key is None:
         return await registry.open_mcp(name, config)
     started = unreachable_servers.clock()
-    skip = unreachable_servers.skip(key)
+    skip = unreachable_servers.skip(key) if may_skip else None
     if skip is not None:
         raise _McpServerSkipped(skip, skip.until - started)
     try:
