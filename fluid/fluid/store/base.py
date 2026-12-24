@@ -312,10 +312,18 @@ class SessionSearchHit:
     # ``score``, so the text that holds the whole phrase beats a session that
     # merely repeats one common term. 0 = the backend does not report it.
     best: int = 0
+    # How many characters those terms take up; between equal ``best``, terms
+    # closer together win. 0 = the backend does not report it.
+    spread: int = 0
     # The worker that runs the session, when it is not the one answering
     # (a host with several workers); None = this one.
     worker: str | None = None
     text_times: list[float] = field(default_factory=list)  # send times, aligned with texts
+
+
+class PartialSessionSearchHits(list[SessionSearchHit]):
+    """What ``SessionStore.search`` had found when it ran out of time. The hits
+    are real, but better matches may be missing; SessionSearch says so."""
 
 
 @dataclass
@@ -504,7 +512,8 @@ class SessionStore(Protocol):
     # as case-insensitive substrings; a text matches if it contains ANY term.
     # ``exclude_session_id`` is the caller's own session — its history belongs
     # to HistorySearch, so skip it. ``limit`` is a hint, not a promise:
-    # over-returning is fine, because the tool sorts and trims.
+    # over-returning is fine, because the tool sorts and trims. A backend that
+    # runs out of time returns ``PartialSessionSearchHits``.
     #
     # ``recent_sessions`` contract: newest first by last activity, own session
     # excluded, ``limit`` a hint like above.

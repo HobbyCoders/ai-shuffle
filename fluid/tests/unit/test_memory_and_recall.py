@@ -17,6 +17,7 @@ from fluid.context.compiler import PromptInputs, compile_prompt
 from fluid.messages import Message
 from fluid.messages.content import Text, ToolResultBlock, ToolUseBlock
 from fluid.store.base import (
+    PartialSessionSearchHits,
     RecallMessage,
     SessionNode,
     SessionSearchHit,
@@ -255,6 +256,39 @@ async def test_session_search_names_the_worker_and_ranks_the_phrase_first() -> N
     assert second.startswith("session ses_noisy (")
     listed = await registry.dispatch("SessionSearch", {"scope": "all"}, ctx)
     assert "session app-remote 'Tibo' [on DesktopWorker] (" in listed.text
+
+
+async def test_session_search_prefers_terms_closer_together() -> None:
+    def search(terms, *, limit=5, exclude_session_id=None):
+        return [SessionSearchHit(session_id="ses_strewn", score=9, best=2, spread=900, texts=[("user", "tibo reset")]),
+                SessionSearchHit(session_id="ses_phrase", score=2, best=2, spread=10, texts=[("user", "tibo reset")])]
+
+    registry = ToolRegistry()
+    register_builtins(registry)
+    outcome = await registry.dispatch(
+        "SessionSearch", {"query": "tibo reset"}, ToolCtx(extra={"session_search": search}))
+    assert outcome.text.index("ses_phrase") < outcome.text.index("ses_strewn")
+
+
+@pytest.mark.parametrize("found", [True, False])
+async def test_session_search_says_when_the_backend_ran_out_of_time(found) -> None:
+    hits = [SessionSearchHit(session_id="ses_a", score=2, best=2, last_ts=1.0, texts=[("user", "tibo reset")])]
+
+    def cut_short(terms, *, limit=5, exclude_session_id=None):
+        return PartialSessionSearchHits(hits if found else [])
+
+    registry = ToolRegistry()
+    register_builtins(registry)
+    outcome = await registry.dispatch(
+        "SessionSearch", {"query": "tibo reset"}, ToolCtx(extra={"session_search": cut_short}))
+    assert not outcome.is_error
+    first = outcome.text.splitlines()[0]
+    assert "[partial: the search ran out of time" in first and "fewer or rarer words" in first
+    assert ("session ses_a" in outcome.text) is found
+
+    complete = await registry.dispatch(
+        "SessionSearch", {"query": "tibo reset"}, ToolCtx(extra={"session_search": lambda *a, **k: list(hits)}))
+    assert "partial" not in complete.text
 
 
 def _long_slice(total: int, text_len: int = 600, *, dated: bool = False):

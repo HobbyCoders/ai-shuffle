@@ -733,9 +733,26 @@ and fills the table in short background batches after start-up, keeping the
 older raw-JSON queries until that finishes. If the table or one of its
 functions goes missing, the triggers skip it rather than fail the transcript
 write, search falls back to the raw-JSON queries, and the next background pass
-rebuilds and refills it. A term matching more than a couple of thousand pieces
-is read newest-first, so a very common word ranks recent sessions rather than
-scanning the whole history.
+rebuilds and refills it.
+
+Chats are ranked by the most query words found together in one passage of about
+1,000 characters, then by how close together those words are, then by the total
+number of matches. A paragraph about the question so beats a long tool output
+that happens to contain the same words.
+
+Reading every piece that holds a common word would take most of a search's time,
+so a search works in steps. It reads the newest 2 % of the table whole, which
+ranks the recent chats and shows how common each word of the question is. Then it
+looks up, through the word index, only the older pieces that could still beat the
+tenth best chat found so far: any such piece holds one of the question's rarest
+words, or a pair or triple of them. Each lookup can raise that bar for the next.
+A word's oldest matches are skipped only when reading them would take more than
+about 80,000 pieces per transcript source. Everyday words ("the", "why") and words
+without three letters or digits in a row count in a chat's score but never choose a
+chat; a question made only of them searches the newest pieces. For a chat that runs
+on another worker, only the events around its best matches are read. A search stops
+after 12 seconds and returns what it has, and the tool's answer then starts with a
+"partial" note.
 
 Deferred history indexing, which keeps GIN merging out of hand-off imports, is
 experimental and off by default pending latency acceptance.

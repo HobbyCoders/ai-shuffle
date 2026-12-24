@@ -29,7 +29,7 @@ from fluid.context.time_awareness import absolute_time
 from fluid.tools.time_context import history_zone
 from typing import Any
 
-from fluid.store.base import project_root_for, same_project
+from fluid.store.base import PartialSessionSearchHits, project_root_for, same_project
 from fluid.tools.builtins._util import repeat_search_pointer, result_digest
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolSpec
 from fluid.tools.spill import cut
@@ -65,7 +65,7 @@ def describe(tools: frozenset[str] | None = None) -> str:
     )
     return (
         "Search past sessions across the owner's workers (remote ones marked [on <worker>]). "
-        "With a query: keyword snippets with session IDs and titles, best match (most query terms in one message) first. Without: "
+        "With a query: keyword snippets with session IDs and titles, best match (most query terms in one passage) first. Without: "
         "recent sessions, newest first, with titles and last-reply previews; start there for "
         "'what were we working on?'. Search before asking the user to repeat earlier work. "
         "The header gives matched/shown counts: a large count is no reason to change keywords; "
@@ -86,7 +86,7 @@ SPEC = ToolSpec(
                 "type": "string",
                 "description": (
                     "Case-insensitive keywords; sessions with more of them in "
-                    "one message rank first. Omit to list recent sessions."
+                    "one passage rank first. Omit to list recent sessions."
                 ),
             },
             "limit": {
@@ -194,6 +194,13 @@ def _elsewhere_note(hidden: int) -> str:
     )
 
 
+# Says what a cut-off search cannot: that a missing chat is not a missing record.
+_PARTIAL_NOTE = (
+    " [partial: the search ran out of time, so better matches, mostly in older "
+    "sessions, may be missing. Search again with fewer or rarer words to cover them.]"
+)
+
+
 def _capped(text: str, ctx: ToolCtx) -> str:
     """A listing over the cap: its best-ranked head and its tail inline, the
     whole listing in a spill file the marker names (plain cut without one)."""
@@ -285,12 +292,13 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
     if inspect.isawaitable(hits):
         hits = await hits
 
+    partial = _PARTIAL_NOTE if isinstance(hits, PartialSessionSearchHits) else ""
     hits = [h for h in hits if h.score > 0]
     # The backend is asked to rank; re-sorting here keeps the contract cheap
     # for hosts that only filter. Project scope is applied on top and is a
     # stable sort, so score order survives inside each bucket.
     hits = sorted(
-        hits, key=lambda h: (-getattr(h, "best", 0), -h.score, -h.last_ts)
+        hits, key=lambda h: (-getattr(h, "best", 0), getattr(h, "spread", 0), -h.score, -h.last_ts)
     )
     hits, hidden = _scoped(hits, project_root_for(ctx.cwd), scope)
     if not hits:
@@ -298,7 +306,7 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
         # it, so the repeat case just says so and returns the same line.
         text = (
             f"no stored session matched {query!r} — try fewer or different terms."
-            + _elsewhere_note(hidden)
+            + _elsewhere_note(hidden) + partial
         )
         if _is_repeat(terms, limit, scope, text, ctx):
             text += "\n[note: identical search already run this session]"
@@ -314,7 +322,7 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
         if len(hits) > len(shown)
         else f"{len(hits)} session(s) matched; best first:"
     )
-    lines: list[str] = [header + _elsewhere_note(hidden)]
+    lines: list[str] = [header + _elsewhere_note(hidden) + partial]
     zone = await asyncio.to_thread(history_zone, ctx.extra)
     for hit in shown:
         lines.append(

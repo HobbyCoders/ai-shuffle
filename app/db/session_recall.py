@@ -65,10 +65,12 @@ stays the real match. They cannot raise on any JSON shape.
 
 from __future__ import annotations
 
+import collections
+import itertools
 import json
 import logging
 import time
-from typing import Callable
+from typing import Callable, Iterable, Iterator
 
 import psycopg2.errors
 
@@ -587,6 +589,66 @@ def ready(cursor) -> bool:
         return False
     cursor.execute("SELECT COUNT(*) AS n FROM session_recall_backfill WHERE done")
     return int(cursor.fetchone()["n"]) == len(SOURCES)
+
+
+# Words count as found together when they lie within about one stored piece.
+PASSAGE_CHARS = CHUNK_CHARS
+# Places of one word looked at in one text: only a huge log holds more.
+_PASSAGE_PLACES = 5_000
+
+
+def best_passage(text: str, terms: Iterable[str]) -> tuple[int, int]:
+    """``(terms, chars)`` of a lowercased text's best passage: the most distinct
+    terms any ``PASSAGE_CHARS`` characters hold, and the fewest characters that
+    hold that many. A paragraph about the question beats a long tool output
+    with the same words strewn through it."""
+    def places(term: str) -> Iterator[int]:
+        at = text.find(term)
+        while at >= 0:
+            yield at
+            at = text.find(term, at + 1)
+
+    found = sorted((at, at + len(term), i) for i, term in enumerate(dict.fromkeys(terms)) if term
+                   for at in itertools.islice(places(term), _PASSAGE_PLACES))
+    held: collections.Counter = collections.Counter()
+    best, chars, together, first, end = 0, 0, 0, 0, 0
+    for index, (_start, stop, i) in enumerate(found):
+        held[i] += 1
+        together += held[i] == 1
+        end = max(end, stop)
+        # Leave out what is too far back, and a word that comes again later.
+        while first < index and (end - found[first][0] > PASSAGE_CHARS or held[found[first][2]] > 1):
+            held[found[first][2]] -= 1
+            together -= held[found[first][2]] == 0
+            first += 1
+        span = end - found[first][0]
+        if together > best or (together == best and span < chars):
+            best, chars = together, span
+    return best, chars
+
+
+# The newest part of the projection, which a search reads whole.
+NEWEST_SHARE = 0.02
+NEWEST_MIN_ROWS = 200_000
+
+
+def newest_slice(cursor) -> tuple:
+    """``(since, share)``: the time after which about ``share`` of all rows lie.
+
+    Taken from the planner's statistics, so it reads nothing of the table; stale
+    ones only make the slice larger. ``(None, 1.0)`` for a small or never
+    analysed table: read all of it.
+    """
+    cursor.execute(
+        "SELECT c.reltuples AS n, s.histogram_bounds::text::float8[] AS bounds FROM pg_class c "
+        "JOIN pg_namespace ns ON ns.oid = c.relnamespace LEFT JOIN pg_stats s ON s.schemaname = ns.nspname "
+        "AND s.tablename = c.relname AND s.attname = 'ts' WHERE c.oid = to_regclass(%s)", (TABLE,),
+    )
+    row = cursor.fetchone()
+    bounds = (row or {}).get("bounds") or []
+    if not row or row["n"] < NEWEST_MIN_ROWS or len(bounds) < 1 / NEWEST_SHARE:
+        return None, 1.0
+    return bounds[round((len(bounds) - 1) * (1 - NEWEST_SHARE))], NEWEST_SHARE
 
 
 def native_tail_index_ready(cursor) -> bool:
