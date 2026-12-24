@@ -2060,12 +2060,17 @@ def earlier_run(row: Dict[str, Any]) -> tuple[bool, Optional[List[str]]]:
     message, which may not have been the turn itself (a voice handoff, a steer
     put back in the queue). A worker started before the crash is not an open
     call: its own card follows it. Nor is a call of an attempt the log took back:
-    it never ran, and the page dropped its card.
+    it never ran, and the page dropped its card. Nor was anything cut short when a
+    parked turn resumes with an input not in the log yet: that input never ran, and
+    the ``turn.parked`` before it is best effort, so it can be missing.
     """
     key = (row["session_id"], row["id"])
+    payload = row.get("payload") or {}
     with get_db() as conn:
         cursor = conn.cursor()
         recorded = _already_in_transcript(cursor, row, own=True)
+        if payload.get("accepted_input_id") and not (recorded or payload.get("user_message_already_recorded")):
+            return False, None
         cursor.execute(
             "SELECT seq, event_type FROM session_events WHERE session_id=%s AND turn_id=%s "
             "AND event_type IN ('turn.started','turn.parked','turn.completed','turn.aborted') "

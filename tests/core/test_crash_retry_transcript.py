@@ -4,6 +4,7 @@ The dead run is written by the real recorder, the lease is reaped and the real
 runtime starts the same turn again, so both halves come from the code that
 writes them in production.
 """
+import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -22,6 +23,7 @@ from app.core.turn_recorder import TurnRecorder
 from app.db import runs as runs_db
 from app.db import session_events
 from app.db import turns as turns_db
+from app.db.database import get_db
 from app.db.session_questions import surviving_events
 from tests.core.helpers import make_pump
 from tests.core.test_session_runtime import _clean_module_state, _runtime_env  # noqa: F401 — fixture
@@ -145,6 +147,22 @@ async def test_a_crash_while_answering_a_wake_leaves_the_earlier_reply_alone(tur
     ))
     await _run_again(turn)
     assert len(_retry_notes()) == 1
+    kept = "".join(e["payload"].get("text", "") for e in surviving_events(session_events.get_events(SID)))
+    assert kept == "Report.The answer."
+
+
+@pytest.mark.parametrize("ran_before", [False, True], ids=["first_run_of_the_wake", "the_wake_crashed"])
+async def test_a_wake_after_a_park_the_log_missed_is_no_retry(turn: dict, ran_before: bool) -> None:
+    """``turn.parked`` is best effort: only the wake's own input tells the two apart."""
+    wake = (("turn.started", {"continued": True}), ("message.user", {"content": "wake", "accepted_input_id": "w1"}),
+            ("assistant.text_delta", {"text": "Wak"}))
+    await _dead_run(turn, wrote=(("assistant.text_delta", {"text": "Report."}), *(wake if ran_before else ())))
+    with get_db() as conn:
+        conn.cursor().execute("UPDATE turns SET payload=%s WHERE id=%s", (
+            json.dumps({**turn["payload"], "continued_turn": True, "accepted_input_id": "w1"}), turn["id"]))
+        conn.commit()
+    await _run_again(turn)
+    assert len(_retry_notes()) == ran_before
     kept = "".join(e["payload"].get("text", "") for e in surviving_events(session_events.get_events(SID)))
     assert kept == "Report.The answer."
 
