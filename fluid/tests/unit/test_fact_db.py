@@ -88,6 +88,7 @@ def test_downgrade_writes_a_document_an_older_build_reads_and_round_trips(tmp_pa
     assert _summary(SkillStore(tmp_path)) == expected
 
 
+@pytest.mark.real_sqlite_flush
 def test_a_filesystem_without_wal_falls_back_to_the_rollback_journal(tmp_path, monkeypatch):
     class NoWal:
         def __init__(self, con):
@@ -111,6 +112,7 @@ def test_a_filesystem_without_wal_falls_back_to_the_rollback_journal(tmp_path, m
     assert not (tmp_path / "memory.db-wal").exists()
 
 
+@pytest.mark.real_sqlite_flush
 def test_a_replaced_database_file_is_not_written_through_a_stale_connection(tmp_path):
     store = SkillStore(tmp_path)
     store.save_memory("Before the file is replaced.", scope="global", durable=True)
@@ -123,6 +125,14 @@ def test_a_replaced_database_file_is_not_written_through_a_stale_connection(tmp_
     finally:
         con.close()
     assert ids == [after.id]
+
+
+@pytest.mark.real_sqlite_flush
+def test_fact_writes_flush_fully_and_usage_rows_only_at_checkpoints(tmp_path):
+    db = FactDB(tmp_path)
+    for usage, level in ((False, 2), (True, 1), (False, 2)):  # FULL, NORMAL
+        with db.connection(create=True, usage=usage) as con:
+            assert con.execute("PRAGMA synchronous").fetchone()[0] == level
 
 
 def test_nested_use_and_errors_get_a_fresh_connection(tmp_path):
@@ -183,6 +193,7 @@ def test_a_failed_import_serves_the_json_read_only_and_raises_the_health_alert(t
     assert signal["detail"]["refusal_event"] == "storage-migration"
 
 
+@pytest.mark.real_sqlite_flush
 def test_a_crash_mid_import_leaves_nothing_half_imported(tmp_path, monkeypatch):
     root = _legacy_store(tmp_path / "b")
     expected = _summary(SkillStore(root))
@@ -221,6 +232,7 @@ except MigrationError as exc:
 """
 
 
+@pytest.mark.real_sqlite_flush
 def test_two_processes_opening_first_and_one_failing_lose_nothing(tmp_path):
     root = _legacy_store(tmp_path / "b")
     expected = _summary(SkillStore(root))
@@ -256,6 +268,7 @@ def test_two_processes_opening_first_and_one_failing_lose_nothing(tmp_path):
     assert _summary(SkillStore(root)) == expected
 
 
+@pytest.mark.real_sqlite_flush
 def test_a_database_without_the_import_marker_is_imported_again(tmp_path):
     root = _legacy_store(tmp_path / "b")
     expected = _summary(SkillStore(root))
@@ -267,6 +280,7 @@ def test_a_database_without_the_import_marker_is_imported_again(tmp_path):
     assert _summary(store) == expected and FactDB(root).status()["imported"]
 
 
+@pytest.mark.real_sqlite_flush
 def test_a_corrupt_database_keeps_failing_instead_of_reading_empty(tmp_path):
     root = _legacy_store(tmp_path / "b")
     SkillStore(root)._facts.snapshot()
@@ -292,6 +306,7 @@ def test_a_document_of_a_newer_build_or_another_owner_is_never_imported(tmp_path
     assert not list(root.glob("memory.db*"))
 
 
+@pytest.mark.real_sqlite_flush
 def test_a_busy_store_is_not_mistaken_for_one_without_wal(tmp_path, monkeypatch):
     class Busy:
         def __init__(self, con):
@@ -365,6 +380,7 @@ def test_downgrade_keeps_the_pre_sqlite_backup_and_writes_after_the_move(tmp_pat
     assert "Saved after the upgrade." in texts
 
 
+@pytest.mark.real_sqlite_flush
 def test_a_downgrade_that_cannot_move_the_database_changes_nothing(tmp_path, monkeypatch, capsys):
     root = _legacy_store(tmp_path / "b")
     SkillStore(root).save_memory("Kept in the database.", scope="global", durable=True)

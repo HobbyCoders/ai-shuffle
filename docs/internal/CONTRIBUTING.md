@@ -402,6 +402,11 @@ notice every 15 seconds while another run holds it. It gives up after 20
 minutes and runs anyway. The gate is off in GitHub Actions and for runs
 without `-n`; set `AI_SHUFFLE_PYTEST_GATE=0` to bypass it.
 
+Memory stores a test opens skip SQLite's disk flushes: both `conftest.py` files
+turn them off, because on a slow disk they were most of a memory test's time.
+The product has no such switch. Mark a test of crash durability, WAL or
+checkpoints `@pytest.mark.real_sqlite_flush` to keep real flushes.
+
 ### fluid Tests
 
 The harness has its own suite under `fluid/tests`. Install it with the dev

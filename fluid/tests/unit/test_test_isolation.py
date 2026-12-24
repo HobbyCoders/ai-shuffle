@@ -58,6 +58,14 @@ def test_write_guard_blocks_mutations_before_they_happen(tmp_path, operation):
     memory.write_text("allowed after guard", encoding="utf-8")
 
 
+def test_fact_stores_skip_disk_flushes_in_tests(tmp_path):
+    from fluid.codemode.fact_db import FactDB
+
+    for usage in (False, True):
+        with FactDB(tmp_path).connection(create=True, usage=usage) as con:
+            assert con.execute("PRAGMA synchronous").fetchone()[0] == 0
+
+
 def test_write_guard_is_not_swallowed_by_best_effort_saves(tmp_path):
     root = tmp_path / "protected-skills"
     root.mkdir()

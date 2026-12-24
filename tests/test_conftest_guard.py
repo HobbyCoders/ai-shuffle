@@ -4,8 +4,26 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _fact_write_flush_level(root: Path) -> int:
+    """SQLite's flush level on a fact store's write connection (0 off, 2 full)."""
+    from fluid.codemode.fact_db import FactDB
+
+    with FactDB(root).connection(create=True) as con:
+        return con.execute("PRAGMA synchronous").fetchone()[0]
+
+
+def test_memory_stores_skip_disk_flushes_in_tests(tmp_path):
+    assert _fact_write_flush_level(tmp_path) == 0
+
+
+@pytest.mark.real_sqlite_flush
+def test_a_marked_test_keeps_the_products_disk_flushes(tmp_path):
+    assert _fact_write_flush_level(tmp_path) == 2
 
 
 def test_real_pg_run_refuses_app_modules_imported_before_conftest(tmp_path):
