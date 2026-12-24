@@ -66,6 +66,7 @@ def test_two_new_checkouts_are_written_at_the_same_time(project, base_checkout, 
         assert _git(path, "branch", "--show-current") == f"fix/side-{number}"
         assert _git(path, "status", "--porcelain") == ""
         assert not ops.checkout_being_written(path)
+        assert not list((base_checkout / ".git").rglob(ops.CHECKOUT_WRITING_SIDECAR))
 
 
 def test_a_second_asker_waits_for_the_first_creation(project, base_checkout, writing):

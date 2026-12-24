@@ -105,6 +105,8 @@ def _completed(stdout: str = "", returncode: int = 0):
 def _git_replies(**by_subcommand):
     """A ``_run_git`` stub keyed on the first git argument."""
     def _run(working_dir, args, **kwargs):
+        if "--git-common-dir" in args:  # Like Git: one line for each path asked for.
+            return _completed("".join(f"{path}\n" for path in args[1:] if path != "--git-path"))
         reply = by_subcommand.get(args[0])
         if isinstance(reply, Exception):
             raise reply

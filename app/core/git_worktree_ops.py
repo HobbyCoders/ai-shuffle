@@ -1210,10 +1210,10 @@ class CheckoutWriter:
             return
         with _REPO_LOCKS_GUARD:
             _WRITING_LOCKS.pop(str(self.admin), None)
+        lock.release()
         try:
             # Only its creator ever writes here, so a waiter that still has
             # this file open has nobody left to wait for.
             (self.admin / CHECKOUT_WRITING_SIDECAR).unlink(missing_ok=True)
         except OSError:
             pass  # Windows keeps a file a waiter has open; unlocked, it says nothing.
-        lock.release()
