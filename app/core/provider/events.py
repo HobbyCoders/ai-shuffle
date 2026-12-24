@@ -229,8 +229,12 @@ class SteerDeliveredEvent(ProviderEvent):
     the frame that carried them. The id is what lets the host retire the
     durable queue row it steered from — a steer that never shows up here never
     reached the model and must still run as an ordinary turn.
+
+    ``ends_reply`` says the messages came after a reply that was cut for them
+    ("Send now"), so the model writes a new one instead of going on with it.
     """
     steers: List[Dict[str, Any]] = field(default_factory=list)
+    ends_reply: bool = False
     session_id: str = ""
     uuid: Optional[str] = None
 

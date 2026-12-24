@@ -687,10 +687,17 @@ export function summarizeWorkCompact(rows: WorkLogEntry[]): string | null {
 
 	const counts = new Map<ToolAction, number>();
 	let failed = 0;
+	// Skipped so the agent could read a message first: not work it did.
+	let notRun = 0;
 	for (const entry of tools) {
+		const outcome = steerOutcome(entry.message.toolResult);
+		if (outcome === 'Not run') {
+			notRun++;
+			continue;
+		}
 		const action = summaryAction(entry.message);
 		counts.set(action, (counts.get(action) ?? 0) + 1);
-		if (entry.message.toolStatus === 'error' && !steerOutcome(entry.message.toolResult)) failed++;
+		if (entry.message.toolStatus === 'error' && !outcome) failed++;
 	}
 	const tokens = [...counts.entries()].map(([action, count]) =>
 		COMPACT_ACTION_LABELS[action](count)
@@ -700,6 +707,7 @@ export function summarizeWorkCompact(rows: WorkLogEntry[]): string | null {
 	if (deliveries > 0) tokens.push(`Msgs ${deliveries}`);
 	if (taskResults > 0) tokens.push(`Results ${taskResults}`);
 	if (failed > 0) tokens.push(`${failed} failed`);
+	if (notRun > 0) tokens.push(`${notRun} not run`);
 	return tokens.length > 0 ? tokens.join(' · ') : null;
 }
 
@@ -744,10 +752,17 @@ export function summarizeWork(rows: WorkLogEntry[]): string | null {
 
 	const counts = new Map<ToolAction, number>();
 	let failed = 0;
+	// Skipped so the agent could read a message first: not work it did.
+	let notRun = 0;
 	for (const entry of tools) {
+		const outcome = steerOutcome(entry.message.toolResult);
+		if (outcome === 'Not run') {
+			notRun++;
+			continue;
+		}
 		const action = summaryAction(entry.message);
 		counts.set(action, (counts.get(action) ?? 0) + 1);
-		if (entry.message.toolStatus === 'error' && !steerOutcome(entry.message.toolResult)) failed++;
+		if (entry.message.toolStatus === 'error' && !outcome) failed++;
 	}
 
 	// Delegation closes the sentence: "Read 3 files and delegated 2 tasks".
@@ -765,8 +780,9 @@ export function summarizeWork(rows: WorkLogEntry[]): string | null {
 	if (deliveries > 0) labels.push(`Got ${deliveries} agent ${deliveries === 1 ? 'message' : 'messages'}`);
 	if (taskResults > 0) labels.push(`Got ${taskResults} task ${taskResults === 1 ? 'result' : 'results'}`);
 	const sentence = sentenceJoin(labels);
-	if (!sentence) return null;
-	return failed > 0 ? `${sentence}, ${failed} failed` : sentence;
+	if (!sentence) return notRun > 0 ? `${notRun} ${notRun === 1 ? 'call' : 'calls'} not run` : null;
+	const notes = [failed > 0 && `${failed} failed`, notRun > 0 && `${notRun} not run`].filter(Boolean);
+	return [sentence, ...notes].join(', ');
 }
 
 interface Positioned {

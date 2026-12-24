@@ -61,6 +61,25 @@ it('carries a not-sent row\'s uploads for a restore that gets no server answer',
 	expect(state.messages[0].metadata?.upload_paths).toEqual(['/uploads/a.png']);
 });
 
+it('drops the card of a call "Send now" cut while its arguments were written', () => {
+	const during = [
+		ev('turn.started', { turn_id: 't' }),
+		ev('message.user', { content: 'start' }),
+		ev('tool.use', { tool_use_id: 'ran', name: 'Read', input: { file_path: 'x' } }),
+		ev('tool.result', { tool_use_id: 'ran', name: 'Read', content: 'ok', is_error: false }),
+		ev('tool.input_delta', { tool_use_id: 'half', name: 'Bash', partial_json: '{"comm' }),
+	];
+	const cards = (state: ReturnType<typeof fold>) =>
+		state.messages.filter(m => m.type === 'tool_use').map(m => [m.toolId ?? m.toolName, m.toolStatus]);
+	expect(cards(fold(during))).toHaveLength(2);
+	const after = fold([...during, ev('message.user', { content: 'do B instead', ends_reply: true })]);
+	expect(cards(after)).toHaveLength(1);
+	expect(after.messages.some(m => m.toolStatus === 'running')).toBe(false);
+	expect(after.messages.at(-1)?.content).toBe('do B instead');
+	// Any other message ends no reply: the call is still being written.
+	expect(cards(fold([...during, ev('message.user', { content: 'later' })]))).toHaveLength(2);
+});
+
 it('keeps sent attachment paths through a server replay', () => {
 	const state = fold([ev('message.user', {
 		id: 'owner-event', upload_owner_id: 'owner',
@@ -117,15 +136,16 @@ describe('user rewind capability', () => {
 		]);
 	});
 	it('puts the answer to a message that cut the reply below that message', () => {
-		const rows = (notSent: boolean) => fold([
+		const rows = (how: Record<string, unknown>) => fold([
 			ev('message.user', { content: 'story' }),
 			ev('assistant.text_delta', { text: 'Once upon' }),
-			ev('message.user', { content: 'enough', checkpoint_backed: false, ...(notSent ? { not_sent: true } : {}) }),
+			ev('message.user', { content: 'enough', checkpoint_backed: false, ...how }),
 			ev('assistant.text_delta', { text: ' The end.' })
 		]).messages.map((m) => [m.role, m.content]);
-		expect(rows(false)).toEqual([['user', 'story'], ['assistant', 'Once upon'], ['user', 'enough'], ['assistant', ' The end.']]);
-		// The model never read a "Not sent" row, so the reply above it goes on.
-		expect(rows(true)).toEqual([['user', 'story'], ['assistant', 'Once upon The end.'], ['user', 'enough']]);
+		expect(rows({ ends_reply: true })).toEqual([['user', 'story'], ['assistant', 'Once upon'], ['user', 'enough'], ['assistant', ' The end.']]);
+		// A "Not sent" row was never read, and Antigravity reads a message without
+		// ending its reply: the reply above goes on.
+		for (const how of [{ not_sent: true }, {}]) expect(rows(how)).toEqual([['user', 'story'], ['assistant', 'Once upon The end.'], ['user', 'enough']]);
 	});
 
 	it('replaces an optimistic steer with the durable non-checkpoint capability', () => {

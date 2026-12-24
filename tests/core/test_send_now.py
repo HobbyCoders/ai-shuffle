@@ -5,12 +5,17 @@ cannot be done, the turn is interrupted and the queue runs the message, as every
 client before this did. Nothing here may lose a message or cut a later turn.
 """
 import asyncio
+import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.core import session_runtime
 from app.db import turns as turns_db
+from fluid.context.steering import STEER_CUT_TEXT
+from fluid.engine.step_cut import StepCut
+from fluid.events.model import ToolResult
 from tests.core.test_send_steering import _Adapter, _pooled, _start_live
 from tests.core.test_steering_delivery_flows import (
     _clean_module_state as _clean_module_state,
@@ -23,7 +28,7 @@ class _CuttingAdapter(_Adapter):
 
     def __init__(self, answer=True):
         super().__init__()
-        self.answer, self.cuts, self.cut_in_flight = answer, [], False
+        self.answer, self.cuts, self.step_cut = answer, [], None
 
     async def send_steer_now(self, id, *, detach_tasks=None):
         self.cuts.append(id)
@@ -155,36 +160,195 @@ async def test_a_message_sent_now_can_no_longer_be_taken_back(mock_db):
     assert [op.id for op in loop._pending_steers] == [row["id"]]
 
 
-async def test_a_step_that_will_not_stop_ends_the_turn(mock_db, monkeypatch):
+async def _watched(sid, monkeypatch, **cut):
     monkeypatch.setattr(session_runtime, "SEND_NOW_STUCK_SECONDS", 0.1)
-    sid = "now-stuck"
     live, runtime, [row] = _setup(sid, "do B")
     adapter = _CuttingAdapter()
-    adapter.cut_in_flight = True
+    adapter.step_cut = StepCut(**cut)
     with _pooled(adapter):
         assert await session_runtime.try_send_now(sid, row["id"], live["id"]) is True
-        await asyncio.wait_for(asyncio.shield(runtime._send_now_watch), 5)
+    return live, runtime, row, adapter
+
+
+async def test_a_step_that_will_not_stop_ends_the_turn(mock_db, monkeypatch):
+    live, runtime, _row, _adapter = await _watched(
+        "now-stuck", monkeypatch, stopping_since=time.monotonic())
+    await asyncio.wait_for(asyncio.shield(runtime._send_now_watch), 5)
     assert turns_db.get_turn(live["id"])["interrupt_mode"] == "send_now"
 
 
-async def test_the_open_prompt_of_the_cut_step_is_withdrawn(mock_db):
-    """Only that step's card: a background worker's prompt stays."""
-    from app.core.permission_handler import PERMISSION_KIND
+async def test_a_cut_that_waits_is_watched_from_when_it_really_starts(mock_db, monkeypatch):
+    """A compaction, or a Task moving to the background, comes first and may take
+    longer than the limit: that is no stuck step. One that hangs after it is."""
+    live, runtime, _row, adapter = await _watched("now-deferred", monkeypatch)
+    await asyncio.sleep(1.2)  # past the limit, and past the watch's first looks
+    assert turns_db.get_turn(live["id"])["state"] == "running"
+    assert not runtime._send_now_watch.done()
+    adapter.step_cut.stopping()
+    await asyncio.wait_for(asyncio.shield(runtime._send_now_watch), 5)
+    assert turns_db.get_turn(live["id"])["interrupt_mode"] == "send_now"
+
+
+async def test_a_finished_cut_never_ends_the_step_after_it(mock_db, monkeypatch):
+    """The first cut is over; a second one in the turn has a clock of its own."""
+    live, runtime, row, adapter = await _watched(
+        "now-second", monkeypatch, stopping_since=time.monotonic())
+    first, watch = adapter.step_cut, runtime._send_now_watch
+    first.ended = True
+    adapter.step_cut = StepCut()
+    with _pooled(adapter):
+        assert await session_runtime.try_send_now("now-second", row["id"], live["id"]) is True
+    assert runtime._send_now_watch is not watch
+    await asyncio.wait_for(asyncio.shield(watch), 5)
+    assert turns_db.get_turn(live["id"])["state"] == "running"
+    adapter.step_cut.ended = True
+    await asyncio.wait_for(asyncio.shield(runtime._send_now_watch), 5)
+    assert turns_db.get_turn(live["id"])["state"] == "running"
+
+
+async def test_the_watch_ends_with_its_turn(mock_db, monkeypatch):
+    live, runtime, _row, _adapter = await _watched("now-over", monkeypatch)
+    runtime._steering_closed = True
+    await asyncio.wait_for(asyncio.shield(runtime._send_now_watch), 5)
+    assert turns_db.get_turn(live["id"])["state"] == "running"  # not ended by the watch
+
+
+# ─── the card of a call that was cut ─────────────────────────────────────────
+
+
+def _asking(sid, *, asks=None):
+    """An adapter whose approver puts up real cards, on an engine mid-cut."""
+    from app.core.permission_handler import permission_handler
+    from app.core.user_question_handler import user_question_handler
+
+    adapter = _harness(SimpleNamespace(step_cut=None, send_steer_now=AsyncMock(return_value=True)))
+
+    async def approver(tool_name, tool_input, context):
+        if asks == "question":
+            return await user_question_handler.request_answers(
+                request_id="r", tool_use_id=None, session_id=sid,
+                questions=[{"question": "Which?", "options": []}],
+                broadcast_func=AsyncMock(), cards=context.cards)
+        return await permission_handler.request_permission(
+            request_id="r", session_id=sid, profile_id="p", tool_name=tool_name,
+            tool_input=tool_input, broadcast_func=AsyncMock(), cards=context.cards)
+
+    adapter._can_use_tool = approver
+    return adapter
+
+
+def _pending(sid):
     from app.db import interactions
 
-    sid = "now-prompt"
-    live, _runtime, [row] = _setup(sid, "do B")
-    mine, worker = (
-        interactions.create_interaction(sid, PERMISSION_KIND, {
-            "request_id": f"r-{call}", "tool_name": "Bash", "tool_input": {}, "tool_use_id": call,
-        }, 300) for call in ("call-1", "call-worker")
-    )
-    adapter = _harness(_native_loop())
-    adapter._perm_requests = {"call-1": "fluid-1"}
-    with _pooled(adapter), patch.object(adapter, "_resolve_app_session_id", return_value=sid):
-        assert await session_runtime.try_send_now(sid, row["id"], live["id"]) is True
-    pending = [r["id"] for r in interactions.get_pending_interactions(sid)]
-    assert worker["id"] in pending and mine["id"] not in pending
+    return interactions.get_pending_interactions(sid)
+
+
+async def _until(condition):
+    async with asyncio.timeout(5):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
+async def _end(task):
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.parametrize("way", ["_ask_fence", "_ask_owner"])
+async def test_a_policy_card_goes_with_the_call_send_now_cut(mock_db, way):
+    """These cards never pass the engine's own prompt list."""
+    sid = f"now-card{way}"
+    _seed_session(sid)
+    adapter = _asking(sid)
+    ask = asyncio.create_task(getattr(adapter, way)("Bash", {"command": "ls"}))
+    await _until(lambda: _pending(sid))
+    adapter._engine.step_cut = StepCut()
+    await _end(ask)
+    assert _pending(sid) == []
+
+
+async def test_an_evicted_calls_card_stays_answerable(mock_db):
+    """Only a cut takes a card down: a restart must find it again."""
+    sid = "now-card-evicted"
+    _seed_session(sid)
+    adapter = _asking(sid)
+    adapter._engine.step_cut = StepCut(ended=True)  # an earlier Send now, long over
+    ask = asyncio.create_task(adapter._ask_owner("Bash", {"command": "ls"}))
+    await _until(lambda: _pending(sid))
+    await _end(ask)
+    assert len(_pending(sid)) == 1
+
+
+async def test_a_card_still_being_stored_when_the_call_is_cut_is_withdrawn(mock_db, monkeypatch):
+    from app.db import interactions
+
+    sid = "now-card-late"
+    _seed_session(sid)
+    adapter = _asking(sid)
+    create, storing = interactions.create_interaction, []
+
+    def slow(*args, **kwargs):
+        storing.append(True)
+        time.sleep(0.2)
+        return create(*args, **kwargs)
+
+    monkeypatch.setattr(interactions, "create_interaction", slow)
+    ask = asyncio.create_task(adapter._ask_fence("Bash", {"command": "ls"}))
+    await _until(lambda: storing)
+    assert _pending(sid) == []
+    adapter._engine.step_cut = StepCut()
+    await _end(ask)
+    await asyncio.sleep(0.3)
+    assert _pending(sid) == []
+
+
+async def test_send_now_withdraws_an_app_tools_card_the_cli_no_longer_waits_on(mock_db):
+    """The CLI drops the call but the app tool runs on, so nothing cancels its
+    wait. A subagent's card and a card put up after the press are not touched."""
+    sid = "now-card-bridged"
+    _seed_session(sid)
+    adapter = _asking(sid)
+    adapter._is_delegated = True
+    mine = asyncio.create_task(adapter._ask_owner("Bash", {"command": "ls"}, bridged=True))
+    await _until(lambda: len(_pending(sid)) == 1)
+    subagents = asyncio.create_task(
+        adapter._ask_owner("Bash", {"command": "ls"}, agent_id="agent_1", bridged=True))
+    await _until(lambda: len(_pending(sid)) == 2)
+    kept = _pending(sid)[-1]["id"]
+    assert await adapter.send_steer_now("q1") is True
+    assert await asyncio.wait_for(mine, 5) is not None  # denied, never run
+    assert [row["id"] for row in _pending(sid)] == [kept]
+    await _end(subagents)
+
+
+@pytest.mark.parametrize("asks", ["permission", "question"])
+@pytest.mark.parametrize("output, left", [(STEER_CUT_TEXT, 0), ("it ran", 1)])
+async def test_an_engine_prompt_goes_with_its_skipped_or_cut_call(mock_db, asks, output, left):
+    from app.core.interaction_wait import Cards
+
+    sid = f"now-prompt-{asks}-{left}"
+    _seed_session(sid)
+    adapter, cards = _asking(sid, asks=asks), Cards()
+    task = asyncio.create_task(adapter._can_use_tool("Bash", {}, SimpleNamespace(cards=cards)))
+    adapter._open_prompts["call-1"] = (task, cards)
+    await _until(lambda: _pending(sid))
+    await adapter._close_prompt(ToolResult(
+        session_id=sid, turn_id="t", tool_use_id="call-1", name="Bash", output=output))
+    assert len(_pending(sid)) == left
+    if left:
+        await _end(task)
+
+
+@pytest.mark.parametrize("node", ["node-1", None])
+def test_only_a_receipt_with_its_own_message_ends_the_reply(node):
+    """Antigravity reads a message while its reply goes on, and a tool result
+    carries one with no reply open: only a cut reply is followed by a new one."""
+    from fluid.events.model import SteerDelivered
+
+    [event] = _harness(_native_loop())._translate(SteerDelivered(
+        session_id="s", turn_id="t", node_id=node, steers=[{"id": "q1", "text": "do B"}]))
+    assert event.ends_reply is bool(node)
 
 
 @pytest.mark.parametrize("answer, interrupted", [({"steered": True}, False), ({"interrupted": True}, True)])

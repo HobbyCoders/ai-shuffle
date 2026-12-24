@@ -285,7 +285,9 @@ class SteerDelivered(Event):
     record marks the user's own words. A user steer the delegated engine
     carried on a PostToolUse hook answer also names that tool's
     ``"tool_use_id"``: the CLI never echoes hook text, so transcript readers
-    place the steer from this receipt.
+    place the steer from this receipt. ``node_id`` is set when the messages are
+    a user node of their own (``MID_TURN_META_KEY``): a "Send now" cut the reply,
+    so no tool result was there to carry them and a new reply follows.
 
     A host with a durable queue retires an entry the moment its id shows up
     here. An id that never arrives was never seen by the model: the engine

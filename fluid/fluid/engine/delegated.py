@@ -113,6 +113,7 @@ from fluid.engine.delegated_proto import (
     parse_hook_callback,
 )
 from fluid.engine.recorder import Outcome, SessionRecorder
+from fluid.engine.step_cut import StepCut, live_cut
 from fluid.events.bus import EventBus
 from fluid.events.model import (
     AttemptDiscarded,
@@ -165,7 +166,7 @@ from fluid.hooks.bus import (
     TURN_START,
 )
 from fluid.messages import Image, Message, Text
-from fluid.messages.content import SteerDelivery, ToolResultBlock, ToolUseBlock
+from fluid.messages.content import MID_TURN_META_KEY, SteerDelivery, ToolResultBlock, ToolUseBlock
 from fluid.providers._retry import is_cli_usage_limit_text, is_usage_limit_text
 from fluid.store.base import (
     SessionMeta,
@@ -502,6 +503,8 @@ PEER_BOUNDARY_HOOK_BUDGET = 30.0
 # How long a sync Task gets to move to the background on "Send now" before the
 # CLI's step is interrupted anyway (the host answers at once when it can).
 DETACH_GRACE_S = 5.0
+# How often a "Send now" that waits for a compaction looks whether it is over.
+_COMPACTION_POLL_S = 0.25
 # How the CLI words the result of a call our interrupt ended or kept from
 # starting. Its own conversation keeps these; the frame that continues the turn
 # explains them (STEER_CONTINUE_NOTE).
@@ -1468,11 +1471,10 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         # admitted, so a resubmitted id is never delivered twice.
         self._pending_peers: list[AgentMessage | Steer] = []
         self._turn_peer_ids: set[str] = set()
-        # "Send now" (send_steer_now). ``_cut_wanted``: a waiting user steer is
-        # to be read now. ``_cut_sent``: the CLI was asked to end its step, so
-        # the steers stay here for the frame that continues the turn.
-        self._cut_wanted = False
-        self._cut_sent = False
+        # "Send now" (send_steer_now): live from the press until a waiting user
+        # steer went out. Once it asked the CLI to end its step, the steers stay
+        # here for the frame that continues the turn.
+        self.step_cut: StepCut | None = None
         self._cut_timer: asyncio.Task | None = None
         # The model message whose remaining calls must not start: the user's
         # message reached one of its results (or denials) already.
@@ -1483,7 +1485,8 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         self._started_calls: set[str] = set()
         # The permission request the turn's reader is parked on.
         self._parked_permission: PermissionBridge | None = None
-        # The PreToolUse decision of a main-thread call the reader waits for.
+        # The PreToolUse decision the reader waits for, only for a call that is
+        # known to be the main thread's.
         self._pre_tool_wait: asyncio.Future | None = None
         # Host hook: move the sync subagents this loop waits on to the
         # background instead of losing them to a cut. True when any was asked.
@@ -1791,7 +1794,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         text is part of the conversation and must be treated as sent. Nor can
         one be recalled after "Send now": the step is being cut for it.
         """
-        if self._cut_wanted:
+        if live_cut(self) is not None:
             return False
         for index, pending in enumerate(self._pending_peers):
             if steer_id and pending.id == steer_id:
@@ -1828,24 +1831,24 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             )
         ):
             return False
-        if not self._cut_wanted:
-            self._cut_wanted = True
-            await self._cut_step()
+        if live_cut(self) is None:
+            self.step_cut = StepCut()
+            await self._cut_step(self.step_cut)
         return True
 
     @property
-    def cut_in_flight(self) -> bool:
-        """True from the interrupt of a "Send now" to the CLI's answer to it: a
-        host that sees this last too long may have to end the turn instead."""
-        return self._cut_sent
+    def _cut_sent(self) -> bool:
+        cut = live_cut(self)
+        return cut is not None and cut.interrupt_sent
 
-    async def _cut_step(self) -> None:
+    async def _cut_step(self, cut: StepCut) -> None:
         """Do what "Send now" asked for, in the way the current step allows."""
-        if not self._cut_wanted or self._cut_sent or self._cut_timer is not None:
+        if self._main_compaction_running():
+            # It finishes first: cutting a compaction would only repeat it.
+            self._cut_timer = asyncio.create_task(self._cut_after_compaction(cut))
             return
-        if self._main_compacting:
-            return  # it finishes first: cutting a compaction would only repeat it
         if self._pre_tool_wait is not None and not self._pre_tool_wait.done():
+            cut.stopping()
             self._pre_tool_wait.cancel()  # not started: its deny carries the message
             return
         parked = self._parked_permission
@@ -1854,6 +1857,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             # is nothing to interrupt.
             fut = self._pending_permissions.get(parked.fluid_request_id)
             if fut is not None and not fut.done():
+                cut.stopping()
                 fut.set_result(RespondPermission(
                     request_id=parked.fluid_request_id, decision="deny",
                     message=STEER_SKIP_TEXT,
@@ -1862,18 +1866,27 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         if self._detach_open_tasks():
             # The moved Task returns at once, and that result carries the
             # message. The interrupt stays the fallback.
-            self._cut_timer = asyncio.create_task(self._cut_after(DETACH_GRACE_S))
+            self._cut_timer = asyncio.create_task(self._cut_after(cut, DETACH_GRACE_S))
             return
-        await self._interrupt_for_cut()
+        await self._interrupt_for_cut(cut)
 
-    async def _interrupt_for_cut(self) -> None:
-        self._cut_sent = True
+    async def _interrupt_for_cut(self, cut: StepCut) -> None:
+        if cut.ended or cut.interrupt_sent or self._interrupted.is_set():
+            return
+        cut.interrupt_sent = True
+        cut.stopping()
         await self._send_interrupt()
 
-    async def _cut_after(self, delay: float) -> None:
+    async def _cut_after(self, cut: StepCut, delay: float) -> None:
         await asyncio.sleep(delay)
-        if self._cut_wanted and not self._cut_sent and not self._interrupted.is_set():
-            await self._interrupt_for_cut()
+        await self._interrupt_for_cut(cut)
+
+    async def _cut_after_compaction(self, cut: StepCut) -> None:
+        while self._main_compaction_running():
+            await asyncio.sleep(_COMPACTION_POLL_S)
+        if not cut.ended and not self._interrupted.is_set():
+            self._cut_timer = None
+            await self._cut_step(cut)
 
     def _detach_open_tasks(self) -> bool:
         """Ask the host to move the running sync subagents to the background."""
@@ -1886,7 +1899,8 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             return False
 
     def _end_cut(self) -> None:
-        self._cut_wanted = self._cut_sent = False
+        if self.step_cut is not None:
+            self.step_cut.ended = True
         timer, self._cut_timer = self._cut_timer, None
         if timer is not None:
             timer.cancel()
@@ -1920,10 +1934,11 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         self._stdin_lane_closed = False
         node = SessionNode(
             node_id=new_id("node"), parent_id=parent.node_id,
-            message=Message(role="user", content=[Text(text)]),
+            message=Message(role="user", content=[Text(text)],
+                            provider_meta={MID_TURN_META_KEY: True}),
         )
         await self.store.append(sid, node)
-        await self._receipt_boundary(held, None)
+        await self._receipt_boundary(held, None, node_id=node.node_id)
         return node
 
     # ─── ExecutionEngine interface ───────────────────────────────────────
@@ -4587,8 +4602,10 @@ class DelegatedLoop(BackgroundLifecycleMixin):
 
     async def _receipt_boundary(
         self, peers: list[AgentMessage | Steer], tool_use_id: str | None,
+        *, node_id: str | None = None,
     ) -> None:
-        """``SteerDelivered`` for text a tool-boundary answer carried.
+        """``SteerDelivered`` for text a tool-boundary answer carried, or a
+        user node of its own did (``node_id``).
 
         A user steer names the tool result it rode on: the CLI keeps the text
         as a hook attachment (or inside a denial) and never echoes it on
@@ -4603,7 +4620,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         ]
         self._delivered_on(tool_use_id, deliveries)
         await self._emit(SteerDelivered(
-            session_id=self.session_id, turn_id=self._active_turn_id,
+            session_id=self.session_id, node_id=node_id, turn_id=self._active_turn_id,
             steers=[
                 {"id": op.id, "text": op.text,
                  **({"tool_use_id": tool_use_id} if tool_use_id else {})}
@@ -4990,8 +5007,6 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                 self._main_tools_open.clear()
                 self._drop_pending_peers()
             progress = self._track_main_compaction(frame)
-            if self._cut_wanted and not self._cut_sent:
-                await self._cut_step()  # waited for a compaction to finish
             if progress is not None:
                 # Shown while the CLI compacts; the boundary (or the failure)
                 # that follows replaces it.
@@ -5821,31 +5836,34 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             if event == "PreToolUse":
                 call = request.tool_use_id or request.input.get("tool_use_id")
                 main = None if request.input.get("agent_id") else mapper
-                if not self._skips_for_steer(call, main):
-                    output = await self._pre_tool_use_unless_cut(request, main is not None)
-                if self._skips_for_steer(call, main) and not _denies(output):
+                skipped = self._skips_for_steer(call, main)
+                if not skipped:
+                    decided = await self._pre_tool_use_unless_cut(
+                        request, main is not None and call in main.main_tool_use_ids)
                     # Checked again: the hooks may have waited on a person
                     # while the user wrote.
+                    skipped = decided is None or (
+                        self._skips_for_steer(call, main) and not _denies(decided))
+                    output = decided or {}
+                if skipped:
                     output = {"hookSpecificOutput": {
                         "hookEventName": "PreToolUse", "permissionDecision": "deny",
                         "permissionDecisionReason": STEER_SKIP_TEXT,
                     }}
-                    peers = self._pre_tool_use_deny_boundary(request, output, mapper)
+                peers = self._pre_tool_use_deny_boundary(request, output, mapper)
+                if skipped:
                     self._steer_skips[str(call)] = (
                         output["hookSpecificOutput"]["permissionDecisionReason"])
-                else:
-                    peers = self._pre_tool_use_deny_boundary(request, output, mapper)
-                    if call and not _denies(output):
-                        self._started_calls.add(str(call))
+                elif call and not _denies(output):
+                    self._started_calls.add(str(call))
             else:
                 output = await self._run_cli_hook(event, request.input, request.tool_use_id)
                 call = request.tool_use_id or request.input.get("tool_use_id")
-                if self._cut_wanted and not self._cut_sent and (
-                    (self._main_tools_open & self._started_calls) - {call}
-                ):
+                cut = live_cut(self)
+                if cut is not None and (self._main_tools_open & self._started_calls) - {call}:
                     # Another call of the batch still runs: this result cannot
                     # bring the message to the model before that one ends.
-                    await self._interrupt_for_cut()
+                    await self._interrupt_for_cut(cut)
                 peers = self._peer_boundary(request, event, output, mapper, asked_at)
                 await self._restoration_boundary(request, event, output, mapper, asked_at)
             response = {
@@ -5883,9 +5901,14 @@ class DelegatedLoop(BackgroundLifecycleMixin):
 
     async def _pre_tool_use_unless_cut(
         self, request: HookCallbackRequest, main: bool,
-    ) -> dict[str, Any]:
-        """The PreToolUse answer; ``{}`` when "Send now" ended the wait for it
-        (a hook can wait on a person, and the turn's reader waits with it)."""
+    ) -> dict[str, Any] | None:
+        """The PreToolUse answer; None when "Send now" ended the wait for it (a
+        hook can wait on a person, and the turn's reader waits with it).
+
+        None is no decision, so the caller must deny the call. ``main`` is for a
+        call known to be the main thread's: a hook that names no subagent proves
+        nothing (an older CLI leaves ``agent_id`` out), and no other call's
+        decision is the user's to cut short."""
         decide = asyncio.ensure_future(self._guarded_pre_tool_use(request))
         if main:
             self._pre_tool_wait = decide
@@ -5893,9 +5916,11 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             return await decide
         except asyncio.CancelledError:
             task = asyncio.current_task()
-            if not self._cut_wanted or (task is not None and task.cancelling()):
+            if not main or live_cut(self) is None or (
+                task is not None and task.cancelling()
+            ):
                 raise
-            return {}
+            return None
         finally:
             self._pre_tool_wait = None
 

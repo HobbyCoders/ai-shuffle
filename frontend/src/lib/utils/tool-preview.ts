@@ -194,16 +194,26 @@ function commandProgram(command: string): string | null {
 	return null;
 }
 
-/** The tool the main agent is running right now, as its card names it. */
+/**
+ * The tool the main agent is running right now, as its card names it.
+ *
+ * Every call of a batch reads "running" from the moment it is announced, so with
+ * more than one open, or one still being written, nothing here says which it is:
+ * then null, never a guess.
+ */
 export function runningToolName(messages: readonly ChatMessage[]): string | null {
+	let running: ChatMessage | null = null;
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const message = messages[i];
-		if (message.role === 'user') return null;
-		if (message.type === 'tool_use' && message.toolStatus === 'running' && message.toolName) {
-			return displayToolName(message.toolName);
-		}
+		if (message.role === 'user') break;
+		const open =
+			(message.type === 'tool_use' && message.toolStatus === 'running') ||
+			(message.type === 'subagent' && message.agentStatus === 'running');
+		if (!open) continue;
+		if (running) return null;
+		running = message;
 	}
-	return null;
+	return running?.toolName && running.toolInput ? displayToolName(running.toolName) : null;
 }
 
 /** Active-call heading modelled after T3's concise "Running pnpm" row. */

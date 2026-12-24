@@ -19,7 +19,8 @@ from fluid.events.model import (
     BlockStart, BlockStop, Interrupted, SteerDelivered, ToolResult, ToolUse, TurnComplete, Usage,
 )
 from fluid.events.ops import AgentMessage, Interrupt, Steer, UserTurn
-from fluid.messages import Text, ToolResultBlock, ToolUseBlock
+from fluid.messages import Reasoning, Text, ToolResultBlock, ToolUseBlock
+from fluid.messages.content import MID_TURN_META_KEY
 from fluid.permissions.engine import PermissionEngine
 from fluid.providers.base import ProviderCaps, StreamChunk
 from fluid.store.base import MemoryStore
@@ -291,6 +292,7 @@ async def test_send_now_cuts_a_streaming_reply_and_keeps_its_text() -> None:
     sent = rig.provider.requests[1]
     assert [m.role for m in sent] == ["user", "assistant", "user"]
     assert sent[1].text() == "The first half" and "do B instead" in sent[2].text()
+    assert sent[2].provider_meta == {MID_TURN_META_KEY: True}  # no turn starts here
     assert _receipts(events) == ["q1"]
     # The cut block is closed before the next reply opens its own.
     first, second = [e.seq for e in events if isinstance(e, BlockStart)]
@@ -376,6 +378,8 @@ async def test_send_now_moves_a_sync_subagent_to_the_background() -> None:
         await rig.steer()
         assert await rig.loop.send_steer_now("q1")
         await moved.wait()
+        # Nothing was told to stop, so a host's "will not stop" clock is off.
+        assert rig.loop.step_cut.stopping_since is None and not rig.loop.step_cut.ended
         return ToolOutcome(text="moved to the background")
 
     rig.registry.register_builtin(
@@ -392,6 +396,167 @@ async def test_send_now_moves_a_sync_subagent_to_the_background() -> None:
     assert asked == [True] and not result.is_error
     assert result.output.startswith("moved to the background") and "do B instead" in result.output
     assert rig.ran == []
+    await rig.loop.aclose()
+
+
+async def test_a_background_spawn_that_ends_in_its_grace_ends_the_cut() -> None:
+    script = _calls(("1", "Task"))
+    script[2] = StreamChunk("tool_args_delta", {"index": 0, "partial_json": '{"mode": "background"}'})
+    rig = _Rig([script, _calls(("2", A)), _text("ok")])
+
+    async def task(input, ctx):
+        await rig.steer()
+        assert await rig.loop.send_steer_now("q1")
+        await asyncio.sleep(0.05)
+        assert rig.loop.step_cut.stopping_since is not None
+        return ToolOutcome(text="worker started")
+
+    rig.registry.register_builtin(
+        ToolSpec(name="Task", description="x", input_schema={"type": "object"}), task)
+    after = []
+
+    async def later_step():
+        after.append((rig.loop.step_cut.ended, "partial_output" in rig.loop.ctx.extra))
+
+    rig.on_run["a"] = later_step
+    events = await rig.run()
+    assert _results(events)["1"].output.startswith("worker started")
+    assert after == [(True, False)] and _receipts(events) == ["q1"]
+    await rig.loop.aclose()
+
+
+@pytest.mark.parametrize("stop", [False, True])
+async def test_a_call_that_ends_as_send_now_lands_delivers_the_message_once(stop) -> None:
+    """Its result took the message; cutting it then would lose the receipt, and
+    the host would send the message again."""
+    rig = _Rig([_calls(("1", A), ("2", B)), _text("ok")])
+
+    async def press():
+        await rig.steer()
+        assert await rig.loop.send_steer_now("q1")
+
+    rig.on_run["a"] = press
+    emit = rig.loop._emit
+
+    async def slow_store(event):
+        if isinstance(event, ToolResult) and event.tool_use_id == "1":
+            if stop:
+                await rig.loop.submit(Interrupt())
+            await asyncio.sleep(0.05)
+        await emit(event)
+
+    rig.loop._emit = slow_store
+    events = await rig.run()
+    result = _results(events)["1"]
+    assert result.output.startswith("a finished") and "do B instead" in result.output
+    assert _receipts(events) == ["q1"]
+    nodes = await rig.loop.store.load_path(rig.loop.session_id)
+    stored = [b for n in nodes for b in n.message.content if isinstance(b, ToolResultBlock)]
+    assert [s.id for s in stored[0].delivered_steers] == ["q1"]
+    assert isinstance(events[-1], Interrupted if stop else TurnComplete)
+    await rig.loop.aclose()
+
+
+async def test_a_second_send_now_in_the_turn_is_a_cut_of_its_own() -> None:
+    rig = _Rig([_calls(("1", A)), _calls(("2", B)), _text("ok")])
+    cuts = []
+
+    def press(id):
+        async def hang():
+            await rig.steer(f"message {id}", id)
+            assert await rig.loop.send_steer_now(id)
+            cuts.append(rig.loop.step_cut)
+            assert not rig.loop.step_cut.ended
+            await asyncio.sleep(30)
+        return hang
+
+    rig.on_run.update(a=press("q1"), b=press("q2"))
+    events = await rig.run()
+    assert cuts[0] is not cuts[1] and all(cut.ended for cut in cuts)
+    assert _receipts(events) == ["q1", "q2"] and isinstance(events[-1], TurnComplete)
+    await rig.loop.aclose()
+
+
+async def test_a_turn_that_ends_mid_cut_leaves_no_cut_behind() -> None:
+    rig = _Rig([_calls(("1", A)), _text("next turn")])
+
+    async def both():
+        await rig.steer()
+        assert await rig.loop.send_steer_now("q1")
+        await rig.loop.submit(Interrupt())
+        await asyncio.sleep(30)
+
+    rig.on_run["a"] = both
+    await rig.run()
+    assert rig.loop.step_cut.ended
+    events = await rig.run()
+    assert isinstance(events[-1], TurnComplete) and "do B instead" not in rig.sent(1)
+    await rig.loop.aclose()
+
+
+@pytest.mark.parametrize("name", ["anthropic", "openai_responses"])
+async def test_reasoning_whose_answer_was_cut_off_is_not_sent_back(name) -> None:
+    """Whether a provider takes finished reasoning back without what followed
+    it is not something a fixture can show, so it is never put to the test."""
+    from fluid.providers.anthropic.serialize import build_request_body as anthropic_body
+    from fluid.providers.base import ProviderRequest
+    from fluid.providers.openai_responses.serialize import _message_items
+
+    rig = _Rig([])
+    rig.provider.name = name
+
+    async def press():
+        await rig.steer()
+        assert await rig.loop.send_steer_now("q1")
+        await asyncio.sleep(30)
+
+    done = {"type": "reasoning", "id": "rs_1", "encrypted_content": "BLOB", "summary": []}
+    rig.provider.scripts = [[
+        StreamChunk("message_start", {"usage": {"input_tokens": 5}}),
+        StreamChunk("block_start", {"index": 0, "block_type": "thinking"}),
+        StreamChunk("thinking_delta", {"index": 0, "text": "hmm"}),
+        *([StreamChunk("signature_delta", {"index": 0, "signature": "sig"})]
+          if name == "anthropic" else []),
+        StreamChunk("block_stop", {"index": 0, **({} if name == "anthropic" else {"block": done})}),
+        press,
+    ], _text("ok")]
+    events = await rig.run()
+
+    sent = rig.provider.requests[1]
+    assert not any(isinstance(b, Reasoning) for m in sent for b in m.content)
+    if name == "anthropic":
+        body = anthropic_body(ProviderRequest(model="m", messages=sent))
+        assert [m["role"] for m in body["messages"]] == ["user"]
+        assert {b["type"] for b in body["messages"][0]["content"]} == {"text"}
+    else:
+        items = [item for m in sent for item in _message_items(m, "m")]
+        assert {(i["type"], i["role"]) for i in items} == {("message", "user")}
+    assert _receipts(events) == ["q1"] and isinstance(events[-1], TurnComplete)
+    await rig.loop.aclose()
+
+
+async def test_reasoning_with_the_start_of_its_answer_is_kept() -> None:
+    rig = _Rig([])
+
+    async def press():
+        await rig.steer()
+        assert await rig.loop.send_steer_now("q1")
+        await asyncio.sleep(30)
+
+    rig.provider.scripts = [[
+        StreamChunk("message_start", {"usage": {"input_tokens": 5}}),
+        StreamChunk("block_start", {"index": 0, "block_type": "thinking"}),
+        StreamChunk("thinking_delta", {"index": 0, "text": "hmm"}),
+        StreamChunk("signature_delta", {"index": 0, "signature": "sig"}),
+        StreamChunk("block_stop", {"index": 0}),
+        StreamChunk("block_start", {"index": 1, "block_type": "text"}),
+        StreamChunk("text_delta", {"index": 1, "text": "Half an"}),
+        press,
+    ], _text("ok")]
+    await rig.run()
+    kept = rig.provider.requests[1][1]
+    assert kept.role == "assistant" and kept.text() == "Half an"
+    assert [b.raw["signature"] for b in kept.content if isinstance(b, Reasoning)] == ["sig"]
     await rig.loop.aclose()
 
 

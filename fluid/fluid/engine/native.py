@@ -139,6 +139,7 @@ from fluid.engine.guardrail import (
 )
 from fluid.engine.recorder import EventNotSaved, Outcome, SessionRecorder
 from fluid.engine.settlement import ReadLedgerMark, ReplySettlement, unfinished_text
+from fluid.engine.step_cut import StepCut, live_cut
 from fluid.events.bus import EventBus
 from fluid.events.model import (
     AssistantTextSanitized,
@@ -217,6 +218,7 @@ from fluid.messages import (
 )
 from fluid.messages.content import (
     HARNESS_NOTE_META_KEY,
+    MID_TURN_META_KEY,
     PLAN_REVISION_META_KEY,
     SteerDelivery,
     is_harness_note,
@@ -1536,9 +1538,11 @@ class NativeLoop(BackgroundLifecycleMixin):
         # Mid-turn user steers and peer messages awaiting the next tool
         # result (see the Steer and AgentMessage ops).
         self._pending_steers: list[Steer | AgentMessage | str] = []
-        # "Send now" (send_steer_now): end the running step, not the turn. Set
-        # only while a user steer waits; whatever delivers it clears it, so it
-        # can never cut a later step.
+        # "Send now" (send_steer_now): end the running step, not the turn. It
+        # is live only while a user steer waits; whatever delivers that ends it
+        # (_end_cut), so it can never reach a later step. ``_cut`` is what the
+        # running step waits on, set exactly while ``step_cut`` is live.
+        self.step_cut: StepCut | None = None
         self._cut = asyncio.Event()
         # A user steer was delivered on this batch's results: the calls of the
         # batch that have not started must not run before the model reads it.
@@ -1546,8 +1550,6 @@ class NativeLoop(BackgroundLifecycleMixin):
         # Host hook: move the sync subagents this loop waits on to the
         # background instead of losing them to a cut. True when any was asked.
         self.detach_tasks: Callable[[], bool] | None = None
-        # A cut tool is being stopped (``cut_in_flight``).
-        self._cutting = False
         # An append can raise after advancing the store's cached head, or
         # after actually committing. A retry must keep the exact same node
         # and parent rather than build a duplicate under that uncertain head.
@@ -2057,7 +2059,7 @@ class NativeLoop(BackgroundLifecycleMixin):
             if self._turn_task and not self._turn_task.done():
                 raise RuntimeError("a turn is already running; Interrupt it first")
             self._interrupted.clear()
-            self._cut.clear()
+            self._end_cut()
             self._checkpoint_latched = False
             self._peer_delivery_sealed = False
             self._turn_task = asyncio.create_task(self._run_turn(op))
@@ -2375,7 +2377,7 @@ class NativeLoop(BackgroundLifecycleMixin):
         After "Send now" took it (:meth:`send_steer_now`) the step is already
         being cut for this message, so it is no longer recallable either.
         """
-        if self._cut.is_set():
+        if live_cut(self) is not None:
             return False
         pending = self._pending_steers
         keep = [
@@ -2409,14 +2411,15 @@ class NativeLoop(BackgroundLifecycleMixin):
             )
         ):
             return False
+        if live_cut(self) is None:
+            self.step_cut = StepCut()
         self._cut.set()
         return True
 
-    @property
-    def cut_in_flight(self) -> bool:
-        """True while a "Send now" is stopping the running tool: a host that
-        sees this last too long may have to end the turn instead."""
-        return self._cutting
+    def _end_cut(self) -> None:
+        self._cut.clear()
+        if self.step_cut is not None:
+            self.step_cut.ended = True
 
     def _user_steer_waiting(self) -> bool:
         return any(_is_user_steer(op) for op in self._pending_steers)
@@ -2446,10 +2449,10 @@ class NativeLoop(BackgroundLifecycleMixin):
             message=Message(role="user", content=[Text("".join(
                 _render_interjection(text, sender, origin)
                 for _, text, sender, origin in map(_steer_parts, taken)
-            ).strip())]),
+            ).strip())], provider_meta={MID_TURN_META_KEY: True}),
         )
         await self._append_node(sid, node)
-        self._cut.clear()
+        self._end_cut()
         # Only what was written leaves the queue: a message that arrived during
         # the write waits for the next boundary.
         written = {id(op) for op in taken}
@@ -2474,7 +2477,7 @@ class NativeLoop(BackgroundLifecycleMixin):
         so nothing can be recalled or added half way."""
         taken = list(self._pending_steers)
         self._pending_steers.clear()
-        self._cut.clear()
+        self._end_cut()
         if any(_is_user_steer(op) for op in taken):
             self._batch_steered = True
         self._note_steer_authority(taken)
@@ -3098,6 +3101,7 @@ class NativeLoop(BackgroundLifecycleMixin):
             # must never leave queued peers or a failed write to a later turn.
             self._peer_delivery_sealed = True
             self._pending_steers.clear()
+            self._end_cut()
             self._pending_peer_write = None
             self._active_turn_id = None
             restore, self._guardrail_restore = self._guardrail_restore, None
@@ -6694,6 +6698,13 @@ class NativeLoop(BackgroundLifecycleMixin):
                 i: b for i, b in blocks.items()
                 if b["type"] != "tool_use" or "input" in b
             }
+        if cut:
+            # The message goes on after this reply, so what is stored must be a
+            # reply a provider takes back: reasoning whose answer was cut off
+            # may be refused, on this request and on every later one.
+            last = max((i for i, b in blocks.items() if b["type"] == "tool_use"
+                        or (b["type"] == "text" and b["text"].strip())), default=-1)
+            blocks = {i: b for i, b in blocks.items() if i <= last}
         message = self._assemble_message(blocks, request.model, served_model or reply_model)
         cleaned = sanitize_assistant_history([message])[0]
         if cleaned is not message and not self._turn_sanitized_noticed:
@@ -6901,6 +6912,8 @@ class NativeLoop(BackgroundLifecycleMixin):
                     )
                     if interrupted in done or cut in done:
                         self._stream_cut = interrupted not in done
+                        if self._stream_cut and self.step_cut is not None:
+                            self.step_cut.stopping()
                         next_chunk.cancel()
                         with suppress(asyncio.CancelledError, StopAsyncIteration):
                             await next_chunk
@@ -6971,6 +6984,7 @@ class NativeLoop(BackgroundLifecycleMixin):
         existing post-dispatch interrupt check then ends the turn.
         """
         if not self._interrupted.is_set():
+            self._tool_deliveries = []
             dispatch = asyncio.create_task(self._dispatch_tool(sid, turn_id, tu))
             interrupt_wait = asyncio.create_task(self._interrupted.wait())
             cut_wait = asyncio.create_task(self._cut.wait())
@@ -6985,6 +6999,12 @@ class NativeLoop(BackgroundLifecycleMixin):
                         {dispatch, interrupt_wait}, timeout=_DETACH_GRACE_S,
                         return_when=asyncio.FIRST_COMPLETED,
                     )
+                if dispatch not in done and self._tool_deliveries:
+                    # The call ended and took the waiting messages as this
+                    # landed. Only storing that result and its receipt is left:
+                    # cancelled here, the model would read a message the host
+                    # still holds as unsent, and would run again.
+                    done, _ = await asyncio.wait({dispatch})
             except asyncio.CancelledError:
                 # The turn itself is being cancelled: reply settlement answers
                 # this call ahead of the turn's ending.
@@ -7002,42 +7022,43 @@ class NativeLoop(BackgroundLifecycleMixin):
             if dispatch in done:
                 return dispatch.result()
             partial: list[str] = []
-            if interrupt_wait not in done:
+            if interrupt_wait not in done and self.step_cut is not None:
                 # Cut, not stopped: the model reads on, so a tool that can
                 # leaves what it had printed here (Bash does).
                 self.ctx.extra["partial_output"] = partial
-                self._cutting = True
+                self.step_cut.stopping()
             detached_spawn = (
                 tu.get("name") == "Task"
                 and isinstance(tu.get("input"), dict)
                 and tu["input"].get("mode", "sync") == "background"
             )
-            if detached_spawn:
-                # Give the short spawn handshake a bounded chance to cross its
-                # atomic detach boundary. The handler's inner spawn task is
-                # shielded and lifecycle-tracked, so timing out this tool call
-                # does not cancel a worker the host may already have created.
-                try:
-                    return await asyncio.wait_for(
-                        asyncio.shield(dispatch),
-                        timeout=_BACKGROUND_SPAWN_INTERRUPT_GRACE,
-                    )
-                except TimeoutError:
+            try:
+                if detached_spawn:
+                    # Give the short spawn handshake a bounded chance to cross its
+                    # atomic detach boundary. The handler's inner spawn task is
+                    # shielded and lifecycle-tracked, so timing out this tool call
+                    # does not cancel a worker the host may already have created.
+                    try:
+                        return await asyncio.wait_for(
+                            asyncio.shield(dispatch),
+                            timeout=_BACKGROUND_SPAWN_INTERRUPT_GRACE,
+                        )
+                    except TimeoutError:
+                        dispatch.cancel()
+                        try:
+                            await dispatch
+                        except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                            pass
+                    except Exception:  # noqa: BLE001
+                        pass
+                else:
                     dispatch.cancel()
                     try:
-                        await dispatch
+                        return await dispatch  # it finished as it was stopped
                     except (asyncio.CancelledError, Exception):  # noqa: BLE001
                         pass
-                except Exception:  # noqa: BLE001
-                    pass
-            else:
-                dispatch.cancel()
-                try:
-                    await dispatch
-                except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                    pass
-            self.ctx.extra.pop("partial_output", None)
-            self._cutting = False
+            finally:
+                self.ctx.extra.pop("partial_output", None)
             if not self._interrupted.is_set():
                 return await self._skip_tool(
                     sid, turn_id, tu, cut_tool_text(defang_harness_markers("".join(partial))),

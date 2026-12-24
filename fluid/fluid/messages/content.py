@@ -172,6 +172,11 @@ def block_from_dict(d: dict[str, Any]) -> ContentBlock:
     return cls(**d)
 
 
+#: ``provider_meta`` flag on a user node that holds messages sent into the
+#: running turn, in their markers: "Send now" cut a reply, so there was no tool
+#: result to carry them. The user's words, but no turn starts here.
+MID_TURN_META_KEY = "mid_turn"
+
 #: ``provider_meta`` flag on a user node the harness wrote between real turns
 #: (the stored session-plan reminder). It is context, not a request: it never
 #: opens a turn for compaction or turn counting. Serializers ignore it.

@@ -2015,9 +2015,11 @@ function reduceInternal(
 			// discarded after it.
 			const startsAgentTurn = state.pendingAgentWake && !event.not_sent;
 			if (startsAgentTurn) state = { ...state, pendingAgentWake: false };
-			// A message the model has read ends the text it was writing: the answer
-			// is a new row below that message, never more of the row above it.
-			if (!syntheticTranscript && !event.not_sent) state = closeOpen(markAttemptBoundary(state, seq));
+			if (!syntheticTranscript && !event.not_sent) state = markAttemptBoundary(state, seq);
+			// "Send now" cut the reply for this message: the answer is a new row
+			// below it, not more of the row above. A call cut inside its arguments
+			// never ran, gets no result and is not in the stored conversation.
+			if (event.ends_reply === true) state = withoutMessages(closeOpen(state), isAbandonedToolCard);
 			const content = str(event.content);
 
 			// Background-task wake turns persist their synthesized prompt as a

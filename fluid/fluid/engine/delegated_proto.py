@@ -1021,6 +1021,9 @@ class StreamJsonMapper:
         CLI holds now.
         """
         self._carried = (dict(usage), cost_usd, int(num_model_calls or 0))
+        # The next result's token counts are that request's own.
+        self._emitted_output = 0
+        self._usage_emitted = False
         self._carried_speeds = self._attempt_speeds
         self.fast_at_start = self.fast_acked
         self._fast_attempt_open = True

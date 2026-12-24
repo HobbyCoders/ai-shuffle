@@ -25,7 +25,7 @@ import asyncio
 import logging
 import threading
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Iterator, Optional, Set, Tuple
+from typing import Any, Awaitable, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 from app.core.detached_tasks import spawn_detached
 
@@ -217,6 +217,61 @@ async def _set_work_paused(session_id: str, paused: bool) -> None:
             "interaction_wait: work-time %s failed for %s",
             "pause" if paused else "resume", session_id, exc_info=True,
         )
+
+
+class Cards:
+    """The prompts one approver call put up, so exactly those can come down.
+
+    A prompt normally outlives its waiter: a restart or an evicted session must
+    find it still answerable. Only :meth:`withdraw` takes it down.
+    """
+
+    def __init__(self) -> None:
+        self._rows: List[Tuple[str, str, str]] = []
+        self._withdrawn = False
+        self._publishing = asyncio.Lock()
+
+    async def open(
+        self, session_id: str, request_id: str, insert: Callable[[], Awaitable[Dict[str, Any]]],
+    ) -> Optional[Dict[str, Any]]:
+        """Store one prompt; None when it was withdrawn before that. The caller
+        shows it next and then calls :meth:`shown`."""
+        await self._publishing.acquire()
+        if self._withdrawn:
+            self.shown()
+            return None
+        # A cancelled wait still learns whether the row was stored.
+        write = asyncio.ensure_future(insert())
+        try:
+            row = await asyncio.shield(write)
+        except asyncio.CancelledError:
+            self._rows.append((session_id, (await write)["id"], request_id))
+            raise
+        self._rows.append((session_id, row["id"], request_id))
+        return row
+
+    def shown(self) -> None:
+        """The prompt is out (or its wait ended). Safe to call twice."""
+        if self._publishing.locked():
+            self._publishing.release()
+
+    async def withdraw(self) -> None:
+        """Take these prompts down, and any this call would still put up. A
+        prompt on its way out goes out first, so no client gets it after its
+        own end."""
+        from app.core import interaction_events
+        from app.db import interactions
+        from app.db.async_database import run_sync
+
+        self._withdrawn = True
+        async with self._publishing:
+            rows, self._rows = self._rows, []
+        for session_id, interaction_id, request_id in rows:
+            if await run_sync(interactions.cancel_interaction, interaction_id):
+                notify_changed(session_id)
+                await interaction_events.emit_interaction_expired(
+                    session_id, interaction_id, request_id, "cancelled",
+                )
 
 
 async def await_interaction(

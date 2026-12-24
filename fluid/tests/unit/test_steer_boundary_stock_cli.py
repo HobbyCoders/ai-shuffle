@@ -26,6 +26,7 @@ from fluid.events.model import (
 )
 from fluid.events.ops import Interrupt, Steer, UserTurn
 from fluid.hooks.bus import HookBus
+from fluid.messages.content import MID_TURN_META_KEY
 from fluid.store.base import MemoryStore
 from fluid.tools.registry import ToolOutcome, ToolRegistry, ToolSpec
 from tests.unit.test_delegated_tool_markers import stock_cli as stock_cli
@@ -240,6 +241,10 @@ async def test_stock_cli_send_now_cuts_a_command_and_goes_on(tmp_path, stock_cli
     assert end.cost_usd == pytest.approx(end.usage["cli_total_cost_usd"])
     assert end.usage["output_tokens"] == 14
     assert "First message" in nodes[-2].message.text()
+    # The receipt names that node, so a transcript shows the message once.
+    receipt, = [e for e in events if isinstance(e, SteerDelivered)]
+    assert receipt.node_id == nodes[-2].node_id
+    assert nodes[-2].message.provider_meta == {MID_TURN_META_KEY: True}
     assert nodes[-1].message.text().strip() == "Switched."
 
 
@@ -282,6 +287,36 @@ async def test_stock_cli_send_now_answers_a_pending_approval(tmp_path, stock_cli
     assert results["toolu_2"].output == STEER_SKIP_TEXT
     assert not any(r.is_error for r in results.values())
     assert _sent(provider, 1).count("Do B instead") == 1 and _receipts(events) == ["q1"]
+    _one_turn(events)
+
+
+@pytest.mark.parametrize("wait", [0, 0.5], ids=["finishing", "finished"])
+async def test_stock_cli_an_interrupt_after_its_own_end_cuts_nothing_else(
+    tmp_path, stock_cli, wait,
+) -> None:
+    """The CLI ends by itself as "Send now" goes out: the interrupt finds nothing
+    to end, and it must not end the request that carries the message."""
+    async def act(loop, provider) -> None:
+        pressed = asyncio.Event()
+        keep = loop._keep_cli_conversation
+
+        async def on_frame(*args) -> None:
+            # The loop reads the reply; the CLI has its result out already.
+            await keep(*args)
+            if provider.words >= 2 and not pressed.is_set():
+                pressed.set()
+                await asyncio.sleep(wait)
+                await loop.submit(Steer(text="Do B instead", id="q1"))
+                assert await loop.send_steer_now("q1")
+
+        loop._keep_cli_conversation = on_frame
+        await asyncio.wait_for(pressed.wait(), 20)
+
+    events, provider, _nodes = await _run(tmp_path, stock_cli, [
+        [say("All done.")], [say("a b c d e f g h", 0.1), say("Switched.")]], act)
+    assert len(provider.requests) == 2 and _receipts(events) == ["q1"]
+    assert _sent(provider, 1).count("Do B instead") == 1
+    assert "Switched." in "".join(e.text for e in events if isinstance(e, TextDelta))
     _one_turn(events)
 
 

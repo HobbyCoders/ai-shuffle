@@ -860,8 +860,10 @@ class SessionRuntime:
         # no-longer-attempted row and hand it to the engine again — delivering
         # the very message the user cancelled. Never steered again this turn.
         self._steer_withdrawn: set = set()
-        # Watches a "Send now" whose step does not stop (``_watch_send_now``).
+        # The "Send now" cut being watched, and the task that ends the turn if
+        # its step does not stop (``_watch_send_now``).
         self._send_now_watch: Optional[asyncio.Task] = None
+        self._watched_cut: Any = None
         # Rows whose attachments are being written into the live turn's folder:
         # attempted, but not yet handed to the engine (``cancel_steer``).
         self._steer_preparing: set = set()
@@ -2531,19 +2533,31 @@ class SessionRuntime:
                     self.session_id, row_id, self.turn_id, cut, time.time())
         if cut is None:
             return False
-        if cut and (self._send_now_watch is None or self._send_now_watch.done()):
-            self._send_now_watch = asyncio.create_task(self._watch_send_now(adapter))
+        step = getattr(adapter, "step_cut", None)
+        if cut and step is not None and step is not self._watched_cut:
+            self._watched_cut = step
+            self._send_now_watch = asyncio.create_task(self._watch_send_now(step))
             self._send_now_watch.add_done_callback(lambda t: t.cancelled() or t.exception())
         return True
 
-    async def _watch_send_now(self, adapter: Any) -> None:
+    async def _watch_send_now(self, step: Any) -> None:
         """End the turn when the step a "Send now" cut will not stop: the
-        messages still go out, as the turn the queue then runs."""
-        deadline = time.monotonic() + SEND_NOW_STUCK_SECONDS
-        while time.monotonic() < deadline:
-            await asyncio.sleep(0.5)
-            if self._steering_closed or getattr(adapter, "cut_in_flight", False) is not True:
+        messages still go out, as the turn the queue then runs.
+
+        ``step`` is that one cut (``fluid.engine.step_cut.StepCut``), so a later
+        one is never judged by its clock. The clock starts when the step is told
+        to stop, not at the press: a compaction or a Task on its way to the
+        background is waited for first.
+        """
+        while (
+            step.stopping_since is None
+            or time.monotonic() - step.stopping_since < SEND_NOW_STUCK_SECONDS
+        ):
+            if self._steering_closed or step.ended:
                 return
+            await asyncio.sleep(0.5)
+        if self._steering_closed or step.ended:
+            return
         from app.core import turn_manager
 
         logger.warning("SessionRuntime: the step cut for a message on %s turn %s has not "
@@ -2932,6 +2946,7 @@ class SessionRuntime:
                     command_id=row.get("command_id"),
                     upload_paths=upload_paths or None,
                     owner_receipt=owner_message_receipt(row),
+                    **({"ends_reply": True} if event.get("ends_reply") else {}),
                     **({"queued_turn_id": row_id, "checkpoint_backed": False,
                         "source": "agent_message"}
                        if row.get("source") == "agent_message" else {}),

@@ -745,11 +745,14 @@ class CodeModeSession:
                     if filed is not None:
                         await _finish(filed)
                     else:
+                        # Here, not at the top: the engine package imports this module.
+                        from fluid.engine.step_cut import live_cut
+
                         await loop._emit(ToolResult(
                             session_id=sid, turn_id=turn_id, tool_use_id=tool_use_id,
                             name=name, is_error=True,
                             # "Send now" stopped the cell while this call ran.
-                            output=STEER_CUT_TEXT if getattr(loop, "cut_in_flight", False) else (
+                            output=STEER_CUT_TEXT if live_cut(loop) is not None else (
                                 f"{name} was cancelled before it returned (per-call "
                                 "ceiling or turn watchdog); the cell stops here."
                             ),

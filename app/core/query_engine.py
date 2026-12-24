@@ -2608,6 +2608,7 @@ async def _stream_to_websocket_turn(
                     worker's label. See ``app/core/provider_agent_approvals``."""
                     from app.core import provider_agent_approvals
 
+                    kwargs["cards"] = getattr(context, "cards", None)
                     return await provider_agent_approvals.route_permission(
                         kwargs, permission_handler.request_permission
                     )
@@ -2738,7 +2739,8 @@ async def _stream_to_websocket_turn(
                         session_id=_sid,
                         questions=questions,
                         broadcast_func=_broadcast,
-                        fanout_func=_fanout_question
+                        fanout_func=_fanout_question,
+                        cards=getattr(context, "cards", None),
                     )
 
                     # The user closed the question modal ("X") instead of
@@ -3388,6 +3390,7 @@ async def _stream_to_websocket_turn(
                     "type": "steer_delivered",
                     "session_id": session_id,
                     "steers": list(message.steers or []),
+                    **({"ends_reply": True} if message.ends_reply else {}),
                 }
                 continue
 

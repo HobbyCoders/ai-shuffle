@@ -69,6 +69,10 @@ class RewindResult:
 # entry carries ``HARNESS_NOTE_ENTRY_FLAG`` plus ``isMeta``. Nobody typed it.
 HARNESS_NOTE_META_KEY = "harness_note"
 HARNESS_NOTE_ENTRY_FLAG = "fluidHarnessNote"
+# ``fluid.messages.content.MID_TURN_META_KEY``: a node that holds messages sent
+# into the running turn. It counts as a note here (no turn starts at it); the
+# transcript shows the user's words from the receipt that names it.
+MID_TURN_META_KEY = "mid_turn"
 
 
 def is_harness_note(record: Mapping[str, Any]) -> bool:
@@ -83,7 +87,8 @@ def is_harness_note(record: Mapping[str, Any]) -> bool:
         return True
     message = record.get("message")
     meta = message.get("provider_meta") if isinstance(message, Mapping) else None
-    return isinstance(meta, Mapping) and bool(meta.get(HARNESS_NOTE_META_KEY))
+    return isinstance(meta, Mapping) and bool(
+        meta.get(HARNESS_NOTE_META_KEY) or meta.get(MID_TURN_META_KEY))
 
 
 def _next_real_user_index(

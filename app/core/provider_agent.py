@@ -1245,6 +1245,7 @@ async def _await_worker_idle(
     *,
     feed: Any = None,
     first_frame_deadline: Optional[float] = None,
+    first_frame_budget: Optional[float] = None,
     wall_cap: Optional["_WallCap"] = None,
 ) -> Optional[str]:
     """Wait for a worker to go idle, bailing out early on a liveness verdict.
@@ -1267,7 +1268,9 @@ async def _await_worker_idle(
       can stream only invisible reasoning for minutes, and those rows count as
       liveness even though the parent card never shows them. What is left for
       the deadline is a request that never started. Once progress has been
-      seen the deadline stops applying, permanently.
+      seen the deadline stops applying, permanently. Time in the scheduler's
+      queue does not count: the deadline is then set ``first_frame_budget``
+      seconds ahead again (by default what was left of it at the start).
     * ``wall_cap`` — a hard wall-clock ceiling (:class:`_WallCap`) for a
       dispatch whose caller cannot survive an unbounded wait (the SYNCHRONOUS
       lane: it blocks the parent's turn, so "no timeout" would mean "no steer,
@@ -1287,10 +1290,10 @@ async def _await_worker_idle(
     from app.core import turn_manager
 
     loop = asyncio.get_event_loop()
-    first_frame_budget = (
-        max(0.0, first_frame_deadline - loop.time())
-        if first_frame_deadline is not None else None
-    )
+    if first_frame_deadline is None:
+        first_frame_budget = None
+    elif first_frame_budget is None:
+        first_frame_budget = max(0.0, first_frame_deadline - loop.time())
     waiter = asyncio.ensure_future(
         turn_manager.wait_session_idle(worker_session_id, timeout=float("inf"))
     )
@@ -1314,6 +1317,8 @@ async def _await_worker_idle(
                 waiter.result()
                 return None
             if move is not None and move.done():
+                if wall_cap is not None:
+                    wall_cap.first_frame_deadline = first_frame_deadline
                 return WAIT_MOVE
             if provider_id and rate_limit_breaker.is_tripped(provider_id):
                 return WAIT_RATE_LIMITED
@@ -1715,6 +1720,8 @@ class _WallCap:
         #: Set when the user asks for this wait to move to the background
         #: (``SyncHandoff``); None on a wait that cannot move.
         self.move_requested: Optional[asyncio.Event] = None
+        #: Where the first-frame deadline stood when that wait ended to move.
+        self.first_frame_deadline: Optional[float] = None
         self._checked = started
 
     def deadline(self) -> Optional[float]:
@@ -3402,6 +3409,9 @@ async def _dispatch_worker(
                     wall_cap = background_cap
                     break
                 foreground_seconds = wall_cap.seconds
+                # At the cap the worker has shown progress; one moved on
+                # request may not have yet, and may still be queued.
+                first_frame_deadline = wall_cap.first_frame_deadline if asked else None
                 background = True
                 supervised.background = True
                 task_registry.mark_background_launch(owner_session_id, launch_key)
@@ -3414,9 +3424,8 @@ async def _dispatch_worker(
                 sync_handoff.move(worker_session_id, foreground_seconds)
                 wait_verdict = await _await_worker_idle(
                     worker_session_id, provider_id, feed=feed,
-                    # At the cap the worker has shown progress; one moved on
-                    # request may not have yet.
-                    first_frame_deadline=first_frame_deadline if asked else None,
+                    first_frame_deadline=first_frame_deadline,
+                    first_frame_budget=first_frame_seconds,
                     wall_cap=wall_cap,
                 )
                 continue
@@ -3478,7 +3487,11 @@ async def _dispatch_worker(
             pause = PARK_RECHECK_SECONDS
             if hard_deadline is not None:
                 pause = min(pause, max(0, hard_deadline - asyncio.get_event_loop().time()))
-            await asyncio.sleep(pause)
+            if wall_cap.move_requested is None:
+                await asyncio.sleep(pause)
+            else:  # a "Send now" waits on this move: do not sleep through it
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(wall_cap.move_requested.wait(), pause)
             wait_verdict = await _await_worker_idle(
                 worker_session_id,
                 provider_id,
