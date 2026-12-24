@@ -121,3 +121,97 @@ def test_queue_parts_reads_the_row_clock():
     assert queue_parts(naive, now=now) == {}
     assert queue_parts({"started_at": started.replace(tzinfo=None)}, now=now) == pytest.approx({"dispatch": 40.0})
     assert queue_parts(None) == {}
+
+
+def _delta(text, kind="text", parent=None):
+    from app.core.provider.events import StreamEvent
+    return StreamEvent(uuid="u", session_id="s", parent_tool_use_id=parent, event={
+        "type": "content_block_delta", "index": 0, "delta": {"type": f"{kind}_delta", kind: text}})
+
+
+def _block(kind, parent=None):
+    from app.core.provider.events import StreamEvent
+    return StreamEvent(uuid="u", session_id="s", parent_tool_use_id=parent, event={
+        "type": "content_block_start", "index": 0, "content_block": {"type": kind}})
+
+
+def _usage(cached, fresh, written=0, **extra):
+    from app.core.provider.events import AssistantMessage
+    return AssistantMessage(content=[], model="m", usage={
+        "input_tokens": fresh, "cache_read_input_tokens": cached,
+        "cache_creation_input_tokens": written, **extra})
+
+
+async def _visible_lines(tmp_path, caplog, messages, *, partial=True, **boundaries):
+    from app.core import query_engine as qe
+    from app.core.provider.events import ResultMessage, SystemMessage
+    from tests.core.engine_harness import collect
+    from tests.core.query_engine_flow_harness import engine_patches, fresh_adapter
+
+    caplog.clear()
+    init = SystemMessage(subtype="init", data={"session_id": "sdk", "model": "m"})
+    script = [init, *messages, ResultMessage(subtype="success")]
+    with caplog.at_level(logging.INFO, logger="app.core.startup_timing"), ExitStack() as stack:
+        bounds = engine_patches(stack, cwd=str(tmp_path), adapter=fresh_adapter(script), **boundaries)
+        bounds.options.include_partial_messages = partial
+        await collect(qe._stream_to_websocket_impl("private prompt marker", "timing-session", "claude-code"))
+    return [dict(part.split("=", 1) for part in r.getMessage().split()[1:]) for r in caplog.records
+            if "stage=first_visible" in r.getMessage()]
+
+
+@pytest.mark.asyncio
+async def test_first_visible_is_the_answer_not_the_start_up_frame(tmp_path, caplog):
+    from app.core.provider.events import AssistantMessage, StreamEvent, TextBlock, ToolUseBlock
+
+    alive = StreamEvent(uuid="u", session_id="s", event={"type": "provider_alive", "signal": "x"})
+    nothing = [alive, _delta("  "), _delta("subagent", parent="t"), _block("tool_use", parent="t"),
+               AssistantMessage(content=[TextBlock("subagent")], model="m", parent_tool_use_id="t")]
+    assert await _visible_lines(tmp_path, caplog, nothing) == []
+
+    line, = await _visible_lines(tmp_path, caplog, [
+        *nothing, _block("thinking"), _delta("hm", "thinking"), _delta("secret answer"),
+        _usage(0, 0), _usage(900, 60, 40), _delta("more"), _usage(5, 5)])
+    assert line["block"] == "thinking" and float(line["block_ms"]) <= float(line["text_ms"])
+    assert (line["cache_read"], line["input"]) == ("900", "1000")
+    assert (line["since"], line["lane"], line["process"]) == ("start", "delegated", "new")
+    assert "secret" not in caplog.text and "private" not in caplog.text
+
+    # Without partial messages the complete message is what the owner sees.
+    line, = await _visible_lines(tmp_path, caplog, [
+        AssistantMessage(content=[ToolUseBlock("t", "Read", {})], model="m"),
+        AssistantMessage(content=[TextBlock("answer")], model="m")], partial=False)
+    assert line["block"] == "tool_use" and "text_ms" in line
+    # No provider counts, or only a guess: said by their absence.
+    assert "input" not in line
+    line, = await _visible_lines(tmp_path, caplog, [_delta("answer"), _usage(0, 9, usage_estimated=True)])
+    assert "input" not in line and "block" not in line
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pids, expected", [((7, 7), "reused"), ((7, 8), "restarted"), ((None, None), "reused")])
+async def test_first_visible_says_whether_the_process_was_kept(tmp_path, caplog, pids, expected):
+    from app.core.provider.events import ResultMessage
+    from tests.core.engine_harness import make_state, stream_response
+    from tests.core.query_engine_flow_harness import RecordingPool
+
+    seen = iter(pids)
+    state = make_state(subprocess_pid=lambda: next(seen, pids[1]), receive_events=stream_response(
+        [_delta("answer"), ResultMessage(subtype="success")]))
+    line, = await _visible_lines(tmp_path, caplog, [], pool=RecordingPool(state))
+    assert line["process"] == expected
+
+
+@pytest.mark.asyncio
+async def test_first_visible_counts_from_the_send_when_the_row_says_when(caplog):
+    from app.core.startup_timing import TurnStartupTiming
+
+    ticks = iter([0.0, 0.200, 0.900, 1.0])
+    timing = TurnStartupTiming("s", "t", clock=lambda: next(ticks))
+    timing.queued_ms = 150.0
+    with caplog.at_level(logging.INFO, logger="app.core.startup_timing"):
+        timing.observe(_block("tool_use"), partial=True)
+        timing.observe(_delta("answer"), partial=True)
+        timing.first_visible()
+        timing.first_visible()
+    line, = (r.getMessage() for r in caplog.records)
+    assert "elapsed_ms=200.000 since=send text_ms=1050.0 block=tool_use block_ms=350.0" in line

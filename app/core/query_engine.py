@@ -2011,6 +2011,9 @@ async def _stream_to_websocket_turn(
     if not _own_input:
         _queue_parts.pop("admit", None)
     startup_timing.detail("queue", _queue_parts)
+    if "admit" in _queue_parts:
+        # Send (the row's insert) to here: what the owner waited before this.
+        startup_timing.queued_ms = _queue_parts["admit"] + _queue_parts.get("dispatch", 0.0)
     _turn_t0 = time.perf_counter()
     # Get profile. Log at ERROR: consumers may have no surface for this yield
     # (headless path has no 'error' dispatch handler and force-cleans the live
@@ -3261,6 +3264,7 @@ async def _stream_to_websocket_turn(
         if not resume:
             prompt = _resolve_note_references_for(prompt, api_user_id)
 
+        _pid_before = subprocess_pid(state)
         _query_send_start = time.monotonic()
         await apply_turn_context(state.adapter, options)
         startup_timing.part("turn_context")
@@ -3346,12 +3350,21 @@ async def _stream_to_websocket_turn(
                 # leaving orphans. Idempotent per process; a native session
                 # has no subprocess and records nothing.
                 _cli_pid = subprocess_pid(state)
+                # A pooled client can still have started a new CLI for this turn.
+                _same_process = reusing_client and _cli_pid == _pid_before
+                startup_timing.engine = {
+                    "lane": state.lane,
+                    "process": "reused" if _same_process
+                    else "restarted" if reusing_client or resume_id else "new",
+                }
                 if _cli_pid:
                     from app.core import process_ledger
                     await async_database.run_sync(
                         process_ledger.record_process, _cli_pid, "agent_cli",
                         session_id=session_id,
                     )
+
+            startup_timing.observe(message, partial=include_partial)
 
             # Drain stderr queue and yield any plugin messages
             for stderr_msg in await drain_stderr_queue():
@@ -4535,6 +4548,7 @@ async def _stream_to_websocket_turn(
         # Engine drain has ended. Its deadline must never cancel the app-session
         # persistence below (nor any cleanup write already issued in a thread).
         lease.engine_finished.set()
+        startup_timing.first_visible()
         clear_turn_context(session_id, expected=bound_generation_context)
         # Mark as not streaming and reset interrupt flag
         state.is_streaming = False

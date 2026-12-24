@@ -276,7 +276,7 @@ samples superseded by another navigation, are dropped.
 - `chat.open` runs from `switchSession` until ChatView shows the session neither
   loading nor restoring. Cached opens count too, so keep cold and cached runs apart.
 
-**Agent startup.** Each turn logs up to four INFO lines starting
+**Agent startup.** Each turn logs up to four start-up INFO lines starting
 `perf.agent_startup`, with session and turn IDs: `options_built`, `adapter_ready`,
 `submitted` (the adapter accepted the call, not model receipt) and `first_event`
 (the first adapter event, which may be an init frame, not a token). `elapsed_ms`
@@ -304,6 +304,19 @@ into a parked turn, whose insert time is the logical turn's start), and
 `restore`, `idle_reader`, `settle`, `recorder`, `reader_lock`, `swarm`, `pump`).
 Only `queue_parts` uses the wall clock, so read it only for turns written on the
 same machine.
+
+What the owner waits for is one more line, `stage=first_visible`: `text_ms` to the
+first text of the answer and `block=thinking|tool_use block_ms=` to the first
+thinking or tool block. With `since=send` both count from the turn row's insert;
+`since=start` means that time is unknown (see `admit`) and they count from the
+generator. `elapsed_ms` is the earlier of the two on the generator's clock, as on
+the other lines. The CLI's own init frame, keep-alives, blank text and subagents never
+count, and a turn that showed neither logs no such line. `lane` is `delegated` or
+`native`; `process` is `reused`, `restarted` (the chat already ran, but this turn
+started a new CLI or engine) or `new`. `cache_read` and `input` are the first model
+call's tokens read from cache and its whole input, when the provider counted them. The
+line is written once those are known, so its own timestamp says nothing. No message
+text is logged.
 
 A fifth INFO line, `perf.agent_startup.options`, splits `options_built` into its
 parts: `prelude_ms` (profile, project, session and lane reads), `checkout_ms` (the
