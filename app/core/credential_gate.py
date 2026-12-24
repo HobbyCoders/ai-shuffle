@@ -169,7 +169,7 @@ def turn_refusal(leg: Optional[str], options=None) -> Optional[str]:
     ``leg`` is the harness leg the turn will run on (``"delegated"`` is the
     Claude Code CLI; anything else is a provider row with its own credential).
     ``options`` are the turn's built options: the sign-in check made while
-    building them answers here too, instead of asking the CLI again.
+    building them can spare the CLI run an expired cached status would need.
     """
     if leg in (None, "delegated"):
         ready, reason = agent_credentials_ready(_checked_sign_in(options))
@@ -178,13 +178,15 @@ def turn_refusal(leg: Optional[str], options=None) -> Optional[str]:
 
 
 def _checked_sign_in(options):
+    """The sign-in status for a turn that carries its own check, else None (the gate reads it itself)."""
     check = getattr(options, "aih_claude_sign_in", None)
     if check is None:
         return None
     try:
-        from app.core import claude_subscriptions
+        from app.core import claude_cli_status, claude_subscriptions
 
-        return claude_subscriptions.recent_status(check)
+        return (claude_cli_status.get_status(turn=check)
+                if isinstance(check, claude_subscriptions.TurnCheck) else None)
     except Exception:  # noqa: BLE001 — the gate then asks for itself
         logger.warning("Could not use the turn's Claude sign-in check; asking again", exc_info=True)
         return None

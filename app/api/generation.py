@@ -298,7 +298,7 @@ async def generate_with_claude(
 
     leg = await run_sync(credential_gate.leg_for_options, options)
     if leg == "delegated":
-        refusal = await credential_gate.turn_refusal_async(leg, options)
+        refusal = await credential_gate.turn_refusal_async(leg)
         if refusal:
             raise HTTPException(
                 status_code=503,

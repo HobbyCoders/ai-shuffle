@@ -68,7 +68,8 @@ def world(tmp_path, monkeypatch):
         email = signed.get(folder)
         return cs.ClaudeCliStatus(installed=True, signed_in=bool(email), email=email,
                                   auth_method="claude.ai", org_id="fixture-org" if email else None,
-                                  plan="max" if email else None, checked_at=subs.time.time())
+                                  plan="max" if email else None, checked_at=subs.time.time(),
+                                  reported_dir=folder or str(base), binary_path=str(tmp_path / "home" / "claude"))
 
     def run_home(args, home_env):
         ran.append((args, dict(home_env)))
@@ -837,14 +838,19 @@ async def test_switch_evicts_only_idle_sessions_on_the_old_sign_in(world, monkey
 # ─── One sign-in check per turn start ────────────────────────────────────────
 
 @pytest.fixture
-def turn(world, monkeypatch):
+def turn(world, monkeypatch, tmp_path):
     """A selected extra sign-in, and the steps of one turn start around its single check."""
     from app.core import credential_gate
     from app.core.environment import inject_claude_code_auth
 
     monkeypatch.setattr(cs, "_cached", None)
+    monkeypatch.setattr(cs, "_cached_at", 0.0)
     monkeypatch.setattr(cs, "_last_account", None)
     monkeypatch.setattr(subs.sys, "platform", "linux")
+    monkeypatch.chdir(tmp_path)  # this checkout may be a linked worktree, where nothing is proven
+    program = tmp_path / "home" / "claude"
+    program.write_text("v1")
+    monkeypatch.setattr(cs, "_default_resolver", lambda: str(program))
     account = _add(world, "paid@example.com")
     folder = world.root / account
     (folder / ".claude.json").write_text("paid")
@@ -856,7 +862,7 @@ def turn(world, monkeypatch):
         return SimpleNamespace(aih_claude_auth_fingerprint=fingerprint, aih_claude_sign_in=check)
 
     return SimpleNamespace(
-        world=world, account=account, folder=folder, build=build,
+        world=world, account=account, folder=folder, build=build, program=program,
         gate=lambda options: credential_gate.turn_refusal("delegated", options),
         launch=lambda options: inject_claude_code_auth({}, sign_in=options.aih_claude_sign_in),
         asked=lambda: len(world.probed),
@@ -869,7 +875,7 @@ def test_a_turn_start_asks_the_cli_once_and_the_next_turn_asks_again(turn):
     assert turn.gate(options) is None
     assert turn.launch(options)["CLAUDE_CONFIG_DIR"] == str(turn.folder)
     assert turn.asked() == 1
-    # The gate kept the answer for status readers, so they do not ask either.
+    # The answer took the place of the probe the gate was due, so status readers do not ask either.
     assert cs.get_status().email == "paid@example.com" and turn.asked() == 1
     assert cs.peek().selected_home == (subs.shared_target(), turn.account)
 
@@ -942,11 +948,32 @@ def _changed_unseen_after_a_long_wait(turn, monkeypatch):
 
 def _changed_where_no_file_shows_it(turn, monkeypatch):
     # macOS keeps the sign-in in the Keychain; Windows is not proven either.
+    # The gate then runs its own check, exactly as before there was a turn's one.
     turn.world.signed[str(turn.folder)] = "free@example.com"
     monkeypatch.setattr(subs.sys, "platform", "win32")
 
 
+def _project_settings_now_name_a_key(turn, monkeypatch):
+    # The CLI also reads the settings of the project it is asked in.
+    (Path.cwd() / ".claude").mkdir()
+    (Path.cwd() / ".claude" / "settings.local.json").write_text('{"apiKeyHelper": "x"}')
+    turn.world.signed.pop(str(turn.folder))
+
+
+def _another_program_that_says_otherwise(turn, monkeypatch):
+    _replace_file(turn.program, "v2")
+    turn.world.signed.pop(str(turn.folder))
+
+
+def _settings_heard_otherwise_since(turn, monkeypatch):
+    # No file shows it, but a later answer about this folder names another account.
+    turn.world.signed[str(turn.folder)] = "free@example.com"
+    subs._current_identity(turn.account, force=True)
+
+
+@pytest.mark.real_agent_gate
 @pytest.mark.parametrize("change", [
+    _project_settings_now_name_a_key, _another_program_that_says_otherwise, _settings_heard_otherwise_since,
     _login_elsewhere, _login_elsewhere_in_place_with_an_older_time, _logout_elsewhere, _settings_now_name_a_key,
     _folder_removed, _transcripts_no_longer_shared, _login_ended_in_the_app, _changed_unseen_after_a_long_wait,
     _changed_where_no_file_shows_it,
@@ -955,7 +982,9 @@ def test_a_sign_in_that_changes_during_a_turn_start_never_launches(turn, monkeyp
     from app.core.environment import ProviderTurnRefused
 
     options = turn.build()
+    assert subs.holds(options.aih_claude_sign_in, subs.shared_target())
     change(turn, monkeypatch)
+    assert turn.gate(options) == subs.SELECTION_UNAVAILABLE  # its cache is empty: it asks for itself
     with pytest.raises(ProviderTurnRefused, match="selected Claude subscription"):
         turn.launch(options)
 
@@ -990,12 +1019,225 @@ def test_a_peers_switch_without_a_local_sign_in_refuses_the_launch(turn):
 
 
 def test_a_check_overtaken_by_a_login_is_not_kept_for_status_readers(turn):
-    options = turn.build()
-    status = options.aih_claude_sign_in.status
+    check = turn.build().aih_claude_sign_in
     cs.invalidate()
-    assert subs.recent_status(options.aih_claude_sign_in) is None
-    cs.note_status(status, lambda: False)
-    assert cs.peek() is None
+    turn.world.signed[str(turn.folder)] = "free@example.com"
+    assert cs.get_status(turn=check).signed_in is False and cs.peek().signed_in is False
+    # Nor once the folder is asked again and names the same account.
+    turn.world.signed[str(turn.folder)] = "paid@example.com"
+    subs._current_identity(turn.account, force=True)
+    assert not subs.holds(check, subs.shared_target())
+
+
+def _expire_gate():
+    cs._cached_at = subs.time.monotonic() - cs.POSITIVE_TTL_SECONDS - 1
+
+
+def test_the_turns_check_only_replaces_a_probe_that_was_due(turn):
+    older = turn.build().aih_claude_sign_in
+    held = cs.get_status()
+    newer = turn.build().aih_claude_sign_in
+    asked = turn.asked()
+    # An answer still in its time is returned as always, older or newer than the check.
+    assert cs.get_status(turn=older) is held and cs.get_status(turn=newer) is held
+    # Kept with the time it was asked at, so it lapses no later than a probe made now.
+    _expire_gate()
+    assert cs.get_status(turn=newer) is newer.status and cs._cached_at == newer.asked_at
+    assert turn.asked() == asked
+    # A check older than the last answer is not used even when that answer has lapsed.
+    cs._cached_at, moment = newer.asked_at, newer.asked_at + cs.POSITIVE_TTL_SECONDS + 1
+    late = subs.replace(older, asked_at=newer.asked_at)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(subs.time, "monotonic", lambda: moment)
+        patch.setattr(subs, "_TURN_CHECK_SECONDS", 1000)
+        assert subs.holds(late, subs.shared_target())
+        assert cs.get_status(turn=late) is not late.status and turn.asked() == asked + 1
+
+
+@pytest.mark.real_agent_gate
+@pytest.mark.parametrize("named", ["another folder", "nothing"])
+def test_a_folder_the_cli_did_not_name_is_no_proof(turn, monkeypatch, tmp_path, named):
+    from app.core.environment import ProviderTurnRefused
+
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    ask = cs.probe_home
+    monkeypatch.setattr(cs, "probe_home", lambda env, resolver=None: subs.replace(
+        ask(env), reported_dir=str(other) if named == "another folder" else None))
+    options = turn.build()
+    # The sign-in changes in the folder the CLI really reads; the one asked about does not.
+    (other / ".claude.json").write_text("free")
+    turn.world.signed[str(turn.folder)] = "free@example.com"
+    assert turn.gate(options) == subs.SELECTION_UNAVAILABLE
+    with pytest.raises(ProviderTurnRefused):
+        turn.launch(options)
+
+
+def test_the_same_folder_under_another_name_is_proof(turn, monkeypatch, tmp_path):
+    alias = tmp_path / "alias"
+    alias.symlink_to(turn.folder)
+    ask = cs.probe_home
+    monkeypatch.setattr(cs, "probe_home", lambda env, resolver=None: subs.replace(ask(env), reported_dir=str(alias)))
+    turn.launch(turn.build())
+    assert turn.asked() == 1
+
+
+def test_a_replaced_program_is_asked_before_the_launch(turn, monkeypatch, tmp_path):
+    options = turn.build()
+    _replace_file(turn.program, "v2")
+    turn.launch(options)
+    assert turn.asked() == 2
+    # Another `claude` found first on PATH, though the old file is untouched.
+    options = turn.build()
+    first = tmp_path / "claude"
+    first.write_text("v1")
+    monkeypatch.setattr(cs, "_default_resolver", lambda: str(first))
+    turn.launch(options)
+    assert turn.asked() == 4
+
+
+def test_nothing_is_proven_in_a_linked_worktree(turn):
+    (Path.cwd() / ".git").write_text("gitdir: elsewhere")
+    options = turn.build()
+    turn.launch(options)
+    assert options.aih_claude_sign_in.evidence is None and turn.asked() == 2
+
+
+# ─── A pooled connection, which only the gate stands in front of ─────────────
+
+async def _pooled_turn(turn, tmp_path, meanwhile, send=None):
+    """One real engine turn that reuses a pooled client; ``meanwhile`` runs after its check."""
+    from contextlib import ExitStack
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    import app.core.query_engine as qe
+    from app.core import credential_gate
+    from app.core.provider.events import ResultMessage
+    from tests.core.engine_harness import collect, make_state, stream_response
+    from tests.core.query_engine_flow_harness import RecordingPool, engine_patches
+
+    state = make_state()
+    state.adapter.receive_events = stream_response([ResultMessage(subtype="success")])
+    state.adapter.send_query = AsyncMock(side_effect=send)
+    state.connect_options = MagicMock(model=None, permission_mode="default", aih_provider_id=None)
+    with ExitStack() as stack:
+        b = engine_patches(stack, pool=RecordingPool(state), cwd=str(tmp_path), leg="delegated")
+
+        def build(**_):
+            built = turn.build()
+            b.options.aih_claude_sign_in = built.aih_claude_sign_in
+            meanwhile()
+            return b.options, {}
+
+        stack.enter_context(patch("app.core.sdk_options.build_options_from_profile", side_effect=build))
+        stack.enter_context(patch.object(credential_gate, "leg_for_options", return_value="delegated"))
+        events = await collect(qe._stream_to_websocket_impl("hi", "pooled-sign-in", "claude-code"))
+        b.make_adapter.assert_not_called()
+    refused = any(e.get("message") == subs.SELECTION_UNAVAILABLE for e in events if e.get("type") == "error")
+    assert refused != bool(state.adapter.send_query.await_count)
+    return refused
+
+
+@pytest.mark.real_agent_gate
+@pytest.mark.asyncio
+async def test_a_pooled_turn_with_an_expired_gate_cache_uses_the_turns_check(turn, tmp_path):
+    turn.gate(turn.build())
+    asked = turn.asked()
+    assert await _pooled_turn(turn, tmp_path, _expire_gate) is False
+    assert turn.asked() == asked + 1
+
+
+@pytest.mark.real_agent_gate
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [_logout_elsewhere, _login_elsewhere, _another_program_that_says_otherwise])
+async def test_a_pooled_turn_is_refused_after_an_outside_change(turn, monkeypatch, tmp_path, change):
+    turn.gate(turn.build())
+
+    def meanwhile():
+        _expire_gate()
+        change(turn, monkeypatch)
+    assert await _pooled_turn(turn, tmp_path, meanwhile) is True
+
+
+@pytest.mark.real_agent_gate
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lapsed", [False, True])
+async def test_a_pooled_turn_never_outranks_a_newer_negative_status(turn, tmp_path, lapsed):
+    turn.gate(turn.build())
+
+    def meanwhile():
+        # Settings asks again and hears "not signed in"; no file shows why.
+        turn.world.signed.pop(str(turn.folder))
+        assert cs.get_status(force=True).signed_in is False
+        if lapsed:
+            cs._cached_at -= cs.NEGATIVE_TTL_SECONDS + 1
+    assert await _pooled_turn(turn, tmp_path, meanwhile) is True
+    assert cs.peek().signed_in is False
+
+
+@pytest.mark.real_agent_gate
+@pytest.mark.asyncio
+async def test_a_pooled_connection_whose_child_exited_never_respawns_on_another_account(
+        turn, monkeypatch, tmp_path):
+    import asyncio
+
+    from fluid.engine.delegated import DelegatedLoop
+    from fluid.events import UserTurn
+    from fluid.store.base import MemoryStore
+    from scripts.devloop import fake_claude
+
+    binary = str(fake_claude.install(tmp_path) / "claude")
+    monkeypatch.setattr(cs, "_default_resolver", lambda: binary)
+    monkeypatch.setattr(cs, "probe_home", _real_probe_home)
+    marker = turn.folder / "devloop-account.txt"
+    marker.write_text("alpha")
+    subs.change(turn.account, "activate")
+    options = turn.build()
+    assert options.aih_claude_sign_in.evidence is not None and turn.gate(options) is None
+    loop = DelegatedLoop(store=MemoryStore(), model="sonnet", claude_path=binary,
+                         cwd=str(tmp_path), env=turn.launch(options))
+
+    async def send(prompt, *_, **__):
+        await loop.submit(UserTurn(content=prompt))
+        await asyncio.wait_for(loop.wait_turn(), timeout=30)
+
+    async def exit_child():
+        loop._proc.kill()
+        await loop._proc.wait()
+
+    def ran():
+        rows = map(json.loads, fake_claude.log_path(tmp_path).read_text().splitlines())
+        return [(row["pid"], row["subscription_email"]) for row in rows if row["kind"] == "turn"]
+
+    try:
+        await send("first")
+        await exit_child()
+        assert await _pooled_turn(turn, tmp_path, _expire_gate, send) is False
+        assert [email for _, email in ran()] == ["alpha@devloop.invalid"] * 2 and ran()[0][0] != ran()[1][0]
+        await exit_child()
+
+        def sign_in_elsewhere():
+            _expire_gate()
+            marker.write_text("beta")
+        assert await _pooled_turn(turn, tmp_path, sign_in_elsewhere, send) is True
+        assert len(ran()) == 2 and loop._proc.returncode is not None
+    finally:
+        await loop.aclose()
+
+
+@pytest.mark.asyncio
+async def test_the_idle_eviction_asks_the_cli_off_the_event_loop(world, monkeypatch):
+    import threading
+
+    from app.core import session_pool
+
+    asked_on = []
+    monkeypatch.setattr(claude_auth_mode, "spawn_fingerprint",
+                        lambda: asked_on.append(threading.current_thread()) or "digest")
+    monkeypatch.setattr(session_pool, "get_session_pool", lambda: session_pool.SessionPool(max_size=1))
+    subs._reap_due = True
+    await subs.reap_idle_pooled_clis()
+    assert asked_on and asked_on[0] is not threading.current_thread()
 
 
 @pytest.mark.real_agent_gate

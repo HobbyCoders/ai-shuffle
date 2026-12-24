@@ -47,7 +47,10 @@ import subprocess
 import threading
 import time
 from dataclasses import asdict, dataclass, field, replace
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional
+
+if TYPE_CHECKING:
+    from app.core.claude_subscriptions import TurnCheck
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +103,8 @@ class ClaudeCliStatus:
     # the CLI's config directory (where its sign-in lives).
     org_id: Optional[str] = None
     config_dir: Optional[str] = None
+    # That directory only when the CLI itself named it, never inferred.
+    reported_dir: Optional[str] = None
     # The shared selection and local folder actually used by this probe.
     # None as the folder id denotes the stock home, not inheritance.
     selected_home: Optional[tuple[str, Optional[str]]] = None
@@ -108,6 +113,7 @@ class ClaudeCliStatus:
         data = asdict(self)
         data.pop("org_id", None)
         data.pop("config_dir", None)
+        data.pop("reported_dir", None)
         data.pop("selected_home", None)
         return data
 
@@ -185,7 +191,7 @@ def parse_json_status(data: dict, status: ClaudeCliStatus) -> None:
     status.email = _string(data.get("email", data.get("emailAddress")))
     status.org_name = _string(data.get("orgName", data.get("organizationName")))
     status.org_id = _string(data.get("orgId", data.get("organizationUuid")))
-    status.config_dir = _string(data.get("configDirectory"))
+    status.config_dir = status.reported_dir = _string(data.get("configDirectory"))
     status.plan = _string(data.get("subscriptionType", data.get("plan")))
     if isinstance(logged_in, bool):
         status.signed_in = logged_in
@@ -271,6 +277,16 @@ def _program_key(binary: str) -> Optional[tuple]:
         return ("version", os.path.realpath(binary), info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino)
     except (OSError, ValueError):
         return None
+
+
+def program_identity() -> Optional[tuple]:
+    """The ``claude`` a launch would start now: its path, then its file's identity. None when unknown."""
+    try:
+        binary = _default_resolver()
+    except Exception:  # noqa: BLE001 — a missing CLI is reported by the probe
+        return None
+    key = _program_key(binary)
+    return None if key is None else (binary, *key)
 
 
 def _env_config_dir(env: dict) -> Optional[str]:
@@ -441,12 +457,20 @@ def _announce_account_change() -> None:
         logger.warning("Could not announce the Claude Code sign-in change", exc_info=True)
 
 
-def get_status(force: bool = False, resolver: Optional[Callable[[], str]] = None) -> ClaudeCliStatus:
+def get_status(force: bool = False, resolver: Optional[Callable[[], str]] = None,
+               turn: Optional[TurnCheck] = None) -> ClaudeCliStatus:
     """The cached probe result, re-running the probe when it is stale.
 
     Blocking (spawns the CLI on a miss); async callers use ``get_status_async``.
     Concurrent callers share one probe.
+
+    ``turn`` is the check the calling turn made moments ago. It only ever takes
+    the place of the probe this call would run now, and only while it holds
+    (``claude_subscriptions.holds``): a cached answer still in its time is
+    returned as always, and a check older than the last answer is not used.
     """
+    from app.core import claude_subscriptions
+
     with _lock:
         now = time.monotonic()
         if not force and _cached is not None:
@@ -455,17 +479,22 @@ def get_status(force: bool = False, resolver: Optional[Callable[[], str]] = None
                 return _cached
         if force:
             _details.clear()
-        result = probe(resolver)
-        changed = _store(result)
+        if (turn is not None and not force and (_cached is None or _cached_at < turn.asked_at)
+                and claude_subscriptions.holds(turn, claude_subscriptions.shared_target())):
+            result, answered_at = turn.status, turn.asked_at
+        else:
+            result = probe(resolver)
+            answered_at = time.monotonic()
+        changed = _store(result, answered_at)
     if changed:
         _account_changed(result)
     return result
 
 
-def _store(result: ClaudeCliStatus) -> bool:
+def _store(result: ClaudeCliStatus, answered_at: float) -> bool:
     """Keep *result* (``_lock`` held); whether the account differs from the last readable one."""
     global _cached, _cached_at, _last_account
-    _cached, _cached_at = result, time.monotonic()
+    _cached, _cached_at = result, answered_at
     if result.error:
         logger.info("Claude Code CLI status: %s", result.error)
     # A probe that could not read the sign-in says nothing about the
@@ -484,23 +513,6 @@ def _account_changed(result: ClaudeCliStatus) -> None:
         result.signed_in, result.plan,
     )
     _announce_account_change()
-
-
-def note_status(result: ClaudeCliStatus, still_current: Callable[[], bool]) -> None:
-    """Keep a check a turn just made, so nothing asks the CLI again for it.
-
-    ``still_current`` is asked under the lock: an ``invalidate()`` that came
-    first refuses the result, one that comes later drops it. Skipped while
-    another caller is asking the CLI, whose answer is the newer one.
-    """
-    if not _lock.acquire(blocking=False):
-        return
-    try:
-        changed = still_current() and _store(result)
-    finally:
-        _lock.release()
-    if changed:
-        _account_changed(result)
 
 
 async def get_status_async(force: bool = False) -> ClaudeCliStatus:

@@ -25,10 +25,11 @@ has none, and deleting a saved entry removes its app-made folder entirely after
 ``claude auth logout`` there.
 
 Every turn asks the CLI afresh (:func:`turn_check`); no answer is carried from
-one turn to the next. The credential gate and the CLI launch of that same turn
-start reuse the answer (:class:`TurnCheck`) instead of asking again, and ask
-again on any doubt. For the launch that includes any change to the sign-in's
-files, noticed from their size, times and inode; their contents are never read.
+one turn to the next. Where the credential gate or the CLI launch of that same
+turn start would ask again, the answer (:class:`TurnCheck`) stands in while it
+provably still holds (:func:`holds`). That includes any change to the program
+or the sign-in's files, noticed from their size, times and inode; their
+contents are never read.
 """
 
 from __future__ import annotations
@@ -232,7 +233,8 @@ class TurnCheck:
     status: Any
     generation: int
     # Taken before the CLI was asked, so a change during the check counts too.
-    files: Optional[tuple]
+    # None when nothing can show a change; the check then stands in for nothing.
+    evidence: Optional[tuple]
     asked_at: float
 
 
@@ -240,29 +242,52 @@ def turn_check(target: str) -> TurnCheck:
     """Ask the CLI now which local folder holds *target*; raises if none does."""
     asked_at = time.monotonic()
     generation = _identity_generation
-    files = {home_id: _sign_in_files(home_id) for home_id in _candidate_homes()}
+    before = {home_id: _evidence(home_id) for home_id in _candidate_homes()}
     home_id, status = shared_home(target, force=True)
+    evidence = before.get(home_id)
+    if evidence is not None and not _describes(evidence, home_id, status):
+        evidence = None
     return TurnCheck(target, home_id, replace(status, selected_home=(target, home_id)),
-                     generation, files.get(home_id), asked_at)
+                     generation, evidence, asked_at)
 
 
-def _recent(check: Optional[TurnCheck], target: Optional[str]) -> bool:
-    return (check is not None and check.target == target and check.generation == _identity_generation
-            and 0 <= time.monotonic() - check.asked_at <= _TURN_CHECK_SECONDS)
+def holds(check: Optional[TurnCheck], target: Optional[str]) -> bool:
+    """Whether the turn's check may stand in for asking the CLI again. Any doubt is False.
 
-
-def recent_status(check: Optional[TurnCheck]):
-    """The turn's own answer for the credential gate, or None to ask as usual.
-
-    Never older than the gate's own cache would allow, so it needs no look at
-    the files; the launch below does.
+    The one rule for the credential gate and the CLI launch: the same selection,
+    folder, program and files, no login, logout or switch since, no later answer
+    about that folder that says otherwise, and only for a few seconds.
     """
-    if not _recent(check, shared_target()):
-        return None
+    if (check is None or check.evidence is None or check.target != target
+            or check.home_id not in _candidate_homes() or _evidence(check.home_id) != check.evidence):
+        return False
+    with _identity_lock:
+        latest = _identity_cache.get(check.home_id)
+        return (check.generation == _identity_generation
+                and latest is not None and _binding(latest[1]) == target
+                and 0 <= time.monotonic() - check.asked_at <= _TURN_CHECK_SECONDS)
+
+
+def _folder(home_id: Optional[str]) -> Path:
+    return home.account_dir(home_id) if home_id is not None else Path.home() / ".claude"
+
+
+def _evidence(home_id: Optional[str]) -> Optional[tuple]:
+    """The ``claude`` program and the sign-in files an answer about this folder rests on."""
     from app.core import claude_cli_status
 
-    claude_cli_status.note_status(check.status, lambda: _recent(check, check.target))
-    return check.status
+    files = _sign_in_files(home_id)
+    program = claude_cli_status.program_identity() if files else None
+    return (program, files) if program else None
+
+
+def _describes(evidence: tuple, home_id: Optional[str], status) -> bool:
+    """Whether the answer came from that program and, in the CLI's own words, that folder."""
+    try:
+        return (status.binary_path == evidence[0][0] and bool(status.reported_dir)
+                and os.path.samefile(status.reported_dir, _folder(home_id)))
+    except (OSError, RuntimeError, ValueError):
+        return False
 
 
 def _sign_in_files(home_id: Optional[str]) -> Optional[tuple]:
@@ -276,34 +301,35 @@ def _sign_in_files(home_id: Optional[str]) -> Optional[tuple]:
         return None
     try:
         user = Path.home()
-        folder = home.account_dir(home_id) if home_id is not None else user / ".claude"
         profiles = Path(os.environ.get("XDG_CONFIG_HOME") or user / ".config") / "anthropic"
         managed = Path("/etc/claude-code")
-        found: list[tuple] = []
-        for directory in (folder, managed, managed / "managed-settings.d",
-                          profiles, profiles / "configs", profiles / "credentials"):
+        paths, found = [], []
+        for directory in (_folder(home_id), managed, managed / "managed-settings.d",
+                          profiles, profiles / "configs", profiles / "credentials",
+                          Path("/home/claude/.claude/remote")):
             try:
-                paths = sorted(entry.path for entry in os.scandir(directory))
+                paths += sorted(entry.path for entry in os.scandir(directory))
             except FileNotFoundError:
                 continue
-            if directory == folder and home_id is None:
-                paths.append(str(user / ".claude.json"))  # the default folder's identity is beside it
-            for path in paths:
-                try:
-                    info = os.stat(path)
-                except FileNotFoundError:  # removed meanwhile, or a dangling link
-                    continue
-                if stat.S_ISREG(info.st_mode):
-                    found.append((path, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino))
-        return tuple(found) or None
+        if home_id is None:
+            paths.append(str(user / ".claude.json"))  # the default folder's identity is beside it
+        # Settings of the project the CLI is asked in can name another sign-in.
+        here = Path.cwd()
+        for place in (here, *here.parents):
+            if (place / ".git").is_file():
+                return None  # a linked worktree also reads its main checkout's settings
+            found.append((str(place), (place / ".git").exists()))
+            paths += [str(place / ".claude" / name) for name in ("settings.json", "settings.local.json")]
+        for path in paths:
+            try:
+                info = os.stat(path)
+            except (FileNotFoundError, NotADirectoryError):  # absent, removed meanwhile, or a dangling link
+                continue
+            if stat.S_ISREG(info.st_mode):
+                found.append((path, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino))
+        return tuple(found)
     except (OSError, RuntimeError):
         return None
-
-
-def _still_launches(check: Optional[TurnCheck], target: str) -> bool:
-    """Whether the turn's check still holds for starting the CLI. Any doubt is False."""
-    return (_recent(check, target) and check.files is not None and check.home_id in _candidate_homes()
-            and _sign_in_files(check.home_id) == check.files)
 
 
 def active_home_env(*, force: bool = False) -> dict[str, str]:
@@ -323,7 +349,7 @@ def active_home_env(*, force: bool = False) -> dict[str, str]:
 
 def verified_home_env(target: str, *, force: bool = True, check: Optional[TurnCheck] = None) -> dict[str, str]:
     """The folder env for *target*; ``check`` is the calling turn's own check, used while it holds."""
-    if _still_launches(check, target):
+    if holds(check, target):
         return home.env_for(check.home_id)
     return home.env_for(shared_home(target, force=force)[0])
 
@@ -870,9 +896,10 @@ async def reap_idle_pooled_clis() -> int:
     _reap_due = False
     from app.core import claude_auth_mode
     from app.core.session_pool import get_session_pool
+    from app.db.async_database import run_sync
 
     try:
-        fingerprint = claude_auth_mode.spawn_fingerprint()
+        fingerprint = await run_sync(claude_auth_mode.spawn_fingerprint)
         return len(await get_session_pool().evict_idle_claude_auth_changed(fingerprint))
     except Exception:  # noqa: BLE001 — the next turn reconnects on its own anyway
         logger.debug("Could not evict idle sessions after a Claude sign-in switch", exc_info=True)
