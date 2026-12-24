@@ -96,6 +96,13 @@ class TurnStartupTiming:
         self._turn_id = turn_id
         self._parts: dict[str, float] = {}
         self._details: dict[str, dict[str, float]] = {}
+        # What the owner waits for (see ``first_visible``); ms from entry.
+        self.queued_ms: float | None = None
+        self.engine: dict[str, str] = {}
+        self._text_ms: float | None = None
+        self._block: tuple[str, float] | None = None
+        self._usage: tuple[int, int] | None = None
+        self._visible_logged = False
 
     def detail(self, name: str, values: dict[str, float]) -> None:
         """Attach ``values`` (ms) to the next ``mark`` as ``<name>_parts=k:v,...``."""
@@ -123,3 +130,86 @@ class TurnStartupTiming:
         self._previous = self._part_previous = now
         self._parts = {}
         self._details = {}
+
+    def observe(self, message: object, *, partial: bool) -> None:
+        """Note the first text, the first thinking or tool block and the first
+        model call's token counts of the main conversation.
+
+        ``partial``: text arrives in stream deltas, and the complete message
+        after them is not sent again. Start-up and keep-alive frames, blank
+        text, subagents and local command output are not what the owner waits
+        for, so none of them counts.
+        """
+        if self._visible_logged:
+            return
+        for kind in _visible_kinds(message, partial=partial) if self._text_ms is None else ():
+            now = (self._clock() - self._start) * 1000
+            if kind == "text":
+                self._text_ms = now if self._text_ms is None else self._text_ms
+            elif self._block is None:
+                self._block = (kind, now)
+        self._usage = self._usage or _call_tokens(message)
+        if self._text_ms is not None and self._usage is not None:
+            self.first_visible()
+
+    def first_visible(self) -> None:
+        """Log what became visible, once. Called again when the turn ends, for
+        a turn without text or whose provider reported no token counts."""
+        if self._visible_logged or (self._text_ms is None and self._block is None):
+            return
+        self._visible_logged = True
+        first = min(ms for ms in (self._text_ms, self._block and self._block[1]) if ms is not None)
+        queued = self.queued_ms or 0.0
+        fields = [f"elapsed_ms={first:.3f}", f"since={'start' if self.queued_ms is None else 'send'}"]
+        if self._text_ms is not None:
+            fields.append(f"text_ms={queued + self._text_ms:.1f}")
+        if self._block is not None:
+            fields.append(f"block={self._block[0]} block_ms={queued + self._block[1]:.1f}")
+        fields += [f"{name}={value}" for name, value in self.engine.items()]
+        if self._usage is not None:
+            fields.append(f"cache_read={self._usage[0]} input={self._usage[1]}")
+        logger.info("perf.agent_startup session=%s turn=%s stage=first_visible %s",
+                    self._session_id, self._turn_id, " ".join(fields))
+
+
+def _visible_kinds(message: object, *, partial: bool) -> list[str]:
+    from app.core.provider.events import (
+        AssistantMessage, ServerToolUseBlock, StreamEvent, TextBlock, ThinkingBlock, ToolUseBlock,
+    )
+
+    if getattr(message, "parent_tool_use_id", None) is not None:
+        return []
+    if isinstance(message, StreamEvent):
+        event = message.event or {}
+        delta = event.get("delta") or {}
+        if event.get("type") == "content_block_delta" and delta.get("type") == "text_delta":
+            return ["text"] if (delta.get("text") or "").strip() else []
+        kind = (event.get("content_block") or {}).get("type")
+        if event.get("type") == "content_block_start" and kind in ("thinking", "tool_use"):
+            return [kind]
+        return []
+    if not isinstance(message, AssistantMessage) or message.error or message.model == "<synthetic>":
+        return []
+    kinds = []
+    for block in message.content:
+        if isinstance(block, TextBlock) and not partial and block.text.strip():
+            kinds.append("text")
+        elif isinstance(block, ThinkingBlock):
+            kinds.append("thinking")
+        elif isinstance(block, (ToolUseBlock, ServerToolUseBlock)):
+            kinds.append("tool_use")
+    return kinds
+
+
+def _call_tokens(message: object) -> tuple[int, int] | None:
+    """(read from cache, all input) of a main-lane call whose provider counted them."""
+    from app.core.provider.events import AssistantMessage
+
+    if not isinstance(message, AssistantMessage) or message.parent_tool_use_id is not None:
+        return None
+    usage = message.usage or {}
+    if usage.get("usage_estimated"):
+        return None
+    cached = usage.get("cache_read_input_tokens") or 0
+    total = (usage.get("input_tokens") or 0) + cached + (usage.get("cache_creation_input_tokens") or 0)
+    return (cached, total) if total else None
