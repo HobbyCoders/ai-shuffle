@@ -1801,6 +1801,25 @@ describe('The phone app’s drawer', () => {
 		expect(screen.getByRole('dialog', { name: 'Chat actions' })).toBeTruthy();
 	});
 
+	it('ends the selection and its sheet when the drawer closes over them', async () => {
+		mocks.sessions.set([session('a', 'A chat', null, true)]);
+		const view = render(Sidebar, { props: { ...sidebarProps, drawerOpen: true } });
+		vi.useFakeTimers();
+		onTestFinished(() => { vi.useRealTimers(); });
+		const card = () => cardFrame('A chat').querySelector('.scard')!;
+		await fireEvent.pointerDown(card(), { pointerType: 'touch', pointerId: 1, isPrimary: true, button: 0, clientX: 10, clientY: 10 });
+		await vi.advanceTimersByTimeAsync(900);
+		await fireEvent.pointerUp(card(), { pointerType: 'touch', pointerId: 1, isPrimary: true, button: 0, clientX: 10, clientY: 10 });
+		expect(document.querySelector('.col.selecting')).not.toBeNull();
+		await press('More actions');
+		await view.rerender({ drawerOpen: false });
+		expect(document.querySelector('.col.selecting')).toBeNull();
+		await view.rerender({ drawerOpen: true });
+		await vi.advanceTimersByTimeAsync(1000); // The sheet's way out.
+		expect(document.querySelector('.col.selecting')).toBeNull();
+		expect(screen.queryByRole('dialog', { name: 'Chat actions' })).toBeNull();
+	});
+
 	it('gives up the actions sheet’s Back step before the snooze picker takes its own', async () => {
 		mocks.sessions.set([session('a', 'A chat', null, false)]);
 		sidebarGroups.set({ ...sidebarGroups.current, settled: false });

@@ -478,6 +478,7 @@
 	>
 		<Sidebar
 			{isAdmin}
+			{drawerOpen}
 			onNewSession={drawerGo(newChat)}
 			onSettledOpenSession={drawerGo(onSettledOpenSession)}
 			onOpenSession={drawerGo(onOpenSession)}

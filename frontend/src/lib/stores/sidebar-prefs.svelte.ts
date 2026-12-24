@@ -71,11 +71,10 @@ export const DEFAULT_WORKSPACE_SHOWN: readonly WorkspaceItemId[] = [
 ];
 
 /**
- * The phone's own start: Projects, Agents and Settings take the tabs, Files,
- * Notes and Pull requests lead More. The same places are shown as on the web
- * rail, so a first change made on the phone takes nothing off that rail.
+ * The phone's own starting order: Projects, Agents and Settings take the tabs,
+ * Files, Notes and Pull requests lead More, and the rest keep the usual order.
  */
-const PHONE_DEFAULT_SHOWN: readonly WorkspaceItemId[] = ['project', 'build', 'settings', 'file-browser', 'notes', 'prs'];
+const PHONE_START: readonly WorkspaceItemId[] = ['project', 'build', 'settings', 'file-browser', 'notes', 'prs'];
 
 export const WORKSPACE_PREFS_KEY = 'ai-shuffle.sidebar.workspace';
 export const WORKSPACE_PREFS_VERSION = 1;
@@ -102,17 +101,19 @@ function defaults(): WorkspacePrefs {
 const sameIds = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
 
 /**
- * The preferences as the phone's tab row reads them. An untouched rail gets
- * the phone's own start; it is told by its value, because the sync uploads the
- * defaults as this account's first copy. The rail pins Settings at its foot
- * and never stores it as shown: a choice made there keeps Settings last.
+ * The preferences as the phone's tab row reads them. While nobody has put the
+ * destinations in an order of their own, the phone uses its own start, for
+ * display only: it is told by its value, because the sync uploads the defaults
+ * as this account's first copy. Only a reorder made on the phone stores
+ * Settings as shown (the rail pins it at its foot), so that order is always
+ * taken as it is; one made on the rail keeps Settings last.
  */
 export function phoneWorkspacePrefs(prefs: WorkspacePrefs): WorkspacePrefs {
-	if (sameIds(prefs.order, WORKSPACE_ITEM_IDS) && sameIds(prefs.shown, DEFAULT_WORKSPACE_SHOWN)) {
-		const rest = WORKSPACE_ITEM_IDS.filter((id) => !PHONE_DEFAULT_SHOWN.includes(id));
-		return { ...prefs, order: [...PHONE_DEFAULT_SHOWN, ...rest], shown: [...PHONE_DEFAULT_SHOWN] };
-	}
 	if (prefs.shown.includes('settings')) return prefs;
+	if (sameIds(prefs.order, WORKSPACE_ITEM_IDS)) {
+		const start = [...PHONE_START, ...WORKSPACE_ITEM_IDS.filter((id) => !PHONE_START.includes(id))];
+		return { ...prefs, order: start, shown: start.filter((id) => id === 'settings' || prefs.shown.includes(id)) };
+	}
 	const order: WorkspaceItemId[] = prefs.order.filter((id) => id !== 'settings');
 	order.splice(order.findLastIndex((id) => prefs.shown.includes(id)) + 1, 0, 'settings');
 	return { ...prefs, order, shown: [...prefs.shown, 'settings'] };
@@ -184,7 +185,7 @@ const { subscribe, notifySubscribers, createDerived } = createSubscribers<Worksp
 	}
 );
 
-/** What an edit starts from: the arrangement this app is showing. */
+/** What a reorder starts from: the arrangement this app is showing. */
 const base = () => (platform.isMobile ? phoneWorkspacePrefs(_prefs) : _prefs);
 
 function commit(next: WorkspacePrefs) {
@@ -205,18 +206,21 @@ export const sidebarWorkspace = {
 		return base().shown.includes(id);
 	},
 
-	/** Show or hide one destination, preserving its place in the order. */
+	/**
+	 * Show or hide one destination, preserving its place in the order. It edits
+	 * the stored order, never the phone's start: a box checked on the phone must
+	 * not reorder the web rail.
+	 */
 	setShown(id: WorkspaceItemId, shown: boolean) {
-		const prefs = base();
-		if (!isKnown(id) || prefs.shown.includes(id) === shown) return;
+		if (!isKnown(id) || _prefs.shown.includes(id) === shown) return;
 		const next = shown
-			? prefs.order.filter((x) => x === id || prefs.shown.includes(x))
-			: prefs.shown.filter((x) => x !== id);
-		commit({ ...prefs, shown: next });
+			? _prefs.order.filter((x) => x === id || _prefs.shown.includes(x))
+			: _prefs.shown.filter((x) => x !== id);
+		commit({ ..._prefs, shown: next });
 	},
 
 	toggle(id: WorkspaceItemId) {
-		this.setShown(id, !base().shown.includes(id));
+		this.setShown(id, !_prefs.shown.includes(id));
 	},
 
 	/**

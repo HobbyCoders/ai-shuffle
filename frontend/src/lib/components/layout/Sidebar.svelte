@@ -185,6 +185,8 @@
 		headerAction?: Snippet;
 		/** Leave a page for the chats. The phone's drawer also closes itself. */
 		onBackToChats?: () => void;
+		/** The phone's drawer keeps this mounted while closed: whether it is open. */
+		drawerOpen?: boolean;
 		/** Explicit desktop opt-in: the phone drawer must never receive a page panel. */
 		panelHost?: boolean;
 	}
@@ -198,6 +200,7 @@
 		onOpenSpotlight,
 		headerAction,
 		onBackToChats,
+		drawerOpen = true,
 		panelHost = false
 	}: Props = $props();
 
@@ -1298,6 +1301,17 @@
 		return () => selectionEntry.dismissed();
 	});
 	onDestroy(() => selectionEntry.release());
+
+	// The drawer closed over a selection (a swipe): its Back step went with the
+	// drawer's, so the selection goes too, and any sheet or page over the list.
+	$effect(() => {
+		if (!phone || drawerOpen) return;
+		untrack(() => {
+			sheet = null;
+			customizeOpen = false;
+			cancelSelection();
+		});
+	});
 
 	// A chat opened from outside the list (a system notification) closes the
 	// drawer; the sheets stand over the page itself, so they go too.
