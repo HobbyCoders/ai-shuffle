@@ -1,6 +1,11 @@
 <script module lang="ts">
-	/** Key changes not answered yet, by provider: the page can be left and reopened meanwhile. */
-	const changes = new Map<string, Promise<unknown>>();
+	/**
+	 * The last key change by provider, until its outcome has been shown: the page
+	 * can be left before the answer and reopened before or after it. Holds only
+	 * why the change was refused ('' when it was not), never the key.
+	 */
+	const changes = new Map<string, Promise<string>>();
+	const forget = (id: string, change: Promise<string>) => { if (changes.get(id) === change) changes.delete(id); };
 </script>
 
 <script lang="ts">
@@ -91,31 +96,32 @@
 		error = '';
 		latest++; // A read already on its way describes the previous key.
 		clearTimeout(reread);
+		const id = providerId;
 		const sent = request();
-		changes.set(providerId, sent);
+		const outcome = sent.then(() => '', (e) => getErrorMessage(e));
+		changes.set(id, outcome);
 		try {
 			status = await sent;
 			await refresh();
 		} catch (e) {
 			lastRead = Date.now(); // Leaves the message up before the next automatic read.
 			error = getErrorMessage(e);
+			if (disposed) return; // Nobody saw it: it waits for the page to come back.
 		} finally {
-			if (changes.get(providerId) === sent) changes.delete(providerId);
 			busy = false;
 		}
+		forget(id, outcome);
 	}
 
 	/** Shows the outcome of a change sent before this page was last left. */
-	async function follow(sent: Promise<unknown>) {
-		let refused = '';
-		try {
-			await sent;
-		} catch (e) {
-			refused = getErrorMessage(e);
-		}
+	async function follow(outcome: Promise<string>) {
+		const refusal = await outcome;
 		if (disposed) return;
 		await refresh();
-		if (refused) error = refused;
+		// Left again, or a newer change took its place.
+		if (!refusal || disposed || changes.get(providerId) !== outcome) return;
+		error = refusal;
+		forget(providerId, outcome);
 	}
 
 	/** Answers at once, so the row clears the write-only key on dispatch, even if the save then fails. */

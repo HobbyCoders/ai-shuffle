@@ -65,20 +65,55 @@ it.each(['answers', 'fails'])('a read sent before the key was saved changes noth
  expect(screen.getByText('$12.34')).toBeTruthy();
  expect(screen.queryByText('Late failure')).toBeNull();
 });
-it.each(['succeeds', 'is refused'])('a key still being saved when the page was left shows its outcome on return, when it %s', async (how) => {
+it.each([
+ ['succeeds', 'after'], ['is refused', 'after'], ['succeeds', 'before'], ['is refused', 'before']
+])('a key still being saved when the page was left shows its outcome once on return, when it %s %s that', async (how, when) => {
  let settle!: { resolve: (v: unknown) => void; reject: (e: Error) => void };
- const none = { ...status, configured: false, credits: null };
- mocks.get.mockResolvedValue(none);
+ mocks.get.mockResolvedValue({ ...status, configured: false, credits: null });
  mocks.save.mockReturnValue(new Promise((resolve, reject) => { settle = { resolve, reject }; }));
+ const answer = async () => {
+  if (how === 'succeeds') { mocks.get.mockResolvedValue(status); settle.resolve(status); } else settle.reject(new Error('Refused key'));
+  await new Promise((r) => setTimeout(r, 0));
+ };
  const page = render(ProviderBalance, { providerId: 'p1' });
  await fireEvent.input(await screen.findByLabelText('Management key'), { target: { value: 'management-test-only' } });
  await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
  page.unmount();
+ if (when === 'before') await answer();
+ const back = render(ProviderBalance, { providerId: 'p1' });
+ if (when === 'after') { await screen.findByText('Not connected'); await answer(); }
+ if (how === 'succeeds') await screen.findByText('$12.34');
+ else expect((await screen.findByRole('alert')).textContent).toBe('Refused key');
+ expect((screen.getByRole('button', { name: 'Refresh balance' }) as HTMLButtonElement).disabled).toBe(false);
+ back.unmount();
+ render(ProviderBalance, { providerId: 'p1' });
+ await screen.findByText(how === 'succeeds' ? '$12.34' : 'Not connected');
+ await new Promise((r) => setTimeout(r, 0));
+ expect(screen.queryByRole('alert')).toBeNull();
+});
+it('a key saved on return replaces the refusal of the one before it', async () => {
+ const none = { ...status, configured: false, credits: null };
+ let refuse!: (e: Error) => void, late!: (v: unknown) => void;
+ mocks.get.mockResolvedValue(none);
+ mocks.save.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; })).mockResolvedValue(status);
+ const enterKey = async () => {
+  await fireEvent.input(await screen.findByLabelText('Management key'), { target: { value: 'management-test-only' } });
+  await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+ };
+ const page = render(ProviderBalance, { providerId: 'p1' });
+ await enterKey();
+ page.unmount();
  render(ProviderBalance, { providerId: 'p1' });
  await screen.findByText('Not connected');
- if (how === 'succeeds') { mocks.get.mockResolvedValue(status); settle.resolve(status); await screen.findByText('$12.34'); }
- else { settle.reject(new Error('Refused key')); expect((await screen.findByRole('alert')).textContent).toBe('Refused key'); }
- expect((screen.getByRole('button', { name: 'Refresh balance' }) as HTMLButtonElement).disabled).toBe(false);
+ mocks.get.mockReturnValueOnce(new Promise((r) => { late = r; })).mockResolvedValue(status);
+ refuse(new Error('Refused key'));
+ await new Promise((r) => setTimeout(r, 0)); // The read that goes with the refusal is on its way.
+ await enterKey();
+ await screen.findByText('$12.34');
+ late(none);
+ await new Promise((r) => setTimeout(r, 0));
+ expect(screen.getByText('$12.34')).toBeTruthy();
+ expect(screen.queryByRole('alert')).toBeNull();
 });
 it('refused xAI management access hides the stale amount and asks for a replacement key', async () => {
  mocks.get.mockResolvedValue({ ...status, credits: null, needs_reauth: true, status: 'unavailable' });
