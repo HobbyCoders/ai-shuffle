@@ -84,19 +84,26 @@ _ATTEMPT_TEXT = ("assistant.text_delta", "assistant.thinking_delta", "message.as
 
 def surviving_events(events) -> list:
     """``events`` (a chat's or a turn's, oldest first) without the text of
-    discarded attempts, for a reader that puts a reply together from them."""
+    discarded attempts, for a reader that puts a reply together from them.
+
+    After the app stopped, the whole run is made again, so all it wrote goes, not
+    just its last attempt. The chat itself still shows the finished part."""
     kept = []
-    start = 0  # Where the current attempt begins in ``kept``.
+    run = start = 0  # Where the current run and attempt begin in ``kept``.
     for event in events:
         kind, payload = event.get("event_type"), event.get("payload") or {}
         if not is_transcript_only_turn(event.get("turn_id")):
             if discards_attempt(kind, payload):
+                if (payload.get("data") or {}).get("app_stopped"):
+                    start = run
                 kept[start:] = [
                     e for e in kept[start:]
                     if e.get("event_type") not in _ATTEMPT_TEXT or is_transcript_only_turn(e.get("turn_id"))
                 ]
             if starts_attempt(kind, payload):
                 start = len(kept)
+            if kind == "turn.started":
+                run = len(kept)
         kept.append(event)
     return kept
 

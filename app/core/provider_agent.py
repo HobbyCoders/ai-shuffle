@@ -37,6 +37,7 @@ from typing import (
 from app.core import rate_limit_breaker
 from app.core.db_polling import DB_POLL_ERRORS, DBPollWarnings
 from app.core.model_effort import EFFORT_LEVELS
+from app.db.session_questions import surviving_events
 
 if TYPE_CHECKING:  # pragma: no cover — annotation-only; the DB imports in this
     # module are all lazy (inside functions), and ``from __future__ import
@@ -638,6 +639,8 @@ def closing_text(
     error, so the text before it still counts.
 
     ``everything`` is all text since the same request, tool narration included.
+    Neither holds what a dropped attempt wrote, or a run whose app process died
+    before it ran again (:func:`surviving_events`).
     """
     opened: Dict[Any, Any] = {}
     completed = set()
@@ -660,7 +663,7 @@ def closing_text(
     #: the last ``tool.result``, and all text.
     inputs: List[Tuple[List[Any], List[Any]]] = [([], [])]
     answered = inputs
-    for ev in events:
+    for ev in surviving_events(events):
         if ev.get("turn_id") not in turn_ids:
             continue
         etype = ev.get("event_type")

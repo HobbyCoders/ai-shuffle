@@ -92,6 +92,48 @@ def test_a_late_message_nobody_answered_leaves_the_report_standing(monkeypatch):
     assert session_orchestration._turn_report("w1", "t1", "completed", "t1")[1] == BOTH
 
 
+def _crash(turn, source, *, open_tool=False):
+    """What recovery records before a turn whose app process died runs again
+    (``TurnRecorder.start``, ``cut_short``). The message is not recorded twice."""
+    return [
+        *([_tool(turn)] if open_tool else []),
+        {"turn_id": turn, "event_type": "system.note", "payload": {
+            "subtype": "provider_retry", "data": {"cause": "connection_dropped", "app_stopped": True}}},
+        _started(turn, source)[0],
+    ]
+
+
+CUT = _text("t1", "# Findings\n\nThree b")
+CRASHES = {
+    "mid_report": ([*_started("t1", "user"), _text("t1", "Starting."), _tool("t1"), CUT,
+                    *_crash("t1", "user"), _text("t1", "Starting."), _tool("t1"), _text("t1", REPORT)], REPORT),
+    "twice": ([*_started("t1", "user"), CUT, *_crash("t1", "user"), CUT, *_crash("t1", "user"),
+               _text("t1", REPORT)], REPORT),
+    # The fallback is all text of the run that finished, and nothing of the dead one.
+    "retry_without_closing_text": (
+        [*_started("t1", "user"), _text("t1", "Looking."), _tool("t1"), _text("t1", "Running it."),
+         *_crash("t1", "user", open_tool=True), _text("t1", "Looking again."), _tool("t1")], "Looking again."),
+    "answering_a_wake": ([*_reported(), _end("t1"), _end("t1", "turn.parked"), *_wake("t1", _text("t1", "All te")),
+                          *_crash("t1", "unpark"), _text("t1", ACK)], BOTH),
+    "answering_a_wake_in_its_own_turn": (
+        [*_reported("t0"), _end("t0"), *_wake("t1", _text("t1", "All te"), resumed=False),
+         *_crash("t1", "unpark"), _text("t1", ACK)], BOTH),
+    "answering_a_message": (
+        [*_reported("t0"), _end("t0"), *_started("t1", "agent_message"), CUT,
+         *_crash("t1", "agent_message"), _text("t1", "Rechecked. Verdict: MERGE")], "Rechecked. Verdict: MERGE"),
+}
+
+
+@pytest.mark.parametrize("crash", CRASHES)
+def test_a_crash_takes_back_only_the_run_it_cut_short(monkeypatch, crash):
+    events, report = CRASHES[crash]
+    events = [*events, _end("t1")]
+    assert _final(monkeypatch, events) == report
+    assert agent_messaging._turn_report("w1", {"id": "t1"}, "completed", events)[1] == report
+    if crash != "retry_without_closing_text":  # This reader has no fallback text.
+        assert session_orchestration._turn_report("w1", "t1", "completed", "t1")[1] == report
+
+
 @pytest.mark.parametrize(("blocks", "headline"), [
     ([REPORT, ACK], f"Findings (then: {ACK})"),
     (["Waiting for background checks.", "Checks failed: 3 of 40. Do not merge."],

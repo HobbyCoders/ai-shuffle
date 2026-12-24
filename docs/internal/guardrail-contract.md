@@ -223,7 +223,9 @@ fold. Right before its new `turn.started`, `TurnRecorder.start` records an error
 so its card stays, and the result is the boundary), then a `provider_retry` note
 with `"cause": "connection_dropped"` and `"app_stopped": true`. On the server,
 `discards_attempt` and `surviving_events` in `app/db/session_questions.py` are the
-one rule for all three cases: a reader that joins a turn's text uses them.
+one rule for all three cases: a reader that joins a turn's text uses them. After
+`app_stopped` the whole run is made again, so `surviving_events` leaves out all
+that run wrote; the chat keeps what it finished before the last tool result.
 
 ## 4. `guardrail_blocked`: the outcome (persisted)
 

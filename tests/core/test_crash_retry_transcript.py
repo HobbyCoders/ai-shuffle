@@ -10,6 +10,8 @@ import pytest
 
 from app.core import (
     composer_suggestions,
+    provider_agent,
+    session_orchestration,
     session_runtime,
     turn_outcome,
     voice_progress,
@@ -160,6 +162,8 @@ async def test_no_reader_joins_the_interrupted_text_to_the_retried_reply(turn: d
     last = session_events.get_events(SID)[-1]["seq"]
     tid = turn["id"]
     assert turn_outcome.extract_final_assistant_text(SID, tid) == "The answer."
+    assert provider_agent.final_assistant_text(SID) == "The answer."
+    assert session_orchestration._turn_report(SID, tid, "completed", tid)[1] == "The answer."
     assert composer_suggestions._final_answer(SID, tid) == "The answer."
     assert voice_stream._turn_reply(SID, tid) == "The answer."
     assert voice_progress.streamed_text(SID, tid, last) == "The answer."
@@ -188,5 +192,9 @@ def test_surviving_events_drops_only_what_the_attempt_wrote() -> None:
     assert words(text("a"), steer, text("b"), note(subtype="attempt_discarded"), text("c")) == "ac"
     assert words(text("a"), unsent, text("b"), dropped, text("c")) == "c"
     assert words(text("a"), text("v", "voice-1"), dropped, text("c")) == "vc"
+    # After the app stopped the whole run is made again, not only its last attempt.
+    started = {"event_type": "turn.started", "turn_id": "t", "payload": {}}
+    stopped = note(subtype="provider_retry", data={"cause": "connection_dropped", "app_stopped": True})
+    assert words(text("z"), started, text("a"), result, text("b"), stopped, started, text("c")) == "zc"
     # A refused request that streamed nothing takes nothing back.
     assert words(text("a"), note(subtype="provider_retry", data={"cause": "rate_limited"}), text("c")) == "ac"
