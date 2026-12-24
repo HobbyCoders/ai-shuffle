@@ -40,6 +40,7 @@
 		Maximize2,
 		Minimize2,
 		Copy,
+		Ellipsis,
 	} from 'lucide-svelte';
 	import { untrack, type Snippet } from 'svelte';
 	import { startPanelBrowser, uploadPanelFiles } from '$lib/api/browser-panel';
@@ -68,6 +69,7 @@
 	import BrowserDesignRail from './BrowserDesignRail.svelte';
 	import BrowserWorkspaceToolbar from './BrowserWorkspaceToolbar.svelte';
 	import BrowserWorkspaceNotice from './BrowserWorkspaceNotice.svelte';
+	import BrowserPhoneMenu from './BrowserPhoneMenu.svelte';
 	import {
 		ownsControl,
 		type BrowserEditor,
@@ -857,6 +859,8 @@
 	}
 
 	// ── Toolbar: nav buttons + editable address bar ──────────────────────
+	/** The phone's More sheet. */
+	let menuOpen = $state(false);
 	let addressDraft = $state<string | null>(null); // non-null while editing
 	let addressEl: HTMLInputElement | undefined = $state();
 
@@ -1136,6 +1140,72 @@
 
 </script>
 
+{#snippet backButton()}
+	<button
+		class="tool-btn"
+		onclick={() => sendCommand('back')}
+		disabled={!canNavigate}
+		aria-label="Go back"
+		title="Back"
+	>
+		<ArrowLeft size={15} strokeWidth={1.75} />
+	</button>
+{/snippet}
+{#snippet reloadButton()}
+	<button
+		class="tool-btn"
+		class:loading={loading}
+		onclick={() => sendCommand(loading ? 'stop' : 'reload')}
+		disabled={!canNavigate}
+		aria-label={loading ? 'Stop loading' : 'Reload page'}
+		title={loading ? 'Stop' : 'Reload'}
+	>
+		{#if loading}
+			<StopIcon size={14} strokeWidth={2} />
+		{:else}
+			<RotateCw size={14} strokeWidth={1.75} />
+		{/if}
+	</button>
+{/snippet}
+{#snippet addressBar()}
+	<form
+		class="address-bar"
+		role="presentation"
+		onsubmit={(e) => {
+			e.preventDefault();
+			commitAddress();
+		}}
+	>
+		{#if addressDraft !== null}
+			<input
+				bind:this={addressEl}
+				bind:value={addressDraft}
+				class="address-input"
+				type="text"
+				spellcheck="false"
+				autocomplete="off"
+				autocapitalize="off"
+				enterkeyhint="go"
+				inputmode="url"
+				aria-label="Page address"
+				onkeydown={(e) => {
+					if (e.key === 'Escape') { e.preventDefault(); cancelEditing(); }
+				}}
+			/>
+		{:else}
+			<button
+				type="button"
+				class="address-display"
+				onclick={startEditing}
+				title={canNavigate ? `${displayUrl} — click to edit` : displayUrl}
+			>
+				<span class="status-dot status-{status}" aria-hidden="true"></span>
+				<span class="address-text">{platform.isMobile ? compactUrl.replace(/^([^/]+)\/$/, '$1') : compactUrl}</span>
+			</button>
+		{/if}
+	</form>
+{/snippet}
+
 {#if open}
 	<aside
 		bind:this={panelEl}
@@ -1159,6 +1229,26 @@
 			</div>
 		{/if}
 
+		{#if platform.isMobile}
+		<!-- One bar: tabs and everything less used are in More. -->
+		<header class="panel-header phone-bar">
+			{@render backButton()}
+			{@render reloadButton()}
+			{@render addressBar()}
+			<button class="tool-btn phone-more" aria-label={designChanges.length && !inspectMode ? `More, ${designChanges.length} design ${designChanges.length === 1 ? 'change' : 'changes'} waiting` : 'More'}
+				aria-haspopup="dialog" aria-expanded={menuOpen} onclick={() => (menuOpen = true)}>
+				{#if copyNotice}<Check size={20} strokeWidth={1.75} />{:else}<Ellipsis size={20} strokeWidth={1.75} />{/if}
+				{#if designChanges.length && !inspectMode}<span class="more-dot" aria-hidden="true"></span>{/if}
+			</button>
+			{#if !embedded}<button class="tool-btn" onclick={close} aria-label="Close browser panel"><X size={20} /></button>{/if}
+			{@render panelActions?.()}
+			<span class="copy-status" role="status">{copyNotice}</span>
+		</header>
+		<BrowserPhoneMenu open={menuOpen} {workspace} {viewerId} connected={streamOpen} starting={submitting} {canNavigate}
+			pageReady={isLive && frameMatchesWorkspace} {inspectMode} designCount={designChanges.length} {externalHref}
+			onCommand={workspaceCommand} onForward={() => sendCommand('forward')} onCopy={copyToClipboard} onDesign={toggleInspect}
+			onClose={() => (menuOpen = false)} />
+		{:else}
 		<div class="tab-row">
 			<BrowserWorkspaceToolbar mode="tabs" starting={submitting} {workspace} {viewerId} connected={streamOpen} onCommand={workspaceCommand} />
 			{#if !embedded}<div class="window-actions">
@@ -1171,15 +1261,7 @@
 		</div>
 		<header class="panel-header">
 			<div class="nav-buttons">
-				<button
-					class="tool-btn"
-					onclick={() => sendCommand('back')}
-					disabled={!canNavigate}
-					aria-label="Go back"
-					title="Back"
-				>
-					<ArrowLeft size={15} strokeWidth={1.75} />
-				</button>
+				{@render backButton()}
 				<button
 					class="tool-btn nav-forward"
 					onclick={() => sendCommand('forward')}
@@ -1189,58 +1271,10 @@
 				>
 					<ArrowRight size={15} strokeWidth={1.75} />
 				</button>
-				<button
-					class="tool-btn"
-					class:loading={loading}
-					onclick={() => sendCommand(loading ? 'stop' : 'reload')}
-					disabled={!canNavigate}
-					aria-label={loading ? 'Stop loading' : 'Reload page'}
-					title={loading ? 'Stop' : 'Reload'}
-				>
-					{#if loading}
-						<StopIcon size={14} strokeWidth={2} />
-					{:else}
-						<RotateCw size={14} strokeWidth={1.75} />
-					{/if}
-				</button>
+				{@render reloadButton()}
 			</div>
 
-			<form
-				class="address-bar"
-				role="presentation"
-				onsubmit={(e) => {
-					e.preventDefault();
-					commitAddress();
-				}}
-			>
-				{#if addressDraft !== null}
-					<input
-						bind:this={addressEl}
-						bind:value={addressDraft}
-						class="address-input"
-						type="text"
-						spellcheck="false"
-						autocomplete="off"
-						autocapitalize="off"
-						enterkeyhint="go"
-						inputmode="url"
-						aria-label="Page address"
-						onkeydown={(e) => {
-							if (e.key === 'Escape') { e.preventDefault(); cancelEditing(); }
-						}}
-					/>
-				{:else}
-					<button
-						type="button"
-						class="address-display"
-						onclick={startEditing}
-						title={canNavigate ? `${displayUrl} — click to edit` : displayUrl}
-					>
-						<span class="status-dot status-{status}" aria-hidden="true"></span>
-						<span class="address-text">{compactUrl}</span>
-					</button>
-				{/if}
-			</form>
+			{@render addressBar()}
 
 			<BrowserWorkspaceToolbar mode="controls" {workspace} {viewerId} connected={streamOpen} onCommand={workspaceCommand} />
 			<div class="header-actions">
@@ -1282,6 +1316,7 @@
 
 			</div>
 		</header>
+		{/if}
 
 		<div class="stage" class:split={inspectMode && designLayout === 'side'} bind:clientWidth={stageWidth}>
 		<div class="panel-body" bind:this={panelBodyEl}>
@@ -1328,7 +1363,7 @@
 					{#if status === 'connecting'}
 						<Loader2 class="spin" size={26} strokeWidth={1.5} />
 						<p class="empty-title">Connecting to the live view</p>
-						<p class="empty-copy">Connecting to this session’s browser…</p>
+						<p class="empty-copy">Connecting to this {platform.isMobile ? 'chat' : 'session'}’s browser…</p>
 					{:else if status === 'live'}
 						<!-- Attached and healthy, but the page hasn't painted a frame
 						     yet (background tab / nothing to draw). Not an error. -->
@@ -1341,13 +1376,13 @@
 						<Globe size={26} strokeWidth={1.5} />
 						<p class="empty-title">No page open yet</p>
 						<p class="empty-copy">
-							Enter an address above and press Enter to start browsing.
+							{platform.isMobile ? 'Enter an address above to start browsing.' : 'Enter an address above and press Enter to start browsing.'}
 						</p>
 					{:else if status === 'browser_off'}
 						<MonitorOff size={26} strokeWidth={1.5} />
 						<p class="empty-title">Browser isn't running</p>
 						<p class="empty-copy">
-							Enter an address above to start this session’s browser.
+							Enter an address above to start this {platform.isMobile ? 'chat' : 'session'}’s browser.
 						</p>
 					{:else}
 						<PlugZap size={26} strokeWidth={1.5} />
@@ -1384,7 +1419,8 @@
 		{/if}
 		</div>
 
-		{#if !inspectMode}
+		<!-- The phone gives the line to the page; its More sheet says who has control. -->
+		{#if !inspectMode && (!platform.isMobile || (hasFrame && !canInteract))}
 			<footer class="panel-note">
 				<MousePointer2 size={12} strokeWidth={1.5} />
 				<span

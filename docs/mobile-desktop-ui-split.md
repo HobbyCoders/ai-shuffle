@@ -93,7 +93,10 @@ At phone widths the Git trigger keeps a short label: the desktop label (or the
 ellipsis to leave room for the chat title. The dimmer detail drops; the
 accessible name and the opened panel still expose the full status.
 Mobile header and Git-sheet actions use matching 44px touch targets; both halves
-of a split action share the same height. Vault opens from a 44px shield
+of a split action share the same height. The phone app draws the Git panel in
+the shared `PhoneSheet`; the panel's contents, locks and guards are one snippet
+for both shells. Its browser panel has one bar (Back, Reload, address, More,
+Close); tabs, control, Design and size live in `BrowserPhoneMenu`. Vault opens from a 44px shield
 icon in the phone header as a bottom sheet (an anchored panel on desktop), with
 one scrolling body below a fixed close/header row. Connection details wrap within the card and
 saved host-key fingerprints remain available through a disclosure. Mobile fields

@@ -848,11 +848,11 @@
 			{:else}
 				{#if pinnedNotes.length > 0}
 					<ListGroupLabel compact label="Pinned" />
-					{#each pinnedNotes as note (note.id)}{@render noteItem(note)}{/each}
+					<div class="list-group">{#each pinnedNotes as note (note.id)}{@render noteItem(note)}{/each}</div>
 				{/if}
 				{#if recentNotes.length > 0}
 					<ListGroupLabel compact label={pinnedNotes.length ? 'Recent' : 'All notes'} />
-					{#each recentNotes as note (note.id)}{@render noteItem(note)}{/each}
+					<div class="list-group">{#each recentNotes as note (note.id)}{@render noteItem(note)}{/each}</div>
 				{/if}
 			{/if}
 		</ViewPanel>

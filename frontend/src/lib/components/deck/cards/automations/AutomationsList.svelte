@@ -43,6 +43,7 @@
   {#if !searchQuery}<button class="st-btn primary" onclick={onOpenCreate}><Plus size={14} />New automation</button>{/if}
  </EmptyDetail>
 {:else}
+ <div class="list-group">
  {#each filteredAutomations() as automation (automation.id)}
   {@const state = automation.status === 'paused' ? 'Paused' : !automation.is_enabled ? 'Disabled' : automation.status === 'running' ? 'Running' : automation.status === 'error' ? 'Error' : 'Enabled'}
   {@const tone = state === 'Paused' ? 'warn' : state === 'Disabled' ? 'off' : state === 'Error' ? 'err' : 'ok'}
@@ -56,6 +57,7 @@
   </ListItem>
   {#if automation.last_error}<p class="px-3 pb-2 text-xs text-muted-foreground" role="status">{automation.last_error}</p>{/if}
  {/each}
+ </div>
 {/if}
 <style>
  .automation-state { display: inline-flex; align-items: center; justify-content: center; width: 10px; }

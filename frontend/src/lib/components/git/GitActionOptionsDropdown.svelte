@@ -1,3 +1,7 @@
+<script lang="ts" module>
+	export const editorTitles = { commit: 'Commit changes', push: 'Push to remote', pull: 'Pull changes', pr: 'Create a pull request', shipit: 'Ship It' };
+</script>
+
 <script lang="ts">
 	/** In-panel Git action editor. One parent owns scrolling and dismissal.
 	 * Saved preferences persist; message/force/PR overrides reset on mount.
@@ -36,6 +40,8 @@
 		submitBlocked?: string | null;
 		/** Why "Commit + push + PR" will stop after the push (a PR is only last known). */
 		prPendingNote?: string | null;
+		/** The surface around the editor (the phone's sheet) already shows its title and Back. */
+		titled?: boolean;
 		onClose: () => void;
 		onCommit?: (o: CommitOptions) => void;
 		onPush?: (o: PushOptions) => void;
@@ -58,6 +64,7 @@
 		busy = false,
 		submitBlocked = null,
 		prPendingNote = null,
+		titled = false,
 		onClose,
 		onCommit,
 		onPush,
@@ -97,7 +104,6 @@
 	});
 
 	let panelRef = $state<HTMLElement | null>(null);
-	const titles = { commit: 'Commit changes', push: 'Push to remote', pull: 'Pull changes', pr: 'Create a pull request', shipit: 'Ship It' };
 	const descriptions = {
 		commit: 'Review your message and choose what happens after committing.',
 		push: 'Send this branch’s commits to its remote.',
@@ -111,8 +117,9 @@
 		window.addEventListener('keydown', onKeydown);
 		// Editors without a text field focus Back; the chevron that opened them is gone.
 		// The optional generation-model picker leads every AI editor, so it never takes initial focus.
-		const field = Array.from(panelRef?.querySelectorAll<HTMLElement>('textarea, input, select') ?? []).find((el) => !el.closest('.generation-model'));
-		(field ?? panelRef?.querySelector<HTMLElement>('.opt-back'))?.focus({ preventScroll: true });
+		// The phone's sheet starts on Back too, so its keyboard does not cover the choices.
+		const field = titled ? null : Array.from(panelRef?.querySelectorAll<HTMLElement>('textarea, input, select') ?? []).find((el) => !el.closest('.generation-model'));
+		(field ?? panelRef?.querySelector<HTMLElement>('.opt-back') ?? panelRef?.closest('[role="dialog"]')?.querySelector<HTMLElement>('.phone-sheet-btn.back'))?.focus({ preventScroll: true });
 		return () => window.removeEventListener('keydown', onKeydown);
 	});
 	function onKeydown(e: KeyboardEvent) {
@@ -214,7 +221,7 @@
 		{#if isWorktreeMode}
 			<span class="opt-toggle-label">
 				Delete worktree after merge
-				<span class="opt-hint">Stops any session still running in it</span>
+				<span class="opt-hint">Stops any {titled ? 'chat' : 'session'} still running in it</span>
 			</span>
 		{:else}
 			<span class="opt-toggle-label">Delete branch after merge</span>
@@ -225,8 +232,8 @@
 
 <section class="options-dropdown" {id} bind:this={panelRef} aria-label="{action} options">
 	<div class="opt-heading">
-		<button type="button" class="opt-back" onclick={onClose} aria-label="Back to Git actions"><ChevronLeft size={16} /> Back</button>
-		<div><h3>{titles[action]}</h3><p>{descriptions[action]}</p></div>
+		{#if !titled}<button type="button" class="opt-back" onclick={onClose} aria-label="Back to Git actions"><ChevronLeft size={16} /> Back</button>{/if}
+		<div>{#if !titled}<h3>{editorTitles[action]}</h3>{/if}<p>{descriptions[action]}</p></div>
 	</div>
 	{#if busy}<p class="opt-blocked" role="status">This action is currently unavailable. Return to Git to check its status.</p>
 	{:else if submitBlocked}<p class="opt-blocked" role="status">{submitBlocked}</p>{/if}
