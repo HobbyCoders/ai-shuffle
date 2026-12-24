@@ -38,6 +38,35 @@ async def stored_native_group(account, kind):
     return getattr(settings, kind, None) if kind in NATIVE_GROUPS else None
 
 
+# Which option values name a local file, at any depth. tools/providers/fal-generic.ts
+# reads local files by this same rule: change both together, or a chat could
+# read files outside its uploads.
+_FILE_KEY = re.compile(r"(?:.*_)?(?:ur[li]s?|images?|audios?|videos?|files?|masks?|mesh|meshes|frames?|keyframes?"
+                       r"|image_source)", re.I | re.S)
+_NAME_OR_PATH_KEY = re.compile(r"(?:.*_)?(?:paths?|checkpoint|control_method_url)", re.I | re.S)
+_EXPLICIT_PATH = re.compile(r"file:|[/\\~]|\.\.?[/\\]|[a-z]:[/\\]", re.I)
+_REMOTE_VALUE = re.compile(r"data:|(?!file:)[a-z][a-z0-9+.-]+://", re.I | re.A)
+
+
+def _chat_media(value, key=""):
+    """Chat options with each local file checked against chat uploads and made
+    absolute: the Node worker runs elsewhere, and must read the file checked here."""
+    if isinstance(value, dict):
+        return {name: _chat_media(item, name) for name, item in value.items()}
+    if isinstance(value, list):
+        return [_chat_media(item, key) for item in value]
+    if not isinstance(value, str) or not value or _REMOTE_VALUE.match(value):
+        return value
+    if not (_EXPLICIT_PATH.match(value) if _NAME_OR_PATH_KEY.fullmatch(key) else _FILE_KEY.fullmatch(key)):
+        return value
+    from app.core.config import settings
+    from app.core.session_modes import chat_mode_read_permitted
+    # A file: URL decodes to another path than the one the fence would see.
+    if value.lower().startswith("file:") or not chat_mode_read_permitted("Read", {"file_path": value}):
+        raise ValueError("Chat generation may read local media only from chat uploads.")
+    return str((settings.effective_workspace_dir / value.strip()).resolve())
+
+
 class Sources:
     def __init__(self, worker, context: RunContext, *, local_only=False, serve_peer=False):
         self.node = worker
@@ -298,12 +327,7 @@ class Sources:
                 raise ValueError("The model's declared options are unavailable.")
             values = schema.validate_options(options, prompt)
             if self.context.chat_mode:
-                from app.core.session_modes import chat_mode_read_permitted
-                for key, value in values.items():
-                    if (isinstance(value, str) and any(hint in key for hint in ("image", "file", "audio", "video"))
-                            and value and not value.startswith(("https://", "http://", "data:"))
-                            and not chat_mode_read_permitted("Read", {"file_path": value})):
-                        raise ValueError("Chat generation may read local media only from chat uploads.")
+                values = _chat_media(values)
             values.pop(schema.primary_text_field)
             # Prepared prices admit runs (cap, confirmation, the peer's
             # price-equality check), so they come from fal's current rate.

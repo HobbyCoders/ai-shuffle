@@ -475,6 +475,15 @@ of an uncertain paid submission. Native media and fal outputs are returned as
 session-owned artifacts, not peer-local paths. Chat generation cannot read
 local media outside chat uploads.
 
+A fal option that takes a file or URL (`image_url`, `image_urls`, `mask_url`,
+`mesh_url`, ...) also takes a local path or `file://` URL, at any depth in the
+options. Chat calls name the plain path of an upload, not a `file://` URL. Up
+to 10 MB of files per run travel inside the request; the rest are uploaded to
+fal first. A named file that does not exist is refused before anything is
+submitted. A run returns the model's product first and its other files after
+it: a 3D run returns the GLB before other formats, never a thumbnail in its
+place.
+
 ## Current limits of this backend draft
 
 Only verified subscription combinations from the native capability table and
