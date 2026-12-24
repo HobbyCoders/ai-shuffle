@@ -33,6 +33,14 @@ describe('the tool a waiting message is told about', () => {
 		expect(runningToolName([call(), row({ type: 'subagent', agentStatus: 'running' })])).toBeNull();
 	});
 
+	it('names the call a code-mode cell is making, but not one batched beside the cell', () => {
+		const cell = call({ toolName: 'run_python', toolInput: { code: 'x' }, partialToolInput: '{"code":"x"}' });
+		expect(runningToolName([cell, call()])).toBe('Bash');
+		expect(runningToolName([cell, call({ partialToolInput: '{"command":"ls"}' })])).toBeNull();
+		expect(runningToolName([cell, call({ toolInput: {} })])).toBeNull();
+		expect(runningToolName([cell, call(), call()])).toBeNull();
+	});
+
 	it('does not name a call that is still being written', () => {
 		expect(runningToolName([call({ toolInput: undefined, partialToolInput: '{"comm' })])).toBeNull();
 	});
