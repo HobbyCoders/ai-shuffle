@@ -84,9 +84,11 @@ def _new_branch_lock(project_v2_id: str | None, branch: str | None) -> threading
 
 
 def _record_checkout_state(
-    project_v2_id: str, path: str, branch: Optional[str]
+    project_v2_id: str, path: str, branch: Optional[str], *, known_clean: bool = False,
 ) -> None:
     """Stamp ``head_sha``/``dirty`` onto a checkout row.
+
+    ``known_clean`` skips the status for a checkout the op itself just created.
 
     The ONLY git subprocesses added for git-state live here, called from
     ``ensure_worktree`` and ``refresh_status``. Spawn, heartbeat, and git-state
@@ -105,8 +107,11 @@ def _record_checkout_state(
         rev = git_service._run_git(path, ["rev-parse", "HEAD"], timeout=10)
         head_sha = rev.stdout.strip() if rev.returncode == 0 else None
 
-        st = git_service._run_git(path, ["status", "--porcelain"], timeout=15)
-        dirty = bool(st.stdout.strip()) if st.returncode == 0 else None
+        if known_clean:
+            dirty = False
+        else:
+            st = git_service._run_git(path, ["status", "--porcelain"], timeout=15)
+            dirty = bool(st.stdout.strip()) if st.returncode == 0 else None
 
         if head_sha is None and dirty is None:
             return
@@ -154,6 +159,7 @@ def execute_ensure_worktree(op_row: Dict[str, Any]) -> Dict[str, Any]:
         )
 
     checkout_manager.require_worktree_project(project)
+    created: Dict[str, bool] = {}
     if params.get("create_new_branch"):
         # A "new" branch must really be new (#1528), exactly like local intake:
         # minting a name that already exists here would bind this session to
@@ -176,6 +182,7 @@ def execute_ensure_worktree(op_row: Dict[str, Any]) -> Dict[str, Any]:
                 base_branch=params.get("base_branch"),
                 create_new_branch=True,
                 raise_add_errors=True,
+                created=created,
             )
     else:
         path = checkout_manager.ensure_checkout(
@@ -184,6 +191,7 @@ def execute_ensure_worktree(op_row: Dict[str, Any]) -> Dict[str, Any]:
             base_branch=params.get("base_branch"),
             create_new_branch=False,
             raise_add_errors=True,
+            created=created,
         )
     if not path:
         # Actual worktree-add failures raise WorktreeAddError from ensure_checkout;
@@ -193,7 +201,7 @@ def execute_ensure_worktree(op_row: Dict[str, Any]) -> Dict[str, Any]:
             f"(no base checkout here, or the branch exists neither locally nor "
             f"on origin)."
         )
-    _record_checkout_state(project_v2_id, path, branch)
+    _record_checkout_state(project_v2_id, path, branch, known_clean=created.get("clean", False))
     return {"path": path, "branch": branch}
 
 

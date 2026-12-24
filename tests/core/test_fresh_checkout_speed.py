@@ -133,3 +133,34 @@ def test_every_new_branch_checkout_is_settled(project, base_checkout, workspace_
         project, branch="feat/settled", runner_id=RUNNER, create_new_branch=True)
     _finish_background_work()
     assert _racy_entries(type(base_checkout)(path)) == 0
+
+
+@pytest.mark.parametrize("hook, statuses", [(None, 0), ("echo changed >> README.md", 1)])
+def test_op_records_a_checkout_it_created_without_a_status(
+    project, base_checkout, workspace_root, monkeypatch, hook, statuses,
+):
+    from app.core import git_ops_runner
+    from app.db import checkouts as checkouts_db, git_ops as git_ops_db
+
+    if hook:
+        script = base_checkout / ".git" / "hooks" / "post-checkout"
+        script.write_text(f"#!/bin/sh\n{hook}\n")
+        script.chmod(0o755)
+    monkeypatch.setattr(type(checkout_manager.settings), "effective_instance_id", property(lambda _: RUNNER))
+    op = git_ops_db.insert_op(RUNNER, "ensure_worktree", project_v2_id=project["id"], params={
+        "branch": "feat/recorded", "create_new_branch": True, "session_id": "s1"})
+    commands, run = [], git_service._run_git
+    monkeypatch.setattr(git_service, "_run_git",
+                        lambda cwd, args, **kw: commands.append(args) or run(cwd, args, **kw))
+
+    result = git_ops_runner.execute_ensure_worktree(git_ops_db.claim_op(op["id"], RUNNER))
+
+    assert sum(args[0] == "status" for args in commands) == statuses
+    row = checkouts_db.get_checkout(project["id"], RUNNER, branch="feat/recorded")
+    assert row["head_sha"] == _git(result["path"], "rev-parse", "HEAD").strip()
+    assert row["dirty"] is bool(hook)
+
+    # Resolved again, it is an ordinary checkout that may hold work.
+    (type(base_checkout)(result["path"]) / "README.md").write_text("edited\n")
+    git_ops_runner.execute_ensure_worktree(op | {"params": op["params"] | {"create_new_branch": False}})
+    assert checkouts_db.get_checkout(project["id"], RUNNER, branch="feat/recorded")["dirty"] is True

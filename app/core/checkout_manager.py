@@ -941,6 +941,7 @@ def _ensure_branch_checkout(
     base_branch: Optional[str] = None,
     create_new_branch: bool = False,
     provision_runtime: bool = True,
+    created: Optional[Dict[str, bool]] = None,
 ) -> Optional[str]:
     """Resolve a branch checkout; workers can opt out of shared runtime links."""
     # A branch checkout requires a materialized base checkout to `git worktree add`
@@ -1058,6 +1059,12 @@ def _ensure_branch_checkout(
         fresh_index.close()
         raise
     _run_after_creation(dest_str, fresh_index)
+    if created is not None:
+        # Git wrote every tracked file from the commit; only a hook could have
+        # changed one since.
+        hook = git_service._run_git(
+            dest_str, ["rev-parse", "--git-path", "hooks/post-checkout"], timeout=10)
+        created["clean"] = hook.returncode == 0 and not (Path(dest_str) / hook.stdout.strip()).exists()
     logger.info(
         "checkout_manager: materialized branch checkout for project %s "
         "(branch %r) at %s",
@@ -1992,6 +1999,7 @@ def ensure_checkout(
     create_new_branch: bool = False,
     provision_runtime: bool = True,
     raise_add_errors: bool = False,
+    created: Optional[Dict[str, bool]] = None,
 ) -> Optional[str]:
     """Lazily materialize (or resolve) a checkout for a project_v2 on this runner.
 
@@ -2010,6 +2018,8 @@ def ensure_checkout(
             from the base checkout. Coding workers need independent runtimes.
         raise_add_errors: opt session setup into WorktreeAddError with Git's
             diagnostic when an attempted checkout fails. Defaults to False.
+        created: filled in only when this call created the branch checkout:
+            ``clean`` is True when its files are known to match its commit.
 
     Returns the absolute checkout path, or ``None`` when it is not materializable
     on this device or Git refuses the checkout. Detailed add errors are raised
@@ -2035,6 +2045,7 @@ def ensure_checkout(
             base_branch=base_branch,
             create_new_branch=create_new_branch,
             provision_runtime=provision_runtime,
+            created=created,
         )
     except WorktreeAddError as e:
         if raise_add_errors:
