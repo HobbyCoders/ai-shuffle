@@ -16,10 +16,10 @@
  *   Response: {"id":"<uuid>","result":{...}}
  *   Error:    {"id":"<uuid>","error":"<message>"}
  *
- * A request with "mode":"submit" ends as soon as fal.ai accepts the job. Its
- * result is {"submitted":{endpoint,request_id,target}},
- * {"submit_unknown":true,"error":"..."} or {"result":{...}} when the tool
- * refused first. falJobStatus and falJobResult then follow the job.
+ * A request with "mode":"submit" ends as soon as fal.ai accepts the job, and
+ * submits nothing after its "deadline" (epoch ms). Its result is
+ * {"submitted":{endpoint,request_id,target}}, {"submit_unknown":true,"error":"..."}
+ * or {"result":{...}} when the tool refused first. falJobStatus and falJobResult then follow the job.
  */
 
 import { createInterface } from 'readline';
@@ -84,7 +84,7 @@ async function handleRequest(line: string): Promise<void> {
     }
 
     const run = () => toolFn(request.args || {});
-    const result = request.mode === 'submit' ? await submitOnly(run) : await run();
+    const result = request.mode === 'submit' ? await submitOnly(run, request.deadline) : await run();
     sendResponse({ id, result });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

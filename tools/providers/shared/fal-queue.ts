@@ -32,6 +32,8 @@ interface SubmitCall {
   submission?: FalSubmission;
   /** Set when fal may have accepted the job but gave no request ID. */
   unknown?: string;
+  /** Epoch ms after which nothing may be sent: the app has stopped listening. */
+  deadline: number;
 }
 
 /** What a submit-mode call ended with; `result` is the handler's refusal. */
@@ -63,9 +65,11 @@ function errorCode(error: any): string {
 async function submit(call: SubmitCall, endpoint: string, input: Record<string, any>, target: FalTarget): Promise<never> {
   if (call.submission || call.unknown) throw new SubmitEnded('One call submits one job.');
   let sent = false;
+  const left = () => Math.max(0, Math.floor(call.deadline - Date.now()));
   const client = createFalClient({
     credentials: process.env.FAL_KEY,
     fetch: async (url: any, init?: any) => {
+      if (!left()) throw new Error('Preparing this job took too long; nothing was submitted.');
       let response: Response;
       try {
         response = await fetch(url, init);
@@ -83,7 +87,7 @@ async function submit(call: SubmitCall, endpoint: string, input: Record<string, 
   try {
     const queued = await client.queue.submit(endpoint, {
       input,
-      abortSignal: AbortSignal.timeout(SUBMIT_TIMEOUT_MS),
+      abortSignal: AbortSignal.timeout(Math.min(SUBMIT_TIMEOUT_MS, left())),
     } as any);
     if (typeof queued?.request_id === 'string' && queued.request_id) {
       call.submission = { endpoint, request_id: queued.request_id, target };
@@ -110,8 +114,8 @@ export async function runFal(endpoint: string, input: Record<string, any>, targe
  * Run a tool handler up to its submission. Handlers turn every exception into
  * an error result, so the outcome is read from the call, not from what they return.
  */
-export async function submitOnly(handler: () => Promise<any>): Promise<SubmitOutcome> {
-  const call: SubmitCall = {};
+export async function submitOnly(handler: () => Promise<any>, deadline: number): Promise<SubmitOutcome> {
+  const call: SubmitCall = { deadline };
   let result: any;
   try {
     result = await submitCall.run(call, handler);

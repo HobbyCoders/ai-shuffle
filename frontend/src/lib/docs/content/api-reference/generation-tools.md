@@ -586,7 +586,9 @@ is never submitted twice.
 - Trouble reaching fal, a missing key or a failed download is retried. If a
   finished file cannot be saved, the job stays `submitted` and `message` gives
   fal's own link to it. Only fal's own answer that the job failed makes it
-  `failed`. After 48 hours without an end, or an hour of failed downloads, the app
+  `failed`. A finished job whose result holds no file the app recognises also
+  stays `submitted`, with its request ID, fal's links and the names of the
+  result's fields. After 48 hours without an end, or an hour of failed downloads, the app
   stops looking on its own; `getGeneration` looks again.
 - If no confirmation came back while submitting, the result says it is not known
   whether the job runs. Look at your requests on fal.ai before trying again.
@@ -598,8 +600,11 @@ is never submitted twice.
   the result points to the saved file.
 
 For a fal account on another worker, that worker runs and stores the job and this
-one collects it (`generation_jobs: 1` in its presence). A worker on an older
-version is waited for as before, at most 5 minutes. If a chat moves to another
-worker, a job started before the move is handed over when it ends, and
-`getGeneration` there finds it from then on. If a chat is deleted, its open jobs
+one collects it (`generation_jobs: 1` in its presence). Through a worker on an
+older version, video and 3D are refused before anything is priced or submitted,
+and the error names the worker to update; images and audio are waited for as
+before, at most 5 minutes. If a chat moves to another worker, a job started
+before the move is handed over when it ends, and `getGeneration` there finds it
+from then on. A worker that is offline then gets it when it returns, for up to 48
+hours. If a chat is deleted, its open jobs
 are still saved to disk.

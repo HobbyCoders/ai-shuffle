@@ -5,6 +5,7 @@ Node process (which talks to fal) is a fake, one that counts submissions.
 """
 import asyncio
 import json
+import threading
 import time
 from dataclasses import replace
 from types import SimpleNamespace
@@ -211,6 +212,67 @@ async def test_a_call_cut_off_before_it_answered_is_not_paid_for_twice(fal):
     assert (await ask())["status"] == "completed" and len(fal.submitted) == 2
 
 
+async def test_a_wake_about_an_unknown_job_does_not_let_the_rerun_turn_buy_it_again(fal):
+    fal.on_submit = {"submit_unknown": True, "error": "timed out"}
+    row = await jobs._new_row("imageTo3D", PICK, "a robot", OWNER, raw=True)  # its call is cut off while submitting
+    await jobs._submit(row, lambda: fal.submit("imageTo3D", {}, 1))
+    await until(wakes)
+    assert store.get(row["id"])["told"] is False, "the wake waits behind the turn that is run again"
+    again = await jobs.cut_off(PICK, "a robot", OWNER)
+    assert again["status"] == "failed" and "not known whether it is running or charged" in again["error"]
+    assert await jobs.cut_off(PICK, "a robot", OWNER) is None, "now the chat knows"
+
+
+@pytest.mark.parametrize("asked_by", ["call", "getGeneration"])
+async def test_a_call_cancelled_while_it_marks_its_answer_leaves_the_end_to_the_wake(fal, monkeypatch, asked_by):
+    marked, go, show = asyncio.Event(), threading.Event(), store.show
+    loop = asyncio.get_running_loop()
+
+    def slow(job_id):
+        before = show(job_id)
+        loop.call_soon_threadsafe(marked.set)
+        go.wait(5)
+        return before
+
+    if asked_by == "call":
+        fal.fast = True
+        monkeypatch.setattr(store, "show", slow)
+        call = asyncio.create_task(start(fal, wait=30))
+    else:
+        job_id = (await start(fal))["job"]["job_id"]
+        store.update(job_id, told=False)
+        monkeypatch.setattr(store, "show", slow)
+        fal.finish()
+        call = asyncio.create_task(jobs.fetch(OWNER, job_id))
+    await marked.wait()
+    call.cancel()
+    await asyncio.sleep(0.02)
+    go.set()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    assert len(await until(wakes)) == 1
+    row = store.for_session(SID)[0]
+    assert row["status"] == "completed" and row["delivered"] and not row["told"], "delivered by the wake, answered by nobody"
+
+
+async def test_a_request_id_that_arrives_late_reopens_its_settled_row(fal):
+    """Another start of the app settled the row while fal was still answering."""
+    row = await jobs._new_row("imageTo3D", PICK, "a robot", OWNER, raw=True)
+
+    async def submission():
+        await jobs._settle(row["id"], "unknown", error="the app stopped while the job was being sent")
+        await until(lambda: store.get(row["id"])["delivered"])
+        store.update(row["id"], told=True)
+        return await fal.submit("imageTo3D", {}, 1)
+
+    await jobs._submit(row, submission)
+    now = store.get(row["id"])
+    assert (now["status"], now["request_id"], now["delivered"], now["told"]) == ("running", "req-1", False, False)
+    assert now["finished_at"] is None and now["error"] is None
+    fal.finish()
+    await until(lambda: any("is done and saved" in w["prompt"] for w in wakes()))
+
+
 async def test_stop_keeps_the_file_and_leaves_the_chat_alone(fal, monkeypatch):
     note = AsyncMock()
     monkeypatch.setattr(wakeup_service, "announce_note", note)
@@ -245,6 +307,35 @@ async def test_only_fals_own_verdict_fails_a_job(fal):
     assert row["error"] == "The image has no object."
     shown = await jobs.fetch(OWNER, job_id)
     assert shown["status"] == "failed" and "no object" in shown["error"]
+
+
+async def test_a_result_without_a_known_file_is_not_called_a_failure(fal):
+    fal.answers = [{"ok": True, "output": {"success": False, "error": "Model ran successfully but no output could be extracted.",
+                                           "raw_keys": ["mystery", "seed"], "source_urls": [LINK]}}]
+    job_id = (await start(fal))["job"]["job_id"]
+    fal.finish()
+    row = await until(lambda: (r := store.get(job_id))["status"] == "gave_up" and r)
+    said = jobs.message(row)
+    assert all(fact in said for fact in ("req-1", LINK, "mystery, seed", "fal.ai finished it", "Do not submit it again"))
+    assert "failed" not in said and jobs.output_of(row)["status"] == "submitted"
+    assert (await jobs.fetch(OWNER, job_id))["status"] == "completed", "a later version of the app may read it"
+
+
+async def test_a_database_outage_does_not_end_the_collector(fal, monkeypatch):
+    job_id = (await start(fal))["job"]["job_id"]
+    broken = {"get": store.get, "update": store.update}
+
+    def down(*args, **kw):
+        raise ConnectionError("the database is restarting")
+
+    for name in broken:
+        monkeypatch.setattr(store, name, down)
+    fal.finish()
+    await asyncio.sleep(0.1)
+    assert job_id in jobs._following
+    for name, real in broken.items():
+        monkeypatch.setattr(store, name, real)
+    await until(lambda: store.get(job_id)["status"] == "completed")
 
 
 async def test_a_missing_key_waits_and_a_given_up_job_can_still_be_fetched(fal, monkeypatch):
@@ -377,7 +468,173 @@ async def test_the_holding_worker_answers_only_the_worker_and_chat_it_ran_for(fa
     assert wakes() == [], "that worker tells its own chat"
 
 
+# ---- A chat that moves ----
+
+BASE = {"session_id": SID, "tool": "imageTo3D", "kind": "3d", "endpoint": MODEL, "created_at": 1.0}
+
+
+@pytest.fixture
+def moved(monkeypatch):
+    """Where the chat runs now, and what was handed to other workers."""
+    from app.core import session_handoff
+    from app.network import generation as peer
+
+    state = SimpleNamespace(owner=None, sent=[], offline=0)
+
+    async def deliver(owner, job):
+        if state.offline:
+            state.offline -= 1
+            raise ValueError("offline")
+        state.sent.append((owner, json.loads(json.dumps(job))))
+
+    real = asyncio.sleep
+    monkeypatch.setattr(jobs.asyncio, "sleep", lambda seconds: real(min(seconds, 0.001)))
+    monkeypatch.setattr(session_handoff, "_owner_now", lambda sid: state.owner)
+    monkeypatch.setattr(peer, "deliver", deliver)
+    return state
+
+
+async def test_a_job_follows_its_chat_without_paths_and_keeps_what_was_told(fal, tmp_path, moved):
+    source = str(tmp_path / "in.png")
+    pick = replace(PICK, options={"topology": "quad", "image_path": f"{source} sha256:ab", "reference_images": [f"{source} sha256:cd"]})
+    output = await jobs.run(fal, "imageTo3D", {}, candidate=pick, prompt="a robot", context=OWNER, raw=True, wait=0)
+    moved.owner = "worker-b"
+    fal.finish()
+    owner, job = await until(lambda: moved.sent and moved.sent[0])
+    assert owner == "worker-b" and job["told"] is True and job["result"]["output_url"].startswith("/api/v1/artifacts/")
+    assert job["spec"]["choice"]["options"] == {"topology": "quad"} and job["spec"]["choice"]["model"] == MODEL
+    assert str(tmp_path) not in json.dumps(job)
+    row = await until(lambda: (r := store.get(output["job"]["job_id"]))["delivered"] and r)
+    assert row["requested_by"] == "worker-b" and wakes() == []
+
+
+async def test_a_moved_job_whose_file_is_gone_names_no_path(fal, tmp_path, moved):
+    store.create({**BASE, "id": "gone", "instance_id": jobs._instance(), "status": "completed", "spec": {}, "finished_at": time.time(),
+                  "result": {"success": True, "file_path": str(tmp_path / "gone.glb"), "filename": "gone.glb", "model_url": LINK,
+                             "output_url": f"/api/files/by-path?path={tmp_path}/gone.glb"}})
+    moved.owner = "worker-b"
+    await jobs._deliver("gone")
+    result = moved.sent[0][1]["result"]
+    assert result["model_url"] == LINK and "no longer" in result["note"] and str(tmp_path) not in json.dumps(moved.sent)
+
+
+async def test_an_offline_destination_is_tried_past_eight_times_and_the_owner_read_again(fal, moved):
+    await start(fal)
+    moved.owner, moved.offline = "worker-b", 12
+    fal.finish()
+    await until(lambda: moved.offline == 2)
+    moved.owner = "worker-c"
+    await until(lambda: moved.sent)
+    assert [owner for owner, _ in moved.sent] == ["worker-c"] and wakes() == []
+
+
+async def test_a_chat_that_comes_back_is_told_here(fal, moved):
+    await start(fal)
+    moved.owner, moved.offline = "worker-b", 10 ** 6
+    fal.finish()
+    await until(lambda: moved.offline < 10 ** 6 - 3)
+    moved.owner = None
+    assert len(await until(wakes)) == 1 and moved.sent == []
+
+
+async def test_a_chat_that_moves_to_the_worker_that_ran_its_job_is_told_there(fal):
+    fal.fast = True
+    await start(fal, wait=5, raw=False, requested_by="worker-b", job_id="job-1")
+    await jobs.collected("job-1", SID, "worker-b")
+    sent = {**{key: store.get("job-1")[key] for key in jobs._MOVES}, "told": False}
+    await jobs.receive(sent, "worker-b")
+    assert "job-1" in (await until(wakes))[0]["prompt"]
+    await jobs.receive(sent, "worker-b")  # its first reply was lost
+    await asyncio.sleep(0.05)
+    assert len(wakes()) == 1
+    shown = await jobs.fetch(OWNER, "job-1")
+    assert shown["status"] == "completed" and shown["collected"] is False and len(fal.submitted) == 1
+
+
+async def test_what_another_worker_says_about_a_job_is_only_data(fal, tmp_path, moved, monkeypatch):
+    secret = tmp_path / "secret.txt"
+    secret.write_text("private")
+    copied = []
+    monkeypatch.setattr(Sources, "_artifact_result", staticmethod(lambda *args: copied.append(args)))
+    bad = {"success": True, "file_path": str(secret), "output_url": f"/api/files/by-path?path={secret}", "image_url": "javascript:x",
+           "video_url": "/api/v1/artifacts/../files/by-path?path=x", "model_url": LINK, "filename": f"{tmp_path}/m.glb", "surprise": str(secret),
+           "outputs": [{"url": f"/api/files/by-path?path={secret}", "file_path": str(secret), "filename": "m.glb"}]}
+    job = {**BASE, "id": "theirs", "status": "completed", "finished_at": time.time(), "result": bad, "delivered": True,
+           "spec": {"choice": {"options": {"image_path": str(secret)}}, "raw": True}}
+    await jobs.receive(job, "worker-b")
+    await until(wakes)
+    row = store.get("theirs")
+    clean = {"success": True, "model_url": LINK, "filename": "m.glb", "outputs": [{"url": None, "filename": "m.glb"}]}
+    assert row["result"] == clean and row["run_by"] == "worker-b"
+    assert str(tmp_path) not in json.dumps([row, wakes()], default=str)
+    # The same for a job that worker ran for this one, and when the job moves on.
+    store.create({**BASE, "id": "ran", "instance_id": jobs._instance(), "status": "running", "spec": {}, "run_by": "worker-b"})
+    monkeypatch.setattr("app.network.generation.collect", AsyncMock(return_value={"state": "completed", "result": bad}))
+    assert await jobs._look_at_peer(store.get("ran")) and store.get("ran")["result"] == clean
+    moved.owner = "worker-c"
+    await jobs._forward(store.get("theirs"))
+    assert moved.sent[0][1]["result"] == clean and copied == []
+
+
+async def test_a_job_is_taken_over_only_for_its_own_chat_and_worker(fal, moved):
+    job = {**BASE, "id": "mine", "status": "completed", "finished_at": time.time(), "spec": {}, "result": {"success": True}}
+    store.create({**job, "instance_id": jobs._instance(), "requested_by": "worker-b", "delivered": True})
+    for change, sender in (({"session_id": "other"}, "worker-b"), ({}, "worker-c"), ({"session_id": "nowhere", "id": "new"}, "worker-b"),
+                           ({"status": "running"}, "worker-b"), ({"kind": "/etc"}, "worker-b"), ({"result": "x"}, "worker-b")):
+        with pytest.raises(ValueError):
+            await jobs.receive({**job, **change}, sender)
+    moved.owner = "worker-d"
+    with pytest.raises(ValueError, match="not on this worker"):
+        await jobs.receive({**job, "id": "new"}, "worker-b")
+    assert store.get("new") is None and store.get("mine")["requested_by"] == "worker-b" and wakes() == []
+
+
+# ---- The wake that tells the chat ----
+
+@pytest.mark.parametrize("crash", ["before the turn exists", "before the row is gone"])
+async def test_a_crash_around_the_wakes_turn_neither_loses_nor_repeats_it(fal, monkeypatch, crash):
+    from app.core import turn_manager
+    from app.db import turns
+
+    monkeypatch.setattr(turn_manager, "_kick", lambda sid: None)
+    fal.fast = True
+    await start(fal)
+    wake = (await until(wakes))[0]
+    with monkeypatch.context() as patch:
+        dies = AsyncMock(side_effect=asyncio.CancelledError)
+        if crash.startswith("before the turn"):
+            patch.setattr(turn_manager, "submit_async", dies)
+        else:
+            patch.setattr(wakeups, "claim_wakeup", lambda wake_id: (_ for _ in ()).throw(asyncio.CancelledError()))
+        with pytest.raises(asyncio.CancelledError):
+            await wakeup_service._fire(wake)
+    assert [w["id"] for w in wakes()] == [wake["id"]], "the only notice is still there after a restart"
+    await wakeup_service._fire(wakes()[0])
+    queued = [t for t in turns.get_queued_turns(SID) if t["source"] == "wakeup"]
+    assert len(queued) == 1 and wakes() == []
+
+
 # ---- Time limits ----
+
+@pytest.mark.parametrize("stuck", ["drain", "answer"])
+async def test_one_limit_covers_sending_the_request_and_its_answer(stuck):
+    from app.mcp.node_worker import ANSWER_SECONDS, NodeWorker
+
+    worker, written = NodeWorker("worker.js"), []
+
+    async def drain():
+        if stuck == "drain":
+            await asyncio.sleep(30)
+
+    worker._started = True
+    worker._process = SimpleNamespace(returncode=None, stdin=SimpleNamespace(write=written.append, drain=drain))
+    before = time.time()
+    outcome = await asyncio.wait_for(worker.submit("imageTo3D", {}, 0.05), 5)
+    assert outcome["submit_unknown"] and worker._pending == {}
+    left = json.loads(written[0])["deadline"] / 1000 - before
+    assert abs(left - (0.05 - ANSWER_SECONDS)) < 1, "Node stops submitting before this side stops listening"
+
+
 
 def test_only_a_paid_tool_has_no_host_limit(monkeypatch):
     from types import SimpleNamespace

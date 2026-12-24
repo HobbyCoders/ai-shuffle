@@ -402,7 +402,7 @@ class Sources:
                   **{k: output[k] for k in ("model_url", "model_urls", "thumbnail_url") if output.get(k)}}
         if large:
             result["note"] = (f"Saved, but larger than the {ARTIFACT_BYTES // (1024 * 1024)} MB a chat file may have: {', '.join(large)}. "
-                              + ("It is at file_path." if with_paths else "Its link is fal's own and expires."))
+                              + ("It is at file_path." if with_paths else "Its link is fal's own and expires." if urls[0]["url"] else "It stays on the worker that made it."))
         return result
 
     async def run_fal(self, tool, args, candidate, prompt, context, *, raw=False):

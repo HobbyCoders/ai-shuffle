@@ -64,6 +64,34 @@ async def test_older_peer_is_refused_before_any_dispatch(network, version):
     assert "Update that worker" in entries[0].reason
 
 
+@pytest.mark.parametrize("kind, refused", [("video", True), ("3d", True), ("image", False), ("audio", False)])
+async def test_a_long_fal_job_is_refused_before_a_worker_that_would_lose_it(network, monkeypatch, kind, refused):
+    row, calls = network
+    row["device_name"] = "worker-a"
+    fal = replace(ENTRY, source="fal", account="fal-ai", kind=kind, model="fal-ai/x", verified=False)
+    monkeypatch.setattr(peer, "request", AsyncMock(return_value={"version": peer.WIRE_VERSION, "candidate": asdict(fal)}))
+    source = Sources(SimpleNamespace(), CONTEXT)
+    asked = AsyncMock(return_value=None)
+    monkeypatch.setattr(source, "catalog", AsyncMock(return_value=[fal]))
+    monkeypatch.setattr(source, "reserve", AsyncMock(return_value=True))
+    monkeypatch.setattr(source, "execute", AsyncMock(return_value={"success": True}))
+    monkeypatch.setattr("app.core.generation_jobs.cut_off", AsyncMock(return_value=None))
+
+    async def generate():
+        return await Resolver(source).generate(kind, {"prompt": "tree", "source": "fal", "model": fal.model},
+                                               replace(CONTEXT, spend_prompt=asked))
+
+    output = await generate()
+    if refused:
+        assert output["status"] == "refused" and "update AI Shuffle on worker-a" in output["error"]
+        assert "Nothing was submitted" in output["error"]
+        for step in (peer.request, asked, source.reserve, source.execute):
+            step.assert_not_awaited()
+        row["capabilities"]["generation_jobs"] = 1
+        output = await generate()
+    assert output["status"] == "completed"
+
+
 async def test_older_protocol_request_is_refused_on_receiver():
     with pytest.raises(ValueError, match="Update that worker"):
         await peer.handle({"version": 0, "operation": "execute"}, "peer-worker")

@@ -1060,7 +1060,7 @@ def enqueue_turn(
             source == "watch"
             or (payload or {}).get("compact_first")
             or (source == "wakeup" and str(command_id).startswith("prwatch-"))
-            or (source == "wakeup" and str(command_id).startswith(("handoff-resume-", "handoff-failed-")))
+            or (source == "wakeup" and str(command_id).startswith(("handoff-resume-", "handoff-failed-", "generation-done-")))
         ):
             existing = get_turn_by_command(session_id, command_id, _conn=conn)
             if existing is not None:

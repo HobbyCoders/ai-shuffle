@@ -12,10 +12,15 @@ are multiplexed via unique request IDs.
 import asyncio
 import json
 import logging
+import time
 import uuid
 from typing import Dict, Optional
 
 logger = logging.getLogger(__name__)
+
+#: A submission may start only this long before its caller stops listening,
+#: so its request ID, or word that it is unknown, still arrives.
+ANSWER_SECONDS = 10.0
 
 
 class WorkerLost(Exception):
@@ -169,9 +174,14 @@ class NodeWorker:
         ``{"submit_unknown": True, "error": ...}`` when a job may be running but
         its request ID never arrived, or ``{"result": {...}}`` when the tool
         ended without submitting. See ``app.core.generation_jobs``.
+
+        ``deadline`` (epoch ms, the same clock in both processes) is the one
+        limit of the whole submission: Node sends nothing after it, whatever
+        came first (a slow start, a schema lookup, a retry).
         """
         try:
-            answer = await self._request({"tool": tool_name, "args": args, "mode": "submit"}, timeout)
+            deadline = (time.time() + timeout - ANSWER_SECONDS) * 1000
+            answer = await self._request({"tool": tool_name, "args": args, "mode": "submit", "deadline": deadline}, timeout)
         except WorkerLost as exc:
             return {"submit_unknown": True, "error": str(exc)}
         # The worker's own error means the tool raised before it submitted.
@@ -192,20 +202,18 @@ class NodeWorker:
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self._pending[req_id] = future
 
-        # Send request
         request = json.dumps({"id": req_id, **body})
-        try:
+
+        async def exchange() -> dict:
             self._process.stdin.write((request + "\n").encode())
             await self._process.stdin.drain()
+            return await future
+
+        try:
+            return await asyncio.wait_for(exchange(), timeout=timeout)
         except (BrokenPipeError, ConnectionResetError):
-            self._pending.pop(req_id, None)
             self._started = False
             raise WorkerLost("Worker process died before request could be sent") from None
-
-        # Wait for response
-        try:
-            result = await asyncio.wait_for(future, timeout=timeout)
-            return result
         except asyncio.TimeoutError:
             logger.error("Tool %s timed out after %ss", tool_name, timeout)
             raise WorkerLost(f"Tool {tool_name} timed out after {int(timeout)} seconds") from None

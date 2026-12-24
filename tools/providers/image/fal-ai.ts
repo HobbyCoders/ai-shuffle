@@ -126,6 +126,7 @@ export function buildEditInput(field: EditImageField, prompt: string, dataUri: s
 }
 
 const FAL_MODELS_API = 'https://api.fal.ai/v1/models';
+const SCHEMA_TIMEOUT_MS = 30_000;
 
 function configuredEditModelNote(): string {
   const configured = process.env.IMAGE_EDIT_MODEL || process.env.IMAGE_MODEL;
@@ -149,7 +150,7 @@ function configuredImageModelNote(): string {
 async function catalogOpenapi(model: string, note: string, action: string): Promise<{ openapi: any } | { error: string }> {
   try {
     const url = `${FAL_MODELS_API}?endpoint_id=${encodeURIComponent(model)}&expand=openapi-3.0`;
-    const response = await fetch(url);
+    const response = await fetch(url, { signal: AbortSignal.timeout(SCHEMA_TIMEOUT_MS) });
     if (!response.ok) {
       return { error: `Could not read the fal.ai input schema for '${model}' (HTTP ${response.status}). No ${action} was attempted.` };
     }

@@ -1456,8 +1456,8 @@ def _here(session: Dict[str, Any]) -> bool:
 
 
 def notice_owed(row: Dict[str, Any]) -> bool:
-    """Whether the notice wake ``row`` is still to be delivered: its row is
-    there, no Stop since the request cancelled it, and the chat runs here."""
+    """Whether a wake that keeps its row (``wakeup_service._keeps_row``) is
+    still to be delivered: its row is there, no Stop since the request cancelled it, and the chat runs here."""
     from app.db import database, wakeups
 
     if not wakeups.pending_not_stopped(str(row.get("id"))):

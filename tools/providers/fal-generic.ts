@@ -307,6 +307,13 @@ export function extractOutputs(
   return { files: [], fallback: unknown };
 }
 
+/** Every link in a result this app does not understand, for the user to open. */
+function linksIn(value: any): string[] {
+  if (typeof value === 'string') return /^https:\/\/\S+$/.test(value) ? [value] : [];
+  if (!value || typeof value !== 'object') return [];
+  return [...new Set(Object.values(value).flatMap(linksIn))].slice(0, 10);
+}
+
 /**
  * Give a downloaded file the type its bytes prove, else the one fal declared,
  * else the fallback, renaming it when the extension changes.
@@ -383,7 +390,8 @@ export async function saveFalResult(
     return {
       success: false,
       error: 'Model ran successfully but no output could be extracted from the response.',
-      raw_keys: Object.keys(data),
+      raw_keys: Object.keys(data).slice(0, 30),
+      source_urls: linksIn(data),
       model_used: endpoint,
     };
   }
