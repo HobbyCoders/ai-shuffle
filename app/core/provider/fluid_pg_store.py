@@ -764,7 +764,7 @@ def _roots_for(cur, session_ids: List[str]) -> Dict[str, str]:
 # their store rows; unlinked store ids also keep their local recall.
 
 _EVENT_TEXT_TYPES = ("message.user", "message.assistant", "assistant.text_delta")
-_EVENT_VIEW_TYPES = _EVENT_TEXT_TYPES + ("tool.use", "tool.result")
+_EVENT_VIEW_TYPES = _EVENT_TEXT_TYPES + ("turn.started", "tool.use", "tool.result")
 _WORKER_ID_CHARS = 12
 
 
@@ -832,6 +832,8 @@ def _fold_events(rows: List[Dict[str, Any]]) -> List[RecallMessage]:
                 continue
             text = strip_harness_reminders(str(payload.get("content") or ""))
             out.append(RecallMessage(role="user", text=text, ts=ts))
+            open_msg, last_delta = None, False
+        elif etype == "turn.started":  # A crashed turn's retry repeats no message.user.
             open_msg, last_delta = None, False
         elif etype in ("assistant.text_delta", "message.assistant"):
             delta = etype == "assistant.text_delta"

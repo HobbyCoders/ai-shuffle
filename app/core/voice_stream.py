@@ -269,7 +269,7 @@ def _turn_reply(session_id: str, turn_id: str) -> str:
                 continue
             payload = event.get("payload") or {}
             kind = event.get("event_type")
-            if kind == "tool.result":
+            if kind == "tool.result" or (kind == "turn.started" and payload.get("retried")):
                 parts = []
             elif kind == "assistant.text_delta":
                 parts.append(payload.get("text") or "")

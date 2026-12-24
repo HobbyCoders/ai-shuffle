@@ -2027,12 +2027,14 @@ def _holds_unsent_owner_words(row: Optional[Dict[str, Any]]) -> bool:
     return source in ("user", "queue")
 
 
-def _already_in_transcript(cursor: Any, row: Dict[str, Any]) -> bool:
+def _already_in_transcript(cursor: Any, row: Dict[str, Any], *, own: bool = False) -> bool:
     """Whether a run of this row already recorded its message (crash recovery
     puts a started turn back in the queue with no other mark of that).
 
     A parked turn resumed by new input keeps its id, so the older prompt's event
     sits under the same turn: only the input's own receipt counts there.
+    ``own`` leaves out rows recorded for another queued message (a steer) or as
+    "Not sent": both carry ``queued_turn_id``.
     """
     sql = ("SELECT 1 FROM session_events WHERE session_id=%s AND turn_id=%s "
            "AND event_type='message.user'")
@@ -2041,8 +2043,18 @@ def _already_in_transcript(cursor: Any, row: Dict[str, Any]) -> bool:
     if accepted:
         sql += " AND payload->>'accepted_input_id'=%s"
         params.append(accepted)
+    if own:
+        sql += " AND payload->>'queued_turn_id' IS NULL"
     cursor.execute(sql + " LIMIT 1", params)
     return cursor.fetchone() is not None
+
+
+def message_already_recorded(row: Dict[str, Any]) -> bool:
+    """:func:`_already_in_transcript` for a turn that is starting: True when it is
+    a retry of a run that died after recording the message. A message steered
+    into that run, or one marked "Not sent", is not the turn's own."""
+    with get_db() as conn:
+        return _already_in_transcript(conn.cursor(), row, own=True)
 
 
 # The queue chips an owner sends (the queue view's sources).

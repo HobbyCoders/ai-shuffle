@@ -2389,6 +2389,109 @@ describe('system + unknown events', () => {
 		});
 	});
 
+	describe('a turn started again after the app process died', () => {
+		const t = { turn_id: 'turn-1' };
+		const crashed = () => [
+			ev('turn.started', t),
+			ev('message.user', { ...t, content: 'go' }),
+			ev('assistant.text_delta', { ...t, text: 'Before the tools.' }),
+			ev('tool.use', { ...t, tool_use_id: 'done', name: 'Read', input: { file_path: 'a' } }),
+			ev('tool.result', { ...t, tool_use_id: 'done', content_preview: 'ok' }),
+			ev('assistant.text_delta', { ...t, text: 'Partial ' }),
+			ev('assistant.text_delta', { ...t, text: 'answer' }),
+		];
+		const retry = () => [
+			ev('assistant.text_delta', { ...t, text: 'Full ' }),
+			ev('assistant.text_delta', { ...t, text: 'answer' }),
+			ev('turn.completed', t),
+		];
+		const texts = (s: ReturnType<typeof fold>) =>
+			s.messages.filter((m) => m.role === 'assistant' && m.type === 'text').map((m) => m.content);
+		const users = (s: ReturnType<typeof fold>) =>
+			s.messages.filter((m) => m.role === 'user').map((m) => m.content);
+		const cards = (s: ReturnType<typeof fold>) =>
+			s.messages.filter((m) => m.systemSubtype === 'provider_retry');
+
+		it('keeps the interrupted part apart from the retried reply', () => {
+			const events = [...crashed(), ev('turn.started', { ...t, retried: true }), ...retry()];
+			const s = fold(events);
+			expect(users(s)).toEqual(['go']);
+			expect(texts(s)).toEqual(['Before the tools.', 'Full answer']);
+			expect(s.messages.find((m) => m.toolId === 'done')?.toolStatus).toBe('complete');
+			expect(cards(s).map((m) => m.systemData)).toEqual([
+				{ cause: 'connection_dropped', settled: true, superseded: { text: 'Partial answer', tools: [] } },
+			]);
+			// The same rows live and on a replay from scratch.
+			const live = events.reduce((state, event) => reduceAll([event], state), reduceAll([]));
+			expect(live.messages).toEqual(s.messages);
+		});
+
+		it('repairs a stored chat whose retry recorded the message a second time', () => {
+			const s = fold([
+				...crashed(),
+				ev('turn.started', t),
+				ev('message.user', { ...t, content: 'go' }),
+				...retry(),
+				ev('turn.started', { turn_id: 'turn-2' }),
+				ev('message.user', { turn_id: 'turn-2', content: 'go' }),
+			]);
+			expect(texts(s)).toEqual(['Before the tools.', 'Full answer']);
+			// The owner's own second send of the same words is a new message.
+			expect(s.messages.filter((m) => m.role === 'user').map((m) => m.turnId)).toEqual(['turn-1', 'turn-2']);
+		});
+
+		it('drops one recorded copy per retry and never a message steered in later', () => {
+			const again = () => [ev('turn.started', t), ev('message.user', { ...t, content: 'go' })];
+			const s = fold([
+				...crashed(),
+				...again(),
+				ev('assistant.text_delta', { ...t, text: 'Second try' }),
+				...again(),
+				ev('message.user', { ...t, content: 'go', queued_turn_id: 'steer' }),
+				...retry(),
+			]);
+			expect(users(s)).toEqual(['go', 'go']);
+			expect(texts(s)).toEqual(['Before the tools.', 'Full answer']);
+			expect(cards(s).map((m) => (m.systemData as { superseded: { text: string } }).superseded.text)).toEqual([
+				'Partial answer', 'Second try',
+			]);
+		});
+
+		it('keeps a tool call that was sent before the crash, and what led to it', () => {
+			const s = fold([
+				ev('turn.started', t),
+				ev('message.user', { ...t, content: 'go' }),
+				ev('assistant.text_delta', { ...t, text: 'Deleting it.' }),
+				ev('tool.use', { ...t, tool_use_id: 'ran', name: 'Bash', input: { command: 'rm x' } }),
+				ev('turn.started', { ...t, retried: true }),
+				...retry(),
+			]);
+			expect(s.messages.find((m) => m.toolId === 'ran')).toMatchObject({ toolStatus: 'error', streaming: false });
+			expect(texts(s)).toEqual(['Deleting it.', 'Full answer']);
+			expect(cards(s)).toEqual([]);
+		});
+
+		it('leaves the interrupted text in place while no retry has started', () => {
+			expect(texts(fold(crashed()))).toEqual(['Before the tools.', 'Partial answer']);
+			const stopped = fold([...crashed(), ev('turn.aborted', { ...t, reason: 'interrupt' })]);
+			expect(texts(stopped)).toEqual(['Before the tools.', 'Partial answer']);
+		});
+
+		it('does not take a parked turn that goes on for a retry', () => {
+			const s = fold([
+				...crashed(),
+				ev('turn.completed', t),
+				ev('turn.parked', { ...t, task_ids: [] }),
+				ev('turn.started', { ...t, continued: true }),
+				ev('message.user', { ...t, content: 'go', accepted_input_id: 'next' }),
+				...retry(),
+			]);
+			expect(users(s)).toEqual(['go', 'go']);
+			expect(texts(s)).toEqual(['Before the tools.', 'Partial answer', 'Full answer']);
+			expect(cards(s)).toEqual([]);
+		});
+	});
+
 	describe('attempt discarded by a safety check', () => {
 		const blockedTurn = () => [
 			ev('turn.started'),

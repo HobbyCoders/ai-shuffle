@@ -202,6 +202,9 @@ export interface V2SessionState {
 	 *  attempt, so it never moves this.
 	 *  Optional so a cached state from before the field reads as 0. */
 	attemptStartSeq?: number;
+	/** Whether the live turn's own prompt is in the log: `recorded`, or
+	 *  `retried` once a crash retry starts that turn again. */
+	turnPrompt?: 'recorded' | 'retried';
 	/** Billable calls span tool results and retries. Reset on start/terminal, not on prose boundaries. */
 	runPrices?: Record<number, { missing: boolean; cost: number }>;
 	/** A compaction of the main conversation in progress (`running`) or one
@@ -735,6 +738,45 @@ function foldDroppedAttempt(state: V2SessionState): {
 		state: withoutMessages(closeOpen(state), dropped),
 		superseded: { text: text.join('\n\n'), tools },
 	};
+}
+
+/**
+ * Close what a run left open when its app process died.
+ *
+ * Crash recovery starts the same turn again, so a `turn.started` for the turn
+ * that is still live is a retry: nothing else ends or starts that way (a parked
+ * turn that goes on was parked first). The reply it was in the middle of moves
+ * to a "Response interrupted — retried" row, as a dropped connection's does, so
+ * the retried reply never continues it. A tool call already sent may have run:
+ * its card stays, with the text that led to it, and reads as interrupted.
+ * Read from the log's own order, so chats stored before this show correctly.
+ */
+function closeCrashedRun(state: V2SessionState, event: WireEvent, seq: number, createdAt: string): V2SessionState {
+	const sent = (m: ChatMessage) => m.type === 'tool_use' && !isAbandonedToolCard(m);
+	const since = state.attemptStartSeq ?? 0;
+	const ran = state.messages.some((m) => sent(m) && (state.messageOriginSeq.get(m.id) ?? 0) > since);
+	const { state: folded, superseded } = ran ? { state, superseded: null } : foldDroppedAttempt(state);
+	let next = closeOpen(folded);
+	if (next.messages.some((m) => m.type === 'tool_use' && m.toolStatus === 'running')) {
+		next = {
+			...next,
+			messages: next.messages.map((m) =>
+				m.type === 'tool_use' && m.toolStatus === 'running'
+					? { ...m, streaming: false, toolStatus: 'error' as const }
+					: m
+			),
+		};
+	}
+	if (!superseded || !(superseded.text || superseded.tools.length)) return next;
+	return appendMessage(next, {
+		id: event.id,
+		role: 'system',
+		type: 'system',
+		content: '',
+		systemSubtype: 'provider_retry',
+		systemData: { cause: 'connection_dropped', settled: true, superseded },
+		timestamp: createdAt || undefined,
+	}, seq);
 }
 
 function mergeSuperseded(
@@ -1582,6 +1624,8 @@ function reduceInternal(
 			// the user moves on (supersedeRetryCards) — the provider can take a
 			// minute or two to answer, and a resume that fails again must leave
 			// the way back on screen. Pure state, so a from_seq=0 replay agrees.
+			const crashRetry = !!turnId && state.liveTurnId === turnId && !state.parked;
+			if (crashRetry) state = closeCrashedRun(state, event, seq, createdAt);
 			const arming = (d: Record<string, unknown> | undefined) =>
 				!!d?.exhausted && !d.recovered && !d.superseded && !d.resuming;
 			let messages = state.messages;
@@ -1605,6 +1649,7 @@ function reduceInternal(
 				messages,
 				mayHaveLiveRetry,
 				attemptStartSeq: seq,
+				turnPrompt: crashRetry && state.turnPrompt ? 'retried' : undefined,
 				runPrices: undefined,
 				pendingAgentWake: (event.source === 'agent_message' || event.source === 'promotion') && !sessionActive,
 				isStreaming: true,
@@ -1950,6 +1995,13 @@ function reduceInternal(
 
 		// ── User message (+ optimistic reconcile) ───────────────────────
 		case 'message.user': {
+			// The live turn's own prompt. A crash retry used to record it again:
+			// that copy is the message already shown, never a new one.
+			if (turnId && turnId === state.liveTurnId && !event.not_sent && !event.queued_turn_id) {
+				const copy = state.turnPrompt === 'retried';
+				state = { ...state, turnPrompt: 'recorded' };
+				if (copy) return markAttemptBoundary(state, seq);
+			}
 			// A not-sent row was never given to the model: it starts no turn and
 			// ends no attempt, so what was streaming when Stop landed can still be
 			// discarded after it.
@@ -2082,11 +2134,10 @@ function reduceInternal(
 				(idx >= 0 ? state.messages[idx].profileId : '') ||
 				state.liveTurnProfileId ||
 				'';
-			// The owning turn, straight off the envelope. A message steered into a
-			// running turn (turn_recorder::record_steered_user_message) carries THAT
-			// turn's id rather than opening one of its own, which is how the
-			// transcript tells a mid-turn prompt from a turn-initiating one.
-			const turnId = str(event.turn_id);
+			// `turnId` is the owning turn, straight off the envelope. A message
+			// steered into a running turn (turn_recorder::record_steered_user_message)
+			// carries THAT turn's id rather than opening one of its own, which is how
+			// the transcript tells a mid-turn prompt from a turn-initiating one.
 			const uploadPaths = Array.isArray(event.upload_paths)
 				&& event.upload_paths.length > 0
 				&& event.upload_paths.every((path) => typeof path === 'string' && path.length > 0)

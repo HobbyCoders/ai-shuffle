@@ -102,7 +102,7 @@ def _final_answer(session_id: str, turn_id: str) -> str:
             completed = True
         elif kind in ("turn.aborted", "turn.parked"):
             return ""
-        elif kind in ("tool.use", "tool.result", "tool.input_delta", "message.user",
+        elif kind in ("turn.started", "tool.use", "tool.result", "tool.input_delta", "message.user",
                       "assistant.thinking_delta") or (
                 kind == "message.assistant" and payload.get("kind") == "thinking"):
             break

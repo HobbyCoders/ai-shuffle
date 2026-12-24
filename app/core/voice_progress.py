@@ -327,7 +327,7 @@ def streamed_text(session_id: str, turn_id: str, upto_seq: int) -> str:
                 text = (text + (payload.get("text") or ""))[:TEXT_MAX_CHARS]
             elif kind == "message.assistant" and payload.get("kind") in (None, "text"):
                 text = (payload.get("content") or "")[:TEXT_MAX_CHARS]
-            elif kind in ("tool.use", "tool.result"):
+            elif kind in ("tool.use", "tool.result") or (kind == "turn.started" and payload.get("retried")):
                 text = ""
         if len(batch) < 500:
             break
@@ -663,6 +663,8 @@ class VoiceProgress:
             self.active_turns.add(tid)
             self.unstarted.discard(tid)
             self.parked = False
+            if p.get("retried"):
+                self.text.pop(tid, None)
         elif kind == "assistant.text_delta":
             if tid:
                 self.text[tid] = (self.text.get(tid, "") + (p.get("text") or ""))[:TEXT_MAX_CHARS]

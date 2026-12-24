@@ -861,6 +861,7 @@ class TurnRecorder:
         source: str | None = None,
         owner_receipt: Dict[str, Any] | None = None,
         continued: bool = False,
+        retried: bool = False,
         accepted_input_id: str | None = None,
         upload_paths: list[str] | None = None,
         agent_content: str | None = None,
@@ -869,6 +870,9 @@ class TurnRecorder:
 
         A parked continuation re-arms streaming with the SAME turn id and a
         ``continued`` marker. It does not open a new logical transcript turn.
+        ``retried`` marks a turn that runs again because the process running it
+        died: what that run wrote after its last tool result is not part of this
+        reply. Its message is in the log already (``record_user=False``).
 
         ``record_user=False`` appends only ``turn.started`` — a resumed turn
         re-runs from the head node and adds no new user message. ``source``
@@ -885,7 +889,8 @@ class TurnRecorder:
                 started["source"] = source
             events = [self._event(
                 contract.TurnStarted, **started,
-                extra_payload={"continued": True} if continued else None,
+                extra_payload={**({"continued": True} if continued else {}),
+                               **({"retried": True} if retried else {})} or None,
             )]
             if record_user:
                 events.append(self._event(

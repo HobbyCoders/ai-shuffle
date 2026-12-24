@@ -610,9 +610,11 @@ def final_assistant_text(session_id: str) -> str:
     for ev in events:
         if ev.get("turn_id") != target_turn_id:
             continue
-        if ev.get("event_type") in ("tool.result", "message.user"):
+        retried = ev.get("event_type") == "turn.started" and (ev.get("payload") or {}).get("retried")
+        if retried or ev.get("event_type") in ("tool.result", "message.user"):
             # A parked worker's wake is a new input in the same turn; what it
-            # wrote before parking is an interim remark, not the report.
+            # wrote before parking is an interim remark, not the report. Nor is
+            # what a run was writing when its process died.
             tail = []
             continue
         piece = assistant_text_piece(ev)

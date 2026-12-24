@@ -1627,8 +1627,11 @@ class SessionRuntime:
         # The exception is a row re-queued after its steer was swallowed by an
         # interrupted turn: the delivery receipt already wrote the message to
         # BOTH stores before that turn died, so this run must add neither, or
-        # the same sentence shows up twice.
-        already_recorded = bool(
+        # the same sentence shows up twice. A turn recovery put back in the queue
+        # after its process died is the other one: it runs again under its own
+        # id, and the run that died recorded the message.
+        retried = not resume and await asyncio.to_thread(turns_db.message_already_recorded, self.turn)
+        already_recorded = retried or bool(
             (self.turn.get("payload") or {}).get("user_message_already_recorded")
         )
         # A row whose steer reached the model but whose absorb never landed. The
@@ -1694,6 +1697,7 @@ class SessionRuntime:
                 upload_paths=turn_payload.get("upload_paths") or None,
                 **({"agent_content": agent_content} if agent_content else {}),
                 **({"continued": True} if turn_payload.get("continued_turn") else {}),
+                **({"retried": True} if retried else {}),
                 **({"accepted_input_id": turn_payload["accepted_input_id"]}
                    if turn_payload.get("accepted_input_id") else {}),
             )
