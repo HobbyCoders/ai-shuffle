@@ -48,6 +48,7 @@ from app.core.config import settings
 from app.db.base import after_commit, get_db, get_lease_db, parse_jsonb as _parse_json
 from app.db.compat import phs
 from app.db.query_recovery import RECOVERY_ERROR
+from app.db.session_questions import discards_attempt
 
 # Replays are derived history, never boundaries for another replay. This marker
 # predates unknown ended_at, so it also identifies older timestamped replays.
@@ -2058,7 +2059,8 @@ def earlier_run(row: Dict[str, Any]) -> tuple[bool, Optional[List[str]]]:
     end after it, so its process died. That is read apart from who recorded the
     message, which may not have been the turn itself (a voice handoff, a steer
     put back in the queue). A worker started before the crash is not an open
-    call: its own card follows it.
+    call: its own card follows it. Nor is a call of an attempt the log took back:
+    it never ran, and the page dropped its card.
     """
     key = (row["session_id"], row["id"])
     with get_db() as conn:
@@ -2073,9 +2075,10 @@ def earlier_run(row: Dict[str, Any]) -> tuple[bool, Optional[List[str]]]:
         if last is None or last["event_type"] != "turn.started":
             return recorded, None
         cursor.execute(
-            "SELECT event_type, payload->>'tool_use_id' AS tool_id, payload->>'task_id' AS task_id "
+            "SELECT event_type, payload->>'tool_use_id' AS tool_id, payload->>'task_id' AS task_id, "
+            "CASE WHEN event_type='system.note' THEN payload END AS note "
             "FROM session_events WHERE session_id=%s AND turn_id=%s AND seq > %s "
-            "AND event_type IN ('tool.use','tool.result','subagent.started') ORDER BY seq",
+            "AND event_type IN ('tool.use','tool.result','subagent.started','system.note') ORDER BY seq",
             (*key, last["seq"]),
         )
         calls: Dict[str, None] = {}
@@ -2083,6 +2086,10 @@ def earlier_run(row: Dict[str, Any]) -> tuple[bool, Optional[List[str]]]:
         for event in cursor.fetchall():
             if event["event_type"] == "tool.use":
                 calls[event["tool_id"]] = None
+            elif event["event_type"] == "system.note":
+                if discards_attempt("system.note", _parse_json(event["note"])):
+                    # Only this attempt's calls can be open: an earlier one's all returned.
+                    calls.clear()
             else:
                 closed.add(event["task_id"] or event["tool_id"])
         return recorded, [call for call in calls if call and call not in closed]

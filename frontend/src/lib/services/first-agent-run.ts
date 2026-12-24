@@ -279,7 +279,12 @@ export function startFirstAgentRun(options: StartOptions): FirstRunHandle {
 				break;
 			case 'system.note':
 				// The attempt is made again: what it wrote is not part of the reply.
+				// After the app stopped the whole run is, from its first word.
 				if (discardsAttempt(event)) {
+					if ((event.data as Record<string, unknown> | undefined)?.app_stopped) {
+						attemptStart = 0;
+						sawDelta = false;
+					}
 					state.text = state.text.slice(0, attemptStart);
 					publish();
 				}

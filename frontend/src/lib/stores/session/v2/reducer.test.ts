@@ -2519,6 +2519,22 @@ describe('system + unknown events', () => {
 				expect(s.messages.find((m) => m.toolId === 'v')?.toolStatus).toBe('running');
 			});
 
+		it('folds the text written after a safety check took a tool call back', () => {
+			// Recovery writes no result for that call: it never ran.
+			const s = fold([
+				ev('turn.started', t),
+				ev('message.user', { ...t, content: 'go' }),
+				ev('tool.use', { ...t, tool_use_id: 'declined', name: 'Bash', input: {} }),
+				ev('system.note', { ...t, subtype: 'attempt_discarded', data: { reason: 'guardrail' } }),
+				ev('assistant.text_delta', { ...t, text: 'Partial answer' }),
+				...restart(),
+				...retry(),
+			]);
+			expect(s.messages.some((m) => m.toolId === 'declined')).toBe(false);
+			expect(texts(s)).toEqual(['Full answer']);
+			expect((cards(s)[0].systemData as { superseded: unknown }).superseded).toEqual({ text: 'Partial answer', tools: [] });
+		});
+
 		it('leaves the interrupted text in place while no retry has started', () => {
 			expect(texts(fold(crashed()))).toEqual(['Before the tools.', 'Partial answer']);
 			const stopped = fold([...crashed(), ev('turn.aborted', { ...t, reason: 'interrupt' })]);

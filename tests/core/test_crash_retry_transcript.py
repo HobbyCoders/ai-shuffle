@@ -99,6 +99,21 @@ async def test_a_call_the_dead_run_left_open_is_closed_and_one_that_returned_is_
     assert _events("tool.result")[-1]["seq"] < _retry_notes()[0]["seq"]
 
 
+async def test_a_call_a_safety_check_took_back_is_not_closed_and_the_cut_text_still_goes(turn: dict) -> None:
+    await _dead_run(turn, wrote=(
+        ("tool.use", {"tool_use_id": "declined", "name": "Bash", "input": {}}),
+        ("system.note", {"subtype": "attempt_discarded", "data": {"reason": "guardrail"}}),
+        ("assistant.text_delta", {"text": "The ans"}),
+    ))
+    await _run_again(turn)
+    assert _events("tool.result") == []
+    assert len(_retry_notes()) == 1
+    # Read back from the log: the partial answer goes with the note. The page's
+    # own replay of these rows is in reducer.test.ts.
+    kept = surviving_events(session_events.get_events(SID))
+    assert [e["payload"]["text"] for e in kept if e["event_type"] == "assistant.text_delta"] == ["The answer."]
+
+
 async def test_a_run_that_died_before_recording_its_message_still_shows_it(turn: dict) -> None:
     # Messages steered into the dead run carry this turn's id but are not its
     # prompt. An owner's steer has no queue id, only the checkpoint mark.

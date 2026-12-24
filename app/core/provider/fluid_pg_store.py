@@ -839,7 +839,8 @@ def _fold_events(rows: List[Dict[str, Any]]) -> List[RecallMessage]:
             out.append(RecallMessage(role="user", text=text, ts=ts))
             open_msg, last_delta = None, False
         elif etype == "turn.started" or discards_attempt(etype, payload):
-            # What a cut-short attempt wrote is never joined to the next one's.
+            # What a cut-short attempt wrote stays findable, as the chat still shows
+            # it, but as its own message: never joined to the next one's.
             open_msg, last_delta = None, False
         elif etype in ("assistant.text_delta", "message.assistant"):
             delta = etype == "assistant.text_delta"
