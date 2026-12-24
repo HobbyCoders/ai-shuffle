@@ -127,18 +127,32 @@ describe('ConnectorManager list', () => {
 		expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(true);
 	});
 
-	it('deletes after confirmation and reports a failure', async () => {
+	it('shows the saved switch and the reason when turning an account on fails', async () => {
+		conn.getConnectors.mockResolvedValueOnce([connector({ is_active: false, status: 'disconnected' })]);
+		conn.getConnectors.mockResolvedValue([connector({ status: 'error' })]); // saved as on, then the start failed
+		conn.activateConnector.mockRejectedValue({ detail: 'Failed to start connector: Sign in to this account again.' });
 		await loaded();
+		await fireEvent.click(screen.getByRole('switch', { name: 'Activate Family bot' }));
+		expect((await screen.findByRole('switch', { name: 'Deactivate Family bot' })).getAttribute('aria-checked')).toBe('true');
+		expect(notify).toHaveBeenCalledWith('Failed to start connector: Sign in to this account again.', { severity: 'error' });
+	});
+
+	it('deletes after confirmation and reports a failure', async () => {
+		const onChanged = vi.fn();
+		render(ConnectorManager, { props: { onChanged } });
+		await screen.findByText('Family bot');
 		await fireEvent.click(screen.getByRole('button', { name: 'Delete Family bot' }));
 		await waitFor(() => expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(false));
 		await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 		await waitFor(() => expect(conn.deleteConnector).toHaveBeenCalledWith('c1'));
+		await waitFor(() => expect(onChanged).toHaveBeenCalledOnce()); // the page around it counts the accounts
 
 		conn.deleteConnector.mockRejectedValue({ detail: 'in use' });
 		await fireEvent.click(await screen.findByRole('button', { name: 'Delete Family bot' }));
 		await waitFor(() => expect((screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement).disabled).toBe(false));
 		await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 		await waitFor(() => expect(notify).toHaveBeenCalledWith('in use', { severity: 'error' }));
+		expect(onChanged).toHaveBeenCalledOnce();
 	});
 });
 

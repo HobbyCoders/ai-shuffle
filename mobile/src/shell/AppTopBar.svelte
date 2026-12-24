@@ -47,6 +47,7 @@
 	import { projects } from '$lib/stores/app-data.svelte';
 	import { backToChats } from '$lib/services/session-navigation';
 	import { chatHeaderTitle, NEW_CHAT_LABEL } from '$lib/components/layout/chat-empty-state';
+	import { whenEscapeUnclaimed } from '$lib/utils/escape-layers';
 	import { canStartDrawerSwipe, completes, dragOffset, lockAxis, type DrawerSwipe } from './drawer-gesture';
 
 	interface Props {
@@ -183,9 +184,14 @@
 		}
 	);
 
+	// The Sidebar's own Escape (a drag, a sheet, a selection) comes first, and its
+	// listener is attached after this one.
+	let cancelEscape = () => {};
 	function handleWindowKeydown(e: KeyboardEvent) {
-		if (e.key === 'Escape' && !e.defaultPrevented) dismissDrawer();
+		cancelEscape();
+		cancelEscape = whenEscapeUnclaimed(e, dismissDrawer);
 	}
+	$effect(() => () => cancelEscape());
 
 	// Navigation that does not go through the Sidebar's callbacks — a tapped
 	// notification in the drawer's bell, a system notification — arrives as the

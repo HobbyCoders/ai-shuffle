@@ -107,7 +107,11 @@ async function finger(page, { x, y }, { hold = 0, dy = 0, steps = 12, beforeLift
 	const touch = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
 	try {
 		await touch('touchStart', [{ x, y }]);
-		if (hold) await page.waitForTimeout(hold);
+		if (hold) {
+			await page.waitForTimeout(hold);
+			// A slow page lifts the row later; a finger that travels first only scrolls.
+			await page.locator('.scard-frame.held').waitFor({ timeout: 5_000 });
+		}
 		for (let step = 1; dy && step <= steps; step++) {
 			await touch('touchMove', [{ x, y: y + (dy * step) / steps }]);
 			await page.waitForTimeout(16);
@@ -268,6 +272,12 @@ await runJourney({
 				await finger(page, await middle(page, a), { hold: HOLD, dy: -pitch * 2, cancel: true });
 				await expectRest(page);
 				await expectOrder(page, [b, c, a], 'a cancelled touch moves nothing');
+
+				await mark('Escape puts the held chat back and leaves the chat list open');
+				await finger(page, await middle(page, a), { hold: HOLD, dy: -pitch * 2, beforeLift: () => page.keyboard.press('Escape') });
+				await expectRest(page);
+				await expectOrder(page, [b, c, a], 'Escape moves nothing');
+				expect(await page.getByRole('complementary', { name: 'Chats' }).isVisible(), 'Escape during a drag keeps the chat list open');
 
 				await mark('hold and let go: selection, as before');
 				await finger(page, await middle(page, b), { hold: HOLD });

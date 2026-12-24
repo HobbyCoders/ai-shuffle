@@ -26,6 +26,8 @@ HOOK = {"mode": "inbound", "inbound_path": "hook-1382"}
 class _Client:
     """Stand-in platform client: connects at once, keeps its start config."""
 
+    status_message = None
+
     def __init__(self, connector_id, connector_type, config, **_callbacks):
         self.connector_id = connector_id
         self.config = dict(config)

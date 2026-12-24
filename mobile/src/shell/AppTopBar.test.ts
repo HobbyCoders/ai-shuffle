@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { flushSync, tick } from 'svelte';
 import type { Writable } from 'svelte/store';
 
@@ -144,7 +144,19 @@ describe('AppTopBar drawer', () => {
 
 		await fireEvent.click(menuButton());
 		await fireEvent.keyDown(window, { key: 'Escape' });
-		expect(drawerClosed()).toBe(true);
+		await waitFor(() => expect(drawerClosed()).toBe(true));
+	});
+
+	it('stays open when something in the sidebar claims the Escape', async () => {
+		renderBar();
+		await fireEvent.click(menuButton());
+		// The Sidebar listens on window as well, and attaches after this bar.
+		const claim = (e: KeyboardEvent) => e.preventDefault();
+		window.addEventListener('keydown', claim);
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		await new Promise((r) => setTimeout(r, 5));
+		window.removeEventListener('keydown', claim);
+		expect(drawerClosed()).toBe(false);
 	});
 
 	it('closes the drawer before running each navigation action with its arguments', async () => {
@@ -201,6 +213,7 @@ describe('AppTopBar drawer lifecycle', () => {
 			await fireEvent.click(menuButton());
 			await appHistory.settled();
 			await fireEvent.keyDown(window, { key: 'Escape' });
+			await waitFor(() => expect(drawerClosed()).toBe(true));
 			await appHistory.settled();
 			expect(back).toHaveBeenCalledTimes(1);
 			expect(drawerClosed()).toBe(true);

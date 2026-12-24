@@ -159,6 +159,10 @@ async def serve(cls, base):
                     elif name in kwargs:
                         kwargs[name] = model(**kwargs[name])
                 result = await getattr(instance, method)(*args, **kwargs)
+                if method == "connect" and not result and instance.status_message == base.SIGN_IN_AGAIN_MESSAGE:
+                    # The one reason the host may show; other error text can hold secrets.
+                    emit({"id": key, "error": instance.status_message})
+                    return
             else:
                 raise ValueError("Unsupported connector request")
             emit({"id": key, "result": result,
