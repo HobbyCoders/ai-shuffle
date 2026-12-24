@@ -2,22 +2,28 @@
 // turns before them arrive when the reader needs them: scrolling up to them,
 // going to one on the rail, or rewinding a prompt that the chat repeats. What
 // is on screen must not move, repeat or point at another prompt when they do.
+//
+// `--mobile-shell` opens the phone variants in the separately built production
+// /mobile/ shell (npm run build, app.preview stamp, devloop up --no-vite).
 import { runJourney } from './runner.mjs';
 import { expect, gotoApp, seededChatId, waitChat } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const LOG = '[role="log"][aria-label="Conversation messages"]';
 const PROMPTS = 90;
+const mobileShell = process.argv.includes('--mobile-shell');
 
 async function openLongChat(ctx) {
-	const { page, status } = ctx;
+	const { page, status, variant } = ctx;
+	const root = mobileShell && variant.viewport === 'phone' ? '/mobile/' : '/';
 	const id = seededChatId(status, 'many_turns');
 	const loads = [];
 	page.on('request', (request) => {
 		const url = new URL(request.url());
 		if (url.pathname.includes(`/sessions/${id}/events`)) loads.push(url.search);
 	});
-	await gotoApp(page, status, `/?session=${id}`);
+	await gotoApp(page, status, `${root}?session=${id}`);
+	expect(new URL(page.url()).pathname === root, `the case runs in the shell it names (${page.url()})`);
 	await waitChat(page, { loading: 'false' });
 	await page.getByText(`Part ${PROMPTS} is done.`).waitFor();
 	expect(loads[0].includes('tail=1') && !loads.some((search) => search.includes('from_seq=0') && !search.includes('tail=1')), `it opens on its newest turns (${loads})`);
