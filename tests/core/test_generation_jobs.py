@@ -218,7 +218,8 @@ async def test_a_wake_about_an_unknown_job_does_not_let_the_rerun_turn_buy_it_ag
     await jobs._submit(row, lambda: fal.submit("imageTo3D", {}, 1))
     await until(wakes)
     assert store.get(row["id"])["told"] is False, "the wake waits behind the turn that is run again"
-    again = await jobs.cut_off(PICK, "a robot", OWNER)
+    renamed = replace(PICK, worker="dev_1")  # a new install gets its device ID at the restart
+    again = await jobs.cut_off(renamed, "a robot", OWNER)
     assert again["status"] == "failed" and "not known whether it is running or charged" in again["error"]
     assert await jobs.cut_off(PICK, "a robot", OWNER) is None, "now the chat knows"
 
