@@ -13,7 +13,8 @@ started it:
 * The end reaches the chat once (``generation_jobs.delivered``): as the result
   of a call that is still waiting, or as a wake that asks the agent to show it
   with ``getGeneration``. A chat the person stopped is not woken; it gets a
-  note, and the file is saved all the same.
+  note, and the file is saved all the same. If the chat has moved, its new
+  worker gets the ended job (:func:`_forward`, :func:`receive`) and tells it.
 * :func:`resume` picks up after a restart.
 * :func:`cut_off` answers a repeated request with the job its first call paid
   for, when that call ended before the chat heard of it.
@@ -29,6 +30,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -192,6 +194,7 @@ async def cut_off(candidate, prompt: str, context) -> Optional[dict]:
     """The answer to a request whose earlier, identical call was paid for but
     cut off (a restart, Stop) before this chat heard of the job: that job. The
     interrupted turn is run again after a restart, and would buy it twice."""
+    # Two identical calls at once are both bought: several variations may be wanted, and each was priced and approved.
     if not context.session_id:
         return None
     asked = _asked(candidate, prompt)
@@ -251,8 +254,10 @@ async def _submit(row: dict, submission, node_to_close=None) -> Optional[dict]:
         sent = outcome.get("submitted")
         if sent:
             logger.info("Generation job %s submitted: %s request %s", job_id, sent["endpoint"], sent.get("request_id"))
+            # A row settled as unknown in the meantime is open again, with nothing told of its real end.
             await _keep(job_id, status="running", endpoint=sent["endpoint"], request_id=sent.get("request_id"),
-                        target=sent.get("target") or {}, submitted_at=time.time())
+                        target=sent.get("target") or {}, submitted_at=time.time(), delivered=False, told=False,
+                        finished_at=None, error=None)
             follow(job_id)
             return None
         if outcome.get("submit_unknown"):
@@ -322,13 +327,30 @@ async def _wait(row: dict, submission, wait: float, until: Optional[float] = Non
             wait = min(wait, until - time.monotonic())
         if wait > 0:
             await asyncio.wait([end], timeout=wait)
-        now = await run_sync(store.get, job_id)
+        now = await _show(job_id)
         if now is None:
             return {"success": False, "error": "The chat this job belonged to was deleted."}
-        if now["status"] not in store.OPEN:
-            await run_sync(store.claim_delivery, job_id)
-        await run_sync(store.update, job_id, told=True)
         return output_of(now)
+
+
+async def _show(job_id: str) -> Optional[dict]:
+    """The job as the answer of the call that asks, marked as told (and, once
+    ended, delivered). A call cancelled here shows nothing: the mark is taken
+    back and the end is delivered the other way."""
+    mark = _spawn(run_sync(store.show, job_id), f"generation-show-{job_id}")
+    try:
+        return await asyncio.shield(mark)
+    except asyncio.CancelledError:
+        _spawn(_unshow(mark, job_id), f"generation-unshow-{job_id}")
+        raise
+
+
+async def _unshow(mark: asyncio.Task, job_id: str) -> None:
+    before = await mark
+    if before is not None:
+        await run_sync(store.update, job_id, told=before["told"], delivered=before["delivered"])
+        if job_id not in _waiting:
+            await _deliver(job_id)
 
 
 # ─── Collecting ──────────────────────────────────────────────────────────────
@@ -358,37 +380,27 @@ def _pause(row: dict, failures: int) -> float:
     return 2.0 if age < 60 else 5.0 if age < 600 else 15.0 if age < 3600 else 60.0
 
 
+class _Trouble:
+    """The failed looks in a row of one follower."""
+
+    def __init__(self):
+        self.failures, self.since, self.started = 0, 0.0, time.time()
+
+
 async def _follow(job_id: str) -> None:
-    failures, failing_since, started = 0, 0.0, time.time()
+    trouble = _Trouble()
     try:
         while True:
-            row = await run_sync(store.get, job_id)
-            if row is None or row["status"] != "running":
-                return
-            problem = None
             try:
-                if await (_look_at_peer(row) if row.get("run_by") else _look_at_fal(row)):
-                    return
-                failures = 0
-                limit, since = GIVE_UP_SECONDS, started
-                if row.get("error"):
-                    await run_sync(store.update, job_id, only_from=("running",), error=None)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - paid for: only fal's own verdict ends it
-                problem = str(exc) or type(exc).__name__
-                limit = getattr(exc, "limit", None) or GIVE_UP_SECONDS
-                failures += 1
-                failing_since = failing_since if failures > 1 else time.time()
-                since = failing_since
-                logger.info("Generation job %s: %s (attempt %d)", job_id, problem, failures)
-                await run_sync(store.update, job_id, only_from=("running",), error=problem)
-            if time.time() - since > limit:
-                await _settle(job_id, "gave_up", error=problem or "fal.ai has not finished it", keep_result=True)
+                pause = await _follow_once(job_id, trouble)
+            except Exception:  # noqa: BLE001 - this app's own database: an open row always has a follower
+                logger.warning("Generation job %s could not be read or stored; trying again", job_id, exc_info=True)
+                pause = _pause({}, 1)
+            if pause is None:
                 return
             look = _look_now[job_id]
             try:
-                await asyncio.wait_for(look.wait(), _pause(row, failures))
+                await asyncio.wait_for(look.wait(), pause)
             except asyncio.TimeoutError:
                 pass
             look.clear()
@@ -398,6 +410,34 @@ async def _follow(job_id: str) -> None:
             _look_now.pop(job_id, None)
         if not _following:
             await _close_node()
+
+
+async def _follow_once(job_id: str, trouble: _Trouble) -> Optional[float]:
+    """One look, stored. The seconds until the next, or None when there is none."""
+    row = await run_sync(store.get, job_id)
+    if row is None or row["status"] != "running":
+        return None
+    problem = None
+    try:
+        if await (_look_at_peer(row) if row.get("run_by") else _look_at_fal(row)):
+            return None
+        trouble.failures = 0
+        limit, since = GIVE_UP_SECONDS, trouble.started
+        if row.get("error"):
+            await run_sync(store.update, job_id, only_from=("running",), error=None)
+    except Exception as exc:  # noqa: BLE001 - paid for: only fal's own verdict ends it
+        problem = str(exc) or type(exc).__name__
+        limit = getattr(exc, "limit", None) or GIVE_UP_SECONDS
+        trouble.failures += 1
+        if trouble.failures == 1:
+            trouble.since = time.time()
+        since = trouble.since
+        logger.info("Generation job %s: %s (attempt %d)", job_id, problem, trouble.failures)
+        await run_sync(store.update, job_id, only_from=("running",), error=problem)
+    if time.time() - since > limit:
+        await _settle(job_id, "gave_up", error=problem or "fal.ai has not finished it", keep_result=True)
+        return None
+    return _pause(row, trouble.failures)
 
 
 def _collector():
@@ -458,8 +498,10 @@ async def _look_at_fal(row: dict) -> bool:
     if output.get("download_failed"):
         await run_sync(store.update, row["id"], only_from=("running",), result=output)
         raise _Retry("saving the file failed" if _is_guest(row) else output["error"], RESULT_GIVE_UP_SECONDS)
-    if not output.get("success"):
-        await _settle(row["id"], "failed", error=output.get("error"))
+    if not output.get("success"):  # fal did its part: this app does not understand the result
+        fields = ", ".join(map(str, output.get("raw_keys") or [])) or "none"
+        await _settle(row["id"], "gave_up", result=output, error=(
+            f"fal.ai finished it, but this app found no {row['kind']} file in the result (its fields: {fields})"))
         return True
     await _settle(row["id"], "completed", result=await _presentable(output, row))
     return True
@@ -473,18 +515,19 @@ async def _look_at_peer(row: dict) -> bool:
         answer = await peer.collect(row["run_by"], row["id"], row.get("session_id"))
     except ValueError as exc:
         raise _Retry(str(exc)) from None
-    state = answer.get("state")
-    if answer.get("request_id") and answer["request_id"] != row.get("request_id"):
-        await run_sync(store.update, row["id"], only_from=("running",), request_id=answer["request_id"])
+    state, request_id = answer.get("state"), _text(answer.get("request_id"))
+    result, error = _portable(answer.get("result")), _text(answer.get("error"))
+    if request_id and request_id != row.get("request_id"):
+        await run_sync(store.update, row["id"], only_from=("running",), request_id=request_id)
     if state in store.OPEN:
-        if answer.get("result"):  # links to files that worker could not save yet
-            await run_sync(store.update, row["id"], only_from=("running",), result=answer["result"])
-            raise _Retry(answer.get("error") or "that worker could not save the file yet")
+        if result:  # links to files that worker could not save yet
+            await run_sync(store.update, row["id"], only_from=("running",), result=result)
+            raise _Retry(error or "that worker could not save the file yet")
         return False
-    if state == "completed":
-        await _settle(row["id"], "completed", result=answer["result"])
+    if state == "completed" and result:
+        await _settle(row["id"], "completed", result=result)
     elif state in ("failed", "gave_up", "unknown"):
-        await _settle(row["id"], state, error=answer.get("error"), result=answer.get("result"), keep_result=True)
+        await _settle(row["id"], state, error=error, result=result, keep_result=True)
     elif not row.get("request_id") and time.time() - row["created_at"] < NOT_THERE_SECONDS:
         return False  # it may still be pricing the job
     else:
@@ -561,9 +604,8 @@ async def _deliver(job_id: str) -> None:
         if sid:
             await run_sync(store.delete, job_id)  # its chat was deleted; the file stays saved
         return
-    owner = await run_sync(_owner_now, sid)
-    if owner:
-        await _forward(row, owner)
+    if await run_sync(_owner_now, sid):
+        await _forward(row)
         return
     if await wakeup_service._stays_stopped(sid) or await run_sync(store.stopped_since, sid, row["stop_seq"]):
         if await run_sync(store.claim_delivery, job_id):
@@ -576,56 +618,140 @@ async def _deliver(job_id: str) -> None:
         return
     turn = await run_sync(turns.get_latest_started_turn, sid)
     wake = {
-        "id": f"wake-{uuid4().hex}", "session_id": sid, "prompt": _wake_prompt(row), "fire_at": time.time(),
+        "id": f"generation-done-{uuid4().hex}", "session_id": sid, "prompt": _wake_prompt(row), "fire_at": time.time(),
         "profile_id": session.get("profile_id"), "project_id": session.get("project_id"),
         "reason": "generation finished", "model": ((turn or {}).get("overrides") or {}).get("model"),
         "source": wakeups.GENERATION_SOURCE + job_id, "instance_id": _instance(),
     }
     armed = await run_sync(store.claim_delivery, job_id, wake)
     if armed:
-        if row["status"] != "completed":  # the wake itself says all there is
+        if row["status"] == "failed":  # nothing was bought; the wake itself says all there is
             await run_sync(store.update, job_id, told=True)
         wakeup_service.arm_persisted(armed)
 
 
-async def _forward(row: dict, owner: str) -> None:
-    """The chat moved to another worker: hand the ended job over with it."""
-    from app.network import generation as peer
+#: What a job takes along when its chat has moved.
+_MOVES = ("id", "session_id", "api_user_id", "chat_mode", "tool", "kind", "endpoint", "request_id", "spec", "status",
+          "result", "error", "told", "created_at", "submitted_at", "finished_at")
+_ENDED = ("completed", "failed", "gave_up", "unknown")
+#: A link that means the same on every worker, unlike ``/api/files/by-path?path=``.
+_LINK = re.compile(r"https://\S+|/api/v1/artifacts/\w+(/video\.mp4)?(\?[\w=&%.-]*)?")
 
-    job = {key: row[key] for key in _MOVES}
-    if row["status"] == "completed":
+
+def _text(value) -> Optional[str]:
+    return value[:2000] if isinstance(value, str) and value else None
+
+
+def _portable(result) -> Optional[dict]:
+    """The part of a job's result that is good on another worker: known fields,
+    fal's links and chat artifacts. Never a path. For a result that leaves this
+    worker and for one that arrives, which is another worker's word."""
+    def link(value):
+        return value if isinstance(value, str) and _LINK.fullmatch(value) else None
+
+    def file(item):
+        name, mime = _text(item.get("filename")), _text(item.get("mime_type"))
+        return {**({"filename": re.split(r"[/\\]", name)[-1]} if name else {}), **({"mime_type": mime} if mime else {})}
+
+    if not isinstance(result, dict):
+        return None
+    clean = {key: result[key] for key in ("output_url", "image_url", "video_url", "audio_url", "model_url", "thumbnail_url")
+             if link(result.get(key))} | file(result)
+    if isinstance(result.get("outputs"), list):
+        clean["outputs"] = [{"url": link(item.get("url")), **file(item)} for item in result["outputs"] if isinstance(item, dict)]
+    if isinstance(result.get("model_urls"), dict):
+        clean["model_urls"] = {str(name): url for name, url in result["model_urls"].items() if link(url)}
+    if isinstance(result.get("source_urls"), list):
+        clean["source_urls"] = [url for url in result["source_urls"] if link(url)]
+    if note := _text(result.get("note")):
+        clean["note"] = note
+    return {**({"success": True} if result.get("success") is True else {}), **clean} or None
+
+
+def _portable_spec(spec: dict) -> dict:
+    """``spec`` without this worker's paths: an edit's options name its source file."""
+    def has_path(value):
+        return any(isinstance(part, str) and re.search(r"[/\\]|sha256:", part) and not _LINK.fullmatch(part)
+                   for part in (value if isinstance(value, list) else [value]))
+
+    choice = spec.get("choice") if isinstance(spec.get("choice"), dict) else {}
+    options = choice.get("options") if isinstance(choice.get("options"), dict) else {}
+    price = spec.get("price")
+    return {"choice": {**{key: _text(choice.get(key)) for key in ("source", "account", "worker", "model")},
+                       "options": {key: value for key, value in options.items() if not has_path(value)}},
+            "price": price if isinstance(price, dict) else None, "asked": _text(spec.get("asked"))}
+
+
+async def _moving(row: dict) -> dict:
+    """An ended job as it leaves with its chat."""
+    job = {**{key: row[key] for key in _MOVES}, "spec": _portable_spec(row["spec"]), "result": _portable(row["result"])}
+    if (row["result"] or {}).get("download_failed"):
+        job["error"] = "saving the file failed"  # the full text names a folder here
+    if row["status"] == "completed" and row["result"].get("file_path") and not row.get("run_by"):
         from app.services.generation_sources import Sources
 
         try:  # its files travel as the chat's artifacts, not as paths here
             job["result"] = await run_sync(Sources._artifact_result, row["result"], row["kind"], row["session_id"], False)
         except (OSError, KeyError) as exc:
             logger.warning("Generation job %s moves without its file: %s", row["id"], exc)
-            job["result"] = {key: value for key, value in row["result"].items() if key not in ("file_path", "outputs")}
-    for attempt in range(8):
+            job["result"]["note"] = "The saved file is no longer on the worker that made it."
+    return job
+
+
+async def _forward(row: dict) -> None:
+    """The chat moved to another worker: hand the ended job over to it, however
+    long that worker is away, and to the next one if the chat moves on."""
+    from app.core.session_handoff import _owner_now
+    from app.network import generation as peer
+
+    job, failures = None, 0
+    while time.time() - row["finished_at"] < GIVE_UP_SECONDS:
         try:
+            job = job or await _moving(row)
+            owner = await run_sync(_owner_now, row["session_id"])
+            if owner is None:  # it came back, or was deleted
+                return await _deliver(row["id"])
             await peer.deliver(owner, job)
-        except ValueError as exc:
+            # From here on it is that worker's, which may still ask for it.
+            await run_sync(store.update, row["id"], delivered=True, requested_by=owner)
+            return
+        except Exception as exc:  # noqa: BLE001 - that worker, the network or this app's database
             logger.info("Generation job %s could not follow its chat yet: %s", row["id"], exc)
-            await asyncio.sleep(min(10.0 * 2 ** attempt, 300.0))
-            continue
-        # From here on it is that worker's, which may still ask for it.
-        await run_sync(store.update, row["id"], delivered=True, requested_by=owner)
-        return
-
-
-#: What a job takes along when its chat has moved.
-_MOVES = ("id", "session_id", "api_user_id", "chat_mode", "tool", "kind", "endpoint", "request_id", "spec", "status",
-          "result", "error", "created_at", "submitted_at", "finished_at")
+            await asyncio.sleep(min(10.0 * 2 ** min(failures, 5), 300.0))
+            failures += 1
+    logger.warning("Generation job %s was not handed over: its chat's worker did not take it", row["id"])
 
 
 async def receive(job: dict, from_device: str) -> None:
-    """Take over an ended job whose chat moved here from ``from_device``."""
-    job = {key: job.get(key) for key in _MOVES}
-    if job["status"] in store.OPEN or not isinstance(job["spec"], dict):
+    """Take over an ended job whose chat moved here from ``from_device``. What
+    that worker says is data: only known fields are kept, and never a path."""
+    from app.core.generation_resolver import KINDS
+    from app.core.session_handoff import _owner_now
+    from app.db import database
+
+    job_id, sid, status = job.get("id"), job.get("session_id"), job.get("status")
+    if (status not in _ENDED or job.get("kind") not in KINDS or not isinstance(job.get("spec"), dict)
+            or not all(isinstance(job.get(key), str) and job[key] for key in ("id", "session_id", "tool", "endpoint"))
+            or not all(isinstance(job.get(key), (int, float)) for key in ("created_at", "finished_at"))):
         raise ValueError("Only an ended generation job can be handed over.")
-    if await run_sync(store.get, job["id"]) is None:
-        await run_sync(store.create, {**job, "instance_id": _instance(), "run_by": from_device})
-    _spawn(_deliver(job["id"]), f"generation-deliver-{job['id']}")
+    if not await run_sync(database.get_session, sid) or await run_sync(_owner_now, sid):
+        raise ValueError("The chat of this generation job is not on this worker.")
+    result, submitted = _portable(job.get("result")), job.get("submitted_at")
+    if status == "completed" and not result:
+        raise ValueError("This generation job came without its result.")
+    row = await run_sync(store.get, job_id)
+    if row is None:
+        await run_sync(store.create, {
+            **{key: job[key] for key in ("id", "session_id", "tool", "kind", "endpoint", "created_at", "finished_at")},
+            "status": status, "result": result, "error": _text(job.get("error")), "request_id": _text(job.get("request_id")),
+            "spec": _portable_spec(job["spec"]), "submitted_at": submitted if isinstance(submitted, (int, float)) else None,
+            "api_user_id": _text(job.get("api_user_id")), "chat_mode": job.get("chat_mode") is True,
+            "told": job.get("told") is True, "instance_id": _instance(), "run_by": from_device})
+    elif row["session_id"] != sid or row["requested_by"] not in (None, from_device):
+        raise ValueError("This generation job belongs to another chat or worker.")
+    elif row["requested_by"]:  # this worker ran it for that one, or for a chat that has come back
+        await run_sync(store.update, job_id, requested_by=None, delivered=False, told=job.get("told") is True)
+    _spawn(_deliver(job_id), f"generation-deliver-{job_id}")
 
 
 async def collected(job_id: str, session_id: Optional[str], from_device: str) -> dict:
@@ -668,20 +794,18 @@ async def resume() -> None:
 
 
 async def look(row: dict, wait: float) -> dict:
-    """The job as it is now, asking fal (or its worker) at once if it is open."""
+    """The job as it is now, asking fal (or its worker) at once if it is open.
+    It counts as shown (:func:`_show`); the marks returned are those before."""
     job_id = row["id"]
     if row["status"] == "gave_up":
         await run_sync(store.update, job_id, only_from=("gave_up",), status="running", delivered=False, finished_at=None)
     elif row["status"] != "running":
-        return row
+        return await _show(job_id) or row
     with _waiter(job_id) as end:
         follow(job_id)
         _look_now[job_id].set()
         await asyncio.wait([end], timeout=wait)
-        row = await run_sync(store.get, job_id) or row
-        if row["status"] not in store.OPEN:
-            await run_sync(store.claim_delivery, job_id)
-        return row
+        return await _show(job_id) or row
 
 
 async def fetch(context, ident: Optional[str] = None, limit: int = 10) -> dict:
@@ -707,9 +831,8 @@ async def fetch(context, ident: Optional[str] = None, limit: int = 10) -> dict:
     row = await look(row, FETCH_SECONDS)
     # `collected`: an earlier result already showed this chat the charge.
     envelope = {"price": row["spec"].get("price"), "collected": row["told"], "choice": row["spec"].get("choice")}
-    await run_sync(store.update, row["id"], told=True)
     job = describe(row)
-    if row["status"] not in store.OPEN and not await run_sync(store.claim_delivery, row["id"]):
+    if row["delivered"]:
         await _cancel_wake(row)
     if row["status"] == "completed":
         return result("completed", **envelope, result=_shown_first(row["result"]), job=job)

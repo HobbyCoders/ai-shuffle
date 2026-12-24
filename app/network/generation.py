@@ -175,6 +175,14 @@ async def catalog_page(kind, *, operation, worker, query=None, offset=0, limit=2
 
 
 async def prepare(candidate, options, prompt, context):
+    if candidate.source == "fal" and candidate.kind in ("video", "3d"):
+        # Refused before a price, an approval or a reservation: a worker that
+        # does not store its jobs loses one that outlasts its 5 minute wait.
+        peer = await run_sync(runners.find, candidate.worker) or {}
+        if peer.get("online") and not await keeps_jobs(candidate.worker):
+            raise ValueError(f"Not started: update AI Shuffle on {peer.get('device_name') or candidate.worker} first. It holds the "
+                             "fal.ai account, and its version can lose a video or 3D job that takes more than 5 minutes. "
+                             "Nothing was submitted.")
     response = await request(candidate.worker, "prepare", kind=candidate.kind, source=candidate.account,
                              model=candidate.model, options=options, prompt=prompt, session_id=context.session_id, chat_mode=context.chat_mode)
     prepared = Candidate.from_wire(response.get("candidate"))

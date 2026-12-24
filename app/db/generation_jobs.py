@@ -12,7 +12,8 @@ look up (NULL is the owner's).
 
 ``delivered``: the job's end was handed to the chat (or to the worker it was run
 for). ``told``: some answer about the job reached the chat, so its agent knows
-it exists; a call cut off by a restart or Stop leaves it false.
+it exists; a call cut off by a restart or Stop leaves it false, and so does a
+wake for a job whose outcome is ``unknown``.
 """
 
 from __future__ import annotations
@@ -124,6 +125,19 @@ def claim_delivery(job_id: str, wake: Optional[dict[str, Any]] = None) -> Any:
         from app.db import wakeups
 
         return wakeups.create_wakeup(**wake, _conn=conn)
+
+
+def show(job_id: str) -> Optional[dict[str, Any]]:
+    """Mark a job as answered for: told, and delivered too once it has ended.
+    Returns the job as it was before, read and marked in one transaction."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM generation_jobs WHERE id = %s FOR UPDATE", (job_id,))
+        row = parse(cursor.fetchone())
+        if row:
+            cursor.execute("UPDATE generation_jobs SET told = TRUE, delivered = %s WHERE id = %s",
+                           (row["delivered"] or row["status"] not in OPEN, job_id))
+        return row
 
 
 def delete(job_id: str) -> None:

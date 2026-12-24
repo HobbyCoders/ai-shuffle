@@ -307,7 +307,7 @@ async def _rearm_after_failed_submit(row: Dict[str, Any], reason: str) -> None:
     session_id = row.get("session_id")
     attempt = _retry_attempts.get(str(wakeup_id), 0) + 1 if wakeup_id else 1
     if _keeps_row(row):
-        # A hand-off failure notice (#1419) kept its row: re-arm the timer only,
+        # This wake kept its row (_keeps_row): re-arm the timer only,
         # at the backoff's last step once there, until admission takes it or a
         # Stop, delete, archive or the chat moving away retires it at the next fire.
         delay = min(_RETRY_BASE_SECONDS * (2 ** min(attempt - 1, 8)), _RETRY_MAX_SECONDS)
@@ -371,9 +371,11 @@ async def _rearm_after_failed_submit(row: Dict[str, Any], reason: str) -> None:
 
 
 def _keeps_row(row: Dict[str, Any]) -> bool:
-    """A hand-off failure notice keeps its row until its turn is admitted: its
-    stable command id makes a second firing a dropped duplicate (#1419)."""
-    return row.get("source") == "handoff_failed"
+    """A wake that is the only notice of what it tells (a failed hand-off, #1419,
+    or a finished generation) keeps its row until its turn is admitted: its
+    stable command id makes a second firing a dropped duplicate."""
+    source = row.get("source") or ""
+    return source == "handoff_failed" or source.startswith(wakeups_db.GENERATION_SOURCE)
 
 
 def _session_user_stopped(session_id: Optional[str]) -> bool:
@@ -486,11 +488,12 @@ async def _fire(row: Dict[str, Any]) -> None:
 
     if _keeps_row(row):
         if not await asyncio.to_thread(session_handoff.notice_owed, row):
-            logger.info("wakeup %s (session %s): the hand-off notice is no longer owed", wakeup_id, session_id)
+            logger.info("wakeup %s (session %s, source %s) is no longer owed", wakeup_id, session_id, row.get("source"))
             await asyncio.to_thread(wakeups_db.claim_wakeup, wakeup_id)
             _forget_attempts(wakeup_id)
             return
-        await asyncio.to_thread(session_handoff.wait_released)  # after its move's held messages
+        if row.get("source") == "handoff_failed":
+            await asyncio.to_thread(session_handoff.wait_released)  # after its move's held messages
         claimed = True
     else:
         held_refusal: Optional[str] = None
@@ -586,7 +589,7 @@ async def _fire(row: Dict[str, Any]) -> None:
                 project_id=row.get("project_id"),
                 overrides=overrides,
                 **({"command_id": str(wakeup_id)}
-                   if row.get("source") in ("handoff_resume", "handoff_failed") else {}),
+                   if row.get("source") == "handoff_resume" or _keeps_row(row) else {}),
                 payload={**(session_handoff.notice_payload(session_id, str(wakeup_id))
                             if row.get("source") == "handoff_failed" else {}),
                          "wake_stop_seq": row.get("stop_seq"),
@@ -778,7 +781,7 @@ def _arm(row: Dict[str, Any], delay_seconds: float) -> None:
                 "wakeup task failed id=%s session=%s",
                 row.get("id"), row.get("session_id"),
             )
-            if _keeps_row(row):  # its row is still there: retried, never abandoned (#1419)
+            if _keeps_row(row):  # its row is still there: retried, never abandoned
                 await _rearm_after_failed_submit(row, f"a read before its submit failed ({exc})")
 
     task = asyncio.create_task(_run(), name=f"wakeup-{row.get('session_id')}")

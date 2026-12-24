@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeFalModel, falJobResult, falJobStatus } from '../dist/providers/fal-generic.js';
 import { submitOnly } from '../dist/providers/shared/fal-queue.js';
+import { falImageProvider } from '../dist/providers/image/fal-ai.js';
 import { imageTo3D } from '../dist/model3d-generation/imageTo3D.js';
 
 const GLB = Buffer.concat([Buffer.from('glTF'), Buffer.alloc(16)]);
@@ -50,7 +51,9 @@ afterEach(() => {
   process.env = { ...env };
 });
 
-const submit = () => submitOnly(() => executeFalModel({ endpoint_id: MODEL, input: { image_url: 'https://x/a.png' }, output_type: '3d' }));
+const soon = (ms = 60_000) => Date.now() + ms + 0.5; // the app sends a fraction
+const submit = (deadline = soon()) =>
+  submitOnly(() => executeFalModel({ endpoint_id: MODEL, input: { image_url: 'https://x/a.png' }, output_type: '3d' }), deadline);
 const job = (more) => ({
   endpoint: MODEL, request_id: 'req-1', credential: 'k', target: { type: '3d', dir, prefix: 'fal-3d' }, ...more,
 });
@@ -66,7 +69,7 @@ test('a submission returns the request ID without waiting for the job', async ()
 test('a tool handler that turns errors into results still hands back its submission', async () => {
   const image = join(dir, 'in.png');
   writeFileSync(image, PNG);
-  const { submitted } = await submitOnly(() => imageTo3D({ image_path: image, model: MODEL, topology: 'quad' }));
+  const { submitted } = await submitOnly(() => imageTo3D({ image_path: image, model: MODEL, topology: 'quad' }), soon());
   assert.equal(submitted.request_id, 'req-1');
 });
 
@@ -82,6 +85,35 @@ for (const [name, answer] of [
     assert.equal(requests.length, 1);
   });
 }
+
+test('nothing is submitted once the deadline has passed, however the time was spent', async () => {
+  const late = await submit(Date.now() - 1);
+  assert.equal(late.result.success, false);
+  assert.match(late.result.error, /nothing was submitted/);
+  assert.deepEqual(requests, []);
+
+  // editImage looks the model's schema up first; here that takes longer than there is.
+  const image = join(dir, 'in.png');
+  writeFileSync(image, PNG);
+  const openapi = { components: { schemas: { Input: { properties: { image_url: {} } } } } };
+  respond = async ({ url }) => {
+    if (!url.startsWith('https://api.fal.ai/')) return json({ request_id: 'req-1' });
+    await new Promise((done) => setTimeout(done, 80));
+    return json({ models: [{ endpoint_id: 'x/slow-edit', openapi }] });
+  };
+  const edit = () => falImageProvider.edit({ prompt: 'red', source_image: image }, { apiKey: 'k' }, 'x/slow-edit');
+  const slow = await submitOnly(edit, soon(40));
+  assert.match(slow.result.error, /nothing was submitted/);
+  assert.deepEqual(requests.map((r) => r.method), ['GET']);
+  assert.equal((await submitOnly(edit, soon())).submitted.request_id, 'req-1');
+});
+
+test('the submit request itself ends at the deadline, as an unknown outcome', async () => {
+  globalThis.fetch = (_url, { signal }) => new Promise((_, fail) => signal.addEventListener('abort', () => fail(signal.reason)));
+  const socket = setTimeout(() => {}, 5_000); // an open connection keeps Node running
+  assert.equal((await submit(soon(50))).submit_unknown, true);
+  clearTimeout(socket);
+});
 
 test('a refused submission is the tool\'s own error', async () => {
   respond = () => json({ detail: [{ loc: ['body', 'image_url'], msg: 'field required' }] }, 422);
@@ -117,6 +149,15 @@ test('a thumbnail is never returned as the model', async () => {
   const { output } = await falJobResult(job());
   assert.equal(output.success, false);
   assert.deepEqual(readdirSync(dir), []);
+});
+
+test('a result without a known file names its fields and hands over its links', async () => {
+  respond = () => json({ mystery: { parts: [link('a.bin'), 'text'] }, seed: 3 });
+  const { ok, output } = await falJobResult(job({ target: { type: 'video', dir, prefix: 'fal-video' } }));
+  assert.equal(ok, true);
+  assert.equal(output.success, false);
+  assert.deepEqual(output.raw_keys, ['mystery', 'seed']);
+  assert.deepEqual(output.source_urls, [link('a.bin')]);
 });
 
 test('collecting again replaces the file instead of adding one', async () => {
