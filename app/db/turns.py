@@ -2033,8 +2033,8 @@ def _already_in_transcript(cursor: Any, row: Dict[str, Any], *, own: bool = Fals
 
     A parked turn resumed by new input keeps its id, so the older prompt's event
     sits under the same turn: only the input's own receipt counts there.
-    ``own`` leaves out rows recorded for another queued message (a steer) or as
-    "Not sent": both carry ``queued_turn_id``.
+    ``own`` leaves out rows recorded under this turn for another message: one
+    steered into it, or one Stop kept as "Not sent".
     """
     sql = ("SELECT 1 FROM session_events WHERE session_id=%s AND turn_id=%s "
            "AND event_type='message.user'")
@@ -2044,17 +2044,48 @@ def _already_in_transcript(cursor: Any, row: Dict[str, Any], *, own: bool = Fals
         sql += " AND payload->>'accepted_input_id'=%s"
         params.append(accepted)
     if own:
-        sql += " AND payload->>'queued_turn_id' IS NULL"
+        sql += (" AND payload->>'queued_turn_id' IS NULL "
+                "AND COALESCE(CAST(payload->>'checkpoint_backed' AS TEXT), '') NOT IN ('false','0')")
     cursor.execute(sql + " LIMIT 1", params)
     return cursor.fetchone() is not None
 
 
-def message_already_recorded(row: Dict[str, Any]) -> bool:
-    """:func:`_already_in_transcript` for a turn that is starting: True when it is
-    a retry of a run that died after recording the message. A message steered
-    into that run, or one marked "Not sent", is not the turn's own."""
+def earlier_run(row: Dict[str, Any]) -> tuple[bool, Optional[List[str]]]:
+    """What the log holds of an earlier run of a turn that is about to start:
+    ``(message recorded, tool calls it left open)``.
+
+    The second is None unless that run was cut short: its ``turn.started`` has no
+    end after it, so its process died. That is read apart from who recorded the
+    message, which may not have been the turn itself (a voice handoff, a steer
+    put back in the queue). A worker started before the crash is not an open
+    call: its own card follows it.
+    """
+    key = (row["session_id"], row["id"])
     with get_db() as conn:
-        return _already_in_transcript(conn.cursor(), row, own=True)
+        cursor = conn.cursor()
+        recorded = _already_in_transcript(cursor, row, own=True)
+        cursor.execute(
+            "SELECT seq, event_type FROM session_events WHERE session_id=%s AND turn_id=%s "
+            "AND event_type IN ('turn.started','turn.parked','turn.completed','turn.aborted') "
+            "ORDER BY seq DESC LIMIT 1", key,
+        )
+        last = cursor.fetchone()
+        if last is None or last["event_type"] != "turn.started":
+            return recorded, None
+        cursor.execute(
+            "SELECT event_type, payload->>'tool_use_id' AS tool_id, payload->>'task_id' AS task_id "
+            "FROM session_events WHERE session_id=%s AND turn_id=%s AND seq > %s "
+            "AND event_type IN ('tool.use','tool.result','subagent.started') ORDER BY seq",
+            (*key, last["seq"]),
+        )
+        calls: Dict[str, None] = {}
+        closed = set()
+        for event in cursor.fetchall():
+            if event["event_type"] == "tool.use":
+                calls[event["tool_id"]] = None
+            else:
+                closed.add(event["task_id"] or event["tool_id"])
+        return recorded, [call for call in calls if call and call not in closed]
 
 
 # The queue chips an owner sends (the queue view's sources).

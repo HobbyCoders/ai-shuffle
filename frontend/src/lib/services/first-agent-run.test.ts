@@ -63,6 +63,20 @@ describe('first agent run', () => {
 		expect(socket.closed).toBe(true); expect(feedStopped).toBe(true);
 	});
 
+	it('shows only the new answer when the app stopped mid-reply and ran the turn again', async () => {
+		const { handle, updates } = start();
+		socket.onopen?.();
+		socket.receive({ type: 'session_created', session_id: 's1', request_id: socket.sent[0].request_id });
+		feedEvents!({ type: 'turn.started' });
+		feedEvents!({ type: 'assistant.text_delta', text: 'Hel' });
+		feedEvents!({ type: 'system.note', subtype: 'provider_retry', data: { cause: 'connection_dropped', settled: true } });
+		expect(updates.at(-1)!.text).toBe('');
+		feedEvents!({ type: 'turn.started' });
+		feedEvents!({ type: 'assistant.text_delta', text: 'Hello there.' });
+		feedEvents!({ type: 'turn.completed' });
+		expect(await handle.done).toMatchObject({ phase: 'done', text: 'Hello there.' });
+	});
+
 	it('reports an uncoded error frame with the worker message', async () => {
 		const { handle } = start();
 		socket.onopen?.();

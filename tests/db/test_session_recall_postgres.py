@@ -586,3 +586,34 @@ def test_stopped_words_are_no_ones_history_on_either_search_path(recall):
     for found in (legacy, indexed):
         assert [h.session_id for h in found[0][0]] == [sid]
         assert found[1][0] == []
+
+
+def test_a_reply_cut_short_is_not_joined_to_its_retry_on_either_search_path(recall):
+    from app.db import base
+
+    sid = PREFIX + "crashed"
+    with base.get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("INSERT INTO sessions(id,sdk_session_id,title,owner_device_id) VALUES (%s,%s,%s,%s)",
+                    (sid, None, "t", "test-remote"))
+        execute_values(cur, "INSERT INTO session_events(id,session_id,seq,event_type,payload) VALUES %s", [
+            (f"{PREFIX}c{seq}", sid, seq, kind, Json(payload)) for seq, (kind, payload) in enumerate([
+                ("turn.started", {}), ("message.user", {"content": "gluedneedle"}),
+                ("assistant.text_delta", {"text": "gluedneedle cut"}),
+                ("system.note", {"subtype": "provider_retry", "data": {"cause": "connection_dropped"}}),
+                ("turn.started", {}), ("assistant.text_delta", {"text": "short gluedneedle"}),
+            ], 1)])
+
+    def words():
+        hit, = recall._search_sync(["gluedneedle"], 5, None)
+        return sorted(hit.texts)
+
+    apart = [("assistant", "gluedneedle cut"), ("assistant", "short gluedneedle"), ("user", "gluedneedle")]
+    assert words() == apart
+    _backfill_all()
+    assert words() == apart
+    with base.get_db() as conn:
+        cur = conn.cursor()
+        assert [(m.role, m.text) for m in recall._event_recall_rows(cur, sid)] == [
+            ("user", "gluedneedle"), ("assistant", "gluedneedle cut"), ("assistant", "short gluedneedle")]
+        assert recall._event_preview_sync(cur, sid) == ("short gluedneedle", 3)

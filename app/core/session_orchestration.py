@@ -2305,7 +2305,7 @@ def _turn_report(session_id, turn_id, outcome, origin_id, *, bound=True):
             continue
         payload = event.get("payload") or {}
         kind = event.get("event_type")
-        if kind == "tool.result" or (kind == "turn.started" and payload.get("retried")):
+        if kind == "tool.result":
             text = ""
         elif kind == "assistant.text_delta":
             text += payload.get("text") or payload.get("delta") or ""

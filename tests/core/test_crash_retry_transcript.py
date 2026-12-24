@@ -10,8 +10,6 @@ import pytest
 
 from app.core import (
     composer_suggestions,
-    provider_agent,
-    session_orchestration,
     session_runtime,
     turn_outcome,
     voice_progress,
@@ -22,6 +20,7 @@ from app.core.turn_recorder import TurnRecorder
 from app.db import runs as runs_db
 from app.db import session_events
 from app.db import turns as turns_db
+from app.db.session_questions import surviving_events
 from tests.core.helpers import make_pump
 from tests.core.test_session_runtime import _clean_module_state, _runtime_env  # noqa: F401 — fixture
 from tests.shared_fixtures import seed_session
@@ -30,18 +29,22 @@ SID = "crash-retry"
 PROMPT = "tell me"
 
 
-async def _dead_run(turn: dict, *, record_user: bool = True) -> None:
+async def _dead_run(turn: dict, *, record_user: bool = True, wrote: tuple = (("assistant.text_delta", {"text": "The ans"}),)) -> None:
     run = runs_db.claim_run(SID, "dead-runner", 60)
     assert run is not None
     assert turns_db.start_turn(turn["id"], run["id"], "dead-runner") is not None
     recorder = TurnRecorder(SID, None, run["id"], run["fence_token"], "dead-runner")
     recorder.turn_id = turn["id"]
     await recorder.start(PROMPT, source="user", record_user=record_user)
-    session_events.append_events(SID, [
-        {"type": "assistant.text_delta", "turn_id": turn["id"], "payload": {"text": "The ans"}},
-    ])
+    _write(turn, *wrote)
     assert runs_db.release_run(run["id"], run["fence_token"])
     assert [row["id"] for row in turns_db.reap_expired()] == [turn["id"]]
+
+
+def _write(turn: dict, *events: tuple) -> None:
+    session_events.append_events(SID, [
+        {"type": kind, "turn_id": turn["id"], "payload": payload} for kind, payload in events
+    ])
 
 
 async def _run_again(turn: dict) -> None:
@@ -66,26 +69,74 @@ def turn(mock_db) -> dict:
     return turns_db.enqueue_turn(SID, "user", prompt=PROMPT)
 
 
-async def test_the_retry_records_no_second_message_and_marks_itself(turn: dict) -> None:
+def _retry_notes() -> list[dict]:
+    return [event for event in _events("system.note") if event["payload"].get("subtype") == "provider_retry"]
+
+
+async def test_the_retry_takes_the_dead_reply_back_and_records_no_second_message(turn: dict) -> None:
     await _dead_run(turn)
     await _run_again(turn)
     assert [event["payload"]["content"] for event in _events("message.user")] == [PROMPT]
-    starts = _events("turn.started")
-    assert [event["turn_id"] for event in starts] == [turn["id"], turn["id"]]
-    assert [event["payload"].get("retried") for event in starts] == [None, True]
+    first, second = _events("turn.started")
+    assert first["turn_id"] == second["turn_id"] == turn["id"]
+    # The note every client folds a dropped connection by, right before the retry.
+    note, = _retry_notes()
+    assert note["payload"]["data"]["cause"] == "connection_dropped"
+    assert note["seq"] == second["seq"] - 1
+
+
+async def test_a_call_the_dead_run_left_open_is_closed_and_one_that_returned_is_not(turn: dict) -> None:
+    await _dead_run(turn, wrote=(
+        ("tool.use", {"tool_use_id": "done", "name": "Read", "input": {}}),
+        ("tool.result", {"tool_use_id": "done", "content_preview": "ok"}),
+        ("tool.use", {"tool_use_id": "open", "name": "Bash", "input": {}}),
+        ("tool.use", {"tool_use_id": "worker", "name": "Task", "input": {}}),
+        ("subagent.started", {"task_id": "worker"}),
+    ))
+    await _run_again(turn)
+    results = [(e["payload"]["tool_use_id"], bool(e["payload"].get("is_error"))) for e in _events("tool.result")]
+    assert results == [("done", False), ("open", True)]
+    assert _events("tool.result")[-1]["seq"] < _retry_notes()[0]["seq"]
 
 
 async def test_a_run_that_died_before_recording_its_message_still_shows_it(turn: dict) -> None:
-    await _dead_run(turn, record_user=False)
-    # A message steered into the dead run, and one Stop kept as "Not sent", carry
-    # this turn's id but are not its prompt.
-    session_events.append_events(SID, [
-        {"type": "message.user", "turn_id": turn["id"],
-         "payload": {"content": "steer", "queued_turn_id": "other"}},
-    ])
+    # Messages steered into the dead run carry this turn's id but are not its
+    # prompt. An owner's steer has no queue id, only the checkpoint mark.
+    await _dead_run(turn, record_user=False, wrote=(
+        ("message.user", {"content": "agent steer", "queued_turn_id": "other", "checkpoint_backed": False}),
+        ("message.user", {"content": "owner steer", "checkpoint_backed": False}),
+    ))
     await _run_again(turn)
-    assert [event["payload"]["content"] for event in _events("message.user")] == ["steer", PROMPT]
-    assert "retried" not in _events("turn.started")[-1]["payload"]
+    assert [event["payload"]["content"] for event in _events("message.user")] == ["agent steer", "owner steer", PROMPT]
+    assert len(_retry_notes()) == 1
+
+
+async def test_a_turn_whose_message_someone_else_recorded_is_still_a_retry(mock_db) -> None:
+    seed_session(SID)
+    turn = turns_db.enqueue_turn(SID, "user", prompt=PROMPT, payload={"user_message_already_recorded": True})
+    await _dead_run(turn, record_user=False)
+    await _run_again(turn)
+    assert _events("message.user") == []
+    assert len(_retry_notes()) == 1
+    assert voice_stream._turn_reply(SID, turn["id"]) == "The answer."
+
+
+async def test_a_crash_while_answering_a_wake_leaves_the_earlier_reply_alone(turn: dict) -> None:
+    await _dead_run(turn, wrote=(
+        ("assistant.text_delta", {"text": "Report."}), ("turn.completed", {}), ("turn.parked", {}),
+        ("turn.started", {"continued": True}), ("assistant.text_delta", {"text": "Wak"}),
+    ))
+    await _run_again(turn)
+    assert len(_retry_notes()) == 1
+    kept = "".join(e["payload"].get("text", "") for e in surviving_events(session_events.get_events(SID)))
+    assert kept == "Report.The answer."
+
+
+@pytest.mark.parametrize("ended", ["turn.completed", "turn.parked", "turn.aborted"])
+async def test_a_run_that_ended_is_not_taken_back(turn: dict, ended: str) -> None:
+    await _dead_run(turn, wrote=(("assistant.text_delta", {"text": "Said."}), (ended, {})))
+    await _run_again(turn)
+    assert _retry_notes() == []
 
 
 async def test_no_reader_joins_the_interrupted_text_to_the_retried_reply(turn: dict) -> None:
@@ -94,12 +145,33 @@ async def test_no_reader_joins_the_interrupted_text_to_the_retried_reply(turn: d
     last = session_events.get_events(SID)[-1]["seq"]
     tid = turn["id"]
     assert turn_outcome.extract_final_assistant_text(SID, tid) == "The answer."
-    assert provider_agent.final_assistant_text(SID) == "The answer."
     assert composer_suggestions._final_answer(SID, tid) == "The answer."
     assert voice_stream._turn_reply(SID, tid) == "The answer."
     assert voice_progress.streamed_text(SID, tid, last) == "The answer."
-    assert session_orchestration._turn_report(SID, tid, "completed", tid)[1] == "The answer."
     folded = _fold_events(session_events.get_events(SID))
     assert [(message.role, message.text) for message in folded] == [
         ("user", PROMPT), ("assistant", "The ans"), ("assistant", "The answer."),
     ]
+
+
+def test_surviving_events_drops_only_what_the_attempt_wrote() -> None:
+    def text(words: str, turn_id: str = "t") -> dict:
+        return {"event_type": "assistant.text_delta", "turn_id": turn_id, "payload": {"text": words}}
+
+    def note(**payload: object) -> dict:
+        return {"event_type": "system.note", "turn_id": "t", "payload": payload}
+
+    result = {"event_type": "tool.result", "turn_id": "t", "payload": {}}
+    steer = {"event_type": "message.user", "turn_id": "t", "payload": {"content": "more"}}
+    unsent = {"event_type": "message.user", "turn_id": "t", "payload": {"content": "no", "not_sent": True}}
+    dropped = note(subtype="provider_retry", data={"cause": "connection_dropped"})
+
+    def words(*events: dict) -> str:
+        return "".join(e["payload"].get("text", "") for e in surviving_events(events))
+
+    assert words(text("a"), result, text("b"), dropped, text("c")) == "ac"
+    assert words(text("a"), steer, text("b"), note(subtype="attempt_discarded"), text("c")) == "ac"
+    assert words(text("a"), unsent, text("b"), dropped, text("c")) == "c"
+    assert words(text("a"), text("v", "voice-1"), dropped, text("c")) == "vc"
+    # A refused request that streamed nothing takes nothing back.
+    assert words(text("a"), note(subtype="provider_retry", data={"cause": "rate_limited"}), text("c")) == "ac"

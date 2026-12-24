@@ -2409,17 +2409,23 @@ describe('system + unknown events', () => {
 			s.messages.filter((m) => m.role === 'assistant' && m.type === 'text').map((m) => m.content);
 		const users = (s: ReturnType<typeof fold>) =>
 			s.messages.filter((m) => m.role === 'user').map((m) => m.content);
+		/** What recovery writes before it starts the turn again (TurnRecorder.start). */
+		const restart = (...open: string[]) => [
+			...open.map((id) => ev('tool.result', { ...t, tool_use_id: id, is_error: true, content_preview: 'Interrupted' })),
+			ev('system.note', { ...t, subtype: 'provider_retry', data: { cause: 'connection_dropped', settled: true, app_stopped: true } }),
+			ev('turn.started', t),
+		];
 		const cards = (s: ReturnType<typeof fold>) =>
 			s.messages.filter((m) => m.systemSubtype === 'provider_retry');
 
 		it('keeps the interrupted part apart from the retried reply', () => {
-			const events = [...crashed(), ev('turn.started', { ...t, retried: true }), ...retry()];
+			const events = [...crashed(), ...restart(), ...retry()];
 			const s = fold(events);
 			expect(users(s)).toEqual(['go']);
 			expect(texts(s)).toEqual(['Before the tools.', 'Full answer']);
 			expect(s.messages.find((m) => m.toolId === 'done')?.toolStatus).toBe('complete');
 			expect(cards(s).map((m) => m.systemData)).toEqual([
-				{ cause: 'connection_dropped', settled: true, superseded: { text: 'Partial answer', tools: [] } },
+				{ cause: 'connection_dropped', settled: true, app_stopped: true, superseded: { text: 'Partial answer', tools: [] } },
 			]);
 			// The same rows live and on a replay from scratch.
 			const live = events.reduce((state, event) => reduceAll([event], state), reduceAll([]));
@@ -2451,25 +2457,67 @@ describe('system + unknown events', () => {
 				...retry(),
 			]);
 			expect(users(s)).toEqual(['go', 'go']);
+			expect(cards(s)).toHaveLength(2);
 			expect(texts(s)).toEqual(['Before the tools.', 'Full answer']);
 			expect(cards(s).map((m) => (m.systemData as { superseded: { text: string } }).superseded.text)).toEqual([
 				'Partial answer', 'Second try',
 			]);
 		});
 
-		it('keeps a tool call that was sent before the crash, and what led to it', () => {
-			const s = fold([
-				ev('turn.started', t),
-				ev('message.user', { ...t, content: 'go' }),
-				ev('assistant.text_delta', { ...t, text: 'Deleting it.' }),
-				ev('tool.use', { ...t, tool_use_id: 'ran', name: 'Bash', input: { command: 'rm x' } }),
-				ev('turn.started', { ...t, retried: true }),
-				...retry(),
-			]);
-			expect(s.messages.find((m) => m.toolId === 'ran')).toMatchObject({ toolStatus: 'error', streaming: false });
-			expect(texts(s)).toEqual(['Deleting it.', 'Full answer']);
-			expect(cards(s)).toEqual([]);
+		it.each([['a new log', () => restart()], ['a log stored before the note', () => [ev('turn.started', t)]]])(
+			'keeps the owner\'s own steer during the retry, whatever it says (%s)', (_, again) => {
+				// The shape TurnRecorder.record_steered_user_message writes for the owner.
+				for (const content of ['go', 'also this']) {
+					const s = fold([
+						...crashed(), ...again(),
+						ev('assistant.text_delta', { ...t, text: 'Working. ' }),
+						ev('message.user', { ...t, content, checkpoint_backed: false }),
+						...retry(),
+					]);
+					expect(users(s)).toEqual(['go', content]);
+				}
+			});
+
+		it('never drops a message that is not an exact copy of the prompt', () => {
+			const s = fold([...crashed(), ev('turn.started', t), ev('message.user', { ...t, content: 'go on' }), ...retry()]);
+			expect(users(s)).toEqual(['go', 'go on']);
 		});
+
+		it('shows a background wake once when an old log repeats it', () => {
+			const wake = () => ev('message.user', { ...t, content:
+				'<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Done</summary>\n</task-notification>' });
+			const s = fold([ev('turn.started', t), wake(), ev('assistant.text_delta', { ...t, text: 'Part' }),
+				ev('turn.started', t), wake(), ...retry()]);
+			expect(s.messages.filter((m) => m.systemSubtype === 'task_notification')).toHaveLength(1);
+			expect(texts(s)).toEqual(['Full answer']);
+		});
+
+		it.each([['a new log', () => restart('ran')], ['a log stored before the note', () => [ev('turn.started', t)]]])(
+			'keeps a tool call that was sent before the crash, and what led to it (%s)', (_, again) => {
+				const s = fold([
+					ev('turn.started', t),
+					ev('message.user', { ...t, content: 'go' }),
+					ev('assistant.text_delta', { ...t, text: 'Deleting it.' }),
+					ev('tool.use', { ...t, tool_use_id: 'ran', name: 'Bash', input: { command: 'rm x' } }),
+					...again(),
+					...retry(),
+				]);
+				expect(s.messages.find((m) => m.toolId === 'ran')).toMatchObject({ toolStatus: 'error', streaming: false });
+				expect(texts(s)).toEqual(['Deleting it.', 'Full answer']);
+				expect(cards(s).filter((m) => (m.systemData as { superseded?: unknown }).superseded)).toEqual([]);
+			});
+
+		it.each([['a new log', () => restart()], ['a log stored before the note', () => [ev('turn.started', t)]]])(
+			'folds the interrupted reply past a voice exchange\'s own tool card (%s)', (_, again) => {
+				const s = fold([
+					...crashed(),
+					ev('tool.use', { turn_id: 'voice-1', tool_use_id: 'v', name: 'Lookup', input: {} }),
+					...again(),
+					...retry(),
+				]);
+				expect(texts(s)).toEqual(['Before the tools.', 'Full answer']);
+				expect(s.messages.find((m) => m.toolId === 'v')?.toolStatus).toBe('running');
+			});
 
 		it('leaves the interrupted text in place while no retry has started', () => {
 			expect(texts(fold(crashed()))).toEqual(['Before the tools.', 'Partial answer']);

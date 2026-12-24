@@ -598,16 +598,17 @@ function foldDroppedAttempt(state) {
   };
 }
 function closeCrashedRun(state, event, seq, createdAt) {
-  const sent = (m) => m.type === "tool_use" && !isAbandonedToolCard(m);
+  const own2 = (m) => m.type === "tool_use" && !isTranscriptOnlyTurn(m.turnId);
+  const sent = (m) => own2(m) && !isAbandonedToolCard(m);
   const since = state.attemptStartSeq ?? 0;
   const ran = state.messages.some((m) => sent(m) && (state.messageOriginSeq.get(m.id) ?? 0) > since);
   const { state: folded, superseded } = ran ? { state, superseded: null } : foldDroppedAttempt(state);
   let next = closeOpen(folded);
-  if (next.messages.some((m) => m.type === "tool_use" && m.toolStatus === "running")) {
+  if (next.messages.some((m) => own2(m) && m.toolStatus === "running")) {
     next = {
       ...next,
       messages: next.messages.map(
-        (m) => m.type === "tool_use" && m.toolStatus === "running" ? { ...m, streaming: false, toolStatus: "error" } : m
+        (m) => own2(m) && m.toolStatus === "running" ? { ...m, streaming: false, toolStatus: "error" } : m
       )
     };
   }
@@ -1066,7 +1067,7 @@ function reduceInternal(state, event, observe) {
         messages,
         mayHaveLiveRetry,
         attemptStartSeq: seq,
-        turnPrompt: crashRetry && state.turnPrompt ? "retried" : void 0,
+        turnPrompt: crashRetry && state.turnPrompt ? { ...state.turnPrompt, retried: true } : void 0,
         runPrices: void 0,
         pendingAgentWake: (event.source === "agent_message" || event.source === "promotion") && !sessionActive,
         isStreaming: true,
@@ -1296,9 +1297,10 @@ function reduceInternal(state, event, observe) {
       };
     // ── User message (+ optimistic reconcile) ───────────────────────
     case "message.user": {
-      if (turnId && turnId === state.liveTurnId && !event.not_sent && !event.queued_turn_id) {
-        const copy = state.turnPrompt === "retried";
-        state = { ...state, turnPrompt: "recorded" };
+      if (turnId && turnId === state.liveTurnId && event.checkpoint_backed !== false && !event.queued_turn_id) {
+        const prompt = str(event.content);
+        const copy = state.turnPrompt?.retried && state.turnPrompt.content === prompt;
+        state = { ...state, turnPrompt: { content: prompt, retried: false } };
         if (copy) return markAttemptBoundary(state, seq);
       }
       const startsAgentTurn = state.pendingAgentWake && !event.not_sent;
@@ -2490,7 +2492,7 @@ function materializeProjection(body, records, epoch, runtime) {
 }
 
 // scripts/transcript-reducer-node.ts
-var REDUCER_FINGERPRINT = "b5a6188ca132284b018b4223698a4d92653b274dc0aa2b7cde953149f515d3cc";
+var REDUCER_FINGERPRINT = "8e9adfd4f62c229898e60c1de5010a6eddc3c68fc7f8ccb61403ab15432feeb5";
 var RPC_VERSION = 1;
 var MAX_PACKET_BYTES = 24 * 1024 * 1024;
 function dispatch(method, params) {

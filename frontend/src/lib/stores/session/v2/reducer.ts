@@ -202,9 +202,9 @@ export interface V2SessionState {
 	 *  attempt, so it never moves this.
 	 *  Optional so a cached state from before the field reads as 0. */
 	attemptStartSeq?: number;
-	/** Whether the live turn's own prompt is in the log: `recorded`, or
-	 *  `retried` once a crash retry starts that turn again. */
-	turnPrompt?: 'recorded' | 'retried';
+	/** The live turn's own prompt as logged, and whether a crash retry has
+	 *  started that turn again since: old logs repeat the prompt there. */
+	turnPrompt?: { content: string; retried: boolean };
 	/** Billable calls span tool results and retries. Reset on start/terminal, not on prose boundaries. */
 	runPrices?: Record<number, { missing: boolean; cost: number }>;
 	/** A compaction of the main conversation in progress (`running`) or one
@@ -741,27 +741,28 @@ function foldDroppedAttempt(state: V2SessionState): {
 }
 
 /**
- * Close what a run left open when its app process died.
+ * Close what a run left open when its app process died, for logs stored before
+ * recovery wrote that down itself (TurnRecorder.start, `cut_short`: a result for
+ * each open tool call, then a `connection_dropped` retry note). After those
+ * nothing is left here to close.
  *
- * Crash recovery starts the same turn again, so a `turn.started` for the turn
- * that is still live is a retry: nothing else ends or starts that way (a parked
- * turn that goes on was parked first). The reply it was in the middle of moves
- * to a "Response interrupted — retried" row, as a dropped connection's does, so
- * the retried reply never continues it. A tool call already sent may have run:
- * its card stays, with the text that led to it, and reads as interrupted.
- * Read from the log's own order, so chats stored before this show correctly.
+ * A `turn.started` for the turn that is still live is a retry: nothing else
+ * starts that way (a parked turn that goes on was parked first). A tool call
+ * already sent may have run, so its card stays, with the text that led to it.
  */
 function closeCrashedRun(state: V2SessionState, event: WireEvent, seq: number, createdAt: string): V2SessionState {
-	const sent = (m: ChatMessage) => m.type === 'tool_use' && !isAbandonedToolCard(m);
+	// A voice exchange can land in the middle of the run; its cards are not the run's.
+	const own = (m: ChatMessage) => m.type === 'tool_use' && !isTranscriptOnlyTurn(m.turnId);
+	const sent = (m: ChatMessage) => own(m) && !isAbandonedToolCard(m);
 	const since = state.attemptStartSeq ?? 0;
 	const ran = state.messages.some((m) => sent(m) && (state.messageOriginSeq.get(m.id) ?? 0) > since);
 	const { state: folded, superseded } = ran ? { state, superseded: null } : foldDroppedAttempt(state);
 	let next = closeOpen(folded);
-	if (next.messages.some((m) => m.type === 'tool_use' && m.toolStatus === 'running')) {
+	if (next.messages.some((m) => own(m) && m.toolStatus === 'running')) {
 		next = {
 			...next,
 			messages: next.messages.map((m) =>
-				m.type === 'tool_use' && m.toolStatus === 'running'
+				own(m) && m.toolStatus === 'running'
 					? { ...m, streaming: false, toolStatus: 'error' as const }
 					: m
 			),
@@ -1649,7 +1650,7 @@ function reduceInternal(
 				messages,
 				mayHaveLiveRetry,
 				attemptStartSeq: seq,
-				turnPrompt: crashRetry && state.turnPrompt ? 'retried' : undefined,
+				turnPrompt: crashRetry && state.turnPrompt ? { ...state.turnPrompt, retried: true } : undefined,
 				runPrices: undefined,
 				pendingAgentWake: (event.source === 'agent_message' || event.source === 'promotion') && !sessionActive,
 				isStreaming: true,
@@ -1995,11 +1996,13 @@ function reduceInternal(
 
 		// ── User message (+ optimistic reconcile) ───────────────────────
 		case 'message.user': {
-			// The live turn's own prompt. A crash retry used to record it again:
-			// that copy is the message already shown, never a new one.
-			if (turnId && turnId === state.liveTurnId && !event.not_sent && !event.queued_turn_id) {
-				const copy = state.turnPrompt === 'retried';
-				state = { ...state, turnPrompt: 'recorded' };
+			// The live turn's own prompt: a steer and a "Not sent" row carry the
+			// turn's id too, but always `checkpoint_backed: false`. A crash retry
+			// used to record the prompt again; only that exact copy is left out.
+			if (turnId && turnId === state.liveTurnId && event.checkpoint_backed !== false && !event.queued_turn_id) {
+				const prompt = str(event.content);
+				const copy = state.turnPrompt?.retried && state.turnPrompt.content === prompt;
+				state = { ...state, turnPrompt: { content: prompt, retried: false } };
 				if (copy) return markAttemptBoundary(state, seq);
 			}
 			// A not-sent row was never given to the model: it starts no turn and
