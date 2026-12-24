@@ -425,28 +425,37 @@ async def test_a_background_spawn_that_ends_in_its_grace_ends_the_cut() -> None:
     await rig.loop.aclose()
 
 
+@pytest.mark.parametrize("released_by", ["itself", "the detach callback"])
 @pytest.mark.parametrize("stop", [False, True])
-async def test_a_call_that_ends_as_send_now_lands_delivers_the_message_once(stop) -> None:
-    """Its result took the message; cutting it then would lose the receipt, and
+async def test_a_call_that_ends_as_send_now_lands_delivers_the_message_once(stop, released_by) -> None:
+    """Its result took the message; were it cancelled apart from its receipt,
     the host would send the message again."""
     rig = _Rig([_calls(("1", A), ("2", B)), _text("ok")])
+    released = asyncio.Event()
 
     async def press():
         await asyncio.sleep(0.01)  # the engine waits on this call and on a cut
         await rig.steer()
         assert await rig.loop.send_steer_now("q1")
+        if released_by != "itself":
+            await released.wait()
+
+    def detach() -> bool:
+        released.set()
+        return False  # so the engine goes on to cancel a call that is finishing
 
     rig.on_run["a"] = press
-    emit = rig.loop._emit
+    rig.loop.detach_tasks = detach
+    record = rig.loop._recorder.record
 
     async def slow_store(event):
         if isinstance(event, ToolResult) and event.tool_use_id == "1":
             if stop:
                 await rig.loop.submit(Interrupt())
             await asyncio.sleep(0.05)
-        await emit(event)
+        return await record(event)
 
-    rig.loop._emit = slow_store
+    rig.loop._recorder.record = slow_store
     events = await rig.run()
     result = _results(events)["1"]
     assert result.output.startswith("a finished") and "do B instead" in result.output

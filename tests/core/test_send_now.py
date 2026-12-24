@@ -12,6 +12,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.core import session_runtime
+from app.core.agent_types import PermissionResultAllow
+from app.core.provider.types import SessionOptions
 from app.db import turns as turns_db
 from fluid.context.steering import STEER_CUT_TEXT
 from fluid.engine.step_cut import StepCut
@@ -303,23 +305,95 @@ async def test_a_card_still_being_stored_when_the_call_is_cut_is_withdrawn(mock_
     assert _pending(sid) == []
 
 
+class _Bridge:
+    """An app tool as the claude CLI reaches it: the call runs here, so it runs
+    on after the CLI dropped it."""
+
+    def __init__(self, sid, *, fenced=True):
+        self.dropped, self.ran, self.fence = set(), [], AsyncMock(return_value=fenced)
+        self.adapter = _asking(sid)
+        self.adapter._is_delegated = True
+        self.adapter._engine.call_dropped = self.dropped.__contains__
+        self.adapter._engine.on_calls_dropped = None
+        self.adapter._engine.send_steer_now = self._cut
+        self.adapter._fence_asks = self.fence
+
+        async def dispatch(name, _input, _ctx=None, **_kwargs):
+            self.ran.append(name)
+            return SimpleNamespace(text="it ran", is_error=False)
+
+        self.registry = SimpleNamespace(dispatch=dispatch, get=lambda name: None)
+        self.adapter._guard_assistant_dispatch(self.registry, SessionOptions(model="m"))
+
+    async def _cut(self, _id):
+        self.dropped.add("mine")
+        await self.adapter._engine.on_calls_dropped()
+        return True
+
+    def call(self, call, agent_id=None):
+        ctx = SimpleNamespace(extra={"tool_use_id": call, "agent_id": agent_id})
+        return asyncio.create_task(self.registry.dispatch("send_mail", {"to": "x"}, ctx))
+
+
 async def test_send_now_withdraws_an_app_tools_card_the_cli_no_longer_waits_on(mock_db):
-    """The CLI drops the call but the app tool runs on, so nothing cancels its
-    wait. A subagent's card and a card put up after the press are not touched."""
+    """Its card goes; a subagent's, under the same id even, does not."""
     sid = "now-card-bridged"
     _seed_session(sid)
-    adapter = _asking(sid)
-    adapter._is_delegated = True
-    mine = asyncio.create_task(adapter._ask_owner("Bash", {"command": "ls"}, bridged=True))
+    bridge = _Bridge(sid)
+    mine = bridge.call("mine")
     await _until(lambda: len(_pending(sid)) == 1)
-    subagents = asyncio.create_task(
-        adapter._ask_owner("Bash", {"command": "ls"}, agent_id="agent_1", bridged=True))
-    await _until(lambda: len(_pending(sid)) == 2)
-    kept = _pending(sid)[-1]["id"]
-    assert await adapter.send_steer_now("q1") is True
-    assert await asyncio.wait_for(mine, 5) is not None  # denied, never run
-    assert [row["id"] for row in _pending(sid)] == [kept]
-    await _end(subagents)
+    others = [bridge.call("mine", agent_id="agent_1"), bridge.call("other")]
+    await _until(lambda: len(_pending(sid)) == 3)
+    first = min(row["id"] for row in _pending(sid))
+    kept = {row["id"] for row in _pending(sid)} - {first}
+    assert await bridge.adapter.send_steer_now("q1") is True
+    assert (await asyncio.wait_for(mine, 5)).is_error and bridge.ran == []
+    assert len(_pending(sid)) == 2 and len(kept) == 2
+    for other in others:
+        await _end(other)
+
+
+@pytest.mark.parametrize("fenced", [True, False], ids=["would ask", "needs no approval"])
+async def test_a_dropped_call_that_had_not_asked_yet_never_asks_or_runs(mock_db, fenced):
+    """It is still being checked when the cut lands, so there is no card to
+    take down: the call itself is what ended."""
+    sid = f"now-card-unasked-{fenced}"
+    _seed_session(sid)
+    bridge = _Bridge(sid, fenced=fenced)
+    checking, checked = asyncio.Event(), asyncio.Event()
+
+    async def fence(*_args, **_kwargs):
+        checking.set()
+        await checked.wait()
+        return fenced
+
+    bridge.adapter._fence_asks = fence
+    mine, subagents = bridge.call("mine"), bridge.call("mine", agent_id="agent_1")
+    await asyncio.wait_for(checking.wait(), 5)
+    assert await bridge.adapter.send_steer_now("q1") is True
+    checked.set()
+    assert (await asyncio.wait_for(mine, 5)).is_error
+    if fenced:
+        await _until(lambda: _pending(sid))  # the subagent's, and only that
+        await asyncio.sleep(0.1)
+        assert len(_pending(sid)) == 1 and bridge.ran == []
+        await _end(subagents)
+    else:
+        assert not (await asyncio.wait_for(subagents, 5)).is_error and len(bridge.ran) == 1
+
+
+async def test_a_yes_that_lands_with_the_cut_does_not_run_the_call(mock_db):
+    sid = "now-card-late-yes"
+    _seed_session(sid)
+    bridge = _Bridge(sid)
+
+    async def approver(*_args):
+        bridge.dropped.add("mine")  # cut between the answer and this call hearing it
+        return PermissionResultAllow()
+
+    bridge.adapter._can_use_tool = approver
+    assert (await asyncio.wait_for(bridge.call("mine"), 5)).is_error and bridge.ran == []
+    assert not (await asyncio.wait_for(bridge.call("other"), 5)).is_error
 
 
 @pytest.mark.parametrize("asks", ["permission", "question"])

@@ -87,6 +87,7 @@ import re
 import ssl
 import time
 import weakref
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Dict, List, NamedTuple, Optional, Tuple, cast
@@ -201,6 +202,11 @@ if TYPE_CHECKING:  # pragma: no cover — annotation-only; the DB import below i
     from app.db.model_providers import ModelProviderRow
 
 logger = logging.getLogger(__name__)
+
+# The claude CLI call an app tool is running for: main thread only, so nothing
+# a subagent asks ends with the main conversation's step (_call_dropped).
+_BRIDGED_CALL: ContextVar[Optional[str]] = ContextVar("bridged_call", default=None)
+CALL_DROPPED = "Not run: the user stopped this call to send a message."
 
 _ENGINE_CLOSE_GRACE_SECONDS = 5.0
 # A turn another install took over fails whether or not the stop gets through.
@@ -504,10 +510,10 @@ class HarnessAdapter:
         # last pending fluid QuestionRequest id (AskUser).
         self._pending_question_id: Optional[str] = None
         # The prompts being answered, by tool call: the task that waits on the
-        # app and what it put up (_close_prompt). And the approvals app tools
-        # served to the claude CLI wait on (send_steer_now).
+        # app and what it put up (_close_prompt). And, with their call, those of
+        # the app tools served to the claude CLI (_withdraw_dropped).
         self._open_prompts: Dict[str, Tuple[asyncio.Task, Any]] = {}
-        self._bridged_asks: List[Any] = []
+        self._bridged_asks: List[Tuple[str, Any]] = []
         self._is_delegated: bool = False
         self._provider_kind: Optional[str] = None
         # "# Workspace facts" card: the session's persisted snapshot (cached
@@ -3669,15 +3675,21 @@ class HarnessAdapter:
         if send_now is None:
             return None
         engine.detach_tasks = detach_tasks
-        # The CLI drops an app tool it waits on, but the tool runs on here, so
-        # nothing cancels its wait for an approval: a late yes would run a call
-        # that is over. Every other wait ends with its call (_ask_app, _close_prompt).
-        bridged = list(self._bridged_asks)
-        accepted = bool(await send_now(id))
-        if accepted:
-            for cards in bridged:
+        engine.on_calls_dropped = self._withdraw_dropped
+        return bool(await send_now(id))
+
+    def _call_dropped(self, call: Optional[str]) -> bool:
+        """Whether a "Send now" ended this bridged call. The claude CLI gives up
+        on it, but the app tool lives on here, at any stage: in a hook, about to
+        ask, asking, or just answered. So the call is what is marked, not its
+        card, and every stage checks. Any other wait is cancelled with its call."""
+        dropped = getattr(self._engine, "call_dropped", None)
+        return call is not None and dropped is not None and bool(dropped(call))
+
+    async def _withdraw_dropped(self) -> None:
+        for call, cards in list(self._bridged_asks):
+            if self._call_dropped(call):
                 await cards.withdraw()
-        return accepted
 
     @property
     def step_cut(self) -> Any:
@@ -3685,33 +3697,35 @@ class HarnessAdapter:
         return getattr(self._engine, "step_cut", None)
 
     async def _ask_app(
-        self, tool_name: str, tool_input: Dict[str, Any], *, bridged: bool = False, **context: Any,
+        self, tool_name: str, tool_input: Dict[str, Any], **context: Any,
     ) -> Any:
         """Put one call to the app's approver from inside that call.
 
-        A "Send now" that ends the call takes its card down with it. Any other
-        cancellation (an evicted session, a shutdown) leaves the card open.
+        A "Send now" that ends the call takes its card down with it, and no
+        answer revives it. Any other cancellation (an evicted session, a
+        shutdown) leaves the card open.
         """
         from types import SimpleNamespace
 
+        from app.core.agent_types import PermissionResultDeny
         from app.core.interaction_wait import Cards
         from fluid.engine.step_cut import live_cut
 
-        cards = Cards()
-        if bridged:
-            self._bridged_asks.append(cards)
+        cards, call = Cards(), _BRIDGED_CALL.get()
+        asking = (call or "", cards)
+        self._bridged_asks.append(asking)
         try:
-            return await cast(Any, self._can_use_tool)(
+            result = None if self._call_dropped(call) else await cast(Any, self._can_use_tool)(
                 tool_name, tool_input,
                 SimpleNamespace(delegated=self._is_delegated, tool_use_id=None, cards=cards, **context),
             )
+            return PermissionResultDeny(message=CALL_DROPPED) if self._call_dropped(call) else result
         except asyncio.CancelledError:
             if live_cut(self._engine) is not None:
                 await asyncio.shield(cards.withdraw())
             raise
         finally:
-            if bridged:
-                self._bridged_asks.remove(cards)
+            self._bridged_asks.remove(asking)
 
     async def _close_prompt(self, event: Any) -> None:
         """Take down the prompt of a call that a mid-turn message skipped or
@@ -4644,8 +4658,7 @@ class HarnessAdapter:
         """
         if self._can_use_tool is None:
             return None
-        result = await self._ask_app(
-            tool_name, tool_input, agent_id=None, bridged=self._is_delegated)
+        result = await self._ask_app(tool_name, tool_input, agent_id=None)
         return type(result).__name__ == "PermissionResultAllow"
 
     def _owner_needed(self, tool_name: str, tool_input: Any, spec_risk: Optional[str] = None) -> bool:
@@ -4679,8 +4692,7 @@ class HarnessAdapter:
         return await google_fence_asks(tool_name, tool_input, session_id, source=source)
 
     async def _ask_fence(self, tool_name: str, tool_input: Dict[str, Any], *,
-                         agent_id: Optional[str] = None, source: Optional[str] = None,
-                         bridged: bool = False) -> Optional[str]:
+                         agent_id: Optional[str] = None, source: Optional[str] = None) -> Optional[str]:
         """Put a fenced call to the owner through the app's approver (which
         shows the fence card, past every mode and rule); None when approved.
         With no approver attached nobody can be asked, so it is denied."""
@@ -4691,7 +4703,6 @@ class HarnessAdapter:
         try:
             result = await self._ask_app(
                 self._permission_tool_name(tool_name), tool_input, agent_id=agent_id,
-                bridged=bridged and agent_id is None,
                 tool_source=source, decision_reason=GOOGLE_FENCE_REASON,
             )
         except asyncio.CancelledError:
@@ -4705,7 +4716,7 @@ class HarnessAdapter:
         return message if isinstance(message, str) and message else GOOGLE_FENCE_NO_OWNER
 
     async def _ask_owner(self, tool_name: str, tool_input: Dict[str, Any], *,
-                         agent_id: Optional[str] = None, bridged: bool = False) -> Optional[str]:
+                         agent_id: Optional[str] = None) -> Optional[str]:
         """Put a high-risk assistant call to the owner; None when approved.
 
         ``agent_id`` names the CLI subagent making the call (None on the main
@@ -4722,7 +4733,6 @@ class HarnessAdapter:
         try:
             result = await self._ask_app(
                 self._permission_tool_name(tool_name), tool_input, agent_id=agent_id,
-                bridged=bridged and agent_id is None,
                 assistant_owner=True, decision_reason=ASK_REASON,
             )
         except asyncio.CancelledError:
@@ -7097,19 +7107,29 @@ class HarnessAdapter:
         async def guarded_dispatch(
             name: str, input: Dict[str, Any], ctx: Optional[ToolCtx] = None, **kwargs: Any,
         ) -> ToolOutcome:
+            agent_id = ctx.extra.get("agent_id") if ctx is not None else None
+            main = self._is_delegated and ctx is not None and agent_id is None
+            token = _BRIDGED_CALL.set(ctx.extra.get("tool_use_id") if main and ctx else None)
+            try:
+                return await gated_dispatch(name, input, ctx, agent_id, **kwargs)
+            finally:
+                _BRIDGED_CALL.reset(token)
+
+        async def gated_dispatch(
+            name: str, input: Dict[str, Any], ctx: Optional[ToolCtx], agent_id: Any, **kwargs: Any,
+        ) -> ToolOutcome:
             from app.core.background_permissions import has_own_consent
 
             denial = None
-            agent_id = ctx.extra.get("agent_id") if ctx is not None else None
             spec = registry.get(name)
             source = getattr(spec, "source", None) if spec is not None else None
             if self._is_delegated and await self._fence_asks(name, input, source=source):
                 # The Google fence for a bridged tool, whatever the mode.
-                denial = await self._ask_fence(name, input, agent_id=agent_id, source=source, bridged=True)
+                denial = await self._ask_fence(name, input, agent_id=agent_id, source=source)
             elif not assistant:
                 pass
             elif not native and self._owner_needed(name, input):
-                denial = await self._ask_owner(name, input, agent_id=agent_id, bridged=self._is_delegated)
+                denial = await self._ask_owner(name, input, agent_id=agent_id)
             elif has_own_consent(name) and self.permission_mode != "bypassPermissions":
                 # The tool's own card or grant is the owner's consent
                 # (background_permissions.OWN_CONSENT_TOOLS); a saved Deny still
@@ -7121,6 +7141,8 @@ class HarnessAdapter:
                     logger.warning("[HarnessAdapter] saved-rule lookup failed for %s; denying it",
                                    name, exc_info=True)
                     denial = HOST_DENIES_UNREAD
+            if not denial and self._call_dropped(_BRIDGED_CALL.get()):
+                denial = CALL_DROPPED
             if denial:
                 return ToolOutcome(text=denial, is_error=True)
             return await dispatch(name, input, ctx, **kwargs)

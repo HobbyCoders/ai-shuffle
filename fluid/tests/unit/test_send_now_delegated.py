@@ -15,15 +15,20 @@ import pytest
 from fluid.context.steering import STEER_SKIP_TEXT
 from fluid.engine import delegated
 from fluid.engine.delegated import _CompactionTxn
-from fluid.events import SteerDelivered
+from fluid.engine.delegated_proto import PermissionBridge
+from fluid.events import RespondPermission, SteerDelivered
 from fluid.events.ops import Steer
 
 from tests.unit.test_deny_carries_steer import _armed_loop, _pre_tool_use as _request
 
 
-def _pre_tool_use(call: str, **extra):
+def _hook(event: str, call: str, **extra):
     return replace(_request(call, **extra),
-                   callback_id=f"{delegated._HOOK_CALLBACK_PREFIX}PreToolUse")
+                   callback_id=f"{delegated._HOOK_CALLBACK_PREFIX}{event}")
+
+
+def _pre_tool_use(call: str, **extra):
+    return _hook("PreToolUse", call, **extra)
 
 
 async def _loop(*waiting: Steer):
@@ -36,7 +41,7 @@ async def _loop(*waiting: Steer):
         loop.interrupts += 1
 
     async def write(frame):
-        loop.answers.append(frame["response"]["response"])
+        loop.answers.append(frame["response"].get("response"))
 
     loop._send_interrupt, loop._write_frame = interrupt, write
     return loop, mapper
@@ -123,6 +128,140 @@ async def test_a_decision_ended_by_send_now_is_a_deny_even_if_the_message_is_gon
     loop._interrupted.set()  # Stop lands before the reader wakes
     await asyncio.wait_for(call, 5)
     assert [_denial(a) for a in loop.answers] == [STEER_SKIP_TEXT]
+
+
+# ─── two calls at once: the one that ends last carries it ─────────────────────
+
+
+async def _two_running():
+    loop, mapper = await _loop()
+    for call in ("toolu_main", "toolu_other"):
+        mapper.main_tool_use_ids.add(call)
+        await loop._answer_hook_request(_pre_tool_use(call), mapper=mapper)
+    loop._pending_peers.append(STEER)
+    loop.answers.clear()
+    return loop, mapper
+
+
+def _receipts(loop) -> list[str]:
+    return [s["id"] for e in loop.bus.log(loop.session_id)
+            if isinstance(e, SteerDelivered) for s in e.steers]
+
+
+async def test_a_message_stays_until_the_last_running_call_ends() -> None:
+    loop, mapper = await _two_running()
+    await loop._answer_hook_request(_hook("PostToolUse", "toolu_main"), mapper=mapper)
+    assert "do B instead" not in str(loop.answers) and _receipts(loop) == []
+    # "Send now" is still there to press, and ends the call that runs on.
+    assert [op.id for op in loop._pending_peers] == ["q1"]
+    await loop._answer_hook_request(_hook("PostToolUseFailure", "toolu_other"), mapper=mapper)
+    assert "do B instead" in str(loop.answers[1]) and _receipts(loop) == ["q1"]
+
+
+async def test_a_message_held_for_a_call_that_is_then_denied_goes_on_that_denial() -> None:
+    loop, mapper = await _two_running()
+    await loop._answer_hook_request(_hook("PostToolUse", "toolu_main"), mapper=mapper)
+    loop._interrupted.clear()
+    asked = asyncio.create_task(loop._handle_permission(PermissionBridge(
+        cli_request_id="r1", fluid_request_id="p1", tool_name="Bash", input={},
+        tool_use_id="toolu_other"), mapper=mapper))
+    async with asyncio.timeout(5):
+        while "p1" not in loop._pending_permissions:
+            await asyncio.sleep(0)
+    await loop.submit(RespondPermission(request_id="p1", decision="deny", message="No."))
+    await asyncio.wait_for(asked, 5)
+    assert loop.answers[-1]["message"].startswith("No.")
+    assert "do B instead" in loop.answers[-1]["message"] and _receipts(loop) == ["q1"]
+
+
+async def test_a_call_that_ends_with_no_hook_leaves_the_message_to_the_next_boundary() -> None:
+    loop, mapper = await _two_running()
+    await loop._answer_hook_request(_hook("PostToolUse", "toolu_main"), mapper=mapper)
+    await loop._stdin_lane_frame({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "toolu_other", "is_error": True}]}}, None)
+    mapper.main_tool_use_ids.add("toolu_next")
+    await loop._answer_hook_request(_pre_tool_use("toolu_next"), mapper=mapper)
+    assert _denial(loop.answers[-1]).startswith(STEER_SKIP_TEXT)
+    assert "do B instead" in _denial(loop.answers[-1]) and _receipts(loop) == ["q1"]
+
+
+async def test_send_now_on_an_undecided_call_also_ends_the_one_running_beside_it() -> None:
+    loop, mapper = await _loop()
+    mapper.main_tool_use_ids.add("toolu_other")
+    await loop._answer_hook_request(_pre_tool_use("toolu_other"), mapper=mapper)
+    asked = asyncio.Event()
+
+    async def policy(_input, _call):
+        asked.set()
+        await asyncio.sleep(30)
+
+    loop._cli_pre_tool_use = policy
+    call = asyncio.create_task(
+        loop._answer_hook_request(_pre_tool_use("toolu_main"), mapper=mapper))
+    await asyncio.wait_for(asked.wait(), 5)
+    loop._pending_peers.append(STEER)
+    assert await loop.send_steer_now("q1")
+    await asyncio.wait_for(call, 5)
+    assert loop.interrupts == 1 and _denial(loop.answers[-1]) == STEER_SKIP_TEXT
+    # The frame that continues the turn carries it.
+    assert [op.id for op in loop._pending_peers] == ["q1"] and _receipts(loop) == []
+    loop._end_cut()
+
+
+async def test_a_cut_marks_the_main_threads_open_calls_as_dropped_and_tells_the_host() -> None:
+    """The app's tools run outside the CLI, which gives up on them unheard."""
+    loop, mapper = await _loop(STEER)
+
+    async def announce(call, parent=None):
+        await loop._stdin_lane_frame({"type": "assistant", "parent_tool_use_id": parent, "message": {
+            "content": [{"type": "tool_use", "id": call}]}}, SimpleNamespace(opened_call=None))
+
+    seen = []
+
+    async def told():
+        seen.append((loop.interrupts, loop.call_dropped("toolu_main")))
+
+    loop.on_calls_dropped = told
+    await announce("toolu_main")
+    await announce("toolu_sub", parent="toolu_task")
+    assert await loop.send_steer_now("q1")
+    assert seen == [(1, True)]
+    await announce("toolu_late")  # printed before the interrupt reached the CLI
+    assert loop.call_dropped("toolu_late") and not loop.call_dropped("toolu_sub")
+    loop._end_cut()
+    await announce("toolu_next")
+    assert not loop.call_dropped("toolu_next") and loop.call_dropped("toolu_main")
+
+
+# ─── handed over and receipted as one ────────────────────────────────────────
+
+
+async def test_a_turn_cancelled_as_the_cli_takes_a_message_still_receipts_it() -> None:
+    loop, mapper = await _loop(STEER)
+    taken, write = asyncio.Event(), loop._write_frame
+
+    async def slow(frame):
+        await write(frame)
+        taken.set()
+        await asyncio.sleep(0.05)  # the pipe drains after the CLI has the text
+
+    loop._write_frame = slow
+    call = asyncio.create_task(
+        loop._answer_hook_request(_hook("PostToolUse", "toolu_main"), mapper=mapper))
+    await asyncio.wait_for(taken.wait(), 5)
+    assert not await loop.recall_steer("q1")
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    assert "do B instead" in str(loop.answers) and _receipts(loop) == ["q1"]
+
+
+async def test_a_stop_takes_back_a_message_the_cli_never_got() -> None:
+    loop, _mapper = await _loop(STEER)
+    assert await loop.send_steer_now("q1")
+    assert not await loop.cancel_steer("q1")  # the × is too late: it is being sent
+    assert await loop.recall_steer("q1") and not await loop.recall_steer("q1")
+    loop._end_cut()
 
 
 # ─── a compaction finishes first ─────────────────────────────────────────────

@@ -63,7 +63,7 @@ import re
 import time
 import uuid
 import zlib
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -2268,14 +2268,25 @@ class NativeLoop(BackgroundLifecycleMixin):
         self._turn_progress_at = time.monotonic()
         if isinstance(event, _TURN_ENDINGS) and self._settlement.pending():
             event = await self._settle_reply(event)
-        if not isinstance(event, ToolResult):
-            recorded = await self._recorder.record(event)
-        else:  # a cut caller's result write may still land: settlement joins it
-            write = asyncio.ensure_future(self._recorder.record(event))
-            self._settlement.track(event.tool_use_id, write)
-            recorded = await asyncio.shield(write)
+        if isinstance(event, ToolResult):
+            return await self._emit_result(event, [])
+        recorded = await self._recorder.record(event)
         self._settlement.observe(recorded)
         return recorded
+
+    async def _emit_result(self, event: ToolResult, carried: list[SteerDelivery]) -> Event:
+        """Save and announce a tool result and the receipt of the messages it
+        carries, as one piece of work no cancellation can split: a result that
+        landed without its receipt would have the host send the message again.
+        A cut caller leaves it running; settlement joins it."""
+        async def write() -> Event:
+            recorded = await self._recorder.record(event)
+            self._settlement.observe(recorded)
+            if carried:
+                await self._receipt_steers(event.session_id, event.turn_id, carried)
+            return recorded
+
+        return await self._write_whole(event.tool_use_id, write(), carried)
 
     async def _settle_reply(self, ending: Event | None) -> Any:
         """Answer every call this reply left open, ahead of ``ending`` (None
@@ -2377,17 +2388,24 @@ class NativeLoop(BackgroundLifecycleMixin):
         After "Send now" took it (:meth:`send_steer_now`) the step is already
         being cut for this message, so it is no longer recallable either.
         """
-        if live_cut(self) is not None:
-            return False
-        pending = self._pending_steers
-        keep = [
-            op for op in pending
-            if not (isinstance(op, Steer) and op.id == steer_id)
-        ]
-        if len(keep) == len(pending):
-            return False
-        pending[:] = keep  # in place: _finish_tool may hold this exact list
-        return True
+        return live_cut(self) is None and await self.recall_steer(steer_id)
+
+    async def recall_steer(self, steer_id: str) -> bool:
+        """Take a waiting message back for a Stop, "Send now" or not.
+
+        True: it was not handed to the model and now never will be. False: it
+        was, so its ``SteerDelivered`` is out or on its way (or the id is
+        unknown). Every delivery takes what it carries before its first wait,
+        so there is no third answer.
+        """
+        being_written = self._pending_peer_write[1] if self._pending_peer_write else ()
+        for index, op in enumerate(self._pending_steers):
+            if steer_id and _steer_parts(op)[0] == steer_id and all(op is not w for w in being_written):
+                del self._pending_steers[index]
+                if not self._user_steer_waiting():
+                    self._end_cut()  # nothing is left to cut the step for
+                return True
+        return False
 
     async def send_steer_now(self, steer_id: str) -> bool:
         """End the running step so the pending user steer is read now.
@@ -2451,18 +2469,35 @@ class NativeLoop(BackgroundLifecycleMixin):
                 for _, text, sender, origin in map(_steer_parts, taken)
             ).strip())], provider_meta={MID_TURN_META_KEY: True}),
         )
-        await self._append_node(sid, node)
+        # Taken before the first wait, so from here on none can be recalled, and
+        # written with their receipt as one piece of work (see _emit_result).
+        self._pending_steers.clear()
         self._end_cut()
-        # Only what was written leaves the queue: a message that arrived during
-        # the write waits for the next boundary.
-        written = {id(op) for op in taken}
-        self._pending_steers[:] = [op for op in self._pending_steers if id(op) not in written]
-        self._note_steer_authority(taken)
-        await self._emit(SteerDelivered(
-            session_id=sid, node_id=node.node_id, turn_id=turn_id,
-            steers=[_steer_receipt(*_steer_parts(op)) for op in taken],
-        ))
+
+        async def write() -> Event:
+            try:
+                await self._append_node(sid, node)
+            except BaseException:
+                self._pending_steers[:0] = taken  # not delivered: still waiting
+                raise
+            self._note_steer_authority(taken)
+            return await self._emit(SteerDelivered(
+                session_id=sid, node_id=node.node_id, turn_id=turn_id,
+                steers=[_steer_receipt(*_steer_parts(op)) for op in taken],
+            ))
+
+        await self._write_whole(node.node_id, write())
         return node
+
+    async def _write_whole(
+        self, key: str, write: Coroutine[Any, Any, Event],
+        carried: list[SteerDelivery] | None = None,
+    ) -> Event:
+        """Run ``write`` to its end even if this caller is cancelled; the turn's
+        ending waits for it (settlement)."""
+        task = asyncio.ensure_future(write)
+        self._settlement.track(key, task, carried)
+        return await asyncio.shield(task)
 
     def _note_steer_authority(self, taken: Sequence[Steer | AgentMessage | str]) -> None:
         # Only delivered user intent may exempt a later command. A queued
@@ -5547,20 +5582,24 @@ class NativeLoop(BackgroundLifecycleMixin):
         else:
             node, peers = self._pending_peer_write
             delivered = [_steer_parts(op) for op in peers]
-        await self._append_node(sid, node)
-        self._pending_peer_write = None
-        # Remove only the persisted batch, after its write succeeds. A peer
-        # arriving during that await belongs to the next batch, even when its
-        # fields equal an earlier message. Receipt failure must not reappend
-        # an already durable batch either.
-        persisted = {id(op) for op in peers}
-        self._pending_steers[:] = [
-            op for op in self._pending_steers if id(op) not in persisted
-        ]
-        await self._emit(SteerDelivered(
-            session_id=sid, node_id=node.node_id, turn_id=turn_id,
-            steers=[_steer_receipt(*parts) for parts in delivered],
-        ))
+
+        async def write() -> Event:
+            await self._append_node(sid, node)
+            self._pending_peer_write = None
+            # Remove only the persisted batch, after its write succeeds. A peer
+            # arriving during that await belongs to the next batch, even when its
+            # fields equal an earlier message. Receipt failure must not reappend
+            # an already durable batch either.
+            persisted = {id(op) for op in peers}
+            self._pending_steers[:] = [
+                op for op in self._pending_steers if id(op) not in persisted
+            ]
+            return await self._emit(SteerDelivered(
+                session_id=sid, node_id=node.node_id, turn_id=turn_id,
+                steers=[_steer_receipt(*parts) for parts in delivered],
+            ))
+
+        await self._write_whole(node.node_id, write())
         return node
 
     def _admission_promotions(
@@ -6958,12 +6997,10 @@ class NativeLoop(BackgroundLifecycleMixin):
         if steers and self._pending_steers:
             carried, delivered = self._take_steers()
             text += carried
-        await self._emit(ToolResult(
+        await self._emit_result(ToolResult(
             session_id=sid, turn_id=turn_id, tool_use_id=tu["tool_use_id"],
             name=tu["name"], output=text, is_error=is_error,
-        ))
-        if delivered:
-            await self._receipt_steers(sid, turn_id, delivered)
+        ), delivered)
         return ToolResultBlock(
             tool_use_id=tu["tool_use_id"], content=[Text(text)], is_error=is_error,
             delivered_steers=delivered, delivery_metadata_version=1 if steers else 0,
@@ -6984,7 +7021,6 @@ class NativeLoop(BackgroundLifecycleMixin):
         existing post-dispatch interrupt check then ends the turn.
         """
         if not self._interrupted.is_set():
-            self._tool_deliveries = []
             dispatch = asyncio.create_task(self._dispatch_tool(sid, turn_id, tu))
             interrupt_wait = asyncio.create_task(self._interrupted.wait())
             cut_wait = asyncio.create_task(self._cut.wait())
@@ -6999,12 +7035,6 @@ class NativeLoop(BackgroundLifecycleMixin):
                         {dispatch, interrupt_wait}, timeout=_DETACH_GRACE_S,
                         return_when=asyncio.FIRST_COMPLETED,
                     )
-                if dispatch not in done and self._tool_deliveries:
-                    # The call ended and took the waiting messages as this
-                    # landed. Only storing that result and its receipt is left:
-                    # cancelled here, the model would read a message the host
-                    # still holds as unsent, and would run again.
-                    done, _ = await asyncio.wait({dispatch})
             except asyncio.CancelledError:
                 # The turn itself is being cancelled: reply settlement answers
                 # this call ahead of the turn's ending.
@@ -7958,13 +7988,11 @@ class NativeLoop(BackgroundLifecycleMixin):
             outcome = replace(
                 outcome, text=outcome.text + steers, content_id=None, window_of=None
             )
-        await self._emit(ToolResult(
+        await self._emit_result(ToolResult(
             session_id=sid, turn_id=turn_id, tool_use_id=tool_use_id, name=name,
             output=outcome.text, is_error=outcome.is_error, ui=outcome.ui,
             images=[{"media_type": image.media_type, "data": image.data} for image in outcome.images],
-        ))
-        if delivered:
-            await self._receipt_steers(sid, turn_id, delivered)
+        ), delivered)
         return outcome
 
     @staticmethod

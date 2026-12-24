@@ -186,6 +186,36 @@ async def test_stock_cli_starts_nothing_else_once_the_user_wrote(tmp_path, stock
     _one_turn(events)
 
 
+@pytest.mark.parametrize("now", [False, True], ids=["wait", "send now"])
+async def test_stock_cli_a_message_waits_for_every_parallel_command(tmp_path, stock_cli, now) -> None:
+    """The CLI runs read-only commands together and calls the model once, after
+    the slowest: until then nothing was read, and "Send now" still helps."""
+    async def act(loop, provider) -> None:
+        def ended(call):
+            return any(isinstance(e, ToolResult) and e.tool_use_id == call
+                       for e in loop.bus.log(loop.session_id))
+
+        await _until(lambda: loop._running_calls == {"toolu_1", "toolu_2"})
+        await loop.submit(Steer(text="Do B instead", id="q1"))
+        await _until(lambda: ended("toolu_1"))
+        assert not ended("toolu_2")
+        assert _receipts(loop.bus.log(loop.session_id)) == []
+        assert await loop.send_steer_now("q1") if now else True
+
+    started = asyncio.get_running_loop().time()
+    events, provider, _nodes = await _run(tmp_path, stock_cli, [[
+        _bash("toolu_1", "sleep 1 && echo one"),
+        _bash("toolu_2", f"sleep {30 if now else 3} && echo two"),
+    ]], act)
+
+    results = _results(events)
+    assert results["toolu_1"].output == "one"
+    assert results["toolu_2"].output == (STEER_CUT_TEXT if now else "two")
+    assert asyncio.get_running_loop().time() - started < 20
+    assert _receipts(events) == ["q1"] and _sent(provider, 1).count("Do B instead") == 1
+    _one_turn(events)
+
+
 async def test_stock_cli_reads_a_message_sent_before_the_first_call_starts(tmp_path, stock_cli) -> None:
     mark = tmp_path / "ran"
 
