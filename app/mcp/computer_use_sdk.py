@@ -486,7 +486,7 @@ def create_computer_use_server(
         return None
 
     from app.core import talk_control
-    from app.mcp.computer_use import background as bg, overlay, window_capture, window_wake
+    from app.mcp.computer_use import background as bg, overlay, window_capture
     from app.mcp.computer_use.keymap import (
         is_system_chord,
         parse_chord,
@@ -1114,14 +1114,12 @@ def create_computer_use_server(
         if element:
             out["element_id"] = p.get("element_id")
         confirmed = None
-        refreshed = False
         if win and not loan.active and not bg.unsafe_patterns(cls) and (
                 not p.get("text") or action == "type") and action != "window_control":
             result = _quiet_pattern(action, p, win, cls, point, element, validate)
             if result:
                 route = "uia"
-                refreshed = _refresh(win)
-                out.update(pattern=result.route, refreshed=refreshed)
+                out["pattern"] = result.route
                 if result.after and result.after.toggle_state:
                     out["toggle_state"] = result.after.toggle_state
                 value = _scroll(p) if action == "scroll" else str(p.get("value", ""))
@@ -1202,15 +1200,14 @@ def create_computer_use_server(
             try:
                 inputs.sleep(.04)
                 after = sample()
-                confirmed = after is not None and before != after and (
-                    refreshed or not win or not window_capture.possibly_stale(win))
+                confirmed = after is not None and before != after
             except (ValueError, OSError):
                 confirmed = False
         inputs.check()
-        stale_browser = bool(win and not refreshed and window_capture.possibly_stale(win))
+        stale_browser = bool(win and win.bounds and window_capture.possibly_stale(win))
         if (not confirmed or stale_browser) and not inputs.held:
             raise ActionError("NOT_CONFIRMED", "Action sent but not confirmed. Do not repeat. "
-                              "Take a screenshot when the user pauses.",
+                              "Take a new screenshot once the window is visible.",
                               outcome="unknown", route=route, action=action,
                               **({"possibly_stale": True} if stale_browser else {}))
         return [_text_item({**out, "route": route})]
@@ -1302,10 +1299,9 @@ def create_computer_use_server(
             crop = window_crop(geo, win.bounds)
             if crop is None:
                 raise ActionError("INVALID_ARGUMENT", "that window is not on any display")
-            refreshed = _refresh(win, automatic=automatic)
             png, info = mgr.capture(crop, window=win, feed=feed, automatic=automatic)
             if background():
-                _view_quality(info, win, refreshed)
+                _view_quality(info, win)
             else:
                 info["occluded_by"] = windows.occluders(win, windows.list_windows(action_displays))
             if not automatic:
@@ -1643,42 +1639,11 @@ def create_computer_use_server(
             win = _capturable_window(win)
         return window_capture.capture(win, region, _validate)
 
-    last_refresh = None
-
-    def _refresh(win, *, automatic=False):
-        nonlocal last_refresh
-        if not background() or not win.bounds or not bg.chromium(windows.class_name(win.id)):
-            return False
-        if automatic:
-            return bool(last_refresh and last_refresh[:2] == (win.id, win.pid)
-                        and monotonic() - last_refresh[2] < 2)
-        if loan.active:
-            return False
-
-        def borrow_front():
-            status("borrowing")
-
-        try:
-            _check_saved("focus_window", {"window_id": win.id})
-        except ActionError:
-            return False
-        try:
-            if window_wake.refresh(win, inputs, lambda: _validate(win), borrow=borrow_front):
-                last_refresh = (win.id, win.pid, monotonic())
-                return True
-        finally:
-            if mode == "borrowing":
-                status("working")
-        last_refresh = None
-        return False
-
-    def _view_quality(info, win, refreshed=False):
+    def _view_quality(info, win):
         info.update(source="window", note="Window itself, including covered areas.")
-        if refreshed:
-            info.update(refreshed=True)
-        elif window_capture.possibly_stale(win):
+        if window_capture.possibly_stale(win):
             info.update(possibly_stale=True, settled=False,
-                        note="Covered browser. May be out of date. Take a screenshot when the user pauses.")
+                        note="Covered browser. May be out of date. Take a screenshot once visible.")
 
     def _select_window(win, action):
         if not win.bounds:
@@ -1718,7 +1683,6 @@ def create_computer_use_server(
             raise ActionError("INVALID_ARGUMENT", "Minimized window. Restore it before inspection.")
         _refuse_elevated(win)
         _pin(win, "ui_tree")
-        refreshed = _refresh(win)
         backend = _uia_backend()
         listed, truncated = uia.read_tree(backend, win.id, inputs.check,
                                           interactive_only=bool(p.get("interactive_only")))
@@ -1760,8 +1724,8 @@ def create_computer_use_server(
         return {"success": True, "window_id": win.id, "screenshot_id": shot,
                 "elements": out, "truncated": _TRUNCATED.get(truncated or "", False),
                 "note": _UI_TREE_NOTE,
-                **({"possibly_stale": True, "hint": "Take a screenshot when the user pauses."}
-                   if background() and not refreshed and window_capture.possibly_stale(win) else {})}
+                **({"possibly_stale": True, "hint": "Take a screenshot once the window is visible."}
+                   if background() and window_capture.possibly_stale(win) else {})}
 
     def _element(element_id: Any) -> "tuple[uia.Element, windows.WindowInfo]":
         raw = str(element_id or "")

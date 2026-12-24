@@ -120,9 +120,12 @@ screenshot of the selected display; an action is refused with
 In a Windows chat, `screenshot(window_id)` and zoom show the granted window
 itself, even when covered. Reference and settle samples also use `PrintWindow`
 with flag 2. A minimized, protected or all-black window returns an error.
-A covered Chromium window can stop drawing. A view with `possibly_stale=true`
-is never settled. Check `ui_tree`. Moving the window to expose even one pixel
-would change the user's desktop, so the tool leaves the window in place.
+A covered Chromium window can stop updating both pixels and control properties.
+A view marked `possibly_stale=true` is never settled. The app might already
+have carried out the action even though its controls still show the previous
+state. The tool reports `NOT_CONFIRMED` and never sends the input again. It
+doesn't raise or move the window to refresh it, even when the user is idle.
+Ask the user to uncover the window and take a fresh screenshot when they pause.
 
 In foreground mode, crops show what's on screen, including `occluded_by`
 windows. Take `screenshot` without `window_id` to clear the pin. Window bounds

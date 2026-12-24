@@ -39,8 +39,6 @@ def desktop(monkeypatch):
     from app.mcp.computer_use import access, windows, window_capture
     from PIL import Image
 
-    from app.mcp.computer_use import window_wake
-    monkeypatch.setattr(window_wake, "refresh", lambda *args, **kwargs: False)
     monkeypatch.setattr(safety, "start_idle_watch", lambda: True)
     monkeypatch.setattr(safety, "hooks_ready", lambda: True)
     monkeypatch.setattr(safety, "_physical", 0)
@@ -60,6 +58,19 @@ def desktop(monkeypatch):
 async def call(d, name, **args):
     import json
     return json.loads((await d.tools[name](args))["content"][0]["text"])
+
+
+async def test_covered_browser_never_replays_even_if_the_property_changes(desktop):
+    import json
+
+    desktop.uia.window_hit = 202
+    result = await desktop.tools["screenshot"]({"window_id": 101, "include_elements": True})
+    shot, tree = [json.loads(item["text"]) for item in result["content"] if item["type"] == "text"]
+    assert shot["possibly_stale"] and tree["possibly_stale"]
+    element = tree["elements"][2].split()[0]
+    click = await call(desktop, "click_element", element_id=element, view=False)
+    assert click["code"] == "NOT_CONFIRMED" and click["possibly_stale"] and click["route"] == "uia"
+    assert not desktop.native.focused and len(desktop.uia.performed) == 1
 
 
 async def test_covered_window_and_old_ids(desktop):
@@ -257,67 +268,3 @@ async def test_typed_promotion_switches_pill_and_input_only_for_approved_turn(de
         assert d.native.focused == [101]
     finally:
         talk_control.unbind(token)
-
-@pytest.mark.parametrize("event", ["idle", "busy", "stop", "physical", "closed", "reordered", "borrow"])
-def test_browser_wake_guard(monkeypatch, event):
-    import io
-    from unittest.mock import Mock
-    from app.mcp.computer_use import abort, windows, window_capture, window_wake as wake
-
-    order = [[202, 2], [101, 1], [303, 3]]
-    before = [*order]
-    placements = []
-    focus = [202]
-    def activate(hwnd):
-        focus.append(hwnd)
-        if hwnd == 101:
-            order.insert(0, order.pop(1))
-        return True
-
-    def position(hwnd, after, x, y, w, h, flags):
-        assert hwnd == 101 and flags == 0x213 and (x, y, w, h) == (0, 0, 0, 0)
-        placements.append(after)
-        if event == "borrow" and not after:
-            return True  # z-order request silently ignored
-        order.remove([101,1])
-        order.insert(0 if not after else 1, [101,1])
-        return True
-
-    def interrupt(seconds):
-        if event == "stop":
-            raise abort.Aborted()
-        if event == "physical":
-            safety._mouse_filter(513, SimpleNamespace(flags=0))
-        if event == "closed" and [202,2] in order:
-            order.remove([202,2])
-        if event == "reordered":
-            order[:] = [[101,1], [303,3], [202,2]]
-
-    monkeypatch.setattr(safety, "_physical", safety.time.monotonic() if event == "busy" else 0)
-    monkeypatch.setattr(safety, "hooks_ready", lambda: True)
-    monkeypatch.setattr(windows, "foreground_window", lambda: focus[-1])
-    monkeypatch.setattr(windows, "foreground", activate)
-    monkeypatch.setattr(window_capture, "possibly_stale", lambda win: order[0][0] != win.id)
-    monkeypatch.setattr(wake, "_order", lambda host: list(order))
-    monkeypatch.setattr(wake, "_api", lambda: SimpleNamespace(
-        SetWindowPos=position, GetWindowLongW=lambda *args: 0,
-        GetForegroundWindow=lambda: focus[-1], SetForegroundWindow=activate))
-    process = Mock(stdin=io.BytesIO(), poll=lambda: None)
-    monkeypatch.setattr(wake, "subprocess", SimpleNamespace(PIPE=-1, DEVNULL=-3, CREATE_NO_WINDOW=0,
-                                                        Popen=Mock(return_value=process)))
-    def invoke():
-        return wake.refresh(SimpleNamespace(id=101,pid=1), SimpleNamespace(check=Mock(),sleep=interrupt),
-                            Mock(), duration=.002, borrow=Mock())
-    if event == "stop":
-        with pytest.raises(abort.Aborted):
-            invoke()
-    else:
-        assert invoke() is (event in ("idle", "borrow"))
-    assert focus == ([202, 101, 202] if event == "borrow" else [202])
-    if event == "busy":
-        assert placements == []
-        wake.subprocess.Popen.assert_not_called()
-    elif event in ("closed", "reordered"):
-        assert placements == [0]
-    else:
-        assert placements == [0,202] and order == before
