@@ -122,6 +122,7 @@ from app.db.session_events import (
     get_reader_epoch,
     get_rewrite_token,
     get_max_seq,
+    get_tail_window_start,
     get_tool_use_seqs,
     get_user_seq_for_turn,
     has_event_at,
@@ -233,6 +234,16 @@ def _boundary_frame(
     return f"event: system.compaction_boundary\ndata: {data}\n\n"
 
 
+_TAIL_OPEN_ENV = "AI_SHUFFLE_PERF_TAIL_OPEN"
+
+
+def _window_start_frame(start_seq: int) -> str:
+    """Names the first seq of a load that starts at the newest turns.
+
+    Everything before it was left out, not lost: a load without ``tail`` sends
+    it. No SSE ``id:``, so the reconnect cursor only moves on stored events.
+    """
+    return f"event: window_start\ndata: {json.dumps({'seq': start_seq})}\n\n"
 
 
 def _frame(row: Dict[str, Any]) -> str:
@@ -619,7 +630,8 @@ def _resume_check(
 
 
 async def event_stream(
-    session_id: str, from_seq: int = 0, epoch: Optional[str] = None
+    session_id: str, from_seq: int = 0, epoch: Optional[str] = None,
+    tail_only: bool = False,
 ):
     """Yield SSE frames for a session: backfill from ``from_seq``, then tail.
 
@@ -630,6 +642,11 @@ async def event_stream(
     ``epoch`` is the log epoch the client's cursor came from (the last
     ``caught_up``). When it no longer matches, the stream opens with
     ``event: reset`` and continues as a fresh ``from_seq=0`` load.
+
+    ``tail_only`` lets a fresh load of a long chat start at its newest turns.
+    The stream then opens with ``event: window_start``. Everything after that
+    is the ordinary feed from there to the end of the log, so the client's
+    fold of it is one fold; a resume ignores the option.
     """
     # Attach to the session's shared reader FIRST so no event can fall between
     # the backfill snapshot and the live tail.
@@ -675,7 +692,13 @@ async def event_stream(
             first_kept, elided_events, tier = await asyncio.to_thread(
                 _compacted_replay_start, session_id
             )
-            if first_kept > 0:
+            window_start = await asyncio.to_thread(
+                get_tail_window_start, session_id
+            ) if tail_only and _perf_switch_on(_TAIL_OPEN_ENV) else None
+            if window_start is not None and window_start > first_kept:
+                yield _window_start_frame(window_start)
+                cursor = window_start - 1
+            elif first_kept > 0:
                 # Compaction rewrites the model's view, not its audit trail.
                 # Replay durable cards in sequence before the synthetic prefix
                 # marker; never move old rows to new seqs or duplicate them in
@@ -910,12 +933,14 @@ async def stream_session_events(
     session_id: str,
     from_seq: int = 0,
     epoch: Optional[str] = None,
+    tail: bool = False,
     token: str = Depends(require_auth),
 ):
     """Stream the session event log as SSE, backfilling from ``from_seq``.
 
     ``epoch`` is the log epoch from the client's last ``caught_up``; a resume
     whose epoch is stale gets ``event: reset`` and a full reload.
+    ``tail=1`` opens a long chat at its newest turns (``event_stream``).
     """
     await require_transcript_session(request, session_id)
     from app.network import transcripts
@@ -935,7 +960,7 @@ async def stream_session_events(
         if named.isascii():
             headers["X-Log-Epoch"] = named
     return PassiveEventResponse(
-        _batch_backfill(event_stream(session_id, from_seq, epoch)),
+        _batch_backfill(event_stream(session_id, from_seq, epoch, tail)),
         media_type="text/event-stream",
         headers=headers,
     )

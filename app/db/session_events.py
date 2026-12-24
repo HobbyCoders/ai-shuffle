@@ -37,6 +37,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import psycopg2
+import psycopg2.extensions
 
 from app.db.base import get_db, get_event_db, rows_to_list
 
@@ -591,22 +592,109 @@ def append_backfill_events(
     return first_seq, last_seq
 
 
+_EVENT_COLUMNS = (
+    "id", "session_id", "seq", "run_id", "turn_id", "event_type", "payload",
+    "command_id", "created_at",
+)
+
+
 def get_events(
     session_id: str, from_seq: int = 0, limit: int = 500
 ) -> List[Dict[str, Any]]:
     """Return events with ``seq > from_seq`` ordered ascending, up to ``limit``."""
     with get_db() as conn:
-        cursor = conn.cursor()
+        # Plain tuples: a full replay reads every row of the log, and the dict
+        # cursor's per-key writes were a third of that time.
+        cursor = conn.cursor(cursor_factory=psycopg2.extensions.cursor)
         cursor.execute(
-            "SELECT id, session_id, seq, run_id, turn_id, event_type, payload, "
-            "command_id, created_at FROM session_events "
+            f"SELECT {', '.join(_EVENT_COLUMNS)} FROM session_events "
             "WHERE session_id = %s AND seq > %s ORDER BY seq ASC LIMIT %s",
             (session_id, from_seq, limit),
         )
-        rows = rows_to_list(cursor.fetchall())
+        rows = [
+            dict(zip(_EVENT_COLUMNS, row)) if isinstance(row, tuple) else dict(row)
+            for row in cursor.fetchall()
+        ]
     for row in rows:
         row["payload"] = _parse_payload(row.get("payload"))
     return rows
+
+
+# How much of a long chat its first paint needs (get_tail_window_start). The
+# byte figure counts stored payload text, close to what the feed then sends.
+TAIL_WINDOW_TURNS = 30
+TAIL_WINDOW_BYTES = 4 * 1024 * 1024
+# Leaving out less than this saves nothing the reader could notice, and a chat
+# loaded whole never has to load its older part later.
+TAIL_WINDOW_MIN_SKIPPED_ROWS = 1000
+_TAIL_SCAN_PAGE = 500
+
+
+def get_tail_window_start(session_id: str) -> Optional[int]:
+    """Seq of the turn a long chat can be opened from, or ``None`` for all of it.
+
+    Reads newest first and stops at :data:`TAIL_WINDOW_TURNS` turns or before
+    the turn that would pass :data:`TAIL_WINDOW_BYTES`; the newest turn is
+    always whole, whatever its size. The answer is the ``turn.started`` of a
+    turn that still shows its own prompt, so the caller can fold from there to
+    the end of the log. These are never a start:
+
+    * a turn a later ``transcript.rewound`` removed. The cut is the PROMPT's
+      seq, so the removed turn's ``turn.started`` survives it as an empty shell;
+    * a run that carries on an older turn (``continued``, a re-run after a
+      crash) or has no prompt of its own (a wake-up), nor a steer's position;
+    * a voice exchange or a brief, which can land inside another turn.
+
+    Rows of removed turns still count towards the size: they are sent too.
+    """
+    from app.db.session_questions import is_transcript_only_turn
+
+    start: Optional[int] = None
+    turns = 0
+    size = 0
+    cut: Optional[int] = None
+    prompt_turn: Optional[str] = None
+    before: Optional[int] = None
+    while True:
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT seq, event_type, turn_id, "
+                "octet_length(CAST(payload AS TEXT)) AS size, "
+                "CASE WHEN event_type IN ('turn.started', 'message.user', 'transcript.rewound') "
+                "THEN payload END AS payload "
+                "FROM session_events WHERE session_id = %s"
+                + (" AND seq < %s" if before is not None else "")
+                + " ORDER BY seq DESC LIMIT %s",
+                (session_id, *(() if before is None else (before,)), _TAIL_SCAN_PAGE),
+            )
+            rows = rows_to_list(cursor.fetchall())
+        for row in rows:
+            seq, kind, turn_id = int(row["seq"]), row["event_type"], row["turn_id"]
+            size += int(row["size"] or 0)
+            if start is not None and size > TAIL_WINDOW_BYTES:
+                return start
+            before = seq
+            if kind not in ("turn.started", "message.user", "transcript.rewound"):
+                continue
+            payload = _parse_payload(row["payload"])
+            if kind == "transcript.rewound":
+                from_seq = payload.get("from_seq")
+                if isinstance(from_seq, int) and (cut is None or from_seq < cut):
+                    cut = from_seq
+            elif (cut is not None and seq >= cut) or is_transcript_only_turn(turn_id):
+                continue
+            elif kind == "message.user":
+                if payload.get("checkpoint_backed") is not False:
+                    prompt_turn = turn_id
+            elif turn_id and prompt_turn == turn_id and not payload.get("continued"):
+                prompt_turn = None
+                start = seq
+                turns += 1
+                if turns == TAIL_WINDOW_TURNS:
+                    return start if start > TAIL_WINDOW_MIN_SKIPPED_ROWS else None
+        if len(rows) < _TAIL_SCAN_PAGE:
+            return None
 
 
 def get_turn_terminal(session_id: str, turn_id: str) -> Optional[Dict[str, Any]]:
