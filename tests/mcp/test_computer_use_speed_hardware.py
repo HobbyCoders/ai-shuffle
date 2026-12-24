@@ -93,12 +93,16 @@ async def test_notepad_speed_and_delivery(monkeypatch, capsys, method, caplog):
             result, = await run("type", text=text, paced=paced, view=False)
             assert result["method"] == ("paced" if paced else "unicode")
             buf = ctypes.create_unicode_buffer(5000)
-            for _ in range(100):
+            report(result["method"] + " enqueued", start)
+            # WM_GETTEXT is synchronous and takes priority over the app's
+            # queued keyboard messages. Time actual delivery, not SendInput.
+            deadline = time.perf_counter() + 12
+            while time.perf_counter() < deadline:
+                time.sleep(.05)
                 user.SendMessageW(edit, 13, len(buf), buf)  # WM_GETTEXT
                 if buf.value == text:
                     break
-                time.sleep(.01)
-            assert buf.value == text
+            assert buf.value == text, len(buf.value)
             report(result["method"] + " 2000 characters", start)
             user.SendMessageW(edit, 12, 0, "")  # WM_SETTEXT
         await run("type", text="A😀!\n\tZ", view=False)
@@ -116,6 +120,13 @@ async def test_notepad_speed_and_delivery(monkeypatch, capsys, method, caplog):
                 user.SendMessageW(edit, 0xB9, 0, 0)  # EM_SETMODIFY
             user.PostMessageW(win.id, 0x10, 0, 0)
             for _ in range(100):
+                # If Notepad still has queued input it may prompt on close.
+                # Only dismiss a modal owned by the disposable test window.
+                dialog = user.GetLastActivePopup(win.id)
+                if dialog and dialog != win.id and user.GetWindow(dialog, 4) == win.id:
+                    discard = user.GetDlgItem(dialog, 7)  # IDNO (Don't Save)
+                    if discard:
+                        user.PostMessageW(discard, 0xF5, 0, 0)  # BM_CLICK
                 if not notepad():
                     break
                 time.sleep(.05)

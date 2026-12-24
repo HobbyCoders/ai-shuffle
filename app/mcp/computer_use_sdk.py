@@ -746,6 +746,10 @@ def create_computer_use_server(
                 raise ActionError("TARGET_CHANGED", "No window has keyboard focus.")
             text = text.replace("\r\n", "\n").replace("\r", "\n")
             for offset in range(0, len(text), 64):
+                # SendInput reports enqueue, not delivery. Give the target a
+                # scheduling slice between chunks; never replay a short send.
+                if offset:
+                    inputs.sleep(0.016)
                 # Slice characters, not UTF-16 units: never split a surrogate pair.
                 chunk = text[offset:offset + 64]
                 inputs.check()
