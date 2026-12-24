@@ -338,6 +338,15 @@
 	const leaseSessionId = $derived(session.id);
 	const leaseProjectId = $derived(session.project_id ?? null);
 	const leaseWorktreeId = $derived(session.worktree_id ?? null);
+	// Chats without a branch of their own work in the project's folder on this
+	// worker, so their cards share one read of it. A chat on another worker, or
+	// with its own checkout, is read by itself.
+	const leaseRemote = $derived(!!session.is_remote);
+	const leaseShared = $derived(
+		session.is_remote || session.worktree_id || session.worktree_path || session.branch || session.worktree_branch
+			? null
+			: `project:${session.project_v2_id ?? ''}`
+	);
 	const leasing = $derived(!compact && !usesOpenGit);
 
 	$effect(() => {
@@ -345,7 +354,8 @@
 		const id = leaseSessionId;
 		const projectId = leaseProjectId;
 		const worktreeId = leaseWorktreeId;
-		return untrack(() => sessionGitState.watch(id, projectId, worktreeId));
+		const place = { shared: leaseShared, remote: leaseRemote };
+		return untrack(() => sessionGitState.watch(id, projectId, worktreeId, place));
 	});
 
 	const gitStatus = $derived.by(() => {

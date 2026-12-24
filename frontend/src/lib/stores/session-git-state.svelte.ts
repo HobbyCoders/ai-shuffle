@@ -8,13 +8,15 @@
  *
  * - only ACTIVE (non-compact) cards ever subscribe; settled rows read their
  *   glyph off `pr_state` and never cost a request,
- * - subscriptions dedupe by session id, so two cards for one session share a
- *   single poll,
- * - the poll is slow (60s) and stops the moment the last watcher releases,
- *   aborting whatever is in flight,
+ * - one read per checkout: cards of one session share it, and so do chats that
+ *   work in the same project folder (the caller says so, `CheckoutPlace`),
+ * - each checkout is read once per 60s, one after another through that minute
+ *   instead of all together; those never read, or a whole period old, go first
+ *   and a few at a time,
+ * - the last card to release a checkout aborts whatever it had in flight,
  * - a hidden tab polls nothing; coming back re-reads only a checkout whose
- *   last answer is older than the poll period, and keeps the others on their
- *   original schedule (a quick alt-tab costs no request),
+ *   last answer is older than the poll period (a quick alt-tab costs no
+ *   request),
  * - the session open in the main panel doesn't subscribe at all: SessionCard
  *   reads the real git store, which already holds that checkout.
  *
@@ -39,123 +41,159 @@ export interface SessionGitEntry {
 /** Slow on purpose: this is ambient context, not a live view. */
 export const REFRESH_MS = 60_000;
 
-interface Watch {
-	/** How many mounted cards want this session. */
-	refs: number;
-	/** project + worktree the poll is bound to; a change restarts it. */
+/** Reads under way at once, so opening the app does not start one per card.
+ *  Counted apart for chats on another worker: a worker that is slow to answer
+ *  must not hold up the checkouts here. */
+const MAX_READS = 3;
+
+/** Where a chat's checkout is, beyond its project and worktree. */
+export interface CheckoutPlace {
+	/** Names the folder when other chats work in it too: they share one read. */
+	shared?: string | null;
+	/** The chat runs on another worker. */
+	remote?: boolean;
+}
+
+/** One checkout the poll reads, and the cards that show it. */
+interface Checkout {
+	/** The poll's identity of the folder. */
+	key: string;
+	/** What the cached entries of its sessions are filed under. */
 	scope: string;
 	projectId: string;
 	worktreeId: string | null;
+	remote: boolean;
+	/** Mounted cards per session. The first session is the one asked through. */
+	refs: Map<string, number>;
 	abort: AbortController | null;
-	timer: ReturnType<typeof setInterval> | null;
-	/** One-shot wait for the rest of the period after a visibility return. */
-	delay: ReturnType<typeof setTimeout> | null;
+	/** Sessions given a newer snapshot while the read was under way. */
+	newer: Set<string>;
+	/** Date.now() when the last read started, or null when one is due. */
+	askedAt: number | null;
 	/** Date.now() of the last successful read, or null before one. Wall clock,
 	 *  not performance.now(): the monotonic clock stops during device sleep on
 	 *  Android, macOS and Linux, so a long sleep would look like a short hide. */
 	loadedAt: number | null;
-	inFlight: boolean;
+	last: SessionGitEntry | null;
 }
 
 const entries = $state<Record<string, SessionGitEntry>>({});
-const watches = new Map<string, Watch>();
+const checkouts = new Map<string, Checkout>();
 /** Which checkout each cached entry describes. Kept alongside — an entry
  *  outlives its watch (so a remount paints instantly) and must be thrown away
  *  if the session comes back pointing somewhere else. */
 const cachedScopes = new Map<string, string>();
+let turn: ReturnType<typeof setTimeout> | null = null;
 
 function scopeKey(projectId: string, worktreeId: string | null): string {
 	return worktreeId ? `${projectId}@${worktreeId}` : projectId;
 }
 
-async function load(sessionId: string) {
-	const watch = watches.get(sessionId);
-	if (!watch || watch.inFlight || (typeof document !== 'undefined' && document.hidden)) return;
-	watch.inFlight = true;
+const hidden = () => typeof document !== 'undefined' && document.hidden;
+
+function show(checkout: Checkout, sessionId: string, entry: SessionGitEntry) {
+	entries[sessionId] = entry;
+	cachedScopes.set(sessionId, checkout.scope);
+}
+
+async function load(checkout: Checkout) {
 	const controller = new AbortController();
-	watch.abort = controller;
-	// A watcher that was torn down (or re-scoped) mid-flight must not write.
-	const live = () => !controller.signal.aborted && watches.get(sessionId) === watch;
+	checkout.abort = controller;
+	checkout.askedAt = Date.now();
+	checkout.newer.clear();
+	const [sessionId] = checkout.refs.keys();
+	const read = [checkout.projectId, checkout.worktreeId ?? undefined] as const;
+	const options = { signal: controller.signal };
+	// A read that was given up (released, hidden) must not write.
+	const live = () => checkout.abort === controller && !controller.signal.aborted;
 
 	try {
-		const status = await getGitStatus(
-			watch.projectId,
-			watch.worktreeId ?? undefined,
-			{ signal: controller.signal },
-			sessionId
-		);
+		const status = await getGitStatus(...read, options, sessionId);
 		if (!live()) return;
 		// The diffstat only ever appears next to uncommitted work, so a clean
 		// tree costs one request instead of two.
 		let diffStats: DiffStats | null = null;
 		if (status.is_git_repo && status.has_changes) {
-			diffStats = await getDiffStats(
-				watch.projectId,
-				true,
-				watch.worktreeId ?? undefined,
-				{ signal: controller.signal },
-				sessionId
-			).catch(() => null);
+			diffStats = await getDiffStats(read[0], true, read[1], options, sessionId).catch(() => null);
 			if (!live()) return;
 		}
-		entries[sessionId] = { status, diffStats, loaded: true };
-		cachedScopes.set(sessionId, watch.scope);
-		watch.loadedAt = Date.now();
+		const entry = { status, diffStats, loaded: true };
+		checkout.last = entry;
+		checkout.loadedAt = Date.now();
+		for (const id of checkout.refs.keys()) if (!checkout.newer.has(id)) show(checkout, id, entry);
 	} catch {
+		if (!live()) return;
 		// Quietly settle on "nothing to show" rather than leaving the card
-		// pending forever; a later tick can still succeed.
-		if (live() && !entries[sessionId]) {
-			entries[sessionId] = { status: null, diffStats: null, loaded: true };
-			cachedScopes.set(sessionId, watch.scope);
+		// pending forever; a later turn can still succeed.
+		for (const id of checkout.refs.keys()) {
+			if (!entries[id]) show(checkout, id, { status: null, diffStats: null, loaded: true });
+		}
+		// The refusal may be about that one session: ask through the next one.
+		const refs = checkout.refs.get(sessionId);
+		if (refs !== undefined) {
+			checkout.refs.delete(sessionId);
+			checkout.refs.set(sessionId, refs);
 		}
 	} finally {
-		if (watches.get(sessionId) === watch && watch.abort === controller) {
-			watch.inFlight = false;
-			watch.abort = null;
-		}
+		if (checkout.abort === controller) checkout.abort = null;
+		plan();
 	}
 }
 
-function pause(watch: Watch) {
-	if (watch.timer !== null) clearInterval(watch.timer);
-	watch.timer = null;
-	if (watch.delay !== null) clearTimeout(watch.delay);
-	watch.delay = null;
-}
-
-function teardown(sessionId: string, watch: Watch) {
-	pause(watch);
-	watch.abort?.abort();
-	watch.abort = null;
-	if (watches.get(sessionId) === watch) watches.delete(sessionId);
-	if (watches.size === 0 && typeof document !== 'undefined') {
-		document.removeEventListener('visibilitychange', onVisibilityChange);
-	}
-}
-
-function resumeWatch(sessionId: string, watch: Watch) {
-	if (typeof document !== 'undefined' && document.hidden) return;
-	if (watch.timer !== null || watch.delay !== null) return;
-	const poll = () => {
-		watch.delay = null;
-		void load(sessionId);
-		watch.timer = setInterval(() => void load(sessionId), REFRESH_MS);
-	};
-	// Capped at one period in case the wall clock was set back.
-	const wait = watch.loadedAt === null ? 0 : Math.min(REFRESH_MS, watch.loadedAt + REFRESH_MS - Date.now());
-	if (wait <= 0) poll();
-	else watch.delay = setTimeout(poll, wait);
+/** Start what is due and set the time of the next turn. */
+function plan() {
+	if (turn !== null) clearTimeout(turn);
+	turn = null;
+	if (hidden()) return;
+	const all = [...checkouts.values()];
+	const idle = all
+		.filter((checkout) => !checkout.abort)
+		.sort((a, b) => (a.askedAt ?? -Infinity) - (b.askedAt ?? -Infinity));
+	const full = (remote: boolean) => all.filter((checkout) => checkout.abort && checkout.remote === remote).length >= MAX_READS;
+	const now = Date.now();
+	const waiting = idle.filter((checkout) => {
+		if (checkout.askedAt !== null && now - checkout.askedAt < REFRESH_MS) return true;
+		if (!full(checkout.remote)) void load(checkout);
+		return false;
+	});
+	// The checkout read longest ago goes next, a share of the minute from now
+	// and never later than its own minute. None can: the end of a read plans again.
+	const next = waiting.find((checkout) => !full(checkout.remote));
+	if (!next) return;
+	const wait = Math.min(REFRESH_MS / all.length, next.askedAt! + REFRESH_MS - now);
+	turn = setTimeout(() => {
+		turn = null;
+		if (checkouts.get(next.key) === next && !next.abort && !hidden()) void load(next);
+		plan();
+	}, wait);
 }
 
 function onVisibilityChange() {
-	for (const [sessionId, watch] of watches) {
-		if (document.hidden) {
-			pause(watch);
-			watch.abort?.abort();
-			watch.abort = null;
-			watch.inFlight = false;
-		} else resumeWatch(sessionId, watch);
+	for (const checkout of checkouts.values()) {
+		if (hidden()) {
+			checkout.abort?.abort();
+			checkout.abort = null;
+		} else checkout.askedAt = checkout.loadedAt;
 	}
+	plan();
+}
+
+function release(checkout: Checkout, sessionId: string) {
+	const refs = checkout.refs.get(sessionId);
+	if (refs === undefined) return;
+	if (refs > 1) {
+		checkout.refs.set(sessionId, refs - 1);
+		return;
+	}
+	checkout.refs.delete(sessionId);
+	if (checkout.refs.size > 0) return;
+	checkout.abort?.abort();
+	checkout.abort = null;
+	if (checkouts.get(checkout.key) === checkout) checkouts.delete(checkout.key);
+	if (checkouts.size === 0 && typeof document !== 'undefined') {
+		document.removeEventListener('visibilitychange', onVisibilityChange);
+	}
+	plan();
 }
 
 export const sessionGitState = {
@@ -169,9 +207,8 @@ export const sessionGitState = {
 
 	/** Retain a hydrated main-panel snapshot when selection moves elsewhere. */
 	remember(sessionId: string, projectId: string, worktreeId: string | null, entry: SessionGitEntry) {
-		const watch = watches.get(sessionId);
 		// A slow sidebar request must not replace this newer snapshot.
-		watch?.abort?.abort();
+		for (const checkout of checkouts.values()) if (checkout.refs.has(sessionId)) checkout.newer.add(sessionId);
 		entries[sessionId] = entry;
 		cachedScopes.set(sessionId, scopeKey(projectId, worktreeId));
 	},
@@ -183,51 +220,52 @@ export const sessionGitState = {
 	 *
 	 * A session with no project has no checkout to read: that call is a no-op.
 	 */
-	watch(sessionId: string, projectId: string | null, worktreeId: string | null = null): () => void {
+	watch(
+		sessionId: string,
+		projectId: string | null,
+		worktreeId: string | null = null,
+		{ shared = null, remote = false }: CheckoutPlace = {}
+	): () => void {
 		if (!sessionId || !projectId) return () => {};
 
 		const scope = scopeKey(projectId, worktreeId);
-		const existing = watches.get(sessionId);
-		if (existing && existing.scope === scope) {
-			existing.refs += 1;
-			return () => release(sessionId, existing);
-		}
-		// Same session pointed at a different checkout: drop the stale poll and
-		// its cached answer rather than showing the old branch's state.
-		if (existing) teardown(sessionId, existing);
+		const key = JSON.stringify([scope, remote, shared, shared === null ? sessionId : null]);
+		// Same session pointed at a different checkout: drop its cached answer
+		// rather than showing the old branch's state.
 		if (cachedScopes.get(sessionId) !== scope) {
 			delete entries[sessionId];
 			cachedScopes.delete(sessionId);
 		}
-
-		const watch: Watch = {
-			refs: 1,
-			scope,
-			projectId,
-			worktreeId,
-			abort: null,
-			timer: null,
-			delay: null,
-			loadedAt: null,
-			inFlight: false
+		let checkout = checkouts.get(key);
+		if (!checkout) {
+			checkout = {
+				key, scope, projectId, worktreeId, remote, refs: new Map(), abort: null, newer: new Set(),
+				askedAt: null, loadedAt: null, last: null
+			};
+			checkouts.set(key, checkout);
+			if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange);
+			// Cards mount together: plan once they all have, not for each.
+			queueMicrotask(plan);
+		}
+		const joined = checkout;
+		joined.refs.set(sessionId, (joined.refs.get(sessionId) ?? 0) + 1);
+		if (joined.last && !entries[sessionId]) show(joined, sessionId, joined.last);
+		let held = true;
+		return () => {
+			if (held) release(joined, sessionId);
+			held = false;
 		};
-		watches.set(sessionId, watch);
-		if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange);
-		resumeWatch(sessionId, watch);
-		return () => release(sessionId, watch);
 	},
 
 	/** Test hook: drop every poll and every cached answer. */
 	reset() {
-		for (const [sessionId, watch] of [...watches]) teardown(sessionId, watch);
+		for (const checkout of [...checkouts.values()]) {
+			for (const id of [...checkout.refs.keys()]) {
+				checkout.refs.set(id, 1);
+				release(checkout, id);
+			}
+		}
 		for (const key of Object.keys(entries)) delete entries[key];
 		cachedScopes.clear();
 	}
 };
-
-function release(sessionId: string, watch: Watch) {
-	if (watch.refs <= 0) return;
-	watch.refs -= 1;
-	if (watch.refs > 0) return;
-	teardown(sessionId, watch);
-}
