@@ -22,7 +22,7 @@ import hashlib
 import json
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from fluid.context.compaction import (
@@ -35,6 +35,8 @@ from fluid.context.compaction import (
     is_wake_text,
     strip_system_reminders,
 )
+from fluid.context.peer import PEER_OPEN_PREFIX
+from fluid.context.steering import NOTICE_OPEN, STEER_OPEN
 from fluid.context.trim import block_chars
 from fluid.messages import Image, Message, Text, ToolResultBlock, ToolUseBlock
 from fluid.store.base import SessionNode
@@ -71,6 +73,12 @@ DEEP_FOLD_FACTOR = 4
 # An automatic compaction runs at Claude Code's threshold: one that keeps
 # more than this share of the conversation would leave it there, so Claude
 # Code's own summary runs instead. A manual one only has to save something.
+#
+# The share is not lowered to dodge the summarizer. If a model call adds 5,000
+# tokens, a 25% cut of a 200,000-token conversation buys 10 calls and a 10% one
+# buys 4; what could not shrink now cannot shrink then either, so the chat would
+# compact every few calls. A second pass finds the room instead
+# (:func:`_digestible`).
 AUTO_MAX_RETAINED = 0.75
 MANUAL_MIN_SAVING = 0.02
 # The working request is never digested, so its calls stay as the model made
@@ -111,7 +119,8 @@ class NothingToCompact(ValueError):
     """Fluid's compaction cannot make this conversation (enough) smaller.
 
     The bridge answers it as an honest no-op: a manual compaction leaves the
-    conversation as it is, an automatic one falls back to Claude Code.
+    conversation as it is, an automatic one falls back to Claude Code. The
+    message says why in numbers, never with message content.
     """
 
 
@@ -666,8 +675,14 @@ def _tool_owners(nodes: list[SessionNode]) -> dict[str, int]:
 def _unit_members(
     group: list[dict[str, Any]], owners: dict[str, int], nodes: list[SessionNode],
 ) -> list[int] | None:
-    """The stored nodes, in stored order, that hold exactly a tool group's
-    calls and results; None unless every row is a tool row of one of them."""
+    """The stored nodes that hold exactly a tool group's calls and results, the
+    calls before the results; None unless every row is a tool row of one of them.
+
+    The order of an API request, not the stored one: Claude Code runs a tool
+    while it still streams the message, so the store can have call, call,
+    result, call, result, result. Rebuilt in that order the third call would
+    follow a result while another call is open, and the whole answer is refused.
+    """
     members: set[int] = set()
     for row in group:
         keys = ([use.get("tool_use_id") for use in row["toolUses"]]
@@ -684,7 +699,7 @@ def _unit_members(
             if isinstance(block, (ToolUseBlock, ToolResultBlock)) and (
                     block.id if isinstance(block, ToolUseBlock) else block.tool_use_id) not in ids:
                 return None  # the node also holds something outside the group
-    return sorted(members)
+    return sorted(members, key=lambda j: (nodes[j].message.role == "user", j))
 
 
 def _deep_history_end(view: list[SessionNode], tail: int, keep_chars: int) -> int | None:
@@ -872,12 +887,90 @@ def _without_replayed_results(rows: Any) -> Any:
     return kept
 
 
+# How a message somebody sent mid-turn opens inside a tool result's text.
+_INTERJECTIONS = (STEER_OPEN.partition(" — ")[0], NOTICE_OPEN.partition(" — ")[0], PEER_OPEN_PREFIX)
+
+
+def _digestible(nodes: list[SessionNode]) -> tuple[list[SessionNode], frozenset[str]] | None:
+    """``nodes`` with the finished work of the running request open to the
+    ladder's digests, and the ids no fold may swallow; None when that opens
+    nothing.
+
+    The ladder digests finished groups of calls inside a running request only
+    when each result says every message it carried is recorded beside it
+    (``delivery_metadata_version``). This leg sets that only on a result that
+    did carry one, so a request that runs for hundreds of calls keeps all of
+    them. A result with no mark and no interjection in its text carried none.
+    One with an interjection stays unmarked, and so does its group: the text
+    may be the owner's. Those results and the message that opened the running
+    request are the ids. The stored nodes are not changed.
+    """
+    opened = False
+    out: list[SessionNode] = []
+    barriers = {node.node_id for node in [n for n in nodes if is_turn_start(n)][-1:]}
+    for node in nodes:
+        blocks = [
+            replace(b, delivery_metadata_version=1)
+            if isinstance(b, ToolResultBlock) and b.delivery_metadata_version == 0
+            and not any(isinstance(c, Text) and mark in c.text for c in b.content or ()
+                        for mark in _INTERJECTIONS)
+            else b for b in node.message.content
+        ]
+        if any(a is not b for a, b in zip(blocks, node.message.content)):
+            opened = True
+            node = replace(node, message=replace(node.message, content=blocks))
+        if any(isinstance(b, ToolResultBlock) and b.delivery_metadata_version == 0 for b in blocks):
+            barriers.add(node.node_id)
+        out.append(node)
+    return (out, frozenset(barriers)) if opened else None
+
+
 def compact_messages(
     rows: Any, nodes: list[SessionNode], *, config: CompactionConfig | None = None,
     context_window: int | None = None, trigger: str = "manual",
     archive: list[dict[str, str]] | None = None,
     checkpoint: dict[str, Any] | None = None,
     report: dict[str, Any] | None = None,
+    last_resort: bool | None = None,
+) -> list[dict[str, Any]]:
+    """:func:`_compact`, and once more before Claude Code's summarizer runs.
+
+    ``last_resort`` (by default an automatic trigger): a refusal here means
+    Claude Code replaces the whole conversation with one summary, a minute
+    later. So when the usual pass saves too little, a second one may also
+    digest the finished calls of the running request (:func:`_digestible`),
+    oldest first, each under a ``HistoryExpand`` ref. The person's messages,
+    the recency tail and the limits are the same in both.
+    """
+    kwargs: dict[str, Any] = {
+        "config": config, "context_window": context_window, "trigger": trigger,
+        "archive": archive, "checkpoint": checkpoint, "report": report,
+    }
+    archived = len(archive) if archive is not None else 0
+    try:
+        return _compact(rows, nodes, **kwargs)
+    except NothingToCompact:
+        opened = _digestible(nodes) if (trigger == "auto" if last_resort is None
+                                        else last_resort) else None
+        if opened is None:
+            raise
+    if archive is not None:
+        del archive[archived:]
+    if report is not None:
+        report.clear()
+    final = _compact(rows, opened[0], barriers=opened[1], **kwargs)
+    if report is not None:
+        report["second_pass"] = True
+    return final
+
+
+def _compact(
+    rows: Any, nodes: list[SessionNode], *, config: CompactionConfig | None = None,
+    context_window: int | None = None, trigger: str = "manual",
+    archive: list[dict[str, str]] | None = None,
+    checkpoint: dict[str, Any] | None = None,
+    report: dict[str, Any] | None = None,
+    barriers: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Claude Code's rows, compacted mechanically against the stored path.
 
@@ -1018,9 +1111,12 @@ def compact_messages(
         else:
             unknown.append((len(view), row))
     if not view:
-        raise NothingToCompact("no safe compaction saving")
+        raise NothingToCompact(f"no safe compaction saving: none of {len(rows)} rows is in the "
+                               f"stored history ({len(nodes)} messages)")
 
     compactor = Compactor(config=config)
+    compactor.merge_barriers = barriers
+    compactor.fold_to_target = bool(barriers)
     compactor.rehydrate(
         [Promotion(tier=1, trimmed=tuple(dict.fromkeys(trims)))]
         + [Promotion(tier=3 if kind == EPOCH_STUB else 2,
@@ -1046,6 +1142,8 @@ def compact_messages(
             view, context_window=window, guarded_only=True, stop_tokens=target,
             decision_reason="manual",
         )
+        if barriers and compactor.estimate_view_tokens(view) <= target:
+            break  # the second pass keeps what it has room for
         merged = compactor.merge_epochs(view, before=tail)
         if compactor.estimate_view_tokens(view) <= target or (not promoted and merged is None):
             break
@@ -1202,7 +1300,9 @@ def compact_messages(
                          _alternate(([note] if note else []) + whole)) <= limit
     retained = _retained(rows, final)
     if not (retained <= limit or (as_whole and retained < 1)):
-        raise NothingToCompact("no safe compaction saving")
+        raise NothingToCompact(
+            f"no safe compaction saving: ~{_row_tokens(rows)} tokens would only become "
+            f"~{_row_tokens(final)} ({retained:.0%} kept, at most {limit:.0%} allowed)")
     if checkpoint is not None:
         checkpoint.clear()
         if as_whole:

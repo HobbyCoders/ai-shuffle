@@ -770,9 +770,13 @@ What the child CLI is given, and what it is not:
   not archived twice, and the recall handle reads only archive events newer
   than the last it saw. Rows with blocks Fluid cannot
   rebuild (images, `ToolSearch` results) are kept or left out whole, never
-  rebuilt. When nothing more can be reclaimed the route answers a skip: a
-  manual compaction is then left as it is (as on any bridge error), and only
-  an automatic one falls back to the CLI's summarizer. Each answer with rows
+  rebuilt. An automatic compaction that would keep more than 75% of the
+  conversation gets a second pass, which also digests the finished tool calls
+  of the running request (oldest first, each under a `HistoryExpand` ref; the
+  user's messages and the newest work stay). When even that saves too little
+  the route answers a skip: a manual compaction is then left as it is (as on
+  any bridge error), and only an automatic one falls back to the CLI's
+  summarizer, with the reason in the log. Each answer with rows
   carries a transaction id (`compaction_id`, `cmp_…`). The CLI's boundary
   names the last message before the compaction (`logical_parent_uuid`, CLI
   2.1.312), and the posted rows carry those message uuids as handles, so the

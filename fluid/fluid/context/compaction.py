@@ -1565,6 +1565,12 @@ class Compactor:
     # it from the TurnStarted events and fills this set; turns it does not
     # name count as real user turns, which is the legacy behaviour.
     wake_turn_starts: set = field(default_factory=set)
+    # Node ids an epoch merge may not fold in between two epochs. Empty but
+    # for the delegated leg's second pass (``claude_mod_compaction``).
+    merge_barriers: frozenset[str] = frozenset()
+    # That pass also folds digests oldest first only until the target is met,
+    # so the newer ones keep their call lines; off, a fold rung folds them all.
+    fold_to_target: bool = False
     # Where the token-budgeted recency tail starts (an index into the nodes
     # of the decision in progress), or None for the legacy count-based
     # guards. Set for the length of one apply or escalate call only.
@@ -3125,7 +3131,11 @@ class Compactor:
             return rung
 
         def fold() -> Promotion | None:
-            folded = self._fold_epochs(nodes, force=True)
+            folded = self._fold_epochs(
+                nodes, force=True,
+                stop=(lambda: self._estimate(nodes, overhead_tokens) <= target)
+                if self.fold_to_target and target is not None else None,
+            )
             if not folded:
                 return None
             return Promotion(
@@ -3861,11 +3871,13 @@ class Compactor:
         return promoted
 
     def _fold_epochs(
-        self, nodes: list[SessionNode], *, force: bool = False
+        self, nodes: list[SessionNode], *, force: bool = False,
+        stop: Callable[[], bool] | None = None,
     ) -> list[tuple[str, str]]:
         """Fold the oldest run(s) of resident span digests into epoch stubs
         whenever more than max_resident_span_digests are resident (force →
-        fold everything foldable regardless of the residency cap).
+        fold everything foldable regardless of the residency cap; ``stop`` is
+        asked after each fold whether that was enough).
 
         A run never crosses a live gap. When a gap cuts off the oldest
         digests, the fold slides past them to the next contiguous run instead
@@ -3913,7 +3925,7 @@ class Compactor:
                 self._digest_by_start.pop(s, None)
             self._mark_span(start, end, EPOCH_STUB, pin_end=nodes[-1].node_id)
             folded.append((start, end))
-            if force and not resident:
+            if (force and not resident) or (stop is not None and stop()):
                 break
         cap = self.config.max_resident_epochs
         if folded and cap > 0:
@@ -3935,6 +3947,8 @@ class Compactor:
     ) -> tuple[str, str] | None:
         """Fold every epoch stub on the path, and everything between them,
         into one coarser epoch stub; the merged ``(start, end)`` or None.
+        A node in ``merge_barriers`` is never folded this way: the oldest
+        epochs with no barrier between them merge, one such run per call.
 
         Recursive folding for a history that keeps growing: each fold is
         bounded (a call inventory and an intent pin of fixed budgets), so
@@ -3953,6 +3967,12 @@ class Compactor:
             if kind == EPOCH_STUB and start in index and end in index
             and (before is None or index[end] < before)
         )
+        if self.merge_barriers:
+            walls = sorted(index[b] for b in self.merge_barriers if b in index)
+            runs: dict[int, list[tuple[int, int]]] = {}
+            for epoch in epochs:
+                runs.setdefault(sum(wall < epoch[0] for wall in walls), []).append(epoch)
+            epochs = next((run for run in runs.values() if len(run) > 1), [])
         if len(epochs) < 2:
             return None
         lo, hi = epochs[0][0], max(end for _, end in epochs)
