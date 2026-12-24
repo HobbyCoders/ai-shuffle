@@ -7,6 +7,7 @@ import pytest
 from app.core.provider import delegated_saved_rules as rules
 from app.mcp import computer_use_sdk as sdk
 from app.mcp.computer_use import abort, scaling, windows
+from app.mcp.sdk_compat import patch_sdk_server
 from tests.mcp import test_computer_use_tools as base
 
 pytest.importorskip("PIL.Image")
@@ -76,16 +77,20 @@ async def test_action_view_stable_and_explicit_invalidation(desktop):
     assert payload(await t["left_click"](click))["code"] == "STALE_OBSERVATION"
 
 
-@pytest.mark.parametrize("reason", ["deny", "capture", "opt_out", "hold"])
+@pytest.mark.parametrize("reason", ["deny", "ancestor", "capture", "opt_out", "hold"])
 async def test_missing_view_never_fails_or_bypasses(desktop, monkeypatch, reason):
     t = desktop.tools
     monkeypatch.setattr(rules, "saved_rule_decision", lambda *args:
                         "deny" if reason == "deny" and args[2].endswith("__screenshot") else None)
+    if reason == "ancestor":
+        from app.core.permission_handler import permission_handler
+        monkeypatch.setattr(permission_handler, "sessions_denying", lambda *args: {"parent"})
+        monkeypatch.setattr("app.core.provider_agent_approvals.lineage", lambda sid: [sid, "parent"])
     if reason == "capture":
-        monkeypatch.setattr(scaling.DisplayManager, "capture", lambda *a, **kw: 1/0)
+        monkeypatch.setattr(scaling.DisplayManager, "capture", lambda *a, **kw: 1 / 0)
     result = await t["key_down" if reason == "hold" else "key"]({"text": "a", "view": reason != "opt_out"})
     assert payload(result)["success"] and not desktop.captures
-    if reason in ("deny", "capture"):
+    if reason in ("deny", "ancestor", "capture"):
         assert notes(result)[-1]["view_missing"]
 
 
@@ -145,3 +150,82 @@ async def test_unicode_and_partial_interruption(desktop, monkeypatch):
     events.clear()
     result = await desktop.tools["type"]({"text": "x" * 2000})
     assert payload(result)["outcome"] == "partial" and 0 < len(events) < 4000
+
+
+async def test_actions_through_kernel_and_sdk_bridge(desktop, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from fluid.codemode.session import CodeModeSession
+    from fluid.permissions.engine import PermissionEngine
+    from fluid.tools.registry import ToolCtx, ToolRegistry
+
+    from app.core.provider.fluid_tool_bridge import register_recorded_sdk_servers
+
+    monkeypatch.setattr("app.mcp.sdk_compat.patch_sdk_server", patch_sdk_server)
+    cfg = sdk.create_computer_use_server(enabled=True, session_id="test")
+    registry = ToolRegistry()
+    assert register_recorded_sdk_servers(registry, {"computer-use": cfg}) == ["computer-use"]
+    loop = SimpleNamespace(registry=registry, ctx=ToolCtx(extra={}), hooks=None, _emit=AsyncMock(),
+                           permissions=PermissionEngine("never_ask"),
+                           _await_permission=AsyncMock(return_value=("allow", None, None)))
+    session = CodeModeSession(registry)
+    try:
+        result = await session.run_python(sid="test", turn_id="t", loop=loop, input={
+            "code": "from tools.key import key\nfor char in 'abcde': key(text=char)", "timeout": 10})
+        assert not result.is_error, result.text
+        assert desktop.keyboard.press.call_count == 5
+        assert len(desktop.captures) == len(result.images) == 1
+        assert "screenshot_id" in result.text and "settled" in result.text
+    finally:
+        await session.aclose()
+
+
+@pytest.mark.parametrize("invalidate", ["move", "display", "layout", "release", "cancel", "turn"])
+async def test_auto_does_not_resurrect_stale_ids(desktop, invalidate):
+    t = desktop.tools
+    await t["request_access"]({"apps": ["Notepad"], "reason": "test"})
+    result = await t["focus_window"]({"window_id": 101})
+    shot = notes(result)[-1]["screenshot_id"]
+    await t["ui_tree"]({"window_id": 101})
+    if invalidate == "move":
+        desktop.windows[0] = replace(desktop.windows[0], bounds=(11, 10, 100, 50))
+    elif invalidate == "display":
+        await t["switch_display"]({"display": "Display 2"})
+    elif invalidate == "layout":
+        desktop.monitors[1]["width"] += 1
+    elif invalidate == "release":
+        await t["release_control"]({})
+    elif invalidate == "cancel":
+        abort.cancel_inflight("test")
+    elif invalidate == "turn":
+        abort.request_stop("test")
+        abort.resume("test")
+    assert payload(await t["key"]({"text": "a"}))["success"]
+    for name, args in [("left_click", {"coordinate": [15, 15], "screenshot_id": shot}),
+                       ("click_element", {"element_id": shot + "/2"})]:
+        assert payload(await t[name](args))["code"] == "STALE_OBSERVATION"
+    desktop.mouse.press.assert_not_called()
+
+
+@pytest.mark.parametrize("cause", ["short", "focus", "grant"])
+async def test_unicode_chunk_checks(desktop, monkeypatch, cause):
+    from app.mcp.computer_use import access
+
+    sent = []
+    def send(chunk):
+        sent.append(chunk)
+        if cause == "short":
+            return 3
+        if cause == "focus":
+            monkeypatch.setattr(windows, "foreground_window", lambda: 101)
+        else:
+            access.revoke("test")
+        return len(chunk.encode("utf-16-le"))
+
+    monkeypatch.setattr(windows, "unicode_available", lambda: True)
+    monkeypatch.setattr(windows, "send_text", send)
+    response = await desktop.tools["type"]({"text": "x" * 63 + "😀more"})
+    assert payload(response)["outcome"] == "partial"
+    assert sent == ["x" * 63 + "😀"]
+    desktop.write.assert_not_called()

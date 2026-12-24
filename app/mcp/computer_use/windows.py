@@ -234,7 +234,8 @@ def resolve_app(name: str):
 
     shell = comtypes.client.CreateObject("Shell.Application", dynamic=True)
     items = shell.NameSpace("shell:AppsFolder").Items()
-    return unique_app(name, ((item.Name, item) for item in items))
+    entries = (items.Item(index) for index in range(items.Count))
+    return unique_app(name, ((item.Name, item) for item in entries))
 
 
 def launch_app(name: str, dispatch) -> bool:
@@ -242,8 +243,10 @@ def launch_app(name: str, dispatch) -> bool:
         return False
     import ctypes
 
+    # Shell automation prefers an STA. Match comtypes' import-time apartment
+    # on first use (UIA may already have selected MTA for this process).
     ole = ctypes.WinDLL("ole32")
-    hr = ole.CoInitializeEx(None, 0)
+    hr = ole.CoInitializeEx(None, getattr(sys, "coinit_flags", 2))
     try:
         try:
             item = resolve_app(name)

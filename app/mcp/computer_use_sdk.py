@@ -368,8 +368,15 @@ def _direct_call(lease: Any) -> bool:
 
 
 def _batch_needs_shot(actions: list[dict]) -> bool:
-    # A second capture would invalidate the screenshot or element ids just returned.
-    return not actions or actions[-1].get("action") not in ("screenshot", "ui_tree")
+    # An explicit screenshot after the last action already shows its result.
+    # Zoom is a detail, not a replacement for a coordinate mapping.
+    for step in reversed(actions):
+        name = step.get("action")
+        if name == "screenshot":
+            return False
+        if isinstance(name, str) and name in _VIEW_ACTIONS:
+            return True
+    return not actions or actions[-1].get("action") not in ("ui_tree", "zoom")
 
 
 async def talk_denial(
@@ -1666,13 +1673,19 @@ def create_computer_use_server(
                               detail=f"{what} call cancelled (tool timeout or turn interrupt)")
 
     def _check_saved(action, params):
+        from app.core.permission_handler import permission_handler
         from app.core.provider.delegated_saved_rules import saved_rule_decision
+        from app.core.provider_agent_approvals import lineage
         name = f"mcp__computer-use__{action}"
         step = current_step_view.get()
         if step and step.permitted and not step.permitted(name):
             raise ActionError("PERMISSION_REQUIRED", f"{action} isn't available in this session.")
         try:
             decision = saved_rule_decision(session_id, profile_id, name, params)
+            # Match the harness gate: a parent chat's saved Deny follows its tasks.
+            denying = permission_handler.sessions_denying(name, params)
+            if session_id and denying and denying.intersection(lineage(session_id)):
+                decision = "deny"
         except Exception as exc:
             raise ActionError("PERMISSION_REQUIRED", "Could not check saved permissions.") from exc
         if decision == "deny":
@@ -1682,7 +1695,7 @@ def create_computer_use_server(
         return [_text_item({"success": True, "view_missing": True,
                             "note": "Action succeeded. No view available; observe before more input."})]
 
-    def _auto_view(pin):
+    def _auto_view(pin, *, acted):
         from app.api.computer_use import get_computer_use_enabled
 
         def check():
@@ -1713,7 +1726,7 @@ def create_computer_use_server(
             raise
         except ActionError as exc:
             # A stopped direct feed is an authority boundary, not a failed grab.
-            if _direct_call(action_lease) and exc.code == "STALE_OBSERVATION":
+            if _direct_call(action_lease) and exc.code == "STALE_OBSERVATION" and not acted:
                 raise
             return _missing_view()
         except Exception:
@@ -1733,7 +1746,7 @@ def create_computer_use_server(
         dispatched = monotonic()
 
         def capture():
-            shot = _auto_view(pin)
+            shot = _auto_view(pin, acted=bool(content))
             if started is not None and _direct_call(lease):
                 info = json.loads(shot[0]["text"])
                 info.update(after_actions=len(args["actions"]), dispatched_ms=round((dispatched - started) * 1000),
@@ -2055,8 +2068,11 @@ def create_computer_use_server(
         if with_mods:
             props.update(MODS)
 
-        @tool(name, desc + " Pass screenshot_id." + (" Omit coordinate for current pointer."
-                                                    if name != "mouse_move" else ""),
+        desc += " Pass screenshot_id."
+        if with_mods:
+            desc += " Optional text modifiers; omit coordinate for current pointer."
+
+        @tool(name, desc,
               {"type": "object", "properties": props,
                "required": ["coordinate"] if name == "mouse_move" else []})
         async def _t(args: dict) -> dict:
@@ -2091,13 +2107,13 @@ def create_computer_use_server(
         return await _run("left_click_drag", args)
     tools.append(left_click_drag)
 
-    @tool("left_mouse_down", "Alias of mouse_down(button='left'); auto-release after 15s.",
+    @tool("left_mouse_down", "Left mouse_down: coordinate, screenshot_id, text modifiers. Auto-release in 15s.",
           {"type": "object", "properties": {**COORD, **MODS}})
     async def left_mouse_down(args: dict) -> dict:
         return await _run("left_mouse_down", args)
     tools.append(left_mouse_down)
 
-    @tool("left_mouse_up", "Alias of mouse_up(button='left').",
+    @tool("left_mouse_up", "Left mouse_up: coordinate, screenshot_id, text modifiers.",
           {"type": "object", "properties": {**COORD, **MODS}})
     async def left_mouse_up(args: dict) -> dict:
         return await _run("left_mouse_up", args)
@@ -2134,7 +2150,7 @@ def create_computer_use_server(
         return await _run("key", args)
     tools.append(key)
 
-    @tool("hold_key", "Hold a key/chord for `duration` seconds, then release.",
+    @tool("hold_key", "Hold a key/chord (text) for duration seconds, then release.",
           {"type": "object",
            "properties": {"text": {"type": "string"}, "duration": {"type": "number"}},
            "required": ["text", "duration"]})
@@ -2142,7 +2158,7 @@ def create_computer_use_server(
         return await _run("hold_key", args)
     tools.append(hold_key)
 
-    @tool("type", "Type literal text in the focused field (Enter for newline, Tab for tab). Windows: "
+    @tool("type", "Click to focus. Type literal text (Enter for newline, Tab for tab). Windows: "
           "paced=true if the app ignores Unicode. Ctrl/Alt/Win held needs system-key permission.",
           {"type": "object", "properties": {"text": {"type": "string"}, "paced": {"type": "boolean"}},
            "required": ["text"]})
@@ -2180,7 +2196,7 @@ def create_computer_use_server(
     tools.append(list_windows)
 
     @tool("focus_window",
-          "Bring granted list_windows window_id to front, restoring if minimized. Returns its crop.",
+          "Bring granted list_windows window_id to front, restoring if minimized. Check crop before clicking.",
           {"type": "object", "properties": WINDOW_ID, "required": ["window_id"]})
     async def focus_window(args: dict) -> dict:
         return await _run("focus_window", args)
@@ -2398,6 +2414,8 @@ def create_computer_use_server(
                     if target is not None and windows.foreground_window() != target:
                         raise ActionError("TARGET_CHANGED", "Keyboard focus changed. Observe again.")
                     if i is not None:
+                        if a.get("action") in ("screenshot", "ui_tree"):
+                            _check_saved(a["action"], a)
                         out.extend(_execute(a.get("action"), a))
                         done.append(i)
                     else:

@@ -20,11 +20,13 @@ def _selected():
 
 
 @pytest.mark.skipif(not _selected(), reason="requires explicit selection on a disposable Windows runner")
-@pytest.mark.parametrize("method", ["apps_folder", "start_menu"])
-async def test_notepad_speed_and_delivery(monkeypatch, capsys, method):
+@pytest.mark.parametrize("method", ["start_menu", "apps_folder"])
+async def test_notepad_speed_and_delivery(monkeypatch, capsys, method, caplog):
+    import logging
     from app.mcp import computer_use_sdk as sdk
     from app.mcp.computer_use import access, scaling, windows
 
+    caplog.set_level(logging.DEBUG, logger=windows.__name__)
     sid = "desktop-speed"
     monkeypatch.setattr("app.api.computer_use.get_computer_use_enabled", lambda: True)
     monkeypatch.setattr("app.mcp.computer_use.overlay.ensure_started", lambda: None)
@@ -68,10 +70,10 @@ async def test_notepad_speed_and_delivery(monkeypatch, capsys, method):
             if win and win.foreground:
                 break
             time.sleep(.05)
-        assert first["method"] == method, first
         assert win and win.foreground, [w.process for w in windows.list_windows(scaling.enumerate_displays())]
         report(method + " ready", start)
         if method == "start_menu":
+            assert first["method"] == method
             return
         start = time.perf_counter()
         _, view = await run("focus_window", window_id=win.id)
@@ -97,6 +99,7 @@ async def test_notepad_speed_and_delivery(monkeypatch, capsys, method):
         time.sleep(.1)
         user.SendMessageW(edit, 13, len(buf), buf)
         assert buf.value == "A😀!\r\n\tZ"
+        assert first["method"] == method, first
     finally:
         access.revoke(sid)
         await tools["release_control"]({})
