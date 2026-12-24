@@ -64,3 +64,26 @@ def test_task_slice_rotates_index_lines_not_full_text(tmp_path, monkeypatch):
     added = sliced[len(base):]
     assert f"[{target.id} r1; session; task-match] When computing billing currency totals" in added
     assert "Detail that stays in Recall" not in sliced
+
+
+def test_a_turn_ranks_the_store_once_and_keeps_rules_in_their_own_section(tmp_path, monkeypatch):
+    """The snapshot and the task slice come from one ranking, and the next turn
+    needs none. A learned rule is shown in full for its model family only, so
+    it is no index line the slice may add for another one."""
+    store = SkillStore(tmp_path)
+    fact = store.save_memory("Billing rounds half-even.", protected=True, when="When computing billing totals")
+    store.save_memory("Say billing totals first.", key="behavior.gpt.1234567890", protected=True,
+                      when="When computing billing totals for a reply")
+    adapter = _adapter(monkeypatch, store, None)
+    adapter._options.model = "claude-opus-4-1"
+    ranked, real = [], SkillStore.memory_snapshot_plan
+    monkeypatch.setattr(SkillStore, "memory_snapshot_plan",
+                        lambda self, *a, **k: (ranked.append(1), real(self, *a, **k))[1])
+    for _ in range(2):
+        assert "for a reply" not in adapter._memory_turn_note("billing totals")
+        eligible = adapter._memory_eligible_lines()
+    assert [line for line in eligible if fact.id in line] and len(eligible) == 1
+    assert len(ranked) == 1
+    store.delete_memory(fact.id, explicit=True)
+    assert fact.id not in adapter._memory_turn_note("billing totals")
+    assert adapter._memory_eligible_lines() == []

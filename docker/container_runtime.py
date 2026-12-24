@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import pwd
@@ -1819,6 +1820,34 @@ def _live_url(ready_url):
     return ready_url[:-len(suffix)] + "/health/live" if ready_url.endswith(suffix) else None
 
 
+TEST_PROBE_VARIABLE = "AI_SHUFFLE_TEST_ONLY_READY_PROBE_SECONDS"
+
+
+def apply_test_probe_interval():
+    """CI's updater lane probes more often, so it does not wait for a 30 s timer.
+
+    Nothing else sets the variable, and without it nothing here changes. Every
+    limit counted in probes grows by the same factor, so it lasts as long as before."""
+    global READY_PROBE_INTERVAL, READY_PROBE_FAILURES, READY_PROBE_STARTUP_FAILURES, LIVE_PROBE_FAILURES
+    value = os.environ.get(TEST_PROBE_VARIABLE)
+    if value is None:
+        return
+    try:
+        seconds = float(value)
+    except ValueError:
+        seconds = 0
+    if not 1 <= seconds < READY_PROBE_INTERVAL:
+        log(f"WARNING: ignoring the invalid test-only setting {TEST_PROBE_VARIABLE}")
+        return
+    log(f"WARNING: {TEST_PROBE_VARIABLE} is set: the application is probed every {seconds:g}s instead of "
+        f"{READY_PROBE_INTERVAL:g}s, which shortens the time an update can be rolled back. For tests only; remove it")
+    factor = READY_PROBE_INTERVAL / seconds
+    READY_PROBE_FAILURES = math.ceil(READY_PROBE_FAILURES * factor)
+    READY_PROBE_STARTUP_FAILURES = math.ceil(READY_PROBE_STARTUP_FAILURES * factor)
+    LIVE_PROBE_FAILURES = math.ceil(LIVE_PROBE_FAILURES * factor)
+    READY_PROBE_INTERVAL = seconds
+
+
 class ReadinessMonitor:
     """Counts consecutive health failures; `check` says when to restart the app.
 
@@ -2324,6 +2353,7 @@ def run(settings, action, filename=None):
             app = start_current(current, updates, env, before_start=select_chrome)
             return app
 
+        apply_test_probe_interval()
         log("authenticated database ready; application started")
         return watch(app, db, chrome, ReadinessMonitor(f"http://127.0.0.1:{settings.port}/health/ready"), updates,
                      restart, relaunch, chrome_current=lambda: chrome)
