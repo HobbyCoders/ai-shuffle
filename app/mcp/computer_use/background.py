@@ -81,7 +81,7 @@ def confirm(result, value):
     if result.route == "set_value" and not old.password:
         return bool(new and not new.password and new.value == value and len(value) < uia.TEXT_CHARS)
     if result.route == "toggle":
-        return bool(new and new.toggle_state and new.toggle_state != old.toggle_state)
+        return bool(new and old.toggle_state and new.toggle_state and new.toggle_state != old.toggle_state)
     if result.route == "select":
         return bool(new and new.selected)
     if result.route == "scroll":

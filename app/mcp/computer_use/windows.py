@@ -775,6 +775,10 @@ def related_window(target: int, other: Optional[int], displays) -> bool:
     return False
 
 
+def is_shell_window(hwnd):
+    return os.path.basename(_exe_path(_pid(hwnd))).casefold() == "explorer.exe"
+
+
 def start_search_focused() -> bool:
     """Fail closed unless the focused shell host is Start/Search itself."""
     hwnd = foreground_window()

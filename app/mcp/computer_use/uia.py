@@ -349,7 +349,7 @@ _P_SELECTED, _P_HAS_SCROLL = 30079, 30034
 _P_HORIZONTAL, _P_VERTICAL = 30053, 30055
 _PROPS = (_P_RUNTIME_ID, _P_RECT, _P_TYPE, _P_NAME, _P_FOCUSABLE, _P_ENABLED,
           _P_AUTOMATION_ID, _P_PASSWORD, _P_OFFSCREEN, _P_HAS_EXPAND, _P_HAS_INVOKE,
-          _P_HAS_SELECT, _P_HAS_TOGGLE, _P_HAS_VALUE, _P_VALUE, _P_VALUE_READONLY,
+          _P_HAS_SELECT, _P_HAS_TOGGLE, _P_HAS_VALUE, _P_VALUE_READONLY,
           _P_EXPAND_STATE, _P_TOGGLE_STATE, _P_SELECTED, _P_HAS_SCROLL, _P_HORIZONTAL, _P_VERTICAL)
 # UIA_* pattern ids.
 _PATTERNS = {"invoke": 10000, "set_value": 10002, "expand": 10005, "collapse": 10005,
@@ -421,7 +421,7 @@ class ComProvider:
             if width > 0 and height > 0:
                 rect = (int(round(left)), int(round(top)),
                         int(round(left + width)), int(round(top + height)))
-        password = bool(prop(_P_PASSWORD, False))
+        password = bool(prop(_P_PASSWORD, True))
         actions = []
         if prop(_P_HAS_INVOKE, False):
             actions.append("invoke")
@@ -440,7 +440,13 @@ class ComProvider:
             if not prop(_P_VALUE_READONLY, False):
                 actions.append("set_value")
             if not password:
-                value = clip(prop(_P_VALUE, ""))
+                # Never cache Value: a cache request runs before we know whether
+                # an element is a password control. Read only after checking it.
+                try:
+                    if not el.GetCurrentPropertyValue(_P_PASSWORD):
+                        value = clip(el.GetCurrentPropertyValue(_P_VALUE))
+                except Exception:
+                    pass
         runtime = prop(_P_RUNTIME_ID, ()) or ()
         ctype = prop(_P_TYPE, 0)
         return Element(
@@ -651,7 +657,7 @@ def act(backend: Backend, hwnd: int, stored: Element, *, route_for: Callable[[El
                 "screenshot and call ui_tree again.")
         current = replace(current, depth=stored.depth, parent=stored.parent)
         route = route_for(current)
-        if route == "mouse":
+        if route == "mouse" or (route == "invoke" and current.control_type == "MenuItem"):
             return ActResult("mouse", current, None)
         if not current.enabled:
             raise ActionError("ACTION_FAILED", "The element is disabled. Nothing was done.")

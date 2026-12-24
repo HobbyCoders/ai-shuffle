@@ -498,7 +498,7 @@ def create_computer_use_server(
     overlay.ensure_started()
     safety.ensure_started()
     quiet = safety.start_idle_watch()
-    mode, route, working_app = "working", None, None
+    mode, route, working_app, indicator = "working", None, None, None
 
     def background():
         # pc_surface and other call leases keep their explicit foreground contract.
@@ -577,7 +577,7 @@ def create_computer_use_server(
             geo = foreground_display(action_displays)
         geo = geo or next((d for d in action_displays if d.index == mgr.selected_index), None)
         geo = geo or mgr._selected_geometry()
-        window = pinned["window"]
+        window = (indicator if background() and indicator else pinned["window"])
         if window is not None and window.get("display") != geo.index:
             window = None
         with abort.input_guard(session_id, inputs.token):
@@ -599,6 +599,8 @@ def create_computer_use_server(
         frame = windows.frame(win) if win is not None else None
         if frame is not None and not windows.is_granted(win, _grant_info()["apps"]):
             frame = None
+        nonlocal working_app, indicator, route
+        working_app = indicator = route = None
         if frame and background():
             frame["pid"] = win.pid
         pinned["window"] = frame
@@ -1029,11 +1031,13 @@ def create_computer_use_server(
         return _perform(action, p, automatic=automatic)
 
     def _route(action, p):
-        nonlocal route, working_app
-        route = None
+        nonlocal route, working_app, indicator
+        route = indicator = None
         element = point = end = None
         pin = pinned["window"]
         keyboard_action = action in ("type", "key", "hold_key", "key_up", "key_down")
+        if action == "scroll":
+            _scroll(p)
         if action in ("click_element", "set_value"):
             element, win = _element(p.get("element_id"))
             point = element.center()
@@ -1056,11 +1060,13 @@ def create_computer_use_server(
         if not target:
             raise bg.changed()
         cls = windows.class_name(target)
-        system = bg.shell(cls) or windows.start_search_focused() and windows.foreground_window() == target
+        system = ((bg.shell(cls) and windows.is_shell_window(target))
+                  or (windows.start_search_focused() and windows.foreground_window() == target))
         win = None if system else _granted_window(target)
         if win and pin and target == pin["id"] and win.pid != pin.get("pid"):
             raise bg.changed()
         working_app = win.app if win else "Windows"
+        indicator = windows.frame(win) if win else None
         pid = windows.owner_pid(target)
 
         def validate():
@@ -1100,7 +1106,7 @@ def create_computer_use_server(
                 # Browser accessibility state follows dispatch asynchronously.
                 # Re-read only; a second dispatch could undo the first toggle.
                 if confirmed is False:
-                    for delay in (.03, .08, .16):
+                    for delay in (.03, .08, .16, .3):
                         inputs.sleep(delay)
                         validate()
                         current = _uia_backend().call(
@@ -1121,6 +1127,8 @@ def create_computer_use_server(
             route = "borrowed"
             _user_mouse_wait()
             loan.begin()
+            if win and not inputs.held and action != "window_control":
+                _validate(win)
             validate()
             if win and action != "window_control":
                 front = windows.foreground_window()
@@ -1154,6 +1162,8 @@ def create_computer_use_server(
                     out.update(json.loads(_perform(action, p)[0]["text"]))
             finally:
                 inputs.before_send = None
+            if action == "mouse_move":
+                _check_pointer(point, action)
             if action == "window_control" or action.endswith(("_down", "_up")) or action == "mouse_move":
                 confirmed = True  # verified state change or a gesture still in progress
         _record(action, cursor=end or point)
@@ -1224,6 +1234,9 @@ def create_computer_use_server(
                        check=inputs.check, on_dispatch=send)
 
     def _perform(action, p, *, automatic=False):
+        nonlocal indicator, working_app, route
+        if action in ("screenshot", "open_application") and not automatic:
+            indicator = working_app = route = None
         if not automatic:
             _record(action)
 
@@ -1737,6 +1750,11 @@ def create_computer_use_server(
                 return uia.choose_route(current, mode)
 
         def dispatched() -> None:
+            _ready(action)
+            fresh = _granted_window(win.id)
+            if fresh.pid != win.pid or fresh.bounds != win.bounds:
+                raise bg.changed()
+            _refuse_elevated(fresh)
             inputs.sent += 1  # the app may act on it from here on
 
         backend = _uia_backend()
@@ -1795,7 +1813,7 @@ def create_computer_use_server(
         try:
             listed = windows.list_windows(mgr.list_displays())
         except Exception:
-            if _direct_call(action_lease):
+            if _direct_call(action_lease) or background():
                 raise  # A failed lookup is not evidence that the app needs launching.
             logger.debug("computer-use: window lookup for open_application failed", exc_info=True)
             return None
@@ -1975,6 +1993,8 @@ def create_computer_use_server(
         finally:
             try:
                 loan.finish()
+                if mode == "waiting":
+                    status("working")
             finally:
                 action_lease = None
                 activity.idle(session_id)
@@ -2316,6 +2336,8 @@ def create_computer_use_server(
             "clipboard_read": granted["clipboard_read"],
             "clipboard_write": granted["clipboard_write"],
             "screenshot_filtering": False,
+            **({"mode": "foreground", "warning": "Input hooks unavailable. Using foreground control."}
+               if sys.platform == "win32" and not quiet else {}),
             "capabilities": capabilities(escape_available=safety.escape_available()),
         })
     tools.append(request_access)
@@ -2808,7 +2830,7 @@ def create_computer_use_server(
                     if want_view and a is last_input:
                         before = _reference(args, a.get("action"))
                     if i is not None:
-                        if a.get("action") in ("screenshot", "ui_tree"):
+                        if background() or a.get("action") in ("screenshot", "ui_tree"):
                             _check_saved(a["action"], a)
                         out.extend(_execute(a.get("action"), a))
                         if a.get("action") == "open_application":

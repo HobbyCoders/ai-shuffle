@@ -53,7 +53,7 @@ def test_layers(capsys):
 
 
 def wait(fn):
-    for _ in range(100):
+    for _ in range(300):
         if value := fn():
             return value
         time.sleep(.05)
@@ -64,9 +64,9 @@ def browser(tmp, kind):
     page = tmp / "app.html"
     page.write_text("""<!doctype html><body style='height:2000px'>
         <input id='a' type='checkbox' aria-label='Check'><input id='b' aria-label='Editor'>
-        <p>Scroll here</p><script>
-        function report(){document.title='QuietTest:'+(a.checked?'Y':'N')+':'+b.value+':'+(scrollY?'Y':'N')}
-        onscroll=oninput=onchange=report; report();</script>""")
+        <section id="list" style="height:200px;overflow:auto"><p style="height:1800px">Scroll here</p></section><script>
+        function report(){document.title='QuietTest:'+(a.checked?'Y':'N')+':'+b.value+':'+((list.scrollTop || scrollY)?'Y':'N')}
+        list.onscroll=onscroll=oninput=onchange=report; setInterval(report,100); report();</script>""")
     if kind == "electron":
         import shutil
         version = json.loads(Path("desktop/package.json").read_text())["devDependencies"]["electron"]
@@ -85,8 +85,10 @@ def browser(tmp, kind):
             "--force-renderer-accessibility", "--app="+page.as_uri(), "--window-size=480,400", "--window-position=100,100"]
 
 
-@pytest.mark.parametrize("kind", ["win32", "forms", "wpf", "chrome", "electron"])
-async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind):
+@pytest.mark.parametrize("kind,full", [("win32", True), ("forms", True), ("wpf", True),
+                                       ("chrome", True), ("electron", True),
+                                       ("chrome", False), ("electron", False)])
+async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
     import win32gui
     from app.mcp import computer_use_sdk as sdk
     from app.mcp.computer_use import access, overlay, scaling, windows
@@ -116,16 +118,34 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind):
         with capsys.disabled():
             print("BACKGROUND", kind, tool, info.get("route"), info.get("code"),
                   round((time.monotonic()-start)*1000), "ms", flush=True)
+        if response.get("isError") and web:
+            time.sleep(.6)
+            retry = await tools["ui_tree"]({"window_id": win.id})
+            state = json.loads(retry["content"][0]["text"])
+            with capsys.disabled():
+                print("BACKGROUND observed", kind, tool, win32gui.GetWindowText(win.id),
+                      [s for s in state.get("elements", []) if "CheckBox" in s or " Edit " in s][:5])
         assert not response.get("isError"), info
         return info
 
     try:
-        win = wait(lambda: named("QuietTest:N::N"))
+        try:
+            win = wait(lambda: named("QuietTest:N::N"))
+        except AssertionError:
+            with capsys.disabled():
+                print("BACKGROUND missing", kind, target.poll(),
+                      [(w.process, w.title[:50]) for w in windows.list_windows(displays) if
+                       w.process.lower() in ("chrome.exe", "electron.exe")])
+            raise
         access.grant(sid, [win.process])
         windows.foreground(win.id)
         time.sleep(.5)
         cover = subprocess.Popen([fixture, "cover"])
         front = wait(lambda: named("QuietCover"))
+        if not full:
+            win32gui.ShowWindow(front.id, 9)
+            x, y, w, h = win.bounds
+            win32gui.MoveWindow(front.id, x, y, w - 20, h, True)
         wait(lambda: windows.foreground(front.id))
         time.sleep(.3)
         pointer = mouse.position
@@ -139,7 +159,7 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind):
         watcher.start()
         shot = await run("screenshot", window_id=win.id)
         assert shot.get("source") == "window"
-        if web:
+        if web and full:
             assert shot["possibly_stale"] and not shot["settled"]
         tree = await run("ui_tree", window_id=win.id)
         def control(role):
