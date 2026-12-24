@@ -83,6 +83,8 @@ def test_a_generation_ends_with_its_client_and_other_calls_run_on(run, sock_dir,
     waiting would hand its paid result to nobody and count it as shown."""
     async def scenario() -> None:
         started, release, seen = asyncio.Event(), asyncio.Event(), []
+        unhandled: list[dict] = []
+        asyncio.get_running_loop().set_exception_handler(lambda _loop, context: unhandled.append(context))
 
         async def handler(_args, _ctx):
             started.set()
@@ -111,6 +113,7 @@ def test_a_generation_ends_with_its_client_and_other_calls_run_on(run, sock_dir,
             release.set()
             await asyncio.sleep(0.1)
             assert seen == (["cancelled"] if ends else ["ran"])
+            assert unhandled == []
         finally:
             release.set()
             server.close()

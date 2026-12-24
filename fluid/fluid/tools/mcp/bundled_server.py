@@ -762,7 +762,7 @@ async def _until_gone(call: Awaitable[ToolOutcome], gone: Callable[[], bool]) ->
             if gone():
                 task.cancel()
                 await asyncio.wait({task})
-                return ToolOutcome("The client left before the answer.", is_error=True)
+                return ToolOutcome(text="The client left before the answer.", is_error=True)
         return task.result()
     finally:
         task.cancel()
