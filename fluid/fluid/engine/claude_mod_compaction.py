@@ -31,6 +31,7 @@ from fluid.context.compaction import (
     CompactionConfig,
     Compactor,
     Promotion,
+    carries_request,
     is_turn_start,
     is_wake_text,
     strip_system_reminders,
@@ -727,9 +728,9 @@ _COMPACT_COMMAND = re.compile(r"/compact(?:\s|$)")
 
 
 def _is_request(node: SessionNode) -> bool:
-    """A turn a person started: not a wake, a peer's message, a task
+    """What a person asked for: not a wake, a peer's message, a task
     notification or a turn the host started for them."""
-    if not is_turn_start(node):
+    if not carries_request(node):
         return False
     text = strip_system_reminders(
         "".join(b.text for b in node.message.content if isinstance(b, Text))).strip()

@@ -91,7 +91,7 @@ from fluid.messages import (
     ToolResultBlock,
     ToolUseBlock,
 )
-from fluid.messages.content import SteerDelivery, is_harness_note
+from fluid.messages.content import SteerDelivery, is_harness_note, is_inside_turn
 from fluid.store.base import SessionNode
 
 SPAN_DIGEST = "digest"
@@ -524,13 +524,20 @@ def _chars_of(
     )
 
 
-def is_turn_start(node: SessionNode) -> bool:
-    """A real user turn: user-role with any non-tool-result content. Tool
-    result nodes are user-role too, but carry only ToolResultBlocks. A stored
-    harness note (the plan reminder) is context inside the current turn."""
+def carries_request(node: SessionNode) -> bool:
+    """A message with words of its own to the agent: user-role with any
+    non-tool-result content. Tool result nodes are user-role too, but carry
+    only ToolResultBlocks. A stored harness note (the plan reminder) is
+    context, not a request."""
     return node.message.role == "user" and not is_harness_note(node.message) and any(
         not isinstance(b, ToolResultBlock) for b in node.message.content
     )
+
+
+def is_turn_start(node: SessionNode) -> bool:
+    """A request that opened a turn. A message "Send now" put into the running
+    turn is a request too, kept like one, but its turn began earlier."""
+    return carries_request(node) and not is_inside_turn(node.message)
 
 
 def split_spans(nodes: list[SessionNode]) -> list[list[SessionNode]]:
@@ -568,7 +575,7 @@ def completed_segments(
     calls = 0
     safe = True
     for node in span:
-        if is_turn_start(node):
+        if carries_request(node):
             continue  # Never digest the long turn's original user constraints.
         batch.append(node)
         for block in node.message.content:
@@ -783,7 +790,7 @@ def _delivery_candidates(
     found: list[tuple[str, str, float]] = []
     for span in spans:
         for node in span:
-            if is_turn_start(node):
+            if carries_request(node):
                 text = _user_text(node)
                 if text.startswith(PEER_OPEN_PREFIX) and not (
                     node is opening and _opens_session(node)
@@ -941,7 +948,7 @@ def told_on_path(nodes: list[SessionNode]) -> tuple[str, list[ToldMessage]]:
     told: list[ToldMessage] = []
     times: dict[tuple[Any, ...], int] = {}
     for node in nodes:
-        if is_turn_start(node) and node.message.role == "user":
+        if carries_request(node):
             text = _user_text(node)
             if _opens_session(node):
                 brief = "" if text.startswith("/compact") else text
@@ -1076,7 +1083,7 @@ def _intent_pin(
         (node, text)
         for span in spans
         for node in span
-        if is_turn_start(node)
+        if carries_request(node)
         and ((v3 and node is spans[0][0] and _opens_session(node))
              or not is_wake_text(_user_text(node)))
         and (text := _user_text(node))

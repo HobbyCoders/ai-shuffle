@@ -222,6 +222,7 @@ from fluid.messages.content import (
     PLAN_REVISION_META_KEY,
     SteerDelivery,
     is_harness_note,
+    is_inside_turn,
 )
 from fluid.permissions.engine import (
     PROMPT_DENIAL,
@@ -3313,9 +3314,9 @@ class NativeLoop(BackgroundLifecycleMixin):
             # An older transcript may end in a harness-only repair. Inference
             # keeps that head; hooks and provenance belong to the resumed input.
             prompt = head
-            if head is not None and is_harness_note(head.message):
+            if head is not None and is_inside_turn(head.message):
                 prompt = next((n for n in reversed(path)
-                               if n.message.role == "user" and not is_harness_note(n.message)), None)
+                               if n.message.role == "user" and not is_inside_turn(n.message)), None)
             if head is None or head.message.role != "user" or prompt is None:
                 await self._emit(TurnStarted(
                     session_id=sid, node_id=head.node_id if head else "",

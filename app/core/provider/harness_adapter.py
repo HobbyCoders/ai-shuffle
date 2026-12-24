@@ -4197,7 +4197,7 @@ class HarnessAdapter:
         """
         from fluid.messages.content import Text as FluidText
         from fluid.messages.content import ToolResultBlock as FluidToolResult
-        from fluid.messages.content import is_harness_note
+        from fluid.messages.content import is_inside_turn
 
         from app.core.provider.fluid_transcript import prompt_text
 
@@ -4209,7 +4209,7 @@ class HarnessAdapter:
             if role == "assistant" and prompts:
                 has_pair = True
                 continue
-            if role != "user" or is_harness_note(message):
+            if role != "user" or is_inside_turn(message):
                 continue
             blocks = []
             for block in getattr(message, "content", None) or []:

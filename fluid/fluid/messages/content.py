@@ -191,6 +191,14 @@ def is_harness_note(message: Message) -> bool:
     return isinstance(meta, Mapping) and bool(meta.get(HARNESS_NOTE_META_KEY))
 
 
+def is_inside_turn(message: Message) -> bool:
+    """A user-role message no turn starts at: a harness note, or what the user
+    sent into the running turn. The model reads it; it is nobody's prompt."""
+    meta = message.provider_meta
+    return is_harness_note(message) or (
+        isinstance(meta, Mapping) and bool(meta.get(MID_TURN_META_KEY)))
+
+
 @dataclass
 class Message:
     role: str  # "user" | "assistant" | "system"
