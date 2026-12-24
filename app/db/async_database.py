@@ -210,6 +210,27 @@ async def run_sync(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
         _sync_stops.reset(token)
 
 
+async def run_on(executor: ThreadPoolExecutor, fn: Callable[..., T], *args: Any) -> T:
+    """:func:`run_sync` for work that must not take an ordinary DB thread."""
+    stop = threading.Event()
+    token = _sync_stops.set((*_sync_stops.get(), stop))
+    try:
+        call = functools.partial(contextvars.copy_context().run, fn, *args)
+        return await _await_thread(asyncio.get_running_loop().run_in_executor(executor, call), stop=stop)
+    except asyncio.CancelledError:
+        stop.set()
+        raise
+    finally:
+        _sync_stops.reset(token)
+
+
+def finish_despite_cancel(fn: Callable[..., T], *args: Any) -> T:
+    """Run cleanup in this thread as if the awaiting caller had not cancelled."""
+    context = contextvars.copy_context()
+    context.run(_sync_stops.set, ())
+    return context.run(fn, *args)
+
+
 async def run_maintenance(function, *args, **kwargs):
     """Cancellation signals the off-loop worker before it can borrow again."""
     import threading

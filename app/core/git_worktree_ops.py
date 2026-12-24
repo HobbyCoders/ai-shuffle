@@ -69,12 +69,21 @@ class WorktreeLockError(WorktreeAddError, WorktreeError, ValueError):
     """Bounded lock refusal for checkout, legacy-worktree and transfer callers."""
 
 
+class CheckoutBeingWrittenError(WorktreeLockError):
+    """Another thread or process is still writing this new checkout's files."""
+
+    def __init__(self, path: str):
+        super().__init__(f"Checkout {path!r} is still being created; retry in a moment.")
+
+
 WORKTREE_LOCK_TIMEOUT = 60.0
 
 
 def _wait_for_lock(attempt, *, blocking: bool, deadline: float) -> bool:
     from app.db.async_database import sync_cancelled
 
+    # Most holds last milliseconds: look again soon, then settle at 0.1 s.
+    delay = .005
     while True:
         if sync_cancelled():
             raise asyncio.CancelledError("Checkout lock wait cancelled")
@@ -88,7 +97,8 @@ def _wait_for_lock(attempt, *, blocking: bool, deadline: float) -> bool:
                 raise
         if not blocking:
             return False
-        time.sleep(.1)
+        time.sleep(delay)
+        delay = min(delay * 2, .1)
 
 
 class _RepositoryLock:
@@ -98,11 +108,16 @@ class _RepositoryLock:
     running. Direct synchronous callers are still bounded by the same deadline.
     """
 
-    def __init__(self, common: Path):
+    def __init__(self, common: Path, sidecar: str = "ai-shuffle-worktrees.lock"):
         self.common = common
+        self.sidecar = sidecar
         self.thread_lock = threading.RLock()
         self.depth = 0
+        self.holder = None
         self.file = None
+
+    def held_by_this_thread(self) -> bool:
+        return self.holder == threading.get_ident()
 
     def acquire(self, blocking: bool = True) -> bool:
         # Nested validation is part of the already-running critical section,
@@ -126,7 +141,7 @@ class _RepositoryLock:
             return False
         try:
             if self.depth == 0 and (self.common / "HEAD").is_file():
-                handle = (self.common / "ai-shuffle-worktrees.lock").open("a+b")
+                handle = (self.common / self.sidecar).open("a+b")
                 try:
                     def try_os_lock():
                         if os.name == "nt":
@@ -149,6 +164,7 @@ class _RepositoryLock:
                     handle.close()
                     raise
                 self.file = handle
+            self.holder = threading.get_ident()
             self.depth += 1
             return True
         except BaseException:
@@ -158,6 +174,8 @@ class _RepositoryLock:
     def release(self) -> None:
         try:
             self.depth -= 1
+            if self.depth == 0:
+                self.holder = None
             if self.depth == 0 and self.file is not None:
                 # Closing releases the OS lock, also automatically on SIGKILL.
                 self.file.close()
@@ -189,6 +207,63 @@ def repo_worktree_lock(main_dir: str) -> _RepositoryLock:
         if lock is None:
             lock = _REPO_LOCKS[key] = _RepositoryLock(common)
         return lock
+
+
+# A new checkout's files are written and validated outside the repository lock,
+# so other checkouts of the repository don't queue behind them. This lock, in
+# the checkout's own Git admin folder, says "being written" for that time and
+# ends with the process that holds it. Order: writing lock, then repository
+# lock. Nobody waits for a writing lock while holding the repository lock.
+# The name must not end in ".lock": forget_stale_worktree_metadata reads that
+# as a busy Git file.
+CHECKOUT_WRITING_SIDECAR = "ai-shuffle-checkout-writing"
+_WRITING_LOCKS: Dict[str, _RepositoryLock] = {}
+
+# Each writer also runs Git's own parallel checkout workers.
+CHECKOUT_WRITERS = 4
+_write_slots = threading.BoundedSemaphore(CHECKOUT_WRITERS)
+
+
+def _checkout_admin_dir(path: str) -> Optional[Path]:
+    """The Git admin folder a linked worktree's ``.git`` file names."""
+    try:
+        pointer = (Path(path) / ".git").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return None  # Missing, or a plain clone's .git folder.
+    if not pointer.startswith("gitdir: "):
+        return None
+    return Path(os.path.realpath(Path(path) / pointer.removeprefix("gitdir: ")))
+
+
+def _writing_lock(path: str) -> Optional[_RepositoryLock]:
+    admin = _checkout_admin_dir(path)
+    if admin is None:
+        return None
+    with _REPO_LOCKS_GUARD:
+        lock = _WRITING_LOCKS.get(str(admin))
+    if lock is None and (admin / CHECKOUT_WRITING_SIDECAR).is_file():
+        lock = _RepositoryLock(admin, CHECKOUT_WRITING_SIDECAR)  # Another process, or a dead one.
+    return lock
+
+
+def checkout_being_written(path: str) -> bool:
+    """Whether someone else is creating this checkout right now. Never waits."""
+    lock = _writing_lock(path)
+    if lock is None:
+        return False
+    if not lock.acquire(blocking=False):
+        return True
+    lock.release()
+    return False
+
+
+def wait_for_checkout_write(path: str) -> None:
+    """Wait until nobody else is writing ``path``. A dead writer is not waited
+    for: its materialization marker makes validation refuse the checkout."""
+    lock = _writing_lock(path)
+    if lock is not None:
+        with lock:
+            pass
 
 
 def _is_lfs_failure(stderr: str) -> bool:
@@ -544,14 +619,9 @@ class GitWorktreeMixin:
             exclude_app_worktrees(main_dir, path)
             had_git_marker = os.path.lexists(os.path.join(path, ".git"))
             if not had_git_marker:
-                # Write ahead in common metadata: the per-worktree admin dir
-                # does not exist yet, and a killed add cannot record its result.
-                try:
-                    marker = self._worktree_materializing_marker(main_dir, path)
-                    marker.parent.mkdir(exist_ok=True)
-                    marker.write_text("incomplete: materializing\n", encoding="utf-8")
-                except Exception as exc:
-                    return False, f"Cannot record checkout materialization: {worktree_error_detail(str(exc))}"
+                error = self._mark_materializing(main_dir, path)
+                if error:
+                    return False, error
             result = self._add_worktree_unlocked(main_dir, path, branch, new_branch=new_branch,
                                                  base_branch=base_branch, fetch_base=fetch_base)
             if result[0]:
@@ -568,6 +638,65 @@ class GitWorktreeMixin:
                 self._record_worktree_add_result(main_dir, path, failed=True)
             return result
 
+    def _mark_materializing(self, main_dir: str, path: str) -> Optional[str]:
+        """Write ahead in common metadata: the per-worktree admin dir does not
+        exist yet, and a killed add cannot record its result."""
+        try:
+            marker = self._worktree_materializing_marker(main_dir, path)
+            marker.parent.mkdir(exist_ok=True)
+            marker.write_text("incomplete: materializing\n", encoding="utf-8")
+        except Exception as exc:  # noqa: BLE001 - refuse to start without the evidence
+            return f"Cannot record checkout materialization: {worktree_error_detail(str(exc))}"
+        return None
+
+    def begin_worktree(self, main_dir: str, path: str, branch: str, new_branch: bool = False,
+                       base_branch: Optional[str] = None, *, fetch_base: bool = True,
+                       ) -> Tuple[bool, Optional[str], Optional["CheckoutWriter"]]:
+        """Register a worktree now; its files are written by the returned writer.
+
+        The caller holds the repository lock for this call only, then runs
+        ``writer.write()`` and publishes the checkout outside it, and closes the
+        writer. Without a writer, :meth:`add_worktree` did the whole job here:
+        Git older than 2.36 cannot run the checkout hook as its own step.
+        """
+        from app.core.git_fork_base import _git_version
+        from app.db.async_database import finish_despite_cancel
+
+        with repo_worktree_lock(main_dir):
+            fresh = not os.path.lexists(path) or (
+                os.path.isdir(path) and not os.path.islink(path) and not os.listdir(path))
+            if not fresh or _git_version(main_dir) < (2, 36):
+                return (*self.add_worktree(main_dir, path, branch, new_branch=new_branch,
+                                           base_branch=base_branch, fetch_base=fetch_base), None)
+            exclude_app_worktrees(main_dir, path)
+            error = self._mark_materializing(main_dir, path)
+            if error:
+                return False, error, None
+            success, error = self._add_worktree_unlocked(
+                main_dir, path, branch, new_branch=new_branch, base_branch=base_branch,
+                fetch_base=fetch_base, checkout=False)
+            if not success:
+                self._record_worktree_add_result(main_dir, path, failed=True)
+                return False, error, None
+            try:
+                return True, None, CheckoutWriter(self, main_dir, path, branch, new_branch)
+            except BaseException:
+                finish_despite_cancel(self._discard_registration, main_dir, path, branch if new_branch else None)
+                raise
+
+    def _discard_registration(self, main_dir: str, path: str, created_branch: Optional[str]) -> bool:
+        """Undo :meth:`begin_worktree` for a checkout nobody has used, and the
+        branch it created, unless that branch has moved since."""
+        with repo_worktree_lock(main_dir):
+            head = self._run_git(path, ["rev-parse", "HEAD"], timeout=10)
+            if not self._remove_worktree_unlocked(main_dir, path, force=True):
+                return False
+            if created_branch and head.returncode == 0:
+                self._run_git(main_dir, ["update-ref", "-d", f"refs/heads/{created_branch}",
+                                         head.stdout.strip()], timeout=10)
+            self._worktree_materializing_marker(main_dir, path).unlink(missing_ok=True)
+            return True
+
     def _worktree_materializing_marker(self, main_dir: str, path: str) -> Path:
         result = self._run_git(main_dir, ["rev-parse", "--git-common-dir"], timeout=10)
         if result.returncode or not (result.stdout or "").strip():
@@ -581,7 +710,12 @@ class GitWorktreeMixin:
         Path-scoped write-ahead state survives SIGKILL, even before Git creates
         its private worktree dir. Clear negative evidence only after validation.
         """
-        with repo_worktree_lock(path):
+        repository = repo_worktree_lock(path)
+        if not repository.held_by_this_thread():
+            wait_for_checkout_write(path)
+        with repository:
+            if checkout_being_written(path):
+                raise CheckoutBeingWrittenError(path)
             self._require_complete_worktree_locked(path, force=force)
 
     def _require_complete_worktree_locked(self, path: str, *, force: bool) -> None:
@@ -643,6 +777,9 @@ class GitWorktreeMixin:
     def remove_worktree(self, main_dir: str, path: str, force: bool = False) -> bool:
         """Remove a worktree; serialised per repository (see repo_worktree_lock)."""
         with repo_worktree_lock(main_dir):
+            if checkout_being_written(path):
+                logger.info("Not removing %s: it is still being created", path)
+                return False
             return self._remove_worktree_unlocked(main_dir, path, force=force)
 
     def prune_worktrees(self, main_dir: str) -> bool:
@@ -745,6 +882,7 @@ class GitWorktreeMixin:
         base_branch: Optional[str] = None,
         *,
         fetch_base: bool = True,
+        checkout: bool = True,
     ) -> Tuple[bool, Optional[str]]:
         """
         Add a new worktree.
@@ -755,6 +893,7 @@ class GitWorktreeMixin:
             branch: Branch name to checkout
             new_branch: If True, create a new branch
             base_branch: Base branch for new branch (only if new_branch=True)
+            checkout: If False, only register it; no file is written and no hook runs
 
         Returns:
             Tuple of (success, error or successful-fallback warning).
@@ -770,7 +909,7 @@ class GitWorktreeMixin:
                 logger.debug(f"Fetching latest from origin before creating branch from {base_branch}")
                 self.fetch(main_dir, "origin")
 
-            args = ["worktree", "add"]
+            args = ["worktree", "add"] if checkout else ["worktree", "add", "--no-checkout"]
 
             if new_branch:
                 args.extend(["-b", branch, "--", path])
@@ -791,7 +930,7 @@ class GitWorktreeMixin:
                 args.extend(["--", path, branch])
 
             result = self._run_git(main_dir, args, timeout=30,
-                                   env=parallel_checkout_env(self._run_git, main_dir))
+                                   env=parallel_checkout_env(self._run_git, main_dir) if checkout else None)
             if result.returncode == 0:
                 logger.debug(f"Added worktree at {path} for branch {branch}")
                 return True, None
@@ -979,3 +1118,95 @@ class GitWorktreeMixin:
         except Exception as e:
             logger.error(f"Error pruning worktrees: {e}")
             return False
+
+
+class CheckoutWriter:
+    """Writes one registered worktree's files outside the repository lock.
+
+    Holds the checkout's writing lock from registration until :meth:`close`,
+    which the caller runs after publishing the row (or giving up). Use it on
+    the thread that created it.
+    """
+
+    def __init__(self, service: GitWorktreeMixin, main_dir: str, path: str, branch: str, new_branch: bool):
+        self.service, self.main_dir, self.path, self.branch = service, main_dir, path, branch
+        self.new_branch = new_branch
+        admin = _checkout_admin_dir(path)
+        if admin is None:
+            raise WorktreeAddError(f"Checkout {path!r} has no Git metadata after it was registered")
+        self.admin = admin
+        self._lock: Optional[_RepositoryLock] = _RepositoryLock(admin, CHECKOUT_WRITING_SIDECAR)
+        self._lock.acquire()
+        with _REPO_LOCKS_GUARD:
+            _WRITING_LOCKS[str(admin)] = self._lock
+
+    def write(self) -> Tuple[bool, Optional[str]]:
+        """The rest of ``git worktree add``: files, index, then the checkout hook.
+
+        Same result shape as ``add_worktree``. The caller still has to validate
+        the checkout before anyone uses it.
+        """
+        from app.db.async_database import finish_despite_cancel, sync_cancelled
+
+        run = self.service._run_git
+        while not _write_slots.acquire(timeout=.25):
+            if sync_cancelled():
+                finish_despite_cancel(self._discard, self.branch if self.new_branch else None)
+                raise asyncio.CancelledError("Checkout creation cancelled")
+        try:
+            # The two steps Git runs itself after registering a worktree.
+            written = run(self.path, ["reset", "--hard", "--no-recurse-submodules"], timeout=30,
+                          env=parallel_checkout_env(run, self.main_dir))
+            if written.returncode == 0:
+                head = run(self.path, ["rev-parse", "HEAD"], timeout=10).stdout.strip()
+                hook = run(self.path, ["hook", "run", "--ignore-missing", "post-checkout", "--",
+                                       "0" * len(head), head, "1"], timeout=30)
+        except Exception as exc:  # noqa: BLE001 - keep the files and the evidence, as add_worktree does
+            self._mark_failed()
+            return False, worktree_error_detail(str(exc))
+        finally:
+            _write_slots.release()
+        if written.returncode:
+            # Nobody has used it. Start over in one step, which knows how to
+            # check out without Git LFS and reports Git's own error.
+            logger.info("Writing checkout %s failed; retrying in one step: %s", self.path,
+                        worktree_error_detail(written.stderr))
+            if not self._discard(None):
+                self._mark_failed()
+                return False, worktree_error_detail(written.stderr)
+            return self.service.add_worktree(self.main_dir, self.path, self.branch, fetch_base=False)
+        if hook.returncode:
+            error = worktree_error_detail(hook.stderr)
+            if not _is_lfs_failure(hook.stderr or "") or not self.service._checkout_is_complete(self.path):
+                self._mark_failed()
+                return False, error
+            from fluid.context.runtime_facts import LFS_FALLBACK_WARNING, record_lfs_fallback
+
+            logger.warning("LFS hook failed at %s; keeping completed checkout: %s", self.path, error)
+            record_lfs_fallback(self.path)
+            return True, LFS_FALLBACK_WARNING
+        return True, None
+
+    def _mark_failed(self) -> None:
+        with repo_worktree_lock(self.main_dir):
+            self.service._record_worktree_add_result(self.main_dir, self.path, failed=True)
+
+    def _discard(self, created_branch: Optional[str]) -> bool:
+        with repo_worktree_lock(self.main_dir):
+            self.close()
+            return self.service._discard_registration(self.main_dir, self.path, created_branch)
+
+    def close(self) -> None:
+        """Let others see the checkout. Safe to call twice."""
+        lock, self._lock = self._lock, None
+        if lock is None:
+            return
+        with _REPO_LOCKS_GUARD:
+            _WRITING_LOCKS.pop(str(self.admin), None)
+        try:
+            # Only its creator ever writes here, so a waiter that still has
+            # this file open has nobody left to wait for.
+            (self.admin / CHECKOUT_WRITING_SIDECAR).unlink(missing_ok=True)
+        except OSError:
+            pass  # Windows keeps a file a waiter has open; unlocked, it says nothing.
+        lock.release()

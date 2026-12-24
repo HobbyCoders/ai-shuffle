@@ -2867,7 +2867,9 @@ async def _dispatch_worker(
         await asyncio.to_thread(_limits)
     )
 
+    from app.core.remote_task import _start_executor
     from app.core.worker_checkout import prepare_worker_checkout
+    from app.db.async_database import run_on
     worker_checkout = None
     # The caller's context-window choice, fitted to this worker's model. Set by
     # the prologue below; pinned on the worker row and its first turn.
@@ -3055,7 +3057,7 @@ async def _dispatch_worker(
             create_error,
             selected_effort,
             api_user_id,
-        ) = await run_sync(_prepare_worker_blocking)
+        ) = await run_on(_start_executor, _prepare_worker_blocking)
     except (ValueError, PermissionError) as exc:
         return WorkerOutcome(ok=False, session_id="", error=str(exc))
     if isinstance(create_error, _WorkerRefused):

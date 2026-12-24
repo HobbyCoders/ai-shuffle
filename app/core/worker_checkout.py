@@ -61,9 +61,9 @@ def chat_branch(session_id: str) -> str:
 
 _SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 
-# Serialize branch + worktree creation per project: parallel Swarm launches
-# otherwise race on the same repository's ref and worktree locks, and a lost
-# race surfaces as a permanent "could not create" start failure.
+# Serialize branch creation per project: parallel Swarm launches otherwise race
+# on the same repository's ref locks, and a lost race surfaces as a permanent
+# "could not create" start failure. Never held while files are written.
 _project_locks: Dict[str, threading.Lock] = {}
 _project_locks_guard = threading.Lock()
 
@@ -258,26 +258,28 @@ def prepare_worker_checkout(parent_row, worker_session_id, profile_id, tool_allo
         # Pin the chosen SHA: add_worktree must not prefer another origin tip.
         if not git_service.create_branch(parent_path, branch, start_point=sha):
             raise WorkerCheckoutError(f"Could not create dedicated worker branch {branch}; refusing to reuse it.")
-        path = None
-        try:
-            path = checkout_manager.ensure_checkout(project, branch=branch, provision_runtime=False)
-            if not path:
-                raise WorkerCheckoutError(
-                    f"Could not provision dedicated checkout for {branch}; "
-                    "refusing shared-checkout fallback."
-                )
-            checkout_manager._require_branch_binding(path, branch)
-            actual = git_service._run_git(path, ["rev-parse", "HEAD"], timeout=5)
-            if actual.returncode or actual.stdout.strip() != sha:
-                raise WorkerCheckoutError(f"Dedicated checkout {path} does not match its recorded base commit; refusing launch.")
-            if expected:
-                checkout_manager._require_branch_binding(parent_path, expected)
-            elif _current_branch(parent_path) != target:
-                raise WorkerCheckoutError("The caller's branch changed during worker provisioning; refusing launch.")
-        except BaseException:
-            # Nothing has run in it yet: reclaim what this call created.
-            _reclaim(parent_path, project["id"], path, branch, sha)
-            raise
+    # Outside the lock: ensure_checkout serializes only what Git needs, so the
+    # workers of one swarm write their files side by side.
+    path = None
+    try:
+        path = checkout_manager.ensure_checkout(project, branch=branch, provision_runtime=False)
+        if not path:
+            raise WorkerCheckoutError(
+                f"Could not provision dedicated checkout for {branch}; "
+                "refusing shared-checkout fallback."
+            )
+        checkout_manager._require_branch_binding(path, branch)
+        actual = git_service._run_git(path, ["rev-parse", "HEAD"], timeout=5)
+        if actual.returncode or actual.stdout.strip() != sha:
+            raise WorkerCheckoutError(f"Dedicated checkout {path} does not match its recorded base commit; refusing launch.")
+        if expected:
+            checkout_manager._require_branch_binding(parent_path, expected)
+        elif _current_branch(parent_path) != target:
+            raise WorkerCheckoutError("The caller's branch changed during worker provisioning; refusing launch.")
+    except BaseException:
+        # Nothing has run in it yet: reclaim what this call created.
+        _reclaim(parent_path, project["id"], path, branch, sha)
+        raise
     from app.core.worker_runtime import runtime_receipt
 
     return WorkerCheckout(path, branch, sha, project["id"], target,
@@ -619,9 +621,9 @@ def restore_worker_checkout(worker_session_id: str, *, follow_live_switch: bool 
             return False, None
         with _project_lock(project["id"]):
             _recreate_branch_from_recorded_tip(project["id"], branch)
-            restored = checkout_manager.ensure_checkout(
-                project, branch=branch, provision_runtime=False,
-            )
+        restored = checkout_manager.ensure_checkout(
+            project, branch=branch, provision_runtime=False,
+        )
         return bool(restored) and os.path.realpath(restored) == os.path.realpath(path), None
     except Exception:  # noqa: BLE001 — a refusal, reported by the caller
         logger.warning("worker_checkout: could not restore %s", worker_session_id, exc_info=True)
@@ -1183,19 +1185,19 @@ def receive_worker_branch(state, worker_session_id) -> ReceivedWorkerCheckout:
         # Pin the receiving worker's chosen base, not its own checkout HEAD.
         if not git_service.create_branch(base, branch, start_point=sha):
             raise WorkerCheckoutError(f"Could not create dedicated worker branch {branch}; refusing to reuse it.")
-        path = None
-        try:
-            path = checkout_manager.ensure_checkout(project, branch=branch, provision_runtime=False)
-            if not path:
-                raise WorkerCheckoutError(f"Could not provision dedicated checkout for {branch}; nothing was started.")
-            checkout_manager._require_branch_binding(path, branch)
-            actual = git_service._run_git(path, ["rev-parse", "HEAD"], timeout=5)
-            if actual.returncode or actual.stdout.strip() != sha:
-                raise WorkerCheckoutError(f"Dedicated checkout {path} does not match its chosen base; refusing launch.")
-        except BaseException:
-            # Nothing has run in it yet: reclaim what this call created.
-            _reclaim(base, project["id"], path, branch, sha)
-            raise
+    path = None
+    try:
+        path = checkout_manager.ensure_checkout(project, branch=branch, provision_runtime=False)
+        if not path:
+            raise WorkerCheckoutError(f"Could not provision dedicated checkout for {branch}; nothing was started.")
+        checkout_manager._require_branch_binding(path, branch)
+        actual = git_service._run_git(path, ["rev-parse", "HEAD"], timeout=5)
+        if actual.returncode or actual.stdout.strip() != sha:
+            raise WorkerCheckoutError(f"Dedicated checkout {path} does not match its chosen base; refusing launch.")
+    except BaseException:
+        # Nothing has run in it yet: reclaim what this call created.
+        _reclaim(base, project["id"], path, branch, sha)
+        raise
     checkout = WorkerCheckout(path, branch, sha, project["id"], sent.parent_branch,
                               base_note=base_note)
     return ReceivedWorkerCheckout(REMOTE_BRANCH, path, checkout)

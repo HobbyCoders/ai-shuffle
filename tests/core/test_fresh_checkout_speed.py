@@ -8,10 +8,13 @@ import pytest
 
 from app.core import checkout_manager, git_worktree_ops as ops
 from app.core.git_service import git_service
-from tests.core.test_checkout_materialization import (  # noqa: F401 (fixtures)
-    RUNNER, base_checkout, project, workspace_root,
+from tests.core.test_checkout_materialization import (
+    RUNNER,
+    base_checkout as base_checkout,
+    project as project,
+    workspace_root as workspace_root,
 )
-from tests.shared_fixtures import foreign_keys_off  # noqa: F401 (autouse fixture)
+from tests.shared_fixtures import foreign_keys_off as foreign_keys_off
 
 
 def _git(cwd, *args, **kwargs):

@@ -32,7 +32,7 @@ Reuses ``git_service`` and ``worktree_manager._sanitize_branch_name`` by import.
 
 from __future__ import annotations
 
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import contextvars
 import json
 import logging
@@ -46,7 +46,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from fluid.tools.child_env import scrub_child_env
 
@@ -55,10 +55,13 @@ from app.core.fs_utils import force_rmtree
 from app.core.git_service import git_service
 from app.core.git_worktree_ops import (
     BaseBranchUnavailableError,
+    CheckoutBeingWrittenError,
     FreshIndex,
     WorktreeAddError,
     _wait_for_lock,
+    checkout_being_written,
     repo_worktree_lock,
+    wait_for_checkout_write,
     worktree_error_detail,
 )
 from app.core.worktree_manager import (
@@ -365,6 +368,8 @@ def _accept_branch_checkout(
                     == os.path.normcase(os.path.realpath(path)))
         try:
             _require_complete_checkout(path, row=row if same else None)
+        except CheckoutBeingWrittenError:
+            raise
         except WorktreeAddError:
             if same and row.get("status") == "active":
                 checkouts_db.set_checkout_status(row["id"], "incomplete")
@@ -966,6 +971,17 @@ def _adopt_legacy_worktree(
     return None
 
 
+@contextmanager
+def _checkout_lock(base_path: str, dest: str) -> Iterator[None]:
+    """The repository lock, once nobody is still writing the checkout ``dest``."""
+    while True:
+        wait_for_checkout_write(dest)
+        with repo_worktree_lock(base_path):
+            if not checkout_being_written(dest):
+                yield
+                return
+
+
 def _reuse_branch_checkout_locked(
     project_v2_row: Dict[str, Any], project_id: str, runner_id: str, branch: str, dest: Path,
 ) -> Tuple[bool, Optional[str]]:
@@ -1045,7 +1061,7 @@ def _ensure_branch_checkout(
         logger.warning("checkout_manager: refusing checkout for branch %r: %s", branch, e)
         return None
     dest_str = str(dest)
-    with repo_worktree_lock(base_path):
+    with _checkout_lock(base_path, dest_str):
         # Plain folders/enclosing repositories must still be refused before
         # branch planning or any row/directory mutation.
         _require_checkout_root(base_path)
@@ -1055,18 +1071,26 @@ def _ensure_branch_checkout(
         if decided:
             return path
 
+    plan = _branch_plan(
+        base_path, branch, base_branch=base_branch, create_new_branch=create_new_branch,
+        project_id=project_id, runner_id=runner_id,
+    )
+
+    def invalidate_row() -> None:
+        # Even a row published by an older/foreign writer.
+        latest = checkouts_db.get_checkout(project_id, runner_id, branch=branch)
+        if latest and latest.get("status") == "active":
+            checkouts_db.set_checkout_status(latest["id"], "incomplete")
+
     from app.core.worker_checkout import _project_lock
 
-    # Only new-chat creation joins dispatch's project lock. Existing checkout
-    # lookup, recovery/clone, and runtime setup never hold this lock.
-    with _project_lock(project_id) if create_new_branch else nullcontext():
-        plan = _branch_plan(
-            base_path, branch, base_branch=base_branch, create_new_branch=create_new_branch,
-            project_id=project_id, runner_id=runner_id,
-        )
-        # Lock order is project admission (new branches only), then repository.
-        # Never hold the repository lock while waiting for project admission.
-        with repo_worktree_lock(base_path):
+    writer = None
+    try:
+        # Only new-chat creation joins dispatch's project lock. Lock order is
+        # project admission, then repository. Both are held only to register
+        # the worktree; its files are written, and it is validated, outside.
+        with (_project_lock(project_id) if create_new_branch else nullcontext(),
+              _checkout_lock(base_path, dest_str)):
             _require_checkout_root(base_path)
             decided, path = _reuse_branch_checkout_locked(
                 project_v2_row, project_id, runner_id, branch, dest,
@@ -1085,7 +1109,7 @@ def _ensure_branch_checkout(
             row = checkouts_db.get_checkout(project_id, runner_id, branch=branch)
             if row:
                 checkouts_db.set_checkout_status(row["id"], "incomplete")
-            success, err = git_service.add_worktree(
+            success, err, writer = git_service.begin_worktree(
                 main_dir=base_path,
                 path=dest_str,
                 branch=branch,
@@ -1094,61 +1118,63 @@ def _ensure_branch_checkout(
                 fetch_base=not create_new_branch,
             )
             if not success:
-                # Invalidate even a row published by an older/foreign writer.
-                latest = checkouts_db.get_checkout(project_id, runner_id, branch=branch)
-                if latest and latest.get("status") == "active":
-                    checkouts_db.set_checkout_status(latest["id"], "incomplete")
-            else:
-                # add_worktree already validated the index and files under this
-                # lock. Check branch identity now, then revalidate on publication
-                # after provisioning (which runs outside the lock).
-                _require_branch_binding(dest_str, branch)
-    if not success:
-        # Keep write-ahead evidence, including the recorded row's incomplete
-        # status. New failures have no row and also require validation on reuse.
-        logger.warning(
-            "checkout_manager: git worktree add failed for branch %r at %s: %s",
-            branch,
-            dest_str,
-            err,
-        )
-        raise WorktreeAddError(
-            f"Git worktree add failed for branch '{branch}': {worktree_error_detail(err)}"
-        )
+                invalidate_row()
+        if writer:
+            success, err = writer.write()
+            if not success:
+                with repo_worktree_lock(base_path):
+                    invalidate_row()
+        if not success:
+            # Keep write-ahead evidence, including the recorded row's incomplete
+            # status. New failures have no row and also require validation on reuse.
+            logger.warning(
+                "checkout_manager: git worktree add failed for branch %r at %s: %s",
+                branch,
+                dest_str,
+                err,
+            )
+            raise WorktreeAddError(
+                f"Git worktree add failed for branch '{branch}': {worktree_error_detail(err)}"
+            )
 
-    # Everything a run needs is gitignored, so the new worktree has none of it.
-    # Link it from the checkout it branched off before anyone tries to build or
-    # run in it. Best-effort by contract: a failure here degrades the worktree,
-    # it does not invalidate it.
-    sync_packages: List[Path] = []
-    provisioning: Dict[str, List[str]] = {}
-    try:
-        provisioning = (provision_worktree_runtime(base_path, dest_str, defer_sync=sync_packages)
-                        if provision_runtime else {"skipped": ["isolated worker runtime"]})
-        # Said out loud on one line, because the alternative is somebody
-        # spending ten minutes deciding whether a build failure is their code.
-        logger.info(
-            "checkout_manager: provisioned %s — linked=%s installed=%s "
-            "syncing=%s skipped=%s errors=%s",
-            dest_str,
-            provisioning.get("linked"),
-            provisioning.get("installed"),
-            [_package_label(package, dest) for package in sync_packages],
-            provisioning.get("skipped"),
-            provisioning.get("errors"),
-        )
-    except Exception as e:  # noqa: BLE001 - defence in depth
-        logger.warning(
-            "checkout_manager: runtime provisioning raised for %s: %s", dest_str, e
-        )
+        # Everything a run needs is gitignored, so the new worktree has none of it.
+        # Link it from the checkout it branched off before anyone tries to build or
+        # run in it. Best-effort by contract: a failure here degrades the worktree,
+        # it does not invalidate it.
+        sync_packages: List[Path] = []
+        provisioning: Dict[str, List[str]] = {}
+        try:
+            provisioning = (provision_worktree_runtime(base_path, dest_str, defer_sync=sync_packages)
+                            if provision_runtime else {"skipped": ["isolated worker runtime"]})
+            # Said out loud on one line, because the alternative is somebody
+            # spending ten minutes deciding whether a build failure is their code.
+            logger.info(
+                "checkout_manager: provisioned %s — linked=%s installed=%s "
+                "syncing=%s skipped=%s errors=%s",
+                dest_str,
+                provisioning.get("linked"),
+                provisioning.get("installed"),
+                [_package_label(package, dest) for package in sync_packages],
+                provisioning.get("skipped"),
+                provisioning.get("errors"),
+            )
+        except Exception as e:  # noqa: BLE001 - defence in depth
+            logger.warning(
+                "checkout_manager: runtime provisioning raised for %s: %s", dest_str, e
+            )
 
-    fresh_index = FreshIndex(git_service._run_git, dest_str)
-    try:
-        # Provisioning may take long enough for another process to change HEAD.
-        _accept_branch_checkout(dest_str, project_id, runner_id, branch)
-    except BaseException:
-        fresh_index.close()
-        raise
+        fresh_index = FreshIndex(git_service._run_git, dest_str)
+        try:
+            # The one full validation: complete files, and the right branch
+            # (a hook or another process may have changed either). Nobody can
+            # use the checkout before this publishes it.
+            _accept_branch_checkout(dest_str, project_id, runner_id, branch)
+        except BaseException:
+            fresh_index.close()
+            raise
+    finally:
+        if writer:
+            writer.close()
     _run_after_creation(dest_str, fresh_index, sync_packages, provisioning)
     if created is not None:
         # Git wrote every tracked file from the commit; only a hook could have
@@ -1968,8 +1994,8 @@ def register_unregistered_worktrees(
         path = os.path.normpath(os.path.abspath(path))
         if os.path.normcase(path) in known:
             continue
-        if not os.path.isdir(path):
-            continue
+        if not os.path.isdir(path) or checkout_being_written(path):
+            continue  # Gone, or its creator will publish it.
         try:
             _accept_branch_checkout(path, project_id, runner_id, wt_branch)
         except Exception as e:  # noqa: BLE001 - one failed inspection must not fail the sweep
