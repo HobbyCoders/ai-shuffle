@@ -387,8 +387,10 @@ every engine without waiting for its reflection, then waits for all running
 reflections together for at most 10 seconds. That wait, and the unwinding of
 the ones it cancels, ends before the two-second cleanup reserve ahead of the
 supervisor's stop deadline, which stays for connectors, pending event writes
-and database teardown. Only shutdown's own engine closes skip their wait (a
-task-local flag that ends with shutdown); a concurrent eviction still waits.
+and database teardown. An eviction that makes room for another chat skips the
+wait the same way (a task-local flag that ends with that close), so the new
+chat waits only until the old agent process has stopped; its reflection
+finishes in the background. Every other close, such as an idle eviction, waits.
 If a reflection cut off there did not advance its watermark, the chat's next
 close after the restart retries those turns. A watermark write already running
 in a worker thread can still finish after the cutoff.
