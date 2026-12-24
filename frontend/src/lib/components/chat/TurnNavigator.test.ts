@@ -43,8 +43,8 @@ describe('TurnNavigator', () => {
 	}); // 1000 rendered ticks: the default 5 s is tight on a slow machine
 
 	it('counts loaded turns while earlier ones are not here', () => {
-		render(TurnNavigator, { props: { items: [{ id: 'a', label: 'Run the checks' }, { id: 'b', label: 'Ship it' }], currentIndex: 0, onSelect: vi.fn(), olderTurns: 'available' } });
-		expect(screen.getByRole('button', { name: 'Loaded turn 1 of 2: Run the checks' })).toBeTruthy();
+		render(TurnNavigator, { props: { items, currentIndex: 0, onSelect: vi.fn(), olderTurns: 'available' } });
+		expect(screen.getByRole('button', { name: `Loaded turn 1 of ${items.length}: Set up the project` })).toBeTruthy();
 		expect(screen.queryByRole('button', { name: /^Turn 1/ })).toBeNull();
 	});
 
