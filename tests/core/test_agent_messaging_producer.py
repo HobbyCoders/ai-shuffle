@@ -971,8 +971,9 @@ async def test_dispatched_worker_native_continuation_lifecycle(
                 assert len(parent_wake["payload"]["pending_frames"]) == 1
                 assert parent_wake["payload"]["pending_frames"][0]["agent_message_turn_id"] == monitor_wake["id"]
                 assert task_registry.get_task("root", "native-child")["status"] == "completed"
-                assert "new native report" in parent_wake["prompt"]
-                assert "Waiting for background checks" not in parent_wake["prompt"]
+                # What it wrote before the Monitor ended comes along: it can be
+                # the report itself, and nothing in the log tells which it is.
+                assert "Waiting for background checks\n\nnew native report" in parent_wake["prompt"]
                 # A delayed pre-wake callback cannot publish the interim note.
                 await messaging.finish_message_resume("native-child", continuation, outcome)
                 (parent_wake,) = turns_db.get_queued_turns("root")

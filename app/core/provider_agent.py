@@ -579,10 +579,9 @@ def final_assistant_text(session_id: str) -> str:
     takes the first non-empty line — would put the worker's OPENING sentence on
     the registry row as the headline of what came back.
 
-    So: the last turn's text, cut at its last ``tool.result``. The whole
-    concatenation is the fallback for the one worker shape that has no such cut
-    — a single answer with no tool calls at all — and for a final turn that ends
-    on a tool result with nothing after it.
+    So: the closing text of the last turn (:func:`closing_text`). All of its
+    text is the fallback for a final turn that ends on a tool result with
+    nothing after it.
 
     The turn is the LAST completed turn, falling back to the
     turn of the last assistant text event when nothing completed. Never raises
@@ -602,24 +601,67 @@ def final_assistant_text(session_id: str) -> str:
                 break
     if target_turn_id is None:
         return ""
+    closing, everything = closing_text(events, target_turn_id)
+    return closing or everything
 
-    parts: List[Tuple[bool, str]] = []
-    #: Text seen since the LAST ``tool.result`` — reset every time one lands, so
-    #: what survives the loop is exactly the closing statement.
-    tail: List[Tuple[bool, str]] = []
+
+#: What the event log records as the source of a turn, or of an input resuming
+#: a parked one, that the session's own background work woke
+#: (``harness_adapter.fluid_turn_source``; a retried wake keeps it).
+_WAKE_EVENT_SOURCE = "unpark"
+
+
+def closing_text(
+    events: Sequence[Mapping[str, Any]], turn_id: str,
+) -> Tuple[str, str]:
+    """``(closing, everything)``: what the work ending in ``turn_id`` reported.
+
+    ``closing`` is the text after the last tool result. A new request (a
+    prompt, a SendMessage) starts it over: the answer to that request is the
+    report. A wake from the session's own background work asks for nothing, so
+    what was written before it stays, followed by what was written after it. A
+    worker often reports while a Monitor is still shutting down and answers the
+    wake with one line; that line may also correct the report. A wake can
+    resume the parked turn or run as a turn of its own, and both count.
+
+    ``everything`` is all text of the same turns, tool narration included.
+    """
+    opened: Dict[Any, Any] = {}
     for ev in events:
-        if ev.get("turn_id") != target_turn_id:
+        if ev.get("event_type") == "turn.started":
+            opened.setdefault(ev.get("turn_id"), (ev.get("payload") or {}).get("source"))
+    order = list(opened)
+    turn_ids = {turn_id}
+    index = order.index(turn_id) if turn_id in opened else 0
+    while index > 0 and opened[order[index]] == _WAKE_EVENT_SOURCE:
+        index -= 1
+        turn_ids.add(order[index])
+
+    kept: List[str] = []
+    #: Text since the last ``tool.result`` or input.
+    tail: List[Tuple[bool, str]] = []
+    parts: List[Tuple[bool, str]] = []
+    for ev in events:
+        if ev.get("turn_id") not in turn_ids:
             continue
-        if ev.get("event_type") in ("tool.result", "message.user"):
-            # A parked worker's wake is a new input in the same turn; what it
-            # wrote before parking is an interim remark, not the report.
+        etype = ev.get("event_type")
+        if etype in ("turn.started", "message.user"):
+            if (ev.get("payload") or {}).get("source") == _WAKE_EVENT_SOURCE:
+                kept.append(join_assistant_text(tail).strip())
+                tail = []
+            elif etype == "message.user":
+                kept, tail = [], []
+        elif etype == "tool.result":
             tail = []
-            continue
-        piece = assistant_text_piece(ev)
-        if piece is not None:
-            parts.append(piece)
-            tail.append(piece)
-    return join_assistant_text(tail).strip() or join_assistant_text(parts).strip()
+        else:
+            piece = assistant_text_piece(ev)
+            if piece is not None:
+                parts.append(piece)
+                tail.append(piece)
+    kept.append(join_assistant_text(tail).strip())
+    # A worker that only says the same thing again after a wake said it once.
+    closing = "\n\n".join(dict.fromkeys(filter(None, kept)))
+    return closing, join_assistant_text(parts).strip()
 
 
 def assistant_text_piece(event: Mapping[str, Any]) -> Optional[Tuple[bool, str]]:
@@ -2458,6 +2500,9 @@ async def _notify_caller_terminal(
     launch_key: str,
     status: str,
     summary: Optional[str],
+    *,
+    report_path: Optional[str] = None,
+    report_chars: Optional[int] = None,
 ) -> None:
     """Proactively wake the CALLER now that this worker reached a terminal state.
 
@@ -2484,7 +2529,8 @@ async def _notify_caller_terminal(
     ``task_id`` is MANDATORY on the frame (the contentless-frame choke drops a
     frame carrying nothing renderable) and is the worker's session id — the same
     value ``start_task`` registered, so the registry lookup behind the ownership
-    gate resolves.
+    gate resolves. ``summary`` is one line, so the frame also says where the
+    saved report is and how long.
 
     Never raises — a wake failure must not change how the worker's dispatch
     reports.
@@ -2515,6 +2561,7 @@ async def _notify_caller_terminal(
             "status": status,
             "tool_use_id": launch_key,
             "summary": summary or "",
+            **({"report_path": report_path, "report_chars": report_chars} if report_path else {}),
         })
     except Exception:  # noqa: BLE001 — the worker's own outcome stands regardless
         logger.exception(
@@ -3843,6 +3890,8 @@ async def _dispatch_worker(
                     launch_key,
                     status,
                     terminal_summary or preview,
+                    report_path=report_path,
+                    report_chars=report_chars,
                 ))
             # Attribution: the authoritative per-provider numbers, recorded
             # while the record is still live so the parent's turn can read them.

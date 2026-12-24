@@ -2290,28 +2290,24 @@ def _origin_turn(session_id, settled):
         return turns._row(cursor.fetchone())
 
 
-def _turn_report(session_id, turn_id, outcome, origin_id, *, bound=True):
+def _turn_report(session_id, turn_id, outcome, origin_id, *, bound=True, earlier_wakes=False):
     """``(status, report text, needs-owner items)`` for one settled turn.
 
-    Needs-owner items are approvals deferred since ``origin_id`` began."""
+    Needs-owner items are approvals deferred since ``origin_id`` began.
+    ``earlier_wakes`` is for a caller that reports once, after the last turn:
+    the report then includes what earlier turns closed with before this one was
+    woken. A caller that reports every turn has sent that already."""
     from app.core import provider_agent
     from app.core.away_mode import DECISION_SUBTYPE
     from app.core.task_registry import task_registry
     events = provider_agent._load_session_events(session_id)
-    text = ""
+    turn_events = [event for event in events if event.get("turn_id") == turn_id]
+    text, _ = provider_agent.closing_text(events if earlier_wakes else turn_events, turn_id)
     failed = outcome == "aborted"
-    for event in events:
-        if event.get("turn_id") != turn_id:
-            continue
+    for event in turn_events:
         payload = event.get("payload") or {}
         kind = event.get("event_type")
-        if kind == "tool.result":
-            text = ""
-        elif kind == "assistant.text_delta":
-            text += payload.get("text") or payload.get("delta") or ""
-        elif kind == "message.assistant" and payload.get("kind") in (None, "text"):
-            text += payload.get("content") or ""
-        elif kind == "turn.aborted":
+        if kind == "turn.aborted":
             failed = True
             text = payload.get("message") or "The chat was interrupted before it finished."
         elif kind == "turn.completed" and payload.get("is_error"):

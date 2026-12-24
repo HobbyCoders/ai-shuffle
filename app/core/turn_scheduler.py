@@ -3705,6 +3705,12 @@ def _build_task_notification_prompt(pending: list, kind: str = "own") -> str:
             f"  <output-file>{_esc(output_file)}</output-file>\n"
             if _esc(output_file) else ""
         )
+        # A Task worker's summary is only its report's first line.
+        report_path, report_chars = note.get("report_path"), note.get("report_chars") or 0
+        report_xml = (
+            f"  <report>Full report ({report_chars} characters): {_esc(report_path)}</report>\n"
+            if report_path and report_chars > len(summary_text) else ""
+        )
         note_xml = f"  <note>{note_text}</note>\n" if is_pump or index == last_own else ""
         blocks.append(
             "<task-notification>\n"
@@ -3714,6 +3720,7 @@ def _build_task_notification_prompt(pending: list, kind: str = "own") -> str:
             f"{tool_use_xml}"
             f"{output_file_xml}"
             f"{summary_xml}"
+            f"{report_xml}"
             f"{note_xml}"
             f"{result_xml}"
             f"{usage_xml}"

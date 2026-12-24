@@ -1,0 +1,137 @@
+"""A worker's report survives the wakes of its own background work.
+
+A worker wrote its full report while a Monitor was still shutting down, was
+woken when it ended and answered with one line. The parent got only that line.
+"""
+
+import pytest
+
+from app.core import agent_messaging, provider_agent, remote_task, session_orchestration
+from app.db import database, session_events, turns
+
+REPORT = "# Findings\n\nThree bugs, all reproduced.\n\nVerdict: DO NOT MERGE"
+ACK = "All test processes are stopped."
+BOTH = f"{REPORT}\n\n{ACK}"
+
+
+def _started(turn, source, continued=False):
+    return [
+        {"turn_id": turn, "event_type": "turn.started",
+         "payload": {"source": source, **({"continued": True} if continued else {})}},
+        {"turn_id": turn, "event_type": "message.user", "payload": {"source": source, "content": "input"}},
+    ]
+
+
+def _text(turn, text):
+    return {"turn_id": turn, "event_type": "assistant.text_delta", "payload": {"text": text}}
+
+
+def _tool(turn):
+    return {"turn_id": turn, "event_type": "tool.result", "payload": {}}
+
+
+def _end(turn, event_type="turn.completed", **payload):
+    return {"turn_id": turn, "event_type": event_type, "payload": payload}
+
+
+def _reported(turn="t1", source="user"):
+    return [*_started(turn, source), _text(turn, "Starting."), _tool(turn), _text(turn, REPORT)]
+
+
+def _wake(turn, *answer, resumed=True):
+    return [*_started(turn, "unpark", continued=resumed), *answer]
+
+
+def _final(monkeypatch, events):
+    monkeypatch.setattr(provider_agent, "_load_session_events", lambda sid: events)
+    return provider_agent.final_assistant_text("w1")
+
+
+@pytest.mark.parametrize("wake_turn", ["t1", "t2"], ids=["resumes_the_parked_turn", "own_turn"])
+def test_the_report_comes_first_and_the_answer_to_the_wake_follows(monkeypatch, wake_turn):
+    resumed = wake_turn == "t1"
+    events = [
+        *_reported(), _end("t1", "turn.parked" if resumed else "turn.completed"),
+        *_wake(wake_turn, _text(wake_turn, "Checking."), _tool(wake_turn), _text(wake_turn, ACK),
+               resumed=resumed),
+        _end(wake_turn),
+    ]
+    assert _final(monkeypatch, events) == BOTH
+
+
+def test_several_wakes_keep_the_report_and_say_a_repeated_line_once(monkeypatch):
+    events = [
+        *_reported(), _end("t1", "turn.parked"),
+        *_wake("t1", _text("t1", ACK)), _end("t1", "turn.parked"),
+        *_wake("t1"), _end("t1", "turn.parked"),
+        *_wake("t1", _text("t1", ACK)), _end("t1"),
+    ]
+    assert _final(monkeypatch, events) == BOTH
+
+
+def test_a_correction_after_the_wake_reaches_the_parent(monkeypatch):
+    correction = "Correction: bug 3 was my setup. Verdict: MERGE"
+    events = [*_reported(), _end("t1", "turn.parked"), *_wake("t1", _text("t1", correction)), _end("t1")]
+    assert _final(monkeypatch, events) == f"{REPORT}\n\n{correction}"
+
+
+@pytest.mark.parametrize("turn", ["t1", "t2"], ids=["resumes_the_parked_turn", "own_turn"])
+def test_a_new_request_gets_only_its_own_answer(monkeypatch, turn):
+    events = [
+        *_reported(), _end("t1", "turn.parked"),
+        *_wake("t1", _text("t1", ACK)), _end("t1", "turn.parked" if turn == "t1" else "turn.completed"),
+        *_started(turn, "agent_message"), _text(turn, "Rechecked. Verdict: MERGE"),
+        *_wake(turn, _text(turn, "Server stopped.")), _end(turn),
+    ]
+    assert _final(monkeypatch, events) == "Rechecked. Verdict: MERGE\n\nServer stopped."
+
+
+def test_a_withdrawn_message_between_the_report_and_the_wake_changes_nothing(monkeypatch):
+    unsent = {"turn_id": "t9", "event_type": "message.user", "payload": {"not_sent": True, "content": "x"}}
+    events = [*_reported(), _end("t1", "turn.parked"), unsent, *_wake("t1", _text("t1", ACK)), _end("t1")]
+    assert _final(monkeypatch, events) == BOTH
+
+
+def test_a_continuation_reports_through_its_wake_and_still_reports_a_failure():
+    """The message's turn ended, and its Monitor's wake ran as another turn."""
+    events = [
+        *_started("t0", "user"), _text("t0", "Round one."), _end("t0"),
+        *_reported("t1", "agent_message"), _end("t1"),
+        *_wake("t2", _text("t2", ACK), resumed=False),
+    ]
+    status, report, _ = agent_messaging._turn_report("w1", {"id": "t2"}, "completed", [*events, _end("t2")])
+    assert (status, report) == ("completed", BOTH)
+    status, report, _ = agent_messaging._turn_report(
+        "w1", {"id": "t2"}, "completed", [*events, _end("t2", is_error=True, errors="overloaded")])
+    assert (status, report) == ("error", "overloaded")
+
+
+def test_a_remote_child_reports_all_of_it_and_a_started_chat_never_repeats_itself(mock_db, monkeypatch):
+    """The remote child reports once, after its last turn. A chat started with
+    StartSession reports every turn, so the earlier one was already sent."""
+    database.create_session(session_id="child", profile_id="default")
+    first = turns.enqueue_turn("child", "provider_agent", prompt="work", profile_id="default")
+    wake = turns.enqueue_turn("child", "unpark", prompt="exit 0", profile_id="default",
+                              parent_turn_id=first["id"])
+    for event in [
+        *_reported(first["id"]), _end(first["id"]),
+        *_wake(wake["id"], _text(wake["id"], ACK), resumed=False), _end(wake["id"]),
+    ]:
+        session_events.append_events("child", [
+            {"type": event["event_type"], "turn_id": event["turn_id"], "payload": event["payload"]}])
+    monkeypatch.setattr(remote_task, "_settled_outcome", lambda sid: {**wake, "_outcome": "completed"})
+    monkeypatch.setattr("app.db.remote_tasks.latest_resume_turn", lambda sid: first["id"])
+    assert remote_task.build_child_report("child")["report"] == BOTH
+    _, report, _ = session_orchestration._turn_report("child", wake["id"], "completed", first["id"])
+    assert report == ACK
+
+
+def test_the_wake_names_the_saved_report_when_the_headline_is_not_all_of_it():
+    from app.core.turn_scheduler import _build_task_notification_prompt
+
+    frame = {"task_id": "w1", "status": "completed", "summary": "Findings",
+             "report_path": "/reports/w1.md", "report_chars": 4812}
+    assert ("<report>Full report (4812 characters): /reports/w1.md</report>"
+            in _build_task_notification_prompt([frame]))
+    whole = {**frame, "summary": "All good.", "report_chars": len("All good.")}
+    assert "<report>" not in _build_task_notification_prompt([whole])

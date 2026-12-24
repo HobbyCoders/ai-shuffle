@@ -276,10 +276,12 @@ async def test_continuation_reports_after_a_wakeup_parks_beside_it(env, prompt):
     assert task["status"] == "completed"
     assert task["reportPath"]
     from pathlib import Path
-    assert Path(task["reportPath"]).read_text() == FINAL
+    # The Monitor's wake keeps what the turn it resumed had already said.
+    report = f"Compacted.\n\n{FINAL}"
+    assert Path(task["reportPath"]).read_text() == report
     (completion,) = _parent_completions(env)
     assert completion["status"] == "completed"
-    assert completion["summary"] == FINAL
+    assert completion["summary"] == report
     assert completion["agent_message_turn_id"] == nudge["id"]
     (parent_wake,) = turns.get_queued_turns(PARENT)
     assert FINAL in parent_wake["prompt"]
