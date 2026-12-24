@@ -1,3 +1,8 @@
+<script module lang="ts">
+	/** Key changes not answered yet, by provider: the page can be left and reopened meanwhile. */
+	const changes = new Map<string, Promise<unknown>>();
+</script>
+
 <script lang="ts">
 	/**
 	 * Settings > Usage, an xAI API key: the prepaid balance, this cycle's usage
@@ -74,6 +79,8 @@
 
 	onMount(() => {
 		void refresh();
+		const pending = changes.get(providerId);
+		if (pending) void follow(pending);
 		const clock = setInterval(tick, 10_000);
 		return () => { disposed = true; clearInterval(clock); clearTimeout(reread); };
 	});
@@ -84,15 +91,31 @@
 		error = '';
 		latest++; // A read already on its way describes the previous key.
 		clearTimeout(reread);
+		const sent = request();
+		changes.set(providerId, sent);
 		try {
-			status = await request();
+			status = await sent;
 			await refresh();
 		} catch (e) {
 			lastRead = Date.now(); // Leaves the message up before the next automatic read.
 			error = getErrorMessage(e);
 		} finally {
+			if (changes.get(providerId) === sent) changes.delete(providerId);
 			busy = false;
 		}
+	}
+
+	/** Shows the outcome of a change sent before this page was last left. */
+	async function follow(sent: Promise<unknown>) {
+		let refused = '';
+		try {
+			await sent;
+		} catch (e) {
+			refused = getErrorMessage(e);
+		}
+		if (disposed) return;
+		await refresh();
+		if (refused) error = refused;
 	}
 
 	/** Answers at once, so the row clears the write-only key on dispatch, even if the save then fails. */
