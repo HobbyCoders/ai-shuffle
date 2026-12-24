@@ -5397,14 +5397,15 @@ class DelegatedLoop(BackgroundLifecycleMixin):
     # ─── Claude Code hooks ───────────────────────────────────────────────
 
     def _cli_hook_events(self) -> tuple[str, ...]:
-        """CLI hook events; PreToolUse always checks output-guard readiness."""
+        """CLI hook events; PreToolUse always checks output-guard readiness, and
+        PreCompact always logs why Claude Code's own summarizer runs."""
         if self.hooks is not None:
             return tuple(_CLI_HOOK_EVENTS)
         if self._needs_policy_hook():
-            return _POLICY_HOOK_EVENTS
+            return (*_POLICY_HOOK_EVENTS, "PreCompact")
         if self.compact_context is not None:
             return ("PreToolUse", *_COMPACT_HOOK_EVENTS)
-        return ("PreToolUse",)
+        return ("PreToolUse", "PreCompact")
 
     def _has_deny_rules(self) -> bool:
         rules = getattr(self.permissions, "rules", None) or ()
