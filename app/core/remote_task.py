@@ -1281,7 +1281,7 @@ def _child_report(session_id: str) -> Tuple[Optional[Dict[str, Any]], List[str]]
     from app.core.turn_recorder import _bound_subagent_result
 
     # The caller cannot tell the report's blocks apart, so name its headline here.
-    headline = (report_headline(closing_text(_load_session_events(session_id), settled["id"])[0])
+    headline = (report_headline(closing_text(_load_session_events(session_id, settled["id"]), settled["id"])[0])
                 if status == "completed" else None)
 
     # Keep a target-only upstream fetch failure visible in the durable report.
