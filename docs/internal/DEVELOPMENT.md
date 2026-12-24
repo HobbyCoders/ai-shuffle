@@ -305,18 +305,19 @@ into a parked turn, whose insert time is the logical turn's start), and
 Only `queue_parts` uses the wall clock, so read it only for turns written on the
 same machine.
 
-What the owner waits for is one more line, `stage=first_visible`: `text_ms` to the
-first text of the answer and `block=thinking|tool_use block_ms=` to the first
-thinking or tool block. With `since=send` both count from the turn row's insert;
-`since=start` means that time is unknown (see `admit`) and they count from the
-generator. `elapsed_ms` is the earlier of the two on the generator's clock, as on
-the other lines. The CLI's own init frame, keep-alives, blank text and subagents never
-count, and a turn that showed neither logs no such line. `lane` is `delegated` or
-`native`; `process` is `reused`, `restarted` (the chat already ran, but this turn
-started a new CLI or engine) or `new`. `cache_read` and `input` are the first model
-call's tokens read from cache and its whole input, when the provider counted them. The
-line is written once those are known, so its own timestamp says nothing. No message
-text is logged.
+What the owner waits for is one more line when the turn ends, `stage=first_visible`:
+`text_ms` to the first text of the answer and `block=thinking|tool_use block_ms=` to the
+first thinking text or tool card, whichever came first. Each is taken where the frame
+that draws it is sent, so the CLI's init frame, keep-alives, blank text, a block that
+only opened, thinking the provider withholds and a subagent's own output never count
+(a chat set to hide thinking still counts it). A turn that showed neither logs no such
+line. With `since=send` both count from the turn row's insert; `since=start` means that
+time is unknown (see `admit`) and they count from the generator. `elapsed_ms` is the
+earlier of the two on the generator's clock, as on the other lines. `lane` is
+`delegated` or `native`; `process` is `reused`, `restarted` (the chat already ran, but
+this turn started a new CLI or engine) or `new`. `cache_read` and `input` are the first
+model call's tokens read from cache and its whole input, when the provider counted them.
+No message text is logged.
 
 A fifth INFO line, `perf.agent_startup.options`, splits `options_built` into its
 parts: `prelude_ms` (profile, project, session and lane reads), `checkout_ms` (the

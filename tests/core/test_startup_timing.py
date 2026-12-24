@@ -161,10 +161,13 @@ async def _visible_lines(tmp_path, caplog, messages, *, partial=True, **boundari
 
 @pytest.mark.asyncio
 async def test_first_visible_is_the_answer_not_the_start_up_frame(tmp_path, caplog):
-    from app.core.provider.events import AssistantMessage, StreamEvent, TextBlock, ToolUseBlock
+    from app.core.provider.events import AssistantMessage, StreamEvent, TextBlock
 
     alive = StreamEvent(uuid="u", session_id="s", event={"type": "provider_alive", "signal": "x"})
+    # An opened block draws nothing until its content arrives: thinking the
+    # provider withholds never does.
     nothing = [alive, _delta("  "), _delta("subagent", parent="t"), _block("tool_use", parent="t"),
+               _block("thinking"), _delta("", "thinking"), _block("tool_use"),
                AssistantMessage(content=[TextBlock("subagent")], model="m", parent_tool_use_id="t")]
     assert await _visible_lines(tmp_path, caplog, nothing) == []
 
@@ -176,15 +179,45 @@ async def test_first_visible_is_the_answer_not_the_start_up_frame(tmp_path, capl
     assert (line["since"], line["lane"], line["process"]) == ("start", "delegated", "new")
     assert "secret" not in caplog.text and "private" not in caplog.text
 
-    # Without partial messages the complete message is what the owner sees.
-    line, = await _visible_lines(tmp_path, caplog, [
-        AssistantMessage(content=[ToolUseBlock("t", "Read", {})], model="m"),
-        AssistantMessage(content=[TextBlock("answer")], model="m")], partial=False)
-    assert line["block"] == "tool_use" and "text_ms" in line
-    # No provider counts, or only a guess: said by their absence.
-    assert "input" not in line
+    # A provider's guess is not a count.
     line, = await _visible_lines(tmp_path, caplog, [_delta("answer"), _usage(0, 9, usage_estimated=True)])
     assert "input" not in line and "block" not in line
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partial", [True, False])
+async def test_first_visible_keeps_the_first_block_of_a_text_first_turn(tmp_path, caplog, partial):
+    from app.core.provider.events import AssistantMessage, StreamEvent, TextBlock, ToolUseBlock
+
+    tool_input = StreamEvent(uuid="u", session_id="s", event={
+        "type": "content_block_delta", "index": 1,
+        "delta": {"type": "input_json_delta", "partial_json": "{"}})
+    answer = [_delta("answer"), _usage(5, 5), _block("tool_use"), tool_input] if partial else [
+        AssistantMessage(content=[TextBlock("answer")], model="m"),
+        AssistantMessage(content=[ToolUseBlock("t", "Read", {})], model="m")]
+    line, = await _visible_lines(tmp_path, caplog, answer, partial=partial)
+    assert line["block"] == "tool_use" and float(line["text_ms"]) <= float(line["block_ms"])
+
+
+@pytest.mark.asyncio
+async def test_first_visible_ignores_thinking_the_non_partial_path_never_sends(tmp_path, caplog):
+    from app.core.provider.events import AssistantMessage, TextBlock, ThinkingBlock
+
+    thinking = AssistantMessage(content=[ThinkingBlock("hm")], model="m")
+    assert await _visible_lines(tmp_path, caplog, [thinking], partial=False) == []
+    line, = await _visible_lines(tmp_path, caplog, [
+        thinking, AssistantMessage(content=[TextBlock("answer")], model="m")], partial=False)
+    assert "text_ms" in line and "block" not in line
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("block", [("Read", {}), ("Task", {"subagent_type": "helper", "prompt": "p"})])
+async def test_first_visible_counts_a_tool_or_subagent_card(tmp_path, caplog, block):
+    from app.core.provider.events import AssistantMessage, ToolUseBlock
+
+    line, = await _visible_lines(tmp_path, caplog, [
+        AssistantMessage(content=[ToolUseBlock("t", *block)], model="m")])
+    assert line["block"] == "tool_use" and "text_ms" not in line
 
 
 @pytest.mark.asyncio
@@ -209,8 +242,8 @@ async def test_first_visible_counts_from_the_send_when_the_row_says_when(caplog)
     timing = TurnStartupTiming("s", "t", clock=lambda: next(ticks))
     timing.queued_ms = 150.0
     with caplog.at_level(logging.INFO, logger="app.core.startup_timing"):
-        timing.observe(_block("tool_use"), partial=True)
-        timing.observe(_delta("answer"), partial=True)
+        timing.shown("tool_use")
+        timing.shown("text", "answer")
         timing.first_visible()
         timing.first_visible()
     line, = (r.getMessage() for r in caplog.records)

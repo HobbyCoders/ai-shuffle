@@ -3364,7 +3364,7 @@ async def _stream_to_websocket_turn(
                         session_id=session_id,
                     )
 
-            startup_timing.observe(message, partial=include_partial)
+            startup_timing.call_tokens(message)
 
             # Drain stderr queue and yield any plugin messages
             for stderr_msg in await drain_stderr_queue():
@@ -3663,6 +3663,7 @@ async def _stream_to_websocket_turn(
                         text = delta["text"]
                         has_visible_content = True
                         logger.debug(f"[WS] StreamEvent text_delta: {len(text)} chars")
+                        startup_timing.shown("text", text)
                         yield {
                             "type": "stream_delta",
                             "delta_type": "text",
@@ -3674,6 +3675,7 @@ async def _stream_to_websocket_turn(
                         # BlockStart.subtype) tells the provider's own summary
                         # ("reasoning_summary") from the reasoning text.
                         subtype = delta.get("subtype") or None
+                        startup_timing.shown("thinking", delta["thinking"])
                         yield {
                             "type": "stream_delta",
                             "delta_type": "thinking",
@@ -3682,7 +3684,8 @@ async def _stream_to_websocket_turn(
                             **({"subtype": subtype} if subtype else {}),
                         }
                     elif delta_type == "input_json_delta" and delta.get("partial_json"):
-                        # Tool input streaming
+                        # Tool input streaming: opens the tool's card.
+                        startup_timing.shown("tool_use")
                         yield {
                             "type": "stream_delta",
                             "delta_type": "tool_input",
@@ -3812,6 +3815,7 @@ async def _stream_to_websocket_turn(
                             has_visible_content = True
                             if not include_partial:
                                 logger.debug(f"[WS] Text chunk len={len(block.text)} for session={session_id}")
+                                startup_timing.shown("text", block.text)
                                 yield {"type": "chunk", "content": block.text}
 
                     elif isinstance(block, ToolUseBlock):
@@ -3949,6 +3953,8 @@ async def _stream_to_websocket_turn(
                                 app_dispatch_tool_ids.add(tool_id)
                             else:
                                 # Yield subagent_start event
+                                if not is_subagent_lane:
+                                    startup_timing.shown("tool_use")
                                 yield {
                                     "type": "subagent_start",
                                     "tool_id": tool_id,
@@ -3975,6 +3981,7 @@ async def _stream_to_websocket_turn(
                             }
                         else:
                             # Regular top-level tool
+                            startup_timing.shown("tool_use")
                             yield {
                                 "type": "tool_use",
                                 "name": block.name,
@@ -4132,6 +4139,7 @@ async def _stream_to_websocket_turn(
                         if tool_id:
                             tool_id_to_name[tool_id] = block.name
                         has_visible_content = True
+                        startup_timing.shown("tool_use")
                         yield {
                             "type": "tool_use",
                             "name": block.name,

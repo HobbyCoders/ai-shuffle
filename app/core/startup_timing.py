@@ -131,30 +131,29 @@ class TurnStartupTiming:
         self._parts = {}
         self._details = {}
 
-    def observe(self, message: object, *, partial: bool) -> None:
-        """Note the first text, the first thinking or tool block and the first
-        model call's token counts of the main conversation.
+    def shown(self, kind: str, content: str = "-") -> None:
+        """Called where a turn sends the owner a frame of the main conversation
+        that draws something: ``text``, ``thinking`` or ``tool_use``.
 
-        ``partial``: text arrives in stream deltas, and the complete message
-        after them is not sent again. Start-up and keep-alive frames, blank
-        text, subagents and local command output are not what the owner waits
-        for, so none of them counts.
+        The call sits beside the frame, so the metric cannot count what the
+        screen never gets (a start-up frame, a block that only opened, thinking
+        the provider withholds, a subagent's output). Blank content draws nothing.
         """
-        if self._visible_logged:
+        if self._visible_logged or not content.strip():
             return
-        for kind in _visible_kinds(message, partial=partial) if self._text_ms is None else ():
-            now = (self._clock() - self._start) * 1000
-            if kind == "text":
-                self._text_ms = now if self._text_ms is None else self._text_ms
-            elif self._block is None:
-                self._block = (kind, now)
+        now = (self._clock() - self._start) * 1000
+        if kind == "text":
+            self._text_ms = now if self._text_ms is None else self._text_ms
+        elif self._block is None:
+            self._block = (kind, now)
+
+    def call_tokens(self, message: object) -> None:
+        """Keep the token counts of the first model call that has them."""
         self._usage = self._usage or _call_tokens(message)
-        if self._text_ms is not None and self._usage is not None:
-            self.first_visible()
 
     def first_visible(self) -> None:
-        """Log what became visible, once. Called again when the turn ends, for
-        a turn without text or whose provider reported no token counts."""
+        """Log what became visible, once, when the turn ends: either kind may
+        come first, and the token counts follow the text."""
         if self._visible_logged or (self._text_ms is None and self._block is None):
             return
         self._visible_logged = True
@@ -170,35 +169,6 @@ class TurnStartupTiming:
             fields.append(f"cache_read={self._usage[0]} input={self._usage[1]}")
         logger.info("perf.agent_startup session=%s turn=%s stage=first_visible %s",
                     self._session_id, self._turn_id, " ".join(fields))
-
-
-def _visible_kinds(message: object, *, partial: bool) -> list[str]:
-    from app.core.provider.events import (
-        AssistantMessage, ServerToolUseBlock, StreamEvent, TextBlock, ThinkingBlock, ToolUseBlock,
-    )
-
-    if getattr(message, "parent_tool_use_id", None) is not None:
-        return []
-    if isinstance(message, StreamEvent):
-        event = message.event or {}
-        delta = event.get("delta") or {}
-        if event.get("type") == "content_block_delta" and delta.get("type") == "text_delta":
-            return ["text"] if (delta.get("text") or "").strip() else []
-        kind = (event.get("content_block") or {}).get("type")
-        if event.get("type") == "content_block_start" and kind in ("thinking", "tool_use"):
-            return [kind]
-        return []
-    if not isinstance(message, AssistantMessage) or message.error or message.model == "<synthetic>":
-        return []
-    kinds = []
-    for block in message.content:
-        if isinstance(block, TextBlock) and not partial and block.text.strip():
-            kinds.append("text")
-        elif isinstance(block, ThinkingBlock):
-            kinds.append("thinking")
-        elif isinstance(block, (ToolUseBlock, ServerToolUseBlock)):
-            kinds.append("tool_use")
-    return kinds
 
 
 def _call_tokens(message: object) -> tuple[int, int] | None:
