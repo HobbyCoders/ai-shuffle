@@ -1275,6 +1275,13 @@ def _covers(
     return end in ids and frozen[0] in ids and ids.index(frozen[0]) >= ids.index(end)
 
 
+@dataclass
+class _NativeStep(StepView):
+    # Hold result events (and their ordered steer receipts) only from the
+    # first pending view until the final action of this assistant message.
+    pending: list[Event] = field(default_factory=list)
+
+
 class NativeLoop(BackgroundLifecycleMixin):
     caps = EngineCaps(
         code_mode=True, inproc_tools=True, subagents=True,
@@ -5247,7 +5254,7 @@ class NativeLoop(BackgroundLifecycleMixin):
                         "model calls for this turn was reached.",
                     ))
             else:
-                view = StepView(permitted=self._tool_wired)
+                view = _NativeStep(permitted=self._tool_wired, interrupted=self._interrupted.is_set)
                 view_index = -1
                 for tu in result.tool_uses:
                     if self._hook_stop_reason is not None:
@@ -5270,14 +5277,29 @@ class NativeLoop(BackgroundLifecycleMixin):
                         current_step_view.reset(token)
                     if view.capture is not previous:
                         view_index = len(blocks) - 1
-                if view.capture and not self._interrupted.is_set() and self._hook_stop_reason is None:
-                    outcome = await view.capture()
-                    block = blocks[view_index]
-                    content = [*block.content, Text(outcome.text)]
-                    for img in outcome.images:
-                        media, data = await asyncio.to_thread(condition_image, img.media_type, img.data)
-                        content.append(Image(media_type=media, data=data))
-                    blocks[view_index] = replace(block, content=content)
+                # Attach the very same conditioned image to the persisted
+                # block and the live/replay event, without a second result.
+                try:
+                    if view.capture and not self._interrupted.is_set() and self._hook_stop_reason is None:
+                        outcome = await view.capture()
+                        block = blocks[view_index]
+                        images = []
+                        for img in outcome.images:
+                            media, data = await asyncio.to_thread(condition_image, img.media_type, img.data)
+                            images.append(Image(media_type=media, data=data))
+                        if not self._interrupted.is_set():
+                            blocks[view_index] = replace(block, content=[*block.content, Text(outcome.text), *images])
+                            for i, event in enumerate(view.pending):
+                                if isinstance(event, ToolResult) and event.tool_use_id == block.tool_use_id:
+                                    view.pending[i] = replace(
+                                        event, output=event.output + "\n" + outcome.text,
+                                        images=event.images + [{"media_type": img.media_type, "data": img.data}
+                                                               for img in images],
+                                    )
+                                    break
+                finally:
+                    for event in view.pending:
+                        await self._emit(event)
             answers = await self.pending_question_answers()
             if answers and blocks and not self._interrupted.is_set():
                 blocks[-1] = replace(
@@ -6910,8 +6932,7 @@ class NativeLoop(BackgroundLifecycleMixin):
             self._background_dispatches += 1
         content: list[Any] = [Text(outcome.text)]
         # Image payloads (file reads, MCP screenshots) become Image blocks on
-        # the result; the base64 never rides the event bus — ToolResult events
-        # carry only ``outcome.text``. Each is conditioned to the model-facing
+        # the result. Each is conditioned to the model-facing
         # pixel budget first (providers bill by pixels; oversized originals are
         # transport waste that also poisons the chars/4 context estimate).
         for img in outcome.images:
@@ -7746,16 +7767,16 @@ class NativeLoop(BackgroundLifecycleMixin):
             outcome = replace(
                 outcome, text=outcome.text + steers, content_id=None, window_of=None
             )
-        await self._emit(ToolResult(
+        results: list[Event] = [ToolResult(
             session_id=sid, turn_id=turn_id, tool_use_id=tool_use_id, name=name,
             output=outcome.text, is_error=outcome.is_error, ui=outcome.ui,
             images=[{"media_type": image.media_type, "data": image.data} for image in outcome.images],
-        ))
+        )]
         if delivered:
             # Receipt, ordered after the result that carries the markers: the
             # steers are now part of immutable history, so a host can retire
             # its durable copy of every id listed here.
-            await self._emit(SteerDelivered(
+            results.append(SteerDelivered(
                 session_id=sid, turn_id=turn_id,
                 # ``from`` appears only on a peer's message, ``origin`` only on
                 # a harness notice; the record for a user steer keeps the shape
@@ -7766,6 +7787,12 @@ class NativeLoop(BackgroundLifecycleMixin):
                     for steer_id, text, sender, origin in delivered
                 ],
             ))
+        view = current_step_view.get()
+        if isinstance(view, _NativeStep) and (view.capture or view.pending):
+            view.pending.extend(results)
+        else:
+            for event in results:
+                await self._emit(event)
         return outcome
 
     @staticmethod

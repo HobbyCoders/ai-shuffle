@@ -577,6 +577,21 @@ async def test_direct_app_changes_must_use_batch_target(pc, direct, call, step):
     pc.keyboard.press.assert_not_called()
 
 
+async def test_direct_app_launch_focus_and_type(pc, direct, monkeypatch):
+    notepad = pc.windows.pop(0)
+
+    def launch(name, dispatch):
+        dispatch(lambda: pc.windows.append(notepad))
+        return True
+
+    monkeypatch.setattr(windows, "launch_app", launch)
+    result = await direct({"app": "Notepad", "actions": [{"action": "type", "text": "hi"}]})
+    assert not result.get("isError"), result
+    assert pc.native.focused == [101] and windows.foreground_window() == 101
+    assert last_result(result)["window_id"] == 101
+    assert "".join(c.args[0] for c in pc.keyboard.type.call_args_list) == "hi"
+
+
 async def test_direct_never_types_into_another_granted_app_after_launch(pc, direct, call):
     call.lease.grant(["Edge"])
     result = await direct({"app": "Paint", "actions": [{"action": "type", "text": "no"}]})

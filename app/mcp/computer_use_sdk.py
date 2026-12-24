@@ -264,10 +264,10 @@ def system_guidance() -> str:
         "`mcp__computer-use__*` tools. The user may be using it too.\n"
         "- Call `request_access` alone (apps, reason). No other desktop tools, even `wait`, until granted.\n"
         + target +
-        "- Act on what you see. Combine predictable steps in one cell or `computer_batch`, never "
-        "in parallel. Actions return one final view (view=false opts out); don't follow with "
-        "screenshot or guess waits. Check the result: unchanged means identical pixels; if "
-        "settled=false or missing, observe before relying on it.\n"
+        "- Combine predictable actions in one cell or `computer_batch`, never in parallel. One view "
+        "per native message; Claude CLI gets one per call, so batch. view=false opts out. Don't "
+        "guess waits or screenshot after actions. changed=false: no reaction seen yet. If missing "
+        "or settled=false, observe again; don't repeat input.\n"
         "- Pass screenshot_id with current pixel coordinates. Never reuse points after a change. "
         "Explicit screenshots replace ids.\n"
         "- Errors have a `code`. STALE_OBSERVATION: capture again. outcome unknown or partial: "
@@ -1758,6 +1758,9 @@ def create_computer_use_server(
 
         def check():
             inputs.check()
+            step = current_step_view.get()
+            if step and step.interrupted and step.interrupted():
+                raise _Aborted()
             _ready("screenshot")
             if action_lease is not None:
                 _grant_info()
@@ -1778,6 +1781,8 @@ def create_computer_use_server(
             _check_saved("screenshot", params)
             shot = _execute("screenshot", params, automatic=True)
             info = json.loads(shot[0]["text"])
+            if overlay.capture_unreliable:
+                changed = settled = False
             info.update(changed=changed, settled=settled)
             return [_text_item(info), *shot[1:]]
         except _Aborted:
@@ -1818,10 +1823,16 @@ def create_computer_use_server(
         async def final():
             # No lock or permission is carried across model-authored code.
             # Re-enter with the original authority and cancellation generation.
+            context = current_step_view.set(step)
             try:
                 shot = await asyncio.to_thread(_serialized, capture, token, lease)
+            except asyncio.CancelledError:
+                _cancelled("automatic view")
+                raise
             except Exception:
                 shot = _missing_view()
+            finally:
+                current_step_view.reset(context)
             return ToolOutcome(text=shot[0]["text"], images=tuple(
                 ToolImage(media_type=item["mimeType"], data=item["data"]) for item in shot[1:]))
 
@@ -2219,8 +2230,8 @@ def create_computer_use_server(
         return await _run("hold_key", args)
     tools.append(hold_key)
 
-    @tool("type", "Click to focus. Type literal text (Enter for newline, Tab for tab). Windows: "
-          "paced=true if the app ignores Unicode. Ctrl/Alt/Win held needs system-key permission.",
+    @tool("type", "Click to focus. Type text with Enter and Tab. paced=true for apps ignoring Unicode "
+          "or to avoid granted clipboard paste outside Windows. Ctrl/Alt/Win held needs system-key permission.",
           {"type": "object", "properties": {"text": {"type": "string"}, "paced": {"type": "boolean"}},
            "required": ["text"]})
     async def type_text(args: dict) -> dict:

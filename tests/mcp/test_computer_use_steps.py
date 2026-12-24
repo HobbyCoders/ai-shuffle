@@ -57,6 +57,60 @@ def notes(result):
     return [json.loads(item["text"]) for item in result["content"] if item["type"] == "text"]
 
 
+async def test_overlay_is_not_evidence_of_a_reaction(desktop, monkeypatch):
+    monkeypatch.setattr("app.mcp.computer_use.overlay.capture_unreliable", True)
+    info = notes(await desktop.tools["key"]({"text": "a"}))[-1]
+    assert info["changed"] is info["settled"] is False
+
+
+async def test_window_closed_by_action_does_not_capture_full_display(desktop):
+    tools = desktop.tools
+    await tools["request_access"]({"apps": ["Notepad"], "reason": "test"})
+    await tools["focus_window"]({"window_id": 101, "view": False})
+    desktop.keyboard.press.side_effect = lambda key: desktop.windows.clear()
+    result = await tools["key"]({"text": "a"})
+    assert payload(result)["success"] and notes(result)[-1]["view_missing"]
+    assert not desktop.captures
+
+
+async def test_stop_during_first_reaction_wait_and_contention(desktop, monkeypatch):
+    import asyncio
+    import threading
+    from app.mcp.computer_use import access, safety
+    from fluid.tools.registry import StepView, current_step_view
+
+    entered, stop = threading.Event(), threading.Event()
+    step = StepView(interrupted=stop.is_set)
+    token = current_step_view.set(step)
+    try:
+        assert payload(await desktop.tools["key"]({"text": "a"}))["success"]
+    finally:
+        current_step_view.reset(token)
+
+    def wait(self, window, check, sleep, before):
+        entered.set()
+        for _ in range(40):
+            check()
+            sleep(.025)
+        pytest.fail("stop was ignored")
+
+    monkeypatch.setattr(scaling.DisplayManager, "wait_for_view", wait)
+    other = sdk.create_computer_use_server(enabled=True, session_id="other")
+    access.grant("other")
+    task = asyncio.create_task(step.capture())
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        result = await other["key"]({"text": "z"})
+        assert payload(result)["code"] == "DESKTOP_BUSY"
+    finally:
+        stop.set()
+        access.revoke("other")
+        view = await asyncio.wait_for(task, 2)
+    assert json.loads(view.text)["view_missing"] and not view.images
+    assert not safety.DESKTOP_LOCK.locked() and not desktop.captures
+    assert desktop.keyboard.press.call_count == 1
+
+
 async def test_action_view_stable_and_explicit_invalidation(desktop):
     t = desktop.tools
     await t["request_access"]({"apps": ["Notepad"], "reason": "test"})
@@ -234,7 +288,7 @@ async def test_actions_through_kernel_and_sdk_bridge(desktop, monkeypatch):
 
     from fluid.codemode.session import CodeModeSession
     from fluid.permissions.engine import PermissionEngine
-    from fluid.tools.registry import ToolCtx, ToolRegistry
+    from fluid.tools.registry import StepView, ToolCtx, ToolRegistry, current_step_view
 
     from app.core.provider.fluid_tool_bridge import register_recorded_sdk_servers
 
@@ -246,14 +300,19 @@ async def test_actions_through_kernel_and_sdk_bridge(desktop, monkeypatch):
                            permissions=PermissionEngine("never_ask"),
                            _await_permission=AsyncMock(return_value=("allow", None, None)))
     session = CodeModeSession(registry)
+    step = StepView()
+    token = current_step_view.set(step)
     try:
         result = await session.run_python(sid="test", turn_id="t", loop=loop, input={
             "code": "from tools.key import key\nfor char in 'abcde': key(text=char)", "timeout": 10})
         assert not result.is_error, result.text
         assert desktop.keyboard.press.call_count == 5
-        assert len(desktop.captures) == len(result.images) == 1
-        assert "screenshot_id" in result.text and "settled" in result.text
+        assert not result.images and not desktop.captures
+        view = await step.capture()
+        assert len(desktop.captures) == len(view.images) == 1
+        assert "screenshot_id" in view.text and "settled" in view.text
     finally:
+        current_step_view.reset(token)
         await session.aclose()
 
 

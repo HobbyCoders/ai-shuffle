@@ -71,7 +71,7 @@ from typing import TYPE_CHECKING, Any
 from fluid.tools.hardening import defang_harness_markers, escape_harness_markers
 from fluid.tools.mcp import bridge_child
 from fluid.tools.mrtr import resolve_input_required, unresolved_notice
-from fluid.tools.registry import InputRequired, ToolCtx, ToolOutcome, ToolRegistry
+from fluid.tools.registry import InputRequired, ToolCtx, ToolOutcome, ToolRegistry, current_step_view
 
 if TYPE_CHECKING:
     from fluid.hooks.bus import HookBus
@@ -798,12 +798,18 @@ async def _answer(
         if not _permitted(tool_filter, name):
             return _refusal(f"tool not available in this session: {name}")
         tool_use_id = req.get("tool_use_id")
-        outcome = await _gate_call(
-            registry, ctx, name, args,
-            permissions=permissions, hooks=hooks, on_stop=on_stop,
-            tool_use_id=tool_use_id if isinstance(tool_use_id, str) and tool_use_id else None,
-            on_input_required=on_input_required,
-        )
+        # A server may start inside a native dispatch, but its caller is a
+        # separate CLI process. No request belongs to the starter's step.
+        token = current_step_view.set(None)
+        try:
+            outcome = await _gate_call(
+                registry, ctx, name, args,
+                permissions=permissions, hooks=hooks, on_stop=on_stop,
+                tool_use_id=tool_use_id if isinstance(tool_use_id, str) and tool_use_id else None,
+                on_input_required=on_input_required,
+            )
+        finally:
+            current_step_view.reset(token)
         # MRTR: the tool paused on input_required (an MCP server or a
         # builtin/in-proc tool) and no ``on_input_required`` resolved it. This
         # bridge is a request/response socket with no event bus and no user on

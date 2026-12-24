@@ -79,17 +79,22 @@ use, but OpenAI advises against two simultaneous tasks in the same app.
 
 ## Tool contract
 
-**Observations.** Each model step that sends input returns one final view of
-its pinned window or selected display. The host defers it until the last call
-in a native message or a standalone code cell. Explicit `screenshot` and `zoom`
+**Observations.** A native assistant message that sends input returns one final
+view of its pinned window or selected display, even across multiple code cells.
+The delegated Claude CLI requests each tool result separately. Each call waits
+for its own view, so use `computer_batch` for predictable actions to pay that
+cost once. Explicit `screenshot` and `zoom`
 still return their images. Set `view=false` on the last action or batch to opt
 out. No automatic capture runs while a key or button is held. A saved Deny on
 `screenshot` blocks automatic views too. A missing view (`view_missing`) does
 not undo successful input. Check the screen before retrying.
 
-The host compares thumbnails at 50 ms intervals, ignoring changes to at most
-1% of samples so a caret can blink. It waits for 100 ms of quiet or stops
-sampling at one second (`settled=false`). Stop interrupts the wait. If the
+The host samples just before input, then every 50 ms, ignoring changes to at
+most 1% of samples so a caret can blink. It allows 600 ms for a first visible
+reaction. If none appears, `changed=false` and `settled=false`: observe again,
+not a second click. A reaction needs 100 ms of quiet to count as settled. After
+one second the host stops sampling even if the screen is still changing
+(`settled=false`). Stop interrupts either wait. If the
 image matches the last one exactly, the result says `unchanged` instead of
 sending those pixels again. An automatic view keeps the same `screenshot_id`
 only while the display, crop, window and bounds still match. An explicit
@@ -161,12 +166,14 @@ Detected pointer takeover releases input rather than moving it back. Activity
 recording reuses per-action display geometry, not a new capture instance per step.
 `scroll` also accepts `text` modifiers, for example Ctrl+wheel zoom.
 
-`type` sends real Enter and Tab presses and never writes the clipboard. On
-Windows it sends Unicode via `SendInput` in chunks of up to 64 characters,
-checking Stop, permissions and foreground focus between chunks. A short send
+On Windows, `type` never writes the clipboard. It sends Unicode via `SendInput`
+in chunks of up to 64 characters. Enter and Tab end a chunk. Before the next
+chunk the tool checks Stop, permissions and foreground focus. A short send
 reports how much Windows accepted. Check what appeared before retrying. For
 apps that ignore Unicode events, use `paced=true` to type one character at a
-time. This is the default on other platforms.
+time. Linux and macOS use paced typing by default, but can paste a single line
+of 40 or more characters when clipboard writing is granted. This replaces the
+clipboard contents. Use `paced=true` to avoid that.
 
 Key chords accept `ctrl++`, `plus`, `minus`, `KP_Add`,
 `KP_Subtract`, and xdotool modifier names such as `Control_L` and `Super_L`.
@@ -250,11 +257,13 @@ step naming one returns `UNSUPPORTED_CAPABILITY`.
   session's `request_access` grant (by executable, file description, product
   name, or a trailing word, so 'Edge' matches 'Microsoft Edge').
 - `open_application` first focuses an open, granted window. Otherwise, if
-  exactly one AppsFolder display name matches the granted name under the
-  grant's normalization, Windows launches that shell item. The tool waits
-  for a visible window. With no unique match it uses Start search, waiting
-  up to two seconds for Start/Search focus before typing. Otherwise it
-  returns `FOCUS_BLOCKED` without typing the application name.
+  exactly one AppsFolder display name matches the full granted name, Windows
+  launches that shell item. Matching trims whitespace, normalizes Unicode to
+  NFC and ignores case, but keeps punctuation. The tool waits for the window
+  and checks that it took focus. If Windows refuses, it reports `FOCUS_BLOCKED`.
+  With no unique match it uses Start search, waiting up to two seconds for
+  Start/Search focus before typing the granted name. Windows ranks search
+  results itself and can open a different app. Verify the window before input.
 - `ui_tree`, `click_element` and `set_value` target controls by element; see
   the next section.
 - Windows of apps running as administrator cannot be focused or moved from a
