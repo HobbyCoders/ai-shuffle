@@ -1,0 +1,74 @@
+<!doctype html>
+<meta charset="utf-8"><title>BGPROBE web</title>
+<style>
+body { margin: 0; font: 13px sans-serif; background: #fff }
+body > * { position: absolute; box-sizing: border-box }
+#list { overflow: auto; border: 1px solid #888 }
+#menu { left: 340px; top: 140px; display: none }
+#src { background: khaki } #dst { background: lightblue }
+</style>
+<input id="a" aria-label="Field A" autocomplete="off">
+<input id="b" aria-label="Field B" autocomplete="off">
+<button id="button">Press</button>
+<label id="checklabel"><input id="check" type="checkbox">Tick</label>
+<div id="list" tabindex="0" role="list" aria-label="Rows"></div>
+<canvas id="canvas" width="300" height="250"></canvas>
+<div id="src" draggable="true">Drag me</div><div id="dst">Drop here</div>
+<div id="menu" role="menu"><button role="menuitem" id="item">Ctx item</button></div>
+<script>
+const $ = id => document.getElementById(id);
+const boxes = { a: [20, 20, 250, 26], b: [20, 60, 250, 26], button: [300, 20, 100, 30], checklabel: [300, 60, 100, 24],
+  list: [20, 100, 250, 150], canvas: [300, 100, 300, 250], src: [20, 270, 100, 40], dst: [150, 270, 120, 40] };
+for (const [id, [x, y, w, h]] of Object.entries(boxes))
+  Object.assign($(id).style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' });
+$('list').innerHTML = Array.from({ length: 100 }, (_, i) => `<div role="listitem">Row ${i}</div>`).join('');
+const S = { presses: 0, saves: 0, downs: 0, ups: 0, moves: 0, wheels: 0, rclicks: 0, picks: 0, ole_starts: 0,
+  ole_ends: 0, drops: 0, a_events: 0, frames: 0, ack: 0, color: 'c81e64' };
+let last = '';
+function save() {
+  S.a = $('a').value; S.b = $('b').value; S.tick = $('check').checked;
+  S.sel = $('a').selectionEnd - $('a').selectionStart; S.scroll = Math.round($('list').scrollTop);
+  S.visibility = document.visibilityState; S.focused = document.hasFocus(); S.active = document.activeElement.id;
+  S.dpr = devicePixelRatio;
+  S.client = Object.fromEntries(Object.keys(boxes).map(id => {
+    const r = $(id).getBoundingClientRect(); return [id, [r.left, r.top, r.right, r.bottom]]; }));
+  const text = JSON.stringify(S);
+  if (text === last) return;
+  last = text;
+  fetch('/state', { method: 'POST', body: text, keepalive: true });
+}
+function paint() { const c = $('canvas').getContext('2d'); c.fillStyle = '#' + S.color; c.fillRect(0, 0, 300, 250); }
+paint();
+const inc = k => { S[k]++; save(); };
+$('button').onclick = () => inc('presses');
+$('check').onchange = save;
+$('a').oninput = () => inc('a_events');
+$('b').oninput = save;
+document.addEventListener('selectionchange', save);
+document.addEventListener('visibilitychange', save);
+addEventListener('focus', save); addEventListener('blur', save);
+$('list').onscroll = save;
+const cv = $('canvas');
+cv.onpointerdown = e => { if (e.button) return; S.down_at = [e.offsetX, e.offsetY]; S.trusted = e.isTrusted; cv.setPointerCapture(e.pointerId); inc('downs'); };
+cv.onpointermove = e => { if (e.buttons & 1) inc('moves'); };
+cv.onpointerup = e => { if (e.button) return; S.up_at = [e.offsetX, e.offsetY]; inc('ups'); };
+cv.onwheel = () => inc('wheels');
+cv.oncontextmenu = e => { e.preventDefault(); $('menu').style.display = 'block'; inc('rclicks'); };
+$('item').onclick = () => { $('menu').style.display = 'none'; inc('picks'); };
+$('src').ondragstart = e => { e.dataTransfer.setData('text/plain', 'payload'); inc('ole_starts'); };
+$('src').ondragend = () => inc('ole_ends');
+$('dst').ondragover = e => e.preventDefault();
+$('dst').ondrop = e => { e.preventDefault(); inc('drops'); };
+addEventListener('keydown', e => { if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); inc('saves'); } });
+new EventSource('/events').onmessage = m => {
+  const [n, cmd, arg] = m.data.split('|');
+  S.ack = +n;
+  if (cmd === 'reset') { $('a').value = ''; $('b').value = ''; $('list').scrollTop = 0; }
+  if (cmd === 'closemenu') $('menu').style.display = 'none';
+  if (cmd === 'color') { S.color = arg; paint(); }
+  save();
+};
+$('a').focus();
+setInterval(save, 200);
+save();
+</script>
