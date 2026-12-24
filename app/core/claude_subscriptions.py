@@ -259,7 +259,8 @@ def holds(check: Optional[TurnCheck], target: Optional[str]) -> bool:
     about that folder that says otherwise, and only for a few seconds.
     """
     if (check is None or check.evidence is None or check.target != target
-            or check.home_id not in _candidate_homes() or _evidence(check.home_id) != check.evidence):
+            or check.home_id not in _candidate_homes() or _evidence(check.home_id) != check.evidence
+            or not _describes(check.evidence, check.home_id, check.status)):
         return False
     with _identity_lock:
         latest = _identity_cache.get(check.home_id)

@@ -1073,13 +1073,32 @@ def test_a_folder_the_cli_did_not_name_is_no_proof(turn, monkeypatch, tmp_path, 
         turn.launch(options)
 
 
+@pytest.mark.real_agent_gate
 def test_the_same_folder_under_another_name_is_proof(turn, monkeypatch, tmp_path):
+    from app.core.environment import ProviderTurnRefused
+
     alias = tmp_path / "alias"
     alias.symlink_to(turn.folder)
     ask = cs.probe_home
     monkeypatch.setattr(cs, "probe_home", lambda env, resolver=None: subs.replace(ask(env), reported_dir=str(alias)))
-    turn.launch(turn.build())
+    options = turn.build()
+    assert turn.gate(options) is None
+    turn.launch(options)
     assert turn.asked() == 1
+
+    # Only until that name leads to another sign-in folder.
+    options = turn.build()
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    alias.unlink()
+    alias.symlink_to(other)
+    turn.world.signed[str(turn.folder)] = "free@example.com"
+    _expire_gate()
+    assert turn.gate(options) == subs.SELECTION_UNAVAILABLE
+    # The launch on its own, as if the gate had not just heard otherwise.
+    subs._identity_cache[turn.account] = (subs.time.monotonic(), options.aih_claude_sign_in.status)
+    with pytest.raises(ProviderTurnRefused):
+        turn.launch(options)
 
 
 def test_a_replaced_program_is_asked_before_the_launch(turn, monkeypatch, tmp_path):
