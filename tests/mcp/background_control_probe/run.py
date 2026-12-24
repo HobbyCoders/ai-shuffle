@@ -932,6 +932,91 @@ def typing_effects(bench: Bench) -> None:
             f"fixed by a 1 px move {fixed}, scrolls {scrolled}")
 
 
+def freeze_rows(bench: Bench, uia: Uia) -> None:
+    """Which routes leave a page frozen when the person next opens it, and how
+    soon does a 1 px move repair it, also when the window is maximised?"""
+    app, top, u = bench.app, bench.app.hwnd, n.user32
+    R = app.rects()
+    pt = {k: mid(v) for k, v in R.items()}
+    lp = n.lparam(*n.to_client(top, pt["button"]))
+    x, y = n.rect(top)[:2]
+    screen, small = (u.GetSystemMetrics(0), u.GetSystemMetrics(1)), n.rect(bench.cover.hwnd)[2:]
+
+    def pattern(key, prop, pid, iface, call):
+        call(uia.pattern(uia.at(top, pt[key], prop), pid, iface))
+
+    def post():
+        n.post(top, n.WM_MOUSEMOVE, 0, lp)
+        n.post(top, n.WM_LBUTTONDOWN, 1, lp)
+        n.post(top, n.WM_LBUTTONUP, 0, lp)
+
+    def nudge():
+        a, b, *_ = n.rect(top)
+        for dx in (1, 0):
+            u.SetWindowPos(top, 0, a + dx, b, 0, 0, 0x1 | 0x4 | 0x10)
+            time.sleep(0.02)
+
+    def visible():
+        return app.state().get("visibility") == "visible"
+    for name, act, repair, big in (
+            ("uia Invoke", lambda: pattern("button", 30031, 10000, "IUIAutomationInvokePattern",
+                                           lambda q: q.Invoke()), None, False),
+            ("uia SetValue", lambda: pattern("a", 30043, 10002, "IUIAutomationValuePattern",
+                                             lambda q: q.SetValue("x")), None, False),
+            ("uia Scroll", lambda: pattern("list", 30034, 10004, "IUIAutomationScrollPattern",
+                                           lambda q: q.Scroll(2, 3)), None, False),
+            ("posted click", post, None, False),
+            ("posted click, repaired at once", post, 0.0, False),
+            ("posted click, repaired after 50 ms", post, 0.05, False),
+            ("posted click, repaired after 200 ms", post, 0.2, False),
+            ("maximised: nothing", lambda: None, None, True),
+            ("maximised: uia Invoke", lambda: pattern("button", 30031, 10000, "IUIAutomationInvokePattern",
+                                                      lambda q: q.Invoke()), None, True),
+            ("maximised: posted click", post, None, True),
+            ("maximised: posted click, repaired after 50 ms", post, 0.05, True)):
+        if big:
+            n.force_foreground(top)
+            u.ShowWindow(top, 3)
+            time.sleep(0.5)
+            u.SetWindowPos(bench.cover.hwnd, 0, 0, 0, *screen, 0x4 | 0x10)
+            pt["button"] = tuple(n.rect(top)[i] + (pt0 - (x, y)[i]) for i, pt0 in enumerate(mid(R["button"])))
+        bench.cover_up()
+        app.cmd("reset")
+        hid, _ = wait(lambda: app.state().get("visibility") == "hidden", 3)
+        bench.cover.cmd("lock")
+        s0 = app.state()
+        try:
+            act()
+            err = ""
+        except Exception as exc:  # noqa: BLE001
+            err = f" ERROR {exc!r}"[:90]
+        time.sleep(0.5)
+        s1 = app.state()
+        did = s1["presses"] > s0["presses"] or s1["a"] == "x" or s1["scroll"] > s0["scroll"]
+        home, kept = n.rect(top), n.fg() == bench.cover.hwnd
+        t0 = time.perf_counter()
+        n.force_foreground(top)
+        if repair is not None:
+            time.sleep(repair)
+            nudge()
+        seen, _ = wait(visible, 3)
+        ms = (time.perf_counter() - t0) * 1000
+        log(f"freeze check [{name}]: slept before {hid}, acted {did}{err}, foreground kept {kept}, page thought "
+            f"it had focus {s1.get('focused')} | brought to front: page awake {seen} after {ms:.0f} ms, "
+            f"window unmoved {n.rect(top) == home}, still maximised {bool(u.IsZoomed(top)) if big else '-'}")
+        if not seen:
+            nudge()
+            ok, _ = wait(visible, 2)
+            log(f"  later 1 px move repaired it: {ok}")
+        if big:
+            u.ShowWindow(top, 9)
+            time.sleep(0.4)
+            u.SetWindowPos(bench.cover.hwnd, 0, 0, 0, *small, 0x4 | 0x10)
+            pt["button"] = mid(R["button"])
+    u.SetWindowPos(top, 0, x, y, 0, 0, 0x1 | 0x4 | 0x10)
+    bench.cover_up()
+
+
 def awake_rows(bench: Bench) -> None:
     """The browser cells that failed while the page was asleep, with it awake."""
     app, cell, top = bench.app, bench.cell, bench.app.hwnd
@@ -1343,6 +1428,7 @@ def app_probe(kind: str, work: Path) -> None:
             parts.insert(1, lambda: reveal_rows(bench))
             parts.insert(2, lambda: after_effects(bench))
             parts.insert(3, lambda: typing_effects(bench))
+            parts.insert(4, lambda: freeze_rows(bench, uia))
             parts.append(lambda: awake_rows(bench))
         for part in parts:
             try:
