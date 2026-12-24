@@ -217,6 +217,16 @@ The boundary belongs to the agent's model call. A transcript-only turn (`voice-`
 and `brief-` turn ids) can land in the middle of that call: it never moves the
 boundary, and a discard or a connection-drop fold leaves its messages in place.
 
+A turn that runs again because the app process running it died uses the same
+fold. Right before its new `turn.started`, `TurnRecorder.start` records an error
+`tool.result` for every tool call the dead run left open (the call may have run,
+so its card stays, and the result is the boundary), then a `provider_retry` note
+with `"cause": "connection_dropped"` and `"app_stopped": true`. On the server,
+`discards_attempt` and `surviving_events` in `app/db/session_questions.py` are the
+one rule for all three cases: a reader that joins a turn's text uses them. After
+`app_stopped` the whole run is made again, so `surviving_events` leaves out all
+that run wrote; the chat keeps what it finished before the last tool result.
+
 ## 4. `guardrail_blocked`: the outcome (persisted)
 
 Every block that reached a decision leaves one persisted note, whether the

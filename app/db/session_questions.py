@@ -62,7 +62,58 @@ _CLOSE_TEXT = {
 
 
 # System notes that end a model attempt (the reducer's markAttemptBoundary).
-_ATTEMPT_NOTES = ("provider_retry", "attempt_discarded")
+ATTEMPT_NOTES = ("provider_retry", "attempt_discarded")
+
+
+def discards_attempt(kind, payload) -> bool:
+    """Whether this event takes back what the model wrote since its attempt began.
+
+    The one test for it on the server, matching the reducer's foldDroppedAttempt:
+    the provider dropped the connection or the app process died (both a
+    connection_dropped retry note), or a safety check declined the call.
+    """
+    if kind != "system.note":
+        return False
+    subtype = (payload or {}).get("subtype")
+    return subtype == "attempt_discarded" or (
+        subtype == "provider_retry" and (payload.get("data") or {}).get("cause") == "connection_dropped")
+
+
+_ATTEMPT_TEXT = ("assistant.text_delta", "assistant.thinking_delta", "message.assistant")
+
+
+def surviving_events(events) -> list:
+    """``events`` (a chat's or a turn's, oldest first) without the text of
+    discarded attempts, for a reader that puts a reply together from them.
+
+    After the app stopped, the whole run is made again, so all it wrote goes, not
+    just its last attempt. The chat itself still shows the finished part."""
+    kept = []
+    run = start = 0  # Where the current run and attempt begin in ``kept``.
+    for event in events:
+        kind, payload = event.get("event_type"), event.get("payload") or {}
+        if not is_transcript_only_turn(event.get("turn_id")):
+            if discards_attempt(kind, payload):
+                if (payload.get("data") or {}).get("app_stopped"):
+                    start = run
+                kept[start:] = [
+                    e for e in kept[start:]
+                    if e.get("event_type") not in _ATTEMPT_TEXT or is_transcript_only_turn(e.get("turn_id"))
+                ]
+            if starts_attempt(kind, payload):
+                start = len(kept)
+            if kind == "turn.started":
+                run = len(kept)
+        kept.append(event)
+    return kept
+
+
+def starts_attempt(kind, payload) -> bool:
+    """Whether a new model attempt starts after this event (markAttemptBoundary)."""
+    if kind == "message.user":
+        return not payload.get("not_sent")
+    return kind in ("turn.started", "tool.result") or (
+        kind == "system.note" and payload.get("subtype") in ATTEMPT_NOTES)
 
 
 def is_transcript_only_turn(turn_id) -> bool:
@@ -110,11 +161,7 @@ def _attempt_start(cursor, session_id, retry_seq):
     for seq, kind, payload, turn_id in _tail(cursor, session_id):
         if seq >= retry_seq or is_transcript_only_turn(turn_id):
             continue
-        if kind == "message.user" and payload.get("not_sent"):
-            continue
-        if kind in ("turn.started", "message.user", "tool.result") or (
-            kind == "system.note" and payload.get("subtype") in _ATTEMPT_NOTES
-        ):
+        if starts_attempt(kind, payload):
             return seq
     return 0
 
@@ -186,11 +233,7 @@ def trailing_question_seq(cursor, session_id):
             continue
         if kind == "message.user" and is_user_message("user", payload):
             user_seq = seq if user_seq is None else user_seq
-        if kind == "system.note" and payload.get("subtype") == "provider_retry":
-            if (payload.get("data") or {}).get("cause") == "connection_dropped":
-                dropped_since = _attempt_start(cursor, session_id, seq)
-        if kind == "system.note" and payload.get("subtype") == "attempt_discarded":
-            # A declined call's output (a provider safety check) is gone too.
+        if discards_attempt(kind, payload):
             dropped_since = _attempt_start(cursor, session_id, seq)
         hidden = dropped_since is not None and seq > dropped_since and not is_transcript_only_turn(turn_id)
         if kind in ("tool.use", "tool.input_delta") and payload.get("name") in ("AskUser", "AskUserQuestion"):

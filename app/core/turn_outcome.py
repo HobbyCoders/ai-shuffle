@@ -22,6 +22,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List
 
+from app.db.session_questions import surviving_events
+
 logger = logging.getLogger(__name__)
 
 
@@ -170,7 +172,7 @@ def extract_final_assistant_text(session_id: str, turn_id: str | None = None) ->
         return ""
 
     parts: List[str] = []
-    for ev in events:
+    for ev in surviving_events(events):
         if ev.get("turn_id") != target_turn_id:
             continue
         etype = ev.get("event_type")

@@ -48,6 +48,7 @@ from app.core.config import settings
 from app.db.base import after_commit, get_db, get_lease_db, parse_jsonb as _parse_json
 from app.db.compat import phs
 from app.db.query_recovery import RECOVERY_ERROR
+from app.db.session_questions import discards_attempt
 
 # Replays are derived history, never boundaries for another replay. This marker
 # predates unknown ended_at, so it also identifies older timestamped replays.
@@ -2027,12 +2028,14 @@ def _holds_unsent_owner_words(row: Optional[Dict[str, Any]]) -> bool:
     return source in ("user", "queue")
 
 
-def _already_in_transcript(cursor: Any, row: Dict[str, Any]) -> bool:
+def _already_in_transcript(cursor: Any, row: Dict[str, Any], *, own: bool = False) -> bool:
     """Whether a run of this row already recorded its message (crash recovery
     puts a started turn back in the queue with no other mark of that).
 
     A parked turn resumed by new input keeps its id, so the older prompt's event
     sits under the same turn: only the input's own receipt counts there.
+    ``own`` leaves out rows recorded under this turn for another message: one
+    steered into it, or one Stop kept as "Not sent".
     """
     sql = ("SELECT 1 FROM session_events WHERE session_id=%s AND turn_id=%s "
            "AND event_type='message.user'")
@@ -2041,8 +2044,62 @@ def _already_in_transcript(cursor: Any, row: Dict[str, Any]) -> bool:
     if accepted:
         sql += " AND payload->>'accepted_input_id'=%s"
         params.append(accepted)
+    if own:
+        sql += (" AND payload->>'queued_turn_id' IS NULL "
+                "AND COALESCE(CAST(payload->>'checkpoint_backed' AS TEXT), '') NOT IN ('false','0')")
     cursor.execute(sql + " LIMIT 1", params)
     return cursor.fetchone() is not None
+
+
+def earlier_run(row: Dict[str, Any]) -> tuple[bool, Optional[List[str]]]:
+    """What the log holds of an earlier run of a turn that is about to start:
+    ``(message recorded, tool calls it left open)``.
+
+    The second is None unless that run was cut short: its ``turn.started`` has no
+    end after it, so its process died. That is read apart from who recorded the
+    message, which may not have been the turn itself (a voice handoff, a steer
+    put back in the queue). A worker started before the crash is not an open
+    call: its own card follows it. Nor is a call of an attempt the log took back:
+    it never ran, and the page dropped its card. Nor was anything cut short when a
+    parked turn resumes with an input not in the log: the ``turn.parked`` before it
+    is best effort, so it can be missing. A message recorded before its own run (a
+    voice handoff, a steer put back) never shows there, so a crash of such a
+    resumed turn goes unseen: joined texts, rather than a finished answer lost.
+    """
+    key = (row["session_id"], row["id"])
+    payload = row.get("payload") or {}
+    with get_db() as conn:
+        cursor = conn.cursor()
+        recorded = _already_in_transcript(cursor, row, own=True)
+        if payload.get("accepted_input_id") and not recorded:
+            return False, None
+        cursor.execute(
+            "SELECT seq, event_type FROM session_events WHERE session_id=%s AND turn_id=%s "
+            "AND event_type IN ('turn.started','turn.parked','turn.completed','turn.aborted') "
+            "ORDER BY seq DESC LIMIT 1", key,
+        )
+        last = cursor.fetchone()
+        if last is None or last["event_type"] != "turn.started":
+            return recorded, None
+        cursor.execute(
+            "SELECT event_type, payload->>'tool_use_id' AS tool_id, payload->>'task_id' AS task_id, "
+            "CASE WHEN event_type='system.note' THEN payload END AS note "
+            "FROM session_events WHERE session_id=%s AND turn_id=%s AND seq > %s "
+            "AND event_type IN ('tool.use','tool.result','subagent.started','system.note') ORDER BY seq",
+            (*key, last["seq"]),
+        )
+        calls: Dict[str, None] = {}
+        closed = set()
+        for event in cursor.fetchall():
+            if event["event_type"] == "tool.use":
+                calls[event["tool_id"]] = None
+            elif event["event_type"] == "system.note":
+                if discards_attempt("system.note", _parse_json(event["note"])):
+                    # Only this attempt's calls can be open: an earlier one's all returned.
+                    calls.clear()
+            else:
+                closed.add(event["task_id"] or event["tool_id"])
+        return recorded, [call for call in calls if call and call not in closed]
 
 
 # The queue chips an owner sends (the queue view's sources).

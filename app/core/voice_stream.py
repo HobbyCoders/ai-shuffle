@@ -257,6 +257,7 @@ def live_greeting_event(content: str) -> dict:
 def _turn_reply(session_id: str, turn_id: str) -> str:
     """Read only this handoff's public answer, never another turn or reasoning."""
     from app.db import session_events
+    from app.db.session_questions import discards_attempt
     seq = 0
     parts = []
     while True:
@@ -269,7 +270,7 @@ def _turn_reply(session_id: str, turn_id: str) -> str:
                 continue
             payload = event.get("payload") or {}
             kind = event.get("event_type")
-            if kind == "tool.result":
+            if kind == "tool.result" or discards_attempt(kind, payload):
                 parts = []
             elif kind == "assistant.text_delta":
                 parts.append(payload.get("text") or "")

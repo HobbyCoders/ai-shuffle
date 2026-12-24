@@ -26,6 +26,7 @@
  */
 import { api, getErrorMessage, type Profile } from '$lib/api/client';
 import { randomUUID } from '$lib/utils/id';
+import { discardsAttempt } from '$lib/utils/provider-retry';
 import type { ModelProvider } from '$lib/api/model-providers';
 import { wsUrl } from '$lib/api/runtime';
 import { providerOfRow } from '$lib/components/settings/providers/providers-model';
@@ -211,6 +212,8 @@ export function startFirstAgentRun(options: StartOptions): FirstRunHandle {
 	let feed: Pick<SseFeed, 'stop'> | null = null;
 	let settled = false;
 	let sawDelta = false;
+	/** How much of the text was there when the current model attempt began. */
+	let attemptStart = 0;
 	let timeout: ReturnType<typeof setTimeout> | undefined;
 	let doneGrace: ReturnType<typeof setTimeout> | undefined;
 	let abortGrace: ReturnType<typeof setTimeout> | undefined;
@@ -269,6 +272,23 @@ export function startFirstAgentRun(options: StartOptions): FirstRunHandle {
 				}
 				break;
 			}
+			case 'turn.started':
+			case 'message.user':
+			case 'tool.result':
+				attemptStart = state.text.length;
+				break;
+			case 'system.note':
+				// The attempt is made again: what it wrote is not part of the reply.
+				// After the app stopped the whole run is, from its first word.
+				if (discardsAttempt(event)) {
+					if ((event.data as Record<string, unknown> | undefined)?.app_stopped) {
+						attemptStart = 0;
+						sawDelta = false;
+					}
+					state.text = state.text.slice(0, attemptStart);
+					publish();
+				}
+				break;
 			case 'turn.completed':
 				finish('done');
 				break;

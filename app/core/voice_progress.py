@@ -29,6 +29,7 @@ from collections import OrderedDict
 
 from app.db import session_events, background_tasks, turns
 from app.db.async_database import run_sync
+from app.db.session_questions import discards_attempt
 
 UPDATE_INTERVAL = 20.0
 MAX_NOTE_BYTES = 400
@@ -327,7 +328,7 @@ def streamed_text(session_id: str, turn_id: str, upto_seq: int) -> str:
                 text = (text + (payload.get("text") or ""))[:TEXT_MAX_CHARS]
             elif kind == "message.assistant" and payload.get("kind") in (None, "text"):
                 text = (payload.get("content") or "")[:TEXT_MAX_CHARS]
-            elif kind in ("tool.use", "tool.result"):
+            elif kind in ("tool.use", "tool.result") or discards_attempt(kind, payload):
                 text = ""
         if len(batch) < 500:
             break
@@ -680,7 +681,7 @@ class VoiceProgress:
                 self.latest_progress = text
                 if not self.fewer_updates:
                     self.progress_line = text
-        elif kind == "tool.result":
+        elif kind == "tool.result" or discards_attempt(kind, p):
             self.text.pop(tid, None)
         elif kind in {"turn.completed", "turn.aborted"}:
             self.turn_ends += 1

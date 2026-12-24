@@ -597,6 +597,32 @@ function foldDroppedAttempt(state) {
     superseded: { text: text2.join("\n\n"), tools }
   };
 }
+function closeCrashedRun(state, event, seq, createdAt) {
+  const own2 = (m) => m.type === "tool_use" && !isTranscriptOnlyTurn(m.turnId);
+  const sent = (m) => own2(m) && !isAbandonedToolCard(m);
+  const since = state.attemptStartSeq ?? 0;
+  const ran = state.messages.some((m) => sent(m) && (state.messageOriginSeq.get(m.id) ?? 0) > since);
+  const { state: folded, superseded } = ran ? { state, superseded: null } : foldDroppedAttempt(state);
+  let next = closeOpen(folded);
+  if (next.messages.some((m) => own2(m) && m.toolStatus === "running")) {
+    next = {
+      ...next,
+      messages: next.messages.map(
+        (m) => own2(m) && m.toolStatus === "running" ? { ...m, streaming: false, toolStatus: "error" } : m
+      )
+    };
+  }
+  if (!superseded || !(superseded.text || superseded.tools.length)) return next;
+  return appendMessage(next, {
+    id: event.id,
+    role: "system",
+    type: "system",
+    content: "",
+    systemSubtype: "provider_retry",
+    systemData: { cause: "connection_dropped", settled: true, superseded },
+    timestamp: createdAt || void 0
+  }, seq);
+}
 function mergeSuperseded(earlier, later) {
   const prev = earlier;
   if (!prev) return later;
@@ -1023,6 +1049,10 @@ function reduceInternal(state, event, observe) {
   switch (event.type) {
     // ── Turn lifecycle ──────────────────────────────────────────────
     case "turn.started": {
+      const startedAgain = !!turnId && state.liveTurnId === turnId && !state.parked;
+      const crashRetry = startedAgain && !event.continued;
+      if (crashRetry) state = closeCrashedRun(state, event, seq, createdAt);
+      else if (startedAgain) state = closeOpen(state);
       const arming = (d) => !!d?.exhausted && !d.recovered && !d.superseded && !d.resuming;
       let messages = state.messages;
       let mayHaveLiveRetry = state.mayHaveLiveRetry;
@@ -1039,6 +1069,7 @@ function reduceInternal(state, event, observe) {
         messages,
         mayHaveLiveRetry,
         attemptStartSeq: seq,
+        turnPrompt: crashRetry && state.turnPrompt ? { ...state.turnPrompt, retried: true } : void 0,
         runPrices: void 0,
         pendingAgentWake: (event.source === "agent_message" || event.source === "promotion") && !sessionActive,
         isStreaming: true,
@@ -1268,6 +1299,12 @@ function reduceInternal(state, event, observe) {
       };
     // ── User message (+ optimistic reconcile) ───────────────────────
     case "message.user": {
+      if (turnId && turnId === state.liveTurnId && event.checkpoint_backed !== false && !event.queued_turn_id) {
+        const prompt = str(event.content);
+        const copy = state.turnPrompt?.retried && state.turnPrompt.content === prompt;
+        state = { ...state, turnPrompt: { content: prompt, retried: false } };
+        if (copy) return markAttemptBoundary(state, seq);
+      }
       const startsAgentTurn = state.pendingAgentWake && !event.not_sent;
       if (startsAgentTurn) state = { ...state, pendingAgentWake: false };
       if (!syntheticTranscript && !event.not_sent) state = markAttemptBoundary(state, seq);
@@ -1328,7 +1365,6 @@ function reduceInternal(state, event, observe) {
       }
       const stamp = stampTs(event, createdAt);
       const senderProfileId = str(event.profile_id) || (idx >= 0 ? state.messages[idx].profileId : "") || state.liveTurnProfileId || "";
-      const turnId2 = str(event.turn_id);
       const uploadPaths = Array.isArray(event.upload_paths) && event.upload_paths.length > 0 && event.upload_paths.every((path) => typeof path === "string" && path.length > 0) ? event.upload_paths : null;
       const userMsg = (id) => ({
         id,
@@ -1336,7 +1372,7 @@ function reduceInternal(state, event, observe) {
         type: "text",
         content,
         timestamp: stamp || void 0,
-        ...turnId2 ? { turnId: turnId2 } : {},
+        ...turnId ? { turnId } : {},
         ...startsAgentTurn || event.not_sent || uploadPaths ? { metadata: {
           ...startsAgentTurn ? { agent_wake: true } : {},
           ...uploadPaths ? {
@@ -2458,7 +2494,7 @@ function materializeProjection(body, records, epoch, runtime) {
 }
 
 // scripts/transcript-reducer-node.ts
-var REDUCER_FINGERPRINT = "859118e0f91bd8c918b3def959151a215d44c355e65a8d1cd2173111b6c6f7f4";
+var REDUCER_FINGERPRINT = "06d3009dacbb1252c38c89ce8d25271b446bd8fcb722cb055aac5c9bb6ed7386";
 var RPC_VERSION = 1;
 var MAX_PACKET_BYTES = 24 * 1024 * 1024;
 function dispatch(method, params) {

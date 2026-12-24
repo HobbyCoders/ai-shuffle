@@ -67,6 +67,8 @@ _LOCK_RETRY_DELAYS_SECONDS = session_events_db.LOCK_RETRY_DELAYS_SECONDS
 # after this long with nothing appended at all. A turn that streams content
 # therefore records one, and a silent reasoning stream one per window.
 PROVIDER_ALIVE_MIN_GAP_SECONDS = 15.0
+#: The result of a tool call that was open when the app process died.
+_CUT_SHORT_RESULT = "Interrupted: the app stopped before this call returned. It may have run."
 RESULT_TRUNCATE_CHARS = 65536  # tool.result content / subagent result previews
 RUN_LEASE_TTL_SECONDS = 60
 RUN_LEASE_RENEW_SECONDS = 20
@@ -861,6 +863,7 @@ class TurnRecorder:
         source: str | None = None,
         owner_receipt: Dict[str, Any] | None = None,
         continued: bool = False,
+        cut_short: list[str] | None = None,
         accepted_input_id: str | None = None,
         upload_paths: list[str] | None = None,
         agent_content: str | None = None,
@@ -869,6 +872,10 @@ class TurnRecorder:
 
         A parked continuation re-arms streaming with the SAME turn id and a
         ``continued`` marker. It does not open a new logical transcript turn.
+        ``cut_short`` is given when the app process running this turn died: the
+        tool calls it left open. They are closed first (one may have run, so its
+        card stays), then the reply it was writing is taken back with the note a
+        dropped connection leaves, which every reader of the log knows.
 
         ``record_user=False`` appends only ``turn.started`` — a resumed turn
         re-runs from the head node and adds no new user message. ``source``
@@ -883,10 +890,16 @@ class TurnRecorder:
             started: Dict[str, Any] = {"profile_id": profile_id}
             if source is not None:
                 started["source"] = source
-            events = [self._event(
+            events = [] if cut_short is None else [
+                *(self._event(contract.ToolResult, tool_use_id=call, is_error=True,
+                              content_preview=_CUT_SHORT_RESULT) for call in cut_short),
+                self._event(contract.SystemNote, subtype="provider_retry", data={
+                    "cause": "connection_dropped", "settled": True, "app_stopped": True}),
+            ]
+            events.append(self._event(
                 contract.TurnStarted, **started,
                 extra_payload={"continued": True} if continued else None,
-            )]
+            ))
             if record_user:
                 events.append(self._event(
                     contract.MessageUser,

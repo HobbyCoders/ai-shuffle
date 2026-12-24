@@ -43,6 +43,7 @@ from app.core import api_user_scope, artifact_access
 from app.db import session_recall
 from app.db.async_database import run_maintenance, run_sync, run_event_write
 from app.db.base import get_db, get_turn_db, get_event_db
+from app.db.session_questions import ATTEMPT_NOTES, discards_attempt
 from app.db.sql_timeouts import transcript_decode_timeouts
 
 # Same Postgres-illegal code-point scrub the Claude session store applies at its
@@ -765,6 +766,10 @@ def _roots_for(cur, session_ids: List[str]) -> Dict[str, str]:
 
 _EVENT_TEXT_TYPES = ("message.user", "message.assistant", "assistant.text_delta")
 _EVENT_VIEW_TYPES = _EVENT_TEXT_TYPES + ("tool.use", "tool.result")
+# Rows that hold no words but end a message in ``_fold_events``: a new run, and a
+# note that takes back what the model was writing.
+_EVENT_BREAK_SQL = ("(event_type = 'turn.started' OR (event_type = 'system.note' "
+                    f"AND payload->>'subtype' IN {ATTEMPT_NOTES}))")
 _WORKER_ID_CHARS = 12
 
 
@@ -833,6 +838,10 @@ def _fold_events(rows: List[Dict[str, Any]]) -> List[RecallMessage]:
             text = strip_harness_reminders(str(payload.get("content") or ""))
             out.append(RecallMessage(role="user", text=text, ts=ts))
             open_msg, last_delta = None, False
+        elif etype == "turn.started" or discards_attempt(etype, payload):
+            # What a cut-short attempt wrote stays findable, as the chat still shows
+            # it, but as its own message: never joined to the next one's.
+            open_msg, last_delta = None, False
         elif etype in ("assistant.text_delta", "message.assistant"):
             delta = etype == "assistant.text_delta"
             if not delta and payload.get("kind", "text") != "text":
@@ -878,7 +887,7 @@ def _fold_events(rows: List[Dict[str, Any]]) -> List[RecallMessage]:
 def _event_recall_rows(cur, app_id: str, types=_EVENT_VIEW_TYPES) -> List[RecallMessage]:
     cur.execute(
         "SELECT event_type, payload, created_at FROM session_events "
-        f"WHERE session_id = %s AND event_type IN ({_in(list(types))}) ORDER BY seq",
+        f"WHERE session_id = %s AND (event_type IN ({_in(list(types))}) OR {_EVENT_BREAK_SQL}) ORDER BY seq",
         [app_id, *types],
     )
     return _fold_events([dict(r) for r in cur.fetchall()])
@@ -892,9 +901,9 @@ def _event_preview_sync(cur, app_id: str) -> tuple:
     """
     cur.execute(
         "SELECT event_type, created_at, CASE WHEN event_type IN "
-        f"({_in(list(_EVENT_TEXT_TYPES))}) THEN payload ELSE NULL END AS payload "
+        f"({_in(list(_EVENT_TEXT_TYPES))}, 'system.note') THEN payload ELSE NULL END AS payload "
         "FROM session_events "
-        f"WHERE session_id = %s AND event_type IN ({_in(list(_EVENT_VIEW_TYPES))}) "
+        f"WHERE session_id = %s AND (event_type IN ({_in(list(_EVENT_VIEW_TYPES))}) OR {_EVENT_BREAK_SQL}) "
         "ORDER BY seq",
         [*_EVENT_TEXT_TYPES, app_id, *_EVENT_VIEW_TYPES],
     )
@@ -1175,16 +1184,21 @@ def _indexed_event_candidates(conn, cur, me: str, excluded: List[str],
     # what the fold reads, so a whole session folds without touching
     # session_events or decoding JSON. Plain tuples: these are the bulk of a
     # broad search's rows. Only a user message asks session_events anything:
-    # the projection has no "Not sent" mark, and that is no one's history.
+    # the projection has no "Not sent" mark, and that is no one's history. Where
+    # a run starts comes from the small lifecycle index, so a reply cut short by a
+    # crash is not joined to the retry's; notes have no index and are left out.
     tuples = conn.cursor(cursor_factory=psycopg2.extensions.cursor)
     tuples.execute(
-        "SELECT r.session_id, r.event_type, r.raw, r.stamp, r.ts FROM session_recall_text r "
+        "SELECT session_id, event_type, raw, stamp, ts FROM ("
+        "SELECT r.session_id, r.seq, r.event_type, r.raw, r.stamp, r.ts FROM session_recall_text r "
         f"WHERE r.source = %s AND r.part <= 0 AND r.session_id IN ({_in(ids)}) "
         "AND NOT (r.event_type = 'message.user' AND EXISTS ("
         "SELECT 1 FROM session_events e WHERE e.session_id = r.session_id AND e.seq = r.seq "
         "AND e.payload->>'not_sent' = 'true')) "
-        "ORDER BY r.session_id, r.seq",
-        [session_recall.EVENT, *ids],
+        "UNION ALL SELECT s.session_id, s.seq, s.event_type, NULL, NULL, NULL FROM session_events s "
+        f"WHERE s.event_type = 'turn.started' AND s.session_id IN ({_in(ids)})) f "
+        "ORDER BY session_id, seq",
+        [session_recall.EVENT, *ids, *ids],
     )
     events = [
         {"session_id": sid, "event_type": etype, "payload": _fold_payload(etype, raw, stamp), "created_at": ts}
@@ -1402,7 +1416,7 @@ def _run_search(
                     cur.execute(
                         "SELECT session_id, event_type, payload, created_at FROM session_events "
                         f"WHERE session_id IN ({_in([r['session_id'] for r in found])}) "
-                        f"AND event_type IN ({_in(types)}) ORDER BY session_id, seq",
+                        f"AND (event_type IN ({_in(types)}) OR {_EVENT_BREAK_SQL}) ORDER BY session_id, seq",
                         [r["session_id"] for r in found] + types,
                     )
                     events = [dict(r) for r in cur.fetchall()]

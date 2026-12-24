@@ -9,6 +9,20 @@ function isConnectionDropRetry(message: ChatMessage): boolean {
 }
 
 /**
+ * Whether a `system.note` event takes back what the model wrote since its
+ * attempt began: a dropped connection, an app that stopped mid-reply (both a
+ * `connection_dropped` retry note), or a call a safety check declined.
+ */
+export function discardsAttempt(event: Record<string, unknown>): boolean {
+	if (event.type !== 'system.note') return false;
+	const data = event.data as Record<string, unknown> | undefined;
+	return (
+		event.subtype === 'attempt_discarded' ||
+		(event.subtype === 'provider_retry' && data?.cause === 'connection_dropped')
+	);
+}
+
+/**
  * A reconnect after a dropped provider connection that is still under way:
  * the engine re-sent the request and no reply has arrived yet. Shown as a
  * short live row; once the reply arrives (or the turn ends) it is settled.
