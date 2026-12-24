@@ -659,7 +659,7 @@ def _agent_report_fields(task_id: str, record: Dict[str, Any]) -> Dict[str, Any]
     """
     fields: Dict[str, Any] = {"report_path": None}
     try:
-        from app.core.task_dispatch import SYNC_REPORT_HEAD_CHARS
+        from app.core.task_dispatch import report_glance
 
         path = record.get("reportPath") or record.get("report_path")
         chars = record.get("reportChars")
@@ -671,7 +671,7 @@ def _agent_report_fields(task_id: str, record: Dict[str, Any]) -> Dict[str, Any]
                 from pathlib import Path
 
                 text = Path(path).read_text(encoding="utf-8")
-                head = text[:SYNC_REPORT_HEAD_CHARS]
+                head = report_glance(text)
                 chars = len(text)
                 fields["report_path"] = str(path)
                 # A worker continued with SendMessage reports again; report_path
@@ -693,7 +693,7 @@ def _agent_report_fields(task_id: str, record: Dict[str, Any]) -> Dict[str, Any]
             if outcome.get("terminal_found") and not outcome.get("error"):
                 report, _ = pa.bound_report(pa.final_assistant_text(task_id))
                 if report:
-                    head = report[:SYNC_REPORT_HEAD_CHARS]
+                    head = report_glance(report)
                     chars = len(report)
         if head is None:
             return {}
@@ -704,13 +704,13 @@ def _agent_report_fields(task_id: str, record: Dict[str, Any]) -> Dict[str, Any]
             "report_head is the complete report; nothing further to read."
             if chars is not None and chars <= len(head)
             else (
-                f"report_head is the first {len(head)} of {chars} characters."
+                f"report_head is the start and end of a report of {chars} characters."
                 + (
-                    " The rest is at report_path — read it with "
-                    "Read(offset=..., limit=...) only if the head does not "
+                    " The middle is in the file at report_path — read it with "
+                    "Read(offset=..., limit=...) only if report_head does not "
                     "already answer your question."
                     if fields.get("report_path")
-                    else " The rest is in the worker session transcript."
+                    else " The middle is in the worker session transcript."
                 )
             )
         )
@@ -2701,9 +2701,9 @@ def create_builtin_tools_server(
     @tool(
         "TaskGet",
         "Get the details of ONE background task by task_id (agent task or Monitor shell command); "
-        "TaskList has the ids. A completed agent task returns report_head (the start of "
-        "the worker's report), report_chars and report_path (the full report: Read it only "
-        "if the head does not answer your question; null when no report file is readable). "
+        "TaskList has the ids. A completed agent task returns report_head (the start and end "
+        "of the worker's report), report_chars and report_path (the full report: Read it only "
+        "if report_head does not answer your question; null when no report file is readable). "
         "A shell task returns whether it is running, its exit code and the tail of its "
         "output. Completions wake this session on their own: inspect a task you were just "
         "woken about or one the user asked about, and never poll.\n"

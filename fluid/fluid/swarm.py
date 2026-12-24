@@ -105,16 +105,17 @@ class Launch:
 current_launch = contextvars.ContextVar("fluid_swarm_launch", default=None)
 
 
-def _head_and_tail(text, keep):
-    """``keep`` characters of ``text``, half from each end, around a marker."""
-    tail = keep // 2
+def _head_and_tail(text, keep, tail=None):
+    """``keep`` characters of ``text`` around a marker: the last ``tail`` (half
+    when not given) and the rest from the start."""
+    tail = keep // 2 if tail is None else tail
     return text[:keep - tail] + _OMITTED + (text[-tail:] if tail else "")
 
 
-def bound_result(text, limit=RESULT_LIMIT):
+def bound_result(text, limit=RESULT_LIMIT, *, tail=None):
     """``text`` within ``limit`` characters. A result can end in a correction
     or a verdict, so its end is kept as well as its start."""
-    return text if len(text) <= limit else _head_and_tail(text, limit - len(_OMITTED))
+    return text if len(text) <= limit else _head_and_tail(text, limit - len(_OMITTED), tail)
 
 
 def dependency_results(rows, dependencies):

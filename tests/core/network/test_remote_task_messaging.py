@@ -583,6 +583,29 @@ def test_a_message_steered_into_a_running_child_is_not_its_completion(workers, m
         assert "without a written report" not in parent_wake["prompt"]
 
 
+@pytest.mark.parametrize("written", [True, False])
+def test_a_long_report_reaches_the_caller_with_its_closing_correction(workers, monkeypatch, kicks, written):
+    from app.core import task_dispatch
+
+    a, b, _ = network(workers, monkeypatch)
+    child = started_child(a, b)
+    if not written:
+        monkeypatch.setattr(task_dispatch, "write_task_report", lambda *args: None)
+    report = "# Findings\n\n" + "detail " * 1_000 + "the end.\n\nCorrection: finding 3 was mine. MERGE."
+    deliver(a, child, text=report)
+    with b.active():
+        [wake] = wakes()
+    if written:
+        assert report not in wake["prompt"]
+        notice = wake["prompt"].split(" # Findings", 1)[1].split("\n\n[This is the start and end", 1)[0]
+        assert notice.endswith("the end.\n\nCorrection: finding 3 was mine. MERGE.")
+        assert len(" # Findings" + notice) - 1 == task_dispatch.SYNC_REPORT_HEAD_CHARS
+        assert f"a report of {len(report)} characters; the middle is in the file at" in wake["prompt"]
+    else:
+        # No file to point at: the notice is the only copy, whole and in order.
+        assert report in wake["prompt"] and "start and end" not in wake["prompt"]
+
+
 def test_a_report_not_sent_yet_is_replaced_by_the_newer_one(workers, monkeypatch, kicks):
     a, b, router = network(workers, monkeypatch)
     child = started_child(a, b)

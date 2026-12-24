@@ -157,7 +157,8 @@ def test_sync_report_lands_in_a_file_not_the_tool_result(agents):
     from pathlib import Path
 
     _mk_session(agents, "s-file-report", "root-agent")
-    body = "x" * (td.SYNC_REPORT_HEAD_CHARS + 5_000)
+    correction = "Correction: finding 3 was my own mistake. " + "y" * 440 + " MERGE."
+    body = "x" * (td.SYNC_REPORT_HEAD_CHARS + 5_000) + "\n\n" + correction
 
     async def fake_worker(**kwargs):
         return WorkerOutcome(ok=True, session_id="w-report", report=body)
@@ -170,14 +171,16 @@ def test_sync_report_lands_in_a_file_not_the_tool_result(agents):
     assert payload["ok"] is True
     assert "report" not in payload
     assert payload["report_chars"] == len(body)
-    assert payload["report_head"] == body[: td.SYNC_REPORT_HEAD_CHARS]
+    # The start gets most of the room; a closing block is kept whole.
+    assert payload["report_head"].startswith("x" * 1_400)
+    assert payload["report_head"].endswith("\n\n" + correction)
     assert len(payload["report_head"]) == td.SYNC_REPORT_HEAD_CHARS
     written = Path(payload["report_path"])
     assert written.read_text(encoding="utf-8") == body
     assert written.name == "w-report.md"
     assert written.parent.name == "task-reports"
     # The note is the contract the parent reads the file by.
-    assert "report_path" in payload["note"]
+    assert "start and end" in payload["note"] and "report_path" in payload["note"]
 
 
 def test_sync_report_file_failure_falls_back_to_inline(agents, monkeypatch):
