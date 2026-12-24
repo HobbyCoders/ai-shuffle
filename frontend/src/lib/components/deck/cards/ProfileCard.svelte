@@ -692,7 +692,10 @@
 			};
 			rememberSelection(data.id);
 		}
-		if (writtenSnapshot === formSnapshot()) lastPersisted = writtenSnapshot;
+		lastPersisted = writtenSnapshot;
+		// An edit undone while this save ran equals the old saved form, so the
+		// autosave effect let it pass: the server now holds the undone edit.
+		if (viewMode === 'form' && formSnapshot() !== writtenSnapshot && !saveTimer && !persistDirty) schedulePersist();
 	}
 
 	function schedulePersist() {
@@ -748,6 +751,9 @@
 		saveTimer = null;
 		persistDirty = false;
 		if (inFlightPromise) await inFlightPromise;
+		// The save that just finished may have queued a follow-up.
+		if (saveTimer) clearTimeout(saveTimer);
+		saveTimer = null;
 	}
 
 	$effect(() => {

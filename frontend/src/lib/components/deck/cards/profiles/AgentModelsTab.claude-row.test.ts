@@ -109,6 +109,7 @@ describe('one model for this agent', () => {
 	it('survives an empty pick in another choice', async () => {
 		const { saves } = live(single);
 		await fireEvent.click(choice(/per provider/));
+		expect(screen.getByText(/GPT 6\.1 Sol stays until then/)).toBeTruthy();
 		await pick('Claude', /Not offered/);
 		expect(saves).toEqual([]);
 	});

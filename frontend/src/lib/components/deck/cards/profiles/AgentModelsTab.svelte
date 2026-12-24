@@ -32,7 +32,7 @@
 	import InlineBanner from '$lib/components/settings/rows/InlineBanner.svelte';
 	import ModelPicker from '$lib/components/settings/ModelPicker.svelte';
 	import { ANY_PROVIDER_KEY, NATIVE_PROVIDER_KEY, VOICE_PROVIDER_KEY, subagentPickerValue } from '$lib/constants/models';
-	import { modelMode, type ModelMode } from './agentList';
+	import { modelMode, pinnedModel, type ModelMode } from './agentList';
 	import { onMount } from 'svelte';
 	import { providers as providersStore } from '$lib/stores/providers.svelte';
 	import { claudeInUse, claudeUsageRecorded } from '$lib/components/settings/providers/providers-model';
@@ -72,6 +72,13 @@
 	 */
 	let picked = $state<ModelMode | null>(null);
 	const mode = $derived(picked ?? stored);
+	/** What the agent runs on while the open choice still has no model. */
+	const meanwhile = $derived.by(() => {
+		if (mode === stored) return '';
+		if (stored === 'pinned') return 'Pick a model. The saved pins stay until then.';
+		if (stored === 'single') return `Pick a model. ${modelLabel(pinnedModel(providerModels))} stays until then.`;
+		return 'Pick a model. The default stays until then.';
+	});
 	/** Models set aside by changing the choice, so changing back restores them. */
 	let stash = $state<Partial<Record<ModelMode, Record<string, string>>>>({});
 
@@ -245,11 +252,11 @@
 						{:else if id === 'single'}
 							<span class="t">Use one model for this agent</span>
 							<span class="h">Whichever provider calls it.</span>
-							<span class="res">Other agents keep the default.</span>
+							<span class="res">{(on && meanwhile) || 'Other agents keep the default.'}</span>
 						{:else}
 							<span class="t">Pin a model per provider</span>
 							<span class="h">Advanced. Depends on the caller.</span>
-							<span class="res">Stays fixed until you change it.</span>
+							<span class="res">{(on && meanwhile) || 'Stays fixed until you change it.'}</span>
 						{/if}
 					</span>
 				</button>
