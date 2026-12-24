@@ -312,3 +312,70 @@ def test_unreadable_text_probe_keeps_the_json_plan(fake, text_out, text_code):
     fake(status_out=_MAX_JSON, text_out=text_out, text_code=text_code)
     status = _probe()
     assert status.plan == "max" and status.signed_in is True and status.error is None
+
+
+# ─── The version and plan runs are not repeated; the sign-in always is ───────
+
+_JSON, _TEXT = ["auth", "status", "--json"], ["auth", "status", "--text"]
+
+
+@pytest.fixture
+def repeat(fake, tmp_path):
+    """Probe one folder again and again; returns the CLI and what each probe launched."""
+    program = tmp_path / "claude"
+    program.write_text("one")
+    cli = fake(version="2.1.280 (Claude Code)", status_out=_MAX_JSON, text_out=_text("Claude Ultra account"))
+
+    def probe():
+        cli.calls.clear()
+        status = cs.probe_home({"CLAUDE_CONFIG_DIR": str(tmp_path / "login")}, resolver=lambda: str(program))
+        return status, list(cli.calls)
+    cli.program = program
+    first, calls = probe()
+    assert first.plan == "ultra" and calls == [["--version"], ["auth", "--help"], _JSON, _TEXT]
+    return cli, probe
+
+
+def test_a_repeated_probe_launches_the_cli_once_and_says_the_same(repeat):
+    _, probe = repeat
+    status, calls = probe()
+    assert calls == [_JSON]
+    assert (status.cli_version, status.plan, status.email, status.signed_in) == (
+        "2.1.280", "ultra", "me@example.com", True)
+
+
+def test_a_sign_in_change_is_seen_by_the_very_next_probe(repeat):
+    cli, probe = repeat
+    cli.status_out = _MAX_JSON.replace("me@example.com", "other@example.com")
+    cli.text_out = _text("Claude Max account")
+    status, calls = probe()
+    # Another account never inherits the previous one's plan name.
+    assert (status.email, status.plan) == ("other@example.com", "max") and calls == [_JSON, _TEXT]
+    cli.status_out, cli.status_code = json.dumps({"loggedIn": False, "authMethod": "none"}), 1
+    status, calls = probe()
+    assert (status.signed_in, status.email, status.plan) == (False, None, None) and calls == [_JSON]
+
+
+def test_a_cli_updated_in_place_is_asked_for_its_version_again(repeat):
+    cli, probe = repeat
+    cli.program.write_text("two")
+    cli.version = "2.1.281 (Claude Code)"
+    status, calls = probe()
+    assert status.cli_version == "2.1.281" and ["--version"] in calls
+
+
+@pytest.mark.parametrize("fresh", ["invalidate", "refresh", "age"])
+def test_the_plan_and_version_are_asked_again(repeat, monkeypatch, fresh):
+    cli, probe = repeat
+    if fresh == "invalidate":
+        cs.invalidate()
+    elif fresh == "refresh":
+        monkeypatch.setattr(cs, "probe", lambda resolver: cs.ClaudeCliStatus())
+        monkeypatch.setattr(cs, "_cached", None)
+        cs.get_status(force=True)
+    else:
+        now = cs.time.monotonic()
+        monkeypatch.setattr(cs.time, "monotonic", lambda: now + cs._DETAILS_MAX_AGE_SECONDS)
+    cli.text_out = _text("Claude Pro account")
+    status, calls = probe()
+    assert status.plan == "pro" and calls == [["--version"], _JSON, _TEXT]

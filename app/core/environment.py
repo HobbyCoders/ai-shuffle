@@ -357,7 +357,7 @@ class ClaudeCloudSetupError(ProviderConfigError):
 
 
 def inject_claude_code_auth(
-    env: Dict[str, str], provider_id: Optional[str] = None
+    env: Dict[str, str], provider_id: Optional[str] = None, *, sign_in: Any = None
 ) -> Dict[str, str]:
     """Wire the Claude Code credential of the ACTIVE auth mode into a spawn env.
 
@@ -395,6 +395,9 @@ def inject_claude_code_auth(
     In subscription mode the CLI runs in the local folder for the selected
     sign-in (``CLAUDE_CONFIG_DIR``, :mod:`app.core.claude_subscriptions`). An
     explicit selection with no matching local sign-in refuses the launch.
+    ``sign_in`` is the check this same turn made moments ago
+    (``claude_subscriptions.TurnCheck``): it stands in for asking the CLI again
+    only while the selection and the sign-in's files are unchanged.
 
     When ``provider_id`` is truthy the session targets a non-Anthropic model
     provider: ``apply_provider_env`` owns auth for those spawns (provider token
@@ -420,7 +423,7 @@ def inject_claude_code_auth(
             # Do not let a profile override the folder we verified.
             if target is not None:
                 claude_cli_home.bind_sign_in(
-                    env, claude_subscriptions.verified_home_env(target), overlay=True,
+                    env, claude_subscriptions.verified_home_env(target, check=sign_in), overlay=True,
                 )
             else:
                 env.update(claude_subscriptions.legacy_home_env())
