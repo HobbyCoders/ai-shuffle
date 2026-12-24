@@ -128,6 +128,16 @@ describe('opening a long chat', () => {
 		expect(feedController.isWindowed?.(SESSION)).toBe(true);
 	});
 
+	it('is opening only until its history has arrived, and only for that chat', async () => {
+		for (let i = 0; i < 6; i++) turn(`t${i}`);
+		tailFrom = log.find(e => e.turn_id === 't4')!.seq;
+		feedController.start(SESSION);
+		expect(feedController.isOpening?.(SESSION)).toBe(true);
+		expect(feedController.isOpening?.('another-chat')).toBe(false);
+		await settle(300);
+		expect(feedController.isOpening?.(SESSION)).toBe(false);
+	});
+
 	it('keeps the stored output total and only adds what is answered from here on', async () => {
 		await openLongChat();
 		expect(state.totalTokensOut).toBe(5000);

@@ -53,6 +53,16 @@ describe('bounded transcript range controller', () => {
 		expect(window.setItemCount(2400, { followTail: false })).toEqual({ start: 2180, end: 2300 });
 	});
 
+	it('keeps the same rows mounted when older turns arrive in front of them', () => {
+		const window = createTranscriptWindow({ cap: 30, step: 10 });
+		window.setItemCount(60);
+		window.extendOlder();
+		expect(window.visibleRange).toEqual({ start: 20, end: 50 });
+		expect(window.prepend(1000, 1060)).toEqual({ start: 1020, end: 1050 });
+		expect(window.setItemCount(1060)).toEqual({ start: 1020, end: 1050 });
+		expect(window.extendOlder()).toEqual({ start: 1010, end: 1040 });
+	});
+
 	it('freezes hidden appends and resumes once without disturbing historical readers', () => {
 		const window = createTranscriptWindow();
 		window.setItemCount(2000);

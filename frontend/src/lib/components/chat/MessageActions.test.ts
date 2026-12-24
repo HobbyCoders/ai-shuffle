@@ -157,6 +157,54 @@ describe('MessageActions rewind', () => {
 		expect(rewind).toHaveBeenCalledWith('s1', '', false, 'user', 1, '**Fix** the `build`');
 	});
 
+	describe('in a long chat that shows only its newest turns', () => {
+		// Three of five identical prompts are on screen, so counting them would
+		// name an earlier prompt: only the whole chat gives the right number.
+		const row = { ...base, messageContent: 'continue', userPromptOccurrence: null };
+		const setOlder = (olderHistory: 'available' | null) => { activeSession.current.olderHistory = olderHistory; };
+		beforeEach(() => {
+			activeSession.newChat();
+			activeSession.current.sessionId = 's1';
+			setOlder('available');
+		});
+		afterEach(() => activeSession.newChat());
+
+		it('loads the whole chat before it counts identical prompts', async () => {
+			rewind.mockResolvedValue({ success: true, chat_rewound: true });
+			let loaded!: () => void;
+			vi.spyOn(activeSession, 'loadFullHistory').mockReturnValue(new Promise<boolean>(resolve => { loaded = () => resolve(true); }));
+			const view = render(MessageActions, { ...row, onRewindComplete: vi.fn() });
+			await fireEvent.click(rewindButton()!);
+			await fireEvent.click(screen.getByRole('button', { name: 'Rewind' }));
+			expect(screen.getByRole('button', { name: 'Loading chat…' })).toBeTruthy();
+			expect(rewind).not.toHaveBeenCalled();
+
+			setOlder(null);
+			await view.rerender({ userPromptOccurrence: 4 });
+			loaded();
+			await waitFor(() => expect(rewind).toHaveBeenCalledWith('s1', '', false, 'user', 4, 'continue'));
+		});
+
+		it('rewinds nothing when the whole chat cannot be loaded', async () => {
+			vi.spyOn(activeSession, 'loadFullHistory').mockResolvedValue(false);
+			render(MessageActions, { ...row, userPromptOccurrence: 0, onRewindComplete: vi.fn() });
+			await fireEvent.click(rewindButton()!);
+			await fireEvent.click(screen.getByRole('button', { name: 'Rewind' }));
+			await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('nothing was rewound'));
+			expect(rewind).not.toHaveBeenCalled();
+		});
+
+		it('needs no older turns for a prompt with its own checkpoint id', async () => {
+			const load = vi.spyOn(activeSession, 'loadFullHistory');
+			rewind.mockResolvedValue({ success: true });
+			render(MessageActions, { ...row, messageUuid: 'u-9', onRewindComplete: vi.fn() });
+			await fireEvent.click(rewindButton()!);
+			await fireEvent.click(screen.getByRole('button', { name: 'Rewind' }));
+			await waitFor(() => expect(rewind).toHaveBeenCalledWith('s1', 'u-9', false, 'user'));
+			expect(load).not.toHaveBeenCalled();
+		});
+	});
+
 	it('notes a sent prompt before asking, so a reload before the answer still gets it back (#1083)', async () => {
 		let answer!: (value: unknown) => void;
 		rewind.mockReturnValue(new Promise(resolve => { answer = resolve; }));

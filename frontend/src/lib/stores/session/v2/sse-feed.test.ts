@@ -8,7 +8,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { createFrameParser, createSseFeed, type ParsedFrame } from './sse-feed';
+import { createFrameParser, createSseFeed, REVIVE_COALESCE_MS, type ParsedFrame } from './sse-feed';
 
 function frames(...chunks: string[]): ParsedFrame[] {
 	const p = createFrameParser();
@@ -207,6 +207,25 @@ describe('createSseFeed revive listeners', () => {
 		expect(urls).toHaveLength(2);
 		expect(urls[1]).toContain('from_seq=2');
 		feed.stop();
+	});
+
+	it('leaves a first request that is still on its way alone, then revives again', async () => {
+		vi.useFakeTimers();
+		const urls: string[] = [];
+		vi.stubGlobal('fetch', vi.fn((url: string) => { urls.push(url); return new Promise(() => {}); }));
+		const feed = createSseFeed('sess-1', { onEvent: () => {}, tail: true });
+		await tick();
+		feed.revive(); // the socket connects moments after the page opened the feed
+		await tick();
+		expect(urls).toHaveLength(1);
+		expect(urls[0]).toContain('from_seq=0&tail=1');
+
+		vi.advanceTimersByTime(REVIVE_COALESCE_MS + 1);
+		feed.revive(); // a request this old may be stuck
+		await tick();
+		expect(urls).toHaveLength(2);
+		feed.stop();
+		vi.useRealTimers();
 	});
 
 	it('removes all revive listeners after stop() (no reconnect on later dispatch)', async () => {
