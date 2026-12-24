@@ -53,17 +53,26 @@ async def test_notepad_speed_and_delivery(monkeypatch, capsys, method, caplog):
     assert not notepad()
     win = None
     try:
+        # Start from the desktop on the disposable runner. Its setup terminal
+        # can otherwise keep foreground ownership between measurements.
+        from pynput.keyboard import Controller, Key
+        keys = Controller()
+        with keys.pressed(Key.cmd):
+            keys.tap("m")
+        time.sleep(1)
         if method == "start_menu":
             # Let the disposable VM initialize its Start menu before timing.
-            from pynput.keyboard import Controller, Key
-            keys = Controller()
             keys.tap(Key.cmd)
             time.sleep(1)
             assert windows.start_search_focused()
-            keys.type("notepad")  # initialize the search host too, without launching
+            for letter in "notepad":  # initialize Search too, without launching
+                keys.tap(letter)
+                time.sleep(.1)
             time.sleep(3)
+            assert windows.start_search_focused()
             keys.tap(Key.esc)
             time.sleep(1)
+            assert not windows.start_search_focused()
             monkeypatch.setattr(windows, "launch_app", lambda *args: False)
         start = time.perf_counter()
         first, = await run("open_application", app="Notepad", view=False)
