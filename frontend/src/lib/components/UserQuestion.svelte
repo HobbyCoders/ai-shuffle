@@ -315,20 +315,28 @@
 	.touch .selection-hint, .touch .picker-hint { margin: -0.25rem 0 0.625rem; font-size: 0.75rem; }
 	.touch .choices label { flex-basis: 100%; gap: 0.625rem; min-height: 52px; padding: 0.625rem 0.875rem; font-size: 0.875rem; line-height: 1.35; background: var(--card); }
 	.touch .choices label:hover, .touch .choices label.selected { background: var(--muted); }
-	/* The app's theme, not the system's: an unlit dark radio is a white disc that reads as chosen. */
+	/* The app's theme, not the system's: the browser's light controls read as chosen on a dark card. */
 	.touch .choices input { width: 18px; height: 18px; margin-top: 1px; color-scheme: light; }
 	:global(.dark) .touch .choices input { color-scheme: dark; }
+	/* A radio is drawn here: hollow until picked, in every theme. */
+	.touch .choices input[type='radio'] { appearance: none; border: 1.5px solid var(--muted-foreground); border-radius: 50%; background: transparent; }
+	.touch .choices input[type='radio']:checked { border-color: var(--foreground); background: radial-gradient(circle, var(--foreground) 0 4.5px, transparent 5.25px); }
 	.touch .choices small { font-size: 0.75rem; }
 	.touch .answer-row { margin-top: 0.75rem; }
 	.touch .written-answer label { margin-bottom: 6px; font-size: 0.75rem; }
 	/* 16px: a smaller field makes iOS zoom the page on focus. */
-	.touch textarea { min-height: 44px; padding: 10px 12px; background: var(--card); font-size: 1rem; line-height: 1.35; }
+	.touch textarea { resize: none; min-height: 44px; padding: 10px 12px; background: var(--card); font-size: 1rem; line-height: 1.35; }
 	.touch-hint { margin: 0.5rem 2px 0; font-size: 0.75rem; line-height: 1.4; color: var(--muted-foreground); }
 	/* Pinned to the bottom of the dock's scroll box: Skip and Send stay in view
 	   with a long list of options or the keyboard up. */
-	.touch-actions { position: sticky; bottom: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.25rem 0.75rem; margin-top: 0.25rem; padding-top: 0.25rem; background: var(--q-surface, var(--card)); box-shadow: 0 1.5rem 0 var(--q-surface, var(--card)); }
+	.touch-actions { position: sticky; bottom: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.25rem 0.75rem; margin-top: 0.5rem; padding-top: 0; background: var(--q-surface, var(--card)); box-shadow: 0 1.5rem 0 var(--q-surface, var(--card)); }
+	/* What scrolls under the pinned row fades out, so a cut-off form reads as one that scrolls. */
+	.touch-actions::before { content: ''; position: absolute; inset: auto 0 100%; height: 10px; background: linear-gradient(transparent, var(--q-surface, var(--card))); pointer-events: none; }
+	/* Focus brings a field fully clear of the pinned row. */
+	.touch textarea, .touch .choices label, .touch .choices input { scroll-margin-block: 8px 72px; }
 	.touch .skip { gap: 6px; min-height: 44px; padding: 0 2px; font-size: 0.8125rem; }
 	.touch-actions .submit-btn { min-height: 44px; padding: 0 1rem; font-size: 0.875rem; }
+	.touch-actions .submit-btn:disabled { border-color: var(--border); background: var(--muted); color: var(--muted-foreground); opacity: 1; }
 	.touch .picker-actions { bottom: 0; margin-bottom: 0; padding-bottom: 0; }
 	/* A short phone: closer rows, so the written answer shows above the pinned buttons. */
 	@media (max-height: 720px) {

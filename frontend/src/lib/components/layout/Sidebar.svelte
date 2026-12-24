@@ -1796,7 +1796,7 @@
 			{#if !collapsedGroups.active}
 				{#if activeRows.length === 0}
 					{#if $sessionListStatus === 'ready'}
-						<p class="empty">{settledLaneShown ? 'Nothing active. Swipe a settled session left to bring it back.' : emptyLabel}</p>
+						<p class="empty">{settledLaneShown ? `Nothing active. Swipe a settled ${phone ? 'chat' : 'session'} left to bring it back.` : emptyLabel}</p>
 					{:else if $sessionListStatus === 'failed'}
 						<!-- No list has arrived yet, so "No chats yet" would be a guess. -->
 						<!-- Stays mounted through a retry so the button keeps keyboard focus;
@@ -1850,7 +1850,7 @@
 					     between "Load older", "Show N more" and "Show fewer" mid-load. -->
 					<button class="shelf" disabled aria-busy="true">
 						<Loader2 class="shelf-spin" size={14} strokeWidth={2} />
-						Loading older sessions…
+						Loading older {phone ? 'chats' : 'sessions'}…
 					</button>
 				{:else if hiddenSettled > 0}
 					<button class="shelf" onclick={() => (settledLimit += SHOW_MORE_STEP)}>
@@ -1863,7 +1863,7 @@
 					     on demand instead of paging through the whole history up front.
 					     `has_more` already excludes archived chats (server-side). -->
 					<button class="shelf" onclick={loadMoreSessions}>
-						Load older sessions
+						Load older {phone ? 'chats' : 'sessions'}
 						<ChevronDown size={14} strokeWidth={2} />
 					</button>
 				{:else if fullyExpanded}

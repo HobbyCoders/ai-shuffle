@@ -26,6 +26,7 @@
 	/** A chat row, its heading, and the gap between the two blocks (see mobile.css). */
 	const ROW = 56;
 	const LABEL = 28;
+	const BORDERS = 2;
 	const GAP = 16;
 
 	// ── The keyboard: the visible height is well short of the tallest it has been ──
@@ -77,7 +78,7 @@
 	let room = $state(0);
 	let projectsHeight = $state(0);
 	const projectsFit = $derived(recentProjects.length > 0 && projectsHeight > 0 && projectsHeight <= room);
-	const chatRoom = $derived(room - LABEL - (projectsFit ? projectsHeight + GAP : 0));
+	const chatRoom = $derived(room - LABEL - BORDERS - (projectsFit ? projectsHeight + GAP : 0));
 	const fittingChats = $derived(chats.slice(0, Math.max(0, Math.floor(chatRoom / ROW))));
 </script>
 
@@ -98,12 +99,14 @@
 		{#if fittingChats.length > 0}
 			<section class="start-chats" aria-label="Continue">
 				<h2>Continue</h2>
-				{#each fittingChats as chat (chat.id)}
-					<button type="button" class="start-chat" onclick={() => openSessionFromList(chat.id)}>
-						<span class="start-title">{chatTitle(chat)}</span>
-						<small class="chat-place">{#if needsYou.ids.includes(chat.id)}<span class="chat-waits" class:failed={needsYou.failed.includes(chat.id)}>{needsYou.failed.includes(chat.id) ? 'Failed' : 'Needs you'}</span>{' · '}{/if}{chatPlace(chat, $projects, now)}</small>
-					</button>
-				{/each}
+				<div class="start-list">
+					{#each fittingChats as chat (chat.id)}
+						<button type="button" class="start-chat" onclick={() => openSessionFromList(chat.id)}>
+							<span class="start-title">{chatTitle(chat)}</span>
+							<small class="chat-place">{#if needsYou.ids.includes(chat.id)}<span class="chat-waits" class:failed={needsYou.failed.includes(chat.id)}>{needsYou.failed.includes(chat.id) ? 'Failed' : 'Needs you'}</span>{' · '}{/if}{chatPlace(chat, $projects, now)}</small>
+						</button>
+					{/each}
+				</div>
 			</section>
 		{/if}
 	{/if}
