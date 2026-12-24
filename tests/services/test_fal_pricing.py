@@ -129,7 +129,7 @@ def test_input_matched_length_depends_on_input():
 
 @pytest.mark.parametrize("unit,reason", [
     ("units", "billed_by_usage"), ("credits", "billed_by_usage"), ("compute seconds", "billed_by_usage"),
-    ("", "billed_by_usage"), ("30 frames", "depends_on_input"), ("input seconds", "depends_on_input"),
+    ("", "billed_by_usage"), ("1m tokens", "billed_by_usage"), ("30 frames", "depends_on_input"), ("input seconds", "depends_on_input"),
     ("video segments", "unsupported_unit")])
 def test_units_without_a_bound_are_unknown_with_reason_and_rate(unit, reason):
     p = price({"unit_price": 0.1, "unit": unit, "currency": "USD"}, {"prompt": {"type": "string"}})

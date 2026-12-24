@@ -642,7 +642,8 @@ class ModelSchema:
         """fal's documented ByteDance formula: width * height * seconds * 24 / 1024."""
         fields = {f.name: f for f in self.fields}
         if "resolution" not in fields or not any(n in fields for n in ("duration", "duration_seconds")):
-            raise PricingUnknown("unsupported_unit", "Token pricing is only understood for video with a declared resolution and length.")
+            # The rate is plain; only how many tokens the run uses is unknown.
+            raise PricingUnknown("billed_by_usage", "fal bills this model by the tokens each run uses, which are not known in advance.")
         resolution = options.get("resolution") or fields["resolution"].default
         label = str(resolution or "").strip().casefold()
         lines = _RESOLUTION_LINES.fullmatch(label)

@@ -144,7 +144,7 @@ async def test_fal_is_sent_no_path_or_file_bytes_and_a_refused_sample_is_not_the
 
 
 async def test_the_usual_cost_informs_the_approval_but_is_never_a_price(fal, monkeypatch):
-    source = fal([NOT_SUPPORTED] * 3, unit="1000 tokens", rate=0.0001, usual=33.33)
+    source = fal([NOT_SUPPORTED] * 3, unit="video segments", rate=0.0001, usual=33.33)
     price = await priced(source, {})
     assert price["reason"] == "unsupported_unit" and price["typical"] == "0.003333" and price["total"] is None
     ask, reserve = AsyncMock(return_value=None), AsyncMock(return_value=True)
@@ -164,7 +164,7 @@ async def test_the_usual_cost_informs_the_approval_but_is_never_a_price(fal, mon
 
 
 async def test_an_unread_unit_without_a_usual_cost_stays_refused(fal):
-    source = fal([NOT_SUPPORTED], unit="1000 tokens", rate=0.0001)
+    source = fal([NOT_SUPPORTED], unit="video segments", rate=0.0001)
     ask = AsyncMock(return_value=None)
     output = await Resolver(source).generate("video", {"prompt": "a fox", "source": "fal", "model": MODEL},
                                              replace(CONTEXT, spend_prompt=ask))
