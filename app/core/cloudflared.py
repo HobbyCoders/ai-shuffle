@@ -165,10 +165,33 @@ def bundle(*, reuse_verified=False):
     }
 
 
-if __name__ == '__main__':
+def compile_application(root):
+    """Write the bytecode of the app and Fluid under ``root``, so the first
+    start does not compile every file itself. Never raises: a file that cannot
+    be compiled or written is compiled when it is imported, as before."""
+    import compileall
+
+    for package in ('app', 'fluid'):
+        try:
+            compileall.compile_dir(Path(root) / package, quiet=2)
+        except Exception as exc:
+            print(f'bytecode for {package} not prepared: {exc}', file=sys.stderr)
+
+
+def main(argv=None):
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bundle', action='store_true', help='Install and verify a package-local binary, returning its manifest entry')
     parser.add_argument('--reuse-verified', action='store_true', help='Reuse a local binary only when its hash matches the pinned release')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     print(json.dumps(bundle(reuse_verified=args.reuse_verified)) if args.bundle else install())
+    if args.bundle and args.reuse_verified:
+        # Only the desktop app's update staging passes both. This is the last
+        # step it runs, in the finished server folder with the Python that will
+        # serve from it, and the one place there that ships with the update
+        # itself: the staging code belongs to the installed launcher.
+        compile_application(Path.cwd())
+
+
+if __name__ == '__main__':
+    main()

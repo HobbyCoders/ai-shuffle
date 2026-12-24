@@ -43,6 +43,17 @@ BACKOFF_BASE_SECONDS = 15.0
 BACKOFF_CAP_SECONDS = 600.0
 REVOKED_STATUSES = (401, 403)
 
+# The supervisor starts before the app listens, so its first readiness checks
+# are refused on every start. That is asked again quickly for this long, then
+# every OTHER_RETRY_SECONDS like any other local failure.
+LISTENER_RETRY_SECONDS = 0.25
+LISTENER_GRACE_SECONDS = 60.0
+OTHER_RETRY_SECONDS = 15
+
+
+class ListenerNotReady(ValueError):
+    """The protected listener does not serve this worker yet; the hub was not asked."""
+
 
 def _backoff(failures, retry_after=None):
     ceiling = min(BACKOFF_CAP_SECONDS, BACKOFF_BASE_SECONDS * 2 ** max(0, failures - 1))
@@ -191,8 +202,12 @@ def _begin(name):
 
 def _protected_listener_ready():
     """Do not change a live tunnel until the authenticated origin is serving."""
-    connection = http.client.HTTPConnection('127.0.0.1', REMOTE_PORT, timeout=2)
+    # A loopback connect is answered at once or not at all; Windows takes about
+    # two seconds to report a closed port, so do not wait that long for it.
+    connection = http.client.HTTPConnection('127.0.0.1', REMOTE_PORT, timeout=0.5)
     try:
+        connection.connect()
+        connection.sock.settimeout(2)
         connection.request('GET', '/api/v1/mobile/hub/ingress', headers={'Accept': 'application/json'})
         response = connection.getresponse()
         raw = response.read(1025)
@@ -236,7 +251,7 @@ def _load_credentials():
     if binding['linked_by'] != _owner():
         return None
     if not _protected_listener_ready():
-        raise ValueError('Protected remote listener is not ready')
+        raise ListenerNotReady('Protected remote listener is not ready')
     result = account_hub.call(binding, 'POST',
                               'activate' if not binding['active'] else 'connector', {'remote_port': REMOTE_PORT})
     if result.get('remote_port') != REMOTE_PORT:
@@ -367,6 +382,7 @@ async def supervise():
     hub_error = None
     backoff_generation = _generation
     seen_wake = _wake
+    listener_deadline = time.monotonic() + LISTENER_GRACE_SECONDS
     try:
         while True:
             delay = 3
@@ -443,8 +459,13 @@ async def supervise():
             except Exception as exc:
                 await _stop()
                 _state, _error = 'reconnecting', 'The account connection is unavailable. Shuffle will retry.'
-                delay = 15
-                if isinstance(exc, HTTPException):
+                delay = OTHER_RETRY_SECONDS
+                if isinstance(exc, ListenerNotReady) and time.monotonic() < listener_deadline:
+                    # The app is still starting. Nothing failed at the hub.
+                    failures = 0
+                    _state, _error = 'connecting', None
+                    delay = LISTENER_RETRY_SECONDS
+                elif isinstance(exc, HTTPException):
                     # Activation or connector refresh failed at the hub
                     # (including 401/403): back off instead of every 15 s.
                     failures += 1
