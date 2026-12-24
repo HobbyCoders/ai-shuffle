@@ -87,7 +87,11 @@ let _state = $state<McpState>({ ...initialState, projectServers: { user: [], ins
  *  a project the user already left cannot overwrite the current lists. */
 let _projectLoadSeq = 0;
 
-/** The global list Settings > MCP servers opens with. */
+/**
+ * The global list Settings > MCP servers opens with. For the owner it holds the
+ * servers' env and header values, as `globalServers` always has for the life of
+ * the tab; both are dropped when the account leaves (below).
+ */
 const _lastGlobal = new LastAnswer<McpServerInfo[]>('mcp');
 
 // ============================================================================
