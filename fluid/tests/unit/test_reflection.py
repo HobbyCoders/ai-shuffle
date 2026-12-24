@@ -11,6 +11,7 @@ older builds is only drained (what waited is saved, a dismissal still holds).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 
@@ -300,6 +301,77 @@ async def test_new_turns_after_a_reflection_are_reflected_alone(tmp_path):
     assert len(provider.prompts) == 2
     assert "auth middleware" in provider.prompts[1]
     assert "health check" not in provider.prompts[1]
+
+
+class Held(Scripted):
+    """A provider whose call waits until released."""
+
+    def __init__(self, *answers: str) -> None:
+        super().__init__(*answers)
+        self.entered, self.release = asyncio.Event(), asyncio.Event()
+
+    async def stream(self, request):
+        self.entered.set()
+        await self.release.wait()
+        async for chunk in super().stream(request):
+            yield chunk
+
+
+async def two_overlapping_closes(store, second: Scripted):
+    """One close mid-call and a second, with newer turns, waiting behind it."""
+    chat(store, "ses_c", CORRECTION)
+    held = Held("NO_CHANGES")
+    first = asyncio.create_task(learner(store, held, "ses_c").drain())
+    await asyncio.wait_for(held.entered.wait(), 5)
+    chat(store, "ses_c", [("user", "Now add a metrics endpoint."), ("assistant", "Added /metrics."),
+                          ("user", "No, put it behind the auth middleware.")])
+    waiting_close = asyncio.create_task(learner(store, second, "ses_c").drain())
+    await asyncio.sleep(0.05)
+    assert not second.prompts and not waiting_close.done()
+
+    async def finish() -> None:
+        held.release.set()
+        await asyncio.wait_for(asyncio.gather(first, waiting_close), 5)
+
+    return finish
+
+
+@pytest.mark.parametrize("clock", [1.0, 0.0, -30.0], ids=["later", "same-time", "clock-set-back"])
+async def test_a_waiting_close_never_reads_what_the_reopened_chat_says_next(tmp_path, clock):
+    """The chat may be back on another provider while its last close still waits
+    for the one before: the new message is for the next close only, whatever
+    the clock stamped it."""
+    store = SkillStore(tmp_path)
+    second = Scripted("NO_CHANGES")
+    finish = await two_overlapping_closes(store, second)
+    newest = store.journal_entries()[-1]["ts"]
+    store.journal_append({"kind": "user", "ts": newest + clock,
+                          "text": "Remember this: the new host is blue-seven."})
+    await finish()
+
+    assert len(second.prompts) == 1
+    assert "auth middleware" in second.prompts[0] and "blue-seven" not in second.prompts[0]
+    # A clock set back may cost a repeat of lines already reflected, never a skip.
+    assert clock < 0 or "health check" not in second.prompts[0]
+
+    third = Scripted("NO_CHANGES")
+    await learner(store, third, "ses_c").drain()
+    assert len(third.prompts) == 1 and "blue-seven" in third.prompts[0]
+    # Read once: nothing is left for a fourth close.
+    fourth = Scripted("NO_CHANGES")
+    await learner(store, fourth, "ses_c").drain()
+    assert fourth.prompts == []
+
+
+async def test_a_waiting_close_reads_nothing_a_forget_purged_meanwhile(tmp_path):
+    store = SkillStore(tmp_path)
+    fact = store.save_memory("The auth middleware lives in gate.py.")
+    second = Scripted("NO_CHANGES")
+    finish = await two_overlapping_closes(store, second)
+    assert store.delete_memory(fact.id, explicit=True)
+    assert store._facts.snapshot()["forgotten_before"] > 0
+    await finish()
+    assert second.prompts == []
 
 
 async def test_reflection_reads_only_its_own_session_and_no_tool_stream(tmp_path):
