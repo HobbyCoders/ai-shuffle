@@ -341,7 +341,7 @@
 	// Chats without a branch of their own work in the project's folder on this
 	// worker, so their cards share one read of it. A chat on another worker, or
 	// with its own checkout, is read by itself.
-	const leaseRemote = $derived(!!session.is_remote);
+	const leaseWorker = $derived(session.is_remote ? (session.owner_device_id ?? session.device_name ?? 'other') : null);
 	const leaseShared = $derived(
 		session.is_remote || session.worktree_id || session.worktree_path || session.branch || session.worktree_branch
 			? null
@@ -354,7 +354,7 @@
 		const id = leaseSessionId;
 		const projectId = leaseProjectId;
 		const worktreeId = leaseWorktreeId;
-		const place = { shared: leaseShared, remote: leaseRemote };
+		const place = { shared: leaseShared, worker: leaseWorker };
 		return untrack(() => sessionGitState.watch(id, projectId, worktreeId, place));
 	});
 

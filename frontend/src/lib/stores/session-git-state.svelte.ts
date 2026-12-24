@@ -10,9 +10,10 @@
  *   glyph off `pr_state` and never cost a request,
  * - one read per checkout: cards of one session share it, and so do chats that
  *   work in the same project folder (the caller says so, `CheckoutPlace`),
- * - each checkout is read once per 60s, one after another through that minute
- *   instead of all together; those never read, or a whole period old, go first
- *   and a few at a time,
+ * - each checkout is read once per 60s, at its own fixed turn in that minute, so
+ *   they do not all ask together; the first read, and one a whole period old
+ *   when the tab comes back, starts at once,
+ * - a few reads per worker run at a time, so a slow worker only holds up its own,
  * - the last card to release a checkout aborts whatever it had in flight,
  * - a hidden tab polls nothing; coming back re-reads only a checkout whose
  *   last answer is older than the poll period (a quick alt-tab costs no
@@ -41,17 +42,21 @@ export interface SessionGitEntry {
 /** Slow on purpose: this is ambient context, not a live view. */
 export const REFRESH_MS = 60_000;
 
-/** Reads under way at once, so opening the app does not start one per card.
- *  Counted apart for chats on another worker: a worker that is slow to answer
- *  must not hold up the checkouts here. */
+/** Reads under way at once per worker, so opening the app does not start one per card. */
 const MAX_READS = 3;
+
+/** Turns this far apart (the golden ratio) stay evenly spread over the minute
+ *  however many checkouts come and go. The start differs per tab, so open tabs
+ *  do not ask together either. */
+const TURN_STEP = 0.618034;
+let lastTurn = Math.random();
 
 /** Where a chat's checkout is, beyond its project and worktree. */
 export interface CheckoutPlace {
 	/** Names the folder when other chats work in it too: they share one read. */
 	shared?: string | null;
-	/** The chat runs on another worker. */
-	remote?: boolean;
+	/** The worker that runs the chat, or null for this one. */
+	worker?: string | null;
 }
 
 /** One checkout the poll reads, and the cards that show it. */
@@ -62,14 +67,16 @@ interface Checkout {
 	scope: string;
 	projectId: string;
 	worktreeId: string | null;
-	remote: boolean;
+	worker: string | null;
 	/** Mounted cards per session. The first session is the one asked through. */
 	refs: Map<string, number>;
 	abort: AbortController | null;
 	/** Sessions given a newer snapshot while the read was under way. */
 	newer: Set<string>;
-	/** Date.now() when the last read started, or null when one is due. */
-	askedAt: number | null;
+	/** This checkout's turn: milliseconds into every minute. */
+	turn: number;
+	/** Date.now() from which the next read may start; 0 for at once. */
+	due: number;
 	/** Date.now() of the last successful read, or null before one. Wall clock,
 	 *  not performance.now(): the monotonic clock stops during device sleep on
 	 *  Android, macOS and Linux, so a long sleep would look like a short hide. */
@@ -83,11 +90,14 @@ const checkouts = new Map<string, Checkout>();
  *  outlives its watch (so a remount paints instantly) and must be thrown away
  *  if the session comes back pointing somewhere else. */
 const cachedScopes = new Map<string, string>();
-let turn: ReturnType<typeof setTimeout> | null = null;
+let timer: ReturnType<typeof setTimeout> | null = null;
 
 function scopeKey(projectId: string, worktreeId: string | null): string {
 	return worktreeId ? `${projectId}@${worktreeId}` : projectId;
 }
+
+/** The checkout's next turn after `now`, at most a minute away. */
+const nextTurn = (checkout: Checkout, now: number) => now + REFRESH_MS - ((now - checkout.turn) % REFRESH_MS);
 
 const hidden = () => typeof document !== 'undefined' && document.hidden;
 
@@ -99,13 +109,15 @@ function show(checkout: Checkout, sessionId: string, entry: SessionGitEntry) {
 async function load(checkout: Checkout) {
 	const controller = new AbortController();
 	checkout.abort = controller;
-	checkout.askedAt = Date.now();
+	checkout.due = nextTurn(checkout, Date.now());
 	checkout.newer.clear();
 	const [sessionId] = checkout.refs.keys();
 	const read = [checkout.projectId, checkout.worktreeId ?? undefined] as const;
 	const options = { signal: controller.signal };
 	// A read that was given up (released, hidden) must not write.
 	const live = () => checkout.abort === controller && !controller.signal.aborted;
+	// One that never answers must not keep a place its worker's others wait for.
+	const stuck = setTimeout(() => controller.abort(), REFRESH_MS);
 
 	try {
 		const status = await getGitStatus(...read, options, sessionId);
@@ -135,37 +147,43 @@ async function load(checkout: Checkout) {
 			checkout.refs.set(sessionId, refs);
 		}
 	} finally {
-		if (checkout.abort === controller) checkout.abort = null;
+		clearTimeout(stuck);
+		if (checkout.abort === controller) {
+			checkout.abort = null;
+			// The answer took past the next turn: that turn is skipped, not made up.
+			const now = Date.now();
+			if (checkout.due <= now) checkout.due = nextTurn(checkout, now);
+		}
 		plan();
 	}
 }
 
-/** Start what is due and set the time of the next turn. */
+/** Start what is due and set the timer for the next turn. */
 function plan() {
-	if (turn !== null) clearTimeout(turn);
-	turn = null;
+	if (timer !== null) clearTimeout(timer);
+	timer = null;
 	if (hidden()) return;
-	const all = [...checkouts.values()];
-	const idle = all
-		.filter((checkout) => !checkout.abort)
-		.sort((a, b) => (a.askedAt ?? -Infinity) - (b.askedAt ?? -Infinity));
-	const full = (remote: boolean) => all.filter((checkout) => checkout.abort && checkout.remote === remote).length >= MAX_READS;
 	const now = Date.now();
-	const waiting = idle.filter((checkout) => {
-		if (checkout.askedAt !== null && now - checkout.askedAt < REFRESH_MS) return true;
-		if (!full(checkout.remote)) void load(checkout);
-		return false;
-	});
-	// The checkout read longest ago goes next, a share of the minute from now
-	// and never later than its own minute. None can: the end of a read plans again.
-	const next = waiting.find((checkout) => !full(checkout.remote));
-	if (!next) return;
-	const wait = Math.min(REFRESH_MS / all.length, next.askedAt! + REFRESH_MS - now);
-	turn = setTimeout(() => {
-		turn = null;
-		if (checkouts.get(next.key) === next && !next.abort && !hidden()) void load(next);
-		plan();
-	}, wait);
+	const reading = new Map<string | null, number>();
+	const idle: Checkout[] = [];
+	for (const checkout of checkouts.values()) {
+		if (checkout.abort) reading.set(checkout.worker, (reading.get(checkout.worker) ?? 0) + 1);
+		else idle.push(checkout);
+	}
+	let next = Infinity;
+	for (const checkout of idle.sort((a, b) => a.due - b.due)) {
+		// More than a minute away: the device clock was set back.
+		if (checkout.due > now && checkout.due <= now + REFRESH_MS) {
+			next = Math.min(next, checkout.due);
+			continue;
+		}
+		const busy = reading.get(checkout.worker) ?? 0;
+		// Its worker is busy: the end of one of those reads plans again.
+		if (busy >= MAX_READS) continue;
+		reading.set(checkout.worker, busy + 1);
+		void load(checkout);
+	}
+	if (next < Infinity) timer = setTimeout(plan, next - now);
 }
 
 function onVisibilityChange() {
@@ -173,7 +191,7 @@ function onVisibilityChange() {
 		if (hidden()) {
 			checkout.abort?.abort();
 			checkout.abort = null;
-		} else checkout.askedAt = checkout.loadedAt;
+		} else if (checkout.loadedAt === null || Date.now() - checkout.loadedAt >= REFRESH_MS) checkout.due = 0;
 	}
 	plan();
 }
@@ -224,12 +242,12 @@ export const sessionGitState = {
 		sessionId: string,
 		projectId: string | null,
 		worktreeId: string | null = null,
-		{ shared = null, remote = false }: CheckoutPlace = {}
+		{ shared = null, worker = null }: CheckoutPlace = {}
 	): () => void {
 		if (!sessionId || !projectId) return () => {};
 
 		const scope = scopeKey(projectId, worktreeId);
-		const key = JSON.stringify([scope, remote, shared, shared === null ? sessionId : null]);
+		const key = JSON.stringify([scope, worker, shared, shared === null ? sessionId : null]);
 		// Same session pointed at a different checkout: drop its cached answer
 		// rather than showing the old branch's state.
 		if (cachedScopes.get(sessionId) !== scope) {
@@ -239,8 +257,8 @@ export const sessionGitState = {
 		let checkout = checkouts.get(key);
 		if (!checkout) {
 			checkout = {
-				key, scope, projectId, worktreeId, remote, refs: new Map(), abort: null, newer: new Set(),
-				askedAt: null, loadedAt: null, last: null
+				key, scope, projectId, worktreeId, worker, refs: new Map(), abort: null, newer: new Set(),
+				turn: (lastTurn = (lastTurn + TURN_STEP) % 1) * REFRESH_MS, due: 0, loadedAt: null, last: null
 			};
 			checkouts.set(key, checkout);
 			if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange);

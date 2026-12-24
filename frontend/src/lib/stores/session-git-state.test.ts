@@ -194,7 +194,7 @@ describe('sessionGitState', () => {
 		it('starts a few reads at a time, and a slow worker does not hold up this one', async () => {
 			const answers: (() => void)[] = [];
 			mocks.getGitStatus.mockImplementation(() => new Promise((resolve) => answers.push(() => resolve(status({ has_changes: false })))));
-			for (const id of own(5)) sessionGitState.watch(id, 'proj-1', null, { remote: true });
+			for (const id of own(5)) sessionGitState.watch(id, 'proj-1', null, { worker: 'worker-b' });
 			for (const id of own(5, 5)) sessionGitState.watch(id, 'proj-1');
 			await flush();
 			expect(asked()).toEqual(['s0', 's1', 's2', 's5', 's6', 's7']);
@@ -204,20 +204,33 @@ describe('sessionGitState', () => {
 			expect(asked().at(-1)).toBe('s8');
 		});
 
-		it('spreads the reads over the minute, and none waits longer than one', async () => {
-			mocks.getGitStatus.mockResolvedValue(status({ has_changes: false }));
+		/** Counts reads per session; `answer` decides how long each takes. */
+		function record(answer: (id: string, signal: AbortSignal) => Promise<unknown>) {
 			const at: Record<string, number[]> = {};
-			mocks.getGitStatus.mockImplementation(async (_p, _w, _o, id: string) => {
+			mocks.getGitStatus.mockImplementation(async (_p, _w, options, id: string) => {
 				(at[id] ??= []).push(Date.now());
-				return status({ has_changes: false });
+				return answer(id, options.signal);
 			});
+			return at;
+		}
+		const gaps = (times: number[]) => times.slice(1).map((time, i) => time - times[i]);
+		const clean = status({ has_changes: false });
+		const after = (ms: number, signal: AbortSignal) => new Promise((resolve, reject) => {
+			setTimeout(() => resolve(clean), ms);
+			signal.addEventListener('abort', () => reject(new Error('aborted')));
+		});
+
+		it('gives each checkout its own turn, a minute apart, and none waits longer', async () => {
+			const at = record(async () => clean);
 			const start = Date.now();
 			for (const id of own(30)) sessionGitState.watch(id, 'proj-1');
 			await vi.advanceTimersByTimeAsync(300_000);
 			expect(Object.keys(at)).toHaveLength(30);
 			const perSecond = new Map<number, number>();
 			for (const times of Object.values(at)) {
-				for (let i = 1; i < times.length; i++) expect(times[i] - times[i - 1]).toBeLessThanOrEqual(60_000);
+				// The first turn comes within the minute; from then on, once a minute.
+				expect(gaps(times)[0]).toBeLessThanOrEqual(60_000);
+				for (const gap of gaps(times).slice(1)) expect(gap).toBeCloseTo(60_000, -1);
 				expect(start + 300_000 - times.at(-1)!).toBeLessThanOrEqual(60_000);
 				for (const time of times.slice(1)) {
 					const second = Math.floor((time - start) / 1000);
@@ -225,8 +238,31 @@ describe('sessionGitState', () => {
 				}
 			}
 			expect(Math.max(...perSecond.values())).toBe(1);
-			// No more reads than one timer per card made.
-			expect(mocks.getGitStatus.mock.calls.length).toBeLessThanOrEqual(30 * 6);
+		});
+
+		it('29 slow checkouts on other workers neither hurry nor delay a fast one here', async () => {
+			const at = record((id, signal) => id === 'local' ? Promise.resolve(clean) : after(45_000, signal));
+			sessionGitState.watch('local', 'proj-1');
+			for (const id of own(29)) sessionGitState.watch(id, 'proj-1', null, { worker: 'worker-b' });
+			await vi.advanceTimersByTimeAsync(600_000);
+			// The read at the start, then its turn in each of the ten minutes.
+			expect(at.local).toHaveLength(11);
+			for (const gap of gaps(at.local).slice(1)) expect(gap).toBeCloseTo(60_000, -1);
+			// The slow worker is asked three at a time, and each of its chats gets a read.
+			expect(Object.keys(at)).toHaveLength(30);
+			expect(mocks.getGitStatus.mock.calls.length - 11).toBeLessThanOrEqual(3 * Math.ceil(600 / 45));
+		});
+
+		it('an offline worker does not hold up another one, and reads that never answer give their place back', async () => {
+			const at = record((id, signal) => id === 'c' ? Promise.resolve(clean) : after(86_400_000, signal));
+			for (const id of own(5)) sessionGitState.watch(id, 'proj-1', null, { worker: 'offline' });
+			sessionGitState.watch('c', 'proj-1', null, { worker: 'worker-c' });
+			await flush();
+			expect(asked()).toEqual(['s0', 's1', 's2', 'c']);
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(at.s3).toHaveLength(1);
+			expect(at.s4).toHaveLength(1);
+			expect(at.c).toHaveLength(2);
 		});
 
 		it('re-reads what is due after a long time hidden, a few at a time', async () => {
