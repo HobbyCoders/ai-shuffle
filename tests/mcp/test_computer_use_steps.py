@@ -242,6 +242,83 @@ def test_settle_delayed_repaint(repaint, expected_time, state):
     assert expected_time - .01 <= clock[0] < expected_time + .06
 
 
+@pytest.mark.parametrize("effect, dialog", [("highlight", True), ("clock", True),
+                                           ("highlight", False), ("hello", False)])
+def test_small_reaction_waits_for_dialog(effect, dialog):
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", (1920, 1080), "white")
+    reference = image.tobytes("raw", "BGRX")
+    draw = ImageDraw.Draw(image)
+    if effect == "highlight":
+        draw.rectangle((100, 100, 189, 129), fill="blue")
+    elif effect == "clock":
+        draw.text((1830, 1040), "2:01", fill="black")
+    else:
+        draw.text((100, 100), "hello", fill="black")
+    small = image.tobytes("raw", "BGRX")
+    draw.rectangle((600, 375, 1320, 705), fill="gray")
+    large = image.tobytes("raw", "BGRX")
+    elapsed = 0
+    last = None
+
+    def sample():
+        nonlocal last
+        last = large if dialog and elapsed >= .3 else small
+        return last
+
+    def sleep(duration):
+        nonlocal elapsed
+        elapsed += duration
+
+    assert scaling.settle(sample, sleep, reference, image.width, lambda: elapsed) == (True, True)
+    assert last is (large if dialog else small)
+    assert elapsed == pytest.approx(.4 if dialog else .6)
+
+
+@pytest.mark.parametrize("dpi_scale, caret", [
+    (1, (1, 20)), (2, (2, 40)), (1.5, (3, 31)), (1, (8, 16)), (1, (12, 2)),
+    (1, None), (2, None),
+])
+def test_settle_caret_or_character(dpi_scale, caret):
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", (400, 200), "white")
+    reference = image.tobytes("raw", "BGRX")
+    draw = ImageDraw.Draw(image)
+    if caret:
+        w, h = caret
+        draw.rectangle((100, 50, 99 + w, 49 + h), fill="black")
+    else:
+        glyph = Image.new("RGB", (16, 16), "white")
+        ImageDraw.Draw(glyph).text((0, 0), "x", fill="black")
+        size = int(16 * dpi_scale)
+        image.paste(glyph.resize((size, size), Image.Resampling.NEAREST), (100, 50))
+    frame = image.tobytes("raw", "BGRX")
+    elapsed = 0
+
+    def sleep(duration):
+        nonlocal elapsed
+        elapsed += duration
+
+    assert scaling.settle(lambda: frame, sleep, reference, image.width, lambda: elapsed,
+                          dpi_scale=dpi_scale) == (not caret, not caret)
+    assert elapsed == pytest.approx(.6)
+
+
+def test_small_edit_with_delayed_last_sample():
+    # If the host resumes after the cap, a small static edit has still had
+    # the full observation window. Don't report continuing motion.
+    elapsed = 0
+    def sleep(duration):
+        nonlocal elapsed
+        elapsed += duration if elapsed < .5 else .6
+
+    frame = bytes([255]) * 100 + bytes(40000 - 100)
+    assert scaling.settle(lambda: frame, sleep, bytes(40000), 100, lambda: elapsed) == (True, True)
+    assert elapsed > 1
+
+
 def test_settle_cap_and_stop():
     clock = [0.0]
     def sleep(seconds):

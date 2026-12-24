@@ -91,13 +91,17 @@ not undo successful input. Check the screen before retrying.
 
 Just before input, including a key or mouse release, the host takes a private
 reference without publishing it or changing the screenshot id. It compares
-native pixels every 50 ms, ignoring changes confined to a 2-by-32 pixel caret.
-If no reaction appears in 600 ms, `changed=false` and `settled=false`: observe
-again, don't click twice. Without a reference, `changed` is omitted. After a
-reaction, 100 ms of quiet counts as settled. This second check tolerates small
-animations affecting up to 1% of a 96-by-54 thumbnail's byte samples. After
-one second the host stops sampling even if the screen is still changing
-(`settled=false`). Stop interrupts either wait. If the
+native pixels about every 50 ms, ignoring a single solid caret (bar, block or
+underline). On Windows the size allowance scales with the display's DPI.
+Without a reference, `changed` is omitted.
+
+A small change, such as typing “hello” or highlighting a button, leaves the
+full 600 ms for a dialog or suggestion list to appear. If only small changes
+appear, the result is `changed=true`, `settled=true`. If nothing reacts, both
+are false: observe again, don't click twice. A geometry change or a repaint
+that changes more than 1% of a 96-by-54 thumbnail's byte samples lets the
+host return after 100 ms of quiet. At one second it stops sampling even if the
+screen is still changing (`settled=false`). Stop interrupts either wait. If the
 image matches the last one exactly, the result says `unchanged` instead of
 sending those pixels again. An automatic view keeps the same `screenshot_id`
 only while the display, crop, window and bounds still match. An explicit
@@ -269,7 +273,9 @@ step naming one returns `UNSUPPORTED_CAPABILITY`.
   host, such as Terminal for PowerShell, needs its own grant.
   With no unique match it uses Start search, waiting up to two seconds for
   Start/Search focus before typing the granted name. Windows ranks search
-  results itself and can open a different app. Verify the window before input.
+  results itself and can open a different app. After a Start-search launch
+  the batch refuses later input, even after a `wait`. Use `list_windows` and
+  `focus_window` to verify the target before sending more input.
 - `ui_tree`, `click_element` and `set_value` target controls by element; see
   the next section.
 - Windows of apps running as administrator cannot be focused or moved from a

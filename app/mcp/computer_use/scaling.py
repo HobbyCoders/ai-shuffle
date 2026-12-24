@@ -14,7 +14,7 @@ Key facts that make the math correct:
 * On Windows we make the process **per-monitor DPI aware** once at startup, so
   ``mss`` (capture) and ``pynput`` (input) share that same physical-pixel space.
   Without this, clicks land in the wrong place on any non-100%-scaled monitor.
-  Once DPI-aware, DPI never enters the math again.
+  DPI affects the caret check, not the coordinate mapping.
 
 Each screenshot is an observation with an id (``screenshot_id``). Coordinates
 belong to one observation: input is mapped through the current screenshot of
@@ -333,27 +333,57 @@ def foreground_display(displays: list["DisplayInfo"]) -> "DisplayInfo | None":
         return None
 
 
-def _reacted(before, current, width: int) -> bool:
-    """Compare MSS buffers at native resolution. Ignore only a thin caret.
+def _dpi_scale(region) -> float:
+    """Scale the caret allowance, never the screenshot coordinate mapping."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
 
-    Buffer and row comparisons run in C; inspect individual pixels only on
-    the first differing row. A glyph or a tick can be smaller than one cell
-    of the motion thumbnail.
-    """
+        try:
+            center = wintypes.POINT(region["left"] + region["width"] // 2,
+                                    region["top"] + region["height"] // 2)
+            monitor_at = ctypes.WinDLL("user32").MonitorFromPoint
+            monitor_at.restype = wintypes.HANDLE
+            monitor = monitor_at(center, 2)  # MONITOR_DEFAULTTONEAREST
+            x, y = wintypes.UINT(), wintypes.UINT()
+            dpi = ctypes.WinDLL("shcore").GetDpiForMonitor
+            if not dpi(wintypes.HANDLE(monitor), 0, ctypes.byref(x), ctypes.byref(y)) and x.value:
+                return x.value / 96
+        except (OSError, AttributeError):
+            pass  # Older Windows without per-monitor DPI.
+    return 1.0
+
+
+def _reacted(before, current, width: int, dpi_scale=1.0) -> bool:
+    """Ignore a single solid caret, not every edit inside a caret-sized box."""
     if before == current:
         return False
     stride = width * 4
-    caret = None
+    expected = None
     for pos in range(0, len(current), stride):
         a, b = before[pos:pos + stride], current[pos:pos + stride]
         if a == b:
             continue
-        if caret is None:
+        if expected is None:
             col = next(i for i, (x, y) in enumerate(zip(a, b)) if x != y) // 4 * 4
-            caret = (pos, col)
-        top, col = caret
-        if pos - top >= 32 * stride or a[:col] != b[:col] or a[col + 8:] != b[col + 8:]:
+            old, new = a[col:col + 4], b[col:col + 4]
+            end = col + 4
+            while end < stride and a[end:end + 4] == old and b[end:end + 4] == new:
+                end += 4
+                if end - col > 4 * 16 * dpi_scale:
+                    return True
+            # Thin insertion bar, block, or underline, in logical pixels.
+            span = (end - col) / (4 * dpi_scale)
+            height = 32 if span <= 3 else 20 if span <= 10 else 3
+            limit = pos + height * dpi_scale * stride
+            old_run, new_run = a[col:end], b[col:end]
+            expected = pos
+        # The same run must repeat on consecutive rows and be the only
+        # difference. A glyph with a gap or a varying stroke is an edit.
+        if (pos != expected or pos >= limit or a[:col] != b[:col] or a[end:] != b[end:]
+                or a[col:end] != old_run or b[col:end] != new_run):
             return True
+        expected += stride
     return False
 
 
@@ -365,11 +395,10 @@ def _thumbnail(raw, width):
     return img.resize((96, 54), Image.Resampling.NEAREST).tobytes()
 
 
-def settle(sample, sleep, reference, width, clock=time.monotonic, *, geometry_changed=False):
-    """Allow 600 ms for a reaction; use a coarser test for 100 ms of quiet
-    so a small animation does not hold a changed view to the one-second cap.
-    """
-    started = quiet = clock()
+def settle(sample, sleep, reference, width, clock=time.monotonic, *, geometry_changed=False, dpi_scale=1.0):
+    """Report small edits but don't let a hover or clock tick hide a later dialog."""
+    started = clock()
+    quiet = None
     previous = None
     changed = geometry_changed
     for _ in range(22):
@@ -377,18 +406,25 @@ def settle(sample, sleep, reference, width, clock=time.monotonic, *, geometry_ch
         if reference is None:
             reference = frame
         if not changed:
-            changed = _reacted(reference, frame, width)
+            changed = _reacted(reference, frame, width, dpi_scale)
         if changed:
+            # Compare against the original view until a substantial repaint.
+            # Only then start the quiet timer and track subsequent motion.
+            if previous is None and not geometry_changed:
+                previous = _thumbnail(reference, width)
             current = _thumbnail(frame, width)
             if previous is None or sum(a != b for a, b in zip(previous, current)) > len(current) // 100:
                 quiet, previous = clock(), current
         now = clock()
         elapsed = now - started
-        if elapsed > 1.0:
-            break
-        if changed and now - quiet >= .099:
+        if quiet is None:
+            # A delayed sample can cross both deadlines at once. Without
+            # coarse motion the 600 ms observation window still applies.
+            if elapsed >= .6:
+                return changed, changed
+        elif now - quiet >= .099 and elapsed <= 1.0:
             return True, True
-        if elapsed >= (1.0 if changed else .6):
+        if elapsed >= 1.0:
             break
         sleep(min(.05, 1.0 - elapsed))
     return changed, False
@@ -525,7 +561,8 @@ class DisplayManager:
             # A move, resize or change of observation region is visible even
             # when the thumbnail itself is identical (e.g. a blank editor).
             moved = before is not None and before[0] != region
-            return settle(sample, sleep, before[1] if before else None, region["width"], geometry_changed=moved)
+            return settle(sample, sleep, before[1] if before else None, region["width"],
+                          geometry_changed=moved, dpi_scale=_dpi_scale(region))
 
     def capture(self, crop: "Optional[tuple[int, int, int, int]]" = None, *,
                 window=None, feed=None, automatic=False) -> tuple[bytes, dict]:
