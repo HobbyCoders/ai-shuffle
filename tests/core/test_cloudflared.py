@@ -1,6 +1,7 @@
 """Native remote-access setup uses verified downloads and works off PATH."""
 import hashlib
 import io
+import os
 import tarfile
 from types import SimpleNamespace
 
@@ -205,3 +206,31 @@ def test_setup_failure_keeps_local_mode_available(monkeypatch):
     monkeypatch.setattr(run_local, 'print_status', lambda message, *_: messages.append(message))
     assert run_local.setup_remote_access() is False
     assert any('python -m app.core.cloudflared' in message for message in messages)
+
+
+def _staged_server(tmp_path):
+    for package in ('app', 'fluid'):
+        (tmp_path / package).mkdir()
+        (tmp_path / package / 'module.py').write_text('VALUE = 1\n')
+    (tmp_path / 'app' / 'broken.py').write_text('def (\n')
+    return tmp_path
+
+
+@pytest.mark.parametrize(('flags', 'compiled'), [
+    (['--bundle', '--reuse-verified'], True),  # desktop update staging (source-build.ts)
+    (['--bundle'], False),  # the packaged worker build
+    ([], False),
+])
+def test_only_update_staging_prepares_bytecode_and_a_bad_file_never_fails_it(
+        tmp_path, monkeypatch, capsys, flags, compiled):
+    import importlib.util
+
+    server = _staged_server(tmp_path)
+    monkeypatch.chdir(server)
+    monkeypatch.setattr(client, 'bundle', lambda **_kw: {'version': 'pinned'})
+    monkeypatch.setattr(client, 'install', lambda: 'installed')
+    client.main(flags)
+    for package in ('app', 'fluid'):
+        module = server / package / 'module.py'
+        assert os.path.exists(importlib.util.cache_from_source(str(module))) is compiled
+    assert ('pinned' if flags else 'installed') in capsys.readouterr().out

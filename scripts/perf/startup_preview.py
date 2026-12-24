@@ -47,7 +47,7 @@ def main() -> int:
         db = runtime.Database(
             SimpleNamespace(effective_data_dir=Path(env["DATA_DIR"])),
             port=free_port(exclude=(args.port, int(env["PORT"]), int(env["SHUFFLE_PROTECTED_PORT"]))),
-            disposable=True)
+            disposable=True, durable=True)  # startup is timed: keep real disk flushes
 
         def on_start(child):
             print("@PERF_APP_SPAWN@", child.pid, flush=True)

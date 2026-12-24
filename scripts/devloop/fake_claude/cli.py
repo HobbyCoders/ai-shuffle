@@ -1332,7 +1332,7 @@ def auth_status() -> dict:
             return {"loggedIn": False}
     return {"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty",
             "email": f"{name}@devloop.invalid" if name else FAKE_EMAIL, "orgName": FAKE_ORG, "orgId": "devloop-fake-org",
-            "subscriptionType": subscription, "configDirectory": None}
+            "subscriptionType": subscription, "configDirectory": str(path.parent)}
 
 
 def _account_file() -> Path:
