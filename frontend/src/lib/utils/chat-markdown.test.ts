@@ -3,7 +3,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { marked } from 'marked';
-import { parseFenceMeta, renderCodeBlock, renderChatMarkdown, streamingSplit } from './chat-markdown';
+import { parseFenceMeta, renderCodeBlock, renderChatMarkdown, streamingSplit, streamingStarts } from './chat-markdown';
 import { sanitizeHtml } from './sanitize';
 
 describe('parseFenceMeta', () => {
@@ -82,6 +82,13 @@ describe('streamingSplit (#1619)', () => {
 		}
 	);
 
+	it.each(['- one ', '- one\n- ', '- one\n- two\t', '1. one\n2. ', '- a\n  - b ', '- a\n\n  ```\n  x ', '- a\n   \n- b  '])(
+		'keeps the settled blocks when the text ends in a space inside a list: %j', (list) => {
+			expect(streamingSplit('One.\n\n' + list)).toBe('One.\n\n'.length);
+			expect(streamingSplit('One.\n\n' + list + 'x')).toBe('One.\n\n'.length);
+		}
+	);
+
 	it('does not split when the lexer rewrote line endings', () => {
 		expect(streamingSplit('One.\r\n\r\nTwo')).toBe(0);
 	});
@@ -115,6 +122,16 @@ describe('streamingSplit (#1619)', () => {
 			const settled = renderChatMarkdown(text.slice(0, split), false, {});
 			expect(full.startsWith(settled), `settled blocks at ${n}`).toBe(true);
 			expect(settled + renderChatMarkdown(text.slice(split), false, {}), `render at ${n}`).toBe(full);
+		}
+	});
+
+	it.each(documents)('gives pieces of %s that join into the full render, wherever it is cut', (_case, doc) => {
+		for (let n = 1; n <= doc.length; n++) {
+			const text = doc.slice(0, n);
+			const starts = streamingStarts(text);
+			const pieces = [0, ...starts, n].map((at, i, all) => text.slice(at, all[i + 1])).slice(0, -1);
+			expect(pieces.map((piece) => renderChatMarkdown(piece, false, {})).join(''), `render at ${n}`)
+				.toBe(renderChatMarkdown(text, false, {}));
 		}
 	});
 });

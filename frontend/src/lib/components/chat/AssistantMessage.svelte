@@ -15,21 +15,24 @@
 		clear() { finishedBodies.clear(); finishedBytes = 0; },
 		stats() { return { entries: finishedBodies.size, bytes: finishedBytes }; }
 	};
+	// The renderer registers table sources and trusted terminal commands.
+	// Those registries have their own lifetime; an evicted id must be
+	// regenerated, never trusted merely because its HTML was kept.
+	function idsRegistered(html: string): boolean {
+		return [...html.matchAll(/data-(cb|table)-id="([^"]+)"/g)]
+			.every(([, kind, id]) => kind === 'cb' ? cachedCommandBlock(id) : cachedTable(id));
+	}
 	// `hide`: the hrefs a turn's gallery already shows (galleryHiddenEmbeds).
-	function finishedMarkdown(source: string, _epoch = 0, hide: readonly string[] = []): string {
+	// `streamed`: the same markup, when the stream has already rendered it.
+	function finishedMarkdown(source: string, hide: readonly string[] = [], streamed?: string): string {
 		const enabled = import.meta.env.VITE_PERF_FINISHED_MARKDOWN_CACHE !== '0';
 		const key = `${finishedHighlightGeneration(source)}\0${hide.length ? JSON.stringify(hide) : ''}\0${source}`;
 		const hit = enabled ? finishedBodies.get(key) : undefined;
 		if (hit) {
-			// The renderer registers table sources and trusted terminal commands.
-			// Those registries have their own lifetime; an evicted id must be
-			// regenerated, never trusted merely because its HTML was cached.
-			const valid = [...hit.html.matchAll(/data-(cb|table)-id="([^"]+)"/g)]
-				.every(([, kind, id]) => kind === 'cb' ? cachedCommandBlock(id) : cachedTable(id));
-			if (valid) { finishedBodies.delete(key); finishedBodies.set(key, hit); return hit.html; }
+			if (idsRegistered(hit.html)) { finishedBodies.delete(key); finishedBodies.set(key, hit); return hit.html; }
 			finishedBodies.delete(key); finishedBytes -= hit.bytes;
 		}
-		const html = sanitizeFinishedHtml(parseFinishedMarkdown(source, true, { hide: new Set(hide) }));
+		const html = streamed ?? sanitizeFinishedHtml(parseFinishedMarkdown(source, true, { hide: new Set(hide) }));
 		const bytes = (key.length + html.length) * 2 + 64;
 		if (enabled && bytes <= FINISHED_CACHE_BYTES) {
 			finishedBodies.set(key, { html, bytes }); finishedBytes += bytes;
@@ -53,10 +56,10 @@
 	import { apiBase, withAuth } from '$lib/api/runtime';
 	import { sanitizeHtml } from '$lib/utils/sanitize';
 	import { clampRevealToMediaBoundary, retryImages } from '$lib/utils/media';
-	import { renderChatMarkdown, streamingSplit } from '$lib/utils/chat-markdown';
+	import { renderChatMarkdown, streamingStarts } from '$lib/utils/chat-markdown';
 	import { routeChatFiles } from '$lib/utils/chat-files';
 	import { galleryHiddenEmbeds } from '$lib/utils/media-gallery';
-	import { highlightGenerationForSource, onHighlighterReady } from '$lib/utils/shiki';
+	import { highlightGeneration, highlightGenerationForSource, onHighlighterReady } from '$lib/utils/shiki';
 	import { Typewriter } from '$lib/utils/typewriter';
 	import MessageActions from './MessageActions.svelte';
 	import HtmlPreview from './HtmlPreview.svelte';
@@ -174,9 +177,8 @@
 	);
 
 	// ── Incremental markdown rendering ──────────────────────────────────────
-	// During streaming, content is only appended. We cache the rendered HTML
-	// for completed paragraph blocks and only re-parse the tail, reducing
-	// marked() work from O(full_content) to O(last_paragraph) per update.
+	// During streaming, content is only appended. Settled blocks are rendered
+	// once and kept; only the tail (the last block) is parsed on each update.
 
 	// Streaming cursor HTML to inject inline with text
 	// A streaming reply renders media players and hides nothing: the gallery
@@ -184,30 +186,26 @@
 	const STREAM_MEDIA = {};
 	const STREAMING_CURSOR = '<span class="streaming-cursor inline-block w-2 h-4 ml-0.5 bg-primary animate-pulse align-middle"></span>';
 
+	/** A settled piece of the reply: SANITIZED markup for the source up to `end`. */
+	interface SettledBlock { html: string; end: number; highlightGen: number }
+	interface RenderedReply { blocks: SettledBlock[]; tail: string }
+
 	// Use a plain object to avoid Svelte 5 compiling these as reactive signals.
 	// Mutating reactive `let` vars inside `$derived` corrupts the effect linked list.
-	// `result.{prefix,tail}` and `stablePrefixHtml` hold SANITIZED markup.
-	// Sanitization is folded into the render functions so that during streaming
-	// DOMPurify only runs over the growing tail paragraph (and the stable prefix
-	// once, when it advances) instead of re-sanitizing the entire message on
-	// every delta — which was O(full content) per frame and got heavier as a
-	// response grew.
+	// `result` holds SANITIZED markup. Sanitization is folded into the render
+	// functions so that during streaming DOMPurify only runs over the growing
+	// tail, and over each settled block once.
 	const _cache = {
 		content: '',
 		wasStreaming: false,
-		stablePrefixContent: '',
-		stablePrefixHtml: '',
 		highlightGen: 0,
-		result: { prefix: '', tail: '' }
+		result: { blocks: [], tail: '' } as RenderedReply
 	};
 
-	// Rendered output is split into a stable PREFIX (completed paragraphs, whose
-	// HTML string is byte-identical across deltas) and a TAIL (the still-growing
-	// last paragraph). The template renders them as two separate {@html} blocks;
-	// because {@html} only mutates the DOM when its string value changes, any
-	// media that has settled into the prefix is NOT torn down and refetched when
-	// the tail keeps streaming. That is what stops the image from flickering /
-	// reloading while the rest of the message arrives.
+	// Rendered output is an append-only list of settled BLOCKS and a TAIL (the
+	// still-growing last block). Each block has its own {@html}, keyed by the
+	// block object, so its DOM lives as long as the object does: a settled
+	// paragraph, image or player is not torn down when later text settles.
 	// Shiki loads its core and each grammar lazily, so a settled message can
 	// render with plain-text code blocks and then have its grammar arrive. The
 	// generation counters are plain module state; this reactive epoch is what
@@ -218,16 +216,15 @@
 	const _stopHighlightWatch = onHighlighterReady(() => { highlightEpoch += 1; });
 	onDestroy(_stopHighlightWatch);
 
-	const unscopedRendered = $derived(gallerySources?.size && !streaming
-		? { prefix: finishedMarkdown(displayContent, highlightEpoch, galleryHiddenEmbeds(displayContent, gallerySources, sessionId)), tail: '' }
-		: renderMarkdownMemoized(displayContent, streaming, highlightEpoch));
+	const galleryHidden = $derived(gallerySources?.size && !streaming
+		? galleryHiddenEmbeds(displayContent, gallerySources, sessionId) : []);
 	const latestRendered = $derived({
-		prefix: routeChatFiles(unscopedRendered.prefix, sessionId),
-		tail: routeChatFiles(unscopedRendered.tail, sessionId)
+		...renderMarkdownMemoized(displayContent, streaming, galleryHidden, highlightEpoch),
+		sessionId
 	});
 
 	// A selection inside a streaming reply (#870). Each delta replaces the tail
-	// {@html} block (and the prefix when a paragraph completes), which detaches
+	// {@html} block, which detaches
 	// the selected text nodes and drops the reader's selection. While a
 	// non-collapsed selection touches this reply, the markup on screen is held
 	// as it was; the newest text appears as soon as the selection is cleared.
@@ -237,7 +234,7 @@
 	// the native selection at the rendering boundary, retaining the LAST SHOWN
 	// markup (not latestRendered, which may already include the incoming delta).
 	// Like _cache, this is nonreactive bookkeeping inside a derived calculation.
-	const selectionRender = { shown: null as { prefix: string; tail: string } | null };
+	const selectionRender = { shown: null as typeof latestRendered | null };
 	let selectionEpoch = $state(0);
 	const rendered = $derived.by(() => {
 		selectionEpoch;
@@ -264,10 +261,10 @@
 
 	// HTML artifacts render inside the reply, right after the top-level block
 	// that links to them. Only a settled reply is split: while it streams the
-	// prefix/tail blocks stay as they are and a quiet placeholder holds a place.
+	// blocks and tail stay as they are and a quiet placeholder holds a place.
 	const htmlPreviews = $derived(extractHtmlPreviews(content, !streaming));
 	const segments = $derived(htmlPreviews.length && !rendered.tail
-		? placeHtmlPreviews(rendered.prefix, htmlPreviews, sanitizeHtml)
+		? placeHtmlPreviews(routeChatFiles(rendered.blocks.map((block) => block.html).join(''), rendered.sessionId), htmlPreviews, sanitizeHtml)
 		: null);
 	const pendingPreview = $derived(streaming ? streamingPreviewName(displayContent) : null);
 
@@ -442,87 +439,107 @@
 	function renderMarkdownMemoized(
 		text: string,
 		isStreaming: boolean,
+		hide: readonly string[],
 		_epoch: number = 0
-	): { prefix: string; tail: string } {
+	): RenderedReply {
 		const gen = highlightGenerationForSource(text);
-		const prevGen = _cache.highlightGen;
+		// What the gallery hides cannot come from the streamed blocks, which hide nothing.
+		if (hide.length) {
+			_cache.result = settledReply(finishedMarkdown(text, hide), text.length);
+			_cache.wasStreaming = false;
+			_cache.content = '';
+			return _cache.result;
+		}
 		// Fast path: content, streaming flag AND available highlighting unchanged
 		if (
 			text === _cache.content &&
 			isStreaming === _cache.wasStreaming &&
-			gen === prevGen
+			gen === _cache.highlightGen
 		) {
 			return _cache.result;
 		}
-		_cache.highlightGen = gen;
-
-		// Transition from streaming→not-streaming: full re-render for final media processing
-		if (_cache.wasStreaming && !isStreaming) {
-			_cache.stablePrefixContent = '';
-			_cache.stablePrefixHtml = '';
-			_cache.content = text;
-			_cache.wasStreaming = false;
-			_cache.result = { prefix: renderMarkdownFull(text, false), tail: '' };
-			return _cache.result;
-		}
-
-		// During streaming: incremental render if content was only appended
-		if (
-			isStreaming &&
-			_cache.content.length > 0 &&
-			text.startsWith(_cache.content) &&
-			gen === prevGen
-		) {
-			_cache.result = renderMarkdownIncremental(text);
-			_cache.content = text;
-			_cache.wasStreaming = true;
-			return _cache.result;
-		}
-
-		// Full render (first render, content rewritten, or non-streaming).
-		// While streaming with no cached prefix yet, the whole thing is the tail
-		// (carries the streaming cursor); otherwise it is one settled block.
-		_cache.stablePrefixContent = '';
-		_cache.stablePrefixHtml = '';
+		const streamed = isStreaming || _cache.wasStreaming ? renderStreamed(text, isStreaming) : null;
+		_cache.result = streamed ?? settledReply(finishedMarkdown(text), text.length);
 		_cache.content = text;
 		_cache.wasStreaming = isStreaming;
-		_cache.result = isStreaming
-			? { prefix: '', tail: renderMarkdownFull(text, true) }
-			: { prefix: renderMarkdownFull(text, false), tail: '' };
+		_cache.highlightGen = gen;
 		return _cache.result;
 	}
 
+	/** A reply drawn as one block. Unchanged markup keeps its block, and so its DOM. */
+	function settledReply(html: string, end: number): RenderedReply {
+		const { result, wasStreaming } = _cache;
+		if (!wasStreaming && result.blocks.length === 1 && result.blocks[0].html === html) return result;
+		return { blocks: [{ html, end, highlightGen: 0 }], tail: '' };
+	}
+
 	/**
-	 * Incremental render: reuse cached HTML for completed blocks, only re-parse
-	 * the last block onwards. Returns the stable prefix and the growing tail
-	 * separately so the template can render them as independent {@html} blocks
-	 * (settled media stays put).
+	 * Render a streaming reply, or the reply a stream has just finished, from
+	 * the settled blocks already on screen. Null when a finished reply has none
+	 * to reuse and needs the plain full render.
+	 *
+	 * Marked's lexer says where the reply's top-level blocks start, so the
+	 * pieces together match the full render (#1619): the last block (an
+	 * unclosed fence, <pre> or comment, a list) is never cut at a blank line
+	 * inside it.
 	 */
-	function renderMarkdownIncremental(text: string): { prefix: string; tail: string } {
-		// Split where marked's lexer starts the reply's last top-level block, so
-		// the two parses together match the full render (#1619): the last block
-		// (an unclosed fence, <pre> or comment, a list) is never cut at a blank
-		// line inside it.
-		const split = streamingSplit(text, true);
-		const stableContent = text.substring(0, split);
-
-		// When the stable prefix changes, re-parse, sanitize, and cache it once.
-		// Only this side gets syntax highlighting, and Shiki's memo makes the
-		// repeat renders cheap.
-		if (stableContent !== _cache.stablePrefixContent) {
-			_cache.stablePrefixHtml = sanitizeHtml(renderChatMarkdown(stableContent, true, STREAM_MEDIA));
-			_cache.stablePrefixContent = stableContent;
+	function renderStreamed(text: string, isStreaming: boolean): RenderedReply | null {
+		const starts = streamingStarts(text, true);
+		const split = starts.at(-1) ?? 0;
+		const blocks = keptBlocks(text, starts, !isStreaming);
+		let at = blocks.at(-1)?.end ?? 0;
+		if (!isStreaming) {
+			if (!blocks.length) return null;
+			if (at < text.length) blocks.push(renderSettled(text.slice(at), text.length));
+			finishedMarkdown(text, [], blocks.map((block) => block.html).join(''));
+			return { blocks, tail: '' };
 		}
+		if (at < split) blocks.push(renderSettled(text.slice(at, split), split));
+		// The only DOMPurify pass that runs every delta: the last block, not the
+		// whole message. Highlighting is off here: the fence may not be closed
+		// yet, and tokenising per delta would be the most expensive thing in the
+		// stream loop.
+		const tail = renderChatMarkdown(text.slice(split), false, STREAM_MEDIA);
+		return { blocks, tail: sanitizeHtml(injectStreamingCursor(tail)) };
+	}
 
-		// Always re-parse the tail (the last block + new content). This is the
-		// only DOMPurify pass that runs every delta — bounded to the last block
-		// rather than the whole message. Highlighting is off here: the fence may
-		// not be closed yet, and tokenising per delta would be the most
-		// expensive thing in the stream loop.
-		let tailHtml = renderChatMarkdown(text.substring(split), false, STREAM_MEDIA);
-		tailHtml = sanitizeHtml(injectStreamingCursor(tailHtml));
+	/**
+	 * The blocks of the last streaming render that still stand. The list ends at
+	 * the first one whose text was rewritten or whose end is no longer where a
+	 * block starts (a setext underline or a link definition changed what came
+	 * before it). A block of code is rendered again when a grammar has loaded.
+	 */
+	function keptBlocks(text: string, starts: number[], finishing: boolean): SettledBlock[] {
+		// A finished reply's blocks carry its buttons and ticks: never reused.
+		// A raw base64 blob is collapsed by a pattern that can reach across blocks.
+		if (!_cache.wasStreaming || text.includes('image_base64')) return [];
+		const { content, result } = _cache;
+		const same = text.startsWith(content) ? content.length : content.startsWith(text) ? text.length : 0;
+		const safe = new Set(starts);
+		const kept: SettledBlock[] = [];
+		let at = 0;
+		for (const block of result.blocks) {
+			if (block.end > same || !safe.has(block.end)) break;
+			let current = block;
+			if (block.highlightGen !== highlightGenFor(block.html) || (finishing && !idsRegistered(block.html))) {
+				const again = renderSettled(text.slice(at, block.end), block.end);
+				if (again.html !== block.html) current = again;
+				else block.highlightGen = again.highlightGen;
+			}
+			kept.push(current);
+			at = block.end;
+		}
+		return kept;
+	}
 
-		return { prefix: _cache.stablePrefixHtml, tail: tailHtml };
+	function renderSettled(source: string, end: number): SettledBlock {
+		const html = sanitizeHtml(renderChatMarkdown(source, true, STREAM_MEDIA));
+		return { html, end, highlightGen: highlightGenFor(html) };
+	}
+
+	/** 0 without code. Otherwise any grammar counts: a fence deep in a list names a language `highlightGenerationForSource` does not see. */
+	function highlightGenFor(html: string): number {
+		return html.includes('class="codeblock"') ? highlightGeneration() : 0;
 	}
 
 	/**
@@ -544,20 +561,6 @@
 			return html.slice(0, lastIndex) + STREAMING_CURSOR + html.slice(lastIndex);
 		}
 		return html + STREAMING_CURSOR;
-	}
-
-	/**
-	 * Full markdown render (non-streaming or first render). Media markdown
-	 * (images / video / audio) renders as inline players with download +
-	 * expand controls in both cases, so generated media shows up immediately —
-	 * the only difference while streaming is the trailing cursor. marked's own
-	 * image and link renderers draw them ($lib/utils/chat-markdown), so media
-	 * markdown written in code stays code; $lib/utils/media has the detection
-	 * rules and the markup.
-	 */
-	function renderMarkdownFull(text: string, isStreaming: boolean): string {
-		if (!isStreaming) return finishedMarkdown(text);
-		return sanitizeHtml(injectStreamingCursor(renderChatMarkdown(text, false, STREAM_MEDIA)));
 	}
 
 	// ── Code-block copy ────────────────────────────────────────────────────
@@ -768,8 +771,8 @@
 						{/if}
 					{/each}
 				{:else if content}
-					<!-- Two blocks: stable prefix (settled media stays mounted) + streaming tail -->
-					{@html rendered.prefix}{@html rendered.tail}
+					<!-- Settled blocks (each stays mounted) + streaming tail -->
+					{#each rendered.blocks as block (block)}{@html routeChatFiles(block.html, rendered.sessionId)}{/each}{@html routeChatFiles(rendered.tail, rendered.sessionId)}
 					{#if pendingPreview}
 						<div class="html-artifact-pending not-prose" style:height={`${HTML_PREVIEW_INITIAL_HEIGHT}px`} aria-hidden="true">
 							<span class="pending-label">{pendingPreview}</span>
@@ -985,6 +988,11 @@
 		margin-top: 0;
 		margin-bottom: 0;
 		overflow: visible;
+	}
+	/* No Copy bar yet (still streaming): hold its height (24px button + 4px),
+	   so a finished reply does not push down everything below each table. */
+	.abody :global(.md-table > table:first-child) {
+		margin-top: 28px;
 	}
 	.abody :global(.md-table > table > thead) {
 		display: table-header-group;
