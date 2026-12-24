@@ -8185,12 +8185,17 @@ def _compaction_config() -> CompactionConfig:
 
 
 def _codemode_kernel_config() -> KernelConfig:
-    """Kernel limits for this app's sessions: fluid's defaults, unchanged.
+    """Kernel limits for this app's sessions: fluid's defaults, plus the
+    longer ceiling a paid generation run needs when a cell starts it.
 
     Do not raise ``stdout_cap`` to fit subagent reports: sync Task results
     already carry a bounded head plus ``report_path`` (``app.core.task_dispatch``).
     """
-    return KernelConfig()
+    from app.core.provider.fluid_tool_bridge import generation_call_timeouts
+
+    ceiling = KernelConfig.host_call_timeout
+    return KernelConfig(host_call_timeouts={
+        f"mcp__ai-tools__{name}": bound for name, bound in generation_call_timeouts(ceiling).items()})
 
 
 def _delegated_bridge_deferral(options: SessionOptions):

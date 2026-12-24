@@ -5,16 +5,20 @@
  * a hardcoded provider implementation. Uses fal.subscribe() which
  * works with any endpoint in their catalog.
  *
- * Output handling is based on the expected output type (image, video,
- * 3d, audio) and uses heuristics to extract the result URL from
- * the response, since different models return data in different shapes.
+ * Models return data in different shapes, so the output files are found at
+ * any depth of the reply and ranked for the expected output type (image,
+ * video, 3d, audio). A paid reply is never dropped: what is not saved comes
+ * back as data or as fal's own URLs.
  */
 
 import { fal } from '@fal-ai/client';
-import { readFileSync, existsSync, openSync, readSync, closeSync, renameSync } from 'fs';
-import { dirname, join } from 'path';
+import { File } from 'buffer';
+import { readFileSync, statSync, openSync, readSync, closeSync, renameSync } from 'fs';
+import { basename, dirname, join } from 'path';
+import { fileURLToPath } from 'url';
 import {
   downloadToFile,
+  type DownloadLimits,
   handleFalError,
   getGeneratedImagesDir,
   getGeneratedVideosDir,
@@ -30,8 +34,8 @@ export interface RunFalModelInput {
   endpoint_id: string;
   /** Input parameters for the model */
   input: Record<string, any>;
-  /** Expected output type for proper file handling */
-  output_type?: 'image' | 'video' | '3d' | 'audio';
+  /** Expected output type for proper file handling; 'text' returns the reply without downloading */
+  output_type?: 'image' | 'video' | '3d' | 'audio' | 'text';
 }
 
 export interface GenericResult {
@@ -50,7 +54,13 @@ export interface GenericResult {
     file_path: string;
     filename: string;
     mime_type: string;
+    /** Where the file was in the reply ("stems.0.audio"), when the model has no usual output key */
+    key?: string;
   }>;
+  /** The model's reply, when it is the result itself (text, a voice ID, ...) or says what the files are */
+  data?: unknown;
+  /** Files of the reply that were not saved here, at fal's own URLs */
+  files?: Array<{ key: string; url: string }>;
   /** The raw response from fal.ai (for debugging/advanced use) */
   raw_keys?: string[];
   /** Error message if failed */
@@ -65,26 +75,6 @@ export interface GenericResult {
 
 function getAudioDir(): string {
   return process.env.GENERATED_AUDIO_DIR || `${process.cwd()}/generated-audio`;
-}
-
-/**
- * Convert a local file path to a data URI for upload to fal.ai.
- */
-function fileToDataUri(filePath: string): string | null {
-  try {
-    if (!existsSync(filePath)) return null;
-    const buffer = readFileSync(filePath);
-    const ext = filePath.toLowerCase().split('.').pop();
-    const mimeTypes: Record<string, string> = {
-      'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'png': 'image/png',
-      'gif': 'image/gif', 'webp': 'image/webp', 'mp4': 'video/mp4',
-      'wav': 'audio/wav', 'mp3': 'audio/mpeg',
-    };
-    const mimeType = mimeTypes[ext || ''] || 'application/octet-stream';
-    return `data:${mimeType};base64,${buffer.toString('base64')}`;
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -134,15 +124,29 @@ const MIME_EXTENSIONS: Record<string, string> = {
   'audio/flac': 'flac', 'audio/x-flac': 'flac', 'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a',
   'audio/aac': 'aac', 'audio/webm': 'webm', 'video/mp4': 'mp4', 'video/webm': 'webm',
   'video/quicktime': 'mov', 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp',
-  'image/gif': 'gif', 'model/gltf-binary': 'glb',
+  'image/gif': 'gif', 'image/avif': 'avif', 'image/svg+xml': 'svg', 'model/gltf-binary': 'glb',
+  'model/gltf+json': 'gltf', 'model/obj': 'obj', 'model/stl': 'stl', 'model/vnd.usdz+zip': 'usdz',
+  'application/zip': 'zip', 'application/json': 'json', 'application/pdf': 'pdf',
 };
 
 const EXTENSION_MIMES: Record<string, string> = {
-  mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', flac: 'audio/flac',
-  m4a: 'audio/mp4', aac: 'audio/aac', mp4: 'video/mp4', webm: 'video/webm',
-  mov: 'video/quicktime', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
-  webp: 'image/webp', gif: 'image/gif', glb: 'model/gltf-binary',
+  mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg',
+  flac: 'audio/flac', m4a: 'audio/mp4', aac: 'audio/aac', aiff: 'audio/aiff', mid: 'audio/midi',
+  mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
+  mkv: 'video/x-matroska', avi: 'video/x-msvideo',
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif',
+  avif: 'image/avif', heic: 'image/heic', bmp: 'image/bmp', tif: 'image/tiff', tiff: 'image/tiff',
+  svg: 'image/svg+xml', exr: 'image/x-exr',
+  glb: 'model/gltf-binary', gltf: 'model/gltf+json', obj: 'model/obj', stl: 'model/stl',
+  usdz: 'model/vnd.usdz+zip', '3mf': 'model/3mf', mtl: 'model/mtl', fbx: 'application/octet-stream',
+  ply: 'application/octet-stream', blend: 'application/octet-stream', splat: 'application/octet-stream',
+  spz: 'application/octet-stream', safetensors: 'application/octet-stream',
+  zip: 'application/zip', json: 'application/json', pdf: 'application/pdf', txt: 'text/plain',
+  srt: 'application/x-subrip', vtt: 'text/vtt',
 };
+
+/** Mesh formats, the most widely viewable first. */
+const MESH_FORMATS = ['glb', 'gltf', 'obj', 'fbx', 'usdz', 'stl', 'ply', '3mf', 'blend', 'splat', 'spz'];
 
 /** The media type a file's leading bytes prove, or null when none is recognised. */
 export function sniffMediaType(bytes: Uint8Array): MediaType | null {
@@ -165,6 +169,7 @@ export function sniffMediaType(bytes: Uint8Array): MediaType | null {
   if (bytes.length >= 12 && ascii(4, 8) === 'ftyp') {
     const brand = ascii(8, 12);
     if (brand.startsWith('M4A') || brand.startsWith('M4B')) return { mimeType: 'audio/mp4', extension: 'm4a' };
+    if (brand === 'avif' || brand === 'avis') return { mimeType: 'image/avif', extension: 'avif' };
     if (brand === 'qt  ') return { mimeType: 'video/quicktime', extension: 'mov' };
     return { mimeType: 'video/mp4', extension: 'mp4' };
   }
@@ -192,73 +197,190 @@ export function declaredMediaType(file: FalOutputFile): MediaType | null {
   return null;
 }
 
+type OutputKind = 'image' | 'video' | '3d' | 'audio';
+
+const KIND_TYPES: Record<OutputKind, MediaType> = {
+  image: { mimeType: 'image/png', extension: 'png' },
+  video: { mimeType: 'video/mp4', extension: 'mp4' },
+  '3d': { mimeType: 'model/gltf-binary', extension: 'glb' },
+  audio: { mimeType: 'audio/wav', extension: 'wav' },
+};
+const UNKNOWN_TYPE: MediaType = { mimeType: 'application/octet-stream', extension: 'bin' };
+
+/** Words of a reply key that say what its file is, when fal does not. */
+const KIND_WORDS: Record<OutputKind, RegExp> = {
+  image: /^(images?|img|photo|picture|thumbnails?|textures?|masks?|layers?|frames?|depths?|normal)$/,
+  video: /^videos?$/,
+  audio: /^(audios?|speech|songs?|stems?|vocals)$/,
+  '3d': /^mesh(es)?$/,
+};
+/** Files made about the product: never the primary output while the product itself is there. */
+const PREVIEW_WORDS = /^(thumb|thumbnails?|previews?|preprocessed|rendered|visuali[sz]ation|cover|contact|reference|last|debug|latents|embeddings?|metadata|config|json|logs?|captions?|subtitles?|timestamps?|cache)$/;
+const MASK_WORDS = /^(masks?|matte|alpha|depths?|normal|bbox|boundingbox|textures?|materials?|mtl|roughness|metallic)$/;
+/** Links that are not output files: an echoed conversation or a cited web page. */
+const ECHO_WORDS = /^(conversations?|messages?|history|grounding|citations?|annotations?)$/;
+const TEXT_WORDS = /^(prompt|text|description|lyrics|html|code|source|sources)$/;
+
+/** A file in a reply, with the keys that lead to it. */
+interface FoundFile extends FalOutputFile {
+  /** Where it was, list positions included: "stems.0.audio". */
+  key: string;
+  path: string[];
+  depth: number;
+}
+
+function isFileUrl(value: unknown): value is string {
+  return typeof value === 'string' && (/^https?:\/\/\S+$/i.test(value) || /^data:[\w.+-]+\/[\w.+-]+[;,]/i.test(value));
+}
+
 function outputFile(value: any): FalOutputFile | null {
-  if (typeof value === 'string') return { url: value };
-  if (value && typeof value === 'object' && typeof value.url === 'string') {
-    return { url: value.url, content_type: value.content_type, file_name: value.file_name };
+  if (isFileUrl(value)) return { url: value };
+  if (value && typeof value === 'object' && isFileUrl(value.url)) {
+    return { url: value.url, content_type: value.content_type ?? undefined, file_name: value.file_name ?? undefined };
   }
   return null;
+}
+
+const wordsOf = (key: string) => key.toLowerCase().split(/[^a-z0-9]+/);
+
+/** Every file in a reply, at any depth, in reply order. */
+function findFiles(value: any, key = '', path: string[] = [], depth = 0, found: FoundFile[] = []): FoundFile[] {
+  const words = path.flatMap(wordsOf);
+  if (words.some((word) => ECHO_WORDS.test(word))) return found;
+  const file = outputFile(value);
+  if (file && !(typeof value === 'string' && wordsOf(path[path.length - 1] ?? '').some((word) => TEXT_WORDS.test(word)))) {
+    found.push({ ...file, key, path, depth });
+  }
+  if (Array.isArray(value)) {
+    // A list sits just behind a single file at the same level.
+    value.forEach((item, index) => findFiles(item, `${key}.${index}`, path, depth + 0.5, found));
+  } else if (value && typeof value === 'object') {
+    for (const [name, item] of Object.entries(value)) {
+      if (!(file && name === 'url')) findFiles(item, key ? `${key}.${name}` : name, [...path, name], depth + 1, found);
+    }
+  }
+  return found;
+}
+
+/** The type a key names: its last word as a format ("model_glb", "model_urls.fbx"). */
+function keyFormat(path: string[]): MediaType | null {
+  const extension = wordsOf(path[path.length - 1] ?? '').pop() ?? '';
+  return Object.hasOwn(EXTENSION_MIMES, extension) ? { mimeType: EXTENSION_MIMES[extension], extension } : null;
+}
+
+/** The kind of media a file is, 'other' for a known non-media type, null when nothing says. */
+function kindOf(type: MediaType | null, contentType: string | undefined, path: string[]): OutputKind | 'other' | null {
+  if (type && MESH_FORMATS.includes(type.extension)) return '3d';
+  const top = (type?.mimeType ?? contentType ?? '').split('/')[0].toLowerCase();
+  if (top === 'image' || top === 'video' || top === 'audio') return top;
+  if (type) return 'other';
+  for (const key of [...path].reverse()) {
+    for (const word of wordsOf(key).reverse()) {
+      const kind = (Object.keys(KIND_WORDS) as OutputKind[]).find((name) => KIND_WORDS[name].test(word));
+      if (kind) return kind;
+    }
+  }
+  return null;
+}
+
+/** Sort order of a file for the requested kind (lower first): [group..., tie breakers]. */
+function rankFile(file: FoundFile, outputType: string): { group: number[]; order: number[] } {
+  const words = file.path.flatMap(wordsOf);
+  const has = (pattern: RegExp) => words.some((word) => pattern.test(word));
+  const type = declaredMediaType(file) ?? keyFormat(file.path);
+  const kind = kindOf(type, file.content_type, file.path);
+  const secondary = has(PREVIEW_WORDS) ? 2 : has(MASK_WORDS) ? 1 : 0;
+  const match = kind === outputType || kind === null ? 0 : 1;
+  const unsure = kind === null ? 1 : 0;
+  if (outputType !== '3d') return { group: [secondary, match], order: [unsure, file.depth] };
+  // The model itself, then parts and rigged copies of it, then animation clips.
+  const role = has(/^(animat\w*|armature)$/) ? 2 : has(/^(models?|mesh(es)?)$/) && !has(/^(rigged|individual|low|body)$/) ? 0 : 1;
+  const format = MESH_FORMATS.indexOf(type?.extension ?? '');
+  return { group: [secondary, match, role], order: [unsure, format < 0 ? MESH_FORMATS.length : format, file.depth] };
+}
+
+function compareNumbers(a: number[], b: number[]): number {
+  const at = a.findIndex((value, index) => value !== b[index]);
+  return at < 0 ? 0 : a[at] - b[at];
 }
 
 /**
  * Extract the output files from a fal.ai response.
  *
- * Different models return results in different shapes. This function
- * tries multiple common patterns to find the output. The returned type is
- * only the fallback for files whose bytes and declared type say nothing.
+ * The usual keys of the requested kind are the whole output when present.
+ * Otherwise every file in the reply is an output, ranked: the real product
+ * first, then its companions, then masks, and previews last. `products`
+ * counts the leading files that are the product itself; `others` are files
+ * of the reply that are not outputs; `found` says the files were ranked, not
+ * read from a usual key. The returned type is only the fallback for files
+ * whose bytes and declared type say nothing.
  */
 export function extractOutputs(
   result: any,
   outputType: string
-): { files: FalOutputFile[]; fallback: MediaType } {
-  const data = result.data || result;
-  const found = (fallback: MediaType, ...values: any[]) => {
-    const files = values.map(outputFile).filter((file): file is FalOutputFile => file !== null);
-    return files.length > 0 ? { files, fallback } : null;
+): { files: FalOutputFile[]; fallback: MediaType; products: number; others: FoundFile[]; found: boolean } {
+  const data = result?.data || result || {};
+  const all = findFiles(data);
+  const list = (value: any) => (Array.isArray(value) ? value : []);
+  const images = list(data.images).length > 0 ? list(data.images) : list(data.output?.images);
+  const usual: Record<string, any[][]> = {
+    image: [images, [data.image], [data.image_url], [data.output_url]],
+    video: [[data.video], [data.video_url], [data.output?.video], [data.output_url]],
+    '3d': [[data.model_mesh], [data.glb], [data.model_url], [data.output_url]],
+    audio: [[data.audio], [data.audio_file], [data.audio_url], [data.output_url]],
   };
-  const image = { mimeType: 'image/png', extension: 'png' };
-  const video = { mimeType: 'video/mp4', extension: 'mp4' };
-  const model = { mimeType: 'model/gltf-binary', extension: 'glb' };
-  const audio = { mimeType: 'audio/wav', extension: 'wav' };
-
-  if (outputType === 'image') {
-    const images = data.images || data.output?.images || [];
-    const hit = (images.length > 0 && found(image, ...images))
-      || found(image, data.image) || found(image, data.image_url) || found(image, data.output_url);
-    if (hit) return hit;
-  }
-
-  if (outputType === 'video') {
-    const hit = found(video, data.video) || found(video, data.video_url)
-      || found(video, data.output?.video) || found(video, data.output_url);
-    if (hit) return hit;
-  }
-
-  if (outputType === '3d') {
-    const hit = found(model, data.model_mesh) || found(model, data.glb)
-      || found(model, data.model_url) || found(model, data.output_url);
-    if (hit) return hit;
-  }
-
-  if (outputType === 'audio') {
-    const hit = found(audio, data.audio) || found(audio, data.audio_file)
-      || found(audio, data.audio_url) || found(audio, data.output_url);
-    if (hit) return hit;
-  }
-
-  // Fallback: look for any URL-like field
-  const unknown = { mimeType: 'application/octet-stream', extension: 'bin' };
-  for (const key of Object.keys(data)) {
-    const val = data[key];
-    if (typeof val === 'string' && (val.startsWith('http://') || val.startsWith('https://'))) {
-      return { files: [{ url: val }], fallback: unknown };
-    }
-    if (val && typeof val === 'object' && typeof val.url === 'string') {
-      return { files: [outputFile(val)!], fallback: unknown };
+  for (const values of usual[outputType] ?? []) {
+    const files = values.map(outputFile).filter((file): file is FalOutputFile => file !== null);
+    if (files.length > 0) {
+      const urls = new Set(files.map((file) => file.url));
+      return {
+        files, fallback: KIND_TYPES[outputType as OutputKind], products: files.length,
+        others: all.filter((file) => !urls.has(file.url)), found: false,
+      };
     }
   }
 
-  return { files: [], fallback: unknown };
+  const seen = new Set<string>();
+  const ranked = all
+    .filter((file) => !seen.has(file.url) && seen.add(file.url))
+    .map((file) => ({ file, ...rankFile(file, outputType) }))
+    .sort((a, b) => compareNumbers(a.group, b.group) || compareNumbers(a.order, b.order));
+  const products = ranked.filter((entry) => compareNumbers(entry.group, ranked[0].group) === 0).length;
+  return { files: ranked.map((entry) => entry.file), fallback: UNKNOWN_TYPE, products, others: [], found: true };
+}
+
+/** The declared type of a file, else what its key says, else the fallback. */
+function expectedType(file: FalOutputFile, fallback: MediaType): MediaType {
+  const path = (file as Partial<FoundFile>).path ?? [];
+  const declared = declaredMediaType(file) ?? keyFormat(path);
+  if (declared) return declared;
+  const kind = kindOf(null, file.content_type, path);
+  return kind && kind !== 'other' ? KIND_TYPES[kind] : fallback;
+}
+
+/** fal's own links to files that were not saved here. Inline data is not a link. */
+function falLinks(files: FalOutputFile[]): NonNullable<GenericResult['files']> {
+  return files.filter((file) => !file.url.startsWith('data:'))
+    .map((file) => ({ key: (file as Partial<FoundFile>).key || 'output', url: file.url }));
+}
+
+/** Whether a reply without files is itself the result (a voice ID, a text), not a media run that made nothing. */
+function isDataReply(data: any, outputType: string): boolean {
+  const empty = (value: any): boolean => value === null || value === undefined || value === ''
+    || (typeof value === 'object' && Object.values(value).every(empty));
+  if (empty(data)) return false;
+  if (typeof data !== 'object') return true;
+  return !Object.entries(data).some(([key, value]) => empty(value) && kindOf(keyFormat([key]), undefined, [key]) === outputType);
+}
+
+/** A reply as short text for an error message, its links kept whole. */
+function describeReply(data: unknown): string {
+  const text = JSON.stringify(data, (_key, value) => (
+    typeof value === 'string' && value.length > 500 && !/^https?:/i.test(value) ? `${value.slice(0, 100)}... (${value.length} characters)` : value
+  )) ?? String(data);
+  if (text.length <= 2000) return text;
+  const links = [...new Set(text.match(/https?:\/\/[^"\\\s]+/gi) ?? [])].slice(0, 10);
+  return `${text.slice(0, 2000)}...${links.length > 0 ? ` Links in the reply: ${links.join(' ')}` : ''}`;
 }
 
 /**
@@ -279,7 +401,9 @@ function settleMediaType(
       closeSync(fd);
     }
   } catch { /* keep the declared type */ }
-  const type = sniffMediaType(head) || declared;
+  // Several formats are zip files inside, so a zip only corrects a guess.
+  const zipped = String.fromCharCode(...head.subarray(0, 4)) === 'PK\x03\x04' && !['usdz', '3mf'].includes(declared.extension);
+  const type = sniffMediaType(head) || (zipped ? { mimeType: 'application/zip', extension: 'zip' } : declared);
   const dot = downloaded.filename.lastIndexOf('.');
   const filename = `${dot > 0 ? downloaded.filename.slice(0, dot) : downloaded.filename}.${type.extension}`;
   if (filename === downloaded.filename) return { ...downloaded, mime_type: type.mimeType };
@@ -293,16 +417,107 @@ function settleMediaType(
 }
 
 // ============================================================================
+// Local files in the input
+// ============================================================================
+
+// Which input values name a local file, at any depth. `Sources.prepare` in
+// app/services/generation_sources.py holds chat calls to this same rule:
+// change both together, or a chat could read files outside its uploads.
+// tools/tests/fixtures/local-file-rule.json holds both to the same answers.
+const FILE_KEY = /(?:^|_)(?:ur[li]s?|images?|audios?|videos?|files?|masks?|mesh|meshes|frames?|keyframes?|image_source)$/i;
+/** These also take a name ("owner/repo", "v2", "canny"): only an explicit path is a file. */
+const NAME_OR_PATH_KEY = /(?:^|_)(?:paths?|checkpoint|control_method_url)$/i;
+const EXPLICIT_PATH = /^(?:file:|[/\\~]|\.\.?[/\\]|[a-z]:[/\\])/i;
+const REMOTE_VALUE = /^(?:data:|(?!file:)[a-z][a-z0-9+.-]+:\/\/)/i;
+
+export function namesLocalFile(key: string, value: string): boolean {
+  if (!value || REMOTE_VALUE.test(value)) return false;
+  return NAME_OR_PATH_KEY.test(key) ? EXPLICIT_PATH.test(value) : FILE_KEY.test(key);
+}
+
+/** Some fields also take raw base64, which is not a path. */
+const looksBase64 = (value: string) => value.length >= 200 && /^[A-Za-z0-9+/\s]+={0,2}\s*$/.test(value);
+
+/** Local files up to this many bytes per call travel inside the request; the rest are uploaded to fal. */
+const INLINE_BYTES = 10 * 1024 * 1024;
+
+/** `value` with every string mapped by `change`; list items keep their list's key. */
+function mapStrings(value: any, change: (key: string, text: string) => string, key = ''): any {
+  if (typeof value === 'string') return change(key, value);
+  if (Array.isArray(value)) return value.map((item) => mapStrings(item, change, key));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, mapStrings(item, change, name)]));
+  }
+  return value;
+}
+
+/**
+ * Replace local files anywhere in the input with something fal can read: a
+ * data URI, or an upload for large files. Every file is checked before the
+ * first one is sent.
+ */
+async function sendLocalFiles(input: Record<string, any>): Promise<{ input: Record<string, any> } | { error: string }> {
+  const sent = new Map<string, string>();
+  const local: Array<{ value: string; path: string; size: number }> = [];
+  const missing: string[] = [];
+  mapStrings(input, (key, value) => {
+    if (!namesLocalFile(key, value) || sent.has(value)) return value;
+    sent.set(value, value);
+    try {
+      const path = /^file:/i.test(value) ? fileURLToPath(value) : value;
+      const stat = statSync(path);
+      if (!stat.isFile()) throw new Error('not a file');
+      local.push({ value, path, size: stat.size });
+    } catch {
+      if (!looksBase64(value)) missing.push(`${key}: ${value.slice(0, 300)}`);
+    }
+    return value;
+  });
+  if (missing.length > 0) {
+    return { error: `Local file not found (${missing.join('; ')}). Nothing was submitted.` };
+  }
+
+  let inline = 0;
+  for (const { value, path, size } of local) {
+    try {
+      const bytes = readFileSync(path);
+      const extension = path.toLowerCase().split('.').pop() ?? '';
+      const type = Object.hasOwn(EXTENSION_MIMES, extension) ? EXTENSION_MIMES[extension]
+        : sniffMediaType(bytes)?.mimeType ?? UNKNOWN_TYPE.mimeType;
+      if (inline + size <= INLINE_BYTES) {
+        inline += size;
+        sent.set(value, `data:${type};base64,${bytes.toString('base64')}`);
+      } else {
+        sent.set(value, await fal.storage.upload(new File([bytes], basename(path), { type }) as unknown as Blob));
+      }
+    } catch (error) {
+      return { error: `Could not send local file ${value}: ${handleFalError(error)} Nothing was submitted.` };
+    }
+  }
+  return { input: mapStrings(input, (key, value) => (namesLocalFile(key, value) ? sent.get(value) ?? value : value)) };
+}
+
+// ============================================================================
 // URL path helpers per output type
 // ============================================================================
 
-function getApiPath(outputType: string): string {
-  switch (outputType) {
-    case 'image': return '/api/generated-images/by-path';
-    case 'video': return '/api/generated-videos/by-path';
-    case 'audio': return '/api/generated-audio/by-path';
-    default: return '/api/files/by-path';
-  }
+/** Larger companion files stay at fal: the artifact store refuses a whole result over this size. */
+const COMPANION_BYTES = 100 * 1024 * 1024;
+/** Companions must not use up the tool call's time: a late result is a lost one. The rest are returned as links. */
+const COMPANION_MS = 45_000;
+const MAX_COMPANIONS = 12;
+const DOWNLOAD_BATCH = 6;
+
+/** The media route plays its own common formats; the files route serves every other one. */
+const MEDIA_ROUTES: Record<string, { path: string; extensions: string[] }> = {
+  image: { path: '/api/generated-images/by-path', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'] },
+  video: { path: '/api/generated-videos/by-path', extensions: ['mp4', 'webm', 'mov'] },
+  audio: { path: '/api/generated-audio/by-path', extensions: ['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac'] },
+};
+
+function getApiPath(outputType: string, filename: string): string {
+  const route = MEDIA_ROUTES[outputType];
+  return route?.extensions.includes(filename.split('.').pop() ?? '') ? route.path : '/api/files/by-path';
 }
 
 function getOutputDir(outputType: string): string {
@@ -325,10 +540,10 @@ function getOutputDir(outputType: string): string {
  * This is the core generic executor that replaces the need for
  * per-model provider implementations. It:
  * 1. Configures the fal client with the API key
- * 2. Converts any local file paths in input to data URIs
+ * 2. Sends local files named anywhere in the input as data URIs or uploads
  * 3. Calls fal.subscribe() with the endpoint and input
- * 4. Extracts output URLs from the response
- * 5. Downloads outputs to local disk
+ * 4. Extracts the output files from the response
+ * 5. Downloads them to local disk ('text' output is returned as it is)
  * 6. Returns normalized results with URLs for display
  */
 export async function executeFalModel(input: RunFalModelInput): Promise<GenericResult> {
@@ -351,57 +566,81 @@ export async function executeFalModel(input: RunFalModelInput): Promise<GenericR
   try {
     fal.config({ credentials: apiKey });
 
-    // Pre-process input: convert local file paths to data URIs
-    const processedInput = { ...modelInput };
-    for (const [key, value] of Object.entries(processedInput)) {
-      if (typeof value === 'string' && (key.includes('image') || key.includes('file') || key.includes('audio') || key.includes('video'))) {
-        // Check if it looks like a file path (not a URL or data URI)
-        if (value && !value.startsWith('http') && !value.startsWith('data:') && existsSync(value)) {
-          const dataUri = fileToDataUri(value);
-          if (dataUri) {
-            processedInput[key] = dataUri;
-          }
-        }
-      }
+    const prepared = await sendLocalFiles(modelInput ?? {});
+    if ('error' in prepared) {
+      return { success: false, error: prepared.error, model_used: endpoint_id };
     }
 
     // Execute the model
     const result = await fal.subscribe(endpoint_id, {
-      input: processedInput,
+      input: prepared.input,
     }) as any;
 
-    // Extract outputs
-    const { files, fallback } = extractOutputs(result, outputType);
+    // The run is paid for from here on: every return hands back what fal sent.
+    const data = result?.data ?? result;
+    const { files, fallback, products, others, found } = extractOutputs(result, outputType);
+
+    if (outputType === 'text' || (files.length === 0 && isDataReply(data, outputType))) {
+      const links = falLinks(files);
+      return { success: true, data, model_used: endpoint_id, ...(links.length > 0 ? { files: links } : {}) };
+    }
 
     if (files.length === 0) {
       return {
         success: false,
-        error: 'Model ran successfully but no output could be extracted from the response.',
-        raw_keys: Object.keys(result.data || result),
+        error: `Model ran successfully but no output could be extracted from the response. It replied: ${describeReply(data)}`,
+        raw_keys: Object.keys(data ?? {}),
         model_used: endpoint_id,
       };
     }
 
     // Download outputs to local disk
     const outputDir = getOutputDir(outputType);
-    const apiPath = getApiPath(outputType);
-    const outputs: GenericResult['outputs'] = [];
+    const outputs: NonNullable<GenericResult['outputs']> = [];
+    const unsaved: FalOutputFile[] = [];
+    let failure = '';
 
-    for (const file of files) {
-      const declared = declaredMediaType(file) || fallback;
-      const downloaded = await downloadToFile(file.url, outputDir, 'fal-gen', declared.extension);
-      if ('error' in downloaded) {
-        return { success: false, error: downloaded.error, model_used: endpoint_id };
+    const save = async (batch: FalOutputFile[], limits?: DownloadLimits) => {
+      const saved = await Promise.all(batch.map(async (file) => {
+        const declared = expectedType(file, fallback);
+        const downloaded = await downloadToFile(file.url, outputDir, 'fal-gen', declared.extension, limits);
+        return 'error' in downloaded ? downloaded : settleMediaType(downloaded, declared);
+      }));
+      for (const [index, item] of saved.entries()) {
+        if ('error' in item) {
+          failure ||= item.error;
+          unsaved.push(batch[index]);
+          continue;
+        }
+        const encodedPath = encodeURIComponent(item.file_path);
+        outputs.push({
+          url: `${getApiPath(outputType, item.filename)}?path=${encodedPath}`,
+          file_path: item.file_path,
+          filename: item.filename,
+          mime_type: item.mime_type,
+          ...(found ? { key: (batch[index] as FoundFile).key } : {}),
+        });
       }
-      const saved = settleMediaType(downloaded, declared);
+    };
 
-      const encodedPath = encodeURIComponent(saved.file_path);
-      outputs.push({
-        url: `${apiPath}?path=${encodedPath}`,
-        file_path: saved.file_path,
-        filename: saved.filename,
-        mime_type: saved.mime_type,
-      });
+    for (let start = 0; start < products; start += DOWNLOAD_BATCH) {
+      await save(files.slice(start, Math.min(start + DOWNLOAD_BATCH, products)));
+    }
+    const companions = files.slice(products);
+    // Without its product a run failed: a companion is never presented as the result.
+    const wanted = outputs.length > 0 ? MAX_COMPANIONS : 0;
+    unsaved.push(...companions.slice(wanted));
+    await save(companions.slice(0, wanted), { maxBytes: COMPANION_BYTES, signal: AbortSignal.timeout(COMPANION_MS) });
+
+    const links = falLinks([...unsaved, ...others]);
+    if (outputs.length === 0) {
+      return {
+        success: false,
+        error: `The model ran, but its output could not be saved: ${failure}. Do not run it again; the files are still at fal.ai: `
+          + links.slice(0, 10).map((link) => link.url).join(' '),
+        files: links,
+        model_used: endpoint_id,
+      };
     }
 
     const primary = outputs[0];
@@ -428,6 +667,12 @@ export async function executeFalModel(input: RunFalModelInput): Promise<GenericR
 
     if (outputs.length > 1) {
       response.outputs = outputs;
+    }
+    if (links.length > 0) {
+      response.files = links;
+    }
+    if (found) {
+      response.data = data;
     }
 
     return response;

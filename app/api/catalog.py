@@ -2,13 +2,13 @@
 Model Catalog API — Dynamic fal.ai model discovery
 
 Provides endpoints to browse, search, and filter the full fal.ai model library.
-The catalog is fetched from fal.ai's platform API and cached locally.
+The catalog is fetched from fal.ai's platform API and kept in a local file.
 """
 
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 
 from app.api.auth import require_auth
@@ -23,23 +23,24 @@ router = APIRouter(prefix="/api/v1/catalog", tags=["Model Catalog"], dependencie
 
 @router.get("/models")
 async def list_models(
+    request: Request,
     q: Optional[str] = Query(None, description="Search by name, description, or endpoint ID"),
     category: Optional[str] = Query(None, description="Filter by fal.ai category (e.g., text-to-image)"),
     tool_type: Optional[str] = Query(None, description="Filter by tool type (e.g., image_generation)"),
-    output_type: Optional[str] = Query(None, description="Filter by output type (image, video, 3d, audio)"),
+    output_type: Optional[str] = Query(None, description="Filter by output type (image, video, 3d, audio, text)"),
 ):
     """
     List all available fal.ai models with optional search and filtering.
 
-    Refreshes the catalog in the background if it's stale (>1 hour old).
+    Answers from the saved catalog at once; a stale one (>1 hour old) is
+    refreshed behind the reply. ``price`` is the price of a run with default
+    options as last read with the owner's key, so only the owner gets it.
     """
-    # Auto-refresh if cache is stale
-    if catalog_service.is_stale:
-        api_key = fal_credential.api_key()
-        try:
-            await catalog_service.refresh(api_key)
-        except Exception as e:
-            logger.warning(f"Background catalog refresh failed: {e}")
+    try:
+        await catalog_service.ensure()
+    except Exception as e:
+        logger.warning(f"Background catalog refresh failed: {e}")
+    prices = getattr(request.state, "api_user", None) is None
 
     models = catalog_service.search(
         q=q,
@@ -49,7 +50,7 @@ async def list_models(
     )
 
     return {
-        "models": [m.to_dict() for m in models],
+        "models": [m.to_dict(prices) for m in models],
         "total": len(models),
         "catalog_size": catalog_service.model_count,
     }
@@ -107,5 +108,7 @@ async def refresh_catalog(
     return {
         "success": True,
         "models_fetched": count,
+        # What this refresh found: {"new", "changed", "removed"}.
+        "changes": catalog_service.last_changes,
         "categories": catalog_service.get_categories(),
     }

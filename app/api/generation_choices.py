@@ -47,6 +47,9 @@ class QuoteRequest(BaseModel):
     kind: str
     choice: ChoiceBody
     prompt: Optional[str] = Field(None, max_length=32000)
+    # What the pick is for (``generation_operations``): its tool's file input
+    # is priced with a sample, as the real file comes with the call.
+    operation: Optional[str] = Field(None, max_length=64)
 
 
 def _kind(kind: str) -> str:
@@ -520,12 +523,17 @@ async def delete_job_choice(job_id: str, kind: str, request: Request,
 @router.post("/quote")
 async def quote(body: QuoteRequest, request: Request, token: str = Depends(require_auth)) -> dict:
     """Validate options against the model's declared schema and price them."""
-    return await quote_choice(_kind(body.kind), body.choice.model_dump(exclude_none=True), _context(request), body.prompt)
+    op = _operation(body.kind, body.operation) if body.operation else None
+    return await quote_choice(_kind(body.kind), body.choice.model_dump(exclude_none=True), _context(request), body.prompt,
+                              sample_for=op)
 
 
-async def quote_choice(kind: str, choice: dict, context, prompt: str | None = None, operations=()) -> dict:
+async def quote_choice(kind: str, choice: dict, context, prompt: str | None = None, operations=(),
+                       sample_for=None) -> dict:
     """``operations``: a fal model must fit each one's tool (``input_problem``
-    with the pick's options), else ``incompatible`` says why; nothing is priced."""
+    with the pick's options), else ``incompatible`` says why; nothing is priced.
+    ``sample_for`` (default: the first of them) is the operation whose tool
+    supplies its file input with the call: priced with a sample, never saved."""
     from app.core import generation_operations
     from app.core.generation_resolver import matches, normalize_source, price_total
     from app.services.generation_sources import Sources
@@ -546,8 +554,13 @@ async def quote_choice(kind: str, choice: dict, context, prompt: str | None = No
             if problem:
                 return {"ok": False, "error": problem, "incompatible": problem, "price": candidate.price}
     options = {**candidate.options, **(choice.get("options") or {})}
+    sample = {}
+    if candidate.source == "fal" and candidate.schema and not candidate.schema.get("primary_text_field"):
+        prompt = ""  # it takes none
+    if candidate.source == "fal" and (sample_for or operations):
+        sample = generation_operations.sample_input(sample_for or operations[0], candidate.model, candidate.schema)
     try:
-        prepared = await backend.prepare(candidate, options, prompt)
+        prepared = await backend.prepare(candidate, {**options, **sample}, prompt)
     except ValueError as exc:
         # ``missing``: required inputs these options leave to the call.
         missing = generation_operations.missing_inputs(candidate.schema, options) if candidate.source == "fal" else []
@@ -560,5 +573,5 @@ async def quote_choice(kind: str, choice: dict, context, prompt: str | None = No
             price = estimate_price(native.NativeVideoSettings(model=prepared.model, **prepared.options))
         except (TypeError, ValueError):
             price = candidate.price
-    return {"ok": True, "price": price, "options": prepared.options,
+    return {"ok": True, "price": price, "options": {k: v for k, v in prepared.options.items() if k not in sample},
             "priced": price_total(price) is not None}

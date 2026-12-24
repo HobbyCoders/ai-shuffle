@@ -120,6 +120,8 @@ async def test_search_card_and_generate_use_price_endpoint_defaults(backend, mon
     model = "kling/v4/text-to-video"
     monkeypatch.setattr(catalog_service, "search", lambda **kw: [CatalogModel(
         model, "Kling", "text-to-video", "", output_type="video")] if kw.get("output_type") == "video" else [])
+    monkeypatch.setattr(catalog_service, "find", AsyncMock(return_value=CatalogModel(
+        model, "Kling", "text-to-video", "", output_type="video")))
     monkeypatch.setattr(schema_service, "get_schema", AsyncMock(return_value=kling_input_schema()))
     original = httpx.AsyncClient
     response = {"prices": [{"endpoint_id": model, "currency": "USD", "unit": "second", "unit_price": "0.157"}]}
@@ -155,6 +157,8 @@ async def test_search_schema_is_bounded_and_full_schema_is_opt_in(backend, monke
     monkeypatch.setattr(schema_service, "get_schema", AsyncMock(return_value=schema))
     monkeypatch.setattr(catalog_service, "search", lambda **kw: [CatalogModel(
         "kling/v4/text-to-video", "Kling", "text-to-video", "", output_type="video")])
+    monkeypatch.setattr(catalog_service, "find", AsyncMock(return_value=CatalogModel(
+        "kling/v4/text-to-video", "Kling", "text-to-video", "", output_type="video")))
     monkeypatch.setattr(generation_sources, "Sources", lambda *a, **kw: backend)
     tools = {t.name: t for t in sdk._create_unified_tools(None, backend.context)}
     args = {"source": "fal", "model": "kling/v4/text-to-video", "output_type": "video", "limit": 2}

@@ -107,7 +107,7 @@ PRICE = {"currency": "USD", "unit": "item", "amount": "0.05", "total": "0.05", "
 
 @pytest.fixture
 def backend(monkeypatch):
-    from app.services.fal_catalog import catalog_service
+    from app.services.fal_catalog import CatalogModel, catalog_service
     from app.services.fal_schema import schema_service
     from app.db import model_providers
     from app.network import runners
@@ -117,10 +117,12 @@ def backend(monkeypatch):
     source = Sources(node, CONTEXT, local_only=True)
     monkeypatch.setattr(runners, "self_device_id", lambda: "worker-a")
     monkeypatch.setattr(fal_credential, "api_key", lambda user=None: "test-fal-key")
-    monkeypatch.setattr(catalog_service, "refresh", AsyncMock())
+    monkeypatch.setattr(catalog_service, "ensure", AsyncMock())
     # One text model of whichever kind is searched (discovery filters by operation).
-    monkeypatch.setattr(catalog_service, "search", lambda **kw: [SimpleNamespace(
-        endpoint_id="fake/model", category=f"text-to-{kw.get('output_type') or 'image'}")])
+    monkeypatch.setattr(catalog_service, "search", lambda **kw: [CatalogModel(
+        "fake/model", "Fake", f"text-to-{kw.get('output_type') or 'image'}", "")])
+    monkeypatch.setattr(catalog_service, "find", AsyncMock(side_effect=lambda model, key: (
+        CatalogModel(model, "Fake", "", "") if model == "fake/model" else None)))
     schema = ModelSchema("fake/model", [ParamField("prompt", is_primary_text=True, required=True),
         ParamField("num_images", type="integer", default=1, minimum=1, maximum=4),
         ParamField("size", type="enum", default="square", enum=["square", "wide"])], "prompt")
@@ -353,6 +355,67 @@ async def test_chat_generation_cannot_upload_arbitrary_local_file(backend, monke
     assert output["status"] == "refused"
     assert "chat uploads" in output["error"]
     backend.node.call.assert_not_awaited()
+
+
+@pytest.fixture
+def chat_uploads(monkeypatch, tmp_path):
+    from app.core.config import settings
+    monkeypatch.setattr(type(settings), "effective_workspace_dir", property(lambda self: tmp_path))
+    uploads = tmp_path / "chat-uploads"
+    uploads.mkdir()
+    (uploads / "a.png").write_bytes(b"x")
+    (tmp_path / "secret.png").write_bytes(b"x")
+    (uploads / "link.png").symlink_to(tmp_path / "secret.png")
+    return uploads
+
+
+async def prepared_in_chat(backend, monkeypatch, options):
+    from app.services.fal_schema import schema_service
+    schema = ModelSchema("fake/model", [ParamField("prompt", is_primary_text=True),
+                                        *(ParamField(name, type="json") for name in options)], "prompt")
+    monkeypatch.setattr(schema_service, "get_schema", AsyncMock(return_value=schema))
+    monkeypatch.setattr(backend, "fal_price", AsyncMock(return_value=dict(UNKNOWN_PRICE)))
+    backend.context = replace(CONTEXT, chat_mode=True)
+    candidate = Candidate("fal", "fal-ai", backend.local_worker(), "fake/model", "image", False)
+    return (await backend.prepare(candidate, options, "/etc/passwd")).options
+
+
+@pytest.mark.parametrize("wrap", [
+    lambda path: {"image_url": path},
+    lambda path: {"image_urls": ["https://example.invalid/a.png", path]},
+    lambda path: {"elements": [{"frontal_image_url": path}]},
+    lambda path: {"history": [{"parts": [{"file_urls": [[path]]}]}]},
+    lambda path: {"mask_url": path}, lambda path: {"mesh_url": path}, lambda path: {"model_url": path},
+    lambda path: {"start_frame_url": path}, lambda path: {"keyframes": [path]}, lambda path: {"tracks": [{"url": path}]},
+])
+async def test_chat_reads_no_local_file_outside_uploads_at_any_depth(backend, monkeypatch, chat_uploads, wrap):
+    outside = chat_uploads.parent / "secret.png"
+    for path in (str(outside), "secret.png", "../secret.png", "chat-uploads/../secret.png", "chat-uploads/link.png",
+                 outside.as_uri(), "FILE:" + str(outside), f"file:///../chat-uploads/%2e%2e{outside}", " " + str(outside)):
+        with pytest.raises(ValueError, match="chat uploads"):
+            await prepared_in_chat(backend, monkeypatch, wrap(path))
+
+
+async def test_chat_uploads_reach_the_worker_as_the_checked_path(backend, monkeypatch, chat_uploads):
+    upload = str(chat_uploads / "a.png")
+    options = {"image_urls": ["chat-uploads/a.png", upload, "https://example.invalid/a.png"], "image_size": "square_hd",
+               "loras": [{"path": "owner/repo", "scale": 1}], "elements": [{"mask_url": "chat-uploads/a.png"}]}
+    assert await prepared_in_chat(backend, monkeypatch, options) == {
+        **options, "image_urls": [upload, upload, "https://example.invalid/a.png"], "elements": [{"mask_url": upload}]}
+    with pytest.raises(ValueError, match="chat uploads"):
+        await prepared_in_chat(backend, monkeypatch, {"loras": [{"path": str(chat_uploads.parent / "secret.png")}]})
+
+
+def test_chat_guard_names_the_same_local_files_as_the_node_worker(chat_uploads):
+    import json
+    from app.services.generation_sources import _chat_media
+    fixture = Path(__file__).parents[2] / "tools/tests/fixtures/local-file-rule.json"
+    for key, value, local in json.loads(fixture.read_text(encoding="utf-8")):
+        if local:
+            with pytest.raises(ValueError, match="chat uploads"):
+                _chat_media({key: value})
+        else:
+            assert _chat_media({key: value}) == {key: value}
 
 
 # ---- Stored Native generation settings decide eligibility (#377 recovery) ----

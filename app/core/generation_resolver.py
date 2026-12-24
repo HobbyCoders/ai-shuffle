@@ -31,6 +31,12 @@ SOURCE_ALIASES = {"fal.ai": "fal", "fal-ai": "fal", "grok": "supergrok", "chatgp
 # Every failed or unknown-outcome submission carries this, so an unconfirmed
 # outcome is never resubmitted (and possibly paid twice) on the agent's own.
 DO_NOT_RETRY = "Do not call again without the user's go-ahead."
+# How long one paid run may take. fal keeps running and billing a run nobody
+# waits for, so every limit above this one is longer: the request to a peer,
+# then the tool call (which also prices the run and may wait for approval).
+FAL_RUN_SECONDS = 30 * 60
+PEER_RUN_SECONDS = FAL_RUN_SECONDS + 120
+RUN_TOOL_SECONDS = PEER_RUN_SECONDS + 10 * 60
 REMEMBERED_MESSAGE = ("Used the user's remembered choice. They can change it from this result in the chat, "
                       "in Settings > Default models, or by naming another source or model.")
 JOB_CHOICE_MESSAGE = ("Used this job's stored choice. Unattended runs ignore any source, account, model or worker "
@@ -328,11 +334,12 @@ def money_text(value) -> str:
     return f"{amount.normalize():f}" if amount.is_finite() else str(value)
 
 
-def typical_total(price) -> Decimal | None:
-    """What one run of an unpriced model usually costs. For the owner to read
-    and for the cap's reserve; never a price that admits a run."""
+def typical_total(price, field="typical") -> Decimal | None:
+    """What one run of an unpriced model usually costs, or costs ``at_least``.
+    For the owner to read and for the cap's reserve; never a price that
+    admits a run."""
     try:
-        cost = Decimal(str((price or {})["typical"]))
+        cost = Decimal(str((price or {})[field]))
     except (KeyError, InvalidOperation, TypeError):
         return None
     return cost if cost.is_finite() and cost > 0 else None
@@ -349,7 +356,11 @@ def canonical_price(price):
 
 
 def same_price(a, b) -> bool:
-    return canonical_price(a) == canonical_price(b)
+    """``typical`` is only for reading: a failed look-up of it changes no price."""
+    def bare(price):
+        price = canonical_price(price)
+        return {k: v for k, v in price.items() if k != "typical"} if isinstance(price, dict) else price
+    return bare(a) == bare(b)
 
 
 def matches(candidate: Candidate, choice: dict) -> bool:
@@ -471,8 +482,8 @@ class Resolver:
         """One owner-approved run with no bounded total. The permission prompt
         states fal's rate and that the total is not bounded; nothing here
         accepts a receipt or an agent's ``confirmed``. The cap check reserves
-        one billing unit (the least it can cost) or what a run usually costs,
-        whichever is more, and refuses a day already at the cap."""
+        one billing unit, the least fal says it costs or what a run usually
+        costs, whichever is most, and refuses a day already at the cap."""
         if context.not_the_approved_call is not None:
             from app.core import owner_confirm
             from app.core.generation_confirmations import SPEND_TOOL, spend_request
@@ -487,7 +498,8 @@ class Resolver:
             return changed
         try:
             reserved = await self.backend.reserve_amount(max(
-                Decimal(str(candidate.price["rate"]["amount"])), typical_total(candidate.price) or Decimal(0)))
+                Decimal(str(candidate.price["rate"]["amount"])),
+                *(typical_total(candidate.price, field) or Decimal(0) for field in ("typical", "at_least"))))
         except DailyCapReached as exc:
             return result("refused", price=candidate.price, reason="daily_cap", error=str(exc))
         except (ValueError, InvalidOperation, KeyError) as exc:

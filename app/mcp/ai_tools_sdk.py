@@ -53,7 +53,7 @@ class _FalToolWorker:
     def __getattr__(self, name: str):
         return getattr(self._inner, name)
 
-    async def call(self, tool_name: str, args: dict, timeout: float = 300) -> dict:
+    async def call(self, tool_name: str, args: dict, timeout: Optional[float] = None) -> dict:
         result = await self._inner.call(tool_name, args, timeout)
         if isinstance(result, dict) and "worker" not in result:
             from app.core.generation_choices import _local_worker
@@ -456,14 +456,13 @@ def _get_fal_api_key() -> Optional[str]:
 
 
 async def _search_catalog(query: str, output_type: Optional[str] = None, limit: int = 15) -> dict:
-    """Search the in-process fal.ai catalog, refreshing it if empty or stale."""
+    """Search the in-process fal.ai catalog (a stale one refreshes behind this)."""
     from app.services.fal_catalog import catalog_service
 
-    if catalog_service.model_count == 0 or catalog_service.is_stale:
-        try:
-            await catalog_service.refresh(_get_fal_api_key())
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"searchModels: catalog refresh failed: {e}")
+    try:
+        await catalog_service.ensure()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"searchModels: catalog refresh failed: {e}")
 
     matches = catalog_service.search(q=query, output_type=output_type)
     total = len(matches)
@@ -482,6 +481,7 @@ async def _search_catalog(query: str, output_type: Optional[str] = None, limit: 
                 "output_type": m.output_type,
                 "category": m.category,
                 "description": (m.description or "")[:240],
+                **({"unavailable": m.unavailable} if m.unavailable else {}),
             }
             for m in matches
         ],
@@ -908,20 +908,21 @@ def _create_unified_tools(worker, context=None, *, lanes=None, tool_env=None):
     @tool("searchModels", "Look up accounts, exact model IDs, workers, prices and compact declared fields. Use full_schema=true for complete schemas. Unknown prices are never free; price.reason says why.", {
         "type": "object", "properties": {
             "query": {"type": "string"}, "source": {"type": "string"}, "model": {"type": "string"},
-            "output_type": {"type": "string", "enum": ["image", "video", "audio", "3d"]},
+            "output_type": {"type": "string", "enum": ["image", "video", "audio", "3d", "text"]},
             "limit": {"type": "integer", "minimum": 1, "maximum": 50},
             "full_schema": {"type": "boolean", "default": False},
         }, "additionalProperties": False,
     }, annotations=_LARGE_RESULT_ANNOTATIONS)
     async def search_models(args):
         import asyncio
-        from app.core.generation_resolver import KINDS, result
+        from app.core.generation_resolver import KINDS, TEXT, result
         current, call_resolver = await for_this_call()
         if not current.active_turn:
             return _tool_result(no_active_turn_result())
         limit = max(1, min(args.get("limit") or 15, 50))
         query, model = args.get("query") or "", args.get("model")
-        kinds = [args["output_type"]] if args.get("output_type") else list(KINDS)
+        # "text" models have no accounts or cards, only fal's list below.
+        kinds = [k for k in ([args["output_type"]] if args.get("output_type") else KINDS) if k in KINDS]
         source = normalize_source(args.get("source"))
         # Quote only the top few fal models per kind: every quote is a schema
         # and pricing fetch. The full fal catalog search follows, unpriced.
@@ -933,6 +934,9 @@ def _create_unified_tools(worker, context=None, *, lanes=None, tool_env=None):
             raise failed
         # A failed priced lookup never costs main's fal discovery below.
         options = [o for catalog in catalogs if isinstance(catalog, dict) for o in catalog.get("options", [])]
+        if model and source in (None, "fal") and args.get("output_type") in (None, TEXT):
+            named = (await call_resolver.backend.local_catalog(TEXT, source="fal", model=model))[:1]
+            options += [o.view() for o in named if o.view() not in options]
         # fal entries already matched the catalog's full-text search.
         needle = query.casefold()
         options = [o for o in options if o["source"] == "fal" or not needle
@@ -965,15 +969,16 @@ def _create_unified_tools(worker, context=None, *, lanes=None, tool_env=None):
 
     tools.append(search_models)
 
-    @tool("runFalModel", "Run a fal model by endpoint ID through price, confirmation and daily-cap checks. Unknown prices never run unattended; in chat the user may approve one run if fal's rate applies. Unattended calls need a stored choice or skip and report. A declared text prompt is required. Prefer the kind's tool; get IDs/schema via searchModels.", {
+    @tool("runFalModel", "Run a fal model by endpoint ID through price, confirmation and daily-cap checks. Unknown prices never run unattended; in chat the user may approve one run if fal's rate applies. Unattended calls need a stored choice or skip and report. Give the prompt only where the model declares one. output_type text: captions, transcripts, JSON. Prefer the kind's tool; get IDs/schema via searchModels.", {
         "type": "object", "properties": {
             "endpoint_id": {"type": "string"}, "input": {"type": "object"},
-            "output_type": {"type": "string", "enum": ["image", "video", "audio", "3d"]},
+            "output_type": {"type": "string", "enum": ["image", "video", "audio", "3d", "text"]},
             "confirmed": properties["confirmed"], "confirmation_token": properties["confirmation_token"],
         }, "required": ["endpoint_id", "input"], "additionalProperties": False,
     }, annotations=_LARGE_RESULT_ANNOTATIONS)
     async def run_fal(args):
-        from app.core.generation_resolver import KINDS, result
+        from app.core.generation_resolver import KINDS, TEXT, result
+        from app.services.fal_catalog import catalog_service
         from app.services.fal_schema import schema_service
         # Main's #1796 rule: not a back door to fal images the owner did not choose.
         refused = _fal_image_refusal(args) if image_restricted else None
@@ -983,21 +988,33 @@ def _create_unified_tools(worker, context=None, *, lanes=None, tool_env=None):
         if not current.active_turn:
             return _tool_result(no_active_turn_result())
         endpoint = args.get("endpoint_id")
-        kind = args.get("output_type") or (
-            (_catalog_output_type(endpoint) or _infer_fal_output_type(endpoint)) if isinstance(endpoint, str) else None)
-        schema = await schema_service.get_schema(endpoint, await call_resolver.backend.fal_key()) if isinstance(endpoint, str) else None
+        endpoint = endpoint.strip() if isinstance(endpoint, str) else ""
         values = dict(args["input"]) if isinstance(args.get("input"), dict) else None
+        key = await call_resolver.backend.fal_key()
+        listed = await catalog_service.find(endpoint, key) if endpoint and key else None
+        kind = args.get("output_type") or (listed and listed.output_type) or _infer_fal_output_type(endpoint)
+        schema = await schema_service.get_schema(endpoint, key) if endpoint else None
         prompt = values.pop(schema.primary_text_field, None) if schema and values is not None and schema.primary_text_field else None
-        if kind not in KINDS or schema is None or values is None or not isinstance(prompt, str) or not prompt.strip():
-            message = "A declared input schema with a text prompt and a known output type is required. Nothing was submitted."
+        prompt = "" if prompt is None or isinstance(prompt, str) and not prompt.strip() else prompt
+        problem = (
+            "input must be an object" if values is None else
+            listed.unavailable.rstrip(".") if listed and listed.unavailable else
+            f"fal.ai has no model {endpoint or 'without an endpoint_id'}, or its inputs could not be read; "
+            "look the ID up with searchModels" if schema is None else
+            "name its output_type (image, video, audio, 3d or text)" if kind not in (*KINDS, TEXT) else
+            f"{schema.primary_text_field} must be text" if not isinstance(prompt, str) else
+            f"this model needs a text prompt in {schema.primary_text_field}" if not prompt and schema.needs_prompt else None)
+        if problem:
+            message = f"{problem[0].upper()}{problem[1:]}. Nothing was submitted."
             return _tool_result(result("skipped" if current.unattended else "refused",
                                        reason="invalid_request", error=message, message=message))
         request = {"prompt": prompt, "source": "fal", "model": endpoint, "options": values,
                    "confirmed": args.get("confirmed"), "confirmation_token": args.get("confirmation_token")}
         local_lane = bool(all_lanes.get("runFalModel")) and not current.chat_mode
-        if local_lane and not current.unattended and not (current.job_choice or current.remembered_for(kind)):
+        # Peers know media kinds only: a text run stays on this worker.
+        if kind == TEXT or local_lane and not current.unattended and not (current.job_choice or current.remembered_for(kind)):
             request["worker"] = backend.local_worker()
-        output = await call_resolver.generate(kind, request, current)
+        output = await call_resolver.generate(kind, request, current, prompt_optional=True)
         if current.unattended and output.get("status") == "refused":
             output.update(status="skipped", message=output.get("error", "Generation skipped; nothing was submitted."))
         return _tool_result(_bounded_choose(output))

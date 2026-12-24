@@ -34,25 +34,38 @@ export function configureFal(): void {
 // File Download
 // ============================================================================
 
+export interface DownloadLimits {
+  maxBytes?: number;
+  signal?: AbortSignal;
+}
+
 /**
  * Download a file from a URL and save it to disk.
  *
  * fal.ai returns temporary URLs for generated content. This downloads
  * the file immediately and saves it locally so it can be served by our API.
+ * A file past the given limits is an error and is not saved.
  */
 export async function downloadToFile(
   url: string,
   outputDir: string,
   prefix: string,
-  extension: string
+  extension: string,
+  { maxBytes = Infinity, signal }: DownloadLimits = {}
 ): Promise<{ file_path: string; filename: string } | { error: string }> {
   try {
-    const response = await fetch(url);
+    const response = await fetch(url, signal ? { signal } : undefined);
     if (!response.ok) {
       return { error: `Failed to download from fal.ai: HTTP ${response.status}` };
     }
 
+    const tooLarge = { error: `The file is larger than ${maxBytes} bytes` };
+    if (Number(response.headers.get('content-length')) > maxBytes) {
+      await response.body?.cancel();
+      return tooLarge;
+    }
     const buffer = Buffer.from(await response.arrayBuffer());
+    if (buffer.length > maxBytes) return tooLarge;
 
     if (!existsSync(outputDir)) {
       mkdirSync(outputDir, { recursive: true });

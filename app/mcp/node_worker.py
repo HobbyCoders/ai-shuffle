@@ -15,7 +15,15 @@ import logging
 import uuid
 from typing import Dict, Optional
 
+from app.core.generation_operations import MEDIA_TOOLS
+from app.core.generation_resolver import DO_NOT_RETRY, FAL_RUN_SECONDS
+
 logger = logging.getLogger(__name__)
+
+# Tools that wait for a paid fal run, which goes on (and is billed) when nobody waits.
+FAL_RUN_TOOLS = MEDIA_TOOLS | {"runFalModel"}
+# A reply is one line: a transcript with word timings passes asyncio's 64 KB.
+MAX_REPLY_BYTES = 64 * 1024 * 1024
 
 
 class NodeWorker:
@@ -50,6 +58,7 @@ class NodeWorker:
             stderr=asyncio.subprocess.PIPE,
             env=node_env,
             cwd=self._cwd,
+            limit=MAX_REPLY_BYTES,
         )
 
         # Start response reader and stderr forwarder
@@ -138,7 +147,7 @@ class NodeWorker:
             except Exception:
                 break
 
-    async def call(self, tool_name: str, args: dict, timeout: float = 300) -> dict:
+    async def call(self, tool_name: str, args: dict, timeout: Optional[float] = None) -> dict:
         """
         Call a tool function on the worker and return the result.
 
@@ -148,11 +157,15 @@ class NodeWorker:
         Args:
             tool_name: Name of the tool function (e.g., "generateImage")
             args: Arguments dict to pass to the tool
-            timeout: Max seconds to wait for response (default 5 min for 3D tools)
+            timeout: Max seconds to wait for response (default: 30 min for a
+                fal run, 5 min for anything else)
 
         Returns:
             Parsed result dict from the tool
         """
+        fal_run = tool_name in FAL_RUN_TOOLS
+        if timeout is None:
+            timeout = FAL_RUN_SECONDS if fal_run else 300
         # Ensure worker is running (lock protects startup race)
         async with self._lock:
             if not self._started or self._process is None or self._process.returncode is not None:
@@ -182,7 +195,11 @@ class NodeWorker:
         except asyncio.TimeoutError:
             self._pending.pop(req_id, None)
             logger.error("Tool %s timed out after %ss", tool_name, timeout)
-            return {"error": f"Tool {tool_name} timed out after {int(timeout)} seconds"}
+            error = f"Tool {tool_name} timed out after {int(timeout)} seconds"
+            if fal_run:
+                error += (". fal may still finish this run and bill it; the result is then in the request history at fal.ai. "
+                          + DO_NOT_RETRY)
+            return {"error": error}
 
     async def shutdown(self) -> None:
         """Shut down the worker process gracefully."""

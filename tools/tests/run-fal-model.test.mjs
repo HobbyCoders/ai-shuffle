@@ -1,11 +1,12 @@
 // runFalModel output typing (#2111). No network: fal.subscribe and fetch are stubbed.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { fal } from '@fal-ai/client';
-import { executeFalModel, sniffMediaType, declaredMediaType } from '../dist/providers/fal-generic.js';
+import { executeFalModel, extractOutputs, namesLocalFile, sniffMediaType, declaredMediaType } from '../dist/providers/fal-generic.js';
 
 const MP3 = Buffer.concat([Buffer.from('ID3'), Buffer.from([4, 0, 0, 0, 0, 0, 0]), Buffer.alloc(32)]);
 const MP3_FRAME = Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x64]), Buffer.alloc(32)]);
@@ -15,20 +16,25 @@ const UNKNOWN = Buffer.alloc(32, 7);
 let dir;
 let response;
 let body;
+let submitted;
 const realFetch = globalThis.fetch;
 const realSubscribe = fal.subscribe;
+const realConfig = fal.config;
 const env = { ...process.env };
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'run-fal-model-test-'));
   process.env.FAL_KEY = 'test-key';
-  process.env.GENERATED_AUDIO_DIR = dir;
-  fal.subscribe = async () => response;
+  for (const kind of ['AUDIO', 'IMAGES', 'VIDEOS', 'MODELS']) process.env[`GENERATED_${kind}_DIR`] = dir;
+  submitted = [];
+  body = UNKNOWN;
+  fal.subscribe = async (_endpoint, options) => { submitted.push(options.input); return response; };
   globalThis.fetch = async () => new Response(body);
 });
 
 afterEach(() => {
   fal.subscribe = realSubscribe;
+  fal.config = realConfig;
   globalThis.fetch = realFetch;
   process.env = { ...env };
 });
@@ -83,4 +89,170 @@ test('declaredMediaType reads content_type, then file_name, then the URL', () =>
   assert.deepEqual(declaredMediaType({ url: 'https://x/a', file_name: 'song.flac' }), { mimeType: 'audio/flac', extension: 'flac' });
   assert.deepEqual(declaredMediaType({ url: 'https://x/a.jpeg?sig=1' }), { mimeType: 'image/jpeg', extension: 'jpg' });
   assert.equal(declaredMediaType({ url: 'https://x/a' }), null);
+});
+
+// ---- Outputs: trimmed shapes real fal models declare ----
+
+const file = (name, content_type) => ({ url: `https://fal.test/${name}`, content_type, file_name: null });
+const names = (data, kind) => extractOutputs({ data }, kind).files.map((found) => found.url.replace('https://fal.test/', ''));
+
+test('a 3D run returns the glb first, other formats next and pictures last', () => {
+  const meshy = {
+    animation_glb: file('walk.glb'), thumbnail: file('thumb.png'), rigged_character_glb: file('rigged.glb'),
+    texture_urls: [{ base_color: file('color.png') }],
+    model_urls: { fbx: file('m.fbx'), obj: file('m.obj'), glb: file('m.glb') }, model_glb: file('m.glb'),
+  };
+  assert.deepEqual(names(meshy, '3d'), ['m.glb', 'm.obj', 'm.fbx', 'rigged.glb', 'walk.glb', 'color.png', 'thumb.png']);
+  assert.deepEqual(names({ thumbnail: file('t.png'), model_obj: file('o.obj'), model_urls: { glb: null } }, '3d'), ['o.obj', 't.png']);
+  assert.deepEqual(names({ motion_json: file('m.json'), fbx_file: file('m.fbx') }, '3d')[0], 'm.fbx');
+  // The key alone decides when fal's link says nothing.
+  assert.deepEqual(names({ thumbnail: file('1'), model_glb: file('2') }, '3d'), ['2', '1']);
+});
+
+test('lists and nested files are all outputs', () => {
+  assert.deepEqual(names({ speech: { audio: file('s.wav') }, audio: [file('a.wav'), file('b.wav')], model: 'x' }, 'audio'), ['a.wav', 'b.wav', 's.wav']);
+  assert.deepEqual(names({ stems: [{ audio: file('1'), type: 'vocals' }, { audio: file('2') }] }, 'audio'), ['1', '2']);
+  assert.deepEqual(names({ video: [file('a.mp4')] }, 'video'), ['a.mp4']);
+  assert.deepEqual(names({ layers: [file('a'), file('b')], description: 'x' }, 'image'), ['a', 'b']);
+  assert.equal(names({ drums: file('1'), bass: file('2'), vocals: file('3') }, 'audio').length, 3);
+});
+
+test('masks and previews come after the product, and stand alone when they are the product', () => {
+  assert.deepEqual(names({ matte_video: file('m.mp4'), cutout_video: file('c.mp4') }, 'video'), ['c.mp4', 'm.mp4']);
+  assert.deepEqual(names({ preview_video: file('p.mp4'), exr_frames_url: file('frames') }, 'video'), ['frames', 'p.mp4']);
+  assert.deepEqual(names({ thumbnail: file('t.png'), depth_map: file('d.png') }, 'image'), ['d.png', 't.png']);
+  assert.deepEqual(names({ speaker_embedding: file('e.safetensors') }, 'audio'), ['e.safetensors']);
+});
+
+test('a usual output key keeps its result; other files are listed by link', async () => {
+  response = { data: { video: file('v.mp4'), last_frame: file('l.png'), prompt: 'https://fal.test/echo',
+    grounding_metadata: [{ url: 'https://cited.test/page' }] } };
+  const result = await executeFalModel({ endpoint_id: 'x', input: {}, output_type: 'video' });
+  assert.equal(readdirSync(dir).length, 1);
+  assert.equal(result.outputs, undefined);
+  assert.equal(result.data, undefined);
+  assert.match(result.video_url, /^\/api\/generated-videos\/by-path\?path=.*\.mp4$/);
+  assert.deepEqual(result.files, [{ key: 'last_frame', url: 'https://fal.test/l.png' }]);
+});
+
+test('a reply without files is the result, unless the media itself is missing', async () => {
+  response = { data: { voice_id: 'v-1' } };
+  assert.deepEqual(await executeFalModel({ endpoint_id: 'x', input: {}, output_type: 'audio' }),
+    { success: true, data: { voice_id: 'v-1' }, model_used: 'x' });
+  response = { data: { images: [], description: 'refused', trace: 'y'.repeat(9000) } };
+  const failed = await executeFalModel({ endpoint_id: 'x', input: {}, output_type: 'image' });
+  assert.equal(failed.success, false);
+  assert.match(failed.error, /"description":"refused"/);
+  assert.ok(failed.error.length < 2500);
+  const link = `https://fal.test/${'s'.repeat(900)}`;
+  response = { data: { images: [], text: Array(9).fill('t'.repeat(400)), source: link } };
+  assert.ok((await executeFalModel({ endpoint_id: 'x', input: {}, output_type: 'image' })).error.endsWith(link));
+  response = { data: {} };
+  assert.equal((await executeFalModel({ endpoint_id: 'x', input: {}, output_type: 'image' })).success, false);
+});
+
+test("output_type 'text' returns the reply and links, and downloads nothing", async () => {
+  response = { data: { output: 'two cats', masks: [file('m.png')] } };
+  assert.deepEqual(await executeFalModel({ endpoint_id: 'x', input: {}, output_type: 'text' }), {
+    success: true, data: response.data, model_used: 'x', files: [{ key: 'masks.0', url: 'https://fal.test/m.png' }],
+  });
+  assert.deepEqual(readdirSync(dir), []);
+});
+
+test('a failed download never loses the product or fal\'s link', async () => {
+  const failing = (name) => { globalThis.fetch = async (url) => new Response(body, { status: String(url).endsWith(name) ? 500 : 200 }); };
+  response = { data: { thumbnail: file('t.png'), model_glb: file('m.glb') } };
+  failing('t.png');
+  const kept = await executeFalModel({ endpoint_id: 'x', input: {}, output_type: '3d' });
+  assert.equal(kept.success, true);
+  assert.match(kept.filename, /\.glb$/);
+  assert.deepEqual(kept.files, [{ key: 'thumbnail', url: 'https://fal.test/t.png' }]);
+  failing('m.glb');
+  const lost = await executeFalModel({ endpoint_id: 'x', input: {}, output_type: '3d' });
+  assert.equal(lost.success, false, 'a thumbnail is not the model');
+  assert.match(lost.error, /HTTP 500.*https:\/\/fal\.test\/m\.glb/);
+  response = { data: { images: [file('1.png'), file('2.png')] } };
+  failing('1.png');
+  const second = await executeFalModel({ endpoint_id: 'x', input: {}, output_type: 'image' });
+  assert.equal(second.success, true);
+  assert.deepEqual(second.files, [{ key: 'output', url: 'https://fal.test/1.png' }]);
+});
+
+test('files found by search carry their key and the reply; odd formats use the files route', async () => {
+  response = { data: { stems: [{ audio: file('1.mp3'), type: 'vocals' }], zip_url: 'https://fal.test/all.zip' } };
+  const result = await executeFalModel({ endpoint_id: 'x', input: {}, output_type: 'audio' });
+  assert.deepEqual(result.outputs.map((output) => output.key), ['stems.0.audio', 'zip_url']);
+  assert.match(result.audio_url, /^\/api\/generated-audio\/by-path/);
+  assert.match(result.outputs[1].url, /^\/api\/files\/by-path.*\.zip$/);
+  assert.equal(result.data, response.data);
+});
+
+test('a run saves a bounded number of companions and links the rest', async () => {
+  response = { data: { model_glb: file('m.glb'), textures: Array.from({ length: 20 }, (_, i) => file(`${i}.png`)) } };
+  const result = await executeFalModel({ endpoint_id: 'x', input: {}, output_type: '3d' });
+  assert.equal(result.outputs.length, 13);
+  assert.equal(result.outputs[0].key, 'model_glb');
+  assert.equal(result.files.length, 8);
+});
+
+// ---- Inputs ----
+
+/** fal.config() makes a new storage client, so it is held still too. */
+function stubUpload(upload) {
+  fal.config = () => {};
+  fal.storage.upload = upload;
+}
+
+test('the local file rule matches the one chat calls are held to', () => {
+  const cases = JSON.parse(readFileSync(new URL('./fixtures/local-file-rule.json', import.meta.url), 'utf8'));
+  for (const [key, value, local] of cases) assert.equal(namesLocalFile(key, value), local, `${key}: ${value}`);
+});
+
+test('local files are sent as data URIs at any depth, and ordinary text is left alone', async () => {
+  response = { data: { voice_id: 'x' } };
+  const write = (name) => { const path = join(dir, name); writeFileSync(path, 'abc'); return path; };
+  const uri = (type) => `data:${type};base64,YWJj`;
+  const png = write('a b.png');
+  const input = {
+    prompt: png, image_size: 'square', image_urls: [png, 'https://x.test/a.png'],
+    elements: [{ frontal_image_url: pathToFileURL(png).href, voice_id: png }],
+    mask_url: write('m.avif'), mesh_url: write('m.glb'), audio_url: write('s.m4a'), video_urls: [write('v.mov')],
+    loras: [{ path: 'owner/repo', scale: 1 }, { path: write('w.safetensors') }], image: '/9j/'.repeat(100), end_image_url: null,
+  };
+  const before = structuredClone(input);
+  await executeFalModel({ endpoint_id: 'x', input });
+  assert.deepEqual(input, before, "the caller's input is not changed");
+  assert.deepEqual(submitted, [{
+    ...input, image_urls: [uri('image/png'), 'https://x.test/a.png'],
+    elements: [{ frontal_image_url: uri('image/png'), voice_id: png }],
+    mask_url: uri('image/avif'), mesh_url: uri('model/gltf-binary'), audio_url: uri('audio/mp4'), video_urls: [uri('video/quicktime')],
+    loras: [{ path: 'owner/repo', scale: 1 }, { path: uri('application/octet-stream') }],
+  }]);
+});
+
+test('a missing local file is refused before anything is uploaded or submitted', async () => {
+  stubUpload(async () => assert.fail('uploaded'));
+  const big = join(dir, 'big.mp4');
+  writeFileSync(big, Buffer.alloc(11 * 1024 * 1024));
+  for (const extra of [{ reference: [{ image_urls: [join(dir, 'gone.png')] }] }, { mask_url: dir }, { path: './gone.safetensors' }]) {
+    const result = await executeFalModel({ endpoint_id: 'x', input: { video_url: big, ...extra } });
+    assert.equal(result.success, false);
+    assert.match(result.error, /Local file not found.*Nothing was submitted/);
+  }
+  assert.deepEqual(submitted, []);
+});
+
+test('a large local file is uploaded to fal', async () => {
+  const uploads = [];
+  stubUpload(async (blob) => { uploads.push([blob.name, blob.type, blob.size]); return 'https://fal.test/up'; });
+  response = { data: { voice_id: 'x' } };
+  const big = join(dir, 'big.mp4');
+  writeFileSync(big, Buffer.alloc(11 * 1024 * 1024));
+  await executeFalModel({ endpoint_id: 'x', input: { video_urls: [big, big] } });
+  assert.deepEqual(uploads, [['big.mp4', 'video/mp4', 11 * 1024 * 1024]]);
+  assert.deepEqual(submitted, [{ video_urls: ['https://fal.test/up', 'https://fal.test/up'] }]);
+  stubUpload(async () => { throw new Error('offline'); });
+  const failed = await executeFalModel({ endpoint_id: 'x', input: { video_url: big } });
+  assert.match(failed.error, /offline.*Nothing was submitted/);
+  assert.equal(submitted.length, 1);
 });

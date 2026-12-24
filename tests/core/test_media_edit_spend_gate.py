@@ -9,6 +9,7 @@ and the owner's permission prompt are fakes; nothing leaves the process.
 import asyncio
 import base64
 import json
+import time
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -504,12 +505,12 @@ async def test_inline_audio_stays_out_of_the_approval_and_the_retry(rig):
 
 @pytest.fixture
 def generating(rig, monkeypatch):
-    from app.services.fal_catalog import FalCatalogService
+    from app.services.fal_catalog import CatalogModel, catalog_service
     from app.services.generation_sources import Sources
 
-    rows = [SimpleNamespace(endpoint_id="vendor/picture", category="text-to-image", display_name="Picture", description="")]
-    monkeypatch.setattr(FalCatalogService, "is_stale", property(lambda self: False))
-    monkeypatch.setattr(FalCatalogService, "search", lambda self, **kw: rows)
+    monkeypatch.setattr(catalog_service, "_cache", [
+        CatalogModel("vendor/picture", "Picture", "text-to-image", "", output_type="image")])
+    monkeypatch.setattr(catalog_service, "_last_refresh", time.time())
     monkeypatch.setattr(Sources, "fal_key", AsyncMock(return_value="fake"))
     monkeypatch.setattr(spending_limits, "owner_timezone", lambda: (ZoneInfo("America/New_York"), "America/New_York"))
     monkeypatch.setitem(EDITS, "generateImage", ({"prompt": "a hat", "source": "fal", "model": "vendor/picture"}, "IMAGE_MODEL",

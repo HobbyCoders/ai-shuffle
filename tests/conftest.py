@@ -14,6 +14,7 @@ import sqlite3
 import tempfile
 import pytest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Generator
 from unittest.mock import patch, AsyncMock
 
@@ -179,11 +180,39 @@ def _no_real_claude_on_path():
 
 
 @pytest.fixture(autouse=True)
-def _no_fal_rates_across_tests():
-    """fal rate rows are cached per process; each test fakes its own replies."""
-    rates = sys.modules.get("app.services.fal_pricing")
-    if rates is not None:
-        rates.rates.clear()
+def _fal_is_offline(monkeypatch):
+    """No test reaches fal.ai: each fakes its own replies, on the module's
+    ``httpx`` or on ``httpx`` itself. Unfaked, fal cannot be connected to, has
+    no estimate for any model (so the listed rate prices it) and no past cost.
+    What the services keep per process does not cross tests either."""
+    import httpx
+
+    from app.services import fal_catalog, fal_pricing, fal_schema
+
+    real = httpx.AsyncClient
+
+    def refuse(request):
+        raise httpx.ConnectError("fal.ai is offline in tests", request=request)
+
+    def client(*args, **kwargs):
+        if httpx.AsyncClient is not real:
+            return httpx.AsyncClient(*args, **kwargs)
+        return real(transport=httpx.MockTransport(refuse))
+
+    async def no_estimate(items, api_key, *, retry=False):
+        return [{"status": "unavailable", "error": {"type": "not_supported"}} for _ in items]
+
+    async def no_history(endpoint_id, api_key):
+        return None
+
+    offline = SimpleNamespace(**{**vars(httpx), "AsyncClient": client})
+    for module in (fal_catalog, fal_pricing, fal_schema):
+        monkeypatch.setattr(module, "httpx", offline)
+    monkeypatch.setattr(fal_pricing, "estimate", no_estimate)
+    monkeypatch.setattr(fal_pricing, "typical_cost", no_history)
+    fal_pricing.rates.clear()
+    fal_schema.schema_service._cache.clear()
+    vars(fal_catalog.catalog_service).update(vars(fal_catalog.FalCatalogService()))
     yield
 
 
@@ -728,7 +757,6 @@ def _isolate_credential_state(monkeypatch, tmp_path):
     Custody-specific tests still call the real initializer and can override this
     private location. Legacy/rekey tests start without an adopted-key marker.
     """
-    from types import SimpleNamespace
     from app.core import encryption, credential_keys
 
     monkeypatch.setattr(encryption, '_encryption_key', None)

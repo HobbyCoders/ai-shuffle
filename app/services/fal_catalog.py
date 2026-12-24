@@ -778,7 +778,7 @@ class FalCatalogService:
                     if not final and (largest := schema.largest_options(body, notes)):
                         again[endpoint_id] = (model, schema, largest, sampled, notes)
                         continue
-                    price = fal_pricing.not_estimated(body)
+                    price = fal_pricing.not_estimated(body, item)
                 elif price["status"] == "estimated" and _by_text(item):
                     price = fal_pricing.unknown("needs_prompt")
                 if price["status"] == "unknown" and (rate := fal_pricing.rate_of(model.rate)):

@@ -233,8 +233,16 @@ def read_estimate(item: dict, sampled: set, notes: list | None = None, *, strict
     return unknown("pricing_request_failed", "fal could not estimate this request right now.")
 
 
-def not_estimated(body: dict) -> dict:
-    """fal knows how it bills this request but not how much it will use."""
+def not_estimated(body: dict, item: dict | None = None) -> dict:
+    """fal knows how it bills this request but not how much it will use.
+    The part it could price is the least the run costs (``at_least``)."""
+    try:
+        least = Decimal(str((item or {}).get("cost_total")))
+    except InvalidOperation:
+        least = Decimal(0)
+    if least.is_finite() and least > 0:
+        text = f"{least.normalize():f}"
+        return {**unknown("depends_on_input", f"fal can price only part of this run in advance: at least ${text}."), "at_least": text}
     if any(is_media_name(name) and any(m in name for m in ("video", "audio")) for name in body):
         return unknown("depends_on_input")
     return unknown("billed_by_usage")
@@ -254,15 +262,16 @@ async def quote(schema, options: dict, prompt: str | None, api_key: str | None, 
             async with asyncio.timeout(FRESH_READ_SECONDS):
                 notes: list[str] = []
                 body, sampled = estimate_input(schema, options, prompt)
-                price = read_estimate((await estimate([(schema.endpoint_id, body)], api_key, retry=True))[0], sampled)
+                item = (await estimate([(schema.endpoint_id, body)], api_key, retry=True))[0]
+                price = read_estimate(item, sampled)
                 if price == QUANTITY_UNAVAILABLE and (largest := schema.largest_options(body, notes)):
-                    price = read_estimate(
-                        (await estimate([(schema.endpoint_id, largest)], api_key, retry=True))[0], sampled, notes, strict=False)
+                    item = (await estimate([(schema.endpoint_id, largest)], api_key, retry=True))[0]
+                    price = read_estimate(item, sampled, notes, strict=False)
         except (PricingRequestFailed, TimeoutError) as exc:
             return unknown("pricing_request_failed", str(exc) or f"fal pricing did not answer within {FRESH_READ_SECONDS} s."), supported
         supported = price != NOT_SUPPORTED
         if price == QUANTITY_UNAVAILABLE:
-            price = not_estimated(body)
+            price = not_estimated(body, item)
         if supported and (price["status"] != "unknown" or price["reason"] in ("pricing_request_failed", "no_pricing_row")):
             return price, True
     try:

@@ -175,7 +175,8 @@ def test_catalog_list_refreshes_a_stale_cache_with_the_fal_key(c, catalog):
     assert body["total"] == 3 and body["catalog_size"] == 3
     assert set(body["models"][0]) == {
         "endpoint_id", "display_name", "category", "description", "status", "thumbnail_url", "tags",
-        "group_key", "group_label", "updated_at", "tool_type", "output_type"}
+        "group_key", "group_label", "updated_at", "tool_type", "output_type",
+        "price", "unavailable"}
     assert len(catalog.calls) == 2
     assert catalog.calls[0].headers["Authorization"] == f"Key {FAL_KEY}"
     assert FAL_KEY not in c.get("/api/v1/catalog/models").text

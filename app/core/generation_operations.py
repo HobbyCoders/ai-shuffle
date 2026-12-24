@@ -202,7 +202,7 @@ def input_problem(op: Operation, schema, options: dict | None = None) -> str | N
             where = f" (it takes {other})" if other else ""
             noun = _MEDIA_NOUN[route.media].split(" ", 1)[1]
             return f"{tool} sends its {noun} in {route.media}, which this model does not take{where}."
-        sample = "https://example.invalid/input"
+        from app.services.fal_schema import SAMPLE_MEDIA as sample
         if not _media_fits(schema, route.media, [sample] if route.media.endswith("_urls") else sample):
             return f"This model's {route.media} does not accept the one input {tool} sends."
     if schema.input_schema is not None:
@@ -217,6 +217,19 @@ def input_problem(op: Operation, schema, options: dict | None = None) -> str | N
     if missing:
         return f"This model needs {', '.join(missing)}, which {tool} does not send."
     return None
+
+
+def sample_input(op: Operation, model: str, schema: dict | None) -> dict:
+    """A stand-in for the file ``op``'s tool supplies to ``model``, to price a
+    pick before there is a call. Empty when the tool sends no file."""
+    from app.services.fal_schema import SAMPLE_MEDIA
+
+    names = {f.get("name") for f in (schema or {}).get("fields") or [] if isinstance(f, dict)}
+    route = tool_request(op, model, names)
+    media = getattr(route, "media", None)
+    if not media or media not in names:
+        return {}
+    return {media: [SAMPLE_MEDIA] if media.endswith("_urls") else SAMPLE_MEDIA}
 
 
 def _parsed(schema: dict | None):

@@ -225,14 +225,13 @@ async def test_run_fal_model_keeps_non_text_models(monkeypatch):
 
 
 @pytest.mark.parametrize("unattended", [False, True])
-@pytest.mark.parametrize("invalid", ["promptless", "missing_schema", "unknown_kind", "invalid_input"])
+@pytest.mark.parametrize("invalid", ["missing_prompt", "missing_schema", "unknown_kind", "invalid_input"])
 async def test_run_fal_model_unsupported_inputs_never_use_the_raw_handler(monkeypatch, unattended, invalid):
     from app.services.fal_schema import ModelSchema, ParamField, schema_service
-    schema = ModelSchema("fal-ai/x", [ParamField("prompt", is_primary_text=True)], "prompt")
+    schema = ModelSchema("fal-ai/x", [ParamField("prompt", is_primary_text=True, required=True)], "prompt")
     args = {"endpoint_id": "fal-ai/x", "input": {"prompt": "p"}, "output_type": "image"}
-    if invalid == "promptless":
-        schema = ModelSchema("fal-ai/x", [ParamField("audio_url", type="file")], None)
-        args["input"] = {"audio_url": "https://x/a.wav"}
+    if invalid == "missing_prompt":
+        args["input"] = {}
     elif invalid == "missing_schema":
         schema = None
     elif invalid == "unknown_kind":

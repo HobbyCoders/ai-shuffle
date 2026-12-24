@@ -106,6 +106,8 @@ class KernelConfig:
     # cell's declared timeout — but it must exist, or a hung MCP call holds the
     # turn open until the session ends.
     host_call_timeout: float = 900.0
+    # Longer ceilings for named tools (a paid run that takes its own time).
+    host_call_timeouts: dict[str, float] = field(default_factory=dict)
     python: str = field(default_factory=lambda: sys.executable)
 
     def boot_payload(self) -> dict:
@@ -566,14 +568,15 @@ class SubprocessKernel:
             if kind == "host_call":
                 host_calls += 1
                 name = frame["name"]
+                bound = host_bound and max(host_bound, self.config.host_call_timeouts.get(name, 0.0))
                 try:
                     reply = await self._call_host(
                         on_host_call, name, frame.get("kwargs") or {},
-                        host_bound, host_wait_credit,
+                        bound, host_wait_credit,
                     )
                 except TimeoutError:
                     reply = HostReply(error=(
-                        f"{name} did not return within {host_bound:.0f}s and "
+                        f"{name} did not return within {bound:.0f}s and "
                         "was cancelled — that is this cell's ceiling for one "
                         "tool call (time spent waiting on a human does not "
                         "count). The tool is hung or the target is not "

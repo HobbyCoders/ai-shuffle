@@ -174,6 +174,15 @@ def _size_of(value) -> Decimal | None:
     return Decimal(match[1]) * (540 if match[2] == "k" else 1)
 
 
+def _nested_text(value, inside: bool = False) -> str:
+    """Every string within the lists and objects of ``value``."""
+    if isinstance(value, str):
+        return value if inside else ""
+    if isinstance(value, dict):
+        return "".join(_nested_text(v, inside or isinstance(v, (dict, list))) for v in value.values())
+    return "".join(_nested_text(v, True) for v in value) if isinstance(value, list) else ""
+
+
 def _file_as_text(error) -> bool:
     """fal takes a file object's URL alone where the schema declares the object."""
     return (error.validator == "type" and isinstance(error.instance, str) and bool(error.instance)
@@ -430,7 +439,12 @@ class ModelSchema:
         if _INPUT_UNITS.fullmatch(unit):
             raise PricingUnknown("depends_on_input", "The cost depends on the length of the input media.")
         if unit in ("character", "characters", "1k chars", "1000 characters", "1000 utf-8 bytes"):
-            if prompt is None or not prompt:
+            if not prompt:
+                # The text may be in a list (dialogue turns): count all of it.
+                prompt = _nested_text(options)
+                if not prompt and not self.primary_text_field and not any(f.type in ("array", "object") for f in self.fields):
+                    raise PricingUnknown("billed_by_usage", "Priced by the length of the text the model writes.")
+            if not prompt:
                 raise PricingUnknown("needs_prompt", "Priced by text length; the prompt is needed for a price.")
             divisor = 1 if unit == "character" else 1000
             length = len(prompt.encode("utf-8")) if unit == "1000 utf-8 bytes" else len(prompt)
@@ -809,10 +823,11 @@ def _normalize_field(name: str, prop: dict, required: bool, root: dict) -> Param
 def _pick_primary_text(fields: list[ParamField]) -> Optional[str]:
     """Choose the field the user's main prompt text should populate."""
     by_name = {f.name: f for f in fields}
-    for candidate in _PRIMARY_TEXT_FIELDS:
-        f = by_name.get(candidate)
-        if f and f.type in ("string",) and not f.is_file:
-            return f.name
+    named = [f for n in _PRIMARY_TEXT_FIELDS if (f := by_name.get(n)) and f.type == "string" and not f.is_file]
+    if named:
+        # A speech model's required "text" is what it says; its optional
+        # "prompt" beside it is only a style hint.
+        return next((f for f in named if f.required), named[0]).name
     # Otherwise: first required free-text string with no enum/format.
     for f in fields:
         if f.required and f.type == "string" and not f.enum and not f.is_file:

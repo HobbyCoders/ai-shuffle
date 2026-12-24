@@ -19,6 +19,10 @@ from app.core.generation_confirmations import Confirmations
 from app.core.generation_resolver import Candidate, DO_NOT_RETRY, INCLUDED_PRICE, RunContext, UNKNOWN_PRICE, price_total
 from app.db.async_database import run_sync
 
+# The largest file kept as a session artifact, and the longest reply data shown.
+ARTIFACT_BYTES = 100 * 1024 * 1024
+DATA_CHARS = 60_000
+
 # Only these kinds have per-account stored Native generation settings.
 NATIVE_GROUPS = ("image", "video")
 
@@ -36,6 +40,35 @@ async def stored_native_group(account, kind):
     except ValueError:
         return None
     return getattr(settings, kind, None) if kind in NATIVE_GROUPS else None
+
+
+# Which option values name a local file, at any depth. tools/providers/fal-generic.ts
+# reads local files by this same rule: change both together, or a chat could
+# read files outside its uploads.
+_FILE_KEY = re.compile(r"(?:.*_)?(?:ur[li]s?|images?|audios?|videos?|files?|masks?|mesh|meshes|frames?|keyframes?"
+                       r"|image_source)", re.I | re.S)
+_NAME_OR_PATH_KEY = re.compile(r"(?:.*_)?(?:paths?|checkpoint|control_method_url)", re.I | re.S)
+_EXPLICIT_PATH = re.compile(r"file:|[/\\~]|\.\.?[/\\]|[a-z]:[/\\]", re.I)
+_REMOTE_VALUE = re.compile(r"data:|(?!file:)[a-z][a-z0-9+.-]+://", re.I | re.A)
+
+
+def _chat_media(value, key=""):
+    """Chat options with each local file checked against chat uploads and made
+    absolute: the Node worker runs elsewhere, and must read the file checked here."""
+    if isinstance(value, dict):
+        return {name: _chat_media(item, name) for name, item in value.items()}
+    if isinstance(value, list):
+        return [_chat_media(item, key) for item in value]
+    if not isinstance(value, str) or not value or _REMOTE_VALUE.match(value):
+        return value
+    if not (_EXPLICIT_PATH.match(value) if _NAME_OR_PATH_KEY.fullmatch(key) else _FILE_KEY.fullmatch(key)):
+        return value
+    from app.core.config import settings
+    from app.core.session_modes import chat_mode_read_permitted
+    # A file: URL decodes to another path than the one the fence would see.
+    if value.lower().startswith("file:") or not chat_mode_read_permitted("Read", {"file_path": value}):
+        raise ValueError("Chat generation may read local media only from chat uploads.")
+    return str((settings.effective_workspace_dir / value.strip()).resolve())
 
 
 class Sources:
@@ -343,12 +376,7 @@ class Sources:
                 raise ValueError("The model's declared options are unavailable.")
             values = schema.validate_options(options, prompt)
             if self.context.chat_mode:
-                from app.core.session_modes import chat_mode_read_permitted
-                for key, value in values.items():
-                    if (isinstance(value, str) and any(hint in key for hint in ("image", "file", "audio", "video"))
-                            and value and not value.startswith(("https://", "http://", "data:"))
-                            and not chat_mode_read_permitted("Read", {"file_path": value})):
-                        raise ValueError("Chat generation may read local media only from chat uploads.")
+                values = _chat_media(values)
             values.pop(schema.primary_text_field, None)
             # Prepared prices admit runs (cap, confirmation, the peer's
             # price-equality check), so they come from fal's current rate.
@@ -400,33 +428,56 @@ class Sources:
         return True
 
     async def execute(self, candidate, prompt, context):
+        from app.core.session_runtime import bounded_wait
         try:
-            if candidate.worker != self.local_worker():
-                from app.network.generation import execute
-                return await execute(candidate, prompt, context)
-            return await self.execute_local(candidate, prompt, context)
+            # A slow run is silent for longer than a turn may be.
+            with bounded_wait(context.session_id):
+                if candidate.worker != self.local_worker():
+                    from app.network.generation import execute
+                    return await execute(candidate, prompt, context)
+                return await self.execute_local(candidate, prompt, context)
         except asyncio.CancelledError:
             raise
         except Exception:
-            return {"success": False, "error": "Generation did not confirm an outcome. The budget remains reserved; no fallback or automatic retry was made. " + DO_NOT_RETRY}
+            return {"success": False, "error": "Generation did not confirm an outcome. The provider may still finish and bill it. "
+                    "The budget remains reserved; no fallback or automatic retry was made. " + DO_NOT_RETRY}
 
     @staticmethod
     def _artifact_result(output, kind, session_id, with_paths=False):
+        """A paid run's result with its files as session artifacts. A file
+        that cannot be one keeps its path (where paths may be shown) or fal's
+        own link, and a reply without files is the result itself: a run that
+        was paid for is never reported as failed here."""
         from app.core.artifact_store import store_bytes
 
-        files = output.get("outputs") or [output]
+        key = {"image": "image_url", "video": "video_url", "audio": "audio_url"}.get(kind, "output_url")
+        extra = {name: output[name] for name in ("files", "model_used") if output.get(name)}
+        if output.get("data") is not None:
+            text = json.dumps(output["data"], ensure_ascii=False)
+            if len(text) <= DATA_CHARS:
+                extra["data"] = output["data"]
+            else:
+                whole = store_bytes(text.encode(), mime="application/json", filename="reply.json", created_by_session=session_id)
+                extra |= {"data": text[:DATA_CHARS], "data_truncated": True,
+                          "data_url": f"/api/v1/artifacts/{whole['hash']}?" + urlencode({"session_id": session_id})}
+        if not output.get("outputs") and not output.get("file_path"):
+            return {"success": True, **extra}
         urls = []
-        for item in files:
+        for item in output.get("outputs") or [output]:
             path = Path(item["file_path"])
-            if not path.is_file() or path.stat().st_size > 100 * 1024 * 1024:
-                raise ValueError("Generated media is unavailable or exceeds the artifact limit.")
-            artifact = store_bytes(path.read_bytes(), mime=item.get("mime_type"), filename=path.name, created_by_session=session_id)
-            suffix = "/video.mp4" if item.get("mime_type") == "video/mp4" else ""
-            urls.append({"url": f"/api/v1/artifacts/{artifact['hash']}{suffix}?" + urlencode({"session_id": session_id}),
-                         # Workspace paths let editImage/imageToVideo chain, as before.
-                         **({"file_path": str(path)} if with_paths else {})})
-        key = {"image": "image_url", "video": "video_url", "audio": "audio_url", "3d": "output_url"}[kind]
-        result = {"success": True, key: urls[0]["url"], "output_url": urls[0]["url"], "outputs": urls}
+            shown = {name: item[name] for name in ("key",) if item.get(name)}
+            if with_paths:
+                # Workspace paths let editImage/imageToVideo chain, as before.
+                shown["file_path"] = str(path)
+            if path.is_file() and path.stat().st_size <= ARTIFACT_BYTES:
+                artifact = store_bytes(path.read_bytes(), mime=item.get("mime_type"), filename=path.name, created_by_session=session_id)
+                suffix = "/video.mp4" if item.get("mime_type") == "video/mp4" else ""
+                url = f"/api/v1/artifacts/{artifact['hash']}{suffix}?" + urlencode({"session_id": session_id})
+            else:
+                url = item.get("url") or output.get(key) or output.get("output_url")
+                shown["note"] = "Too large to keep with this chat." if path.is_file() else "The saved copy is missing."
+            urls.append({"url": url, **shown})
+        result = {"success": True, key: urls[0]["url"], "output_url": urls[0]["url"], "outputs": urls, **extra}
         if with_paths:
             result["file_path"] = urls[0]["file_path"]
         return result

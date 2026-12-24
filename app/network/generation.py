@@ -10,7 +10,9 @@ import asyncio
 from dataclasses import asdict
 from uuid import uuid4
 
-from app.core.generation_resolver import DAILY_CAP_MESSAGE, Candidate, RunContext, price_total, same_price
+from app.core.generation_resolver import (
+    DAILY_CAP_MESSAGE, PEER_RUN_SECONDS, Candidate, RunContext, price_total, same_price,
+)
 from app.db.async_database import run_sync
 from app.network import control, engine, runners
 
@@ -34,7 +36,7 @@ async def request(worker, operation, **body):
         raise ValueError("The account-holding worker is unavailable. No other worker was used.")
     require_version(peer)
     try:
-        timeout = {"execute": 300, "catalog": CATALOG_TIMEOUT}.get(operation, 60)
+        timeout = {"execute": PEER_RUN_SECONDS, "catalog": CATALOG_TIMEOUT}.get(operation, 60)
         response = await control.call(worker, ACTION, {"version": WIRE_VERSION, "operation": operation, **body}, timeout=timeout)
     except control.RunnerUnreachable:  # maybe-applied: "did not confirm"; never retried
         raise ValueError("The account-holding worker did not confirm the outcome. Do not automatically retry a generation submission.") from None
