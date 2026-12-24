@@ -14,11 +14,20 @@ import sys
 
 import pytest
 
-from app.core import provider_agent_approvals
+from app.core import provider_agent, provider_agent_approvals, turn_manager
+from app.core.confined_files import upload
 from app.core.permission_handler import permission_handler
 from app.core.provider import delegated_saved_rules
 from app.core.query_engine import execute_query
-from app.db import database
+from app.core.session_modes import (
+    CALLER_PREVIEW,
+    chat_uploads_dir,
+    work_scratch_dir,
+    work_session_id,
+)
+from app.db import database, turns
+from tests.core.test_duty_runs import allow as allow
+from tests.core.test_duty_runs import duty_data, fire, make_duty, pending_event
 from tests.core.test_hooks_in_live_turns import (
     ALLOW,
     SCOPES,
@@ -43,16 +52,26 @@ from tests.core.test_hooks_in_live_turns import (
 from tests.core.test_hooks_in_live_turns import (
     reset_interaction_wait_state as reset_interaction_wait_state,
 )
-from tests.core.test_unattended_native_runs import Messages, _interactions
+from tests.core.test_unattended_native_runs import (
+    Automations,
+    Messages,
+    _agent,
+    _automation,
+    _fed_back,
+    _interactions,
+)
 from tests.core.test_unattended_native_runs import _isolated_home as _isolated_home
 from tests.core.test_unattended_native_runs import project as project
 from tests.core.test_unattended_native_runs import provider as provider
 from tests.core.test_unattended_native_runs import pump_calls as pump_calls
+from tests.core.test_watch_duties import chat as chat
+from tests.core.test_watches import owner as owner
 from tests.shared_fixtures import clean_task_registry as clean_task_registry
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell")
 
 DENIED = "Denied by saved rule"
+UNREAD = "the saved permission rules could not be read just now"
 ECHO = {"command": "echo QA_ECHO"}
 
 
@@ -98,8 +117,10 @@ async def test_a_saved_deny_stops_a_command_no_prompt_would_ask_about(
 @CALLS
 @SCOPES
 async def test_without_a_matching_deny_the_command_still_runs_unasked(
-    provider, project, test_db, call, project_id,
+    provider, project, test_db, monkeypatch, call, project_id,
 ):
+    # No chat remembers a Deny, so the call does not look its parent chat up.
+    monkeypatch.setattr(provider_agent_approvals, "prompt_session", _unreadable)
     _chat(project, "default", project_id)
     database.add_permission_rule("agent-1", "run_python", None, "allow")
     database.add_permission_rule("agent-1", "Bash", "git push*", "deny")
@@ -188,7 +209,7 @@ async def test_an_agents_deny_beats_an_allow_remembered_for_the_chat(
 
 
 @pytest.mark.parametrize("readable, text", [
-    (True, DENIED), (False, "the saved permission rules could not be read"),
+    (True, DENIED), (False, UNREAD),
 ])
 async def test_a_run_nobody_watches_refuses_the_command(
     provider, project, monkeypatch, readable, text,
@@ -203,3 +224,177 @@ async def test_a_run_nobody_watches_refuses_the_command(
         execute_query(prompt="run it", profile_id="agent-1", project_id="proj-1"), 20)
 
     assert text in _result_text(provider, 1)
+
+
+async def test_every_call_in_one_answer_is_judged(provider, project):
+    _chat(project, "acceptEdits", "proj-1")
+    database.add_permission_rule("agent-1", "Bash", None, "deny")
+    written = project / "out.txt"
+    provider.script(Messages.tool_calls([
+        {"id": "toolu_1", "name": "Bash", "args": ECHO},
+        {"id": "toolu_2", "name": "Write", "args": {"file_path": str(written), "content": "x"}},
+        {"id": "toolu_3", "name": "Bash", "args": {"command": "echo again"}},
+    ]), Messages.text("Done."))
+
+    await _turn("proj-1", "do it")
+
+    first, write, last = _fed_back(provider, 1)
+    assert DENIED in str(first["content"]) and DENIED in str(last["content"])
+    assert not write.get("is_error") and written.read_text() == "x"
+
+
+@pytest.mark.parametrize("scope", ["agent", "parent-chat"])
+async def test_a_task_worker_obeys_a_deny_saved_on_its_agent_or_its_parent_chat(
+    provider, project, test_db, monkeypatch, scope,
+):
+    """The worker's own session, dispatched the way the Task tool does it."""
+    _chat(project, "default")
+    monkeypatch.setitem(permission_handler._session_rules, SID, [])
+    if scope == "agent":
+        database.add_permission_rule("agent-1", "Bash", None, "deny")
+    else:
+        permission_handler._add_session_rule_idempotent(SID, "Bash", None, "deny")
+    provider.script(_json_call("Bash", ECHO), Messages.text("Worker done."))
+
+    outcome = await asyncio.wait_for(provider_agent.dispatch_worker(
+        parent_session_id=SID, profile_id="agent-1", prompt="run it", label="Worker"), 30)
+
+    assert outcome.ok, outcome
+    assert database.get_session(outcome.session_id)["parent_session_id"] == SID
+    assert DENIED in _result_text(provider, 1)
+    assert _interactions(test_db, SID) == []
+
+
+async def test_an_automation_in_ask_obeys_a_saved_deny(provider, project):
+    agent = _agent(project)
+    database.add_permission_rule(agent, "Bash", None, "deny")
+    _automation(agent, permission_mode="default", max_turns=3)
+    provider.script(_json_call("Bash", ECHO), Messages.text("Done."))
+    autos = Automations()
+
+    await autos.manager.trigger_webhook("auto-1", {"topic": "x"})
+    await autos.settle()
+
+    assert DENIED in _result_text(provider, 1)
+
+
+# ─── rules that cannot be read refuse the call ──────────────────────────────
+
+
+def _rules_down(monkeypatch, failures=None):
+    """The agent's saved rules fail to load, for good or ``failures`` times."""
+    read, left = database.get_permission_rules, [failures]
+
+    def get_permission_rules(*args, **kwargs):
+        if left[0] is None or left[0] > 0:
+            left[0] = left[0] and left[0] - 1
+            _unreadable()
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(database, "get_permission_rules", get_permission_rules)
+
+
+@pytest.mark.parametrize("name, args", [
+    ("Write", {"file_path": "out.txt", "content": "x"}), ("Bash", ECHO), ("run_python", {"code": "print(1)"}),
+])
+async def test_accept_edits_refuses_a_call_when_the_rules_cannot_be_read(
+    provider, project, test_db, monkeypatch, name, args,
+):
+    _chat(project, "acceptEdits", "proj-1")
+    _rules_down(monkeypatch)
+    provider.script(_json_call(name, args), Messages.text("Done."))
+
+    await _turn("proj-1", "do it")
+
+    assert UNREAD in _result_text(provider, 1)
+    assert not (project / "out.txt").exists() and _interactions(test_db, SID) == []
+
+
+async def test_the_next_call_works_once_the_rules_can_be_read(provider, project, monkeypatch):
+    _chat(project, "acceptEdits", "proj-1")
+    _rules_down(monkeypatch, failures=1)
+    write = {"file_path": str(project / "out.txt"), "content": "x"}
+    provider.script(_json_call("Write", write), _json_call("Write", write), Messages.text("Done."))
+
+    await _turn("proj-1", "do it")
+
+    assert UNREAD in _result_text(provider, 1)
+    assert (project / "out.txt").read_text() == "x"
+
+
+async def test_bypass_never_reads_the_rules(provider, project, monkeypatch):
+    _chat(project, "bypassPermissions", "proj-1")
+    _rules_down(monkeypatch)
+    provider.script(_json_call("Bash", ECHO), Messages.text("Done."))
+
+    await _turn("proj-1", "run it")
+
+    assert "QA_ECHO" in _result_text(provider, 1)
+
+
+@pytest.mark.parametrize("readable", [True, False])
+async def test_an_attachment_in_a_chat_is_not_read_when_the_rules_cannot_be(
+    provider, project, test_db, monkeypatch, readable,
+):
+    """The Chat lane's approver allows a read of its own uploads by itself."""
+    database.create_session(SID, _agent(project), title="t", mode="chat")
+    uploads = chat_uploads_dir()
+    uploads.mkdir(parents=True, exist_ok=True)
+    attached = upload(uploads.parent, uploads.name, "notes.txt", b"uploaded marker")
+    if not readable:
+        _rules_down(monkeypatch)
+    provider.script(_json_call("Read", {"file_path": str(attached)}), Messages.text("Done."))
+
+    turn_id = await turn_manager.submit_async(
+        SID, "user", prompt="read it", profile_id="agent-1", caller=CALLER_PREVIEW)
+    await _ended(turn_id)
+
+    assert ("uploaded marker" in _result_text(provider, 1)) is readable
+    assert (UNREAD in _result_text(provider, 1)) is not readable
+    assert _interactions(test_db, SID) == []
+
+
+async def _ended(turn_id):
+    async def ended():
+        while turns.get_turn(turn_id)["state"] not in ("completed", "aborted", "parked"):
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(ended(), 30)
+
+
+# ─── a duty's background run ────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("mode, rule, text", [
+    ("default", "deny", DENIED), ("acceptEdits", "deny", DENIED), ("default", "unreadable", UNREAD),
+    ("default", None, None), ("bypassPermissions", "deny", None),
+])
+async def test_a_duty_obeys_a_saved_deny_inside_its_own_scratch_folder(
+    owner, chat, allow, provider, test_db, monkeypatch, mode, rule, text,
+):
+    """Its engine never asks, which is not the owner choosing Bypass."""
+    duty = {**duty_data()["duty"], "capabilities": ["files"]}
+    watch = await make_duty(chat, duty=duty)
+    allow.reset_mock()  # The owner confirmed the duty itself on a card.
+    database.update_profile(watch["agent_id"], config={"permission_mode": mode})
+    if rule == "deny":
+        database.add_permission_rule(watch["agent_id"], "Write", None, "deny")
+    elif rule:
+        _rules_down(monkeypatch)
+    out = work_scratch_dir(watch["id"]) / "out.txt"
+    outside = out.parents[1] / "outside.txt"
+    provider.script(
+        _json_call("Write", {"file_path": str(out), "content": "x"}),
+        _json_call("Write", {"file_path": str(outside), "content": "x"}),
+        Messages.text("Done."),
+    )
+
+    event = await fire(watch, pending_event(watch))
+    await _ended(event["turn_id"])
+
+    assert provider.requests[1:], turns.get_turn(event["turn_id"])
+    assert out.exists() is (text is None)
+    assert text is None or text in _result_text(provider, 1)
+    assert not outside.exists()  # The duty's own ceiling still holds.
+    allow.assert_not_awaited()
+    assert _interactions(test_db, work_session_id(event["id"])) == []

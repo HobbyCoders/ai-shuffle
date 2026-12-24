@@ -16,7 +16,7 @@ from fluid.codemode.bridge import HostBridge
 from fluid.engine.native import NativeLoop
 from fluid.events import PermissionRequest, RespondPermission, ToolResult, UserTurn
 from fluid.hooks.bus import PRE_TOOL_USE, HookBus, HookDecision
-from fluid.permissions.engine import PermissionEngine
+from fluid.permissions.engine import HOST_DENIES_UNREAD, PermissionEngine
 from fluid.permissions.rules import Rule
 from fluid.store.base import MemoryStore
 from fluid.tools.inproc import create_inproc_server, tool
@@ -357,14 +357,16 @@ async def test_a_host_deny_refuses_a_call_before_anyone_is_asked(surface) -> Non
 
 @SURFACES
 @pytest.mark.parametrize("hook", [None, HOOK_ALLOWS], ids=["no-hook", "hook-allows"])
-@pytest.mark.parametrize("source, asks", [("rule", True), ("allow_always", True), ("policy", False)])
-async def test_a_failing_host_deny_check_asks(surface, hook, source, asks) -> None:
-    """Doubt never allows, whatever would have. ``never_ask`` has nobody to ask."""
-    permissions = _allowed_by(source)
-    permissions.host_denies = AsyncMock(side_effect=RuntimeError("database down"))
-    prompted, refusal, ran = await _one_call(
-        surface, permissions, answer="deny" if asks else None, hook=hook)
-    assert (prompted, refusal is not None, ran) == ((True, True, 0) if asks else (False, False, 1))
+@pytest.mark.parametrize("source", ["policy", "rule", "allow_always", "prompt"])
+async def test_a_failing_host_deny_check_refuses_that_one_call(surface, hook, source) -> None:
+    """Doubt never allows, whatever would have, and nobody is asked about it."""
+    permissions = PermissionEngine("on_write") if source == "prompt" else _allowed_by(source)
+    permissions.host_denies = AsyncMock(side_effect=[RuntimeError("database down"), None])
+    assert await _one_call(surface, permissions, hook=hook) == (False, HOST_DENIES_UNREAD, 0)
+    # The failure is not remembered: the same call works once the rules can be read.
+    asks = source == "prompt" and hook is None
+    answer = "allow" if asks else None
+    assert await _one_call(surface, permissions, answer=answer, hook=hook) == (asks, None, 1)
 
 
 @SURFACES
@@ -373,5 +375,7 @@ async def test_a_host_deny_refuses_an_owner_first_call_before_the_owner_is_asked
     permissions.owner_first = lambda spec, tool_input: "needs the owner"
     permissions.host_denies = AsyncMock(return_value="Refused by the host")
     assert await _one_call(surface, permissions) == (False, "Refused by the host", 0)
-    permissions.host_denies.return_value = None
+    permissions.host_denies.side_effect = RuntimeError("database down")
+    assert await _one_call(surface, permissions) == (False, HOST_DENIES_UNREAD, 0)
+    permissions.host_denies = AsyncMock(return_value=None)
     assert await _one_call(surface, permissions, answer="allow") == (True, None, 1)

@@ -333,7 +333,7 @@ def _unreadable(*_args):
 
 
 @CALLS
-async def test_a_failed_rule_lookup_leaves_the_prompt_to_the_owner(
+async def test_a_failed_rule_lookup_refuses_the_call_and_asks_nobody(
     provider, project, test_db, monkeypatch, call,
 ):
     folder = _chat(project, "default", "proj-1")
@@ -346,7 +346,8 @@ async def test_a_failed_rule_lookup_leaves_the_prompt_to_the_owner(
     await _turn("proj-1")
 
     assert not (folder / "out.txt").exists()
-    assert [i["payload"]["tool_name"] for i in _interactions(test_db, SID)] == ["Write"]
+    assert "the saved permission rules could not be read" in _result_text(provider, 1)
+    assert _interactions(test_db, SID) == []
 
 
 # ─── a hook added to a chat that is already open ────────────────────────────

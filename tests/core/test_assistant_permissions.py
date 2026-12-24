@@ -327,6 +327,17 @@ async def test_native_prompt_with_no_approver_is_denied_not_allowed_by_bypass():
     assert args[1] is False and kwargs["message"] == ap.NO_OWNER_DENIAL
 
 
+async def test_native_prompt_with_no_approver_is_denied_when_the_rules_cannot_be_read():
+    adapter = _adapter(None)
+    adapter._options.permission_mode = "acceptEdits"
+    adapter.respond_to_permission = AsyncMock()
+    adapter._saved_rule_decision = AsyncMock(side_effect=RuntimeError("db down"))
+    await adapter._allow_without_approver(PermissionRequestEvent(
+        tool_use_id="t1", name="Write", input={"file_path": "a.txt", "content": "x"}, risk="write"))
+    args, kwargs = adapter.respond_to_permission.await_args
+    assert args[1] is False and "Try this call again" in kwargs["message"]
+
+
 async def test_approver_puts_the_call_to_the_owner_past_bypass_and_saved_rules(tmp_path):
     from tests.core.test_computer_use_request_access_callback import _callback
     callback = await _callback(tmp_path, "bypassPermissions")

@@ -178,11 +178,11 @@ class PermissionRule:
             return fnmatch.fnmatch(command, pattern)
 
         elif self.tool_name in ("Read", "Write", "Edit", "Glob"):
-            file_path = tool_input.get("file_path", "") or tool_input.get("path", "")
+            file_path = tool_input.get("file_path") or tool_input.get("path") or ""
             return fnmatch.fnmatch(file_path, pattern)
 
         elif self.tool_name == "Grep":
-            path = tool_input.get("path", "")
+            path = tool_input.get("path") or ""
             return fnmatch.fnmatch(path, pattern)
 
         elif self.tool_name == "WebFetch":
@@ -1284,6 +1284,22 @@ class PermissionHandler:
         """
         return self._check_rules(session_id or "", profile_id or "", tool_name, tool_input)
 
+    def sessions_denying(self, tool_name: str, tool_input: Dict[str, Any]) -> set:
+        """The sessions holding a remembered Deny for this call. In memory only."""
+        names = self._rule_names(tool_name)
+        return {
+            session_id for session_id, rules in list(self._session_rules.items())
+            if any(rule.decision == PermissionDecision.DENY and rule.matches(name, tool_input)
+                   for rule in rules for name in names)
+        }
+
+    @staticmethod
+    def _rule_names(tool_name: str) -> List[str]:
+        """The names a saved rule for ``tool_name`` may carry (see ``_check_rules``)."""
+        if tool_name.startswith(_BRIDGE_PREFIX):
+            return [tool_name]
+        return [tool_name, _BRIDGE_PREFIX + tool_name]
+
     def _check_rules(
         self,
         session_id: str,
@@ -1303,9 +1319,7 @@ class PermissionHandler:
         in either spelling is also enforced ahead of this approver
         (``HarnessAdapter._saved_rule_decision``).
         """
-        names = [tool_name]
-        if not tool_name.startswith(_BRIDGE_PREFIX):
-            names.append(_BRIDGE_PREFIX + tool_name)
+        names = self._rule_names(tool_name)
         db_rules = None
         first = None
         for name in names:

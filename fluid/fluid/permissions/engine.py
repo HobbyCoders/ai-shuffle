@@ -66,7 +66,10 @@ NON_INTERACTIVE_DENIAL = (
     "--approval-policy never_ask, or add a permission rule for {name} in "
     ".fluid/config.toml. Do not retry the same action through another tool."
 )
-HOST_DENIES_UNREAD = "the saved permission rules could not be read, so this call needs your approval"
+HOST_DENIES_UNREAD = (
+    "Denied: the saved permission rules could not be read just now. Nothing "
+    "was run. Try this call again."
+)
 PROMPT_DENIAL = (
     "permission denied by the user at the prompt. Do not retry the same "
     "action through another tool; ask the user how to proceed if it matters."
@@ -123,28 +126,21 @@ class PermissionEngine:
         # ``await host_denies(spec, input) -> denial text | None``.
         self.host_denies: Callable[..., Any] | None = None
 
-    async def apply_host_denies(
-        self, spec: Any, input: dict[str, Any], verdict: str, hook_permission: str | None = None,
-    ) -> tuple[str, str | None, str | None]:
-        """``(verdict, hook permission, text)`` once :attr:`host_denies` has judged a call.
+    async def host_denial(self, spec: Any, input: dict[str, Any]) -> str | None:
+        """:attr:`host_denies`'s refusal of this call, or None.
 
-        It judges whatever decided the call (the policy, a rule, an earlier
-        allow_always, a hook's allow, a pending ask), so a read-only call that
-        would run without a prompt is refused too. ``text`` is the refusal, or
-        the reason to ask when the check failed: doubt asks, and no hook's
-        allow answers for it. ``never_ask`` has nobody to ask, so there a
-        failed check only costs the hook its say.
+        The gates ask it whatever else would allow the call (the policy, a
+        rule, an earlier allow_always, a hook, a prompt), so a read-only call
+        that would run without a prompt is refused too. A check that fails
+        refuses this one call under every policy; the next call checks again.
         """
-        if verdict == "deny" or self.host_denies is None:
-            return verdict, hook_permission, None
+        if self.host_denies is None:
+            return None
         try:
-            denial = await self.host_denies(spec, input)
+            return await self.host_denies(spec, input)
         except Exception:  # noqa: BLE001 - doubt never allows
-            log.warning("host deny check failed for %s", spec.name, exc_info=True)
-            if self.approval_policy == "never_ask":
-                return verdict, None, None
-            return "ask", None, HOST_DENIES_UNREAD
-        return ("deny", None, denial) if denial else (verdict, hook_permission, None)
+            log.warning("host deny check failed for %s; refusing it", spec.name, exc_info=True)
+            return HOST_DENIES_UNREAD
 
     async def owner_first_reason(self, spec: Any, input: dict[str, Any]) -> str | None:
         """:attr:`owner_first`'s reason for this call, or None. A check that

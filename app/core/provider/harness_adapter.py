@@ -180,7 +180,7 @@ from fluid.events.ops import (
     Steer,
     UserTurn,
 )
-from fluid.permissions.engine import PermissionEngine
+from fluid.permissions.engine import HOST_DENIES_UNREAD, PermissionEngine
 from fluid.permissions.modes import MODE_POLICY
 from fluid.permissions.rules import Rule
 from fluid.providers.anthropic.client import AnthropicClient
@@ -4665,6 +4665,7 @@ class HarnessAdapter:
         (the app session id fallback and the agent's rules are DB reads) and
         raises when the lookup fails.
         """
+        from app.core.permission_handler import permission_handler
         from app.core.provider.delegated_saved_rules import saved_rule_decision
         from app.core.provider_agent_approvals import prompt_session
 
@@ -4677,11 +4678,15 @@ class HarnessAdapter:
         def _lookup() -> Optional[str]:
             sid, profile = self._resolve_app_session_id(), self._rules_profile or extra.get("profile_id")
             found = [saved_rule_decision(sid, profile, n, tool_input or {}) for n in names]
-            if "deny" not in found and (asked_on := prompt_session(sid)) != sid:
-                # Only a Deny: an Allow there answers nothing outside a prompt.
-                found += [d for n in names if (
-                    d := saved_rule_decision(asked_on, profile, n, tool_input or {})) == "deny"]
-            return "deny" if "deny" in found else next((d for d in found if d), None)
+            if "deny" in found:
+                return "deny"
+            # Only a Deny counts from the parent chat (an Allow there answers
+            # nothing outside a prompt), and the agent's rules are the same
+            # ones: its route is read only when some chat's Deny names the call.
+            denying = {s for n in names for s in permission_handler.sessions_denying(n, tool_input or {})}
+            if denying - {sid} and prompt_session(sid) in denying:
+                return "deny"
+            return next((d for d in found if d), None)
 
         return await run_sync(_lookup)
 
@@ -4839,10 +4844,10 @@ class HarnessAdapter:
                     allow, message = False, SAVED_RULE_DENIAL
             except Exception:  # noqa: BLE001 — a rule lookup failure must not turn into an allow-by-accident
                 logger.warning(
-                    "[HarnessAdapter] saved-rule lookup failed for %s — asking the engine "
-                    "to hold the call", ev.name, exc_info=True,
+                    "[HarnessAdapter] saved-rule lookup failed for %s; denying it",
+                    ev.name, exc_info=True,
                 )
-                return
+                allow, message = False, HOST_DENIES_UNREAD
         try:
             await self.respond_to_permission(ev.tool_use_id, allow, message=message)
         except Exception:
@@ -7030,7 +7035,7 @@ class HarnessAdapter:
                 except Exception:  # noqa: BLE001 — fail closed: the call may be one the owner saved as Deny
                     logger.warning("[HarnessAdapter] saved-rule lookup failed for %s; denying it",
                                    name, exc_info=True)
-                    denial = "Denied: the saved permission rules could not be read"
+                    denial = HOST_DENIES_UNREAD
             if denial:
                 return ToolOutcome(text=denial, is_error=True)
             return await dispatch(name, input, ctx, **kwargs)
@@ -7089,23 +7094,19 @@ class HarnessAdapter:
 
             engine.owner_first = owner_first
 
-            # A saved Deny outranks whatever else would allow the call: a
-            # hook, or the policy, which runs a read-only command with no
-            # prompt and so without the approver. Bypass ignores saved rules.
-            # When the rules cannot be read the approver decides; with none
-            # attached the call is refused, not parked.
-            async def host_denies(spec: Any, tool_input: Dict[str, Any]) -> Optional[str]:
-                if self.permission_mode == "bypassPermissions":
-                    return None
-                try:
-                    denied = await self._saved_rule_decision(spec.name, tool_input) == "deny"
-                except Exception:
-                    if self._can_use_tool is not None:
-                        raise
-                    return "Denied: the saved permission rules could not be read"
-                return SAVED_RULE_DENIAL if denied else None
+        # A saved Deny outranks whatever else would allow the call: a hook, or
+        # the policy, which runs a read-only command (and everything a work run
+        # does) with no prompt and so without the approver. Only a Bypass the
+        # owner chose ignores saved rules: a work run keeps its agent's mode
+        # here, whatever ``policy`` says. Rules that cannot be read refuse the
+        # call (``PermissionEngine.host_denial``).
+        async def host_denies(spec: Any, tool_input: Dict[str, Any]) -> Optional[str]:
+            if self.permission_mode == "bypassPermissions":
+                return None
+            denied = await self._saved_rule_decision(spec.name, tool_input) == "deny"
+            return SAVED_RULE_DENIAL if denied else None
 
-            engine.host_denies = host_denies
+        engine.host_denies = host_denies
         return engine
 
 
