@@ -23,6 +23,8 @@ a finished job's answer never shows them.
 from __future__ import annotations
 
 import json
+import time
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from app.db.base import get_db, row_to_dict
@@ -184,6 +186,15 @@ def for_session(session_id: str, limit: int = 10) -> list[dict[str, Any]]:
         return [parse(row) for row in cursor.fetchall() or []]
 
 
+def untold(session_id: str, asked: Optional[str], api_user_id: Optional[str]) -> list[dict[str, Any]]:
+    """Every job of a chat bought with this same request that it never heard of, newest first."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM generation_jobs WHERE session_id = %s AND told = FALSE AND spec ->> 'asked' = %s "
+                       "AND api_user_id IS NOT DISTINCT FROM %s ORDER BY created_at DESC", (session_id, asked, api_user_id))
+        return [parse(row) for row in cursor.fetchall() or []]
+
+
 def find(session_id: str, job_or_request_id: str) -> Optional[dict[str, Any]]:
     """One of a chat's own jobs by job ID or fal request ID; never another chat's."""
     with get_db() as conn:
@@ -215,8 +226,9 @@ def session_deleted(cursor: Any, session_id: str) -> None:
                    (session_id,))
 
 
-def stopped_since(session_id: str, stop_seq: int) -> bool:
-    """Whether the person pressed Stop after ``stop_seq`` and has not written since.
+def stopped_at(session_id: str, after: int = 0) -> Optional[float]:
+    """When the person pressed Stop, if that was after Stop number ``after`` and
+    they have not written since.
 
     The in-process Stop latch (``task_registry``) does not survive a restart;
     a job can."""
@@ -224,8 +236,23 @@ def stopped_since(session_id: str, stop_seq: int) -> bool:
         cursor = conn.cursor()
         cursor.execute("SELECT stop_seq, stopped_at FROM session_stops WHERE session_id = %s", (session_id,))
         stop = row_to_dict(cursor.fetchone())
-        if not stop or int(stop["stop_seq"]) <= int(stop_seq or 0):
-            return False
+        if not stop or not stop["stopped_at"] or int(stop["stop_seq"]) <= int(after or 0):
+            return None
         cursor.execute("SELECT 1 FROM turns WHERE session_id = %s AND created_at > %s "
                        "AND payload ->> 'person_input' IS NOT NULL LIMIT 1", (session_id, stop["stopped_at"]))
-        return cursor.fetchone() is None
+        if cursor.fetchone() is not None:
+            return None
+    from app.db.turns import _to_utc
+
+    return _to_utc(stop["stopped_at"]).timestamp()
+
+
+def carry_stop(cursor: Any, session_id: str, stopped: Any) -> None:
+    """The Stop a chat moves here with (:func:`stopped_at` on its last worker).
+    None: it is not stopped, so an older Stop left here holds nothing any more."""
+    if isinstance(stopped, (int, float)):
+        when = datetime.fromtimestamp(max(0.0, min(stopped, time.time())), timezone.utc)
+        cursor.execute("INSERT INTO session_stops (session_id, stop_seq, stopped_at) VALUES (%s, 1, %s) ON CONFLICT (session_id) "
+                       "DO UPDATE SET stop_seq = session_stops.stop_seq + 1, stopped_at = EXCLUDED.stopped_at", (session_id, when))
+    else:
+        cursor.execute("UPDATE session_stops SET stopped_at = NULL WHERE session_id = %s", (session_id,))

@@ -69,6 +69,7 @@ _tasks: set[asyncio.Task] = set()
 _submitting: set[str] = set()
 _following: dict[str, asyncio.Task] = {}
 _waiting: dict[str, set[asyncio.Future]] = {}
+_buying: set[str] = set()  # jobs whose own paid call still waits; ``_waiting`` has free lookups too
 _look_now: dict[str, asyncio.Event] = {}
 _showing: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 _node = None
@@ -212,9 +213,8 @@ async def cut_off(candidate, prompt: str, context) -> Optional[dict]:
     if not context.session_id:
         return None
     asked, account = _asked(candidate, prompt), await run_sync(_account_worker, candidate.worker)
-    for row in await run_sync(store.for_session, context.session_id, 50):
-        if (not row["told"] and row["spec"].get("asked") == asked and row["id"] not in _waiting
-                and row.get("api_user_id") == context.api_user_id
+    for row in await run_sync(store.untold, context.session_id, asked, context.api_user_id):
+        if (row["id"] not in _buying
                 and await run_sync(_account_worker, (row["spec"].get("choice") or {}).get("worker")) == account):
             # Asked for again now, by this turn: if that is run again too, the job is still its own (turn_runs_again).
             await run_sync(store.update, row["id"], created_at=time.time())
@@ -338,6 +338,14 @@ async def run_remote(candidate, prompt: str, context) -> dict:
 
 async def _wait(row: dict, submission, wait: float, until: Optional[float] = None, node_to_close=None) -> dict:
     job_id = row["id"]
+    _buying.add(job_id)
+    try:
+        return await _wait_for(job_id, row, submission, wait, until, node_to_close)
+    finally:
+        _buying.discard(job_id)
+
+
+async def _wait_for(job_id: str, row: dict, submission, wait: float, until: Optional[float], node_to_close) -> dict:
     with _waiter(job_id) as end:
         refused = await asyncio.shield(_spawn(_submit(row, submission, node_to_close), f"generation-submit-{job_id}"))
         if refused is not None:
@@ -408,7 +416,7 @@ class _Retry(Exception):
 
 def _pause(row: dict, failures: int) -> float:
     if failures:
-        return min(5.0 * 2 ** (failures - 1), 300.0)
+        return min(5.0 * 2 ** min(failures - 1, 6), 300.0)
     age = time.time() - (row.get("submitted_at") or row["created_at"])
     return 2.0 if age < 60 else 5.0 if age < 600 else 15.0 if age < 3600 else 60.0
 
@@ -656,7 +664,7 @@ async def _deliver_once(job_id: str) -> None:
     if await run_sync(_owner_now, sid):
         await _forward(row)
         return
-    if await wakeup_service._stays_stopped(sid) or await run_sync(store.stopped_since, sid, row["stop_seq"]):
+    if await wakeup_service._stays_stopped(sid) or await run_sync(store.stopped_at, sid, row["stop_seq"]):
         kind = "3D" if row["kind"] == "3d" else row["kind"]
         note = _translate_shared(wakeup_service.note_event(
             f"The {kind} generation you stopped waiting for has finished and is saved. Ask for it to see it."
