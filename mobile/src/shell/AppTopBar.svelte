@@ -547,6 +547,10 @@
 	}
 	/* A page with no actions of its own leaves no gap at the bar's edge. */
 	.tb-actions :global(.native-panel-actions:empty) { display: none; }
+	/* Nor does the "Saved" tick's reserved width until it has something to say. */
+	.tb-actions :global(.st-saved:not(:has(*))) { min-width: 0; }
+	/* The pill alone at the bar's edge lines up with the page's 16px margin. */
+	.tb-actions:not(:has(.tb-waiting ~ :global(button), .tb-waiting ~ :global(* button))) .tb-waiting { margin-right: 10px; }
 	.tb-actions .tb-hamburger { color: var(--muted-foreground); }
 	.tb-actions .tb-hamburger:hover { color: var(--foreground); }
 
@@ -558,7 +562,7 @@
 	}
 	.tb-badge {
 		top: 6px;
-		left: 23px;
+		right: 4px; /* From the right, so "9+" grows over the icon, not the title. */
 		min-width: 16px;
 		height: 16px;
 		box-sizing: border-box;
