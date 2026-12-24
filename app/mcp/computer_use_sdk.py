@@ -1612,7 +1612,7 @@ def create_computer_use_server(
                 or (background() and not windows.is_granted(win, apps))):
             raise _not_granted(win, apps)
         if not win.bounds:
-            raise ActionError("INVALID_ARGUMENT", "that window is minimized; focus_window it first")
+            raise ActionError("INVALID_ARGUMENT", "Minimized window. Restore it before capture.")
         if win.display is None:
             raise ActionError("INVALID_ARGUMENT", "that window is not on any display")
         return win
@@ -1699,7 +1699,7 @@ def create_computer_use_server(
             mgr.mapped_geometry(shot)  # refuses a layout change since the capture
         win = _granted_window(p.get("window_id"))
         if not win.bounds:
-            raise ActionError("INVALID_ARGUMENT", "that window is minimized; focus_window it first")
+            raise ActionError("INVALID_ARGUMENT", "Minimized window. Restore it before inspection.")
         _refuse_elevated(win)
         _pin(win, "ui_tree")
         refreshed = _refresh(win)
@@ -2535,8 +2535,7 @@ def create_computer_use_server(
         return _t
 
     tools.append(_mouse_tool("mouse_move", "Move the pointer to coordinate without clicking.", with_mods=False))
-    tools.append(_mouse_tool("left_click", "Left-click at coordinate. Clicking a text field "
-                                           "focuses it before `type`."))
+    tools.append(_mouse_tool("left_click", "Left-click at coordinate. Check focus before `type`."))
     tools.append(_mouse_tool("right_click", "Right-click at coordinate (context menu)."))
     tools.append(_mouse_tool("middle_click", "Middle-click at coordinate."))
     tools.append(_mouse_tool("double_click", "Double-click at coordinate."))
@@ -2613,7 +2612,7 @@ def create_computer_use_server(
         return await _run("hold_key", args)
     tools.append(hold_key)
 
-    @tool("type", "Click to focus. Type text with Enter and Tab. paced=true for apps ignoring Unicode "
+    @tool("type", "Type text with Enter and Tab in the focused field. paced=true for apps ignoring Unicode "
           "or to avoid granted clipboard paste outside Windows. Ctrl/Alt/Win held needs system-key permission.",
           {"type": "object", "properties": {"text": {"type": "string"}, "paced": {"type": "boolean"}},
            "required": ["text"]})
@@ -2707,7 +2706,7 @@ def create_computer_use_server(
     tools.append(set_value)
 
     @tool("open_application",
-          "Focus an open app or launch it by its exact granted Start-menu name (e.g. Notepad).",
+          "Pin an open app or launch it by its exact granted Start-menu name (e.g. Notepad).",
           {"type": "object", "properties": {"app": {"type": "string"}}, "required": ["app"]})
     async def open_application(args: dict) -> dict:
         return await _run("open_application", args)

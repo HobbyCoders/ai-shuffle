@@ -60,7 +60,7 @@ def _restore(host, original, index):
     return bool(_api().SetWindowPos(target[0], above, 0, 0, 0, 0, _FLAGS))
 
 
-def refresh(win, inputs, validate, *, duration=.125):
+def refresh(win, inputs, validate, *, duration=.350):
     """A short visibility pulse, not an input retry. Never wait for idle here."""
     from app.mcp.computer_use import background, safety, windows
     from app.mcp.computer_use.window_capture import possibly_stale

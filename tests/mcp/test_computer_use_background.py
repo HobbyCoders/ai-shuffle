@@ -147,11 +147,14 @@ def test_loan(monkeypatch, desktop, stop, during):
     assert not inputs.held
 
 
-def test_guidance(monkeypatch):
+def test_guidance(monkeypatch, desktop):
     from app.mcp import computer_use_sdk as sdk
     monkeypatch.setattr(sdk, "_windows_tools_supported", lambda: True)
     guidance = sdk.system_guidance()
-    print("guidance", len(guidance))
+    descriptions = [t.description for t in desktop.catalog.values()]
+    print("guidance", len(guidance), "descriptions", sum(map(len, descriptions)))
+    assert sum(map(len, descriptions)) <= 5100
+    assert len(guidance.split("\n- ")) == len(set(guidance.split("\n- ")))
     assert len(guidance) <= 1990
     assert "USER_BUSY" in guidance and "Not confirmed" in guidance
 
@@ -254,3 +257,54 @@ async def test_typed_promotion_switches_pill_and_input_only_for_approved_turn(de
         assert d.native.focused == [101]
     finally:
         talk_control.unbind(token)
+
+@pytest.mark.parametrize("event", ["idle", "busy", "stop", "physical", "closed", "reordered"])
+def test_browser_wake_guard(monkeypatch, event):
+    import io
+    from unittest.mock import Mock
+    from app.mcp.computer_use import abort, windows, window_capture, window_wake as wake
+
+    order = [[202, 2], [101, 1], [303, 3]]
+    before = [*order]
+    placements = []
+    def position(hwnd, after, x, y, w, h, flags):
+        assert hwnd == 101 and flags == 0x213 and (x, y, w, h) == (0, 0, 0, 0)
+        placements.append(after)
+        order.remove([101,1])
+        order.insert(0 if not after else 1, [101,1])
+        return True
+
+    def interrupt(seconds):
+        if event == "stop":
+            raise abort.Aborted()
+        if event == "physical":
+            safety._mouse_filter(513, SimpleNamespace(flags=0))
+        if event == "closed" and [202,2] in order:
+            order.remove([202,2])
+        if event == "reordered":
+            order[:] = [[101,1], [303,3], [202,2]]
+
+    monkeypatch.setattr(safety, "_physical", safety.time.monotonic() if event == "busy" else 0)
+    monkeypatch.setattr(safety, "hooks_ready", lambda: True)
+    monkeypatch.setattr(windows, "foreground_window", lambda: 202)
+    monkeypatch.setattr(window_capture, "possibly_stale", lambda win: order[0][0] != win.id)
+    monkeypatch.setattr(wake, "_order", lambda host: list(order))
+    monkeypatch.setattr(wake, "_api", lambda: SimpleNamespace(SetWindowPos=position, GetWindowLongW=lambda *args: 0))
+    process = Mock(stdin=io.BytesIO(), poll=lambda: None)
+    monkeypatch.setattr(wake, "subprocess", SimpleNamespace(PIPE=-1, DEVNULL=-3, CREATE_NO_WINDOW=0,
+                                                        Popen=Mock(return_value=process)))
+    def invoke():
+        return wake.refresh(SimpleNamespace(id=101,pid=1), SimpleNamespace(check=Mock(),sleep=interrupt),
+                            Mock(), duration=.002)
+    if event == "stop":
+        with pytest.raises(abort.Aborted):
+            invoke()
+    else:
+        assert invoke() is (event == "idle")
+    if event == "busy":
+        assert placements == []
+        wake.subprocess.Popen.assert_not_called()
+    elif event in ("closed", "reordered"):
+        assert placements == [0]
+    else:
+        assert placements == [0,202] and order == before

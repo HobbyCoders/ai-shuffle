@@ -117,6 +117,8 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
         info = json.loads(response["content"][0]["text"])
         if len(response["content"]) > 1 and response["content"][-1]["type"] == "image":
             from PIL import Image
+            if len(response["content"]) > 2:
+                info["view"] = json.loads(response["content"][-2]["text"])
             image = Image.open(io.BytesIO(base64.b64decode(response["content"][-1]["data"])))
             info["green"] = sum(n for n, (r,g,b) in image.getcolors(image.width*image.height)
                                 if g > 130 and r < 30 and b < 30)
@@ -129,6 +131,8 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             state = json.loads(retry["content"][0]["text"])
             with capsys.disabled():
                 print("BACKGROUND observed", kind, tool, win32gui.GetWindowText(win.id),
+                      "visible ms", round(1000*(visible[-1]-visible[0])) if visible else 0,
+                      "restored", original == window_wake._order(os.getpid()),
                       [s for s in state.get("elements", []) if "CheckBox" in s or " Edit " in s][:5])
         assert not response.get("isError"), info
         return info
@@ -188,6 +192,8 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
                 print("BACKGROUND wake", kind, "visible ms", round(1000*(visible[-1]-visible[0])) if visible else 0,
                       "fresh pixels", result.get("green"), result.get("refreshed"))
             assert result["refreshed"] and result["green"] > 10000
+            shot = result["view"]
+            assert shot["refreshed"] and not shot.get("possibly_stale")
             assert result["toggle_state"] == "on"
             assert windows.find_window(win.id,displays).bounds == win.bounds
             assert original == window_wake._order(os.getpid())
