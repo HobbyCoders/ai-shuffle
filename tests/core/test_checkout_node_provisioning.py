@@ -615,3 +615,49 @@ def test_install_helper_reports_a_nonzero_exit(tmp_path, monkeypatch):
     assert ok is False
     assert "rc=1" in detail
     assert "ERESOLVE" in detail
+
+
+# --- a package that borrows its sibling's tree and has no lockfile -----------
+
+
+def _seed_borrower(tmp_path, *, installed, wanted):
+    """``frontend/`` owns the install; ``mobile/`` links to it, no lockfile."""
+    source, dest = _seed_pair(
+        tmp_path, installed=_lockfile(vite=installed), dest_lock=_lockfile(vite=wanted))
+    _mk_package(source, "mobile")
+    _mk_package(dest, "mobile", svelte=True)
+    os.symlink(source / "frontend" / "node_modules", source / "mobile" / "node_modules")
+    return source, dest
+
+
+@pytest.mark.skipif(os.name == "nt", reason="plain symlinks")
+def test_a_tree_too_old_for_its_owner_is_not_lent_to_its_sibling(tmp_path, no_real_npx):
+    source, dest = _seed_borrower(tmp_path, installed="5.0.0", wanted="6.0.0")
+
+    summary = cm.provision_node_modules(str(source), str(dest))
+
+    assert summary["linked"] == [] and summary["synced"] == [] and no_real_npx == []
+    assert not (dest / "mobile" / "node_modules").exists()
+    assert "mobile: setup required (shares frontend/node_modules" in " ".join(summary["skipped"])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="plain symlinks")
+def test_a_tree_that_suits_its_owner_is_still_lent_to_its_sibling(tmp_path, no_real_npx):
+    source, dest = _seed_borrower(tmp_path, installed="6.0.0", wanted="6.0.0")
+
+    summary = cm.provision_node_modules(str(source), str(dest))
+
+    assert summary["linked"] == ["frontend", "mobile"]
+    assert no_real_npx == [str(dest / "mobile")]
+
+
+def test_the_sync_can_be_left_to_the_caller(tmp_path, no_real_npx):
+    source, dest = tmp_path / "src", tmp_path / "wt"
+    _mk_package(source, "frontend", node_modules=True)
+    _mk_package(dest, "frontend", svelte=True)
+    later = []
+
+    summary = cm.provision_node_modules(str(source), str(dest), defer_sync=later)
+
+    assert summary["linked"] == ["frontend"]
+    assert (later, no_real_npx, summary["synced"]) == ([dest / "frontend"], [], [])

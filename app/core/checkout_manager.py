@@ -1031,18 +1031,20 @@ def _ensure_branch_checkout(
     # Link it from the checkout it branched off before anyone tries to build or
     # run in it. Best-effort by contract: a failure here degrades the worktree,
     # it does not invalidate it.
+    sync_packages: List[Path] = []
+    provisioning: Dict[str, List[str]] = {}
     try:
-        provisioning = (provision_worktree_runtime(base_path, dest_str)
+        provisioning = (provision_worktree_runtime(base_path, dest_str, defer_sync=sync_packages)
                         if provision_runtime else {"skipped": ["isolated worker runtime"]})
         # Said out loud on one line, because the alternative is somebody
         # spending ten minutes deciding whether a build failure is their code.
         logger.info(
             "checkout_manager: provisioned %s — linked=%s installed=%s "
-            "synced=%s skipped=%s errors=%s",
+            "syncing=%s skipped=%s errors=%s",
             dest_str,
             provisioning.get("linked"),
             provisioning.get("installed"),
-            provisioning.get("synced"),
+            [_package_label(package, dest) for package in sync_packages],
             provisioning.get("skipped"),
             provisioning.get("errors"),
         )
@@ -1058,7 +1060,7 @@ def _ensure_branch_checkout(
     except BaseException:
         fresh_index.close()
         raise
-    _run_after_creation(dest_str, fresh_index)
+    _run_after_creation(dest_str, fresh_index, sync_packages, provisioning)
     if created is not None:
         # Git wrote every tracked file from the commit; only a hook could have
         # changed one since.
@@ -1075,15 +1077,41 @@ def _ensure_branch_checkout(
     return dest_str
 
 
-def _run_after_creation(path: str, fresh_index: FreshIndex) -> None:
+def _run_after_creation(
+    path: str, fresh_index: FreshIndex, sync_packages: List[Path], provisioning: Dict[str, List[str]],
+) -> None:
     """Finish what an agent need not wait for, on a thread of its own.
 
     Nothing here is needed for the checkout to be correct, so it is not
-    recorded or retried: a restart in between only leaves a slower status.
+    recorded or retried. A restart in between leaves a slower status and, in a
+    SvelteKit project, generated types that its own check, dev and build
+    commands create when they run.
     """
-    if fresh_index.fd is None:
+    if fresh_index.fd is None and not sync_packages:
         return
-    threading.Thread(target=fresh_index.settle, name="checkout-after", daemon=True).start()
+
+    def finish() -> None:
+        try:
+            _sync_packages(Path(path), sync_packages, provisioning)
+        finally:
+            fresh_index.settle()
+
+    threading.Thread(target=finish, name="checkout-after", daemon=True).start()
+
+
+def _sync_packages(dest: Path, packages: List[Path], provisioning: Dict[str, List[str]]) -> None:
+    if not packages:
+        return
+    for package in packages:
+        label = _package_label(package, dest)
+        if _run_svelte_kit_sync(package):
+            provisioning.setdefault("synced", []).append(label)
+        elif package.is_dir():
+            provisioning.setdefault("errors", []).append(f"{label}: svelte-kit sync failed")
+            logger.warning("checkout_manager: svelte-kit sync failed for %s in %s", label, dest)
+    from fluid.context.runtime_facts import record_provisioning
+
+    record_provisioning(str(dest), provisioning)
 
 
 # ---------------------------------------------------------------------------
@@ -1176,6 +1204,11 @@ def _sibling_modules_owner(source: Path, source_modules: Path) -> Optional[Path]
         return target.parent.relative_to(source.resolve())
     except (OSError, ValueError):
         return None
+
+
+def _package_label(package: Path, checkout: Path) -> str:
+    rel = str(package.relative_to(checkout))
+    return rel if rel != "." else "<root>"
 
 
 def _is_inside(path: Path, root: Path) -> bool:
@@ -1335,6 +1368,16 @@ def _installed_tree_verdict(source_modules: Path, dest_package: Path) -> Tuple[s
     )
 
 
+def _borrows_stale_tree(source_modules: Path, package: Path, owner: Path) -> bool:
+    """Whether a package with no lockfile would get packages its sibling refuses.
+
+    Such a package has nothing of its own to compare, but the tree it borrows
+    has: the lockfile of the sibling (``owner``) that installs it.
+    """
+    return (not (package / _LOCKFILE_NAME).is_file()
+            and _installed_tree_verdict(source_modules, owner)[0] == "stale")
+
+
 def _run_npm_install(package_dir: Path) -> Tuple[bool, str]:
     """Install ``package_dir``'s own dependencies. Returns ``(ok, detail)``.
 
@@ -1405,7 +1448,8 @@ def _run_svelte_kit_sync(package_dir: Path) -> bool:
 
 
 def provision_node_modules(
-    source_root: str, dest_root: str, *, allow_install: bool = False
+    source_root: str, dest_root: str, *, allow_install: bool = False,
+    defer_sync: Optional[List[Path]] = None,
 ) -> Dict[str, List[str]]:
     """Give a fresh worktree the source checkout's installed node packages.
 
@@ -1415,11 +1459,13 @@ def provision_node_modules(
     reported as setup-required; checkout creation never silently installs them.
     A SvelteKit 3 app is never linked: its generated types live in node_modules
     and belong to one checkout, so it always needs its own install. A package
-    that shares a sibling's SvelteKit 3 tree gets the same link inside the
-    worktree; every other tree is shared across checkouts as before.
+    that shares a sibling's SvelteKit 3 tree, or that has no lockfile and
+    shares a sibling's stale tree, gets the same link inside the worktree;
+    every other tree is shared across checkouts as before.
     A caller that obtained explicit setup approval may pass allow_install=True.
     Then runs the installed local ``svelte-kit sync`` where configured; no npx
-    fallback may download missing tools.
+    fallback may download missing tools. With ``defer_sync``, packages that
+    need the sync are added to that list instead, for the caller to run later.
 
     Entirely best-effort and never raises: a worktree without node_modules is
     degraded, not broken, and it must not cost anyone a checkout. Returns a
@@ -1447,7 +1493,7 @@ def provision_node_modules(
         rel = package.relative_to(dest)
         source_modules = source / rel / "node_modules"
         dest_modules = package / "node_modules"
-        label = str(rel) if str(rel) != "." else "<root>"
+        label = _package_label(package, dest)
 
         try:
             if dest_modules.exists() or dest_modules.is_symlink():
@@ -1460,9 +1506,11 @@ def provision_node_modules(
             ) is not None and (
                 _keeps_generated_types_in_node_modules(source_modules)
                 or _keeps_generated_types_in_node_modules(dest / owner / "node_modules")
+                or _borrows_stale_tree(source_modules, package, dest / owner)
             ):
                 # The source package uses a sibling's tree, and that tree (or
-                # the one this worktree has in its place) is SvelteKit 3's.
+                # the one this worktree has in its place) is SvelteKit 3's, or
+                # is too old for the sibling here, which was not given it.
                 # Mirror the link inside the worktree; never reach through to
                 # the source checkout's. Any other shared tree links below, as
                 # it always has.
@@ -1546,7 +1594,9 @@ def provision_node_modules(
                 "checkout; install this worktree's own dependencies"
             )
             continue
-        if _run_svelte_kit_sync(package):
+        if defer_sync is not None:
+            defer_sync.append(package)
+        elif _run_svelte_kit_sync(package):
             summary["synced"].append(label)
         else:
             summary["errors"].append(f"{label}: svelte-kit sync failed")
@@ -1589,7 +1639,7 @@ def _is_never_provisioned(name: str) -> bool:
 
 
 def provision_worktree_runtime(
-    source_root: str, dest_root: str
+    source_root: str, dest_root: str, *, defer_sync: Optional[List[Path]] = None,
 ) -> Dict[str, List[str]]:
     """Give a fresh worktree everything a run needs, and nothing it must not have.
 
@@ -1602,7 +1652,7 @@ def provision_worktree_runtime(
     ``provision_node_modules`` doesn't: a worktree missing a link is degraded,
     not broken, and must not cost anyone a checkout.
     """
-    summary = provision_node_modules(source_root, dest_root)
+    summary = provision_node_modules(source_root, dest_root, defer_sync=defer_sync)
 
     try:
         source = Path(source_root)

@@ -999,7 +999,7 @@ def test_branch_adoption_requires_a_live_matching_git_head(
 def test_head_changed_during_provisioning_is_not_bound(
     project, base_checkout, workspace_root, monkeypatch
 ):
-    def provision(main, path):
+    def provision(main, path, **_):
         _git(path, "checkout", "-b", "fix/other-task")
         return {}
 

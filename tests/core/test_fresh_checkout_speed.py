@@ -164,3 +164,28 @@ def test_op_records_a_checkout_it_created_without_a_status(
     (type(base_checkout)(result["path"]) / "README.md").write_text("edited\n")
     git_ops_runner.execute_ensure_worktree(op | {"params": op["params"] | {"create_new_branch": False}})
     assert checkouts_db.get_checkout(project["id"], RUNNER, branch="feat/recorded")["dirty"] is True
+
+
+def test_checkout_does_not_wait_for_the_svelte_sync(project, base_checkout, workspace_root, monkeypatch):
+    package = base_checkout / "web"
+    (package / "node_modules" / "vite").mkdir(parents=True)
+    (package / "package.json").write_text("{}")
+    (package / "svelte.config.js").write_text("export default {};")
+    (base_checkout / ".gitignore").write_text("node_modules\n")
+    _git(base_checkout, "add", ".")
+    _git(base_checkout, "commit", "-qm", "web app")
+    release, synced = threading.Event(), []
+
+    def slow_sync(package_dir):
+        assert release.wait(30)
+        synced.append(str(package_dir))
+        return True
+
+    monkeypatch.setattr(checkout_manager, "_run_svelte_kit_sync", slow_sync)
+    path = checkout_manager.ensure_checkout(
+        project, branch="feat/svelte", runner_id=RUNNER, create_new_branch=True)
+    assert synced == []  # Back already, linked, while the sync still runs.
+    assert os.path.isdir(os.path.join(path, "web", "node_modules", "vite"))
+    release.set()
+    _finish_background_work()
+    assert synced == [os.path.join(path, "web")]
