@@ -327,13 +327,27 @@ def eq(key, value):
 # --- UI Automation -----------------------------------------------------------------
 
 class Uia:
-    def __init__(self):
+    """UI Automation client. ``product`` uses the object the app creates today
+    (CUIAutomation); otherwise CUIAutomation8 with AutoSetFocus turned off."""
+
+    def __init__(self, product: bool = False):
+        import comtypes.client
         from app.mcp.computer_use.uia import ComProvider
         self.p = ComProvider()
         self.U, self.auto = self.p.UIA, self.p.auto
-        self.auto2 = self.auto.QueryInterface(self.U.IUIAutomation2)
-        log("uia AutoSetFocus default:", bool(self.auto2.AutoSetFocus))
-        self.auto2.AutoSetFocus = False
+        if product:
+            try:
+                self.auto.QueryInterface(self.U.IUIAutomation2)
+                log("uia: the product's object offers IUIAutomation2")
+            except Exception as exc:  # noqa: BLE001
+                log("uia: the product's object has no IUIAutomation2, so its timeouts are not set:",
+                    repr(exc)[:80])
+        else:
+            self.auto = comtypes.client.CreateObject(self.U.CUIAutomation8,
+                                                     interface=self.U.IUIAutomation2)
+            log("uia: CUIAutomation8 defaults: AutoSetFocus", bool(self.auto.AutoSetFocus),
+                "timeouts", self.auto.ConnectionTimeout, self.auto.TransactionTimeout)
+            self.auto.AutoSetFocus = False
         self.cache = self.auto.CreateCacheRequest()
         from app.mcp.computer_use import uia
         for pid in (*uia._PROPS, 30034):  # IsScrollPatternAvailable
@@ -734,7 +748,9 @@ def matrix(bench: Bench, uia: Uia) -> None:
             fn()
 
     # Clicks on a button, a checkbox and a custom-drawn area with no element.
-    def uia_click(p):
+    today = Uia(product=True)
+
+    def uia_click(p, uia=uia):
         flat = uia.snapshot(top)
         i = uia.hit(flat, p)
         while i is not None:
@@ -760,10 +776,8 @@ def matrix(bench: Bench, uia: Uia) -> None:
         p, h = pt[key], kid[key]
         cell(what, "uia hit-test + pattern", lambda: uia_click(p), check)
         if what == "click button":
-            uia.auto2.AutoSetFocus = True
-            cell(what, "uia pattern, AutoSetFocus on (product today)", lambda: uia_click(p), check)
-            cell(what, "same, foreground locked", lambda: uia_click(p), check, lock=True)
-            uia.auto2.AutoSetFocus = False
+            cell(what, "uia pattern, product's client today", lambda: uia_click(p, today), check)
+            cell(what, "same, foreground locked", lambda: uia_click(p, today), check, lock=True)
         cell(what, "posted to child", lambda: post_click(h, p), check)
         if h != top:
             cell(what, "posted to top-level", lambda: post_click(top, p), check)
@@ -797,6 +811,10 @@ def matrix(bench: Bench, uia: Uia) -> None:
         def value_pattern():
             uia.pattern(uia.at(top, p, 30043), 10002, "IUIAutomationValuePattern").SetValue(TYPED)
         cell(label, "uia ValuePattern", value_pattern, check, show=key)
+
+        def value_today():
+            today.pattern(today.at(top, p, 30043), 10002, "IUIAutomationValuePattern").SetValue(TYPED)
+        cell(label, "uia ValuePattern, product's client today", value_today, check, show=key)
         cell(label, "WM_CHAR to child", lambda: post_text(h, TYPED), check, show=key)
         if h != top:
             cell(label, "WM_CHAR to top-level", lambda: post_text(top, TYPED), check, show=key)
