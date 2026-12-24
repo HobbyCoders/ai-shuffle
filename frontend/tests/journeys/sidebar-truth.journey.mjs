@@ -14,6 +14,11 @@
 //   rollback-rename   the same for Rename
 //   rollback-delete   the same for Delete: the row returns where it was
 //   answer-open       answering a question returns the selected chat to Active
+//   leave-waiting     leaving a chat that waits on a question, then one that waits
+//                     on a permission, keeps both under Needs you and counts each
+//                     once in the tab title
+//   stop-question     Stop in a Claude Code chat whose turn waits on a question
+//                     withdraws it: no tray, no count, also after a reload
 //   failed-open       a provider error on the open chat: the row says Failed,
 //                     the lane says it needs you, a reload agrees, and a good
 //                     turn clears it
@@ -49,6 +54,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
+	PROJECT,
 	api,
 	chatIdByToken,
 	chatState,
@@ -122,7 +128,7 @@ async function waitStatus(page, id, word, timeout = 60_000) {
 }
 
 /** A real chat with one finished turn, on the given agent, staged from the new-session screen. */
-async function makeChat(ctx, label, { agent = null, model = null, first = 'hello', again = false } = {}) {
+async function makeChat(ctx, label, { agent = null, model = null, access = 'Bypass', first = 'hello', again = false } = {}) {
 	const { page } = ctx;
 	if (again) await backToNew(page);
 	else await openNewChat(ctx);
@@ -140,7 +146,7 @@ async function makeChat(ctx, label, { agent = null, model = null, first = 'hello
 		if (await picker.isVisible()) await page.keyboard.press('Escape');
 		await picker.waitFor({ state: 'hidden' });
 	}
-	await pickAccess(page, 'Bypass');
+	await pickAccess(page, access);
 	const token = `${label}-${uniq()}`;
 	await typeAndSend(page, `${first} ${token}`);
 	await waitTurnSettled(page);
@@ -265,6 +271,101 @@ const ANSWER_OPEN = {
 		await waitLane(page, id, 'active', 5000);
 		expect(await page.locator(`${CARD(id)} [aria-current="true"]`).isVisible(), 'the answered chat is still selected');
 	}
+};
+
+/** The number the tab title puts in front of the app's name (0 without one). */
+const titleCount = async (page) => Number((await page.title()).match(/^\((\d+)\) /)?.[1] ?? 0);
+
+async function expectTitleCount(page, want, what) {
+	await page.waitForFunction((want) => Number(document.title.match(/^\((\d+)\) /)?.[1] ?? 0) === want, want, { timeout: 10_000 }).catch(() => {});
+	// Late frames about the same prompt must not count it again.
+	await page.waitForTimeout(1000);
+	const got = await titleCount(page);
+	expect(got === want, `${what}: the tab title counts ${want} (it counts ${got})`);
+}
+
+const LEAVE_WAITING = {
+	name: 'leave-waiting',
+	viewports: ['desktop', 'phone'],
+	throttles: ['fast'],
+	async setup(ctx) {
+		const { page, variant } = ctx;
+		await openNewChat(ctx);
+		ctx.before = await titleCount(page);
+		await pickAccess(page, 'Bypass');
+		const token = `leave-${uniq()}`;
+		await typeAndSend(page, `decide ${token} ${scriptTag(variant, 'ask-question')}`);
+		await page.getByRole('form', { name: 'Answer questions' }).waitFor({ timeout: 90_000 });
+		await waitChat(page, { streaming: 'false' });
+		ctx.asked = await chatIdByToken(page, token);
+	},
+	async act({ page, mark, variant, asked, before }) {
+		await expectTitleCount(page, before + 1, 'the open chat asks');
+		await mark('leave the question unanswered');
+		await backToNew(page);
+		await waitLane(page, asked, 'needs-you', 5000);
+		await waitStatus(page, asked, 'Question', 5000);
+		await expectTitleCount(page, before + 1, 'the question was left');
+
+		// Under Ask first the Bash call waits on a permission; Bash needs a project.
+		const runCommand = async (label, options) => {
+			await backToNew(page);
+			await mark(`send ${label}`);
+			await chooseProject(page, page.getByRole('region', { name: 'New chat' }), PROJECT);
+			await pickAccess(page, 'Ask first');
+			const token = `${label}-${uniq()}`;
+			await typeAndSend(page, `run it ${token} ${scriptTag(variant, 'tool-bash', options)}`);
+			return token;
+		};
+		const permitted = await runCommand('permit');
+		await page.locator('.permission-headline').waitFor({ timeout: 90_000 });
+		const permitId = await chatIdByToken(page, permitted);
+		await mark('leave the permission unanswered');
+		await backToNew(page);
+		await waitLane(page, permitId, 'needs-you', 5000);
+		await expectTitleCount(page, before + 2, 'the permission was left');
+
+		const late = await runCommand('late', { latency_ms: 5000 });
+		await waitChat(page, { surface: 'active', streaming: 'true' });
+		const lateId = await chatIdByToken(page, late);
+		await mark('leave before the permission arrives');
+		await backToNew(page);
+		await waitLane(page, lateId, 'needs-you', 60_000);
+		await expectTitleCount(page, before + 3, 'the permission arrived in the background');
+	},
+	allow: [{ kind: 'layout_shift', reason: 'a prompt comes and goes with its chat, which is what this case sets up' }]
+};
+
+const STOP_QUESTION = {
+	name: 'stop-question',
+	viewports: ['desktop'],
+	throttles: ['fast'],
+	async setup(ctx) {
+		const { page } = ctx;
+		// Under Ask the CLI's own call holds the turn until the question is answered.
+		ctx.chat = await makeChat(ctx, 'stop-question', { agent: CLAUDE_AGENT, model: CLAUDE_MODEL, access: 'Ask first' });
+		ctx.before = await titleCount(page);
+		await typeAndSend(page, 'decide [script:ask-question]');
+		await page.getByRole('form', { name: 'Answer questions' }).waitFor({ timeout: 90_000 });
+	},
+	async act({ page, mark, chat, before }) {
+		const form = page.getByRole('form', { name: 'Answer questions' });
+		await expectTitleCount(page, before + 1, 'the question waits');
+		await mark('stop the turn that waits on the question');
+		await stopButton(page).first().click();
+		await waitChat(page, { streaming: 'false' }, { timeout: 30_000 });
+		await form.waitFor({ state: 'detached', timeout: 10_000 });
+		await expectTitleCount(page, before, 'the stopped question');
+
+		await mark('reload');
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+		await mark('page reloaded: nothing waits');
+		await waitLane(page, chat.id, 'active');
+		await expectTitleCount(page, before, 'after a reload');
+		expect(await form.count() === 0, 'the question did not come back');
+	},
+	allow: [{ kind: 'layout_shift', reason: 'the withdrawn question takes its tray away, which is what this case sets up' }]
 };
 
 const FAILED_OPEN = {
@@ -505,5 +606,5 @@ const PROJECT_ONCE = {
 await runJourney({
 	name: 'sidebar-truth',
 	allow: [...DEV_INSTANCE_NOISE],
-	cases: [ANSWER_OPEN, FAILED_OPEN, FAILED_CLAUDE, STOPPED, PROJECT_ONCE]
+	cases: [ANSWER_OPEN, LEAVE_WAITING, STOP_QUESTION, FAILED_OPEN, FAILED_CLAUDE, STOPPED, PROJECT_ONCE]
 });

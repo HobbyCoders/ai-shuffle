@@ -1520,6 +1520,36 @@ async def test_interrupt_cancels_the_durable_prompt_row(mock_db, monkeypatch):
     assert interactions.get_interaction(row["id"])["state"] == "cancelled"
 
 
+async def test_interrupt_cancels_only_the_question_the_turn_waits_on(mock_db):
+    """A question holding the turn has no reader once it stops, so it leaves
+    ``pending`` like a permission does. A posted one outlives its turn: its
+    answer starts the next one, so it stays answerable."""
+    from app.db import interactions
+
+    turn = turns_db.enqueue_turn("s9g", "user", prompt="hi")
+    turns_db.start_turn(turn["id"], None, "runner")
+    turns_db.interrupt_turn("s9g", "stop")
+    turns_db.settle_turn(turn["id"], "aborted", "racer")
+
+    questions = [{"question": "Which one?"}]
+    held = interactions.create_interaction(
+        "s9g", "question", {"request_id": "q-held", "questions": questions}, 300,
+    )
+    posted = interactions.create_interaction(
+        "s9g", "question",
+        {"request_id": "q-posted", "questions": questions, "nonblocking": True}, None,
+    )
+
+    with _interrupt_env(evict=False), patch(
+        "app.core.user_question_handler.publish_session_attention", new=AsyncMock(),
+    ) as publish:
+        await session_runtime.SessionRuntime(turn).interrupt(escalation_timeout=0.02)
+
+    assert interactions.get_interaction(held["id"])["state"] == "cancelled"
+    assert interactions.get_interaction(posted["id"])["state"] == "pending"
+    publish.assert_awaited_once_with("s9g")
+
+
 # ---------------------------------------------------------------------------
 # 7. Exactly-once settlement when a racer settled first
 # ---------------------------------------------------------------------------

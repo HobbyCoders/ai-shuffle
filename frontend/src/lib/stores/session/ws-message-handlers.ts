@@ -84,6 +84,8 @@ export interface SessionAttention {
 	count: number;
 	/** Which kind arrived most recently — drives the sidebar card's label. */
 	kind: 'permission' | 'question';
+	/** Prompts seen on their own frames since the server last sent a count. */
+	requestIds?: ReadonlySet<string>;
 }
 
 /**
@@ -392,13 +394,28 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 		});
 	}
 
-	function bumpNeedsAttention(sessionId: string | undefined, kind: SessionAttention['kind']): void {
-		if (!sessionId) return;
+	/** A prompt frame for a chat that is not open. The same prompt arrives on two
+	 *  sockets, and the server's own count (session_attention) usually lands first
+	 *  and already includes it, so neither may add to the other. */
+	function notePrompt(sessionId: string, requestId: string, kind: SessionAttention['kind']): void {
 		backgroundPermissions.update(map => {
-			const next = new Map(map);
-			const prev = next.get(sessionId);
-			next.set(sessionId, { count: (prev?.count ?? 0) + 1, kind });
-			return next;
+			const prev = map.get(sessionId);
+			if (prev?.requestIds?.has(requestId)) return map;
+			const requestIds = new Set(prev?.requestIds).add(requestId);
+			return new Map(map).set(sessionId, { count: Math.max(prev?.count ?? 0, requestIds.size), kind, requestIds });
+		});
+	}
+
+	/** One queue's reply that landed after its chat was left. It knows nothing of
+	 *  the other queue, so it may not lower the total or clear the other's dot. */
+	function noteQueueReply(sessionId: string, count: number, kind: SessionAttention['kind']): void {
+		if (count === 0) return clearAttentionKind(sessionId, kind);
+		backgroundPermissions.update(map => {
+			const prev = map.get(sessionId);
+			return new Map(map).set(sessionId, {
+				count: Math.max(prev?.count ?? 0, count),
+				kind: prev?.kind === 'permission' ? 'permission' : kind,
+			});
 		});
 	}
 
@@ -820,7 +837,6 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 			const sessionId = data.session_id as string | undefined;
 			if (!sessionId) return;
 			feedController.invalidate(sessionId);
-			setNeedsAttention(sessionId, 0);
 			// Its watches keep running: list them in every chat at once.
 			watchChats.markDeleted(sessionId);
 			streamingSessions.update(map => {
@@ -835,6 +851,7 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 				onNewChat();
 			}
 			// After the switch away, which records the leaving session.
+			setNeedsAttention(sessionId, 0);
 			forgetProseQuestion(sessionId);
 			pendingQueue.forgetSession(sessionId);
 			return;
@@ -1415,7 +1432,7 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 				const requestSessionId = data.session_id as string | undefined;
 				const currentSessionId = getState().sessionId;
 				if (requestSessionId && requestSessionId !== currentSessionId) {
-					bumpNeedsAttention(requestSessionId, 'permission');
+					notePrompt(requestSessionId, data.request_id as string, 'permission');
 					break;
 				}
 				const request = {
@@ -1548,7 +1565,7 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 				const deferred = mapPermissionRequests(deferredRaw, pendingSessionId);
 
 				if (pendingSessionId && pendingSessionId !== getState().sessionId) {
-					setNeedsAttention(pendingSessionId, requests.length, 'permission');
+					noteQueueReply(pendingSessionId, requests.length, 'permission');
 					break;
 				}
 				update(s => ({
@@ -1564,7 +1581,7 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 				const questionSessionId = data.session_id as string | undefined;
 				const currentSessionId = getState().sessionId;
 				if (questionSessionId && questionSessionId !== currentSessionId) {
-					bumpNeedsAttention(questionSessionId, 'question');
+					notePrompt(questionSessionId, data.request_id as string, 'question');
 					break;
 				}
 				const rawQuestions = data.questions as Array<Record<string, unknown>>;
@@ -1657,7 +1674,7 @@ export function createMessageHandlers(deps: MessageHandlerDeps): {
 					pendingSessionId
 				);
 				if (pendingSessionId && pendingSessionId !== getState().sessionId) {
-					setNeedsAttention(pendingSessionId, questions.length, 'question');
+					noteQueueReply(pendingSessionId, questions.length, 'question');
 					break;
 				}
 				update(s => {

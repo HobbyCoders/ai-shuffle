@@ -736,6 +736,7 @@ const switcher = createSessionSwitcher({
 	getState: () => _state,
 	ownerObservation: () => ownerObservations,
 	wsSend: (data) => wsConn.send(data),
+	backgroundPermissions,
 	internal,
 	sessionEphemeralCache,
 	onPersistTimerChanged: (timer) => { persistTimer = timer; },

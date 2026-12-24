@@ -9,9 +9,10 @@
  *   worktree/cloud fields).
  */
 
+import { get } from 'svelte/store';
 import { apiBase, withAuth } from '$lib/api/runtime';
 import type { ActiveSessionState, PersistedSession } from '../active-session';
-import type { InternalMutableState } from './ws-message-handlers';
+import type { InternalMutableState, SessionAttention } from './ws-message-handlers';
 import type { SessionEphemeral } from '../session-cache';
 import type { ExecutionMode, Task } from '../types';
 import { api } from '$lib/api/client';
@@ -39,6 +40,7 @@ import { flushPendingDraft } from './draft-persistence';
 import { pendingQueue, restoredDraftFields } from './pending-queue';
 import { queueHydration } from './queue-hydration';
 import { sessionRuntimeReset } from './session-reset';
+import { sentQuestions } from './sent-questions';
 import { beginJourney } from '$lib/services/journey-timing';
 import { resolveSessionProject } from './session-project';
 import { appMode, normalizeSessionMode, type SessionMode } from '../sessionMode.svelte';
@@ -74,6 +76,11 @@ export interface SessionSwitcherDeps {
 
 	// WebSocket
 	wsSend: (data: Record<string, unknown>) => boolean;
+
+	/** Where a chat that is not open keeps its waiting prompts. Absent: nowhere. */
+	backgroundPermissions?: {
+		update: (fn: (m: Map<string, SessionAttention>) => Map<string, SessionAttention>) => void;
+	};
 
 	// Shared mutable state
 	internal: InternalMutableState;
@@ -663,9 +670,24 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 
 	// ── Session Navigation ──────────────────────────────────────────────
 
-	/** Keep the leaving session's unanswered prose question counting (spec §5). */
+	/** Keep the leaving session's unanswered prompts counting: its cards were the
+	 *  only copy, and the server sends its count again only when it changes. */
+	function rememberLeavingPrompts(sessionId: string, state: ActiveSessionState) {
+		const sent = get(sentQuestions);
+		const permissions = state.pendingPermissions.length;
+		const questions = state.pendingQuestions.filter((q) => !sent.has(q.request_id)).length;
+		if (permissions + questions === 0) return;
+		deps.backgroundPermissions?.update((map) => new Map(map).set(sessionId, {
+			count: permissions + questions,
+			kind: permissions > 0 ? 'permission' : 'question',
+		}));
+	}
+
+	/** Keep what the leaving session waits on the user for: prompts, then its
+	 *  unanswered prose question (spec §5). */
 	function rememberLeaving(state: ActiveSessionState) {
 		if (!state.sessionId) return;
+		rememberLeavingPrompts(state.sessionId, state);
 		// An empty or partial transcript mid-hydration says nothing about the
 		// question: keep whatever was remembered until history has loaded.
 		// A stalled load (#913) is the same: its history was never confirmed.

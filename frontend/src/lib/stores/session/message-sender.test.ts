@@ -73,6 +73,8 @@ function baseState(overrides: Partial<ActiveSessionState> = {}): ActiveSessionSt
 		projectV2Id: null,
 		messages: [],
 		queuedMessages: [],
+		pendingPermissions: [],
+		pendingQuestions: [],
 		pendingPeerMessages: [],
 		isStreaming: false,
 		worktreeIntent: 'local',

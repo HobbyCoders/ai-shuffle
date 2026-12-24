@@ -26,7 +26,7 @@ function perm(id: string, session_id = 'current'): PermissionRequest {
 	return { request_id: id, session_id, tool_name: 'Bash', tool_input: { command: 'ls' } } as PermissionRequest;
 }
 
-function harness(initial: Partial<ActiveSessionState> = {}) {
+function harness(initial: Partial<ActiveSessionState> = {}, extra: Partial<MessageHandlerDeps> = {}) {
 	let state = {
 		sessionId: 'current',
 		error: null,
@@ -45,6 +45,7 @@ function harness(initial: Partial<ActiveSessionState> = {}) {
 			update: (fn: (m: Map<string, SessionAttention>) => Map<string, SessionAttention>) => { attention = fn(attention); },
 		},
 		onNotifyWaitingForResponse: vi.fn(),
+		...extra,
 	} as unknown as MessageHandlerDeps;
 	const { handleMessage } = createMessageHandlers(deps);
 	return {
@@ -82,6 +83,64 @@ describe('permission queue frames', () => {
 		expect(counts().get('bg')).toBe(2);
 		h.handleMessage({ type: 'vault_changed', session_id: 'bg', pending: 0 });
 		expect(counts().has('bg')).toBe(false);
+	});
+
+	// Every prompt reaches a page up to three times: the count the server keeps
+	// (session_attention) and the prompt itself on two sockets.
+	it.each([
+		['permission', { type: 'permission_request', tool_name: 'Bash', tool_input: {} }],
+		['question', { type: 'user_question', tool_use_id: 't', questions: [{ question: '?' }] }],
+	] as const)('counts one background %s once, however many frames carry it', (kind, frame) => {
+		const h = harness();
+		const count = () => h.attention().get('bg')?.count;
+		h.handleMessage({ type: 'session_attention', session_id: 'bg', count: 1, kind });
+		h.handleMessage({ ...frame, session_id: 'bg', request_id: 'a' });
+		h.handleMessage({ ...frame, session_id: 'bg', request_id: 'a' });
+		expect(count()).toBe(1);
+		h.handleMessage({ type: 'session_attention', session_id: 'bg', count: 2, kind });
+		h.handleMessage({ ...frame, session_id: 'bg', request_id: 'b' });
+		h.handleMessage({ ...frame, session_id: 'bg', request_id: 'b' });
+		expect(count()).toBe(2);
+		h.handleMessage({ type: 'session_attention', session_id: 'bg', count: 1, kind });
+		expect(count()).toBe(1);
+		h.handleMessage({ type: 'session_attention', session_id: 'bg', count: 0, kind });
+		expect(h.attention().has('bg')).toBe(false);
+	});
+
+	it('counts different background prompts apart when no count came with them', () => {
+		const h = harness();
+		for (const request_id of ['a', 'a', 'b']) {
+			h.handleMessage({ type: 'permission_request', session_id: 'bg', request_id, tool_name: 'Bash', tool_input: {} });
+		}
+		expect(h.attention().get('bg')).toMatchObject({ count: 2, kind: 'permission' });
+	});
+
+	it('a queue reply that lands after the chat was left never drops the other queue\'s prompts', () => {
+		const h = harness();
+		const permissions = (requests: unknown[]) => h.handleMessage({ type: 'pending_permissions', session_id: 'bg', requests });
+		const questions = (items: unknown[]) => h.handleMessage({ type: 'pending_questions', session_id: 'bg', questions: items });
+
+		permissions([perm('p', 'bg')]);
+		questions([]);
+		expect(h.attention().get('bg')).toEqual({ count: 1, kind: 'permission' });
+
+		// One of each: the server's total stands, and a permission names it.
+		h.handleMessage({ type: 'session_attention', session_id: 'bg', count: 2, kind: 'permission' });
+		permissions([perm('p', 'bg')]);
+		questions([{ request_id: 'q', questions: [] }]);
+		expect(h.attention().get('bg')).toEqual({ count: 2, kind: 'permission' });
+
+		permissions([]);
+		expect(h.attention().has('bg')).toBe(false);
+	});
+
+	it('a deleted open chat leaves no attention behind, though leaving it records its prompts', () => {
+		const h = harness({ pendingPermissions: [perm('a')] }, {
+			appLoadSessions: vi.fn(),
+			onNewChat: () => h.deps.backgroundPermissions.update(() => new Map([['current', { count: 1, kind: 'permission' }]])),
+		});
+		h.handleMessage({ type: 'user_session_deleted', session_id: 'current' });
+		expect(h.attention().has('current')).toBe(false);
 	});
 
 	it('keeps the worker tag on a live request so a relayed prompt can name its worker (#1803)', () => {

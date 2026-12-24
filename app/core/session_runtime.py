@@ -3893,7 +3893,14 @@ class SessionRuntime:
             row = await reading
             if (((row or {}).get("payload") or {}).get("interrupt_source") != "session_settled"
                     and not self._replaced_by_newer_runtime()):
-                await permission_handler.cancel_all_requests(sid)
+                from app.core.user_question_handler import user_question_handler
+
+                try:
+                    await permission_handler.cancel_all_requests(sid)
+                finally:
+                    # Only a question the turn is held on: a posted one outlives
+                    # its turn, and its answer starts the next.
+                    await user_question_handler.cancel_all(sid, include_nonblocking=False)
 
         await self._run_interrupt_step(cancel_prompts(), "pending prompt cancellation")
 
