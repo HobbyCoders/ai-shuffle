@@ -160,6 +160,7 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
         baseline = windows.foreground_window(), mouse.position
         first = len(samples)
         response = await tools[tool](params)
+        samples.append((time.perf_counter(), (windows.foreground_window(), mouse.position)))
         intervals = []
         began = None
         for stamp, state in samples[first:]:
@@ -182,7 +183,8 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
                                 if g > 130 and r < 30 and b < 30)
         with capsys.disabled():
             print("BACKGROUND", kind, tool, info.get("route"), info.get("code"),
-                  round((time.perf_counter()-start)*1000), "ms away", intervals, flush=True)
+                  round((time.perf_counter()-start)*1000), "ms away", intervals,
+                  "fixture state", win32gui.GetWindowText(win.id), flush=True)
         if info.get("route") == "borrowed" and baseline[0] == front.id:
             limit = 150
             if tool == "left_click_drag":
@@ -332,7 +334,7 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             assert launched["window"]["process"].lower() == "notepad.exe"
             assert windows.foreground_window() == front.id and mouse.position == pointer
             with capsys.disabled():
-                print("BACKGROUND visible launch gap ms", round((changes[-1]-changes[0])*1000) if changes else 0)
+                print("BACKGROUND launch including preceding click ms", round((changes[-1]-changes[0])*1000) if changes else 0)
             win32gui.PostMessage(launched["window"]["id"], 0x10, 0, 0)
         if kind == "forms":
             assert windows.foreground(win.id)

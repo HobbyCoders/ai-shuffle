@@ -2965,7 +2965,13 @@ def create_computer_use_server(
                         # for its delivery. A takeover cancels only what remains.
                         # Allow the menu's own input loop to start before
                         # the first navigation key, inside the 200 ms cap.
-                        inputs.sleep(.05 if i and actions[i-1].get("action") == "right_click" else .011)
+                        prior = actions[i-1].get("action")
+                        if prior == "right_click":
+                            inputs.sleep(.05)
+                        elif prior in (*_CLICKS, "click_element"):
+                            inputs.sleep(.032)  # establish in-app focus before shortcuts
+                        else:
+                            inputs.sleep(.011)
                         loan.check_deadline()
                     if opening and a.get("action") in _INPUT_ACTIONS:
                         raise ActionError("TARGET_CHANGED", "Launch sent but no granted target appeared. "

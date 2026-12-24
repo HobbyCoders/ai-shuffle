@@ -298,7 +298,8 @@ class Borrow:
             raise ActionError("TARGET_CHANGED", "Menu hold expired. Observe again.")
 
     def continues(self, action, following):
-        if action in ("click_element", "left_click", "double_click", "right_click"):
+        if (action in ("click_element", "left_click", "double_click", "right_click")
+                and following in ("key", "type")):
             self.sequence = True
         if action == "right_click":
             self.deadline = time.perf_counter() + .2
@@ -318,7 +319,10 @@ class Borrow:
         try:
             try:
                 inputs.release_all()
-                inputs.sleep(.032 if self.deadline else .016)
+                # A click followed by typing/menu navigation can still be
+                # draining a key chord when activation changes. Give that
+                # sequence two dispatch slices before returning focus.
+                inputs.sleep(.032 if self.sequence else .016)
                 if inputs.mouse.position != self.pointer:
                     inputs.move(self.pointer)
             finally:
