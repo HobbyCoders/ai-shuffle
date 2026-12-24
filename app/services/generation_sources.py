@@ -139,21 +139,23 @@ class Sources:
         from app.services.fal_catalog import catalog_service
 
         op = generation_operations.resolve(kind, operation)
-        if catalog_service.is_stale:
-            await catalog_service.refresh(await self.fal_key())
+        await catalog_service.ensure()
         return [m for m in catalog_service.search(output_type=kind, q=query)
-                if generation_operations.fits(op, m.category, m.endpoint_id)]
+                if not m.unavailable and generation_operations.fits(op, m.category, m.endpoint_id)]
 
     async def fal_page(self, kind, *, operation=None, query=None, offset=0, limit=20):
-        """One page of fal models for the picker, fast: one batched rate read
-        for the page and only already cached schemas. A row without a cached
-        schema carries fal's raw rate; the card quotes the picked model.
+        """One page of fal models for the picker, from the catalog file: no
+        read delays it, and missing or day-old prices are read behind it. A
+        key the file's prices were not read with gets one batched rate read.
+        A row without a price carries fal's raw rate; the card quotes the
+        picked model.
 
         Returns ``(candidates, total, details)``; details hold display names.
         None means this worker does not serve fal for ``kind`` (an empty page
         is ``([], 0, {})``).
         """
         from app.services import fal_pricing
+        from app.services.fal_catalog import catalog_service
         from app.services.fal_schema import schema_service
 
         worker = self.local_worker()
@@ -162,15 +164,21 @@ class Sources:
         models = await self.fal_models(kind, operation=operation, query=query)
         page = models[offset:offset + limit]
         ids, key = [m.endpoint_id for m in page], await self.fal_key()
-        try:
-            rows = await fal_pricing.rates.rows(ids, key)
-        except fal_pricing.PricingRequestFailed:
-            rows = fal_pricing.rates.cached(ids, key)  # keep what is known
+        if stored := catalog_service.knows(key):
+            rows = {m.endpoint_id: m.rate for m in page}
+            catalog_service.price_soon(ids, key)
+        else:
+            try:
+                rows = await fal_pricing.rates.rows(ids, key)
+            except fal_pricing.PricingRequestFailed:
+                rows = fal_pricing.rates.cached(ids, key)  # keep what is known
         entries, details = [], {}
         for m in page:
             schema = schema_service.peek(m.endpoint_id)
-            options = {f.name: f.default for f in schema.fields if not f.is_primary_text and f.default is not None} if schema else {}
-            if m.endpoint_id not in rows:
+            options = schema.defaults() if schema else {}
+            if stored:
+                price = m.price_view() or fal_pricing.unknown("not_quoted", row=m.rate)
+            elif m.endpoint_id not in rows:
                 price = fal_pricing.unknown("pricing_request_failed")
             elif schema is None:
                 price = fal_pricing.price_from_row(rows.get(m.endpoint_id), None, {}, None)
@@ -194,36 +202,47 @@ class Sources:
 
         entries = []
         worker = self.local_worker()
-        op = generation_operations.resolve(kind, operation)
+        # "text" (runFalModel only) names its model; no account or card has it.
+        op = None if kind == "text" else generation_operations.resolve(kind, operation)
         if fal and source in (None, "fal", "fal.ai", "fal-ai") and await self.fal_key():
+            key = await self.fal_key()
             if model:
-                # An exactly named model (runFalModel, a picked card row) keeps any category.
-                if catalog_service.is_stale:
-                    await catalog_service.refresh(await self.fal_key())
-                models = [m for m in catalog_service.search(output_type=kind) if m.endpoint_id == model]
+                # An exactly named model (runFalModel, a picked card row) keeps
+                # any category; one the listing lacks is looked up at fal.
+                found = await catalog_service.find(model, key)
+                models = [found] if found and found.output_type in (kind, None) else []
             else:
-                models = await self.fal_models(kind, operation=op.id, query=query)
+                models = await self.fal_models(kind, operation=op.id, query=query) if op else []
             models = models[:max(1, min(limit, 50))]
             from app.services import fal_pricing
             rows = None
-            if listing_prices:
+            stored = listing_prices and catalog_service.knows(key)
+            if stored:
+                catalog_service.price_soon([m.endpoint_id for m in models], key)
+            unpriced = [m.endpoint_id for m in models if not (stored and m.price)]
+            if listing_prices and unpriced:
                 try:
                     # One pricing request for the page; fal rate-limits per-model reads.
-                    rows = await fal_pricing.rates.rows([m.endpoint_id for m in models], await self.fal_key())
+                    rows = await fal_pricing.rates.rows(unpriced, key)
                 except fal_pricing.PricingRequestFailed:
                     rows = None
             for m in models:
-                schema = await schema_service.get_schema(m.endpoint_id, await self.fal_key())
-                options = {f.name: f.default for f in schema.fields if not f.is_primary_text and f.default is not None} if schema else {}
-                if listing_prices:
+                schema = await schema_service.get_schema(m.endpoint_id, key)
+                options = schema.defaults() if schema else {}
+                if schema and m.endpoint_id not in unpriced:
+                    price = m.price_view()
+                    if prompt and price.get("reason") == "needs_prompt" and m.supports_estimate is False:
+                        price = fal_pricing.price_from_row(m.rate, schema, options, prompt)
+                elif listing_prices:
                     price = await self.fal_price(m.endpoint_id, options, prompt=prompt, rows=rows)
                 else:
                     # Not quoted here: prepare prices it from fal's current rate.
                     price = dict(UNKNOWN_PRICE) if schema else fal_pricing.unknown("schema_unavailable")
                 entries.append(Candidate("fal", "fal-ai", worker, m.endpoint_id, kind, False,
                                          options=options, price=price, schema=schema.to_dict() if schema else None,
-                                         available=schema is not None, reason=None if schema else "Model schema is unavailable."))
-        if not self.context.owner or not op.native:
+                                         available=schema is not None,
+                                         reason=None if schema else m.unavailable or "Model schema is unavailable."))
+        if not self.context.owner or op is None or not op.native:
             # Subscription accounts generate from a prompt only.
             return entries
         rows = await run_sync(model_providers.list_usable_model_providers)
@@ -271,21 +290,47 @@ class Sources:
         return entries
 
     async def fal_price(self, model, options, *, prompt=None, rows=None, fresh=False):
-        """Read declared provider rates and resolve quantities with its schema.
-
-        ``rows`` is an already fetched ``{endpoint: row}`` batch (a catalog
-        page); otherwise this endpoint's row is read through the shared cache,
-        or from fal itself when ``fresh`` (admission: a failed read is unknown).
+        """The price of ``options``. ``fresh`` (admission) asks fal to price
+        this exact request (``fal_pricing.quote``); a listing price comes from
+        ``rows``, an already fetched ``{endpoint: row}`` batch, or the shared
+        rate cache.
         """
         from app.services import fal_pricing
         from app.services.fal_schema import schema_service
+        key = await self.fal_key()
         try:
-            if fresh or rows is None or model not in rows:
-                rows = await fal_pricing.rates.rows([model], await self.fal_key(), fresh=fresh)
-            schema = await schema_service.get_schema(model, await self.fal_key())
+            schema = await schema_service.get_schema(model, key)
+            if fresh:
+                return await self._fresh_price(model, schema, options, prompt, key)
+            if rows is None or model not in rows:
+                rows = await fal_pricing.rates.rows([model], key)
             return fal_pricing.price_from_row(rows.get(model), schema, options, prompt)
         except fal_pricing.PricingRequestFailed as exc:
             return fal_pricing.unknown("pricing_request_failed", str(exc))
+
+    @staticmethod
+    async def _fresh_price(model, schema, options, prompt, key):
+        from app.services import fal_pricing
+        from app.services.fal_catalog import catalog_service
+
+        if schema is None:
+            return fal_pricing.unknown("schema_unavailable")
+
+        async def read_row():
+            return (await fal_pricing.rates.rows([model], key, fresh=True)).get(model)
+
+        known = catalog_service.get(model)
+        price, supported = await fal_pricing.quote(schema, options, prompt, key, read_row,
+                                                   supported=known.supports_estimate if known else None)
+        # A price that follows the prompt's length is not the model's default one.
+        default = (known is not None and known.price_at and known.price.get("reason") != "needs_prompt"
+                   and options == schema.defaults())
+        catalog_service.note_quote(model, key, supported, price if default else None)
+        if price["status"] == "unknown" and price.get("rate"):
+            # What a run usually costs, for the owner deciding on one unpriced run.
+            if usual := await catalog_service.typical(model, key):
+                price["typical"] = usual
+        return price
 
     async def prepare(self, candidate, options, prompt):
         if candidate.worker != self.local_worker():
@@ -304,7 +349,7 @@ class Sources:
                             and value and not value.startswith(("https://", "http://", "data:"))
                             and not chat_mode_read_permitted("Read", {"file_path": value})):
                         raise ValueError("Chat generation may read local media only from chat uploads.")
-            values.pop(schema.primary_text_field)
+            values.pop(schema.primary_text_field, None)
             # Prepared prices admit runs (cap, confirmation, the peer's
             # price-equality check), so they come from fal's current rate.
             return replace(candidate, options=values,
@@ -613,6 +658,7 @@ class EditSource(Sources):
 
     async def prepare(self, candidate, options, prompt):
         from app.core.generation_operations import tool_request
+        from app.services.fal_schema import SAMPLE_MEDIA
 
         if not await self.fal_key():
             raise ValueError("fal.ai is disabled or its account is unavailable.")
@@ -641,7 +687,7 @@ class EditSource(Sources):
         self.run = {**{k: v for k, v in self.args.items() if k not in ("confirmed", "confirmation_token")}, **call,
                     "model": route.endpoint, **({"extra_params": saved} if self.params else {})}
         chosen = {**saved, **{k: v for k, v in call.items() if k in declared}}
-        sample = "https://example.invalid/input"
+        sample = SAMPLE_MEDIA
         # fal fills an unset option with its declared default, so the quote does too.
         quoted = {**{f.name: f.default for f in schema.fields if f.name in declared and f.default is not None}, **chosen,
                   route.media: [sample] * count if route.media.endswith("s") else sample}

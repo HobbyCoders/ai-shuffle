@@ -17,6 +17,9 @@ from typing import Callable, Protocol
 from app.core.turn_sources import PERSON_PRESENT_TURN_SOURCES
 
 KINDS = ("image", "video", "audio", "3d")
+# What runFalModel may return beside media: a reply to read (a caption, a
+# transcript, JSON). Never a kind to remember, pin, browse or pick on a card.
+TEXT = "text"
 # Owner-tunable ceiling for an unconfirmed item OR batch; never round floats here.
 CONFIRM_ABOVE_USD = Decimal("0.10")
 UNKNOWN_PRICE = {"currency": "USD", "unit": "item", "amount": None, "total": None, "status": "unknown"}
@@ -52,8 +55,9 @@ INTERACTIVE_UNPRICED_APPROVAL = True
 # The unknown-price reasons it covers: fal's listed rate applies to the picked
 # options and only the quantity is unknown. Never a missing, failed or
 # inapplicable rate (no_pricing_row, pricing_request_failed, rate_not_listed),
-# an unreadable unit (unsupported_unit), unvalidated options
-# (schema_unavailable, invalid_options) or a prompt-priced call (needs_prompt).
+# an unreadable unit (unsupported_unit, unless fal says what a run usually
+# costs), unvalidated options (schema_unavailable, invalid_options) or a
+# prompt-priced call (needs_prompt).
 UNPRICED_APPROVABLE_REASONS = frozenset({"billed_by_usage", "depends_on_input", "needs_option", "length_not_declared"})
 # Validates saved options alone when a remembered choice fails to prepare.
 _NEUTRAL_PROMPT = "A preview of this choice."
@@ -324,6 +328,16 @@ def money_text(value) -> str:
     return f"{amount.normalize():f}" if amount.is_finite() else str(value)
 
 
+def typical_total(price) -> Decimal | None:
+    """What one run of an unpriced model usually costs. For the owner to read
+    and for the cap's reserve; never a price that admits a run."""
+    try:
+        cost = Decimal(str((price or {})["typical"]))
+    except (KeyError, InvalidOperation, TypeError):
+        return None
+    return cost if cost.is_finite() and cost > 0 else None
+
+
 def canonical_price(price):
     """A price with its money fields normalised, for comparing and fingerprinting.
     Every other field (status, unit, reason, basis) still has to match exactly."""
@@ -373,7 +387,7 @@ def unpriced_text(kind, candidate, backend, *, unattended, job) -> str:
     unattended call cannot pick a model, so it is never told to name one."""
     detail = (candidate.price or {}).get("detail") if isinstance(candidate.price, dict) else None
     where = getattr(backend, "model_setting", None)
-    where = JOB_MODEL_SETTING if job else MODEL_SETTINGS[kind] if where is None else where
+    where = JOB_MODEL_SETTING if job else MODEL_SETTINGS.get(kind, "") if where is None else where
     why = (f"{candidate.model} has no known price{f' ({detail.rstrip(chr(46))})' if detail else ''}, and nothing runs "
            "without one")
     if unattended:
@@ -446,8 +460,10 @@ class Resolver:
         local = getattr(self.backend, "local_worker", None)
         price = candidate.price or {}
         rate = price.get("rate")
+        reason = price.get("reason")
         return (INTERACTIVE_UNPRICED_APPROVAL and not context.unattended and context.spend_prompt is not None
-                and price.get("reason") in UNPRICED_APPROVABLE_REASONS
+                and (reason in UNPRICED_APPROVABLE_REASONS
+                     or reason == "unsupported_unit" and typical_total(price) is not None)
                 and candidate.source == "fal" and isinstance(rate, dict) and local is not None
                 and hasattr(self.backend, "reserve_amount") and candidate.worker == local())
 
@@ -455,8 +471,8 @@ class Resolver:
         """One owner-approved run with no bounded total. The permission prompt
         states fal's rate and that the total is not bounded; nothing here
         accepts a receipt or an agent's ``confirmed``. The cap check reserves
-        one billing unit (the least it can cost) and refuses a day already at
-        the cap."""
+        one billing unit (the least it can cost) or what a run usually costs,
+        whichever is more, and refuses a day already at the cap."""
         if context.not_the_approved_call is not None:
             from app.core import owner_confirm
             from app.core.generation_confirmations import SPEND_TOOL, spend_request
@@ -470,7 +486,8 @@ class Resolver:
         if (changed := await self._price_changed(kind, candidate, prompt)) is not None:
             return changed
         try:
-            reserved = await self.backend.reserve_amount(Decimal(str(candidate.price["rate"]["amount"])))
+            reserved = await self.backend.reserve_amount(max(
+                Decimal(str(candidate.price["rate"]["amount"])), typical_total(candidate.price) or Decimal(0)))
         except DailyCapReached as exc:
             return result("refused", price=candidate.price, reason="daily_cap", error=str(exc))
         except (ValueError, InvalidOperation, KeyError) as exc:
@@ -483,7 +500,7 @@ class Resolver:
         return result("completed" if output.get("success") else "failed", price=candidate.price,
                       choice=candidate.choice(), result=output, unpriced_approved=True)
 
-    async def _generate_on_approved_wake(self, kind, args, context, exclude_sources) -> dict:
+    async def _generate_on_approved_wake(self, kind, args, context, exclude_sources, prompt_optional) -> dict:
         """A call on a wake carrying the owner's Approve of one spend (#523).
 
         Only that exact call runs as the owner's own, re-resolved to the account
@@ -498,7 +515,8 @@ class Resolver:
         unattended = _replace(context, approved_wake_prompt=None)
 
         async def as_unattended():
-            return await self.generate(kind, args, unattended, exclude_sources=exclude_sources)
+            return await self.generate(kind, args, unattended, exclude_sources=exclude_sources,
+                                       prompt_optional=prompt_optional)
 
         for approved in owner_confirm.approved_inputs(context.session_id, SPEND_TOOL):
             if approved.get("kind") == kind and approved.get("prompt") == args.get("prompt"):
@@ -506,20 +524,26 @@ class Resolver:
                          "worker": approved.get("worker"), "options": approved.get("options")}
                 owner_present = _replace(unattended, unattended=False, spend_prompt=context.approved_wake_prompt,
                                          not_the_approved_call=as_unattended)
-                return await self.generate(kind, {**named, **args}, owner_present, exclude_sources=exclude_sources)
+                return await self.generate(kind, {**named, **args}, owner_present, exclude_sources=exclude_sources,
+                                           prompt_optional=prompt_optional)
         return await as_unattended()
 
-    async def generate(self, kind: str, args: dict, context: RunContext, *, exclude_sources=()) -> dict:
-        """``exclude_sources``: sources the caller's policy forbids for this call."""
+    async def generate(self, kind: str, args: dict, context: RunContext, *, exclude_sources=(),
+                       prompt_optional=False) -> dict:
+        """``exclude_sources``: sources the caller's policy forbids for this call.
+        ``prompt_optional`` (runFalModel): an exactly named fal model may run
+        without a prompt; ``prepare`` still refuses one that needs it."""
         if not context.active_turn:
             return no_active_turn_result()
-        if kind not in KINDS:
+        promptless = (prompt_optional and args.get("prompt") == "" and bool(args.get("model"))
+                      and normalize_source(args.get("source")) == "fal")
+        if kind not in KINDS and not (kind == TEXT and prompt_optional):
             return result("refused", error="Unknown generation kind.")
         prompt = args.get("prompt")
-        if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 32000:
+        if not promptless and (not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 32000):
             return result("refused", error="A nonempty prompt of at most 32000 characters is required.")
         if context.approved_wake_prompt is not None:
-            return await self._generate_on_approved_wake(kind, args, context, exclude_sources)
+            return await self._generate_on_approved_wake(kind, args, context, exclude_sources, prompt_optional)
         remembered = context.remembered_for(kind)
         job = context.job_choice or (context.job_choices or {}).get(kind)
         stored = job or remembered
@@ -572,7 +596,7 @@ class Resolver:
             from dataclasses import replace as _replace
             rest = {k: v for k, v in (context.remembered_choices or {}).items() if k != kind}
             output = await self.generate(kind, args, _replace(context, remembered_choice=None, remembered_choices=rest),
-                                         exclude_sources=exclude_sources)
+                                         exclude_sources=exclude_sources, prompt_optional=prompt_optional)
             output[flag] = True
             return output
 
@@ -644,6 +668,10 @@ class Resolver:
                                   message=CHOOSE_MESSAGE + UNREADABLE_CHOOSE_MESSAGE)
                 return result("choose", kind=kind, options=views, message=CHOOSE_MESSAGE)
             candidate = candidates[0]
+            if promptless and candidate.source != "fal":
+                # An unattended run's stored choice replaced the named model.
+                return result("skipped" if context.unattended else "refused", reason="invalid_request", kind=kind,
+                              error=(text := "This run's saved model needs a text prompt. Nothing was submitted."), message=text)
             if (not candidate.available or (
                 candidate.source in ("chatgpt", "supergrok", "openai", "xai")
                 and not candidate.verified

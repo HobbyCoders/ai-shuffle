@@ -1,25 +1,36 @@
 """fal.ai rates and the prices built from them.
 
-fal's pricing API returns one rate per endpoint (``unit_price`` per ``unit``)
-and rate-limits callers hard, so rates are fetched in batches and cached; a
+A run is priced by :func:`quote`: fal's own estimate of the exact request
+where the model supports one, else its listed rate (``unit_price`` per
+``unit``) times the quantity the options declare. The listed rate of a model
+fal can estimate is only its base rate (resolution, sound and the like cost
+more), so it never stands in for a missing estimate.
+
+fal rate-limits callers hard, so rates are fetched in batches and cached; a
 catalog page costs one request, not one per model. A price is either an
 estimate with a conservative total or ``status: "unknown"`` with a
-machine-readable ``reason`` (``REASONS``), a short ``detail`` and, when fal
-listed one, the raw ``rate``. Unknown is never zero.
+machine-readable ``reason`` (``REASONS``), a short ``detail`` and, when known,
+the raw ``rate`` and the ``typical`` past cost of one run. Unknown is never zero.
 """
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
 import time
 from decimal import Decimal, InvalidOperation
 
 import httpx
 
 from app.core.generation_resolver import UNKNOWN_PRICE
+from app.services.fal_schema import (
+    SAMPLE_MEDIA, FalRequestFailed, PricingUnknown, _TOKEN_MARGIN, is_media_name, retry_after as _retry_after,
+)
 
 PRICING_URL = "https://api.fal.ai/v1/models/pricing"
+ESTIMATE_URL = "https://api.fal.ai/v1/models/pricing/estimate"
 BATCH = 50
+ESTIMATE_BATCH = 20
 FOUND_TTL = 6 * 3600
 MISSING_TTL = 3600
 # A 429 is retried after each of these pauses (4 attempts in all).
@@ -44,7 +55,7 @@ REASONS = {
 }
 
 
-class PricingRequestFailed(Exception):
+class PricingRequestFailed(FalRequestFailed):
     pass
 
 
@@ -70,16 +81,16 @@ def rate_of(row: dict | None) -> dict | None:
 
 def price_from_row(row: dict | None, schema, options: dict | None, prompt: str | None) -> dict:
     """The price for ``options`` (merged over the schema's declared defaults)."""
-    from app.services.fal_schema import PricingUnknown
-
     if row is None:
         return unknown("no_pricing_row")
     rate = rate_of(row)
     if rate is None:
         return unknown("no_pricing_row", "fal lists no usable USD rate for this model.")
+    if not Decimal(rate["amount"]):
+        return unknown("no_pricing_row", "fal lists a rate of $0 for this model, which is not a price.")
     if schema is None:
         return unknown("schema_unavailable", row=row)
-    defaults = {f.name: f.default for f in schema.fields if not f.is_primary_text and f.default is not None}
+    defaults = schema.defaults()
     try:
         # Discovery and execution resolve exactly the same defaults. Partial
         # validation permits models with required per-call media.
@@ -100,6 +111,172 @@ def price_from_row(row: dict | None, schema, options: dict | None, prompt: str |
     return price
 
 
+# A local path (absolute, home, Windows, file:) or a bare media file name.
+_LOCAL = re.compile(r"(?:data:|file:|[/~\\]|\.{1,2}[/\\]|[A-Za-z]:[/\\])"
+                    r"|[^\s:]+\.(?:png|jpe?g|webp|gif|bmp|heic|mp4|mov|webm|mkv|wav|mp3|m4a|flac|ogg|glb|gltf|obj|fbx|ply|usdz|pdf|zip"
+                    r"|safetensors)$", re.I)
+
+
+def _public(value, name: str, is_file: bool = False):
+    """``value`` with every file that is not on the web replaced by a sample
+    address: fal needs the shape of the request, never our paths or bytes."""
+    if isinstance(value, dict):
+        return {key: _public(item, str(key)) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_public(item, name, is_file) for item in value]
+    if not isinstance(value, str) or not value or value.startswith(("https://", "http://")):
+        return value
+    return SAMPLE_MEDIA if is_media_name(name, is_file) or _LOCAL.match(value) else value
+
+
+def estimate_input(schema, options: dict, prompt: str | None) -> tuple[dict, set]:
+    """The request as fal prices it, and the fields holding a sample file."""
+    files = {f.name for f in schema.fields if f.is_file}
+    body = {name: _public(value, name, name in files) for name, value in options.items()}
+    sampled = {name for name, value in body.items() if value != options[name] or SAMPLE_MEDIA in str(value)}
+    if prompt and schema.primary_text_field:
+        body[schema.primary_text_field] = prompt
+    return body, sampled
+
+
+async def _post(body: dict, api_key: str | None, *, retry: bool) -> dict:
+    async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
+        for delay in (*RETRY_DELAYS, None) if retry else (None,):
+            try:
+                response = await client.post(ESTIMATE_URL, params={"expand": "account_pricing"}, json=body,
+                                             headers={"Authorization": "Key " + (api_key or "")})
+            except httpx.HTTPError:
+                raise PricingRequestFailed("fal pricing could not be reached.") from None
+            if response.status_code != 429 or delay is None:
+                break
+            await asyncio.sleep(delay)
+    if response.status_code == 429:
+        raise PricingRequestFailed("fal pricing is rate limited for now.", _retry_after(response) or 30)
+    if response.status_code != 200:
+        raise PricingRequestFailed(f"fal pricing returned HTTP {response.status_code}.")
+    try:
+        reply = response.json()
+    except ValueError:
+        reply = None
+    if not isinstance(reply, dict):
+        raise PricingRequestFailed("fal pricing returned an unreadable reply.")
+    return reply
+
+
+async def estimate(items: list[tuple[str, dict]], api_key: str | None, *, retry: bool = False) -> list[dict]:
+    """fal's price of each ``(endpoint, request)``, in order (at most 20).
+    Free: nothing is run. Raises :class:`PricingRequestFailed`."""
+    reply = await _post({"items": [{"endpoint_id": e, "input": body} for e, body in items]}, api_key, retry=retry)
+    priced = reply.get("items")
+    if not isinstance(priced, list) or len(priced) != len(items) or not all(isinstance(i, dict) for i in priced):
+        raise PricingRequestFailed("fal pricing returned an unreadable reply.")
+    return priced
+
+
+async def typical_cost(endpoint_id: str, api_key: str | None) -> str | None:
+    """What one run cost on average, or None where fal has no figure (it
+    answers 0 then). The reply is rounded to cents, so ask for many runs."""
+    calls = 10_000
+    reply = await _post({"estimate_type": "historical_api_price",
+                         "endpoints": {endpoint_id: {"call_quantity": calls}}}, api_key, retry=False)
+    try:
+        cost = Decimal(str(reply["total_cost"])) / calls
+    except (KeyError, InvalidOperation):
+        raise PricingRequestFailed("fal pricing returned an unreadable reply.") from None
+    return f"{cost.normalize():f}" if reply.get("currency", "USD") == "USD" and cost.is_finite() and cost > 0 else None
+
+
+NOT_SUPPORTED = "not_supported"
+QUANTITY_UNAVAILABLE = "quantity_unavailable"
+
+
+def read_estimate(item: dict, sampled: set, notes: list | None = None, *, strict: bool = True):
+    """One estimate reply as a price, or NOT_SUPPORTED / QUANTITY_UNAVAILABLE.
+
+    An input fal refuses raises ValueError naming the field and fal's reason,
+    before anything is paid for (``strict`` off: an unknown price instead).
+    A refusal that only concerns a sample file says nothing about the call.
+    """
+    error = item.get("error") if isinstance(item.get("error"), dict) else {}
+    kind, notes = error.get("type"), list(notes or [])
+    if item.get("status") == "complete":
+        try:
+            total = Decimal(str(item["cost_total"]))
+        except (KeyError, InvalidOperation):
+            total = Decimal(0)
+        if not total.is_finite() or total <= 0:
+            return unknown("pricing_request_failed", "fal returned no usable cost for this request.")
+        if (item.get("per_request") or {}).get("confidence") != "exact":
+            total *= _TOKEN_MARGIN
+            notes.append("fal's own estimate, with a 15% margin")
+        else:
+            notes.append("fal's own estimate")
+        text = f"{total.normalize():f}"
+        return {"currency": "USD", "unit": "item", "amount": text, "total": text, "status": "estimated",
+                "basis": "; ".join(dict.fromkeys(notes))}
+    if kind == "not_supported":
+        return NOT_SUPPORTED
+    if kind == "quantity_unavailable" or item.get("status") == "partial":
+        return QUANTITY_UNAVAILABLE
+    if kind == "invalid_input":
+        for problem in error.get("errors") or []:
+            loc = [str(part) for part in (problem.get("loc") or []) if part != "body"]
+            if loc and loc[0] in sampled:
+                continue
+            text = f"fal.ai refuses {'.'.join(loc) or 'this request'}: {str(problem.get('msg') or 'invalid value')[:200].rstrip('.')}."
+            if strict:
+                raise ValueError(text)
+            return unknown("needs_option", text)
+        return unknown("depends_on_input", "fal can price this only once it has the input file.")
+    if kind == "endpoint_not_found":
+        return unknown("no_pricing_row", "fal no longer offers this model.")
+    return unknown("pricing_request_failed", "fal could not estimate this request right now.")
+
+
+def not_estimated(body: dict) -> dict:
+    """fal knows how it bills this request but not how much it will use."""
+    if any(is_media_name(name) and any(m in name for m in ("video", "audio")) for name in body):
+        return unknown("depends_on_input")
+    return unknown("billed_by_usage")
+
+
+async def quote(schema, options: dict, prompt: str | None, api_key: str | None, read_row, *,
+                supported: bool | None = None) -> tuple[dict, bool | None]:
+    """The price of running exactly these ``options``, and whether fal
+    estimates requests to this model (``supported``: what is known already).
+
+    ``read_row`` reads fal's current rate row. It prices a run only where fal
+    says it cannot estimate the model; otherwise it is only shown.
+    """
+    price = None
+    if supported is not False:
+        try:
+            async with asyncio.timeout(FRESH_READ_SECONDS):
+                notes: list[str] = []
+                body, sampled = estimate_input(schema, options, prompt)
+                price = read_estimate((await estimate([(schema.endpoint_id, body)], api_key, retry=True))[0], sampled)
+                if price == QUANTITY_UNAVAILABLE and (largest := schema.largest_options(body, notes)):
+                    price = read_estimate(
+                        (await estimate([(schema.endpoint_id, largest)], api_key, retry=True))[0], sampled, notes, strict=False)
+        except (PricingRequestFailed, TimeoutError) as exc:
+            return unknown("pricing_request_failed", str(exc) or f"fal pricing did not answer within {FRESH_READ_SECONDS} s."), supported
+        supported = price != NOT_SUPPORTED
+        if price == QUANTITY_UNAVAILABLE:
+            price = not_estimated(body)
+        if supported and (price["status"] != "unknown" or price["reason"] in ("pricing_request_failed", "no_pricing_row")):
+            return price, True
+    try:
+        row = await read_row()
+    except PricingRequestFailed as exc:
+        # Without the rate the owner cannot be asked about an unpriced run.
+        return (price if supported else unknown("pricing_request_failed", str(exc))), supported
+    if not supported:
+        return price_from_row(row, schema, options, prompt), False
+    if rate := rate_of(row):
+        price["rate"] = rate
+    return price, True
+
+
 class FalRates:
     """Batched, cached fal rate rows keyed by the calling key (rates can be
     account-specific). A failed or malformed reply is never cached. The cache
@@ -114,6 +291,11 @@ class FalRates:
         # once (its page keeps cached rates); a fresh read still asks fal.
         self._blocked: dict[str, float] = {}
         self._lock = asyncio.Lock()
+
+    def forget(self, endpoint_ids) -> None:
+        """Ask fal again for these on the next listing read."""
+        ids = set(endpoint_ids)
+        self._cache = {key: hit for key, hit in self._cache.items() if key[1] not in ids}
 
     @staticmethod
     def _scope(api_key: str | None) -> str:
@@ -171,9 +353,9 @@ class FalRates:
             return {**found, **await self._fetch(missing, api_key, scope, cache=True)}
 
     def _raise_if_blocked(self, scope: str) -> None:
-        if self._blocked.get(scope, 0) > time.monotonic():
+        if (left := self._blocked.get(scope, 0) - time.monotonic()) > 0:
             # Listing only: callers keep the rows they already know (cached()).
-            raise PricingRequestFailed("fal pricing is rate limited for now.")
+            raise PricingRequestFailed("fal pricing is rate limited for now.", left)
 
     async def _fetch(self, wanted, api_key, scope, *, cache: bool) -> dict[str, dict | None]:
         """Read ``wanted`` from fal. Only listing reads (under the lock) write
@@ -195,7 +377,7 @@ class FalRates:
                 elif response.status_code == 429:
                     if cache:
                         self._blocked[scope] = time.monotonic() + _retry_after(response)
-                    raise PricingRequestFailed("fal pricing is rate limited for now.")
+                    raise PricingRequestFailed("fal pricing is rate limited for now.", _retry_after(response))
                 elif response.status_code != 200:
                     raise PricingRequestFailed(f"fal pricing returned HTTP {response.status_code}.")
                 else:
@@ -238,13 +420,6 @@ class FalRates:
                 return response
             await asyncio.sleep(delay)
         return response
-
-
-def _retry_after(response) -> float:
-    try:
-        return min(max(float(response.headers.get("retry-after", "")), 0.0), 120.0)
-    except ValueError:
-        return 0.0
 
 
 rates = FalRates()

@@ -38,6 +38,8 @@ def spend_request(kind, candidate, prompt) -> dict:
         # An unpriced run (generation_resolver.INTERACTIVE_UNPRICED_APPROVAL).
         request["price"] = "not bounded"
         request["rate"] = rate_text(rate)
+        if usual := typical_text(price):
+            request["typical"] = usual
     return request
 
 
@@ -58,11 +60,26 @@ def rate_text(rate) -> str:
     return f"${amount} per {unit}"
 
 
+def typical_text(price) -> str:
+    """What a run usually costs, e.g. "about $0.0033 per run"; "" when not known."""
+    from decimal import ROUND_UP, Decimal
+
+    from app.core.generation_resolver import typical_total
+
+    cost = typical_total(price)
+    if cost is None:
+        return ""
+    # Two significant digits, never rounded down; cents kept.
+    places = max(2, 1 - cost.adjusted())
+    return f"about ${cost.quantize(Decimal(1).scaleb(-places), rounding=ROUND_UP):f} per run"
+
+
 def unpriced_question(kind, candidate) -> str:
     price = candidate.price or {}
     why = price.get("detail") or "The total is not known in advance."
-    return (f"Run {candidate.model} for this {kind} with no price limit? fal charges {rate_text(price.get('rate') or {})}. "
-            f"{why} The total is not bounded.")
+    usual = typical_text(price)
+    return (f"Run {candidate.model} for this {kind} with no price limit? fal charges {rate_text(price.get('rate') or {})}"
+            f"{f', usually {usual}, can be more' if usual else ''}. {why} The total is not bounded.")
 
 
 async def ask_on_prompt(session_id, profile_id, kind, candidate, prompt):

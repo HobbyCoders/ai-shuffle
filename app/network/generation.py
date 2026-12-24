@@ -293,7 +293,9 @@ async def handle(body, from_device):
     if not candidate.available or candidate.source in ("chatgpt", "supergrok") and not candidate.verified:
         raise ValueError(candidate.reason or "Subscription combination is not verified.")
     options, prompt = body.get("options"), body.get("prompt")
-    if not isinstance(options, dict) or not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 32000:
+    # Only a fal model may need no prompt; its schema decides in ``prepare``.
+    if (not isinstance(options, dict) or not isinstance(prompt, str) or len(prompt) > 32000
+            or not prompt.strip() and candidate.source != "fal"):
         raise ValueError("Invalid generation prompt or options.")
     candidate = await backend.prepare(candidate, options, prompt)
     if operation == "prepare":
