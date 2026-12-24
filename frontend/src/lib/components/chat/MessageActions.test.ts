@@ -161,7 +161,10 @@ describe('MessageActions rewind', () => {
 		// Three of five identical prompts are on screen, so counting them would
 		// name an earlier prompt: only the whole chat gives the right number.
 		const row = { ...base, messageContent: 'continue', userPromptOccurrence: null };
-		const setOlder = (olderHistory: 'available' | null) => { activeSession.current.olderHistory = olderHistory; };
+		const setOlder = (olderHistory: 'available' | null) => {
+			activeSession.current.olderHistory = olderHistory;
+			activeSession.current.historyPartial = olderHistory !== null;
+		};
 		beforeEach(() => {
 			activeSession.newChat();
 			activeSession.current.sessionId = 's1';
@@ -191,6 +194,17 @@ describe('MessageActions rewind', () => {
 			await fireEvent.click(rewindButton()!);
 			await fireEvent.click(screen.getByRole('button', { name: 'Rewind' }));
 			await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('nothing was rewound'));
+			expect(rewind).not.toHaveBeenCalled();
+		});
+
+		it('counts nothing in a compacted chat that opened without its early turns', async () => {
+			Object.assign(activeSession.current, { olderHistory: null, historyPartial: true });
+			const load = vi.spyOn(activeSession, 'loadFullHistory').mockResolvedValue(false);
+			render(MessageActions, { ...row, userPromptOccurrence: 0, onRewindComplete: vi.fn() });
+			await fireEvent.click(rewindButton()!);
+			await fireEvent.click(screen.getByRole('button', { name: 'Rewind' }));
+			await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('nothing was rewound'));
+			expect(load).toHaveBeenCalled();
 			expect(rewind).not.toHaveBeenCalled();
 		});
 

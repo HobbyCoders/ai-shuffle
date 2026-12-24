@@ -568,15 +568,19 @@
 	// no transcript. Checked once per opening: a row its own restore is removing
 	// right now is left to that restore.
 	let unfinishedRestoresCheckedFor: string | null = null;
+	let wholeChatAskedFor: string | null = null;
 	$effect(() => {
-		const { sessionId, messages, isLoadingSession, isRestoringSession, error, wsReconnectRequired, historyStall, olderHistory } = $activeSession;
+		const { sessionId, messages, isLoadingSession, isRestoringSession, error, wsReconnectRequired, historyStall, historyPartial } = $activeSession;
+		if (sessionId !== wholeChatAskedFor) wholeChatAskedFor = null;
 		if (sessionId === unfinishedRestoresCheckedFor) return;
 		unfinishedRestoresCheckedFor = null;
 		if (!sessionId || !editorRef || !ownsComposer() || isLoadingSession || isRestoringSession || error || wsReconnectRequired || historyStall) return;
 		// A long chat opens without its older rows, so a row missing here may still
-		// be in the chat. Only the whole history can say it is gone.
-		if (olderHistory && hasUnfinishedRestores(sessionId)) {
-			void activeSession.loadFullHistory();
+		// be in the chat. Only the whole history can say it is gone; if that cannot
+		// be loaded, the words stay noted for a later opening.
+		if (historyPartial && hasUnfinishedRestores(sessionId)) {
+			if (!wholeChatAskedFor) void activeSession.loadFullHistory();
+			wholeChatAskedFor = sessionId;
 			return;
 		}
 		unfinishedRestoresCheckedFor = sessionId;

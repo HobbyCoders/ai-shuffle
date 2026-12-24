@@ -82,7 +82,7 @@ function fakeFetch(input: string, init: RequestInit): Promise<Response> {
 function append(...events: Array<Record<string, unknown>>): Ev[] {
 	return events.map((e) => {
 		const seq = lastSeq() + 1;
-		const row = { id: `e${seq}`, session_id: SESSION, seq, created_at: new Date(1.7e12 + seq * 1000).toISOString(), ...e } as Ev;
+		const row = { id: `e${seq}`, session_id: SESSION, seq, created_at: new Date(1.7e12 + seq * 1000).toISOString(), ...e } as unknown as Ev;
 		log.push(row);
 		return row;
 	});
@@ -567,7 +567,7 @@ describe('any order of events, drops, visits and history loads', () => {
 			if (what < 4) for (let n = 1 + below(5); n--;) server.step();
 			else if (what < 6) for (const c of open) deliver(c, 1 + below(6));
 			else if (what === 6 && open.length) dice.pick(open).drop();
-			else if (what === 7) { loads++; void feedController.loadFullHistory(SESSION); }
+			else if (what === 7 && (seed % 2 || chance(0.15))) { loads++; void feedController.loadFullHistory(SESSION); }
 			else if (what === 8 && chance(0.4)) {
 				feedController.stop();
 				for (let n = below(12); n--;) server.step();

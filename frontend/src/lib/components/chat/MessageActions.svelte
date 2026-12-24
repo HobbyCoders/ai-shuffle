@@ -193,12 +193,13 @@
 
 	/**
 	 * Without a uuid the prompt is found by which of the chat's identical prompts
-	 * it is. A long chat opens on its newest turns, and a count over those names
-	 * an EARLIER prompt, so that path waits for the whole chat.
+	 * it is. A long chat opens on its newest turns and a compacted one without its
+	 * early part. A count over those names an EARLIER prompt, so that path waits
+	 * for the whole chat.
 	 */
 	function needsWholeChat(): boolean {
 		const open = get(activeSession);
-		return !messageUuid && !notSentMessageId && messageRole === 'user' && open.sessionId === sessionId && !!open.olderHistory;
+		return !messageUuid && !notSentMessageId && messageRole === 'user' && open.sessionId === sessionId && !!open.historyPartial;
 	}
 
 	// A row whose chat has left the screen never calls its callback: the parent

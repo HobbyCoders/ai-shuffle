@@ -240,18 +240,19 @@
 		return expanded.some((t) => !t.isConnected || t.getAttribute('aria-expanded') !== 'true');
 	}
 
-	function selectFromTap(index: number, event: MouseEvent) {
+	/** Runs a tap on the rail, unless its press was the one that closed a popup. */
+	function actOnTap(act: () => void, event: MouseEvent) {
 		// A keyboard click has no press of its own to read.
 		const expanded = expandedAtPress;
 		if (event.detail === 0 || expanded.length === 0) {
-			onSelect(index);
+			act();
 			return;
 		}
 		if (pressClosedPopup(expanded)) return;
 		// Many popups close on this same click at the document or window, after this
 		// handler has run, so the answer is only known once the event has finished.
 		pendingSelect = setTimeout(() => {
-			if (!pressClosedPopup(expanded)) onSelect(index);
+			if (!pressClosedPopup(expanded)) act();
 		}, 0);
 	}
 
@@ -479,7 +480,7 @@
 			aria-label={olderTurns === 'loading' ? 'Loading earlier turns' : 'Earlier turns'}
 			title="Earlier turns"
 			aria-busy={olderTurns === 'loading'}
-			onclick={(event) => void selectOlder(false, event.detail === 0)}
+			onclick={(event) => actOnTap(() => void selectOlder(false, event.detail === 0), event)}
 		>
 			<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6" /></svg>
 		</button>
@@ -498,11 +499,11 @@
 				class:is-current={index === resolvedIndex}
 				class:is-hovered={hoveredIndex === index}
 				style="--proximity: {hoveredIndex === null ? 0 : Math.max(0, 1 - Math.abs(index - hoveredIndex) / 3)}"
-				aria-label="Turn {index + 1} of {items.length}: {item.label}{needsYouIds.includes(item.id) ? ' (needs you)' : ''}"
+				aria-label="{olderTurns ? 'Loaded turn' : 'Turn'} {index + 1} of {items.length}: {item.label}{needsYouIds.includes(item.id) ? ' (needs you)' : ''}"
 				aria-current={index === resolvedIndex ? 'true' : undefined}
 				tabindex={index === (focusedTick ?? resolvedIndex) ? 0 : -1}
 				onclick={(event) => {
-					if (index !== suppressClick.index || Date.now() >= suppressClick.until) selectFromTap(index, event);
+					if (index !== suppressClick.index || Date.now() >= suppressClick.until) actOnTap(() => onSelect(index), event);
 					// A tap focuses the tick, which would keep it lit as if it were
 					// the current turn after the reader scrolls on.
 					if (lastPointerType === 'touch') event.currentTarget.blur();

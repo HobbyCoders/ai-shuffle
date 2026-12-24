@@ -60,6 +60,7 @@
 	import { STREAM_DEBUG } from '$lib/utils/debug-log';
 	import UserMessage from './UserMessage.svelte';
 	import { agentDelivery, agentSender, agentSenderNames } from '$lib/utils/agent-delivery';
+	import { launchRows } from '$lib/utils/background-work';
 	import { createAgentMessageProjection } from '$lib/utils/agent-message-projection';
 	import { createNotSentHold, createNotSentRowsArrival, createStopBubbleHold, restingOnNotSentRows, restingOnNotSentTurn, stopPressedOn, stopRecoveryAppliesToTurn, withHeldBubbles } from '$lib/utils/not-sent-hold';
 	import AgentMessage from './AgentMessage.svelte';
@@ -498,7 +499,7 @@
 	);
 
 	// Worker task names for attributed agent messages, keyed by session id.
-	const agentNames = $derived(agentSenderNames($activeSession.messages, $activeSession.activeTasks ?? []));
+	const agentNames = $derived(agentSenderNames(launchRows($activeSession), $activeSession.activeTasks ?? []));
 
 	// --- Transcript grouping ---
 	// The turn-aware work-log builder lives in $lib/utils/work-log so it can be
@@ -519,10 +520,11 @@
 	// walks the array); this is the O(1) read. It used to be an O(N) scan run
 	// per rendered user row per streaming fold — see work-log.ts.
 	//
-	// Null while the chat's older turns are not here: a count that starts at the
+	// Null while the chat's older turns are not here (not loaded yet, or left out
+	// after a compaction): a count that starts at the
 	// first loaded row names the wrong prompt. MessageActions loads them first.
 	function userPromptOccurrence(messageIndex: number): number | null {
-		if ($activeSession.olderHistory) return null;
+		if ($activeSession.historyPartial) return null;
 		return promptOccurrence[messageIndex] ?? 0;
 	}
 

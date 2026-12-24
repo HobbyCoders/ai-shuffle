@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => {
 		modelOverride: null as string | null,
 		liveProvider: null as string | null,
 		messages: [] as unknown[],
+		olderHistory: null as string | null,
 		profile: null,
 		contextUsed: null as number | null,
 		totalTokensIn: 0,
@@ -39,6 +40,7 @@ const mocks = vi.hoisted(() => {
 			get current() {
 				return state;
 			},
+			loadFullHistory: vi.fn(async () => true),
 			subscribe(fn: (v: typeof state) => void) {
 				fn(state);
 				return () => {};
@@ -156,7 +158,8 @@ beforeEach(() => {
 	mocks.adapters.get('context_usage_hidden_providers')?.apply(undefined);
 	usageSections.set({});
 	rateLimit.__resetForTests();
-	Object.assign(mocks.state, { modelOverride: null, liveProvider: null, messages: [] });
+	Object.assign(mocks.state, { modelOverride: null, liveProvider: null, messages: [], olderHistory: null });
+	mocks.activeSession.loadFullHistory.mockClear();
 	mocks.claudeAuth = { auth_kind: 'subscription', plan_type: null };
 	mocks.target = null;
 	mocks.getContextUsage.mockReset();
@@ -176,6 +179,22 @@ describe('usage groups', () => {
 		expect(group(container, 'group:api').summary()).toBe('fal.ai $8.40 left');
 		// The plan the chat runs on still heads the subscriptions group.
 		expect(group(container, 'group:subscriptions').summary()).toMatch(/^Claude · Weekly/);
+	});
+
+	it('looks for the last paid charge in the older turns of a long chat, only once opened', async () => {
+		snapshot();
+		mocks.state.olderHistory = 'available';
+		const view = render(ContextUsageBar);
+		expect(mocks.activeSession.loadFullHistory).not.toHaveBeenCalled();
+		await fireEvent.click(view.container.querySelector('.usage-indicator') as HTMLButtonElement);
+		expect(mocks.activeSession.loadFullHistory).toHaveBeenCalledTimes(1);
+	});
+
+	it('loads nothing when the newest turns already name the charge', async () => {
+		snapshot();
+		Object.assign(mocks.state, { olderHistory: 'available', messages: [falImage()] });
+		await open();
+		expect(mocks.activeSession.loadFullHistory).not.toHaveBeenCalled();
 	});
 
 	it('a chat whose tools billed an unread xAI key names that key in the collapsed API group', async () => {
