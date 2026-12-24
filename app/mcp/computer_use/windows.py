@@ -76,6 +76,7 @@ class WindowInfo:
     bounds: Optional[tuple[int, int, int, int]]  # x, y, width, height; None when minimized
     display: Optional[int]
     names: tuple[str, ...] = field(default=(), repr=False)  # identities for grant matching
+    owner: Optional[int] = None  # listed root for an owned transient surface
 
     def to_dict(self) -> dict:
         return {
@@ -535,6 +536,66 @@ def find_window(window_id, displays) -> WindowInfo:
             return win
     raise ActionError("TARGET_NOT_FOUND",
                       f"window {wid} is not open (or not an app window); call list_windows again")
+
+
+def owned_by(parent, hwnd):
+    if not parent or not hwnd:
+        return False
+    u = _api()[2]
+    for _ in range(16):
+        hwnd = u.GetWindow(hwnd, _GW_OWNER)
+        if not hwnd or hwnd == parent:
+            return bool(hwnd)
+    return False
+
+
+def popup_for(parent, displays):
+    """Frontmost owned surface, including native menus without an Alt+Tab entry."""
+    if parent.owner or not parent.bounds:
+        return None
+    u = _api()[2]
+    hwnd = parent.id
+    candidates = []
+    for _ in range(256):
+        hwnd = u.GetWindow(hwnd, 3)  # GW_HWNDPREV
+        if not hwnd:
+            break
+        if not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd) or _cloaked(hwnd):
+            continue
+        owner = u.GetWindow(hwnd, _GW_OWNER)
+        # Track the owner chain, not a second document in the same process.
+        cls = class_name(hwnd)
+        if cls in ("tooltips_class32", "SysShadow", "IME", "MSCTFIME UI"):
+            continue
+        if (owner and owned_by(parent.id, hwnd)) or (_pid(hwnd) == parent.pid and not owner
+                                   and cls in ("#32768", "ComboLBox", "ComboBoxEx32")):
+            candidates.append(hwnd)
+    for hwnd in reversed(candidates):
+        if not related_window(parent.id, hwnd, displays):
+            continue
+        if not parent.pid or _pid(hwnd) != parent.pid:
+            raise ActionError("PERMISSION_REQUIRED", "A dialog opened in a different process. "
+                              "The app grant does not cover it. Ask the user to handle it.")
+        child = _describe(hwnd, displays, foreground_window())
+        if child.bounds and child.display and child.pid == parent.pid:
+            child.owner = parent.id
+            return child
+    return None
+
+
+def find_surface(window_id, displays):
+    """A listed window or its currently open popup, never an arbitrary HWND."""
+    try:
+        return find_window(window_id, displays)
+    except ActionError as exc:
+        if exc.code != "TARGET_NOT_FOUND":
+            raise
+        for parent in list_windows(displays):
+            if parent.pid and parent.pid == owner_pid(int(window_id)):
+                child = popup_for(parent, displays)
+                if child and child.id == int(window_id):
+                    return child
+        raise
 
 
 def _wait(check: Callable[[], bool], sleep: Callable[[float], None], timeout=_SETTLE_S) -> bool:

@@ -14,6 +14,8 @@ code
     TARGET_CHANGED          a ui_tree element is gone or no longer matches its name and type
     FOCUS_BLOCKED           Windows kept another window in front
     POINTER_MISMATCH        the pointer did not stay where it was placed
+    USER_BUSY               still active or holding input; this step sent nothing
+    NOT_CONFIRMED           read-back contradicted the send or a browser is stale; don't replay
     USER_INTERRUPTED        the user stopped control or is using the mouse
     TURN_INTERRUPTED        the app (not the user) interrupted the turn
     CONTROL_ENDED           the turn that held control ended

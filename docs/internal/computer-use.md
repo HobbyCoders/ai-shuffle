@@ -196,7 +196,7 @@ key/button counts as input, so a refusal that drops a cross-call drag reports
 `partial`, not `rejected`. Codes are listed in
 `app/mcp/computer_use/errors.py`: `STALE_OBSERVATION`, `TARGET_NOT_FOUND`,
 `TARGET_CHANGED`, `FOCUS_BLOCKED`, `POINTER_MISMATCH`, `USER_INTERRUPTED`, `DESKTOP_LOCKED`,
-`PERMISSION_REQUIRED`, `DESKTOP_BUSY`, `UNSUPPORTED_CAPABILITY`,
+`PERMISSION_REQUIRED`, `DESKTOP_BUSY`, `USER_BUSY`, `NOT_CONFIRMED`, `UNSUPPORTED_CAPABILITY`,
 `INVALID_ARGUMENT`, `EXECUTION_OUTCOME_UNKNOWN`, `ACTION_FAILED`. A failed
 `computer_batch` step also reports `action_index`, `completed_actions` and
 `not_run`. Success results are unchanged.
@@ -280,8 +280,22 @@ for delivery and tries to restore the pointer and foreground. Keep menu picks
 and gestures together in one batch. Physical Esc and Stop work in every mode.
 
 A successful send alone doesn't prove an effect. The tool checks the relevant
-control property or compares fresh frames. `NOT_CONFIRMED` means the action
-may have worked. Observe before deciding what to do. Never automatically retry.
+control property or waits for a change in the target window. `confirmed: false`
+without an error means the send succeeded but nothing visibly changed. The
+batch continues. A contradictory property read or a stale browser reports
+`NOT_CONFIRMED`. Observe before deciding what to do. Never automatically retry.
+
+A same-process dialog or popup uses its own view and coordinates. The tool
+names the dialog and checks the grant, process and elevation again. A file
+picker hosted by another process isn't covered by the app grant. Ask the user
+to handle that dialog. If a pattern click didn't focus its target, the next
+key is refused rather than sent to the previously focused control.
+
+The ordinary Windows mouse hook runs from the first granted desktop action
+until release or turn end. A held button or key prevents borrowing. The
+status fields `mode`, `app`, `route` and `waiting_reason` are also for the
+next chat panel change. They come from the existing activity snapshot, not
+another desktop poll.
 
 - `list_windows` lists the windows a user could Alt+Tab to, front to back, with
   id, title, app, process, state, foreground, display, physical `bounds`, the

@@ -569,6 +569,10 @@ class ComProvider:
     def read(self, handle):
         return self._element(handle, cached=False)
 
+    def focused_id(self):
+        el = self.auto.GetFocusedElement()
+        return tuple(el.GetCurrentPropertyValue(_P_RUNTIME_ID) or ()) if el else None
+
     def focused_value(self):
         """Best-effort readable field evidence for paste verification; never passwords."""
         el = self.auto.GetFocusedElement()

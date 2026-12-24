@@ -57,6 +57,8 @@ def finish(session_id: str | None = None, *, reason: str | None = None) -> None:
         removed = _sessions.pop(session_id or "_global", None)
         if removed and reason:
             _last_stop = reason
+    from app.mcp.computer_use import safety
+    safety.stop_idle_watch(session_id)
 
 
 def active_sessions() -> list[str]:

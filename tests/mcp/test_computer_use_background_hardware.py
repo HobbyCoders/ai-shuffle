@@ -65,7 +65,17 @@ def browser(tmp, kind):
     page.write_text("""<!doctype html><body style='height:2000px'>
         <input id='a' type='checkbox' aria-label='Check'><input id='b' aria-label='Editor'>
         <section id="list" style="height:200px;overflow:auto"><p style="height:1800px">Scroll here</p></section><script>
-        function report(){document.body.style.background=a.checked?'#00bb00':'#ff4444';document.title='QuietTest:'+(a.checked?'Y':'N')+':'+b.value+':'+((list.scrollTop || scrollY)?'Y':'N')}
+        </script><canvas id="pad" style="position:fixed;left:310px;top:75px;background:blue" width=100 height=125></canvas>
+        <dialog id="box"><form method="dialog"><button>Answer</button></form></dialog>
+        <button hidden id="pick" style="position:fixed;top:150px">Pick</button><script>
+        let outcome='',start=-1;
+        pad.onmousedown=e=>start=e.clientX;
+        pad.onmouseup=e=>{if (start>=0 && e.clientX-start>25) outcome=':dragged'};
+        pad.oncontextmenu=e=>{e.preventDefault();pick.hidden=false;pick.focus()};
+        pick.onclick=()=>{outcome=':picked';pick.hidden=true};
+        onkeydown=e=>{if(e.key==='F8'){e.preventDefault();box.showModal()}};
+        box.onclose=()=>outcome=':answered';
+        function report(){document.body.style.background=a.checked?'#00bb00':'#ff4444';document.title='QuietTest:'+(a.checked?'Y':'N')+':'+b.value+':'+((list.scrollTop || scrollY)?'Y':'N')+outcome}
         list.onscroll=onscroll=oninput=onchange=report; setInterval(report,100); report();</script>""")
     if kind == "electron":
         import shutil
@@ -259,6 +269,62 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             with capsys.disabled():
                 print("BACKGROUND visible launch gap ms", round((changes[-1]-changes[0])*1000) if changes else 0)
             win32gui.PostMessage(launched["window"]["id"], 0x10, 0, 0)
+        # Exercise a native click, selection shortcut and typing in one
+        # borrow. Check real application state, not the route's return code.
+        access.grant(sid, [win.process], system_keys=True)
+        shot = await run("screenshot", window_id=win.id)
+        tree = await run("ui_tree", window_id=win.id)
+
+        def restored():
+            assert windows.foreground_window() == front.id and mouse.position == pointer
+            assert win32gui.GetWindowText(front.id) == "QuietCover:input"
+
+        def client(x, y):
+            px, py = win32gui.ClientToScreen(win.id, (x, y))
+            return [round((px-win.bounds[0])*shot["virtual_width"]/shot["physical_width"]),
+                    round((py-win.bounds[1])*shot["virtual_height"]/shot["physical_height"])]
+
+        await run("computer_batch", actions=[
+            {"action":"click_element", "element_id":control("Edit"), "route":"mouse"},
+            {"action":"key", "text":"Home"}, {"action":"key", "text":"shift+End"},
+            {"action":"type", "text":"typed"}], view=False)
+        wait(lambda: ":typed:Y" in win32gui.GetWindowText(win.id))
+        restored()
+        if kind in ("win32", "forms"):
+            posted = await run("type", text="Z", view=False)
+            assert posted["route"] == "message", posted
+            wait(lambda: ":typedZ:Y" in win32gui.GetWindowText(win.id))
+            restored()
+        with capsys.disabled():
+            print("BACKGROUND evidence", kind, "shortcut and typing")
+        # F8 opens a modal native dialog in desktop apps and a page dialog
+        # in browser apps. A separate tool call answers it after hand-back.
+        opened = await run("key", text="F8")
+        restored()
+        if not web:
+            assert opened["view"]["dialog"] and opened["view"]["window_id"] != win.id, opened
+        await run("key", text="Return", view=False)
+        wait(lambda: ":answered" in win32gui.GetWindowText(win.id))
+        restored()
+        shot = await run("screenshot", window_id=win.id)
+        with capsys.disabled():
+            print("BACKGROUND evidence", kind, "dialog answered")
+        await run("left_click_drag", start_coordinate=client(327, 135), coordinate=client(385, 135),
+                  screenshot_id=shot["screenshot_id"], duration=.25, view=False)
+        wait(lambda: ":dragged" in win32gui.GetWindowText(win.id))
+        restored()
+        with capsys.disabled():
+            print("BACKGROUND evidence", kind, "drag")
+        actions = [{"action":"right_click", "coordinate":client(327,135), "screenshot_id":shot["screenshot_id"]},
+                   {"action":"wait", "duration":.15}]
+        if not web:
+            actions.append({"action":"key", "text":"Down"})
+        actions.append({"action":"key", "text":"Return"})
+        await run("computer_batch", actions=actions, view=False)
+        wait(lambda: ":picked" in win32gui.GetWindowText(win.id))
+        restored()
+        with capsys.disabled():
+            print("BACKGROUND evidence", kind, "right click and menu pick")
     finally:
         done.set()
         await tools["release_control"]({})

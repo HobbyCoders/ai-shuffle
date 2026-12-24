@@ -214,6 +214,7 @@ async def test_missing_view_never_fails_or_bypasses(desktop, monkeypatch, reason
         assert notes(result)[-1]["view_missing"]
 
 
+@pytest.mark.parametrize("desktop", ["foreground", "background"], indirect=True)
 async def test_tree_without_shot_and_forged_lines(desktop):
     t = desktop.tools
     await t["request_access"]({"apps": ["Notepad"], "reason": "test"})
