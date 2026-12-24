@@ -2017,9 +2017,8 @@ function reduceInternal(
 			if (startsAgentTurn) state = { ...state, pendingAgentWake: false };
 			if (!syntheticTranscript && !event.not_sent) state = markAttemptBoundary(state, seq);
 			// "Send now" cut the reply for this message: the answer is a new row
-			// below it, not more of the row above. A call cut inside its arguments
-			// never ran, gets no result and is not in the stored conversation.
-			if (event.ends_reply === true) state = withoutMessages(closeOpen(state), isAbandonedToolCard);
+			// below it, not more of the row above.
+			if (event.ends_reply === true) state = closeOpen(state);
 			const content = str(event.content);
 
 			// Background-task wake turns persist their synthesized prompt as a

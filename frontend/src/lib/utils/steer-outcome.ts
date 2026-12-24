@@ -1,3 +1,5 @@
+import type { ChatMessage } from '$lib/stores/types';
+
 /**
  * What the user's own mid-turn message did to a tool call. Neither is a
  * failure, so neither may read as one: the call was skipped so the agent could
@@ -16,4 +18,9 @@ export function steerOutcome(result: string | undefined): SteerOutcome | null {
 	if (result?.startsWith(SKIPPED)) return 'Not run';
 	if (result?.startsWith(CUT)) return 'Stopped';
 	return null;
+}
+
+/** The same for a transcript card: a subagent keeps its result as its report. */
+export function cardSteerOutcome(card: ChatMessage): SteerOutcome | null {
+	return steerOutcome(card.type === 'subagent' ? card.content : card.toolResult);
 }

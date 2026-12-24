@@ -96,6 +96,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from fluid.context.steering import STEER_SKIP_TEXT
 from fluid.events.model import (
     BlockStart,
     BlockStop,
@@ -949,8 +950,17 @@ class StreamJsonMapper:
         return self._pending_call is not None and self._pending_call.index == index
 
     def close_open_blocks(self) -> list[Event]:
-        """End the blocks a cut reply left open; the turn streams another one."""
-        events: list[Event] = [self._block_stop(index) for index in sorted(self._open_blocks)]
+        """End the blocks a cut reply left open; the turn streams another one.
+        A call still being written never ran, and the CLI will not answer it."""
+        events: list[Event] = []
+        for index in sorted(self._open_blocks):
+            events.append(self._block_stop(index))
+            call = self._se_tool.get(index)
+            if call is not None and call["tool_use_id"]:
+                events.append(ToolResult(
+                    session_id=self.session_id, turn_id=self.turn_id,
+                    tool_use_id=call["tool_use_id"], name=call["name"] or "", output=STEER_SKIP_TEXT,
+                ))
         self._open_blocks.clear()
         return events
 

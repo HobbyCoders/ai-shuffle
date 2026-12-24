@@ -24,11 +24,15 @@ real SDK).
 
 from contextlib import ExitStack
 
+import pytest
+from fluid.context.steering import STEER_SKIP_TEXT, format_steer
+
 import app.core.query_engine as qe
 from app.core.task_registry import task_registry
 
 from app.core.provider.events import (
     AssistantMessage,
+    StreamEvent,
     ToolResultBlock,
     ToolUseBlock,
     UserMessage,
@@ -144,3 +148,46 @@ class TestAppDispatchSubagentDoneSuppressed:
         dones = [e for e in events if e.get("type") == "subagent_done"]
         assert len(dones) == 1, f"CLI-shaped launch failure lost its terminal: {events}"
         assert dones[0]["is_error"] is True
+
+
+@pytest.mark.parametrize("lane", [UserMessage, AssistantMessage], ids=["user lane", "assistant lane"])
+@pytest.mark.parametrize("tail", ["", format_steer("do B instead")], ids=["skipped", "carries the message"])
+class TestATaskTheUsersMessageSkipped:
+    """No worker was ever started, so WorkerFeed announces nothing."""
+
+    def setup_method(self):
+        task_registry.reset_all()
+
+    def teardown_method(self):
+        task_registry.reset_all()
+
+    async def _events(self, lane, tool_input, tail):
+        block = ToolResultBlock(tool_use_id="toolu_s", content=STEER_SKIP_TEXT + tail, is_error=False)
+        extra = {"model": "claude"} if lane is AssistantMessage else {}
+        return await _run("sess-skipped", [
+            _launch("toolu_s", "Task", tool_input), lane(content=[block], **extra),
+        ])
+
+    async def test_app_dispatch_shows_the_call_as_an_ordinary_one(self, lane, tail):
+        events = await self._events(lane, APP_DISPATCH_INPUT, tail)
+        shown = [e for e in events if e.get("type") in ("tool_use", "tool_result")
+                 or str(e.get("type")).startswith("subagent")]
+        assert [e["type"] for e in shown] == ["tool_use", "tool_result"]
+        assert shown[0]["id"] == shown[1]["tool_use_id"] == "toolu_s"
+        assert shown[0]["input"] == APP_DISPATCH_INPUT
+        assert shown[1]["output"].startswith(STEER_SKIP_TEXT) and shown[1]["is_error"] is False
+
+    async def test_the_clis_own_card_settles_at_once(self, lane, tail):
+        events = await self._events(lane, CLI_TASK_INPUT, tail)
+        shown = [e for e in events if str(e.get("type")).startswith(("subagent", "tool_"))]
+        assert [e["type"] for e in shown] == ["subagent_start", "subagent_done"]
+        assert shown[1]["result"].startswith(STEER_SKIP_TEXT) and shown[1]["is_error"] is False
+
+
+async def test_a_call_cut_while_it_was_written_keeps_its_name():
+    """"Send now" ends it with a result, and no finished block ever names it."""
+    start = StreamEvent(uuid="u", session_id="s", event={"type": "content_block_start", "index": 0, "content_block": {
+        "type": "tool_use", "id": "toolu_h", "name": "Bash", "input": {}}})
+    events = await _run("sess-half", [start, _result("toolu_h", STEER_SKIP_TEXT)])
+    result, = [e for e in events if e.get("type") == "tool_result"]
+    assert (result["tool_use_id"], result["name"], result["is_error"]) == ("toolu_h", "Bash", False)

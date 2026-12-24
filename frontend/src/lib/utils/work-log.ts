@@ -17,7 +17,7 @@
  *   summary, while screenshots, plans/questions, and still-running agent surfaces
  *   never disappear behind a fold.
  */
-import { steerOutcome } from './steer-outcome';
+import { cardSteerOutcome, steerOutcome } from './steer-outcome';
 import type { ChatMessage } from '$lib/stores/types';
 import { completedToolMedia, galleryMediaForTurn, proseMediaSources, type GalleryMedia } from './media-gallery';
 import { resolveMediaUrl } from './media';
@@ -690,7 +690,7 @@ export function summarizeWorkCompact(rows: WorkLogEntry[]): string | null {
 	// Skipped so the agent could read a message first: not work it did.
 	let notRun = 0;
 	for (const entry of tools) {
-		const outcome = steerOutcome(entry.message.toolResult);
+		const outcome = cardSteerOutcome(entry.message);
 		if (outcome === 'Not run') {
 			notRun++;
 			continue;
@@ -755,7 +755,7 @@ export function summarizeWork(rows: WorkLogEntry[]): string | null {
 	// Skipped so the agent could read a message first: not work it did.
 	let notRun = 0;
 	for (const entry of tools) {
-		const outcome = steerOutcome(entry.message.toolResult);
+		const outcome = cardSteerOutcome(entry.message);
 		if (outcome === 'Not run') {
 			notRun++;
 			continue;

@@ -6653,6 +6653,14 @@ class NativeLoop(BackgroundLifecycleMixin):
             # The turn goes on with another reply: close what this one had open.
             for index in sorted(set(blocks) - closed):
                 await self._emit(BlockStop(session_id=sid, turn_id=turn_id, index=index))
+                block = blocks[index]
+                if block["type"] == "tool_use" and block["tool_use_id"]:
+                    # Live hosts already show the call being written. It is not
+                    # stored, so this result is only theirs to end it with.
+                    await self._emit(ToolResult(
+                        session_id=sid, turn_id=turn_id, tool_use_id=block["tool_use_id"],
+                        name=block["tool_name"] or "", output=STEER_SKIP_TEXT,
+                    ))
 
         arg_stream_error: str | None = None
         arg_stream_tool: dict[str, Any] | None = None

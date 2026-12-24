@@ -19,6 +19,7 @@ import {
 	type WireEvent,
 } from './reducer';
 import type { ChatMessage, Task } from '../../types';
+import { steerOutcome } from '../../../utils/steer-outcome';
 import { buildTranscriptModel } from '../../../utils/work-log';
 
 // ─── Event builders ─────────────────────────────────────────────────────────
@@ -61,7 +62,9 @@ it('carries a not-sent row\'s uploads for a restore that gets no server answer',
 	expect(state.messages[0].metadata?.upload_paths).toEqual(['/uploads/a.png']);
 });
 
-it('drops the card of a call "Send now" cut while its arguments were written', () => {
+const NOT_RUN = 'Not run: the user sent a message before this call started. Read the message first.';
+
+it('settles the card of a call "Send now" cut while its arguments were written', () => {
 	const during = [
 		ev('turn.started', { turn_id: 't' }),
 		ev('message.user', { content: 'start' }),
@@ -70,14 +73,17 @@ it('drops the card of a call "Send now" cut while its arguments were written', (
 		ev('tool.input_delta', { tool_use_id: 'half', name: 'Bash', partial_json: '{"comm' }),
 	];
 	const cards = (state: ReturnType<typeof fold>) =>
-		state.messages.filter(m => m.type === 'tool_use').map(m => [m.toolId ?? m.toolName, m.toolStatus]);
-	expect(cards(fold(during))).toHaveLength(2);
-	const after = fold([...during, ev('message.user', { content: 'do B instead', ends_reply: true })]);
-	expect(cards(after)).toHaveLength(1);
-	expect(after.messages.some(m => m.toolStatus === 'running')).toBe(false);
-	expect(after.messages.at(-1)?.content).toBe('do B instead');
-	// Any other message ends no reply: the call is still being written.
-	expect(cards(fold([...during, ev('message.user', { content: 'later' })]))).toHaveLength(2);
+		state.messages.filter(m => m.type === 'tool_use').map(m => [m.toolName, m.toolStatus, steerOutcome(m.toolResult)]);
+	// However the message travelled: on the whole call's result, or on its own.
+	for (const how of [{}, { ends_reply: true }]) {
+		const after = fold([
+			...during,
+			ev('tool.result', { tool_use_id: 'half', name: 'Bash', content_preview: NOT_RUN, is_error: false }),
+			ev('message.user', { content: 'do B instead', ...how }),
+		]);
+		expect(cards(after)).toEqual([['Read', 'complete', null], ['Bash', 'complete', 'Not run']]);
+		expect(after.messages.at(-1)?.content).toBe('do B instead');
+	}
 });
 
 it('keeps sent attachment paths through a server replay', () => {

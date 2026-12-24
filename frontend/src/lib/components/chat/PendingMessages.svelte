@@ -14,7 +14,7 @@
 	 * pending prompt has no timestamp, no rewind target and no copy actions.
 	 *
 	 * Under the last ACTIONABLE bubble (no status) sits one quiet action row: a
-	 * hint (what the message waits for, or "Not seen yet"), a "Send now" link that
+	 * hint ("Not seen yet", and the running tool when known), a "Send now" link that
 	 * cuts the running step short so the agent reads every pending message at once
 	 * and carries on, and an "×" that unsends it and puts its text back in the
 	 * composer to edit. Other actionable bubbles get the same "×" on hover. Send
@@ -54,8 +54,9 @@
 		onRemove: (id: string) => void;
 		/** Cut the running step short so this message is read now. False: not sent. */
 		onSendNow: (id: string) => boolean;
-		/** The running tool the messages wait for, when one is. */
-		waitingFor?: string | null;
+		/** The tool running now, when that is certain. The hint does not say the message
+		    waits for it alone: one that cannot join this turn waits for the whole turn. */
+		runningTool?: string | null;
 		/** The executing worker could not confirm these yet; they are kept, not dropped. */
 		stale?: boolean;
 		/** Who could not be reached, for the stale hint's tooltip. */
@@ -64,7 +65,7 @@
 		questionAnswersFor?: (content: string) => QuestionAnswerMessage | null;
 	}
 
-	let { messages, onRemove, onSendNow, waitingFor = null, stale = false, ownerName = null, questionAnswersFor }: Props = $props();
+	let { messages, onRemove, onSendNow, runningTool = null, stale = false, ownerName = null, questionAnswersFor }: Props = $props();
 
 	const staleTitle = $derived(
 		`${ownerName ? `Can't reach ${ownerName}` : "Can't reach the worker running this chat"} to confirm ` +
@@ -145,14 +146,14 @@
 							{:else if isSending(msg)}
 								<span class="pending-hint">Sending now…</span>
 							{:else}
-								<span class="pending-hint">{waitingFor ? `Waiting for ${waitingFor}` : 'Not seen yet'}</span>
+								<span class="pending-hint">Not seen yet{runningTool ? ` · ${runningTool} running` : ''}</span>
 							{/if}
 							{#if isAnchor && msg.status !== 'delivered' && msg.status !== 'stopped'}
 								<span class="pending-sep" aria-hidden="true">·</span>
 								<button
 									type="button"
 									class="pending-action"
-									title="Stop the current step so this is read now"
+									title="Stop what is running so this is read now"
 									disabled={msg.status === 'cancelling' || isSending(msg)}
 									onclick={() => sendNow(msg)}
 								>Send now</button>

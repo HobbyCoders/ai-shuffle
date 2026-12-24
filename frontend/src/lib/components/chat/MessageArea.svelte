@@ -2746,7 +2746,7 @@
 		$activeSession.messages
 	));
 	const pendingPeerMessages = $derived($activeSession.pendingPeerMessages ?? []);
-	const pendingWaitsFor = $derived(
+	const pendingRunningTool = $derived(
 		pendingMessages.length && $activeSession.isStreaming ? runningToolName($activeSession.messages) : null
 	);
 
@@ -3178,7 +3178,7 @@
 							ownerName={$activeSession.isRemote ? $activeSession.ownerDeviceName : null}
 							onRemove={(id) => liveActiveSession.unsendQueuedMessage(id)}
 							onSendNow={(id) => liveActiveSession.sendQueuedMessageNow(id)}
-							waitingFor={pendingWaitsFor}
+							runningTool={pendingRunningTool}
 							questionAnswersFor={(content) => questionAnswersFor(content, projectedMessages)}
 						/>
 					{/if}

@@ -10,11 +10,13 @@
 //   next-step       the message waits for the running command, then is read
 //   send-now-tool   Send now during a long command
 //   send-now-reply  Send now while a long reply is streaming
+//   send-now-stop   Stop right after Send now: the message has one outcome
 
 import { fakeAiTag, runJourney } from './runner.mjs';
 import {
 	PROJECT,
 	SLOW_REPLY,
+	countText,
 	countUserRows,
 	expect,
 	openNewChat,
@@ -93,7 +95,6 @@ await runJourney({
 	cases: [
 		{
 			name: 'next-step',
-			viewports: ['desktop'],
 			setup: openToolChat,
 			async act({ page, mark, variant }) {
 				await mark('send the first');
@@ -101,7 +102,7 @@ await runJourney({
 				await mark('send while it runs');
 				const text = `instead tok-${uniq()}`;
 				const seen = await sendMeanwhile(page, text);
-				await pendingRow(page).getByText(/^Waiting for /).waitFor({ timeout: 5000 });
+				await pendingRow(page).getByText(/^Not seen yet · .+ running$/).waitFor({ timeout: 5000 });
 				await waitTurnSettled(page, { text: READ_IT, messagesAtLeast: 3 });
 				await expectDeliveredOnce(page, text, seen);
 				await mark('open the work log');
@@ -162,6 +163,36 @@ await runJourney({
 				expect((await page.getByText(SLOW_REPLY.end, { exact: false }).count()) === 0, 'the old reply did not go on');
 			},
 			verify: verifyStop
+		},
+		{
+			name: 'send-now-stop',
+			setup: openToolChat,
+			async act({ page, mark, variant, log }) {
+				await mark('send the first');
+				await startLongCommand(page, variant);
+				const text = `instead tok-${uniq()}`;
+				const seen = await sendMeanwhile(page, text);
+				await mark('send now, then stop');
+				await pendingRow(page).getByRole('button', { name: 'Send now' }).click();
+				await page.waitForTimeout(100);
+				await page.getByRole('button', { name: 'Stop generating' }).click();
+				await waitChat(page, { streaming: 'false' });
+				await page.locator(PENDING).waitFor({ state: 'detached', timeout: 10_000 });
+				await page.waitForTimeout(1500); // a late second verdict would land here
+				const peak = await seen();
+				expect(peak.max === 1, `the message showed ${peak.max} times at once (at ${peak.at}ms)`);
+				const outcome = async () => {
+					const shown = await countText(page, text);
+					expect(shown === 1, `the message shows once (${shown})`);
+					return (await page.locator('[data-not-sent="true"]').filter({ hasText: text }).count()) ? 'not sent' : 'read';
+				};
+				const live = await outcome();
+				log(`the message was ${live}`);
+				await mark('reload');
+				await page.reload();
+				await waitChat(page, { surface: 'active', streaming: 'false', messagesAtLeast: 2 });
+				expect((await outcome()) === live, `a reload still says ${live}`);
+			}
 		}
 	],
 	allow: DEV_INSTANCE_NOISE

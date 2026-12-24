@@ -990,6 +990,9 @@ describe('work action summaries', () => {
 		]);
 		expect(summarizeWork(mixed)).toBe('Ran 1 command, 1 not run');
 		expect(summarizeWorkCompact(mixed)).toBe('Ran 1 · 1 not run');
+		// A subagent that was never started is not a delegated task.
+		const agent = { id: 's', role: 'assistant', type: 'subagent', agentStatus: 'completed', content: skipped } as ChatMessage;
+		expect(summarizeWorkCompact(workEntries([agent]))).toBe('1 not run');
 	});
 
 	const made = (toolName: string, output: Record<string, unknown>, over: Partial<ChatMessage> = {}) =>

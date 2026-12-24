@@ -74,6 +74,13 @@ describe('Subagent transcript card', () => {
   await rerender({ message: { ...message, agentStatus: 'completed' }, runningToolIds: new Set() });
   expect(screen.getByRole('status').textContent).toBe('Completed');
  });
+ it('reads not run, with no report, when the reader\'s message kept it from starting', () => {
+  const content = 'Not run: the user sent a message before this call started. Read the message first.';
+  const { container } = render(SubagentMessage, { message: { ...message, agentStatus: 'completed', content } });
+  expect(container.querySelector('.sa-status')?.textContent).toBe('Not run');
+  expect(container.querySelector('.sa-glyph.is-stopped')).not.toBeNull();
+  expect(container.querySelector('[data-testid="worker-report-head"]')).toBeNull();
+ });
  it('reads stopped, not failed, and says who stopped it (#1806)', async () => {
   const { container } = render(SubagentMessage, { message: { ...message, agentStatus: 'stopped', agentStopNote: 'Stopped by user' } });
   expect(screen.getByRole('status').textContent).toBe('Stopped');

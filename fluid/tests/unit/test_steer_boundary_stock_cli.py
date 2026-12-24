@@ -75,9 +75,18 @@ class StreamingProvider:
                 "usage": {"input_tokens": 20, "output_tokens": 1}})
             for index, block in enumerate(blocks):
                 if block["type"] == "tool_use":
-                    await send("content_block_start", index=index, content_block={**block, "input": {}})
+                    slow = block.get("slow", 0)
+                    await send("content_block_start", index=index, content_block={
+                        **{k: v for k, v in block.items() if k != "slow"}, "input": {}})
+                    args = json.dumps(block["input"])
+                    if slow:  # the first half of the arguments, then a long wait
+                        await send("content_block_delta", index=index, delta={
+                            "type": "input_json_delta", "partial_json": args[:len(args) // 2]})
+                        self.words += 1
+                        await asyncio.sleep(slow)
+                        args = args[len(args) // 2:]
                     await send("content_block_delta", index=index, delta={
-                        "type": "input_json_delta", "partial_json": json.dumps(block["input"])})
+                        "type": "input_json_delta", "partial_json": args})
                 else:
                     key = block["type"]
                     await send("content_block_start", index=index, content_block={
@@ -294,6 +303,25 @@ async def test_stock_cli_send_now_cuts_a_streaming_reply(tmp_path, stock_cli, ki
     assert "Do B instead" in sent and ("word1 " in sent) is (kind == "text")
     assert _receipts(events) == ["q1"]
     assert "Switched." in "".join(e.text for e in events if isinstance(e, TextDelta))
+    _one_turn(events)
+
+
+async def test_stock_cli_send_now_ends_a_call_still_being_written(tmp_path, stock_cli) -> None:
+    async def act(loop, provider) -> None:
+        await _until(lambda: provider.words)
+        await loop.submit(Steer(text="Do B instead", id="q1"))
+        assert await loop.send_steer_now("q1")
+
+    events, provider, _nodes = await _run(tmp_path, stock_cli, [
+        [_bash("toolu_1", "echo one"), {**_bash("toolu_2", _touch(tmp_path / "ran")), "slow": 30}],
+        [say("Switched.")],
+    ], act)
+
+    results = _results(events)
+    assert results["toolu_2"].output == STEER_SKIP_TEXT and not results["toolu_2"].is_error
+    assert results["toolu_2"].name == "Bash" and "toolu_1" in results
+    assert "toolu_2" not in _sent(provider, 1) and "Do B instead" in _sent(provider, 1)
+    assert _receipts(events) == ["q1"] and not (tmp_path / "ran").exists()
     _one_turn(events)
 
 

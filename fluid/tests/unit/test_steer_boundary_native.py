@@ -303,7 +303,7 @@ async def test_send_now_cuts_a_streaming_reply_and_keeps_its_text() -> None:
     await rig.loop.aclose()
 
 
-async def test_send_now_drops_a_half_written_call_and_answers_a_whole_one() -> None:
+async def test_send_now_ends_a_half_written_call_for_hosts_and_answers_a_whole_one() -> None:
     script = _calls(("1", A), ("2", B))
     rig = _Rig([])
 
@@ -316,8 +316,13 @@ async def test_send_now_drops_a_half_written_call_and_answers_a_whole_one() -> N
     events = await rig.run()
     assert rig.ran == []
     assert [e.tool_use_id for e in events if isinstance(e, ToolUse)] == ["1"]
-    assert list(_results(events)) == ["1"]
+    # Hosts already show call 2, so it ends too; the model never sees it.
+    results = _results(events)
+    assert set(results) == {"1", "2"} and results["2"].name == B
+    assert results["2"].output == STEER_SKIP_TEXT and not results["2"].is_error
     _assert_paired(rig.provider.requests[1])
+    stored = {b.id for m in rig.provider.requests[1] for b in m.content if isinstance(b, ToolUseBlock)}
+    assert stored == {"1"}
     assert "do B instead" in rig.sent(1)
     await rig.loop.aclose()
 

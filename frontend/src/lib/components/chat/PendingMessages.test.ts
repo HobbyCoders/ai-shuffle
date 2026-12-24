@@ -18,7 +18,7 @@ function makeMessage(over: Partial<QueuedMessage> = {}): QueuedMessage {
 	};
 }
 
-function renderPending(messages: QueuedMessage[], extra: { stale?: boolean; ownerName?: string | null; waitingFor?: string | null } = {}) {
+function renderPending(messages: QueuedMessage[], extra: { stale?: boolean; ownerName?: string | null; runningTool?: string | null } = {}) {
 	const onRemove = vi.fn();
 	const onSendNow = vi.fn((_id: string) => true);
 	const result = render(PendingMessages, { props: { messages, onRemove, onSendNow, ...extra } });
@@ -146,16 +146,16 @@ describe('PendingMessages', () => {
 describe('PendingMessages — Send now', () => {
 	const row = (container: HTMLElement) => container.querySelector('.pending-actions')!.textContent;
 
-	it('names the running tool the message waits for', async () => {
-		const { container, rerender } = renderPending([makeMessage()], { waitingFor: 'Bash' });
-		expect(row(container)).toContain('Waiting for Bash');
-		await rerender({ waitingFor: null });
-		expect(row(container)).toContain('Not seen yet');
+	it('names the running tool, without saying the message waits for it alone', async () => {
+		const { container, rerender } = renderPending([makeMessage()], { runningTool: 'Bash' });
+		expect(container.querySelector('.pending-hint')!.textContent).toBe('Not seen yet · Bash running');
+		await rerender({ runningTool: null });
+		expect(container.querySelector('.pending-hint')!.textContent).toBe('Not seen yet');
 	});
 
 	it('shows it is sending at once, asks once, and rests the unsend', async () => {
 		const { container, onSendNow, onRemove } = renderPending(
-			[makeMessage({ id: 'local', clientMessageId: 'client-1' })], { waitingFor: 'Bash' });
+			[makeMessage({ id: 'local', clientMessageId: 'client-1' })], { runningTool: 'Bash' });
 		const button = screen.getByRole('button', { name: 'Send now' }) as HTMLButtonElement;
 		await fireEvent.click(button);
 		await fireEvent.click(button);
