@@ -1,0 +1,168 @@
+"""Real keyboard and Start menu: only when this file is explicitly selected
+in a manual windows-suite dispatch on a GitHub-hosted runner. Never on a PC.
+"""
+import base64
+import io
+import subprocess
+import threading
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+
+def _selected():
+    if not (sys.platform == "win32" and os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted" and os.getenv("GITHUB_ACTIONS") == "true"):
+        return False
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+    return "tests/mcp/test_computer_use_background_hardware.py" in event["inputs"].get("tests", "").split()
+
+
+pytestmark = pytest.mark.skipif(not _selected(), reason="requires explicit disposable Windows dispatch")
+
+
+@pytest.fixture(scope="module")
+def fixture(tmp_path_factory):
+    exe = tmp_path_factory.mktemp("background") / "QuietTarget.exe"
+    framework = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319"
+    refs = "System.Drawing System.Windows.Forms WindowsBase System.Xaml PresentationCore PresentationFramework"
+    subprocess.run([framework/"csc.exe", "/nologo", "/target:winexe", f"/out:{exe}", f"/lib:{framework}/WPF",
+                    *(f"/r:{ref}.dll" for ref in refs.split()), Path(__file__).parent/"fixtures/BackgroundWindow.cs"],
+                   check=True)
+    return exe
+
+
+def test_layers(capsys):
+    # windows-suite uploads only its log. Encode our synthetic layer pixels,
+    # never a screenshot of other windows, in that private test artifact.
+    from app.mcp.computer_use import call_paint, overlay
+    for scale in (1, 1.5):
+        for mode in ("working", "waiting", "borrowing", "pointer"):
+            img = (overlay.agent_pointer(scale) if mode == "pointer" else
+                   call_paint.render(round(480*scale), round(46*scale), scale,
+                                     overlay.chat_label(mode, "Invoices"), "Esc to stop", ""))
+            assert img.getchannel("A").getextrema() == (0, 255)
+            data = io.BytesIO()
+            img.save(data, "PNG")
+            with capsys.disabled():
+                print(f"LAYER {mode}-{round(100*scale)} {base64.b64encode(data.getvalue()).decode()}", flush=True)
+
+
+def wait(fn):
+    for _ in range(100):
+        if value := fn():
+            return value
+        time.sleep(.05)
+    raise AssertionError("Expected window or state did not appear")
+
+
+def browser(tmp, kind):
+    page = tmp / "app.html"
+    page.write_text("""<!doctype html><body style='height:2000px'>
+        <input id='a' type='checkbox' aria-label='Check'><input id='b' aria-label='Editor'>
+        <p>Scroll here</p><script>
+        function report(){document.title='QuietTest:'+(a.checked?'Y':'N')+':'+b.value+':'+(scrollY?'Y':'N')}
+        onscroll=oninput=onchange=report; report();</script>""")
+    if kind == "electron":
+        import shutil
+        exe = shutil.which("electron")
+        if not exe:
+            pytest.skip("Electron not installed")
+        main = tmp / "main.js"
+        main.write_text("const {app,BrowserWindow}=require('electron');let w;app.whenReady().then(()=>{"
+                        "w=new BrowserWindow({x:100,y:100,width:480,height:400});w.loadFile('app.html');});")
+        return [exe, main, "--force-renderer-accessibility"]
+    exe = Path(os.environ["ProgramFiles"]) / "Google/Chrome/Application/chrome.exe"
+    return [exe, "--user-data-dir="+str(tmp/"profile"), "--no-first-run", "--no-default-browser-check",
+            "--force-renderer-accessibility", "--app="+page.as_uri(), "--window-size=480,400", "--window-position=100,100"]
+
+
+@pytest.mark.parametrize("kind", ["win32", "forms", "wpf", "chrome", "electron"])
+async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind):
+    import win32gui
+    from app.mcp import computer_use_sdk as sdk
+    from app.mcp.computer_use import access, overlay, scaling, windows
+    from pynput.mouse import Controller
+
+    displays = scaling.enumerate_displays()
+    sid = "quiet-" + kind
+    monkeypatch.setattr("app.api.computer_use.get_computer_use_enabled", lambda: True)
+    monkeypatch.setattr("app.mcp.sdk_compat.patch_sdk_server", lambda cfg, tools: {t.name: t.handler for t in tools})
+    tools = sdk.create_computer_use_server(enabled=True, session_id=sid)
+    assert tools
+    mouse = Controller()
+    web = kind in ("chrome", "electron")
+    cmd = browser(tmp_path, kind) if web else [fixture, kind]
+    target = subprocess.Popen(cmd)
+    cover = None
+    done = threading.Event()
+    changes = []
+
+    def named(prefix):
+        return next((w for w in windows.list_windows(displays) if w.title.startswith(prefix)), None)
+
+    async def run(tool, **params):
+        start = time.monotonic()
+        response = await tools[tool](params)
+        info = json.loads(response["content"][0]["text"])
+        with capsys.disabled():
+            print("BACKGROUND", kind, tool, info.get("route"), info.get("code"),
+                  round((time.monotonic()-start)*1000), "ms", flush=True)
+        assert not response.get("isError"), info
+        return info
+
+    try:
+        win = wait(lambda: named("QuietTest:N::N"))
+        access.grant(sid, [win.process])
+        windows.foreground(win.id)
+        time.sleep(.5)
+        cover = subprocess.Popen([fixture, "cover"])
+        front = wait(lambda: named("QuietCover"))
+        wait(lambda: windows.foreground(front.id))
+        time.sleep(.3)
+        pointer = mouse.position
+
+        def watch():
+            while not done.wait(.003):
+                if windows.foreground_window() != front.id or mouse.position != pointer:
+                    changes.append(time.monotonic())
+
+        watcher = threading.Thread(target=watch, daemon=True)
+        watcher.start()
+        shot = await run("screenshot", window_id=win.id)
+        assert shot.get("source") == "window"
+        if web:
+            assert shot["possibly_stale"] and not shot["settled"]
+        tree = await run("ui_tree", window_id=win.id)
+        def control(role):
+            line = next((s for s in tree["elements"] if s.split()[1] == role), None)
+            assert line, tree["elements"][:15]
+            return line.split()[0]
+
+        result = await run("click_element", element_id=control("CheckBox"), view=False)
+        assert result["route"] == "uia"
+        wait(lambda: named("QuietTest:Y::N"))
+        result = await run("set_value", element_id=control("Edit"), value="hello", view=False)
+        assert result["route"] == "uia"
+        wait(lambda: named("QuietTest:Y:hello:N"))
+        assert not changes
+        sx, sy = win32gui.ClientToScreen(win.id, (120, 160))
+        xy = [round((sx-win.bounds[0])*shot["virtual_width"]/shot["physical_width"]),
+              round((sy-win.bounds[1])*shot["virtual_height"]/shot["physical_height"])]
+        result = await run("scroll", coordinate=xy, screenshot_id=shot["screenshot_id"], view=False)
+        wait(lambda: named("QuietTest:Y:hello:Y"))
+        if result["route"] != "borrowed":
+            assert not changes
+        assert windows.foreground_window() == front.id and mouse.position == pointer
+        assert overlay.status()["available"], overlay.status()
+    finally:
+        done.set()
+        await tools["release_control"]({})
+        for process in (cover, target):
+            if process:
+                process.terminate()
+                process.wait(5)

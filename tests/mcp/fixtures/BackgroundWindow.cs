@@ -1,0 +1,58 @@
+// Disposable runner target. Publish control state, not automation return codes.
+using System;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using F = System.Windows.Forms;
+using W = System.Windows;
+using C = System.Windows.Controls;
+
+class BackgroundWindow {
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    static extern IntPtr CreateWindowEx(int style, string cls, string title, uint flags,
+        int x, int y, int width, int height, IntPtr parent, IntPtr id, IntPtr inst, IntPtr data);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    static extern int SendMessage(IntPtr h, int m, int w, string text);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    static extern int GetWindowText(IntPtr h, System.Text.StringBuilder value, int size);
+
+    static string Report(bool check, string text, double scroll) {
+        return "QuietTest:" + (check ? "Y" : "N") + ":" + text + ":" + (scroll > 0 ? "Y" : "N");
+    }
+    [STAThread] static void Main(string[] args) {
+        if (args[0] == "wpf") {
+            var root = new C.StackPanel();
+            var check = new C.CheckBox { Content="Check", Height=40 };
+            var edit = new C.TextBox { Height=40 };
+            var scroll = new C.ScrollViewer { Height=180, Content=new C.TextBlock { Text="Scroll here", Height=2000 } };
+            root.Children.Add(check); root.Children.Add(edit); root.Children.Add(scroll);
+            var window = new W.Window { Top=100, Left=100, Width=450, Height=360, Content=root };
+            var timer = new System.Windows.Threading.DispatcherTimer { Interval=TimeSpan.FromMilliseconds(20) };
+            timer.Tick += delegate { window.Title=Report(check.IsChecked==true, edit.Text, scroll.VerticalOffset); };
+            timer.Start(); new W.Application().Run(window); return;
+        }
+        var form = new F.Form { Width=450, Height=360, Location=new Point(100,100),
+                                StartPosition=F.FormStartPosition.Manual };
+        var tick = new F.Timer { Interval=20 };
+        if (args[0] == "cover") {
+            form.Text="QuietCover";
+            form.WindowState=F.FormWindowState.Maximized;
+        } else if (args[0] == "win32") {
+            IntPtr c=CreateWindowEx(0,"Button","Check",0x50000003,10,10,240,40,form.Handle,(IntPtr)1,IntPtr.Zero,IntPtr.Zero);
+            IntPtr e=CreateWindowEx(0,"Edit","",0x50800000,10,60,240,40,form.Handle,(IntPtr)2,IntPtr.Zero,IntPtr.Zero);
+            IntPtr s=CreateWindowEx(0,"ListBox","",0x50200000,10,110,300,150,form.Handle,(IntPtr)3,IntPtr.Zero,IntPtr.Zero);
+            for (int i=0;i<100;i++) SendMessage(s,0x180,0,"Row "+i);
+            tick.Tick += delegate {
+                var t=new System.Text.StringBuilder(64); GetWindowText(e,t,64);
+                form.Text=Report(SendMessage(c,0xf0,0,null)==1,t.ToString(),SendMessage(s,0x18e,0,null));
+            };
+        } else {
+            var check=new F.CheckBox { Text="Check", Top=10, Height=40, Width=240 };
+            var edit=new F.TextBox { Top=60, Width=240 };
+            var list=new F.ListBox { Top=110, Height=150, Width=300 };
+            for (int i=0;i<100;i++) list.Items.Add("Row "+i);
+            form.Controls.AddRange(new F.Control[]{check,edit,list});
+            tick.Tick += delegate { form.Text=Report(check.Checked,edit.Text,list.TopIndex); };
+        }
+        tick.Start(); F.Application.Run(form);
+    }
+}
