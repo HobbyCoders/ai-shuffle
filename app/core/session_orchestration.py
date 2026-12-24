@@ -221,7 +221,7 @@ def is_owner_session(row_or_id, *, principal=_READ_PRINCIPAL, memo=None, strict=
 
 
 def _caller(session_id, *, allow_settled=False):
-    from app.db import sessions
+    from app.db import sessions, turns
     from app.core import mobile_tool_identity
     from app.core.task_registry import task_registry
     from app.core.session_snooze import runs_work
@@ -234,7 +234,10 @@ def _caller(session_id, *, allow_settled=False):
         raise ValueError("The user stopped this session; only the user may continue it.")
     principal = _principal(session_id)
     mobile_tool_identity.validate(principal)
-    return row
+    # A chat it starts, or a message it sends, is the running agent's. The saved
+    # agent stays beside it for _recheck, which compares with the stored row.
+    saved = row.get("profile_id")
+    return {**row, "profile_id": turns.running_agent(session_id, saved), "saved_profile_id": saved}
 
 
 def _list_caller(session_id):
@@ -1410,8 +1413,9 @@ def _recheck(cursor, snapshots, principals):
     for snapshot in snapshots:
         cursor.execute("SELECT * FROM sessions WHERE id=%s", (snapshot["id"],))
         current = cursor.fetchone()
+        stored = {**snapshot, "profile_id": snapshot.get("saved_profile_id", snapshot.get("profile_id"))}
         if not _local_top_level(current) or any(
-            current.get(key) != snapshot.get(key) for key in (
+            current.get(key) != stored.get(key) for key in (
                 "api_user_id", "instance_id", "owner_device_id", "profile_id",
                 "provider_id", "model", "permission_mode", "project_id", "project_v2_id",
             )

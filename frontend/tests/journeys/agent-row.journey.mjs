@@ -21,6 +21,10 @@
 // title, until they are dealt with. The same chat counts as an ordinary chat
 // before the page sees the agent.
 //
+// `picked-agent-stays`: picking another agent in the conversation's composer and
+// sending keeps it. The picker used to return to the agent the chat was created
+// with as soon as the chat was read again (a reload here, and on another device).
+//
 // The agent is simulated in the page (lib/owner-agent.mjs): a real one would
 // change every later journey on the shared instance. Its
 // conversation is the seeded cleared chat, which has no messages (for
@@ -28,7 +32,7 @@
 // entry (Runs on menu) and a real agent are checked by hand on a dev instance.
 import { runJourney } from './runner.mjs';
 import {
-	PROJECT, chatIdByToken, composer, expect, gotoApp, openNewChat, pickAccess, scriptTag, seededChatId, showSidebar, typeAndSend, uniq,
+	AGENT, PROJECT, chatIdByToken, pick, composer, expect, gotoApp, openNewChat, pickAccess, scriptTag, seededChatId, showSidebar, typeAndSend, uniq,
 	waitChat, waitTurnSettled
 } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
@@ -157,6 +161,49 @@ const typedQuestion = {
 	}
 };
 
+// The seed's second agent. The chat keeps its own (fake AI) model.
+const OTHER_AGENT = 'Dev (Claude Code)';
+
+const agentChip = (page, name) => page.getByRole('button', { name: `Agent: ${name}`, exact: true });
+
+const pickedAgentStays = {
+	name: 'picked-agent-stays',
+	// The saved agent is the same on a phone or a slower CPU.
+	viewports: ['desktop'],
+	throttles: ['fast'],
+	async setup(ctx) {
+		const { page, status, variant } = ctx;
+		await openNewChat(ctx);
+		const token = `agent-${uniq()}`;
+		await typeAndSend(page, `hello ${token} ${scriptTag(variant, 'default')}`);
+		await waitTurnSettled(page);
+		ctx.conversation = await chatIdByToken(page, token);
+		await simulateOwnerAgent(page, status, { conversationId: ctx.conversation });
+		await gotoApp(page, status, `/?session=${encodeURIComponent(ctx.conversation)}`);
+		await waitTurnSettled(page);
+	},
+	async act({ page, mark, variant }) {
+		const menu = page.getByRole('menu', { name: 'Agent selection' });
+		await mark('pick another agent');
+		await agentChip(page, AGENT).waitFor({ timeout: 30_000 });
+		await pick(agentChip(page, AGENT), menu, menu.getByRole('button', { name: OTHER_AGENT, exact: true }), agentChip(page, OTHER_AGENT));
+
+		await mark('send with it');
+		await typeAndSend(page, `again ${scriptTag(variant, 'default')}`);
+		await waitTurnSettled(page, { messagesAtLeast: 4 });
+		expect(await agentChip(page, OTHER_AGENT).isVisible(), 'the picked agent is shown after the send');
+	},
+	async verify({ page, status, conversation }) {
+		// Read the chat again as a device that never opened it: the tab's own copy of the chat would hide what the worker saved.
+		await page.evaluate(() => sessionStorage.clear());
+		await gotoApp(page, status, `/?session=${encodeURIComponent(conversation)}`);
+		await waitTurnSettled(page, { messagesAtLeast: 4 });
+		await agentChip(page, OTHER_AGENT).waitFor({ timeout: 10_000 }).catch(() => {});
+		const shown = await page.getByRole('button', { name: /^Agent: / }).first().getAttribute('aria-label');
+		expect(shown === `Agent: ${OTHER_AGENT}`, `the picked agent stays after a reload, got ${JSON.stringify(shown)}`);
+	}
+};
+
 await runJourney({
 	name: 'agent-row',
 	recorder: { selectors: ['agentrow=[data-agent-row]', 'greeting=[data-agent-greeting]'] },
@@ -243,7 +290,8 @@ await runJourney({
 				await actions.waitFor({ state: 'detached', timeout: 10_000 });
 			}
 		},
-		typedQuestion
+		typedQuestion,
+		pickedAgentStays
 	],
 	allow: [...DEV_INSTANCE_NOISE]
 });

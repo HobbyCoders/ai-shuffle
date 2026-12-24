@@ -477,6 +477,59 @@ describe('attaching a project (#371)', () => {
 	});
 });
 
+describe('the open chat\'s agent changed by a send from another worker', () => {
+	let id = '';
+	let count = 0;
+	const rows = (profile_id: string | null) => [{ id, profile_id }];
+	beforeEach(() => {
+		sessionEphemeralCache.clear();
+		id = `agent-chat-${count++}`;
+		Object.assign(activeSession.current, { sessionId: id, profile: 'engineer', bindingPicks: {}, bindingUnhydrated: {} });
+	});
+	afterEach(() => { Object.assign(activeSession.current, { sessionId: null, profile: '', bindingPicks: {} }); });
+
+	it('follows the refreshed row, so its next send does not put the earlier agent back', () => {
+		activeSession.adoptSavedAgent(rows('engineer'));
+		activeSession.adoptSavedAgent(rows('overseer'));
+		expect(activeSession.current.profile).toBe('overseer');
+		expect(activeSession.current.bindingPicks).toEqual({});
+	});
+
+	it('keeps an unsent pick, and a chat whose row names no agent or is not listed', () => {
+		activeSession.setProfile('reviewer');
+		activeSession.adoptSavedAgent(rows('overseer'));
+		expect(activeSession.current.profile).toBe('reviewer');
+		activeSession.adoptSavedAgent(rows(null));
+		activeSession.adoptSavedAgent([]);
+		expect(activeSession.current.profile).toBe('reviewer');
+	});
+
+	it('reads the agent of a chat with no sidebar row from /live, keeping an unsent pick', async () => {
+		const get = vi.spyOn(api, 'get').mockResolvedValue({ session_meta: { project_id: null, profile_id: 'overseer' } } as never);
+		Object.assign(activeSession.current, { liveStoredProject: { sessionId: id, projectV2Id: null, projectId: null } });
+		activeSession.revalidateStoredProject([]);
+		await vi.waitFor(() => expect(activeSession.current.profile).toBe('overseer'));
+		activeSession.setProfile('reviewer');
+		get.mockResolvedValue({ session_meta: { project_id: null, profile_id: 'engineer' } } as never);
+		activeSession.revalidateStoredProject([]);
+		await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+		await new Promise(r => setTimeout(r, 0));
+		expect(activeSession.current.profile).toBe('reviewer');
+		get.mockRestore();
+	});
+
+	it('keeps a pick just sent while the row still names the agent before it', () => {
+		activeSession.setProfile('overseer');
+		// What message-sender does once the send is out.
+		activeSession.current.bindingPicks = {};
+		activeSession.adoptSavedAgent(rows('engineer'));
+		expect(activeSession.current.profile).toBe('overseer');
+		activeSession.adoptSavedAgent(rows('overseer'));
+		activeSession.adoptSavedAgent(rows('engineer'));
+		expect(activeSession.current.profile).toBe('engineer');
+	});
+});
+
 // #1659. Who runs the open chat can change while the page stays open (a
 // hand-off) or first become known from a row loaded after a reload. The legacy
 // id counts only on a chat this worker runs; never decided by comparing ids.

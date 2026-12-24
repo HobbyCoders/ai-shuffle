@@ -4207,6 +4207,7 @@ from app.db.sessions import (  # noqa: F401
     create_session_with_stats,
     update_session,
     set_session_context_usage,
+    set_session_agent,
     set_session_run_binding,
     list_worker_children,
     patch_voice_session_context,
