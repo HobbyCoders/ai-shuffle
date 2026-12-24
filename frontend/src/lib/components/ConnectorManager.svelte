@@ -611,18 +611,20 @@
 	}
 
 	async function handleToggle(connector: Connector) {
+		let failed = false;
 		try {
 			if (connector.is_active) {
 				await deactivateConnector(connector.id);
 			} else {
 				await activateConnector(connector.id);
 			}
-			await loadData();
 		} catch (e: any) {
+			failed = true;
 			notify(e.detail || 'Failed to update connector', { severity: 'error' });
-			// An account that fails to start is still saved as on.
-			await loadData(true);
 		}
+		// Also after a failure: an account that fails to start is still saved as on.
+		onChanged?.();
+		await loadData(failed);
 	}
 
 	async function toggleLogs(connectorId: string) {
