@@ -33,7 +33,7 @@
 	import ModelPicker from '$lib/components/settings/ModelPicker.svelte';
 	import { ANY_PROVIDER_KEY, NATIVE_PROVIDER_KEY, VOICE_PROVIDER_KEY, subagentPickerValue } from '$lib/constants/models';
 	import { modelMode, pinnedModel, type ModelMode } from './agentList';
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { providers as providersStore } from '$lib/stores/providers.svelte';
 	import { claudeInUse, claudeUsageRecorded } from '$lib/components/settings/providers/providers-model';
 
@@ -81,6 +81,12 @@
 	});
 	/** Models set aside by changing the choice, so changing back restores them. */
 	let stash = $state<Partial<Record<ModelMode, Record<string, string>>>>({});
+	// When a choice becomes the saved one again, restored here or changed
+	// elsewhere, its older copy is out of date.
+	$effect(() => {
+		const current = stored;
+		untrack(() => (stash = { ...stash, [current]: undefined }));
+	});
 
 	let changing = $state(false);
 
@@ -125,8 +131,6 @@
 			return;
 		}
 		setAside();
-		// Used up: later edits must not be undone by an older copy.
-		stash = { ...stash, [next]: undefined };
 		picked = null;
 		onModelsChange({ ...saved, ...voiceOnly() });
 	}

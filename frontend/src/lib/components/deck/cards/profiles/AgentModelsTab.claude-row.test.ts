@@ -125,6 +125,17 @@ describe('one model for this agent', () => {
 		expect(saves.length).toBe(count);
 	});
 
+	it('does not bring back old pins after newer ones came from elsewhere', async () => {
+		const { saves, view } = live(pins);
+		await fireEvent.click(choice(/Use one model/));
+		await pick('Model', /GPT 6\.1 Sol/);
+		await view.rerender({ providerModels: { __native__: 'haiku' } });
+		await pick('Claude', /Not offered/);
+		const count = saves.length;
+		await fireEvent.click(choice(/per provider/));
+		expect(saves.length).toBe(count);
+	});
+
 	it('follows a change saved elsewhere after a pick here', async () => {
 		const { view } = live({});
 		await fireEvent.click(choice(/Use one model/));

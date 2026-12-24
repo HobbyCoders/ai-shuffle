@@ -191,6 +191,28 @@ describe('autosave and identity', () => {
 		expect(mocks.put.mock.calls[1][1].description || '').toBe(before);
 	});
 
+	it('saves an edit undone while switching away to the agent it was made on', async () => {
+		render(ProfileCard, { initialSelectedId: 'agent' });
+		await heading('Researcher');
+		const put = mocks.put.getMockImplementation()!;
+		let finish = () => {};
+		mocks.put.mockImplementationOnce(async (path: string, payload: any) => {
+			await new Promise<void>((resolve) => (finish = resolve));
+			return put(path, payload);
+		});
+		const field = screen.getByLabelText('Description') as HTMLTextAreaElement;
+		const before = field.value;
+		await fireEvent.input(field, { target: { value: 'Second thoughts' } });
+		await fireEvent.click(list().getByRole('button', { name: /Frontend Designer/ }));
+		await waitFor(() => expect(mocks.put).toHaveBeenCalledTimes(1));
+		await fireEvent.input(field, { target: { value: before } });
+		finish();
+		await heading('Frontend Designer');
+		await new Promise((resolve) => setTimeout(resolve, 700));
+		expect(new Set(mocks.put.mock.calls.map(([path]) => path))).toEqual(new Set(['/agents/agent']));
+		expect(mocks.put.mock.calls.at(-1)![1].description || '').toBe(before);
+	});
+
 	it('keeps settings the page does not edit when another field is saved (#1546)', async () => {
 		agents = agents.map((a) =>
 			a.id === 'agent'

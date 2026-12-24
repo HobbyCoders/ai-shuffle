@@ -734,13 +734,15 @@
 		return inFlightPromise;
 	}
 
+	/**
+	 * Save everything pending before the form changes hands. Edits made while
+	 * that runs belong to the same agent, so repeat until nothing is left: a
+	 * timer that outlived this would save the next agent's form instead.
+	 */
 	async function flushPendingPersist() {
-		const hadTimer = !!saveTimer;
-		if (saveTimer) {
-			clearTimeout(saveTimer);
+		while (saveTimer || saveInFlight) {
+			if (saveTimer) clearTimeout(saveTimer);
 			saveTimer = null;
-		}
-		if (hadTimer || saveInFlight) {
 			await persistNow();
 		}
 	}
