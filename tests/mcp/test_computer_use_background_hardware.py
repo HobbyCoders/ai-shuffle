@@ -107,6 +107,7 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
     cover = None
     done = threading.Event()
     changes = []
+    borrowed_focus = []
 
     def named(prefix):
         return next((w for w in windows.list_windows(displays) if w.title.startswith(prefix)), None)
@@ -158,14 +159,18 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
         wait(lambda: windows.foreground(front.id))
         time.sleep(.3)
         pointer = mouse.position
-        from app.mcp.computer_use import safety, window_wake
+        from app.mcp.computer_use import activity, safety, window_wake
         original = window_wake._order(os.getpid())
         visible = []
         def watch():
             while not done.wait(.003):
                 if web and full and windows.window_at((win.bounds[0]+80, win.bounds[1]+130)) == win.id:
                     visible.append(time.monotonic())
-                if windows.foreground_window() != front.id or mouse.position != pointer:
+                foreground = windows.foreground_window()
+                if (web and full and foreground == win.id and mouse.position == pointer
+                        and activity.snapshot().get("mode") == "borrowing"):
+                    borrowed_focus.append(time.monotonic())
+                elif foreground != front.id or mouse.position != pointer:
                     changes.append(time.monotonic())
 
         watcher = threading.Thread(target=watch, daemon=True)
@@ -197,6 +202,9 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             assert result["toggle_state"] == "on"
             assert windows.find_window(win.id,displays).bounds == win.bounds
             assert original == window_wake._order(os.getpid())
+            assert windows.foreground_window() == front.id and mouse.position == pointer
+            with capsys.disabled():
+                print("BACKGROUND focus samples", kind, len(borrowed_focus))
         assert result["route"] == "uia"
         wait(lambda: named("QuietTest:Y::N"))
         result = await run("set_value", element_id=control("Edit"), value="hello", view=False)
@@ -214,12 +222,13 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
         assert overlay.status()["available"], overlay.status()
         if web and full:
             visible.clear()
+            borrowed_focus.clear()
             monkeypatch.setattr(safety, "_physical", time.monotonic()+5)
             active = await tools["click_element"]({"element_id":control("CheckBox"), "view":False})
             info = json.loads(active["content"][0]["text"])
             assert active.get("isError") and info["code"] == "NOT_CONFIRMED", info
             wait(lambda: named("QuietTest:N:hello:Y"))
-            assert not visible and not changes
+            assert not visible and not changes and not borrowed_focus
             monkeypatch.setattr(safety, "_physical", 0.)
             shot = await run("screenshot", window_id=win.id)
             assert shot.get("refreshed") and shot["green"] == 0

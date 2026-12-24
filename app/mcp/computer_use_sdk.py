@@ -1233,6 +1233,7 @@ def create_computer_use_server(
             value = _scroll(p)
         if not el:
             _check_saved("ui_tree", {"window_id": win.id})
+            validate()
             el = bg.hit(_uia_backend(), win.id, point, inputs.check,
                         int(value[0] == 2) if value else None)
             if not el:
@@ -1617,7 +1618,7 @@ def create_computer_use_server(
             raise ActionError("INVALID_ARGUMENT", "that window is not on any display")
         return win
 
-    def _validate(win, *, geometry=True, capture=False):
+    def _validate(win, *, geometry=True):
         # Recheck at the dispatch boundary (including on the UIA thread),
         # not just when an element or screenshot id was resolved.
         if not access.is_granted(session_id):
@@ -1626,8 +1627,7 @@ def create_computer_use_server(
             raise ActionError("DESKTOP_LOCKED", "Desktop locked or secure prompt showing.")
         if not windows.is_granted(win, access.info(session_id)["apps"]):
             raise bg.changed()
-        if not capture:
-            _refuse_elevated(win)
+        _refuse_elevated(win)
         if geometry:
             bounds = windows._frame_rect(win.id)
             if not bounds or win.bounds != (bounds[0], bounds[1], bounds[2]-bounds[0], bounds[3]-bounds[1]):
@@ -1639,7 +1639,7 @@ def create_computer_use_server(
     def _capture_window(win, region):
         if isinstance(win, int):
             win = _capturable_window(win)
-        return window_capture.capture(win, region, lambda w: _validate(w, capture=True))
+        return window_capture.capture(win, region, _validate)
 
     last_refresh = None
 
@@ -1650,9 +1650,23 @@ def create_computer_use_server(
         if automatic:
             return bool(last_refresh and last_refresh[:2] == (win.id, win.pid)
                         and monotonic() - last_refresh[2] < 2)
-        if window_wake.refresh(win, inputs, lambda: _validate(win)):
-            last_refresh = (win.id, win.pid, monotonic())
-            return True
+        if loan.active:
+            return False
+
+        def borrow_front():
+            status("borrowing")
+
+        try:
+            _check_saved("focus_window", {"window_id": win.id})
+        except ActionError:
+            return False
+        try:
+            if window_wake.refresh(win, inputs, lambda: _validate(win), borrow=borrow_front):
+                last_refresh = (win.id, win.pid, monotonic())
+                return True
+        finally:
+            if mode == "borrowing":
+                status("working")
         last_refresh = None
         return False
 
@@ -2561,7 +2575,7 @@ def create_computer_use_server(
         return await _run("left_click_drag", args)
     tools.append(left_click_drag)
 
-    @tool("left_mouse_down", "Left mouse_down: coordinate, screenshot_id, text modifiers. Auto-release in 15s.",
+    @tool("left_mouse_down", "Left mouse_down: coordinate, screenshot_id, text modifiers. Pair in a batch.",
           {"type": "object", "properties": {**COORD, **MODS}})
     async def left_mouse_down(args: dict) -> dict:
         return await _run("left_mouse_down", args)
@@ -2582,7 +2596,7 @@ def create_computer_use_server(
 
     for name in ("mouse_down", "mouse_up"):
         tools.append(_held_tool(name, "Press/hold or release button (default left); optional "
-                                "coordinate, screenshot_id and text modifiers. Auto-release after 15s, "
+                                "coordinate, screenshot_id and text modifiers. Pair in one batch. Auto-release on "
                                 "Stop, turn end, errors or release_control. released=false if not held.",
                                 {**COORD, **MODS, "button": {"type": "string",
                                  "enum": ["left", "right", "middle"]}}))

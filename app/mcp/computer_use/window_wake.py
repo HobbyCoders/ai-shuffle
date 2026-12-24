@@ -1,4 +1,4 @@
-"""Briefly uncover a sleeping Chromium surface. No activation, move or topmost.
+"""Briefly uncover a sleeping Chromium surface. Never move or set topmost.
 
 The restore path also runs standalone (stdlib only). A pipe closing without a
 normal completion byte means the host exited while the window could be raised.
@@ -23,6 +23,8 @@ def _api():
     h = w.HWND
     u.GetWindowLongW.argtypes = [h, ctypes.c_int]
     u.GetWindowThreadProcessId.argtypes = [h, ctypes.POINTER(w.DWORD)]
+    u.GetForegroundWindow.restype = h
+    u.SetForegroundWindow.argtypes = [h]
     u.IsWindowVisible.argtypes = [h]
     u.SetWindowPos.argtypes = [h, h, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, w.UINT]
     return u
@@ -47,7 +49,7 @@ def _order(host):
     return order
 
 
-def _restore(host, original, index):
+def _restore(host, original, index, front=None):
     current = _order(host)
     target = original[index]
     if current == original:
@@ -57,10 +59,14 @@ def _restore(host, original, index):
     above = original[index - 1][0]
     if _api().GetWindowLongW(above, -20) & 8:
         return False
-    return bool(_api().SetWindowPos(target[0], above, 0, 0, 0, 0, _FLAGS))
+    if not _api().SetWindowPos(target[0], above, 0, 0, 0, 0, _FLAGS):
+        return False
+    if front == original[0][0] and _api().GetForegroundWindow() == target[0]:
+        _api().SetForegroundWindow(front)
+    return _order(host) == original
 
 
-def refresh(win, inputs, validate, *, duration=.350):
+def refresh(win, inputs, validate, *, duration=.120, borrow=None):
     """A short visibility pulse, not an input retry. Never wait for idle here."""
     from app.mcp.computer_use import background, safety, windows
     from app.mcp.computer_use.window_capture import possibly_stale
@@ -85,25 +91,38 @@ def refresh(win, inputs, validate, *, duration=.350):
     except OSError:
         return False
     try:
-        guard.stdin.write(json.dumps([host, original, index]).encode() + b"\n")
+        front = windows.foreground_window()
+        guard.stdin.write(json.dumps([host, original, index, front if borrow else None]).encode() + b"\n")
         guard.stdin.flush()
         validate()
-        front = windows.foreground_window()
         if _order(host) != original or safety._physical != stamp or guard.poll() is not None:
             return False
         inputs.check()
         try:
-            if not _api().SetWindowPos(win.id, 0, 0, 0, 0, 0, _FLAGS):
-                return False
+            _api().SetWindowPos(win.id, 0, 0, 0, 0, 0, _FLAGS)
+            expected = front
+            if possibly_stale(win):
+                # Windows can silently place HWND_TOP behind the foreground
+                # window. Borrow foreground only, never move the pointer.
+                if not borrow or front != original[0][0] or _order(host) != original:
+                    return False
+                validate()
+                if safety._physical != stamp or not safety.hooks_ready() or windows.foreground_window() != front:
+                    return False
+                borrow()
+                inputs.check()
+                if safety._physical != stamp or not windows.foreground(win.id):
+                    return False
+                expected = win.id
             end = time.monotonic() + duration
             while time.monotonic() < end:
-                if safety._physical != stamp or not safety.hooks_ready() or windows.foreground_window() != front:
+                if safety._physical != stamp or not safety.hooks_ready() or windows.foreground_window() != expected:
                     return False
                 inputs.sleep(.005)
             visible = not possibly_stale(win)
         finally:
-            restored = _restore(host, original, index)
-        return visible and restored
+            restored = _restore(host, original, index, front if borrow else None)
+        return visible and restored and windows.foreground_window() == front
     finally:
         try:
             guard.stdin.write(b"done")

@@ -92,5 +92,8 @@ def possibly_stale(win):
     if not chromium(windows.class_name(win.id)):
         return False
     x, y, width, height = win.bounds
-    return not any(windows.window_at((x + width * i // 4, y + height * j // 4)) == win.id
-                   for i in (1, 2, 3) for j in (1, 2, 3))
+    def probes(size):
+        return (size // 2, size // 4, 3 * size // 4, 0, size - 1)
+
+    return not any(windows.window_at((x + i, y + j)) == win.id
+                   for i in probes(width) for j in probes(height))

@@ -40,7 +40,7 @@ def desktop(monkeypatch):
     from PIL import Image
 
     from app.mcp.computer_use import window_wake
-    monkeypatch.setattr(window_wake, "refresh", lambda *args: False)
+    monkeypatch.setattr(window_wake, "refresh", lambda *args, **kwargs: False)
     monkeypatch.setattr(safety, "start_idle_watch", lambda: True)
     monkeypatch.setattr(safety, "hooks_ready", lambda: True)
     monkeypatch.setattr(safety, "_physical", 0)
