@@ -1,7 +1,11 @@
 <script lang="ts">
 	import '$lib/components/ui/surfaces.css';
- import { tick, untrack } from 'svelte';
- import { Search, ArrowUpRight, SlidersHorizontal } from 'lucide-svelte';
+ import '$lib/components/ui/phone-sheet.css';
+ import { onDestroy, tick, untrack } from 'svelte';
+ import {
+  Search, ArrowUpRight, SlidersHorizontal, BarChart3, BookOpen, Bot, Cable, CalendarClock, CircleX, Files, Folder,
+  GitPullRequest, Import, Megaphone, Notebook, Puzzle, Settings, SquarePen, SquareTerminal, Tag, Webhook
+ } from 'lucide-svelte';
  import type { Session } from '$lib/api/client';
  import type { ViewType } from '$lib/stores/layout.svelte';
  import { createSearchSources, searchPages, terminalPage, matches, mergeSameTargets, settingsResults, type SearchGroup, type SearchItem, type SettingsQuery } from '$lib/api/search';
@@ -9,12 +13,20 @@
  import { terminals } from '$lib/stores/terminals.svelte';
  import { terminalAccess } from '$lib/terminal/gating';
  import { focusTrap } from '$lib/components/ui/focus-trap';
+ import { platform } from '$lib/stores/platform.svelte';
+ import { needsYou } from '$lib/stores/needs-you.svelte';
+ import { projects } from '$lib/stores/app-data.svelte';
+ import { activeSession } from '$lib/stores/active-session';
+ import { overlayEntry } from '$lib/navigation/app-history.svelte';
+ import { chatPlace, chatTitle, recentChats, splitWaiting } from '$lib/components/layout/recent-chats';
 
  interface Props {
   visible: boolean;
   sessions: Session[];
   currentProjectId?: string;
   onClose: () => void;
+  /** A result was picked (not a cancel): whatever search was opened over can close. */
+  onPicked?: () => void;
   onSelectSession: (session: Session) => void;
   onSelectAgent: (id: string) => void;
   onOpenFeature?: (view: ViewType, itemId?: string) => void;
@@ -27,7 +39,7 @@
   /** Open "Message all active chats". */
   onMessageAllActive?: () => void;
  }
- let { visible, currentProjectId, onClose, onSelectSession, onSelectAgent, onOpenFeature,
+ let { visible, currentProjectId, onClose, onPicked, onSelectSession, onSelectAgent, onOpenFeature,
   onNewChat, onOpenSettings, onOpenSetting, onImportSession, onManageTags, onMessageAllActive }: Props = $props();
  let query = $state('');
  let selectedIndex = $state(0);
@@ -43,12 +55,57 @@
  let settingsIndex = $state.raw<SettingsSearchItem[]>([]);
  let settingsQuery = $state.raw<SettingsQuery | null>(null);
  const trimmed = $derived(query.trim());
+
+ // The phone app's search is a screen of its own: chats first, no keyboard
+ // hints, and Android Back closes it onto the drawer it was opened from.
+ const phone = $derived(platform.isMobile);
+ const RECENT_CHATS = 5;
+ const TITLE_MATCHES = 8;
+ let openedAt = $state(0);
+ /** Only for how much of the placeholder fits. */
+ let windowWidth = $state(390);
+ /** The chat search answered (or failed) for this text. Until then the phone
+  *  shows chats alone, so no row below them moves when the rest arrives. */
+ let chatsAnswered = $state(false);
+ const entry = untrack(() => platform.isMobile) ? overlayEntry('spotlight', () => { if (visible) onClose(); }) : null;
+ $effect(() => {
+  if (visible) entry?.opened();
+  else entry?.dismissed();
+ });
+ onDestroy(() => { if (visible) entry?.dismissed(); entry?.release(); });
+
+ const chatItem = (session: Session): SearchItem => ({ id: session.id, label: chatTitle(session), session });
+ const phoneStart = $derived.by<SearchGroup[]>(() => {
+  if (!phone || !visible || trimmed) return [];
+  const { waiting, rest } = splitWaiting($recentChats, needsYou.ids, $activeSession.sessionId);
+  return [
+   { id: 'needs', label: 'Needs you', items: waiting.map(chatItem) },
+   { id: 'recent', label: 'Recent chats', items: rest.slice(0, RECENT_CHATS).map(chatItem) }
+  ];
+ });
+ /** Title matches from the list already here, then what the search found. */
+ const phoneChats = $derived.by<SearchGroup[]>(() => {
+  if (!phone || !trimmed) return [];
+  const found = results.find(group => group.id === 'sessions');
+  const local = $recentChats.map(chatItem).filter(item => matches({ id: '', label: item.label }, trimmed)).slice(0, TITLE_MATCHES);
+  const answered = new Map(found?.items.map(item => [item.id, item]));
+  const listed = new Set(local.map(item => item.id));
+  return [{ id: 'sessions', label: 'Chats', ...found,
+   items: [...local.map(item => ({ ...item, description: answered.get(item.id)?.description })), ...(found?.items ?? []).filter(item => !listed.has(item.id))] }];
+ });
+ const VIEW_ICONS: Partial<Record<ViewType, typeof Search>> = {
+  profile: Bot, mcp: Cable, plugins: Puzzle, hooks: Webhook, automations: CalendarClock, notes: Notebook, docs: BookOpen,
+  project: Folder, 'file-browser': Files, prs: GitPullRequest, stats: BarChart3, terminal: SquareTerminal, settings: Settings
+ };
+ const ACTION_ICONS: Record<string, typeof Search> = { new: SquarePen, settings: Settings, 'message-all': Megaphone, import: Import, tags: Tag };
+ const iconOf = (group: SearchGroup, item: SearchItem) =>
+  (group.id === 'actions' ? ACTION_ICONS[item.id] : item.view && VIEW_ICONS[item.view]) ?? SlidersHorizontal;
  const actions = $derived<SearchItem[]>([
-  { id: 'new', label: 'New conversation', action: onNewChat },
+  { id: 'new', label: phone ? 'New chat' : 'New conversation', action: onNewChat },
   { id: 'settings', label: 'Open settings', action: onOpenSettings },
   ...(onMessageAllActive ? [{ id: 'message-all', label: 'Message all active chats', action: onMessageAllActive }] : []),
-  ...(onImportSession ? [{ id: 'import', label: 'Import session', action: onImportSession }] : []),
-  ...(onManageTags ? [{ id: 'tags', label: 'Manage session tags', action: onManageTags }] : [])
+  ...(onImportSession ? [{ id: 'import', label: phone ? 'Import chat' : 'Import session', action: onImportSession }] : []),
+  ...(onManageTags ? [{ id: 'tags', label: phone ? 'Manage chat tags' : 'Manage session tags', action: onManageTags }] : [])
  ]);
  // The worker's terminal probe is the only gate for the Terminal page.
  const pages = $derived(terminalAccess(terminals.capability).kind === 'ready' ? [...searchPages, terminalPage] : searchPages);
@@ -59,10 +116,14 @@
  // A row opening the same place under the same name as one above it (the
  // Hooks page and Settings > Hooks) is shown once, where it first appears.
  const groups = $derived<SearchGroup[]>(mergeSameTargets([
+  ...phoneStart,
+  ...phoneChats,
+  ...(phone && trimmed && !chatsAnswered ? [] : [
   { id: 'settings', label: 'Settings', items: settingsItems },
   ...(trimmed && onOpenFeature ? [{ id: 'pages', label: 'App pages', items: pages.filter(item => matches(item, trimmed)) }] : []),
   { id: 'actions', label: 'Quick actions', items: actions.filter(item => !trimmed || matches(item, trimmed)) },
-  ...results
+  ...(phone ? results.filter(group => group.id !== 'sessions') : results)
+  ])
  ]).filter(group => group.items.length || group.hasMore));
  const items = $derived(groups.flatMap(group => group.items));
 
@@ -78,7 +139,8 @@
    }).catch(() => { settingsIndex = []; });
   }
   query = '';
-  selectedIndex = 0;
+  openedAt = Date.now();
+  selectedIndex = phone ? -1 : 0;
   tick().then(() => input?.focus());
  });
 
@@ -90,12 +152,22 @@
   let cancelled = false;
   results = [];
   failures = [];
-  selectedIndex = 0;
+  chatsAnswered = false;
+  // Nothing is preselected on a phone: a tap opens a row, not Enter.
+  selectedIndex = phone ? -1 : 0;
   searching = open && !!text;
   if (!open || !text) return;
   const currentSources = sources;
   const timer = setTimeout(async () => {
-   const settled = await Promise.allSettled(currentSources.map(source => source.load(text)));
+   const loads = currentSources.map(source => source.load(text));
+   if (phone) {
+    const chats = currentSources.findIndex(source => source.id === 'sessions');
+    void loads[chats].then(items => {
+     const { id, label, total, hasMore, nextOffset } = currentSources[chats];
+     if (!cancelled) results = [{ id, label, items, total, hasMore, nextOffset }];
+    }, () => {}).finally(() => { if (!cancelled) chatsAnswered = true; });
+   }
+   const settled = await Promise.allSettled(loads);
    if (cancelled) return;
    results = settled.flatMap((result, index) => result.status === 'fulfilled'
     ? [{ id: currentSources[index].id, label: currentSources[index].label, items: result.value, total: currentSources[index].total, hasMore: currentSources[index].hasMore, nextOffset: currentSources[index].nextOffset }] : []);
@@ -127,6 +199,9 @@
  }
 
  function select(item: SearchItem) {
+  // Off the history first, so what the pick opens is stacked on the page below.
+  entry?.dismissed();
+  onPicked?.();
   if (item.session) onSelectSession(item.session);
   else if (item.action) item.action();
   else if (item.view === 'profile' && item.itemId) onSelectAgent(item.itemId);
@@ -141,10 +216,13 @@
    // field (or the dialog) opens the arrow-key selection.
    if (event.target instanceof Element && event.target.closest('button')) return;
    event.preventDefault(); if (items[selectedIndex]) select(items[selectedIndex]);
+   // On the phone Enter puts the keyboard away, to read the results.
+   else if (phone) input?.blur();
   }
   else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
    event.preventDefault();
    if (!items.length) return;
+   if (selectedIndex < 0 && event.key === 'ArrowUp') selectedIndex = 0;
    selectedIndex = (selectedIndex + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
    await tick();
    list?.querySelector(`[data-index="${selectedIndex}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -155,8 +233,50 @@
  }
 </script>
 
-<svelte:window onkeydown={handleKeyDown} />
-{#if visible}
+<svelte:window onkeydown={handleKeyDown} bind:innerWidth={windowWidth} />
+{#if visible && phone}
+ <div class="search-screen ui-surface" role="dialog" aria-modal="true" aria-label="Search everything" tabindex="-1" data-no-drawer-swipe use:focusTrap={{ initial: 'input' }}>
+  <div class="search-bar">
+   <div class="search-field">
+    <Search size={18} strokeWidth={1.8} aria-hidden="true" />
+    <input bind:this={input} bind:value={query} aria-label="Search everything" placeholder={windowWidth < 360 ? 'Search chats, settings…' : 'Search chats, settings, notes…'} enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" />
+    {#if query}
+     <button type="button" class="search-clear" aria-label="Clear search" onclick={() => { query = ''; input?.focus(); }}><CircleX size={18} strokeWidth={1.8} aria-hidden="true" /></button>
+    {/if}
+   </div>
+   <button type="button" class="search-cancel" onclick={onClose}>Cancel</button>
+  </div>
+  <div bind:this={list} class="search-list" aria-busy={searching}>
+   {#each groups as group, groupIndex (group.id)}
+    <section aria-label={group.label}>
+     <h3 class="phone-sheet-label">{group.label}</h3>
+     <div class="phone-sheet-group">
+      {#each group.items as item, index (item.id)}
+       {@const globalIndex = indexOf(groupIndex, index)}
+       {@const Icon = item.session ? null : iconOf(group, item)}
+       <button type="button" data-index={globalIndex} class="phone-sheet-row" class:selected={selectedIndex === globalIndex} onclick={() => select(item)}>
+        {#if Icon}<Icon size={18} strokeWidth={1.8} aria-hidden="true" />{/if}
+        <span class="grow">
+         <span class="search-title">{item.label}</span>
+         {#if item.session}
+          <small class="chat-place">{#if needsYou.ids.includes(item.id)}<span class="chat-waits">Needs you</span>{' · '}{/if}{chatPlace(item.session, $projects, openedAt)}</small>
+         {/if}
+         {#if item.description}<small class="search-snippet">{item.description}</small>{/if}
+        </span>
+       </button>
+      {/each}
+      {#if group.hasMore}
+       <button type="button" class="phone-sheet-row search-more" disabled={loadingMore} onclick={() => moreChats(group)}>{loadingMore ? 'Loading chats…' : 'More chat results'}</button>
+      {/if}
+     </div>
+    </section>
+   {/each}
+   {#if searching}<p role="status" class="search-note">Searching…</p>{/if}
+   {#if trimmed && !searching && !items.length}<p class="search-note">No results found.</p>{/if}
+   {#if failures.length}<p role="status" class="search-note">Could not search: {failures.join(', ')}. Try again.</p>{/if}
+  </div>
+ </div>
+{:else if visible}
  <div class="ui-overlay ui-surface spotlight-overlay" role="dialog" aria-modal="true" aria-label="Search everything" tabindex="-1" use:focusTrap={{ initial: 'input' }}>
   <button class="ui-scrim" onclick={onClose} tabindex="-1" aria-label="Close search"></button>
   <div class="ui-dialog">

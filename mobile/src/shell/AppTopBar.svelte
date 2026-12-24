@@ -56,7 +56,7 @@
 		onSettledOpenSession: () => void;
 		onOpenSession: (sessionId: string) => void;
 		onOpenFeature: (type: ViewType, itemId?: string | null) => void;
-		onOpenSpotlight?: () => void;
+		onOpenSpotlight?: (onPicked?: () => void) => void;
 		hideGlobalStt?: boolean;
 		/** Out: the actual phone drawer, independent of desktop sidebar preferences. */
 		drawerOpen?: boolean;
@@ -417,7 +417,7 @@
 			onOpenSession={drawerGo(onOpenSession)}
 			onOpenFeature={drawerOpenFeature}
 			onBackToChats={drawerGo(backToChats)}
-			onOpenSpotlight={onOpenSpotlight ? drawerGo(onOpenSpotlight) : undefined}
+			onOpenSpotlight={onOpenSpotlight ? () => onOpenSpotlight(dismissDrawer) : undefined}
 		>
 			{#snippet headerAction()}
 				<button class="drawer-close" onclick={dismissDrawer} aria-label="Close menu">

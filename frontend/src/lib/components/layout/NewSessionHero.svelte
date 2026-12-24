@@ -9,6 +9,8 @@
 	 * Agent, worker and project are quiet controls under the composer
 	 * (NewSessionSentence, the `New session` region); ChatInput mounts them.
 	 */
+	import { tick } from 'svelte';
+	import { composerShell } from '$lib/components/chat/composer-shell';
 	import { activeSession } from '$lib/stores/active-session';
 	import { clusterProjects, profiles, profilesLoaded, projects } from '$lib/stores/app-data.svelte';
 	import { layout } from '$lib/stores/layout.svelte';
@@ -19,11 +21,23 @@
 			$clusterProjects.find((p) => p.project_v2_id === $activeSession.projectV2Id)?.name ??
 			null
 	);
+	const { NewChatStart } = composerShell();
+	let title = $state<HTMLHeadingElement>();
+	/** The question now names the picked project: focus there reads it out. */
+	async function focusTitle() {
+		await tick();
+		if (!title) return;
+		title.tabIndex = -1;
+		title.focus({ preventScroll: true });
+	}
 	const noAgents = $derived($profilesLoaded && $profiles.length === 0);
 </script>
 
+{#if NewChatStart}
+	<NewChatStart onProjectPicked={focusTitle} />
+{/if}
 <section class="ns-hero" data-ui-mount={UI_MOUNT.newSessionHero}>
-	<h1 class="ns-title">
+	<h1 class="ns-title" bind:this={title}>
 		{#if projectName}What should we build in <span class="ns-project">{projectName}</span>?{:else}What should we work on?{/if}
 	</h1>
 	{#if noAgents}

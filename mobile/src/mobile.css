@@ -500,6 +500,108 @@ html:root[data-platform='mobile'] .banner-close {
    balanced lines. */
 html:root[data-platform='mobile'] .ns-hero { padding: 0 12px 20px; }
 
+/* mobile/src/shell/NewChatStart.svelte — fills the hero's spare height and asks
+   for none (basis 0), so it never moves the question or the composer. ROW, LABEL
+   and GAP in the component are the heights below. */
+html:root[data-platform='mobile'] .empty-hero-content:has(> .new-chat-start) { flex: 1 0 auto; }
+html:root[data-platform='mobile'] .new-chat-start { position: relative; display: flex; flex: 1 1 0px; flex-direction: column; justify-content: flex-end; gap: 16px; width: 100%; min-height: 0; margin-bottom: 24px; overflow: hidden; }
+html:root[data-platform='mobile'] .ns-title:focus:not(:focus-visible) { outline: none; }
+html:root[data-platform='mobile'] .new-chat-start section { width: 100%; animation: phone-fade-in 200ms ease-out; }
+@keyframes phone-fade-in { from { opacity: 0; } }
+html:root[data-platform='mobile'] .new-chat-start .no-room { position: absolute; visibility: hidden; }
+html:root[data-platform='mobile'] .new-chat-start h2 { height: 28px; margin: 0; font-size: 13px; font-weight: 500; line-height: 20px; color: var(--muted-foreground); }
+html:root[data-platform='mobile'] .start-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+html:root[data-platform='mobile'] .start-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	max-width: 100%;
+	height: 44px;
+	padding: 0 14px;
+	border: 1px solid var(--border);
+	border-radius: calc(var(--radius) * 1.15);
+	background: var(--card);
+	color: var(--foreground);
+	font: inherit;
+	font-size: 15px;
+	-webkit-tap-highlight-color: transparent;
+}
+html:root[data-platform='mobile'] .start-chip > svg { flex: none; color: var(--muted-foreground); }
+html:root[data-platform='mobile'] .start-chip > span, html:root[data-platform='mobile'] .start-title, html:root[data-platform='mobile'] .search-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html:root[data-platform='mobile'] .start-chat {
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	width: 100%;
+	height: 56px;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: var(--foreground);
+	font: inherit;
+	font-size: 15px;
+	line-height: 22px;
+	text-align: left;
+	-webkit-tap-highlight-color: transparent;
+}
+html:root[data-platform='mobile'] .start-chat small { font-size: 13px; line-height: 18px; color: var(--muted-foreground); }
+html:root[data-platform='mobile'] :is(.start-chip, .start-chat):active { background: var(--muted); }
+html:root[data-platform='mobile'] :is(.start-chip, .start-chat):focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+
+/* A chat row's second line, here and in search. The amber is mixed toward the
+   text colour, so the words stay readable on a light page. */
+html:root[data-platform='mobile'] .chat-place { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html:root[data-platform='mobile'] .chat-waits { font-weight: 500; color: color-mix(in oklab, var(--warning) 65%, var(--foreground)); }
+html:root[data-platform='mobile'] .chat-waits::before {
+	content: '';
+	display: inline-block;
+	width: 7px;
+	height: 7px;
+	margin: 0 7px 1px 1px;
+	border-radius: 1.5px;
+	background: var(--warning);
+	rotate: 45deg;
+}
+@media (prefers-reduced-motion: reduce) {
+	html:root[data-platform='mobile'] .new-chat-start section { animation: none; }
+}
+
+/* ── frontend/src/lib/components/SpotlightSearch.svelte ────────────────────── */
+
+/* The phone's search is a screen, as tall as what the keyboard leaves. Its rows
+   are the phone sheets' grouped rows (phone-sheet.css). */
+html:root[data-platform='mobile'] .search-screen {
+	position: fixed;
+	inset: 0 0 auto;
+	z-index: 1000;
+	display: flex;
+	flex-direction: column;
+	height: var(--app-viewport-height, 100dvh);
+	padding-top: env(safe-area-inset-top, 0px);
+	background: var(--background);
+	outline: none;
+	animation: phone-fade-in 160ms ease-out;
+}
+html:root[data-platform='mobile'] .search-bar { display: flex; flex: none; align-items: center; padding: 8px 4px 8px 16px; }
+html:root[data-platform='mobile'] .search-field { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; height: 44px; padding-left: 12px; border: 1px solid var(--field-border); border-radius: calc(var(--radius) * 1.15); background: var(--field-bg); }
+html:root[data-platform='mobile'] .search-field:focus-within { border-color: var(--field-border-focus); }
+html:root[data-platform='mobile'] .search-field > svg { flex: none; color: var(--muted-foreground); }
+html:root[data-platform='mobile'] .search-field input, html:root[data-platform='mobile'] .search-field input:is(:focus, :focus-visible) { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: none; background: transparent; box-shadow: none; color: var(--foreground); font: inherit; font-size: 16px; text-overflow: ellipsis; }
+html:root[data-platform='mobile'] .search-field input::placeholder { color: var(--muted-foreground); }
+html:root[data-platform='mobile'] .search-clear { display: grid; flex: none; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; background: transparent; color: var(--muted-foreground); }
+html:root[data-platform='mobile'] .search-cancel { flex: none; height: 44px; padding: 0 12px; border: 0; border-radius: var(--radius); background: transparent; color: var(--foreground); font: inherit; font-size: 15px; font-weight: 500; }
+html:root[data-platform='mobile'] .search-cancel:active { background: var(--active-overlay); }
+html:root[data-platform='mobile'] .search-list { display: flex; flex: 1; flex-direction: column; gap: 20px; min-height: 0; padding: 8px 16px calc(24px + env(safe-area-inset-bottom, 0px)); overflow: hidden auto; overscroll-behavior: contain; }
+html:root[data-platform='mobile'] .search-list .phone-sheet-row { font-size: 15px; }
+html:root[data-platform='mobile'] .search-list .phone-sheet-row.selected { background: var(--row-selected); }
+html:root[data-platform='mobile'] .search-title { display: block; }
+html:root[data-platform='mobile'] .search-snippet { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; }
+html:root[data-platform='mobile'] .search-more { color: var(--muted-foreground); }
+html:root[data-platform='mobile'] .search-note { margin: 0; padding: 0 8px; font-size: 14px; color: var(--muted-foreground); }
+@media (prefers-reduced-motion: reduce) {
+	html:root[data-platform='mobile'] .search-screen { animation: none; }
+}
+
 /* frontend/src/lib/components/layout/AttachProjectSheet.svelte — a bottom
    sheet with touch-sized rows and the sidebar sheet's grab handle; dragging
    it down (or flicking it) dismisses the sheet. */

@@ -160,14 +160,12 @@ describe('AppTopBar drawer', () => {
 	});
 
 	it('closes the drawer before running each navigation action with its arguments', async () => {
-		const onOpenSpotlight = vi.fn();
-		const { props } = renderBar({ onOpenSpotlight });
+		const { props } = renderBar();
 		const cases: [string, () => void][] = [
 			['Stub new session', () => expect(props.onNewSession).toHaveBeenCalledTimes(1)],
 			['Stub settled session', () => expect(props.onSettledOpenSession).toHaveBeenCalledTimes(1)],
 			['Stub open session', () => expect(props.onOpenSession).toHaveBeenCalledWith('s-2')],
-			['Stub open settings', () => expect(props.onOpenFeature).toHaveBeenCalledWith('settings')],
-			['Stub spotlight', () => expect(onOpenSpotlight).toHaveBeenCalledTimes(1)]
+			['Stub open settings', () => expect(props.onOpenFeature).toHaveBeenCalledWith('settings')]
 		];
 		for (const [label, check] of cases) {
 			await fireEvent.click(menuButton());
@@ -175,6 +173,17 @@ describe('AppTopBar drawer', () => {
 			expect(drawerClosed()).toBe(true);
 			check();
 		}
+	});
+
+	it('stays open under search, and closes once a result is picked', async () => {
+		const onOpenSpotlight = vi.fn();
+		renderBar({ onOpenSpotlight });
+		await fireEvent.click(menuButton());
+		await fireEvent.click(screen.getByRole('button', { name: 'Stub spotlight' }));
+		expect(drawerClosed()).toBe(false);
+		onOpenSpotlight.mock.calls[0][0]();
+		await tick();
+		expect(drawerClosed()).toBe(true);
 	});
 
 	it('closes when a notification opens a session through the shared open-session event', async () => {

@@ -76,7 +76,7 @@
 .phone-sheet-label { margin: 0; padding: 4px 8px 7px; font-size: 13px; font-weight: 500; color: var(--muted-foreground); }
 .phone-sheet-group { overflow: hidden; border: 1px solid var(--border); border-radius: calc(var(--radius) * 1.15); background: var(--card); }
 .phone-sheet-group + :is(.phone-sheet-group, .phone-sheet-label) { margin-top: 16px; }
-.phone-sheet-group > * + * { border-top: 1px solid var(--border); }
+.phone-sheet-group > :not(:first-child) { border-top: 1px solid var(--border); }
 .phone-sheet-row {
 	display: flex;
 	align-items: center;

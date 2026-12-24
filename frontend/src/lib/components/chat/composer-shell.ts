@@ -205,6 +205,13 @@ export interface PromptDockProps {
 	onQuestion: (detail: QuestionResponse) => void;
 }
 
+// ─── New chat ───────────────────────────────────────────────────────────────
+
+export interface NewChatStartProps {
+	/** A project was picked: its chip is gone, so focus needs a new home. */
+	onProjectPicked: () => void;
+}
+
 // ─── Registry ───────────────────────────────────────────────────────────────
 
 export interface ComposerShellHooks {
@@ -226,6 +233,11 @@ export interface ComposerShellHooks {
 	 * `null` (desktop) keeps those.
 	 */
 	PromptDock: Component<PromptDockProps> | null;
+	/**
+	 * What the new-chat screen offers above its question: recent projects and
+	 * chats. `null` (desktop) leaves the question alone.
+	 */
+	NewChatStart: Component<NewChatStartProps> | null;
 }
 
 const DESKTOP_HOOKS: ComposerShellHooks = {
@@ -233,7 +245,8 @@ const DESKTOP_HOOKS: ComposerShellHooks = {
 	reconcileExpanded: (currentExpanded) => currentExpanded,
 	shouldBlockToolbarPointer: () => false,
 	ControlsSheet: null,
-	PromptDock: null
+	PromptDock: null,
+	NewChatStart: null
 };
 
 let hooks: ComposerShellHooks = DESKTOP_HOOKS;

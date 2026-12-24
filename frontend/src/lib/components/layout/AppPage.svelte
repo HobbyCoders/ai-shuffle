@@ -25,6 +25,7 @@
 	import { memoryHealth } from '$lib/stores/memory-health.svelte';
 	import { ownerAgent } from '$lib/stores/agent.svelte';
 	import { needsYou } from '$lib/stores/needs-you.svelte';
+	import { platform } from '$lib/stores/platform.svelte';
 	import { agentActions } from '$lib/stores/agentActions.svelte';
 	import { activeSession, backgroundPermissions } from '$lib/stores/active-session';
 	import { observeSessionRows, proseQuestionDismissals, proseQuestionSessions } from '$lib/stores/session/prose-questions';
@@ -84,6 +85,8 @@
 	let showImportModal = $state(false);
 	let showTagManager = $state(false);
 	let showSpotlight = $state(false);
+	/** Closes what search was opened from (the phone's drawer) once a result is picked. */
+	let onSpotlightPicked: (() => void) | undefined;
 
 	// Tag state
 	let allTags: Tag[] = $state([]);
@@ -554,7 +557,9 @@
 	// ============================================
 	function handleSpotlightSelectSession(session: { id: string }) {
 		navigationClaimed = true;
-		handleOpenSession(session.id);
+		// The phone's Back returns to the chat search was opened over.
+		if (platform.isMobile) openSessionFromList(session.id);
+		else handleOpenSession(session.id);
 		showSpotlight = false;
 	}
 
@@ -689,7 +694,7 @@
 		onSettledOpenSession: handleNewSession,
 		onOpenSession: handlePickSession,
 		onOpenFeature: handleOpenFeature,
-		onOpenSpotlight: () => { showSpotlight = true; }
+		onOpenSpotlight: (onPicked) => { onSpotlightPicked = onPicked; showSpotlight = true; }
 	})}
 
 	<!-- ========================================== -->
@@ -702,6 +707,7 @@
 		sessions={$sessions}
 		currentProjectId={$activeSession?.project}
 		onClose={() => showSpotlight = false}
+		onPicked={() => onSpotlightPicked?.()}
 		onSelectSession={handleSpotlightSelectSession}
 		onSelectAgent={handleSpotlightSelectAgent}
 		onOpenFeature={handleOpenFeature}
