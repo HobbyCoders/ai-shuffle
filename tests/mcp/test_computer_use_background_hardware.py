@@ -195,7 +195,10 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
         if web and full:
             with capsys.disabled():
                 print("BACKGROUND wake", kind, "visible ms", round(1000*(visible[-1]-visible[0])) if visible else 0,
-                      "fresh pixels", result.get("green"), result.get("refreshed"))
+                      "fresh pixels", result.get("green"), result.get("refreshed"),
+                      "order", original == window_wake._order(os.getpid()),
+                      "foreground", windows.foreground_window() == front.id,
+                      "samples", len(borrowed_focus), len(changes))
             assert result["refreshed"] and result["green"] > 10000
             shot = result["view"]
             assert shot["refreshed"] and not shot.get("possibly_stale")

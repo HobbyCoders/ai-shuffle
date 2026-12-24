@@ -52,17 +52,28 @@ def _order(host):
 def _restore(host, original, index, front=None):
     current = _order(host)
     target = original[index]
+    raised = [target, *original[:index], *original[index+1:]]
+    if current not in (original, raised):
+        return False  # user reordered windows, cover closed or handle reused
+    if front == original[0][0] and _api().GetForegroundWindow() == target[0]:
+        # Foreground change and restacking on another thread are asynchronous.
+        # Hand back activation *before* setting the final stack position.
+        _api().SetForegroundWindow(front)
+        deadline = time.monotonic() + .15
+        while _api().GetForegroundWindow() == target[0] and time.monotonic() < deadline:
+            time.sleep(.005)
+        if _api().GetForegroundWindow() != front:
+            return False
+        current = _order(host)
+        if current not in (original, raised, [original[0], target, *raised[2:]]):
+            return False
     if current == original:
         return True
-    if current != [target, *original[:index], *original[index+1:]]:
-        return False  # user reordered windows, cover closed or handle reused
     above = original[index - 1][0]
     if _api().GetWindowLongW(above, -20) & 8:
         return False
     if not _api().SetWindowPos(target[0], above, 0, 0, 0, 0, _FLAGS):
         return False
-    if front == original[0][0] and _api().GetForegroundWindow() == target[0]:
-        _api().SetForegroundWindow(front)
     return _order(host) == original
 
 
@@ -111,8 +122,14 @@ def refresh(win, inputs, validate, *, duration=.120, borrow=None):
                     return False
                 borrow()
                 inputs.check()
-                if safety._physical != stamp or not windows.foreground(win.id):
+                if safety._physical != stamp:
                     return False
+                windows.foreground(win.id)
+                deadline = time.monotonic() + .15
+                while windows.foreground_window() == front and time.monotonic() < deadline:
+                    if safety._physical != stamp or not safety.hooks_ready():
+                        return False
+                    inputs.sleep(.005)
                 expected = win.id
             end = time.monotonic() + duration
             while time.monotonic() < end:

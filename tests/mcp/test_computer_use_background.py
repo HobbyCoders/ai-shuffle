@@ -258,7 +258,7 @@ async def test_typed_promotion_switches_pill_and_input_only_for_approved_turn(de
     finally:
         talk_control.unbind(token)
 
-@pytest.mark.parametrize("event", ["idle", "busy", "stop", "physical", "closed", "reordered"])
+@pytest.mark.parametrize("event", ["idle", "busy", "stop", "physical", "closed", "reordered", "borrow"])
 def test_browser_wake_guard(monkeypatch, event):
     import io
     from unittest.mock import Mock
@@ -267,9 +267,18 @@ def test_browser_wake_guard(monkeypatch, event):
     order = [[202, 2], [101, 1], [303, 3]]
     before = [*order]
     placements = []
+    focus = [202]
+    def activate(hwnd):
+        focus.append(hwnd)
+        if hwnd == 101:
+            order.insert(0, order.pop(1))
+        return True
+
     def position(hwnd, after, x, y, w, h, flags):
         assert hwnd == 101 and flags == 0x213 and (x, y, w, h) == (0, 0, 0, 0)
         placements.append(after)
+        if event == "borrow" and not after:
+            return True  # z-order request silently ignored
         order.remove([101,1])
         order.insert(0 if not after else 1, [101,1])
         return True
@@ -286,21 +295,25 @@ def test_browser_wake_guard(monkeypatch, event):
 
     monkeypatch.setattr(safety, "_physical", safety.time.monotonic() if event == "busy" else 0)
     monkeypatch.setattr(safety, "hooks_ready", lambda: True)
-    monkeypatch.setattr(windows, "foreground_window", lambda: 202)
+    monkeypatch.setattr(windows, "foreground_window", lambda: focus[-1])
+    monkeypatch.setattr(windows, "foreground", activate)
     monkeypatch.setattr(window_capture, "possibly_stale", lambda win: order[0][0] != win.id)
     monkeypatch.setattr(wake, "_order", lambda host: list(order))
-    monkeypatch.setattr(wake, "_api", lambda: SimpleNamespace(SetWindowPos=position, GetWindowLongW=lambda *args: 0))
+    monkeypatch.setattr(wake, "_api", lambda: SimpleNamespace(
+        SetWindowPos=position, GetWindowLongW=lambda *args: 0,
+        GetForegroundWindow=lambda: focus[-1], SetForegroundWindow=activate))
     process = Mock(stdin=io.BytesIO(), poll=lambda: None)
     monkeypatch.setattr(wake, "subprocess", SimpleNamespace(PIPE=-1, DEVNULL=-3, CREATE_NO_WINDOW=0,
                                                         Popen=Mock(return_value=process)))
     def invoke():
         return wake.refresh(SimpleNamespace(id=101,pid=1), SimpleNamespace(check=Mock(),sleep=interrupt),
-                            Mock(), duration=.002)
+                            Mock(), duration=.002, borrow=Mock())
     if event == "stop":
         with pytest.raises(abort.Aborted):
             invoke()
     else:
-        assert invoke() is (event == "idle")
+        assert invoke() is (event in ("idle", "borrow"))
+    assert focus == ([202, 101, 202] if event == "borrow" else [202])
     if event == "busy":
         assert placements == []
         wake.subprocess.Popen.assert_not_called()

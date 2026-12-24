@@ -1207,10 +1207,12 @@ def create_computer_use_server(
             except (ValueError, OSError):
                 confirmed = False
         inputs.check()
-        if not confirmed and not inputs.held:
+        stale_browser = bool(win and not refreshed and window_capture.possibly_stale(win))
+        if (not confirmed or stale_browser) and not inputs.held:
             raise ActionError("NOT_CONFIRMED", "Action sent but not confirmed. Do not repeat. "
                               "Take a screenshot when the user pauses.",
-                              outcome="unknown", route=route, action=action)
+                              outcome="unknown", route=route, action=action,
+                              **({"possibly_stale": True} if stale_browser else {}))
         return [_text_item({**out, "route": route})]
 
     def _scroll(p):
