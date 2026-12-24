@@ -2,6 +2,7 @@
 
     python -m scripts.devloop up [--workers 1|2] [--host 0.0.0.0 --browser-host IP] [--ttl-seconds N]
                                  [--no-vite] [--seed default|none] [--status PATH] [--ci]
+                                 [--durable-db]
                                  [--claude-cli fake|none] [--voice-engine gpt-live|gpt-live-1.2|grok]
                                  [--fake-voice-host 127.0.0.1|0.0.0.0]
     python -m scripts.devloop status [--status PATH] [--wait SECONDS]
@@ -687,9 +688,11 @@ def up(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             database = runtime.Database(
                 SimpleNamespace(effective_data_dir=Path(env["DATA_DIR"])),
                 port=free_port(exclude=(port, protected, int(env["PORT"]), vite_port or 0)), disposable=True,
+                durable=args.durable_db,
             )
             instance = Instance(args, directory, env, fake, vite_port, gate)
             instance.data["pause"] = {"enabled": not args.no_pause, "idle_seconds": 300}
+            instance.data["durable_db"] = args.durable_db
             instance.database, instance.stopped = database, stopped
             instance.data["guardian"] = guardian
             instance.data["claude_cli"] = claude_cli or {"mode": "none"}
@@ -892,6 +895,10 @@ def main(argv: list[str] | None = None) -> int:
                        help="Serve the stamped frontend build instead of Vite dev")
     start.add_argument("--no-pause", action="store_true",
                        help="Keep app, Vite and PostgreSQL running while idle (CI and --workers 2 always do)")
+    start.add_argument("--durable-db", action="store_true",
+                       help="Keep PostgreSQL's disk flushes on, for performance work that times "
+                            "writes. Off by default: the data is thrown away, and starting is "
+                            "several times faster")
     start.add_argument("--transcript-producer", action="store_true",
                        help="Opt into dark transcript production in this disposable instance only")
     start.add_argument("--browser-cdp-port", type=int,

@@ -23,6 +23,18 @@ CI (`--ci`, including `scripts/devloop/ci.py`) and
 `--workers 2` **never pause**, regardless of this flag: paired workers need
 continuous presence and sync, and CI needs stable journey timing.
 
+The throwaway PostgreSQL **does not wait for the disk**: `initdb --no-sync`, and
+`fsync`, `synchronous_commit` and `full_page_writes` off. Creating the schema
+otherwise takes most of the start on a slow disk. The data survives a pause and
+wake, and an app restart, because PostgreSQL still stops cleanly. A PostgreSQL
+crash can lose the last commits, and a machine crash can corrupt the data, so use
+`--durable-db` for a crash test too. Writes also look faster than on a real
+worker: **add `--durable-db` to `up` when you time writes, commits or startup**
+(works with `--workers 2` and `--ci`; `status` shows it as `durable_db`). Branch
+previews (`python -m app.preview_run`) are fast too. `scripts.perf.sync_bench` and
+the startup rig keep the flushes by themselves. Installed and production
+databases always keep PostgreSQL's durable defaults.
+
 Disposable previews, dev loops (both workers), profiling copies and private test
 clusters use `dynamic_shared_memory_type=mmap`, including during `initdb` and
 retained-data wakeups. The separate desktop source-preview launcher also opts in
@@ -134,6 +146,7 @@ inside a private directory:
 | --- | --- |
 | `state` | `starting`, `pairing` (two workers), `ready`, `restarting`, `pausing`, `paused`, `waking`, `pause-failed`, `app-exited` or `stopping` |
 | `pause` | Whether automatic pausing is enabled and its idle deadline in seconds |
+| `durable_db` | Whether `--durable-db` kept PostgreSQL's disk flushes on |
 | `pid`, `pid_identity` | The launcher and its start time (a reused pid is not the launcher) |
 | `mode` | `dev`, or `ci` for `--ci` |
 | `access_link`, `urls.ui` | The link to open; the UI (Vite, or the stamped build) origin |
@@ -272,7 +285,7 @@ keeps the original single-worker behavior.
 
 ## Performance fixture (`--seed long`)
 
-Use `python -m scripts.devloop up --seed long --no-vite` for repeatable
+Use `python -m scripts.devloop up --seed long --no-vite --durable-db` for repeatable
 performance measurements: a 1,480-turn / 104,630-event rich long transcript and
 two small switch targets instead of the default projects/calls fixture.
 The display-only provider makes no model requests. Status includes session ids,
