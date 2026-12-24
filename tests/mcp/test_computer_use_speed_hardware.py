@@ -20,7 +20,7 @@ def _selected():
 
 
 @pytest.mark.skipif(not _selected(), reason="requires explicit selection on a disposable Windows runner")
-@pytest.mark.parametrize("method", ["start_menu", "apps_folder"])
+@pytest.mark.parametrize("method", ["start_menu", "apps_folder", "batch"])
 async def test_notepad_speed_and_delivery(monkeypatch, capsys, method, caplog):
     import logging
     from app.mcp import computer_use_sdk as sdk
@@ -75,27 +75,42 @@ async def test_notepad_speed_and_delivery(monkeypatch, capsys, method, caplog):
             assert not windows.start_search_focused()
             monkeypatch.setattr(windows, "launch_app", lambda *args: False)
         start = time.perf_counter()
-        first, = await run("open_application", app="Notepad", view=False)
+        if method == "batch":
+            first, typed, view = await run("computer_batch", actions=[
+                {"action": "open_application", "app": "Notepad"},
+                {"action": "type", "text": "hello"}])
+            assert first["method"] == "apps_folder" and typed["method"] == "unicode"
+        else:
+            first, = await run("open_application", app="Notepad", view=False)
+            assert first["method"] == method, first
         report(method + " returned via " + first["method"], start)
         for _ in range(100):
             win = notepad()
-            if win and win.bounds:
+            if win and win.bounds and win.foreground:
                 break
             time.sleep(.05)
-        assert win and win.bounds, [w.process for w in windows.list_windows(scaling.enumerate_displays())]
-        report(method + " visible", start)
-        # Windows may keep the previous foreground owner on shell launch.
-        # Use the real focus tool and verify the HWND before typing.
-        start = time.perf_counter()
-        _, view = await run("focus_window", window_id=win.id)
+        assert win and win.bounds and win.foreground, win
         assert windows.foreground_window() == win.id
+        report(method + " visible and focused", start)
         if method == "start_menu":
-            assert first["method"] == method
             return
-        assert view.get("settled") and view["window_id"] == win.id, view
-        report("focus and quiet view", start)
         edit = user.FindWindowExW(win.id, 0, "Edit", None)
         assert edit, "Expected classic Notepad on Windows Server"
+        if method == "batch":
+            buf = ctypes.create_unicode_buffer(100)
+            user.SendMessageW(edit, 13, len(buf), buf)
+            assert buf.value == "hello"
+            assert view["window_id"] == win.id
+            return
+        start = time.perf_counter()
+        _, view = await run("focus_window", window_id=win.id)
+        assert view["changed"] is view["settled"] is False, view
+        report("no visible reaction", start)
+        start = time.perf_counter()
+        op = "restore" if win.state == "maximized" else "maximize"
+        _, view = await run("window_control", window_id=win.id, operation=op)
+        assert view["changed"] and view["settled"] and view["window_id"] == win.id, view
+        report("window change and quiet view", start)
         for paced in (True, False):
             text = "Az9!+x:B_%" * 200
             start = time.perf_counter()

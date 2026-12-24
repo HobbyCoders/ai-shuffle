@@ -333,26 +333,31 @@ def foreground_display(displays: list["DisplayInfo"]) -> "DisplayInfo | None":
         return None
 
 
-def settle(sample, sleep, clock=time.monotonic) -> bool:
-    """Wait for ~100 ms of quiet. Ignore up to 1% of a thumbnail (e.g.
-    caret/spinner). A slow capture counts against the one-second budget.
+def settle(sample, sleep, reference, clock=time.monotonic, *, geometry_changed=False) -> tuple[bool, bool]:
+    """Return (visible reaction, quiet). Give a delayed repaint twelve 50 ms
+    intervals to start, reserving 400 ms for motion within a one-second cap.
+    Ignore tiny changes such as the caret or a spinner throughout.
     """
     started = quiet = clock()
-    previous = sample()
-    for _ in range(21):
-        remaining = 1.0 - (clock() - started)
-        if remaining <= 0:
-            return False
-        sleep(min(.05, remaining))
+    previous = None if geometry_changed else reference
+    changed = geometry_changed
+    for _ in range(22):
         current = sample()
         now = clock()
-        if now - started > 1.0:
-            return False
-        if sum(a != b for a, b in zip(previous, current)) > len(current) // 100:
+        elapsed = now - started
+        if elapsed > 1.0:
+            break
+        if previous is None:
+            previous = current
+        elif sum(a != b for a, b in zip(previous, current)) > len(current) // 100:
+            changed = True
             quiet, previous = now, current
-        elif now - quiet >= .099:
-            return True
-    return False
+        elif changed and now - quiet >= .099:
+            return True, True
+        if elapsed >= (1.0 if changed else .6):
+            break
+        sleep(min(.05, 1.0 - elapsed))
+    return changed, False
 
 
 def window_crop(display: "DisplayInfo",
@@ -458,26 +463,44 @@ class DisplayManager:
 
     # ----- capture -----------------------------------------------------------
 
-    def wait_for_view(self, window, check, sleep) -> bool:
-        import mss
-        from PIL import Image
-
+    def _probe_region(self, window):
         geo = self._selected_geometry()
         rect = (geo.left, geo.top, geo.width, geo.height)
         if window is not None:
             rect = window_crop(geo, window.bounds)
             if not rect:
                 raise ValueError("Window is off screen")
-        region = dict(zip(("left", "top", "width", "height"), rect))
+        return dict(zip(("left", "top", "width", "height"), rect))
+
+    @staticmethod
+    def _thumbnail(sct, region):
+        from PIL import Image
+
+        # MSS excludes the cursor by default. The desktop overlay and the
+        # direct call's pointer are excluded by Windows display affinity.
+        raw = sct.grab(region)
+        img = Image.frombuffer("RGBA", (raw.width, raw.height), raw.raw, "raw", "RGBA", 0, 1)
+        return img.resize((96, 54), Image.Resampling.NEAREST).tobytes()
+
+    def reference(self, window):
+        import mss
+        region = self._probe_region(window)
+        with mss.mss() as sct:
+            return region, self._thumbnail(sct, region)
+
+    def wait_for_view(self, window, check, sleep, before):
+        import mss
+        region = self._probe_region(window)
         with mss.mss() as sct:
             def sample():
                 check()
-                raw = sct.grab(region)
-                # Sample before converting to RGB. Never PNG-encode a probe.
-                img = Image.frombuffer("RGBA", (raw.width, raw.height), raw.raw, "raw", "RGBA", 0, 1)
-                return img.resize((96, 54), Image.Resampling.NEAREST).tobytes()
+                return self._thumbnail(sct, region)
 
-            return settle(sample, sleep)
+            # A move, resize or change of observation region is visible even
+            # when the thumbnail itself is identical (e.g. a blank editor).
+            if before is not None and before[0] != region:
+                return settle(sample, sleep, b"", geometry_changed=True)
+            return settle(sample, sleep, before[1] if before else None)
 
     def capture(self, crop: "Optional[tuple[int, int, int, int]]" = None, *,
                 window=None, feed=None, automatic=False) -> tuple[bytes, dict]:

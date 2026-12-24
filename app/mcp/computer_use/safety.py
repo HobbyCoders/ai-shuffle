@@ -213,6 +213,11 @@ class SafeInput:
             self.sent += 1
             return fn(*args)
 
+    def begin_launch(self):
+        """Count dispatch under the stop guard, never block it on the shell."""
+        with self._guard():
+            self.sent += 1
+
     def click(self, button, count=1):
         """Native click-count path, with emergency release if the controller fails."""
         with self._guard():

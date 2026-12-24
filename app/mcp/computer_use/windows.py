@@ -143,15 +143,14 @@ def frame(win: WindowInfo) -> Optional[dict]:
 
 
 def app_granted(name: str, apps: Iterable[str]) -> bool:
-    """Whether ``open_application(name)`` launches an app the session was granted.
+    """Launch names are full display names, not fuzzy window identifiers."""
+    import unicodedata
 
-    Stricter than window matching: the name is typed into Start-menu search,
-    which launches whatever it best matches, so only a name equal to a granted
-    one (ignoring case, punctuation and spacing) may be typed. 'Edge' does not
-    launch under a grant for 'Microsoft Edge'; request the exact name.
-    """
-    want = "".join(_tokens(name))
-    return bool(want) and any("".join(_tokens(app)) == want for app in apps)
+    def canonical(label):
+        return unicodedata.normalize("NFC", (label or "").strip()).casefold()
+
+    want = canonical(name)
+    return bool(want) and any(canonical(app) == want for app in apps)
 
 
 #: The AI Shuffle desktop app's identity for grants. Its source-updated build

@@ -75,7 +75,7 @@ try:
 except Exception:
     _TYPE_DELAY = 0.012
 
-
+_TYPE_CLIPBOARD_THRESHOLD = 40
 
 # Tool names mirror the official server. (list_displays is an extra convenience.)
 _TOOL_NAMES = [
@@ -740,18 +740,38 @@ def create_computer_use_server(
     def _type_text(text: str, *, launching: bool = False, paced: bool = False) -> str:
         if not text:
             return "noop"
+        if (sys.platform != "win32" and not (paced or launching or action_lease)
+                and len(text) >= _TYPE_CLIPBOARD_THRESHOLD and "\n" not in text and "\r" not in text
+                and _grant_info().get("clipboard_write")):
+            inputs.check()
+            try:
+                _check_saved("write_clipboard", {"text": text})
+                _clipboard_write(text)
+            except Exception:
+                logger.debug("Clipboard unavailable; using paced typing", exc_info=True)
+            else:
+                inputs.sleep(0.05)
+                _keyboard_target()
+                _chord([Key.cmd if sys.platform == "darwin" else Key.ctrl], "v")
+                return "clipboard"
         if windows.unicode_available() and not (paced or launching):
             target = windows.foreground_window()
             if not target:
                 raise ActionError("TARGET_CHANGED", "No window has keyboard focus.")
             text = text.replace("\r\n", "\n").replace("\r", "\n")
-            for offset in range(0, len(text), 64):
+            offset = 0
+            while offset < len(text):
                 # SendInput reports enqueue, not delivery. Give the target a
                 # scheduling slice between chunks; never replay a short send.
                 if offset:
                     inputs.sleep(0.016)
                 # Slice characters, not UTF-16 units: never split a surrogate pair.
                 chunk = text[offset:offset + 64]
+                # Enter and Tab can redirect subsequent input to another target.
+                for i, ch in enumerate(chunk):
+                    if ch in "\n\t":
+                        chunk = chunk[:i + 1]
+                        break
                 inputs.check()
                 _ready("type")
                 _enforce_grant("type", {"text": chunk})
@@ -767,6 +787,7 @@ def create_computer_use_server(
                                       f"after {offset} characters. Check the field before retrying.",
                                       outcome="partial" if sent or offset else "unknown")
                 inputs.check()
+                offset += len(chunk)
             return "unicode"
         target = _keyboard_target() if action_lease is not None and not launching else None
         for ch in text:
@@ -1531,17 +1552,25 @@ def create_computer_use_server(
         def dispatch(launch):
             _ready("open_application")
             _enforce_grant("open_application", {"app": name})
-            inputs.call(launch)
+            inputs.begin_launch()
+            launch()
 
         if windows.launch_app(name, dispatch):
             for _ in range(40):
                 inputs.check()
                 win = _running_window(name)
                 if win and win.bounds:
-                    _pin(win, "open_application")
+                    if not windows.focus(win.id, inputs.sleep, _alt_nudge):
+                        raise ActionError("FOCUS_BLOCKED", "Application opened but Windows kept "
+                                          "another window in front. Do not relaunch.", outcome="partial")
+                    _pin_fresh(win.id, "open_application")
+                    if not pinned["window"] or windows.foreground_window() != win.id:
+                        raise ActionError("TARGET_CHANGED", "Application lost focus after opening.",
+                                          outcome="partial")
                     return {"method": "apps_folder", **_after_change(win.id)}
                 inputs.sleep(0.05)
-            return {"method": "apps_folder", "note": "Still opening. Check list_windows before retrying."}
+            raise ActionError("TARGET_CHANGED", "Application may still be opening. Check list_windows; "
+                              "do not launch it again.", outcome="unknown")
         # No exact, unique entry. Preserve the guarded Start search fallback.
         _chord([], Key.cmd)
         focused = False
@@ -1700,7 +1729,31 @@ def create_computer_use_server(
         return [_text_item({"success": True, "view_missing": True,
                             "note": "Action succeeded. No view available; observe before more input."})]
 
-    def _auto_view(pin, *, acted):
+    def _reference(args):
+        """Only sample where a screenshot is allowed. Never publish a mapping."""
+        from app.api.computer_use import get_computer_use_enabled
+
+        if inputs.held or args.get("view") is False:
+            return None
+        try:
+            if not get_computer_use_enabled():
+                return None
+            pin = pinned["window"]
+            _check_saved("screenshot", {"window_id": pin["id"]} if pin else {})
+            _ready("screenshot")
+            if action_lease is not None:
+                _grant_info()
+            elif not access.is_granted(session_id):
+                return None
+            win = _capturable_window(pin["id"]) if pin else None
+            inputs.check()
+            return mgr.reference(win)
+        except _Aborted:
+            raise
+        except Exception:
+            return None
+
+    def _auto_view(pin, before, *, acted):
         from app.api.computer_use import get_computer_use_enabled
 
         def check():
@@ -1720,12 +1773,12 @@ def create_computer_use_server(
             win = _capturable_window(pin["id"]) if pin else None
             if win and win.display != mgr.selected_index:
                 mgr.select_display(win.display)
-            settled = mgr.wait_for_view(win, check, inputs.sleep)
+            changed, settled = mgr.wait_for_view(win, check, inputs.sleep, before)
             check()
             _check_saved("screenshot", params)
             shot = _execute("screenshot", params, automatic=True)
             info = json.loads(shot[0]["text"])
-            info["settled"] = settled
+            info.update(changed=changed, settled=settled)
             return [_text_item(info), *shot[1:]]
         except _Aborted:
             raise
@@ -1738,7 +1791,7 @@ def create_computer_use_server(
             logger.debug("Automatic desktop view unavailable", exc_info=True)
             return _missing_view()
 
-    def _with_view(content, args, token, lease, *, started=None):
+    def _with_view(content, args, token, lease, before, *, started=None):
         # Also clear a previous request on opt-out or when a hold starts.
         step = current_step_view.get()
         if step:
@@ -1751,7 +1804,7 @@ def create_computer_use_server(
         dispatched = monotonic()
 
         def capture():
-            shot = _auto_view(pin, acted=bool(content))
+            shot = _auto_view(pin, before, acted=bool(content))
             if started is not None and _direct_call(lease):
                 info = json.loads(shot[0]["text"])
                 info.update(after_actions=len(args["actions"]), dispatched_ms=round((dispatched - started) * 1000),
@@ -1784,8 +1837,11 @@ def create_computer_use_server(
         sent_before = inputs.sent
         try:
             def run():
+                if action not in _VIEW_ACTIONS:
+                    return _execute(action, params)
+                before = _reference(params)
                 result = _execute(action, params)
-                return _with_view(result, params, token, lease) if action in _VIEW_ACTIONS else result
+                return _with_view(result, params, token, lease, before)
 
             content = await asyncio.to_thread(_serialized, run, token, lease)
             return {"content": content}
@@ -2413,11 +2469,17 @@ def create_computer_use_server(
             batch_start = inputs.sent
             started = monotonic()
             target = None
+            before = None
+            last_input = next((a for i, a in reversed(steps) if i is None or
+                               (isinstance(a.get("action"), str) and a["action"] in _VIEW_ACTIONS)), None)
+            want_view = _batch_needs_shot(actions) and (direct or last_input is not None)
             for i, a in steps:
                 sent_before = inputs.sent
                 try:
                     if target is not None and windows.foreground_window() != target:
                         raise ActionError("TARGET_CHANGED", "Keyboard focus changed. Observe again.")
+                    if want_view and a is last_input:
+                        before = _reference(args)
                     if i is not None:
                         if a.get("action") in ("screenshot", "ui_tree"):
                             _check_saved(a["action"], a)
@@ -2446,8 +2508,8 @@ def create_computer_use_server(
                                        "completed_actions": done,
                                        "not_run": list(range(next_index, len(actions)))}))
                 return {"content": out, "isError": True}
-            if _batch_needs_shot(actions) and (direct or any(a.get("action") in _VIEW_ACTIONS for a in actions)):
-                out = _with_view(out, args, token, lease, started=started)
+            if want_view:
+                out = _with_view(out, args, token, lease, before, started=started)
             return {"content": out}
 
         sent_before = inputs.sent
@@ -2508,6 +2570,10 @@ def _clipboard_read() -> str:
 
 
 def _clipboard_write(text: str) -> None:
+    if sys.platform == "darwin":
+        subprocess.run(["/usr/bin/pbcopy"], input=text.encode("utf-8"),
+                       timeout=5, check=True, env=scrub_child_env())
+        return
     if sys.platform == "win32":
         subprocess.run(
             ["powershell", "-NoProfile", "-Command",

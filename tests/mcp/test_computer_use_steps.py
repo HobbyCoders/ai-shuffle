@@ -109,27 +109,103 @@ async def test_tree_without_shot_and_forged_lines(desktop):
         assert payload(await t["click_element"]({"element_id": element}))["success"]
 
 
+@pytest.mark.parametrize("repaint, expected_time, state", [
+    (0, .1, (True, True)), (.3, .4, (True, True)), (2, .6, (False, False)),
+])
+def test_settle_delayed_repaint(repaint, expected_time, state):
+    clock = [0.0]
+    def sleep(seconds):
+        clock[0] += seconds
+    def sample():
+        return bytes([int(clock[0] * 100) % 256] * 10 + [int(clock[0] >= repaint)] * 4990)
+    assert scaling.settle(sample, sleep, bytes(5000), lambda: clock[0]) == state
+    assert expected_time - .01 <= clock[0] < expected_time + .06
+
+
 def test_settle_cap_and_stop():
     clock = [0.0]
     def sleep(seconds):
         clock[0] += seconds
     def sample():
         return bytes([int(clock[0] * 100) % 256] * 5000)
-    assert not scaling.settle(sample, sleep, lambda: clock[0])
+    assert scaling.settle(sample, sleep, bytes(5000), lambda: clock[0]) == (True, False)
     assert .9 <= clock[0] <= 1.01
     clock[0] = 0
-    assert scaling.settle(lambda: bytes(5000), sleep, lambda: clock[0])
-    assert .08 <= clock[0] <= .15
     def stop(seconds):
-        raise abort.Aborted()
+        sleep(seconds)
+        if clock[0] >= .3:
+            raise abort.Aborted()
     with pytest.raises(abort.Aborted):
-        scaling.settle(sample, stop)
+        scaling.settle(lambda: bytes(5000), stop, bytes(5000), lambda: clock[0])
 
 
 def test_launch_exact_only():
-    assert windows.unique_app("Paint", [("MS Paint", 1), ("Paint.exe", 2)]) == 2
-    assert windows.unique_app("Paint", [("paint", 1), ("Paint.exe", 2)]) is None
+    assert windows.unique_app("Paint", [("MS Paint", 1), ("Paint.exe", 2)]) is None
+    assert windows.unique_app("Paint", [("paint", 1), ("Paint.exe", 2)]) == 1
+    assert windows.unique_app("Paint", [(" paint ", 1), ("PAINT", 2)]) is None
     assert windows.unique_app("Paint", [("MS Paint", 1)]) is None
+    assert windows.unique_app(" Notepad ", [("Notepad++", 1), ("NOTEPAD", 2)]) == 2
+    assert windows.unique_app("QQ", [("QQ音乐", 1)]) is None
+    assert windows.unique_app("Éditeur", [("E\u0301diteur", 1)]) == 1
+    assert not windows.app_granted("Notepad++", ["Notepad"])
+
+
+@pytest.mark.parametrize("focus", [True, False])
+async def test_launch_then_type_in_batch(desktop, monkeypatch, focus):
+    import threading
+
+    await desktop.tools["request_access"]({"apps": ["Notepad"], "reason": "test"})
+    monkeypatch.setattr(sdk.sys, "platform", "win32")
+    notepad = desktop.windows.pop(0)
+    desktop.native.focus_result = focus
+    responsive = threading.Event()
+
+    def launch():
+        def check_stop_lock():
+            with abort._LOCK:
+                responsive.set()
+        threading.Thread(target=check_stop_lock).start()
+        assert responsive.wait(1)
+        desktop.windows.append(notepad)
+
+    def dispatch(name, send):
+        send(launch)
+        return True
+
+    monkeypatch.setattr(windows, "launch_app", dispatch)
+    result = await desktop.tools["computer_batch"]({"actions": [
+        {"action": "open_application", "app": "Notepad"}, {"action": "type", "text": "x"}]})
+    assert desktop.native.focused == [101]
+    if focus:
+        assert not result.get("isError"), result
+        desktop.keyboard.type.assert_called_once_with("x")
+    else:
+        assert notes(result)[-1]["code"] == "FOCUS_BLOCKED"
+        desktop.keyboard.type.assert_not_called()
+
+
+@pytest.mark.parametrize("end", ["\n", "\t"])
+async def test_type_checks_focus_after_navigation(desktop, monkeypatch, end):
+    sent = []
+    def send(chunk):
+        sent.append(chunk)
+        monkeypatch.setattr(windows, "foreground_window", lambda: 101)
+        return len(chunk.encode("utf-16-le"))
+    monkeypatch.setattr(windows, "unicode_available", lambda: True)
+    monkeypatch.setattr(windows, "send_text", send)
+    response = await desktop.tools["type"]({"text": "abc" + end + "private"})
+    assert sent == ["abc" + end]
+    assert payload(response)["outcome"] == "partial"
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+async def test_long_paste_on_other_platforms(desktop, monkeypatch, platform):
+    await desktop.tools["request_access"]({"apps": ["Notepad"], "reason": "test", "clipboardWrite": True})
+    monkeypatch.setattr(sdk.sys, "platform", platform)
+    result = await desktop.tools["type"]({"text": "hello" * 12})
+    assert payload(result)["method"] == "clipboard"
+    desktop.write.assert_called_once_with("hello" * 12)
+    desktop.keyboard.press.assert_any_call("cmd" if platform == "darwin" else "ctrl")
 
 
 async def test_unicode_and_partial_interruption(desktop, monkeypatch):

@@ -210,7 +210,8 @@ def desktop(monkeypatch):
     # No test using this fixture may inject native input or launch a real app.
     monkeypatch.setattr(windows, "unicode_available", lambda: False)
     monkeypatch.setattr(windows, "launch_app", lambda name, dispatch: False)
-    monkeypatch.setattr(scaling, "settle", lambda *args: True)
+    monkeypatch.setattr(scaling.DisplayManager, "reference", lambda *args: None)
+    monkeypatch.setattr(scaling, "settle", lambda *args: (True, True))
     tools = sdk.create_computer_use_server(enabled=True, permission_mode="bypassPermissions",
                                            session_id="test", virtual_size=(150, 100))
     # The session's first request was approved: these tests drive the actions.
@@ -299,10 +300,10 @@ async def test_clipboard_grants_and_open_application(desktop, monkeypatch):
     assert payload(await desktop.tools["read_clipboard"]({}))["text"] == "clipboard text"
     await desktop.tools["write_clipboard"]({"text": "text"})
     desktop.write.assert_called_with("text")
+    monkeypatch.setattr(sdk.sys, "platform", "win32")
     assert payload(await desktop.tools["type"]({"text": "x" * 50}))["method"] == "paced"
     desktop.write.assert_called_once_with("text")
     monkeypatch.setattr(safety.SafeInput, "sleep", lambda self, seconds: self.check())
-    monkeypatch.setattr(sdk.sys, "platform", "win32")
     # Notepad is open and granted: focus it instead of launching another.
     result = payload(await desktop.tools["open_application"]({"app": "Notepad"}))
     assert result["method"] == "focused_existing_window"
