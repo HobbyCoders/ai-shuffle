@@ -9,18 +9,21 @@
 	 * shows beside the main panel.
 	 *
 	 * One row carries everything the phone used to stack in three:
-	 *   ☰ | page or chat title            | ⌄ | actions (Git) | mic
-	 *     | ● worker · parent             |
-	 * The second line is the "Connected to" worker chip (which also tells the
-	 * Android app to hide its own worker bar), plus the parent chat's link in a
-	 * subagent's chat. Project and branch live in the line under the composer.
-	 * The chevron opens the chat-actions sheet
-	 * (SessionTitleMenu variant="sheet") with the whole title. `actions` is
-	 * MainPanel's header cluster: the compact Git button. The Vault is with the
-	 * composer (its chip in the quick bar).
+	 *   ☰ | page or chat title ⌄ | parent | ◆ 1 | actions (Git) | mic | new chat
+	 *     | ● worker             |
+	 * The second line is the "Connected to" worker (which also tells the Android
+	 * app to hide its own worker bar). In a chat both lines are one button that
+	 * opens the chat-actions sheet (SessionTitleMenu variant="sheet"); on a page
+	 * and on a new chat the worker is a button of its own. A subagent's chat adds
+	 * the link to its parent. Project and branch live in the line under the
+	 * composer. `actions` is MainPanel's header cluster: the compact Git button.
+	 * The Vault is with the composer (its chip in the quick bar).
+	 *
+	 * Chats waiting on the reader show as an amber count on the ☰ and, from
+	 * 360px, a pill that opens the one waiting or, for several, the drawer.
 	 *
 	 * Away for all chats and the notification bell live in that sidebar's header,
-	 * so this bar carries neither. The ☰ names the unread count for screen readers.
+	 * so this bar carries neither. The ☰ shows a dot for unread notifications.
 	 *
 	 * On desktop the sidebar itself replaces this bar's old tab row, and the main
 	 * panel's StudioTopBar carries the breadcrumbs and actions.
@@ -29,7 +32,7 @@
 	import { obscuresTranscript } from '$lib/components/chat/transcript-reading-area';
 	import { overlayEntry } from '$lib/navigation/app-history.svelte';
 	import { DRAWER_ENTRY } from '$lib/navigation/overlay-history.svelte';
-	import { ChevronLeft, Menu, Mic, X } from 'lucide-svelte';
+	import { ChevronLeft, Menu, Mic, SquarePen, X } from 'lucide-svelte';
 	import { phonePanelActions } from '$lib/components/layout/view/ViewPanel.svelte';
 	import { phoneBack } from '$lib/components/settings/shell/BackRow.svelte';
 	import { settingsNav } from '$lib/settings/navigation.svelte';
@@ -39,13 +42,14 @@
 	import type { ViewType } from '$lib/stores/layout.svelte';
 	import { activeSession } from '$lib/stores/active-session';
 	import { unreadCount } from '$lib/stores/notifications';
+	import { needsYouElsewhere } from '$lib/stores/needs-you.svelte';
 	import Sidebar from '$lib/components/layout/Sidebar.svelte';
 	import { broadcastDialog } from '$lib/stores/broadcast-dialog.svelte';
 	import SessionBreadcrumbs from '$lib/components/layout/SessionBreadcrumbs.svelte';
 	import SessionTitleMenu from '$lib/components/layout/SessionTitleMenu.svelte';
 	import ConnectedWorkerBar from './ConnectedWorkerBar.svelte';
 	import { projects } from '$lib/stores/app-data.svelte';
-	import { backToChats } from '$lib/services/session-navigation';
+	import { backToChats, pushNewChatHistory } from '$lib/services/session-navigation';
 	import { chatHeaderTitle, NEW_CHAT_LABEL } from '$lib/components/layout/chat-empty-state';
 	import { whenEscapeUnclaimed } from '$lib/utils/escape-layers';
 	import { canStartDrawerSwipe, completes, dragOffset, lockAxis, type DrawerSwipe } from './drawer-gesture';
@@ -117,7 +121,6 @@
 		!!currentType && !!TITLES[currentType] && TITLES[currentType] === 'Settings'
 			&& settingsNav.stacked && settingsNav.view !== 'index'
 	);
-	const settingsPage = $derived(!!currentType && TITLES[currentType] === 'Settings');
 	const mobileTitle = $derived.by(() => {
 		if (settingsSubPage) return 'Settings';
 		if (currentType === 'session') return chatTitle;
@@ -126,8 +129,45 @@
 		return (currentType && TITLES[currentType]) || 'AI Shuffle';
 	});
 	const projectLabel = $derived(
-		boundChatId ? ($projects.find((p) => p.id === $activeSession.project)?.name || 'Chats') : null
+		$activeSession.project ? ($projects.find((p) => p.id === $activeSession.project)?.name ?? null) : 'No project'
 	);
+
+	/** An unstarted new chat, which offers no New chat of its own. */
+	const emptyNewChat = $derived(currentType === 'session' && !boundChatId && !$activeSession.messages?.length);
+	let workerSheetOpen = $state(false);
+	let workerLabel = $state('');
+	const workerLabelId = $props.id();
+
+	/** New chat over an open one: Android Back returns to it. */
+	function newChat() {
+		if (currentType === 'session') pushNewChatHistory();
+		onNewSession();
+	}
+
+	/** Settling the chat was undone: go back to it, unless the reader moved on. */
+	function returnToChat(sessionId: string) {
+		if (emptyNewChat) onOpenSession(sessionId);
+	}
+
+	// --- Waiting chats ----------------------------------------------------------
+	const waiting = $derived(needsYouElsewhere(boundChatId));
+	const waitingLabel = $derived(waiting.length === 1 ? '1 chat needs you' : `${waiting.length} chats need you`);
+	const menuLabel = $derived.by(() => {
+		const facts = [
+			waiting.length ? waitingLabel : '',
+			$unreadCount > 0 ? `${$unreadCount} unread notifications` : ''
+		].filter(Boolean);
+		return facts.length ? `Open menu (${facts.join(', ')})` : 'Open menu';
+	});
+	async function openWaiting() {
+		if (waiting.length === 1) {
+			onOpenSession(waiting[0]);
+			return;
+		}
+		await openDrawer();
+		// The list keeps its place between openings; Needs you is at its top.
+		drawerRef?.querySelector('[data-group="needs-you"]')?.closest('.list')?.scrollTo({ top: 0 });
+	}
 
 	// --- Navigation drawer ------------------------------------------------------
 	// The drawer mounts on first use and then stays mounted (inert while
@@ -348,29 +388,49 @@
 			class="tb-hamburger"
 			onclick={openDrawer}
 			aria-controls="mobile-nav-drawer"
-			aria-label={$unreadCount > 0 ? `Open menu (${$unreadCount} unread notifications)` : 'Open menu'}
+			aria-label={menuLabel}
 			aria-expanded={drawerOpen}
 		>
 			<Menu size={20} strokeWidth={1.8} />
+			{#if waiting.length}
+				<span class="tb-badge" aria-hidden="true">{waiting.length > 9 ? '9+' : waiting.length}</span>
+			{:else if $unreadCount > 0}
+				<span class="tb-dot" aria-hidden="true"></span>
+			{/if}
 		</button>
 
 	{/if}
 	<div class="tb-context" class:back-context={!!phoneBack.onclick}>
-		<div class="tb-titleline">
-			<span class="tb-title" class:new-chat={currentType === 'session' && mobileTitle === NEW_CHAT_LABEL} class:chat={currentType === 'session'} class:settings-page={settingsPage} title={mobileTitle}>{mobileTitle}</span>
-			{#if boundChatId}
-				<SessionTitleMenu variant="sheet" title={mobileTitle} sessionId={boundChatId} {projectLabel} />
-			{/if}
-		</div>
-		<div class="tb-sub">
-			<ConnectedWorkerBar />
-			{#if boundChatId}
-				<SessionBreadcrumbs title={mobileTitle} sessionId={boundChatId} mobile />
-			{/if}
+		{#if boundChatId}
+			<div class="tb-chat">
+				<SessionTitleMenu
+					variant="sheet"
+					title={mobileTitle}
+					sessionId={boundChatId}
+					{projectLabel}
+					worker={{ label: workerLabel, onOpen: () => (workerSheetOpen = true) }}
+					describedBy={workerLabelId}
+					onLeave={newChat}
+					onReturn={returnToChat}
+				/>
+			</div>
+		{:else}
+			<span class="tb-title" class:new-chat={currentType === 'session'} title={mobileTitle}>{mobileTitle}</span>
+		{/if}
+		<div class="tb-sub" class:plain={!!boundChatId}>
+			<ConnectedWorkerBar plain={!!boundChatId} labelId={workerLabelId} bind:open={workerSheetOpen} bind:label={workerLabel} />
 		</div>
 	</div>
+	{#if boundChatId}
+		<SessionBreadcrumbs title={mobileTitle} sessionId={boundChatId} mobile />
+	{/if}
 
 	<div class="tb-actions">
+		{#if waiting.length}
+			<button class="tb-waiting" onclick={openWaiting} aria-label={waitingLabel}>
+				<span class="pill" aria-hidden="true"><span class="mark"></span>{waiting.length > 9 ? '9+' : waiting.length}</span>
+			</button>
+		{/if}
 		{#if phoneBack.onclick}{@render phoneBack.status?.()}{:else if phonePanelActions.label === mobileTitle}{@render phonePanelActions.content?.()}{/if}
 		{#if phoneBack.onclick}{@render phoneBack.actions?.()}{/if}
 		{@render actions?.()}
@@ -379,6 +439,11 @@
 				onclick={triggerToggle}
 				aria-label={$globalSttState.isRecording ? 'Stop recording' : 'Start voice input'}>
 				<Mic size={18} />
+			</button>
+		{/if}
+		{#if currentType === 'session' && !emptyNewChat}
+			<button class="tb-hamburger" onclick={newChat} aria-label="New chat">
+				<SquarePen size={20} strokeWidth={1.8} />
 			</button>
 		{/if}
 	</div>
@@ -412,7 +477,7 @@
 	>
 		<Sidebar
 			{isAdmin}
-			onNewSession={drawerGo(onNewSession)}
+			onNewSession={drawerGo(newChat)}
 			onSettledOpenSession={drawerGo(onSettledOpenSession)}
 			onOpenSession={drawerGo(onOpenSession)}
 			onOpenFeature={drawerOpenFeature}
@@ -479,66 +544,107 @@
 		flex: none;
 		margin-left: auto;
 	}
+	/* A page with no actions of its own leaves no gap at the bar's edge. */
+	.tb-actions :global(.native-panel-actions:empty) { display: none; }
 	.tb-actions .tb-hamburger { color: var(--muted-foreground); }
 	.tb-actions .tb-hamburger:hover { color: var(--foreground); }
+
+	.tb-badge, .tb-dot {
+		position: absolute;
+		border-radius: 999px;
+		box-shadow: 0 0 0 2px var(--background);
+		pointer-events: none;
+	}
+	.tb-badge {
+		top: 6px;
+		left: 23px;
+		min-width: 16px;
+		height: 16px;
+		box-sizing: border-box;
+		padding: 0 4px;
+		background: var(--warning);
+		color: var(--warning-foreground);
+		font-size: 10.5px;
+		font-weight: 700;
+		line-height: 16px;
+		text-align: center;
+		font-variant-numeric: tabular-nums;
+	}
+	.tb-dot { top: 12px; left: 29px; width: 7px; height: 7px; background: var(--muted-foreground); }
+
+	/* A 28px pill in a 44px target. The count on the ☰ is all a narrower bar has room for. */
+	.tb-waiting {
+		display: none;
+		place-items: center;
+		min-width: 44px;
+		height: 48px;
+		padding: 0 2px;
+		border: 0;
+		background: none;
+		color: var(--foreground);
+		font: inherit;
+		cursor: pointer;
+		-webkit-tap-highlight-color: transparent;
+	}
+	@media (min-width: 360px) { .tb-waiting { display: grid; } }
+	.tb-waiting .pill {
+		display: flex;
+		align-items: center;
+		gap: 7px;
+		height: 28px;
+		padding: 0 10px;
+		border-radius: 999px;
+		background: color-mix(in oklab, var(--warning) 20%, var(--background));
+		font-size: 13px;
+		font-weight: 650;
+		font-variant-numeric: tabular-nums;
+	}
+	.tb-waiting:active .pill { background: color-mix(in oklab, var(--warning) 34%, var(--background)); }
+	/* The rows' own mark (SessionCard). */
+	.tb-waiting .mark { width: 8px; height: 8px; border-radius: 1.5px; background: var(--warning); transform: rotate(45deg); }
 	.recording, .tb-actions .recording { color: var(--destructive); }
 
-	/* Title on line 1; line 2 (worker chip, trail) is laid over the bottom of
-	   the same 56px column so its 44px tap targets can reach the bar's edge. */
+	/* Title on line 1; the worker on line 2, laid over the bottom of the same
+	   56px column. In a chat the title's button is the whole column. */
 	.tb-context {
 		position: relative;
 		flex: 1 1 auto;
 		align-self: stretch;
 		min-width: 0;
-		padding: 8px 2px 0 4px;
 	}
-	/* The chevron belongs to the title: it sits right after the text however long
-	   that is, and keeps a 44px target by reaching past the line's height. */
-	.tb-titleline { display: flex; align-items: center; min-width: 0; height: 21px; }
-	.tb-titleline :global(.chev-trigger) {
-		position: relative;
-		z-index: 1;
-		width: 40px;
-		height: 44px;
-		margin: 0 -10px 0 -6px;
-	}
+	.tb-chat { height: 100%; font-size: 15px; font-weight: 600; line-height: 21px; letter-spacing: -0.018em; }
 	.tb-title {
 		display: block;
-		flex: 0 1 auto;
-		min-width: 0;
-		font-size: 14px;
+		padding: 8px 2px 0 4px;
+		font-size: 17px;
 		line-height: 21px;
 		font-weight: 600;
-		letter-spacing: -0.018em;
+		letter-spacing: -0.02em;
 		color: var(--foreground);
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
-	.tb-title.chat { font-size: 15px; }
 	/* An empty new chat has no name of its own: the title is a label. */
-	.tb-title.new-chat { font-size: 15px; font-weight: 500; }
-	/* A Settings page has no heading of its own: this is the page's top level. */
-	.tb-title.settings-page { font-size: 17px; letter-spacing: -0.02em; }
+	.tb-title.new-chat { font-size: 15px; font-weight: 500; letter-spacing: -0.018em; }
 	.tb-sub {
 		position: absolute;
 		left: 4px;
 		right: 2px;
 		bottom: 0;
-		/* 44px so the chip and the parent link are full tap targets; their text
-		   sits 7px above the bar's bottom edge either way. */
+		/* 44px so the chip is a full tap target; its text sits 7px above the
+		   bar's bottom edge either way. */
 		height: 44px;
 		display: flex;
 		align-items: flex-end;
-		gap: 5px;
 		min-width: 0;
 		color: var(--muted-foreground);
 		font-size: 11.5px;
 		line-height: 16px;
-		/* Only the chip and the parent link take taps; the gaps fall through. */
+		/* Only the chip takes taps; the gap beside it falls through. */
 		pointer-events: none;
 	}
-	.tb-sub > :global(*) { pointer-events: auto; }
+	.tb-sub:not(.plain) > :global(*) { pointer-events: auto; }
 
 	/* Drawer */
 	.drawer-overlay {
@@ -585,8 +691,8 @@
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		width: 40px;
-		height: 40px;
+		width: 44px;
+		height: 44px;
 		flex: none;
 		background: transparent;
 		border: none;

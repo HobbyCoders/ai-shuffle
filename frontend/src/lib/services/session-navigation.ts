@@ -138,6 +138,23 @@ function pushChatHistory(sessionId: string): void {
 }
 
 /**
+ * The phone's New chat over an open chat: one Back step, so Android Back
+ * returns to that chat instead of the place before it. Call it before the new
+ * chat replaces the open one.
+ */
+export function pushNewChatHistory(): void {
+	const from = get(activeSession).sessionId;
+	if (!from) return;
+	leaveOverlays();
+	void appHistory.replace(() => {
+		const base = baseHistoryState() as ChatHistoryState;
+		return base.chatSession === from && !base.newChat ? null : chatEntry(base, from);
+	});
+	void appHistory.push(() => newChatEntry(baseHistoryState() as ChatHistoryState));
+	historyChat = NEW_CHAT;
+}
+
+/**
  * Called by AppPage whenever `page.state` changes: a Back/Forward step onto
  * a chat link's entry opens that chat. Other entries (Settings, the phone
  * drawer) carry the same chat along or none at all, so they open nothing.

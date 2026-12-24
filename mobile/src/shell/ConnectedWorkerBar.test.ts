@@ -81,7 +81,7 @@ describe('ConnectedWorkerBar in the Android app', () => {
 		expect(posted().at(-1)).toEqual({ type: 'app-settings' });
 		expect(posted()).not.toContainEqual({ type: 'workers' });
 		expect(openSettings).not.toHaveBeenCalled();
-		expect(screen.queryByRole('dialog')).toBeNull();
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 	});
 
 	it('keeps older apps connected to a healthy worker able to reach native Settings', async () => {

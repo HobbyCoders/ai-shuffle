@@ -47,7 +47,7 @@ await runJourney({ name: 'settings-memory', browser: async () => ({ context: { s
   if (mobileShell) {
    await page.goto(new URL('/mobile/', status.urls.preview_listener).href);
    expect(new URL(page.url()).pathname === '/mobile/', 'native evidence uses the real phone bundle');
-   await page.getByRole('button', { name: /^Open menu(?: \(\d+ unread notifications\))?$/ }).click();
+   await page.getByRole('button', { name: /^Open menu\b/ }).click();
   } else {
    await gotoApp(page, status);
    if (variant.viewport === 'phone') await showSidebar(page);

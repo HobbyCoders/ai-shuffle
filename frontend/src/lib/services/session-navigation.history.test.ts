@@ -42,7 +42,7 @@ vi.mock('$lib/stores/layout.svelte', () => ({
 }));
 vi.mock('$lib/stores/app-data.svelte', () => ({ appData: { current: { sessions: [] } } }));
 
-import { followChatHistory, openSession, openSessionFromList } from './session-navigation';
+import { followChatHistory, openSession, openSessionFromList, pushNewChatHistory } from './session-navigation';
 import { appHistory, followOverlays, overlayEntry, resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
 
 /** The browser lands on an entry; AppPage replays it through both followers. */
@@ -119,6 +119,24 @@ describe('sidebar chat switches and browser history (#953)', () => {
 		expect(openChat()).toBeNull();
 		land(-1);
 		expect(openChat()).toBe('chat-b');
+	});
+
+	it("the phone's New chat is one Back step over the chat it was pressed in, and a pick from it adds only its own", async () => {
+		openSession('chat-a');
+		pushNewChatHistory();
+		active.store.set({ sessionId: null });
+		await settled();
+		expect(h.stack).toEqual([{ chatSession: 'chat-a' }, { newChat: true }]);
+		openSessionFromList('chat-b');
+		await settled();
+		expect(h.stack).toEqual([{ chatSession: 'chat-a' }, { newChat: true }, { chatSession: 'chat-b' }]);
+
+		land(-1);
+		expect(openChat()).toBeNull();
+		land(-1);
+		expect(openChat()).toBe('chat-a');
+		land(+1);
+		expect(openChat()).toBeNull();
 	});
 
 	it('a pick from the New chat Back returned to takes the place of the chat after it', async () => {

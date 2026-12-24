@@ -536,6 +536,9 @@ html:root[data-platform='mobile'] .banner-close {
 	min-width: 44px;
 	min-height: 44px;
 }
+/* One action and the X stay beside the text down to 320px. */
+html:root[data-platform='mobile'] .banner:not(:has(.banner-action.secondary)) .banner-body { flex-basis: 96px; }
+html:root[data-platform='mobile'] .banner:not(:has(.banner-action.secondary, .banner-title)) { align-items: center; }
 
 /* ── The new-session screen: a question over the composer ─────────── */
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { ChevronRight } from 'lucide-svelte';
+	import { ChevronRight, CornerLeftUp } from 'lucide-svelte';
 	import { api, isRouteMissing } from '$lib/api/client';
 	import type { Session } from '$lib/api/sessions';
 	import { openSessionLink, sessionHref } from '$lib/services/session-navigation';
@@ -71,18 +71,17 @@
 </script>
 
 <!--
-	`mobile` is the phone bar's second line, after the worker: only the link up to
-	a subagent's parent chat. The bar draws the chat title on its first line, and
-	project and branch live in the line under the composer.
+	`mobile` is the phone bar's link up to a subagent's parent chat, beside the
+	title's button. The bar draws the chat title itself, and project and branch
+	live in the line under the composer.
 -->
 {#if mobile}
 	{#if parentId}
 		<nav class="crumbs mobile" aria-label="Breadcrumb">
-			<span class="crumb-dot" aria-hidden="true">·</span>
 			{#if parent}
-				<a class="crumb parent" href={sessionHref(parentId, '/mobile/')} onclick={(event) => openSessionLink(event, parentId!)} data-sveltekit-reload title={parent.title || 'Parent chat'} aria-label={`Open parent chat: ${parent.title || 'Untitled chat'}`}>{parent.title || 'Parent chat'}</a>
+				<a class="crumb parent" href={sessionHref(parentId, '/mobile/')} onclick={(event) => openSessionLink(event, parentId!)} data-sveltekit-reload title={parent.title || 'Parent chat'} aria-label={`Open parent chat: ${parent.title || 'Untitled chat'}`}><CornerLeftUp size={15} strokeWidth={1.8} aria-hidden="true" /><span class="name">{parent.title || 'Parent chat'}</span></a>
 			{:else}
-				<span class="crumb parent" title="Parent chat unavailable">Parent chat</span>
+				<span class="crumb parent" title="Parent chat unavailable"><span class="name">Parent chat</span></span>
 			{/if}
 		</nav>
 	{/if}
@@ -149,12 +148,10 @@
 			font-weight: 600;
 		}
 	}
-	/* Phone bar subline: 11.5px muted text sitting on the bar's baseline. The
-	   parent link stays a 44px-tall tap target whose text rides at the bottom. */
-	.crumbs.mobile { flex: 1 1 0; gap: 5px; align-items: flex-end; height: 44px; min-width: 0; }
-	.crumbs.mobile .crumb-dot { flex: none; margin-bottom: 7px; font-size: 11.5px; line-height: 16px; color: var(--subtle-foreground); }
-	.crumbs.mobile .crumb { font-size: 11.5px; line-height: 16px; max-width: none; margin-bottom: 7px; }
-	.crumbs.mobile .parent { flex: 0 1 auto; min-width: 3em; }
-	.crumbs.mobile a.crumb { display: block; min-height: 44px; margin-bottom: 0; padding: 21px 0 7px; box-sizing: border-box; color: var(--foreground); font-weight: 500; }
-	.crumbs.mobile a.crumb:hover { text-decoration: underline; }
+	/* Phone bar: a 44px target of its own, never over the title's button. */
+	.crumbs.mobile { flex: 0 1 auto; max-width: 38%; }
+	.crumbs.mobile .parent { display: flex; align-items: center; gap: 4px; flex: 0 1 auto; max-width: none; min-width: 44px; height: 44px; padding: 0 6px; box-sizing: border-box; font-size: 12.5px; }
+	.crumbs.mobile a.parent { color: var(--foreground); font-weight: 500; }
+	.crumbs.mobile a.parent :global(svg) { flex: none; color: var(--muted-foreground); }
+	.crumbs.mobile .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 </style>

@@ -12,8 +12,8 @@
 	 * Separate private backups from reviewable sharing exports; never fall back to raw.
 	 *
 	 * `menu`: labelled rows for the desktop chat actions dropdown.
-	 * `sheet`: the same rows sized for the phone's chat actions sheet; they sit
-	 * between that sheet's other rows, so each draws its own top divider.
+	 * `sheet`: the same rows drawn as the phone sheet's own (`phone-sheet-row`),
+	 * after another row of the same group.
 	 */
 	import { Download, FileDown, LoaderCircle } from 'lucide-svelte';
 	import { exportSession } from '$lib/api/sessions';
@@ -28,7 +28,7 @@
 	} = $props();
 	const pending = $derived(sessionId ? (pendingBySession.get(sessionId) ?? null) : null);
 	const labelled = $derived(menu || sheet);
-	const iconSize = $derived(sheet ? 17 : 16);
+	const iconSize = $derived(sheet ? 18 : 16);
 	const privateNote = 'Raw JSONL may contain secrets. Keep this backup private; do not share.';
 	const sharingNote = 'Recognized secrets removed; review content before sharing. Not a raw backup.';
 
@@ -80,11 +80,13 @@
 	/* Desktop dropdown: lines up with the menu's own text rows (Rename, Fork). */
 	.menu, .sheet { flex-direction: column; align-items: stretch; gap: 0; }
 	.menu .export-btn { width: 100%; height: auto; min-height: 44px; justify-content: flex-start; gap: 9px; padding: 7px 10px; border-radius: var(--menu-row-radius, 6px); text-align: left; }
-	/* Phone sheet: matches SessionTitleMenu's .sheet-row. */
-	.sheet .export-btn { width: 100%; height: auto; min-height: 52px; justify-content: flex-start; gap: 12px; padding: 8px 14px; border-top: 1px solid var(--border-subtle, var(--border)); border-radius: 0; text-align: left; }
-	.sheet .export-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-	.sheet .label { font-size: 14px; }
-	.sheet .note { font-size: 12px; line-height: 1.35; }
+	/* Phone sheet: matches phone-sheet.css's .phone-sheet-row. */
+	.sheet .export-btn { width: 100%; height: auto; min-height: 48px; justify-content: flex-start; gap: 12px; padding: 10px 14px; border-radius: 0; text-align: left; }
+	.sheet .export-btn + .export-btn { border-top: 1px solid var(--border); }
+	.sheet .export-btn:hover:not(:disabled) { background: transparent; color: var(--muted-foreground); }
+	.sheet .export-btn:active:not(:disabled) { background: var(--muted); transform: none; }
+	.sheet .label { font-size: 15px; }
+	.sheet .note { font-size: 12.5px; line-height: 1.35; }
 	.exports :global(.export-spinner) { animation: spin 1s linear infinite; }
 	@media (max-width: 639px) { .export-btn { width: 44px; height: 44px; } }
 	@media (prefers-reduced-motion: reduce) { .export-btn { transition: none; } .exports :global(.export-spinner) { animation: none; } }

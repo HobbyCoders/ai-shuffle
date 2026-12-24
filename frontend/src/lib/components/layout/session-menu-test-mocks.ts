@@ -37,6 +37,8 @@ export const mocks = (() => {
 		newChat: vi.fn(),
 		setTitle: vi.fn(),
 		toastPush: vi.fn(),
+		banner: vi.fn(),
+		setSessionActive: vi.fn(),
 		auth: store({ status: { is_admin: true } as { is_admin: boolean } | null }),
 		sessions: store([] as Array<Record<string, unknown>>),
 		workerInstalls: store(null as Array<Record<string, unknown>> | null),
@@ -63,4 +65,4 @@ vi.mock('$lib/stores/active-session', () => ({
 
 vi.mock('$lib/api/sessions', () => ({ exportSession: mocks.exportSession }));
 
-vi.mock('$lib/stores/notifications', () => ({ notify: mocks.toastPush }));
+vi.mock('$lib/stores/notifications', () => ({ notify: Object.assign(mocks.toastPush, { banner: mocks.banner }) }));

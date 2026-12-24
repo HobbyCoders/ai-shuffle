@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 
 // The one bar draws the real worker chip, so the Android app must still hear
 // `worker-bar shown:true` from it (or it would draw its own native bar), on a
@@ -46,6 +46,8 @@ vi.mock('$lib/services/globalStt', async () => {
 	return { globalSttState: writable({ isRecording: false }), triggerToggle: vi.fn() };
 });
 
+import type { Writable } from 'svelte/store';
+import { activeView } from '$lib/stores/layout.svelte';
 import AppTopBar from './AppTopBar.svelte';
 
 type TestWindow = Window & { shuffleShell?: unknown };
@@ -65,10 +67,21 @@ describe('AppTopBar in the Android app', () => {
 		const { container, unmount } = render(AppTopBar, {
 			props: { onNewSession: vi.fn(), onSettledOpenSession: vi.fn(), onOpenSession: vi.fn(), onOpenFeature: vi.fn() }
 		});
+		// In a chat the worker is a line of text; its sheet opens from Chat actions.
+		const opener = await screen.findByRole('button', { name: 'Connected to DesktopWorker' });
+		expect(container.querySelector('header.topbar .tb-sub b')?.textContent).toBe('DesktopWorker');
+		expect(container.querySelector('header.topbar .tb-sub button')).toBeNull();
+		const described = screen.getByRole('button', { name: 'Chat actions' }).getAttribute('aria-describedby')!;
+		expect(document.getElementById(described)?.textContent).toBe('Connected to DesktopWorker');
+		await fireEvent.click(opener);
+		expect(await screen.findByRole('dialog', { name: 'Connected to' })).toBeTruthy();
+		const posted = () => postMessage.mock.calls.map(([raw]) => JSON.parse(raw));
+		// Moving between a chat and a page never takes the bar back.
+		expect(posted()).toEqual([{ type: 'worker-bar', shown: true }]);
+		(activeView as unknown as Writable<{ type: string }>).set({ type: 'notes' });
 		const chip = await screen.findByRole('button', { name: 'Connected to DesktopWorker. Switch worker' });
 		expect(container.querySelector('header.topbar .tb-sub')?.contains(chip)).toBe(true);
-		const posted = () => postMessage.mock.calls.map(([raw]) => JSON.parse(raw));
-		expect(posted()).toContainEqual({ type: 'worker-bar', shown: true });
+		await waitFor(() => expect(posted()).toEqual([{ type: 'worker-bar', shown: true }]));
 		unmount();
 		expect(posted().at(-1)).toEqual({ type: 'worker-bar', shown: false });
 	});

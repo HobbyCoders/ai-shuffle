@@ -49,7 +49,7 @@ async function showChats(page) {
 	if (!page.__mobileShell) return showSidebar(page);
 	const sessions = page.getByRole('complementary', { name: 'Chats' });
 	if (await sessions.isVisible()) return sessions;
-	await page.getByRole('button', { name: /^Open menu(?: \(\d+ unread notifications\))?$/ }).click();
+	await page.getByRole('button', { name: /^Open menu\b/ }).click();
 	await sessions.waitFor({ timeout: 10_000 });
 	return sessions;
 }

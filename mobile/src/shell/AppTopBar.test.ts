@@ -50,6 +50,7 @@ import * as layoutStore from '$lib/stores/layout.svelte';
 import * as sessionStore from '$lib/stores/active-session';
 import * as notificationStore from '$lib/stores/notifications';
 import * as appData from '$lib/stores/app-data.svelte';
+import { needsYou } from '$lib/stores/needs-you.svelte';
 import { openBroadcastDialog, closeBroadcastDialog } from '$lib/stores/broadcast-dialog.svelte';
 
 const activeView = layoutStore.activeView as unknown as Writable<{ type: string } | null>;
@@ -83,6 +84,7 @@ beforeEach(() => {
 	unreadCount.set(0);
 	projects.set([]);
 	hotkeys.set({ globalSttEnabled: false });
+	needsYou.ids = [];
 	vi.mocked(triggerToggle).mockClear();
 });
 
@@ -113,6 +115,76 @@ describe('AppTopBar title', () => {
 		activeView.set({ type: 'unknown-view' });
 		await tick();
 		expect(screen.getByText('AI Shuffle')).toBeTruthy();
+	});
+});
+
+describe('AppTopBar New chat', () => {
+	const newChat = () => screen.queryByRole('button', { name: 'New chat' });
+	const chat = { sessionId: 's-1', title: 'Fix login', messages: [{ role: 'user', content: 'hi' }], project: null };
+
+	it('is on every chat, and on nothing else', async () => {
+		const { props } = renderBar();
+		expect(newChat()).toBeNull();
+		activeView.set({ type: 'session' });
+		await tick();
+		// An empty new chat needs no New chat.
+		expect(newChat()).toBeNull();
+		activeSession.set(chat);
+		await tick();
+		await fireEvent.click(newChat()!);
+		expect(props.onNewSession).toHaveBeenCalledOnce();
+		activeView.set({ type: 'notes' });
+		await tick();
+		expect(newChat()).toBeNull();
+	});
+
+	it('opens a new chat when the open one is settled, and Undo reopens it only while that new chat is empty', async () => {
+		const { props } = renderBar();
+		activeView.set({ type: 'session' });
+		const settle = async () => {
+			activeSession.set(chat);
+			await tick();
+			await fireEvent.click(screen.getByRole('button', { name: 'Stub settle and undo' }));
+		};
+		props.onNewSession.mockImplementation(() => activeSession.set({ sessionId: null, title: '', messages: [], project: null }));
+		await settle();
+		await waitFor(() => expect(props.onOpenSession).toHaveBeenCalledExactlyOnceWith('s-1'));
+		props.onNewSession.mockImplementation(() => activeSession.set({ ...chat, sessionId: 's-2' }));
+		await settle();
+		await new Promise((r) => setTimeout(r, 5));
+		expect(props.onOpenSession).toHaveBeenCalledOnce();
+	});
+});
+
+describe('AppTopBar waiting chats', () => {
+	it('names what waits on the menu, and opens the one chat waiting elsewhere', async () => {
+		const { props, container } = renderBar();
+		expect(container.querySelector('.tb-badge, .tb-dot')).toBeNull();
+		unreadCount.set(2);
+		await tick();
+		expect(screen.getByRole('button', { name: 'Open menu (2 unread notifications)' }).querySelector('.tb-dot')).toBeTruthy();
+		needsYou.ids = ['s-9'];
+		await tick();
+		const menu = screen.getByRole('button', { name: 'Open menu (1 chat needs you, 2 unread notifications)' });
+		expect(menu.querySelector('.tb-badge')?.textContent).toBe('1');
+		expect(menu.querySelector('.tb-dot')).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: '1 chat needs you' }));
+		expect(props.onOpenSession).toHaveBeenCalledWith('s-9');
+		expect(drawerClosed()).toBe(true);
+	});
+
+	it('leaves the open chat out, and opens the drawer when several wait', async () => {
+		const { props } = renderBar();
+		activeView.set({ type: 'session' });
+		activeSession.set({ sessionId: 's-1', title: 'Fix login', messages: [], project: null });
+		needsYou.ids = ['s-1'];
+		await tick();
+		expect(screen.queryByRole('button', { name: /needs? you$/ })).toBeNull();
+		needsYou.ids = ['s-1', 's-8', 's-9'];
+		await tick();
+		await fireEvent.click(screen.getByRole('button', { name: '2 chats need you' }));
+		expect(drawerClosed()).toBe(false);
+		expect(props.onOpenSession).not.toHaveBeenCalled();
 	});
 });
 

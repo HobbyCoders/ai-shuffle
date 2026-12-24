@@ -4,14 +4,16 @@
  * reports its own outcome as a toast, so either menu only has to close itself
  * and call it.
  */
-import { forkSession, getErrorMessage } from '$lib/api/client';
+import { forkSession, getErrorMessage, type Session } from '$lib/api/client';
 import { appData } from '$lib/stores/app-data.svelte';
 import { activeSession } from '$lib/stores/active-session';
 import { ownerAgent } from '$lib/stores/agent.svelte';
 import { agentActions } from '$lib/stores/agentActions.svelte';
 import { notify } from '$lib/stores/notifications';
+import { platform } from '$lib/stores/platform.svelte';
 import { copyText, COPY_ERROR_MESSAGE } from '$lib/utils/clipboard';
 import type { ForkTarget } from './fork-targets';
+import { isSnoozeDue, snoozeLabel } from './session-card-data';
 
 /**
  * The always-on agent's conversation (#2261): both menus drop Rename (the
@@ -59,6 +61,45 @@ export async function copySessionId(sessionId: string): Promise<void> {
 	}
 }
 
+const NOTICE_MS = 8000;
+
+/**
+ * Settle a chat, snooze it until `until`, or bring it back (`active`), as its
+ * sidebar row does, and say so with an Undo that restores where it was.
+ * `onUndo` runs as Undo is pressed. False when the change was refused.
+ */
+export async function moveChat(
+	chat: Pick<Session, 'id' | 'is_active' | 'snoozed_until' | 'status'>,
+	active: boolean,
+	until: Date | null,
+	onUndo?: () => void
+): Promise<boolean> {
+	const wasActive = !!chat.is_active || isSnoozeDue(chat, Date.now());
+	const wokeAt = wasActive ? null : (chat.snoozed_until ?? null);
+	const apply = async (toActive: boolean, wakeAt: string | null) => {
+		try {
+			await appData.setSessionActive(chat.id, toActive, wakeAt);
+			return true;
+		} catch (e) {
+			// The server says why (owner offline, owner still syncing).
+			notify.banner(getErrorMessage(e, 'Failed to update the chat'), { severity: 'error', persist: false, duration_ms: NOTICE_MS });
+			return false;
+		}
+	};
+	if (!(await apply(active, until?.toISOString() ?? null))) return false;
+	const said = active ? 'Chat moved to Active' : until ? `Chat snoozed ${snoozeLabel(until.getTime(), Date.now())}` : 'Chat settled';
+	notify.banner(said, {
+		severity: 'success',
+		persist: false,
+		duration_ms: NOTICE_MS,
+		action: { label: 'Undo', onClick: () => { void apply(wasActive, wokeAt); onUndo?.(); } }
+	});
+	return true;
+}
+
+/** The phone says "chat" everywhere. */
+const noun = () => (platform.isMobile ? 'chat' : 'session');
+
 /** Rename a chat. A blank or unchanged title does nothing. */
 export async function renameSessionTo(sessionId: string, next: string, current: string): Promise<void> {
 	const title = next.trim();
@@ -67,7 +108,7 @@ export async function renameSessionTo(sessionId: string, next: string, current: 
 		await appData.renameSession(sessionId, title);
 		activeSession.setTitle(sessionId, title);
 	} catch {
-		notify('Failed to rename session', { severity: 'error' });
+		notify(`Failed to rename ${noun()}`, { severity: 'error' });
 	}
 }
 
@@ -89,7 +130,7 @@ export async function forkSessionTo(sessionId: string, target?: ForkTarget): Pro
 	} catch (e) {
 		// The server says why (for a chat another worker runs: that worker
 		// is unreachable, or could not fork it), so show that.
-		notify(getErrorMessage(e, 'Failed to fork session'), { severity: 'error' });
+		notify(getErrorMessage(e, `Failed to fork ${noun()}`), { severity: 'error' });
 	}
 }
 
@@ -99,6 +140,6 @@ export async function deleteSessionById(sessionId: string): Promise<void> {
 		await appData.deleteSession(sessionId);
 		if (activeSession.current.sessionId === sessionId) activeSession.newChat();
 	} catch {
-		notify('Failed to delete session', { severity: 'error' });
+		notify(`Failed to delete ${noun()}`, { severity: 'error' });
 	}
 }

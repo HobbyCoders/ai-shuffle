@@ -4,10 +4,9 @@
 	 *
 	 * AppTopBar's one bar plus its slide-in drawer (which hosts the same
 	 * Sidebar the desktop shell docks), over the shared MainPanel. The bar
-	 * carries the menu, the title, the "Connected to <worker>" chip and, in a
-	 * chat, the trail, the chat-actions chevron and MainPanel's header actions
-	 * (Vault, Git). Export lives in the title's chat actions sheet
-	 * (issue #1816).
+	 * carries the menu, the title over the "Connected to <worker>" line (in a
+	 * chat, one button that opens Chat actions), the chats that need you and, in
+	 * a chat, MainPanel's header actions (Git) and New chat.
 	 */
 	import { onMount } from 'svelte';
 	import { layout } from '$lib/stores/layout.svelte';

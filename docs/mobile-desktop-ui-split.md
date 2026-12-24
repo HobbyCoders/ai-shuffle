@@ -256,10 +256,13 @@ The rules for changing the contract:
 
 ### Switching workers and the worker bar
 
-The phone UI's worker chip (`mobile/src/shell/ConnectedWorkerBar.svelte`) sits
+The phone UI's worker line (`mobile/src/shell/ConnectedWorkerBar.svelte`) sits
 on the second line of the one app bar (`AppTopBar.svelte`), under the page or
-chat title. It names the worker the app is connected to; tapping it opens the
-"Connected to" sheet, which lists the owner's other workers.
+chat title. It names the worker the app is connected to. On a page and on a new
+chat it is a button that opens the "Connected to" sheet, which lists the
+owner's other workers. In a chat the title, its chevron and the worker line are
+one button that opens Chat actions, whose worker row opens the same sheet. The
+component stays mounted across both, so the app's own bar never comes back.
 Tapping one in an Android build with `worker-switch` navigates the page to
 `/mobile/?connect=<worker origin>`. The app's WebView client catches that
 navigation and never loads it (`ui/WorkerSwitch.kt`):
