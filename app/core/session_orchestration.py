@@ -221,7 +221,7 @@ def is_owner_session(row_or_id, *, principal=_READ_PRINCIPAL, memo=None, strict=
 
 
 def _caller(session_id, *, allow_settled=False):
-    from app.db import sessions
+    from app.db import sessions, turns
     from app.core import mobile_tool_identity
     from app.core.task_registry import task_registry
     from app.core.session_snooze import runs_work
@@ -234,7 +234,8 @@ def _caller(session_id, *, allow_settled=False):
         raise ValueError("The user stopped this session; only the user may continue it.")
     principal = _principal(session_id)
     mobile_tool_identity.validate(principal)
-    return row
+    # A chat it starts, or a message it sends, is the running agent's.
+    return {**row, "profile_id": turns.running_agent(session_id, row.get("profile_id"))}
 
 
 def _list_caller(session_id):

@@ -1317,12 +1317,14 @@ export const activeSession = {
 	},
 
 	/** The chat's sessions changed and the open one still has no row (#1725):
-	 *  read its stored project again, which a handoff may have changed. */
+	 *  read its stored project again, which a handoff may have changed, and its
+	 *  agent, which a send from another worker may have. */
 	revalidateStoredProject(sessionsList: { id: string }[]): void {
 		const sessionId = _state.sessionId;
 		if (!sessionId || _state.liveStoredProject?.sessionId !== sessionId) return;
 		if (sessionsList.some(s => s.id === sessionId)) return;
-		void switcher.revalidateStoredProject(sessionId);
+		void switcher.revalidateStoredProject(sessionId)
+			.then(profile_id => activeSession.adoptSavedAgent([{ id: sessionId, profile_id }]));
 	},
 
 	/**

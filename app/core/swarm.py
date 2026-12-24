@@ -778,13 +778,14 @@ def make_handler(session_id_supplier):
         try:
             if data.get("action") == "start":
                 from app.core.agent_provider_models import caller_subagents_refusal
-                from app.db import database
+                from app.db import database, turns
 
                 # The input this start came from, read before any await: a
                 # Stop of it, or a newer turn going live, may land meanwhile.
                 origin = _queued_turn_order(session_id)
                 caller = await asyncio.to_thread(database.get_session, session_id)
-                refusal = caller_subagents_refusal((caller or {}).get("profile_id"))
+                refusal = caller_subagents_refusal(await asyncio.to_thread(
+                    turns.running_agent, session_id, (caller or {}).get("profile_id")))
                 if refusal is not None:
                     return ToolOutcome(text=refusal[1], is_error=True)
                 validate(data)

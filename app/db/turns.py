@@ -2637,6 +2637,13 @@ def get_live_turn(session_id: str, *, _conn=None) -> Optional[Dict[str, Any]]:
     return _row(row)
 
 
+def running_agent(session_id: str, saved: str | None) -> str | None:
+    """The agent at work in this chat: its live turn's, else ``saved`` (the
+    chat's own). A message queued behind a live turn may already have changed
+    the chat's agent, and what the live turn does is still its own agent's."""
+    return (get_live_turn(session_id) or {}).get("profile_id") or saved
+
+
 def session_turn_activity(session_id: str) -> tuple[bool, Optional[datetime]]:
     """Whether a turn is live in this session, and when one last was.
 

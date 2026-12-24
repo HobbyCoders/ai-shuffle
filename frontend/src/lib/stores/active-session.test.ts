@@ -504,6 +504,20 @@ describe('the open chat\'s agent changed by a send from another worker', () => {
 		expect(activeSession.current.profile).toBe('reviewer');
 	});
 
+	it('reads the agent of a chat with no sidebar row from /live, keeping an unsent pick', async () => {
+		const get = vi.spyOn(api, 'get').mockResolvedValue({ session_meta: { project_id: null, profile_id: 'overseer' } } as never);
+		Object.assign(activeSession.current, { liveStoredProject: { sessionId: id, projectV2Id: null, projectId: null } });
+		activeSession.revalidateStoredProject([]);
+		await vi.waitFor(() => expect(activeSession.current.profile).toBe('overseer'));
+		activeSession.setProfile('reviewer');
+		get.mockResolvedValue({ session_meta: { project_id: null, profile_id: 'engineer' } } as never);
+		activeSession.revalidateStoredProject([]);
+		await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+		await new Promise(r => setTimeout(r, 0));
+		expect(activeSession.current.profile).toBe('reviewer');
+		get.mockRestore();
+	});
+
 	it('keeps a pick just sent while the row still names the agent before it', () => {
 		activeSession.setProfile('overseer');
 		// What message-sender does once the send is out.

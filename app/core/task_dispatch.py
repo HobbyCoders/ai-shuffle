@@ -272,6 +272,8 @@ def caller_chain(session_id: str) -> Tuple[List[SessionRow], str, int]:
 
 def _chain_agent_ids(session_id: str) -> List[str]:
     """Profile (agent) ids active in the caller chain, caller first."""
+    from app.db import turns
+
     ids: List[str] = []
     current_id: Optional[str] = session_id
     for _ in range(_CHAIN_LIMIT):
@@ -280,7 +282,7 @@ def _chain_agent_ids(session_id: str) -> List[str]:
         row = _session_row(current_id)
         if row is None:
             break
-        pid = row.get("profile_id")
+        pid = turns.running_agent(current_id, row.get("profile_id"))
         if pid:
             ids.append(pid)
         if not _is_worker_session(current_id):
@@ -1849,7 +1851,10 @@ async def _dispatch_task_tool(
         provider_agent._caller_effort(caller_row)
         if caller_effort is _EFFORT_UNSET else caller_effort
     )
-    caller_pid = caller_profile_id or caller_row.get("profile_id")
+    from app.db import turns as turns_db
+
+    caller_pid = caller_profile_id or await asyncio.to_thread(
+        turns_db.running_agent, caller_session_id, caller_row.get("profile_id"))
     if not caller_pid:
         return {
             "ok": False,

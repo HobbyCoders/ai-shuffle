@@ -587,6 +587,32 @@ class TestSubmitPersistsTheAgent:
             turn_manager._save_agent_pick("s-key", "overseer")
         assert db.get_session("s-key")["profile_id"] == saved
 
+    def test_a_worker_chat_follows_its_parents_api_user(self):
+        db.create_api_user("key-user", "Key", "hash", profile_ids=["engineer"])
+        db.create_session("s-parent", profile_id="engineer", api_user_id="key-user")
+        db.create_session("s-worker", profile_id="engineer", parent_session_id="s-parent", is_worker=True)
+        assert db.get_session("s-worker")["api_user_id"] is None
+        self._send("s-worker")
+        assert db.get_session("s-worker")["profile_id"] == "engineer"
+
+    def test_a_running_turn_keeps_its_own_agent_when_another_is_queued(self):
+        """What the live turn starts (a chat, a watch, a subagent) is its agent's."""
+        from app.core import session_orchestration, task_dispatch, watches
+        from app.db import turns
+
+        db.create_session("s-live", profile_id="engineer", is_active=True)
+        live = self._send("s-live", profile_id="engineer")
+        assert turns.start_turn(live)
+        self._send("s-live")
+        assert db.get_session("s-live")["profile_id"] == "overseer"
+        assert session_orchestration._caller("s-live")["profile_id"] == "engineer"
+        assert task_dispatch._chain_agent_ids("s-live") == ["engineer"]
+        watch = {"description": "Every hour", "action": "alert",
+                 "source": {"kind": "schedule", "interval_seconds": 3600}, "filter": {}}
+        assert watches.prepare("s-live", watch)["agent_id"] == "engineer"
+        turns.settle_turn(live, "completed")
+        assert session_orchestration._caller("s-live")["profile_id"] == "overseer"
+
     async def test_open_clients_are_told_once_when_it_changes(self):
         from unittest.mock import AsyncMock, call
         from app.core.sync_engine import sync_engine

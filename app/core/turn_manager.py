@@ -338,13 +338,16 @@ def _save_agent_pick(session_id: str, profile_id: str | None) -> bool:
     if not profile_id:
         return False
     try:
+        from app.core import api_user_scope
         from app.db import database
 
         row = database.get_session(session_id)
         if not row or row.get("profile_id") == profile_id:
             return False
-        if row.get("api_user_id"):
-            allowed = (database.get_api_user(row["api_user_id"]) or {}).get("profile_ids")
+        # A worker chat runs as the user its parent chat belongs to.
+        api_user_id = api_user_scope.session_api_user_id(row)
+        if api_user_id:
+            allowed = (database.get_api_user(api_user_id) or {}).get("profile_ids")
             if allowed and profile_id not in allowed:
                 return False
         return database.set_session_agent(session_id, profile_id)
