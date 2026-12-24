@@ -284,6 +284,11 @@ def _api():
     enum_proc = ctypes.WINFUNCTYPE(B, H, wintypes.LPARAM)
     sig = {
         (user32, "EnumWindows"): ([enum_proc, wintypes.LPARAM], B),
+        (user32, "GetWindowDisplayAffinity"): ([H, ctypes.POINTER(D)], B),
+        (user32, "ScreenToClient"): ([H, ctypes.POINTER(wintypes.POINT)], B),
+        (user32, "ChildWindowFromPointEx"): ([H, wintypes.POINT, ctypes.c_uint], H),
+        (user32, "PostMessageW"): ([H, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM], B),
+        (user32, "PrintWindow"): ([H, wintypes.HDC, ctypes.c_uint], B),
         (user32, "EnumChildWindows"): ([H, enum_proc, wintypes.LPARAM], B),
         (user32, "IsWindow"): ([H], B),
         (user32, "IsWindowVisible"): ([H], B),
@@ -711,6 +716,21 @@ def _elevated(process_handle) -> Optional[bool]:
         return bool(value.value)
     finally:
         kernel32.CloseHandle(token)
+
+
+def class_name(hwnd):
+    return _text(_api()[2].GetClassNameW, hwnd, 256) if hwnd else ""
+
+
+def owner_pid(hwnd):
+    return _pid(hwnd) if hwnd else 0
+
+
+def foreground(hwnd):
+    """Ask once. No input attachment, injected Alt or activation messages."""
+    if hwnd and hwnd != foreground_window():
+        _api()[2].SetForegroundWindow(hwnd)
+    return hwnd == foreground_window()
 
 
 def window_at(point) -> Optional[int]:

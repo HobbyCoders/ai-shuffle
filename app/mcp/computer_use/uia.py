@@ -84,6 +84,8 @@ class Element:
     actions: tuple[str, ...] = ()    # invoke, toggle, select, expand, collapse, set_value
     toggle_state: Optional[str] = None  # "on", "off", "indeterminate"
     automation_id: str = ""
+    selected: Optional[bool] = None
+    scroll: Optional[tuple[float, float]] = None
     depth: int = 1
     parent: Optional[int] = None     # index of the nearest listed ancestor in the tree
 
@@ -343,13 +345,15 @@ _P_HAS_EXPAND, _P_HAS_INVOKE, _P_HAS_SELECT = 30028, 30031, 30036
 _P_HAS_TOGGLE, _P_HAS_VALUE = 30041, 30043
 _P_VALUE, _P_VALUE_READONLY = 30045, 30046
 _P_EXPAND_STATE, _P_TOGGLE_STATE = 30070, 30086
+_P_SELECTED, _P_HAS_SCROLL = 30079, 30034
+_P_HORIZONTAL, _P_VERTICAL = 30053, 30055
 _PROPS = (_P_RUNTIME_ID, _P_RECT, _P_TYPE, _P_NAME, _P_FOCUSABLE, _P_ENABLED,
           _P_AUTOMATION_ID, _P_PASSWORD, _P_OFFSCREEN, _P_HAS_EXPAND, _P_HAS_INVOKE,
           _P_HAS_SELECT, _P_HAS_TOGGLE, _P_HAS_VALUE, _P_VALUE, _P_VALUE_READONLY,
-          _P_EXPAND_STATE, _P_TOGGLE_STATE)
+          _P_EXPAND_STATE, _P_TOGGLE_STATE, _P_SELECTED, _P_HAS_SCROLL, _P_HORIZONTAL, _P_VERTICAL)
 # UIA_* pattern ids.
 _PATTERNS = {"invoke": 10000, "set_value": 10002, "expand": 10005, "collapse": 10005,
-             "select": 10010, "toggle": 10015}
+             "select": 10010, "toggle": 10015, "scroll": 10004}
 _TOGGLE_STATES = {0: "off", 1: "on", 2: "indeterminate"}
 _EXPAND_LEAF = 3
 
@@ -380,15 +384,10 @@ class ComProvider:
         self._comtypes = comtypes
         self.UIA = comtypes.client.GetModule("UIAutomationCore.dll")
         U = self.UIA
-        self.auto = comtypes.client.CreateObject(U.CUIAutomation, interface=U.IUIAutomation)
-        try:
-            auto2 = self.auto.QueryInterface(U.IUIAutomation2)
-            # Let UIA give up on a hung app on its own too, so an abandoned
-            # worker does not wait for ever.
-            auto2.ConnectionTimeout = 1000
-            auto2.TransactionTimeout = int(CALL_BUDGET_S * 1000)
-        except Exception:
-            logger.debug("IUIAutomation2 timeouts not available", exc_info=True)
+        self.auto = comtypes.client.CreateObject(U.CUIAutomation8, interface=U.IUIAutomation2)
+        self.auto.AutoSetFocus = False
+        self.auto.ConnectionTimeout = 1000
+        self.auto.TransactionTimeout = int(CALL_BUDGET_S * 1000)
         cache = self.auto.CreateCacheRequest()
         for pid in _PROPS:
             cache.AddProperty(pid)
@@ -451,6 +450,8 @@ class ComProvider:
             enabled=bool(prop(_P_ENABLED, True)), focusable=bool(prop(_P_FOCUSABLE, False)),
             password=password, offscreen=bool(prop(_P_OFFSCREEN, False)), rect=rect,
             actions=tuple(actions), toggle_state=toggle,
+            selected=bool(prop(_P_SELECTED)) if "select" in actions else None,
+            scroll=(prop(_P_HORIZONTAL, -1), prop(_P_VERTICAL, -1)) if prop(_P_HAS_SCROLL, False) else None,
             automation_id=clip(prop(_P_AUTOMATION_ID, ""), 80), depth=depth, parent=parent)
 
     def _root(self, hwnd: int):
@@ -529,6 +530,7 @@ class ComProvider:
                  "select": U.IUIAutomationSelectionItemPattern,
                  "expand": U.IUIAutomationExpandCollapsePattern,
                  "collapse": U.IUIAutomationExpandCollapsePattern,
+                 "scroll": U.IUIAutomationScrollPattern,
                  "set_value": U.IUIAutomationValuePattern}[route]
         unknown = handle.GetCurrentPattern(_PATTERNS[route])
         if not unknown:
@@ -539,7 +541,13 @@ class ComProvider:
         # window, pixels and stop token *after* that lookup, before dispatch.
         if before_input is not None:
             before_input()
-        if route == "invoke":
+        if route == "scroll":
+            horizontal, vertical, count = value
+            for i in range(count):
+                if i and before_input:
+                    before_input()
+                pattern.Scroll(horizontal, vertical)
+        elif route == "invoke":
             pattern.Invoke()
         elif route == "toggle":
             pattern.Toggle()

@@ -542,9 +542,13 @@ class DisplayManager:
                 raise ValueError("Window is off screen")
         return dict(zip(("left", "top", "width", "height"), rect))
 
+    window_source = None  # installed only for ordinary Windows chat
+
     def reference(self, window):
         import mss
         region = self._probe_region(window)
+        if window and self.window_source:
+            return region, self.window_source(window, region).tobytes("raw", "BGRX")
         with mss.mss() as sct:
             # MSS excludes the cursor. This private sample never gets a
             # screenshot id, enters the capture feed or reaches the model.
@@ -556,6 +560,8 @@ class DisplayManager:
         with mss.mss() as sct:
             def sample():
                 check()
+                if window and self.window_source:
+                    return self.window_source(window, region).tobytes("raw", "BGRX")
                 return sct.grab(region).raw
 
             # A move, resize or change of observation region is visible even
@@ -592,7 +598,10 @@ class DisplayManager:
         # A slow or saturated recorder may return no frame. In that case the
         # checked SDK grab below is still newer than the last input.
         frame = feed.next_frame() if feed is not None and geo.left == geo.top == 0 else None
-        if frame is not None:
+        if window and self.window_source:
+            img = self.window_source(window, region)
+            captured_at = time.time()
+        elif frame is not None:
             from app.mcp.computer_use.errors import stale
 
             raw, captured_at = frame
@@ -632,6 +641,7 @@ class DisplayManager:
             "id": shot_id, "at": captured_at,
             "window_id": window.id if window is not None else None,
             "window_bounds": tuple(window.bounds) if window is not None else None,
+            "window_pid": window.pid if window and self.window_source else None,
         }
         old = self._map.get(self.selected_index)
         if automatic and old and all(old.get(k) == v for k, v in mapping.items() if k not in ("id", "at")):
@@ -692,7 +702,8 @@ class DisplayManager:
                 win = windows.find_window(m["window_id"], [geo])
             except ValueError:
                 win = None
-            if win is None or win.bounds != m["window_bounds"] or win.display != self.selected_index:
+            if (win is None or win.bounds != m["window_bounds"] or win.display != self.selected_index
+                    or (m.get("window_pid") and m["window_pid"] != win.pid)):
                 self._map.pop(self.selected_index, None)
                 raise stale("The window moved, resized or disappeared since the screenshot. "
                             "Take a fresh screenshot before acting.")

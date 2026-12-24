@@ -113,7 +113,61 @@ class Takeover:
             self.pending = None
 
 
+# Only timing, never keys, characters or pointer history. Start with a full
+# quiet interval: the user may already be typing as we install the hooks.
+_physical = 0.0
+_mouse_listener = None
+_placement = None
+
+
+def _mouse_filter(msg, data):
+    global _physical
+    if not data.flags & 1:  # LLMHF_INJECTED
+        placed = _placement
+        if msg == 0x200 and placed and time.monotonic() - placed[1] < .1:
+            if placed[0] == (data.pt.x, data.pt.y):
+                return True  # SetCursorPos echo (as for call takeover)
+        _physical = time.monotonic()
+    return True
+
+
+def hooks_ready():
+    return bool(escape_available() and _mouse_listener and _mouse_listener.is_alive())
+
+
+def start_idle_watch():
+    global _mouse_listener, _physical
+    if sys.platform != "win32" or not escape_available():
+        return False
+    with _listener_lock:
+        if hooks_ready():
+            return True
+        try:
+            from pynput.mouse import Listener
+            listener = Listener(win32_event_filter=_mouse_filter)
+            listener.start()
+            ready = threading.Event()
+
+            def wait():
+                listener.wait()
+                ready.set()
+
+            threading.Thread(target=wait, name="cu-mouse-ready", daemon=True).start()
+            if not ready.wait(2) or not listener.is_alive():
+                listener.stop()
+                return False
+            _physical = time.monotonic()
+            _mouse_listener = listener
+            return hooks_ready()
+        except Exception:
+            logger.warning("Mouse hook unavailable; using foreground input", exc_info=True)
+            return False
+
+
 def _win32_event_filter(msg, data):
+    global _physical
+    if not data.flags & _LLKHF_INJECTED:
+        _physical = time.monotonic()
     # Physical Escape only: the agent's key('Escape') must still close
     # menus/dialogs. The injected flag is authoritative on Windows.
     if msg in (0x100, 0x104) and data.vkCode == 0x1B and not (data.flags & _LLKHF_INJECTED):
@@ -188,6 +242,8 @@ class SafeInput:
         self.escape_key = escape_key
         # Count of input events sent; tells "nothing happened" from "partial".
         self.sent = 0
+        self.borrow_stamp = None
+        self.before_send = None
         self.token = abort.generation(session_id)
         self.held: list[tuple[object, object]] = []
         self._hold_timer = None
@@ -196,6 +252,10 @@ class SafeInput:
     @contextmanager
     def _guard(self):
         with abort.input_guard(self.session_id, self.token):
+            if self.borrow_stamp is not None and (self.borrow_stamp != _physical or not hooks_ready()):
+                from app.mcp.computer_use.errors import ActionError
+                raise ActionError("USER_INTERRUPTED", "Real input resumed or its monitor stopped; "
+                                  "control returned to the user.", outcome="partial")
             # Close the short gap between the OS notification and the call
             # loop invalidating the batch. Releases never take this guard.
             watch = _watch
@@ -209,6 +269,8 @@ class SafeInput:
             pass
 
     def call(self, fn, *args):
+        if self.before_send:
+            self.before_send()
         with self._guard():
             self.sent += 1
             return fn(*args)
@@ -220,6 +282,8 @@ class SafeInput:
 
     def click(self, button, count=1):
         """Native click-count path, with emergency release if the controller fails."""
+        if self.before_send:
+            self.before_send()
         with self._guard():
             pair = (self.mouse, button)
             if pair not in self.held:
@@ -236,13 +300,20 @@ class SafeInput:
 
     def move(self, point):
         """Place the pointer. Not counted as a side effect: nothing is clicked."""
+        if self.before_send:
+            self.before_send()
         with self._guard():
             watch = _watch
             if watch and watch.call.session_id == self.session_id:
                 watch.placed = (tuple(point), time.monotonic())
+            global _placement
+            if self.borrow_stamp is not None:
+                _placement = (tuple(point), time.monotonic())
             self.mouse.position = point
 
     def press(self, device, key):
+        if self.before_send:
+            self.before_send()
         with self._guard():
             self._press(device, key)
 

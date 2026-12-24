@@ -15,7 +15,8 @@ _last_stop: str | None = None
 
 def record(display: int | None, *, session_id: str | None = None,
            action: str = "screenshot", geometry: dict | None = None,
-           cursor: tuple[int, int] | None = None, window: dict | None = None) -> None:
+           cursor: tuple[int, int] | None = None, window: dict | None = None,
+           mode=None, route=None, waiting_reason=None, app=None) -> None:
     """Record the session's latest action for the overlay and the status API.
 
     ``window`` is the granted app window the action works in, as
@@ -31,6 +32,8 @@ def record(display: int | None, *, session_id: str | None = None,
         _sessions[key] = {
             "session_id": key, "display": display, "action": action,
             "busy": True,
+            "mode": mode, "route": route, "waiting_reason": waiting_reason,
+            "app": app or (window or {}).get("app"),
             "geometry": geometry or (previous.get("geometry") if same_display else None),
             "cursor": list(cursor) if cursor is not None else (
                 previous.get("cursor") if same_display else None),

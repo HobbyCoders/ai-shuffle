@@ -487,7 +487,7 @@ def create_computer_use_server(
         return None
 
     from app.core import talk_control
-    from app.mcp.computer_use import overlay
+    from app.mcp.computer_use import background as bg, overlay, window_capture
     from app.mcp.computer_use.keymap import (
         is_system_chord,
         parse_chord,
@@ -498,6 +498,12 @@ def create_computer_use_server(
     mgr = DisplayManager(virtual_size=virtual_size, target_display=target_display)
     overlay.ensure_started()
     safety.ensure_started()
+    quiet = safety.start_idle_watch()
+    mode, route, working_app = "working", None, None
+
+    def background():
+        # pc_surface and other call leases keep their explicit foreground contract.
+        return quiet and action_lease is None
     mouse = MouseController()
     keyboard = KeyboardController()
     inputs = safety.SafeInput(session_id, mouse, keyboard, escape_key=getattr(Key, "esc", None))
@@ -568,7 +574,7 @@ def create_computer_use_server(
             geo = next((d for d in action_displays if
                         d.left <= cursor[0] < d.left + d.width and
                         d.top <= cursor[1] < d.top + d.height), geo)
-        elif action in ("key", "key_down", "hold_key", "type", "open_application"):
+        elif not background() and action in ("key", "key_down", "hold_key", "type", "open_application"):
             geo = foreground_display(action_displays)
         geo = geo or next((d for d in action_displays if d.index == mgr.selected_index), None)
         geo = geo or mgr._selected_geometry()
@@ -577,7 +583,16 @@ def create_computer_use_server(
             window = None
         with abort.input_guard(session_id, inputs.token):
             activity.record(geo.index, session_id=session_id, action=action,
-                            geometry=geo.to_dict(), cursor=cursor, window=window)
+                            geometry=geo.to_dict(), cursor=cursor, window=window,
+                            mode=mode if background() else "foreground", route=route,
+                            app=working_app, waiting_reason="user_active" if mode == "waiting" else None)
+
+    def status(state):
+        nonlocal mode
+        mode = state
+        _record(state)
+
+    loan = bg.Borrow(inputs, status)
 
     def _pin(win: "Optional[windows.WindowInfo]", action: str) -> None:
         """Frame ``win`` in the overlay when it is a granted app's visible
@@ -585,6 +600,8 @@ def create_computer_use_server(
         frame = windows.frame(win) if win is not None else None
         if frame is not None and not windows.is_granted(win, _grant_info()["apps"]):
             frame = None
+        if frame and background():
+            frame["pid"] = win.pid
         pinned["window"] = frame
         geo = None
         if frame is not None:
@@ -793,7 +810,7 @@ def create_computer_use_server(
         for ch in text:
             if target is not None and windows.foreground_window() != target:
                 raise ActionError("TARGET_CHANGED", "Keyboard focus changed while typing.")
-            if launching and action_lease is not None and not windows.start_search_focused():
+            if launching and (action_lease is not None or background()) and not windows.start_search_focused():
                 raise ActionError("TARGET_CHANGED", "Start Search lost focus.")
             if ch == "\n":
                 _chord([], Key.enter)
@@ -879,7 +896,8 @@ def create_computer_use_server(
             raise ActionError(
                 "DESKTOP_LOCKED", "The desktop is locked or a UAC prompt is showing, so nothing "
                 "was done. Ask the user to unlock it or answer the prompt, then take a screenshot.")
-        if action in ("key", "key_down", "hold_key", "type") and windows.foreground_blocks_input() is True:
+        if (action in ("key", "key_down", "hold_key", "type") and (not background() or loan.active)
+                and windows.foreground_blocks_input() is True):
             raise ActionError(
                 "PERMISSION_REQUIRED", "The window in front runs as administrator, so Windows "
                 "blocks this input; nothing was typed. Focus a different window, or ask the "
@@ -959,6 +977,10 @@ def create_computer_use_server(
         try:
             previous = mgr.current_observation()
             result = _execute_action(action, p, automatic=automatic)
+            if not quiet and action_lease is None and sys.platform == "win32" and action in _VIEW_ACTIONS:
+                info = json.loads(result[0]["text"])
+                info.update(mode="foreground", warning="Idle hooks unavailable; using foreground control.")
+                result[0] = _text_item(info)
             if automatic and elements.get("shot") and elements["mapped"] == previous:
                 # ui_tree pins its own granted window even if it started on a
                 # full display or without pixels. Revalidate each window on use.
@@ -998,11 +1020,195 @@ def create_computer_use_server(
                 raise stale("Control was interrupted. Take a screenshot before acting.")
             if action in _INPUT_ACTIONS or action in ("switch_display", "screenshot"):
                 action_lease.call.mark = None
+        action_displays[:] = mgr.list_displays()
+        if background() and action in _VIEW_ACTIONS and action not in ("focus_window", "open_application"):
+            return _route(action, p)
         if action in _INPUT_ACTIONS:
             _user_mouse_wait()
-        action_displays[:] = mgr.list_displays()
         if action in ("key", "key_down", "hold_key", "type"):
             _keyboard_target()
+        return _perform(action, p, automatic=automatic)
+
+    def _route(action, p):
+        nonlocal route, working_app
+        route = None
+        element = point = end = None
+        pin = pinned["window"]
+        keyboard_action = action in ("type", "key", "hold_key", "key_up", "key_down")
+        if action in ("click_element", "set_value"):
+            element, win = _element(p.get("element_id"))
+            point = element.center()
+            target = win.id
+            _pin(win, action)
+        elif action == "window_control":
+            target = _granted_window(p.get("window_id")).id
+        elif keyboard_action:
+            target = pin["id"] if pin else windows.foreground_window()
+        else:
+            if action == "left_click_drag":
+                point = _point(p, "start_coordinate", optional=True)
+                end = _coord(p)
+                _drag_time(p, "duration", .3)
+            else:
+                point = _point(p, optional=action not in ("scroll", "mouse_move"),
+                               observed=action in _CLICKS)
+            mapped = mgr._map.get(mgr.selected_index, {})
+            target = mapped.get("window_id") or windows.window_at(point)
+        if not target:
+            raise bg.changed()
+        cls = windows.class_name(target)
+        system = bg.shell(cls) or windows.start_search_focused() and windows.foreground_window() == target
+        win = None if system else _granted_window(target)
+        if win and pin and target == pin["id"] and win.pid != pin.get("pid"):
+            raise bg.changed()
+        working_app = win.app if win else "Windows"
+        pid = windows.owner_pid(target)
+
+        def validate():
+            if win:
+                _validate(win, geometry=not loan.active and action != "window_control")
+            elif not access.is_granted(session_id) or windows.input_desktop_locked():
+                raise bg.changed()
+            if (not pid or pid != windows.owner_pid(target) or windows.class_name(target) != cls
+                    or windows.window_blocks_input(target) is True):
+                raise bg.changed()
+            inputs.check()
+
+        validate()
+        _record(action, cursor=point)
+        before = None
+        if win and not inputs.held and not loan.active and action != "window_control":
+            try:
+                _check_saved("screenshot", {"window_id": win.id})
+                if win.bounds:
+                    before = mgr.reference(win)
+            except (ValueError, OSError):
+                pass  # no screenshot authority or no usable readback
+        out = {"action": action, "success": True}
+        if element:
+            out["element_id"] = p.get("element_id")
+        confirmed = None
+        if win and not loan.active and not bg.unsafe_patterns(cls) and (
+                not p.get("text") or action == "type") and action != "window_control":
+            result = _quiet_pattern(action, p, win, cls, point, element, validate)
+            if result:
+                route = "uia"
+                out.update(pattern=result.route)
+                if result.after and result.after.toggle_state:
+                    out["toggle_state"] = result.after.toggle_state
+                confirmed = bg.confirm(result, p.get("value") if action != "scroll" else _scroll(p))
+            elif (not element and not p.get("hold") and not p.get("drop_delay")
+                  and bg.message(win, cls, action, p, point, end, inputs, validate)):
+                route = "message"
+        if not route:
+            if action == "set_value":
+                raise ActionError("UNSUPPORTED_CAPABILITY", "No safe ValuePattern. Batch click and type instead.")
+            route = "borrowed"
+            _user_mouse_wait()
+            loan.begin()
+            validate()
+            if win and action != "window_control":
+                front = windows.foreground_window()
+                if front != target and not (loan.active and windows.related_window(target, front, action_displays)
+                                             and windows.class_name(front) == "#32768"):
+                    if not windows.foreground(target):
+                        raise ActionError("FOCUS_BLOCKED", "Windows refused to activate the target.")
+                    inputs.sleep(.3 if action == "scroll" and bg.chromium(cls) else .016)
+            if point and action != "window_control" and windows.window_at(point) != target:
+                hit = windows.window_at(point)
+                if windows.class_name(hit) != "#32768" or windows.owner_pid(hit) != pid:
+                    raise bg.changed()
+
+            def real_target():
+                validate()
+                if keyboard_action or win and action != "window_control":
+                    front = windows.foreground_window()
+                    if front != target and not (windows.class_name(front) == "#32768"
+                                                and windows.owner_pid(front) == pid):
+                        raise bg.changed()
+
+            inputs.before_send = real_target
+            try:
+                _ready(action)
+                real_target()
+                if element:
+                    if not point or element.offscreen:
+                        raise bg.changed()
+                    _click_at(point, Button.left, 1, [], action)
+                else:
+                    out.update(json.loads(_perform(action, p)[0]["text"]))
+            finally:
+                inputs.before_send = None
+            if action == "window_control" or action.endswith(("_down", "_up")) or action == "mouse_move":
+                confirmed = True  # verified state change or a gesture still in progress
+        _record(action, cursor=end or point)
+        if confirmed is None and before is not None:
+            try:
+                inputs.sleep(.04)
+                after = mgr.reference(win)
+                confirmed = before != after and not window_capture.possibly_stale(win)
+            except (ValueError, OSError):
+                confirmed = False
+        inputs.check()
+        if not confirmed and not inputs.held:
+            raise ActionError("NOT_CONFIRMED", "Action sent but not confirmed. Observe; do not repeat.",
+                              outcome="unknown", route=route, action=action)
+        return [_text_item({**out, "route": route})]
+
+    def _scroll(p):
+        direction = p.get("scroll_direction", "down")
+        count = int(p.get("scroll_amount", 3))
+        if not 1 <= count <= 100 or direction not in ("left", "right", "up", "down"):
+            raise ActionError("INVALID_ARGUMENT", "Use 1-100 scroll ticks and a direction.")
+        # ScrollAmount SmallDecrement, NoAmount, SmallIncrement.
+        delta = 1 if direction in ("left", "up") else 3
+        return (delta, 2, count) if direction in ("left", "right") else (2, delta, count)
+
+    def _quiet_pattern(action, p, win, cls, point, el, validate):
+        if action not in ("click_element", "set_value", "left_click", "scroll"):
+            return None
+        value = None
+        mode = str(p.get("route") or "auto")
+        if mode not in uia.ROUTE_CHOICES:
+            raise ActionError("INVALID_ARGUMENT", "Unknown click route.")
+        if action == "scroll":
+            value = _scroll(p)
+        if not el:
+            _check_saved("ui_tree", {"window_id": win.id})
+            el = bg.hit(_uia_backend(), win.id, point, inputs.check,
+                        int(value[0] == 2) if value else None)
+            if not el:
+                return None
+        if action == "set_value":
+            if p.get("value") is None or isinstance(p.get("value"), (dict, list)):
+                raise ActionError("INVALID_ARGUMENT", "value must be text")
+            if "set_value" not in el.actions:
+                return None
+            value = str(p["value"])
+            pattern = "set_value"
+        elif action == "scroll":
+            pattern = "scroll"
+        else:
+            pattern = bg.pattern(cls, el, mode)
+            if not pattern:
+                return None
+            if action == "left_click":
+                _check_saved("click_element", {})
+
+        def select(current):
+            if (current.rect != el.rect or (pattern != "scroll" and pattern not in current.actions)
+                    or (pattern == "scroll" and not current.scroll)):
+                raise bg.changed()
+            return pattern
+
+        def send():
+            validate()
+            inputs.sent += 1
+
+        return uia.act(_uia_backend(), win.id, el, route_for=select, value=value,
+                       check=inputs.check, on_dispatch=send)
+
+    def _perform(action, p, *, automatic=False):
         if not automatic:
             _record(action)
 
@@ -1033,12 +1239,15 @@ def create_computer_use_server(
             if crop is None:
                 raise ActionError("INVALID_ARGUMENT", "that window is not on any display")
             png, info = mgr.capture(crop, window=win, feed=feed, automatic=automatic)
-            info["occluded_by"] = windows.occluders(win, windows.list_windows(action_displays))
+            if background():
+                _view_quality(info, win)
+            else:
+                info["occluded_by"] = windows.occluders(win, windows.list_windows(action_displays))
             if not automatic:
                 _pin(win, action)
             inputs.check()
             return [_text_item({"success": True, **info, "window_id": win.id,
-                                "note": _WINDOW_SHOT_NOTE, **_display_note(),
+                                "note": info.get("note", _WINDOW_SHOT_NOTE), **_display_note(),
                                 "cursor": _cursor_payload()}), _img_item(png)]
         if action == "zoom":
             has_region, has_window = p.get("region") is not None, p.get("window_id") is not None
@@ -1072,6 +1281,10 @@ def create_computer_use_server(
             win = _granted_window(p.get("window_id"))
             mgr._map.clear()
             elements.update(shot=None, next=0, items={})
+            if background():
+                _select_window(win, action)
+                return [_text_item({"success": True, "action": action, "pinned": True,
+                                    **_after_change(win.id)})]
             if not windows.focus(win.id, inputs.sleep, _alt_nudge):
                 raise ActionError("FOCUS_BLOCKED", "Windows kept another window in front. Take a "
                                   "screenshot, then click the window's title bar or taskbar "
@@ -1328,13 +1541,49 @@ def create_computer_use_server(
         # windows; without named apps the full screenshot shows it anyway.
         win = windows.find_window(window_id, mgr.list_displays())
         apps = _grant_info()["apps"]
-        if not windows.capture_allowed(win, apps):
+        if (not windows.capture_allowed(win, apps)
+                or (background() and not windows.is_granted(win, apps))):
             raise _not_granted(win, apps)
         if not win.bounds:
             raise ActionError("INVALID_ARGUMENT", "that window is minimized; focus_window it first")
         if win.display is None:
             raise ActionError("INVALID_ARGUMENT", "that window is not on any display")
         return win
+
+    def _validate(win, *, geometry=True, capture=False):
+        # Recheck at the dispatch boundary (including on the UIA thread),
+        # not just when an element or screenshot id was resolved.
+        if not access.is_granted(session_id):
+            raise ActionError("PERMISSION_REQUIRED", "Desktop access ended.")
+        if windows.input_desktop_locked() is True:
+            raise ActionError("DESKTOP_LOCKED", "Desktop locked or secure prompt showing.")
+        if not windows.is_granted(win, access.info(session_id)["apps"]):
+            raise bg.changed()
+        if not capture:
+            _refuse_elevated(win)
+        if geometry:
+            bounds = windows._frame_rect(win.id)
+            if not bounds or win.bounds != (bounds[0], bounds[1], bounds[2]-bounds[0], bounds[3]-bounds[1]):
+                raise stale("Window moved. Observe again.")
+        inputs.check()
+        if not win.pid or windows._app_pid(win.id, windows.class_name(win.id)) != win.pid:
+            raise bg.changed()
+
+    def _capture_window(win, region):
+        if isinstance(win, int):
+            win = _capturable_window(win)
+        return window_capture.capture(win, region, lambda w: _validate(w, capture=True))
+
+    def _view_quality(info, win):
+        info.update(source="window", note="Window itself, including covered areas.")
+        if window_capture.possibly_stale(win):
+            info.update(possibly_stale=True, settled=False,
+                        note="Covered browser. Picture may be out of date. Check ui_tree.")
+
+    def _select_window(win, action):
+        if not win.bounds:
+            raise ActionError("ACTION_FAILED", "Minimized window. Ask the user to restore it.")
+        _pin(win, action)
 
     def _after_change(window_id: int) -> dict:
         try:
@@ -1542,6 +1791,9 @@ def create_computer_use_server(
         # A granted window of the app is already open: focus it instead of
         # launching another instance.
         existing = _running_window(name)
+        if background() and existing is not None:
+            _select_window(existing, "open_application")
+            return {"method": "pinned_existing_window", **_after_change(existing.id)}
         if existing is not None and windows.focus(existing.id, inputs.sleep, _alt_nudge):
             _pin_fresh(existing.id, "open_application")
             return {"method": "focused_existing_window", **_after_change(existing.id)}
@@ -1555,12 +1807,18 @@ def create_computer_use_server(
             inputs.begin_launch()
             launch()
 
+        if background():
+            loan.begin()
         if windows.launch_app(name, dispatch):
             deadline = monotonic() + 8.0
             for _ in range(161):
                 inputs.check()
                 win = _running_window(name)
                 if win and win.bounds:
+                    if background():
+                        _select_window(win, "open_application")
+                        loan.finish()
+                        return {"method": "apps_folder", **_after_change(win.id)}
                     if not windows.focus(win.id, inputs.sleep, _alt_nudge):
                         raise ActionError("FOCUS_BLOCKED", "Application opened but Windows kept "
                                           "another window in front. Do not relaunch.", outcome="partial")
@@ -1595,13 +1853,22 @@ def create_computer_use_server(
                               "name was not typed. Take a screenshot before retrying.")
         _type_text(name, launching=True)
         inputs.sleep(0.6)
-        if _direct_call(action_lease):
+        if _direct_call(action_lease) or background():
             field = _focused_value()
             if field is not None and field[1].strip().casefold() != name.strip().casefold():
                 raise ActionError("TARGET_CHANGED", "Search text differs from the app name. Observe again.")
-        if action_lease is not None and not windows.start_search_focused():
+        if (action_lease is not None or background()) and not windows.start_search_focused():
             raise ActionError("TARGET_CHANGED", "Start Search lost focus.")
         _chord([], Key.enter)
+        if background():
+            for _ in range(160):
+                inputs.sleep(.05)
+                win = _running_window(name)
+                if win and win.bounds:
+                    _select_window(win, "open_application")
+                    loan.finish()
+                    return {"method": "start_menu", **_after_change(win.id)}
+            return {"method": "start_menu", "still_opening": True}
         if not _direct_call(action_lease):  # Direct batches wait for the target below.
             inputs.sleep(0.8)
         return {"method": "start_menu",
@@ -1650,6 +1917,7 @@ def create_computer_use_server(
             if talk_control.current(session_id) is not lease:
                 raise _Aborted()
             action_lease = lease
+            mgr.window_source = _capture_window if background() else None
             # Even in a pooled server, observations and holds never cross
             # between a call and the session's ordinary desktop authority.
             if inputs.token != token or call_observation != (lease is not None):
@@ -1685,9 +1953,12 @@ def create_computer_use_server(
                 inputs.release_all()
                 raise
         finally:
-            action_lease = None
-            activity.idle(session_id)
-            safety.DESKTOP_LOCK.release()
+            try:
+                loan.finish()
+            finally:
+                action_lease = None
+                activity.idle(session_id)
+                safety.DESKTOP_LOCK.release()
 
     def _aborted_payload(sent_before: int) -> dict:
         outcome = "partial" if inputs.sent > sent_before else "rejected"
@@ -1792,7 +2063,7 @@ def create_computer_use_server(
             _check_saved("screenshot", params)
             shot = _execute("screenshot", params, automatic=True)
             info = json.loads(shot[0]["text"])
-            if overlay.capture_unreliable:
+            if overlay.capture_unreliable or info.get("possibly_stale"):
                 changed = settled = False
             info["settled"] = settled
             if before is not None:
@@ -1810,6 +2081,7 @@ def create_computer_use_server(
             return _missing_view()
 
     def _with_view(content, args, token, lease, before, *, started=None):
+        loan.finish()
         # Also clear a previous request on opt-out or when a hold starts.
         step = current_step_view.get()
         if step:
@@ -1863,6 +2135,8 @@ def create_computer_use_server(
             def run():
                 if action not in _VIEW_ACTIONS:
                     return _execute(action, params)
+                if background() and action in ("key_down", "mouse_down", "left_mouse_down"):
+                    raise ActionError("INVALID_ARGUMENT", "Pair down and up in one computer_batch.")
                 before = _reference(params, action)
                 result = _execute(action, params)
                 return _with_view(result, params, token, lease, before)
@@ -2391,6 +2665,8 @@ def create_computer_use_server(
             target = existing.id
         else:
             result = _execute("open_application", {"app": app})
+            if background() and pinned["window"]:
+                return pinned["window"]["id"]
             if json.loads(result[0]["text"]).get("still_opening"):
                 return None  # AppsFolder already spent the cold-start budget.
             # Start returns before a cold application is ready. Observe only:
@@ -2411,7 +2687,7 @@ def create_computer_use_server(
                 return None
         inputs.check()
         win = _capturable_window(target)
-        if not windows.name_matches(app, win.names) or windows.foreground_window() != target:
+        if not windows.name_matches(app, win.names) or (not background() and windows.foreground_window() != target):
             raise ActionError("TARGET_CHANGED", f"{app} is not in front. Observe again.")
         _pin(win, "computer_batch")
         return target
@@ -2455,6 +2731,9 @@ def create_computer_use_server(
                           "code": "INVALID_ARGUMENT", "outcome": "rejected"})
 
         app = args.get("app")
+        if quiet and lease is None and app and any(a.get("action") not in ("key", "type", "wait") for a in actions):
+            return _err("With app, use key, type or wait. Observe before clicking.",
+                        code="INVALID_ARGUMENT", outcome="rejected")
         if direct:
             for step in actions:
                 name = step.get("action")
@@ -2505,7 +2784,9 @@ def create_computer_use_server(
                     if opening and a.get("action") in _INPUT_ACTIONS:
                         raise ActionError("TARGET_CHANGED", "Launch sent but no granted target appeared. "
                                           "Check list_windows before input. Do not relaunch.")
-                    if target is not None and windows.foreground_window() != target:
+                    if target is not None and background() and (pinned["window"] or {}).get("id") != target:
+                        raise bg.changed()
+                    if target is not None and not background() and windows.foreground_window() != target:
                         raise ActionError("TARGET_CHANGED", "Keyboard focus changed. Observe again.")
                     if want_view and a is last_input:
                         before = _reference(args, a.get("action"))
@@ -2548,6 +2829,9 @@ def create_computer_use_server(
                                        "completed_actions": done,
                                        "not_run": list(range(next_index, len(actions)))}))
                 return {"content": out, "isError": True}
+            if quiet and not lease and inputs.held:
+                raise ActionError("ACTION_FAILED", "Unpaired hold released. Pair down and up in one batch.",
+                                  outcome="partial")
             if want_view:
                 out = _with_view(out, args, token, lease, before, started=started)
             return {"content": out}
