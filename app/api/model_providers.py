@@ -1461,7 +1461,13 @@ async def refresh_capabilities(body: RefreshCapabilitiesRequest, token: str = De
     results = await asyncio.gather(*(refresh(provider_id) for provider_id in ids))
     for provider_id, success in zip(ids, results):
         (refreshed if success else failed).append(provider_id)
-    return {"refreshed": refreshed, "failed": failed}
+    # Lets a client that already holds these revisions skip reading the catalog again.
+    revisions = {}
+    for provider_id in ids:
+        row = await run_sync(db.get_model_provider, provider_id)
+        if row and row.get("enabled"):
+            revisions[provider_id] = row.get("revision")
+    return {"refreshed": refreshed, "failed": failed, "revisions": revisions}
 
 
 async def _fetch_gemini_models(provider_id: str, row: dict, client) -> List[Dict[str, Any]]:

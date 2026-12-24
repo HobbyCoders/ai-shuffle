@@ -53,6 +53,19 @@ describe('capability migration hydration', () => {
   await vi.waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(count + 1));
   expect(mocks.post).toHaveBeenCalledTimes(1); // even when refresh returned stale data
  });
+ it.each([['skips', 'rev-1', 0], ['repeats', 'rev-2', 1]])('%s the catalog read when the refresh leaves the provider at revision %s', async (_, revision, reads) => {
+  const id = `revision-${revision}`;
+  const catalog = payload(id, [{ id: 'model', effort_levels: null, effort_metadata_version: 1 }]);
+  mocks.post.mockClear().mockResolvedValue({ refreshed: [id], failed: [], revisions: { [id]: revision } });
+  mocks.get.mockClear().mockResolvedValue({ ...catalog, providers: [{ ...catalog.providers[0], capability_generation: 'rev-1' }] });
+  await hydrateModelRegistry();
+  await vi.waitFor(() => expect(mocks.post).toHaveBeenCalledOnce());
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(mocks.get).toHaveBeenCalledTimes(1 + reads);
+  // The refresh is still settled: later reads do not start it again.
+  await hydrateModelRegistry();
+  expect(mocks.post).toHaveBeenCalledOnce();
+ });
  it('uses the next settings reconcile for retries instead of polling a hidden tab', async () => {
   vi.useFakeTimers();
   mocks.post.mockClear().mockRejectedValue(new Error('offline'));

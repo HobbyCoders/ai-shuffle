@@ -58,8 +58,10 @@ def test_codex_refresh_repairs_v1_null_despite_missing_curated_model(
     try:
         response = authenticated_client.post(ROOT + "/refresh-capabilities", json={"provider_ids": [PROVIDER_ID]})
         assert response.status_code == 200, response.text
-        assert response.json() == {"refreshed": [PROVIDER_ID], "failed": []}
         after = db.get_model_provider(PROVIDER_ID)
+        assert after["revision"] != before["revision"]
+        assert response.json() == {"refreshed": [PROVIDER_ID], "failed": [],
+                                   "revisions": {PROVIDER_ID: after["revision"]}}
         assert after["default_model"] == before["default_model"]
         assert [(m["id"], m["label"]) for m in after["models_json"]] == [
             (m["id"], m["label"]) for m in before["models_json"]]

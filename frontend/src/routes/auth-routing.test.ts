@@ -353,47 +353,47 @@ it('loads the model registry and notifications once when the phone UI signs in a
 	expect(mocks.hydrate).toHaveBeenCalledOnce(); expect(mocks.history).toHaveBeenCalledOnce();
 });
 
-it('mounts the phone UI page after a sign-in even if the notification history never answers', async () => {
+it('mounts the phone UI page after a sign-in even if the model registry never answers', async () => {
 	const mounts = vi.fn();
 	statusRequests.mockResolvedValueOnce(Response.json(anonymous));
 	const MobileHarness = (await import('$lib/test-stubs/MobileAuthHarness.svelte')).default;
 	const view = render(MobileHarness, { mounts });
 	await waitFor(() => expect(view.getByText('Your session on this worker has expired.')).toBeTruthy());
-	mocks.history.mockImplementation(() => new Promise(() => {}));
+	mocks.hydrate.mockImplementation(() => new Promise(() => {}));
 	vi.useFakeTimers({ shouldAdvanceTime: true });
 	try {
 		statusRequests.mockResolvedValueOnce(Response.json(signedIn));
 		await fireEvent.click(view.getByRole('button', { name: 'Try again' }));
-		await waitFor(() => expect(mocks.history).toHaveBeenCalledOnce());
+		await waitFor(() => expect(mocks.hydrate).toHaveBeenCalledOnce());
 		expect(mounts).not.toHaveBeenCalled();
-		// The page stops waiting; the history read goes on in the background.
+		// The page stops waiting; the registry read goes on in the background.
 		await vi.advanceTimersByTimeAsync(10_000);
 		await waitFor(() => expect(mounts).toHaveBeenCalledOnce());
 		expect(mounts).toHaveBeenCalledWith(true);
-		expect(mocks.history).toHaveBeenCalledOnce();
+		expect(mocks.hydrate).toHaveBeenCalledOnce();
 	} finally { vi.useRealTimers(); }
 });
 
-it('mounts a signed-in phone UI boot even if the notification history never answers', async () => {
+it('mounts a signed-in phone UI boot even if the model registry never answers', async () => {
 	const mounts = vi.fn();
-	mocks.history.mockImplementation(() => new Promise(() => {}));
+	mocks.hydrate.mockImplementation(() => new Promise(() => {}));
 	statusRequests.mockResolvedValueOnce(Response.json(signedIn));
 	vi.useFakeTimers({ shouldAdvanceTime: true });
 	try {
 		const MobileHarness = (await import('$lib/test-stubs/MobileAuthHarness.svelte')).default;
 		render(MobileHarness, { mounts });
-		await waitFor(() => expect(mocks.history).toHaveBeenCalledOnce());
+		await waitFor(() => expect(mocks.hydrate).toHaveBeenCalledOnce());
 		expect(mounts).not.toHaveBeenCalled();
 		await vi.advanceTimersByTimeAsync(10_000);
 		await waitFor(() => expect(mounts).toHaveBeenCalledOnce());
 	} finally { vi.useRealTimers(); }
 });
 
-it('opens setup after a sign-in even if the notification history never answers', async () => {
+it('opens setup after a sign-in even if the model registry never answers', async () => {
 	statusRequests.mockResolvedValueOnce(Response.json(anonymous));
 	const view = render(Harness);
 	await waitFor(() => expect(view.getByText(DENIED)).toBeTruthy());
-	mocks.history.mockImplementation(() => new Promise(() => {}));
+	mocks.hydrate.mockImplementation(() => new Promise(() => {}));
 	vi.useFakeTimers({ shouldAdvanceTime: true });
 	try {
 		statusRequests.mockResolvedValueOnce(Response.json({ ...signedIn, setup_required: true }));
@@ -401,8 +401,39 @@ it('opens setup after a sign-in even if the notification history never answers',
 		await waitFor(() => expect(router.page.url.pathname).toBe('/setup'));
 		await vi.advanceTimersByTimeAsync(10_000);
 		await waitFor(() => expect(view.getByText('Setup fixture')).toBeTruthy());
-		expect(mocks.history).toHaveBeenCalledOnce();
+		expect(mocks.hydrate).toHaveBeenCalledOnce();
 	} finally { vi.useRealTimers(); }
+});
+
+it('shows the phone page once the models are known, with its chat list already asked for and notifications still pending', async () => {
+	const mounts = vi.fn();
+	let finishRegistry!: () => void;
+	mocks.hydrate.mockImplementation(() => new Promise<void>((done) => { finishRegistry = done; }));
+	mocks.history.mockImplementation(() => new Promise(() => {}));
+	statusRequests.mockImplementation(async () => Response.json(signedIn));
+	const { appData } = await import('$lib/stores/app-data.svelte');
+	const MobileHarness = (await import('$lib/test-stubs/MobileAuthHarness.svelte')).default;
+	navigate('/mobile/');
+	render(MobileHarness, { mounts });
+	await waitFor(() => expect(mocks.hydrate).toHaveBeenCalledOnce());
+	expect(appData.prefetchSessions).toHaveBeenCalled();
+	await new Promise(resolve => setTimeout(resolve, 0));
+	expect(mounts).not.toHaveBeenCalled();
+	finishRegistry();
+	await waitFor(() => expect(mounts).toHaveBeenCalledOnce());
+});
+
+it('does not ask for the phone chat list before the worker confirms the sign-in', async () => {
+	const status = deferred();
+	statusRequests.mockReturnValueOnce(status.promise);
+	const { appData } = await import('$lib/stores/app-data.svelte');
+	const MobileHarness = (await import('$lib/test-stubs/MobileAuthHarness.svelte')).default;
+	navigate('/mobile/');
+	const view = render(MobileHarness, { mounts: vi.fn() });
+	await waitFor(() => expect(statusRequests).toHaveBeenCalledOnce());
+	status.resolve(Response.json(anonymous));
+	await waitFor(() => expect(view.getByText('Your session on this worker has expired.')).toBeTruthy());
+	expect(appData.prefetchSessions).not.toHaveBeenCalled();
 });
 
 it('prepares a signed-in phone UI boot once, not again on later auth checks', async () => {

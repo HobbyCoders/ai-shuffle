@@ -30,18 +30,22 @@ let generation = 0;
  * Reload the install registry. Concurrent callers share one request. A
  * failure rejects and leaves the last known list in place; callers decide
  * how to surface it.
+ *
+ * A caller with its own deadline passes `signal`: when it aborts, that caller
+ * stops waiting and the next call asks again instead of joining the stuck read.
  */
-export function refreshWorkerPresence(): Promise<Install[]> {
-	if (inflight) return inflight;
+export function refreshWorkerPresence({ signal }: { signal?: AbortSignal } = {}): Promise<Install[]> {
+	if (inflight) return signal ? untilAborted(inflight, signal) : inflight;
 	const gen = generation;
 	let pending: Promise<InstallsResponse>;
 	try {
-		pending = Promise.resolve(listInstalls());
+		pending = Promise.resolve(signal ? listInstalls({ signal }) : listInstalls());
 	} catch (e) {
 		pending = Promise.reject(e);
 	}
-	const request = pending.then((res) => {
-		if (gen === generation) store.set(res.installs);
+	const request: Promise<Install[]> = pending.then((res) => {
+		// A read given up on never replaces the list a later one brought.
+		if (gen === generation && (inflight === request || get(store) === null)) store.set(res.installs);
 		return res.installs;
 	});
 	inflight = request;
@@ -50,6 +54,18 @@ export function refreshWorkerPresence(): Promise<Install[]> {
 		() => { if (inflight === request) inflight = null; }
 	);
 	return request;
+}
+
+function untilAborted(request: Promise<Install[]>, signal: AbortSignal): Promise<Install[]> {
+	return new Promise((resolve, reject) => {
+		const abort = () => {
+			if (inflight === request) inflight = null;
+			reject(signal.reason);
+		};
+		if (signal.aborted) return abort();
+		signal.addEventListener('abort', abort, { once: true });
+		request.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+	});
 }
 
 function tick() {
