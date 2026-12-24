@@ -265,6 +265,12 @@ html:root[data-platform='mobile'] .assistant-actions {
 	margin-right: 6px;
 }
 
+/* ── frontend/src/lib/components/chat/MessageArea.svelte ───────────────────── */
+
+/* Jump to latest stands in the right corner: centred, it covers the last
+   reply's Copy, which sits on the left. */
+html:root[data-platform='mobile'] .jump-latest-layer { left: auto; right: 16px; transform: none; }
+
 /* ── frontend/src/lib/components/chat/TurnNavigator.svelte ─────────────────── */
 
 /* The rail shows while the transcript scrolls or a finger is on it, and rests

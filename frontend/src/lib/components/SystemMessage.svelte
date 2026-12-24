@@ -668,6 +668,10 @@
 				};
 			}
 
+			case 'session_settled':
+				// The chat was put away: one quiet line, never its empty payload.
+				return { title: 'Chat settled', content: '', badgeColor: 'gray', compact: true };
+
 			case 'agent_message':
 				return {
 					title: 'Agent message', content: String(data.content || ''),
@@ -1467,10 +1471,12 @@
 						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
 					</svg>
 				{/if}
-				<!-- Hook icon (lightning bolt) -->
-				<svg class="w-4 h-4 text-primary shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
-					<path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
-				</svg>
+				{#if message.systemSubtype !== 'session_settled'}
+					<!-- Hook icon (lightning bolt) -->
+					<svg class="w-4 h-4 text-primary shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+						<path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+					</svg>
+				{/if}
 				<!-- Title -->
 				<span class="text-sm font-medium text-foreground shrink-0">{formatted.title}</span>
 				<!-- Badge chip (a settled swarm's tick or cross already says it) -->

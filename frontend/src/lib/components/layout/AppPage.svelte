@@ -37,7 +37,7 @@
 	import { appMode } from '$lib/stores/sessionMode.svelte';
 	import { recoveringOpening, keepOpening, finishOpening, pendingOpening } from '$lib/stores/session/worktree-opening';
 	import { hasComposerDraft } from '$lib/stores/session/composer-suggestion';
-	import { followChatHistory, openSession as handleOpenSession, openSessionFromList } from '$lib/services/session-navigation';
+	import { followChatHistory, openSession as handleOpenSession, openSessionFromList, pushNewChatHistory } from '$lib/services/session-navigation';
 	import { followOverlays } from '$lib/navigation/app-history.svelte';
 	import { installOverlayHistory, openSettingsAddress } from '$lib/navigation/overlay-history.svelte';
 	import { appData, sessions, sessionsTagFilter } from '$lib/stores/app-data.svelte';
@@ -569,6 +569,8 @@
 	}
 
 	function handleSpotlightNewChat() {
+		// The phone's Back returns to the chat search was opened over.
+		if (platform.isMobile && $activeView?.type === 'session') pushNewChatHistory();
 		handleNewSession();
 		showSpotlight = false;
 	}

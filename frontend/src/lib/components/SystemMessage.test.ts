@@ -451,6 +451,15 @@ describe('SystemMessage — readable labels (#1346)', () => {
 		expect(container.textContent).not.toContain('away_decision');
 	});
 
+	it('shows a settled chat as one plain line, not an empty payload', () => {
+		const { container } = render(SystemMessage, { message: makeMessage({
+			systemSubtype: 'session_settled', content: 'Session settled; pending prompts dismissed.', systemData: {},
+		}) });
+		expect(screen.getByText('Chat settled')).toBeTruthy();
+		expect(container.textContent).not.toContain('{}');
+		expect(container.textContent).not.toMatch(/session/i);
+	});
+
 	it('never shows an unknown subtype by its raw name', () => {
 		const { container } = render(SystemMessage, { message: makeMessage({
 			systemSubtype: 'some_new_note', systemData: { content: 'Something happened.' },

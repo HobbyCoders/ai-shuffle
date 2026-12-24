@@ -19,8 +19,9 @@
 	 * composer. `actions` is MainPanel's header cluster: the compact Git button.
 	 * The Vault is with the composer (its chip in the quick bar).
 	 *
-	 * Chats waiting on the reader show as an amber count on the ☰ and, from
-	 * 360px, a pill that opens the one waiting or, for several, the drawer.
+	 * Chats waiting on the reader show as an amber pill that opens the one
+	 * waiting or, for several, the drawer. Below 360px, where the pill has no
+	 * room, the count sits on the ☰ instead.
 	 *
 	 * Away for all chats and the notification bell live in that sidebar's header,
 	 * so this bar carries neither. The ☰ shows a dot for unread notifications.
@@ -586,7 +587,10 @@
 		cursor: pointer;
 		-webkit-tap-highlight-color: transparent;
 	}
-	@media (min-width: 360px) { .tb-waiting { display: grid; } }
+	@media (min-width: 360px) {
+		.tb-waiting { display: grid; }
+		.tb-badge { display: none; } /* The pill says it once. */
+	}
 	.tb-waiting .pill {
 		display: flex;
 		align-items: center;
