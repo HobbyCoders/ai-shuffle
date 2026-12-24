@@ -81,7 +81,7 @@ async def fal(mock_db, tmp_path, monkeypatch):
         task.cancel()
     await asyncio.gather(*jobs._tasks, return_exceptions=True)
     jobs._showing.clear()
-    for state in (jobs._following, jobs._waiting, jobs._look_now, jobs._submitting):
+    for state in (jobs._buying, jobs._following, jobs._waiting, jobs._look_now, jobs._submitting):
         state.clear()
 
 
@@ -211,6 +211,30 @@ async def test_a_call_cut_off_before_it_answered_is_not_paid_for_twice(fal):
     # Now the chat knows that job, so asking once more is a wish for another one.
     fal.fast = True
     assert (await ask())["status"] == "completed" and len(fal.submitted) == 2
+
+
+async def test_a_cut_off_job_is_found_however_many_came_after_it(fal):
+    row = await jobs._new_row("imageTo3D", PICK, "a robot", OWNER, raw=True)
+    await jobs._submit(row, lambda: fal.submit("imageTo3D", {}, 1))
+    for n in range(60):
+        await jobs._new_row("imageTo3D", PICK, f"another {n}", OWNER, raw=True)
+    assert (await jobs.cut_off(PICK, "a robot", OWNER))["job"]["request_id"] == "req-1"
+
+
+async def test_a_free_lookup_does_not_let_the_same_request_buy_again(fal, monkeypatch):
+    call = asyncio.create_task(start(fal, wait=30))
+    await until(lambda: (row := store.for_session(SID)) and row[0]["status"] == "running")
+    assert await jobs.cut_off(PICK, "a robot", OWNER) is None, "its own call still waits: this is a wish for another one"
+    call.cancel()
+    await asyncio.gather(call, return_exceptions=True)
+    job_id = store.for_session(SID)[0]["id"]
+    monkeypatch.setattr(jobs, "FETCH_SECONDS", 5)
+    lookup = asyncio.create_task(jobs.fetch(OWNER, job_id))
+    await until(lambda: job_id in jobs._waiting)
+    again = asyncio.create_task(jobs.cut_off(PICK, "a robot", OWNER))
+    await until(lambda: len(jobs._waiting.get(job_id, ())) == 2)
+    fal.finish()
+    assert (await lookup)["status"] == "completed" and (await again)["job"]["job_id"] == job_id
 
 
 async def test_a_wake_about_an_unknown_job_does_not_let_the_rerun_turn_buy_it_again(fal):
@@ -670,6 +694,29 @@ async def test_a_large_file_keeps_fals_link_for_a_move_and_never_shows_it(fal, m
     assert result["output_url"] == LINK and str(tmp_path) not in json.dumps(moved.sent)
 
 
+@pytest.mark.parametrize("ran_here", [True, False])
+@pytest.mark.parametrize("answered", [True, False])
+async def test_a_chat_stopped_before_it_moved_here_is_left_alone_until_the_person_writes(fal, moved, ran_here, answered):
+    from app.db import session_events
+
+    moved.owner = "worker-b"
+    if ran_here:
+        await start(fal, raw=False, requested_by="worker-b", job_id="job-1")
+    with database.get_db() as conn:
+        store.carry_stop(conn.cursor(), SID, time.time() - 5)  # the move
+    moved.owner = None
+    if answered:
+        turns.enqueue_turn(SID, "user", prompt="go on", payload={turns.PERSON_INPUT_KEY: True})
+    if ran_here:
+        fal.finish()
+    else:
+        await jobs.receive({**BASE, "id": "job-1", "status": "completed", "finished_at": time.time(), "spec": {},
+                            "result": {"success": True, "model_url": LINK}}, "worker-b")
+    await until(lambda: store.get("job-1")["delivered"])
+    notes = [e for e in session_events.get_events(SID, 0) if "stopped waiting for has finished" in json.dumps(e["payload"])]
+    assert (len(wakes()), len(notes)) == ((1, 0) if answered else (0, 1))
+
+
 async def test_what_another_worker_says_about_a_job_is_only_data(fal, tmp_path, moved, monkeypatch):
     secret = tmp_path / "secret.txt"
     secret.write_text("private")
@@ -847,6 +894,10 @@ async def test_a_crash_around_the_wakes_turn_neither_loses_nor_repeats_it(fal, m
 
 
 # ---- Time limits ----
+
+def test_a_long_outage_keeps_the_same_pause():
+    assert [jobs._pause({}, n) for n in (1, 2, 7, 5000)] == [5.0, 10.0, 300.0, 300.0]
+
 
 @pytest.mark.parametrize("stuck", ["drain", "answer"])
 async def test_one_limit_covers_sending_the_request_and_its_answer(stuck):

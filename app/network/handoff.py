@@ -1037,7 +1037,7 @@ def _begin(sid, target, remote, note, wake_barrier, timing, plain: bool = False)
         if note is not None:
             timing.waiting("wake_note")
             note()
-        from app.db import session_moves
+        from app.db import generation_jobs, session_moves
 
         timing.waiting("history")
         wakes = _session_wakes(sid)
@@ -1055,6 +1055,8 @@ def _begin(sid, target, remote, note, wake_barrier, timing, plain: bool = False)
                     wakes=wakes, wake_barrier=barrier, handoff_receipt=1,
                     # Settled turns stay behind, so their outcome travels on its own.
                     last_turn_failed=sid in turns_db.sessions_with_failed_latest_turn([sid]),
+                    # So is a Stop nobody has answered: a generation that ends there stays quiet too.
+                    stopped_at=generation_jobs.stopped_at(sid),
                     resume_wake_id=resume_wake["id"] if resume_wake else None,
                     **({"plain_folder": True} if plain else {}))
         raw = json.dumps(data, default=str).encode()
@@ -1633,7 +1635,7 @@ def _publish_history(cur, sid, token):
     return (parse_jsonb(header["rows"]) or {}) if header else {}
 
 
-def _mark_commit_sent(sid, token, source, receipt_required=True, last_turn_failed=None):
+def _mark_commit_sent(sid, token, source, receipt_required=True, last_turn_failed=None, carried=None):
     """Persist uncertainty before sending a commit that may lose its reply."""
     with get_db() as conn:
         cur = conn.cursor()
@@ -1644,6 +1646,10 @@ def _mark_commit_sent(sid, token, source, receipt_required=True, last_turn_faile
                                  "last_turn_failed": last_turn_failed}), token, sid))
         if not cur.rowcount:
             raise ValueError("The staged hand-off expired before commit; ownership was not moved.")
+        if "stopped_at" in (carried or {}):  # an older worker does not say
+            from app.db import generation_jobs
+
+            generation_jobs.carry_stop(cur, sid, carried["stopped_at"])
 
 
 def _history_receipt_matches(session, token, metadata, device):
@@ -2339,7 +2345,7 @@ async def _pull_steps(session, owner, ctx, project, base, remote, held, holder, 
             timing.step("install_history", tables=json.dumps(data.get("_history_metrics", {}), separators=(",", ":")))
             timing.waiting("owner_commit")
             await run_sync(_mark_commit_sent, sid, token, owner, data.get("handoff_receipt") == 1,
-                           data.get("last_turn_failed"))
+                           data.get("last_turn_failed"), data)
             result = await _owner_commit(owner, {"session_id": sid,
                 "phase": "commit", "token": token,
                 "fingerprint": None, "branch": None, "session_branch": None,
@@ -2379,7 +2385,7 @@ async def _pull_steps(session, owner, ctx, project, base, remote, held, holder, 
             await run_sync(_stage_wakes, sid, owner, data, session_branch)
         timing.waiting("owner_commit")
         await run_sync(_mark_commit_sent, sid, token, owner, data.get("handoff_receipt") == 1,
-                           data.get("last_turn_failed"))
+                           data.get("last_turn_failed"), data)
         result = await _owner_commit(owner, {"session_id": sid,
             "phase": "commit", "token": token,
             "fingerprint": state["fingerprint"],

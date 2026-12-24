@@ -1,11 +1,12 @@
 """A chat's latest outcome crosses a real hand-off; its execution rows stay behind (#1032)."""
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from app.api.sessions_helpers import _annotate_cluster_fields
 from app.core import session_runtime
-from app.db import database, runs, session_events, turns
+from app.db import database, generation_jobs, runs, session_events, turns
 from app.network import catalog, control, engine, handoff
 from tests.core.network.harness import converge
 from tests.core.network.test_handoff import pair  # noqa: F401
@@ -133,6 +134,54 @@ async def test_a_chat_that_comes_back_reads_its_newest_outcome_not_the_turn_it_l
         assert not failed_here()
         end_turn("aborted", "error", "HTTP 500")
         assert failed_here()
+
+
+def stop_here():
+    with database.get_db() as conn:
+        turns._stop_receipt(conn.cursor(), SID)
+        # A minute ago: SQLite keeps whole seconds, and the answer comes later.
+        conn.cursor().execute("UPDATE session_stops SET stopped_at = %s", (datetime.now(timezone.utc) - timedelta(minutes=1),))
+
+
+@pytest.mark.asyncio
+async def test_a_stop_moves_with_the_chat_until_the_person_answers_it(pair, monkeypatch):
+    a, b, _, _ = pair
+    plain(a, b)
+    wire(monkeypatch, a, b)
+    with a.active():
+        stop_here()
+        pressed = generation_jobs.stopped_at(SID)
+        assert pressed
+    await move(a, b)
+    with b.active():
+        assert abs(generation_jobs.stopped_at(SID) - pressed) < 1
+        turns.settle_turn(turns.enqueue_turn(SID, "user", prompt="go on", payload={turns.PERSON_INPUT_KEY: True})["id"], "completed")
+        assert generation_jobs.stopped_at(SID) is None
+    # Back on the worker that still has the Stop, but not the answer to it.
+    wire(monkeypatch, b, a)
+    await move(b, a)
+    with a.active():
+        assert generation_jobs.stopped_at(SID) is None
+
+
+@pytest.mark.asyncio
+async def test_an_older_source_says_nothing_about_a_stop_and_this_workers_own_stays(pair, monkeypatch):
+    a, b, _, _ = pair
+    plain(a, b)
+    wire(monkeypatch, a, b)
+    real = handoff._open_export
+
+    def older(*args):
+        data, size = real(*args)
+        data.pop("stopped_at")
+        return data, size
+
+    monkeypatch.setattr(handoff, "_open_export", older)
+    with b.active():
+        stop_here()
+    await move(a, b)
+    with b.active():
+        assert generation_jobs.stopped_at(SID)
 
 
 @pytest.mark.asyncio
