@@ -6577,7 +6577,8 @@ class NativeLoop(BackgroundLifecycleMixin):
             if not size or len(args) < block.get("repeat_probe_at", size):
                 return None
             block["repeat_probe_at"] = len(args) + _REPEAT_PROBE_BYTES
-            if _is_repeating(args[-size:]):
+            # A complete object is a finished call, sent whole by some providers.
+            if _is_repeating(args[-size:]) and not _json_object_complete(args):
                 return f"the last {size} characters were almost entirely one repeating pattern"
             return None
         run = block.get("ws_run", 0) + len(fragment)

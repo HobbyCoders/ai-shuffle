@@ -679,6 +679,18 @@ async def test_a_large_repetitive_write_is_left_alone(content: str) -> None:
     assert result.output == f"wrote {len(content)} bytes"
 
 
+async def test_a_repetitive_call_that_is_already_complete_is_run() -> None:
+    """Some providers send a call's arguments whole. Nothing is running away
+    once the object is complete, however repetitive its content."""
+    content = LOOP_UNIT * 2_000
+    provider, events = await _run_scripts(
+        _tool_call([json.dumps({"file_path": "/a.txt", "content": content})]), _text_call())
+
+    assert provider.calls == 2
+    [result] = [e for e in events if isinstance(e, ToolResult)]
+    assert result.output == f"wrote {len(content)} bytes" and not result.is_error
+
+
 async def test_repetition_in_text_and_thinking_is_never_cut() -> None:
     """The guard reads tool arguments only: an answer or a train of thought is
     the model's own, however long or repetitive."""
