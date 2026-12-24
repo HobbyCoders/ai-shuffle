@@ -109,6 +109,7 @@
 		} catch (e) {
 			if (disposed) return; // Nobody sees it: it waits for the page to come back.
 			changeError = getErrorMessage(e);
+			await refresh(); // The change can be saved although its answer is an error.
 		} finally {
 			busy = false;
 		}

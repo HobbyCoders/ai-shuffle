@@ -163,6 +163,27 @@ it('a refused replacement key leaves the balance the saved key reads, and stays 
  expect(screen.getByText('$11.00')).toBeTruthy();
  expect(screen.getByRole('alert').textContent).toBe('Refused key');
 });
+it.each([
+ ['is pending', 'Replace', { ...status, credits: null, fetched_at: null, fresh_until: null, status: 'pending' }, 'Unavailable'],
+ ['fails', 'Replace', new Error('Offline'), 'Unavailable'],
+ ['finds no key', 'Disconnect balance', { ...status, configured: false, credits: null }, 'Not connected']
+])('a failed key change can still have been saved: the old amount goes when the next read %s (%s)', async (_, button, next, shown) => {
+ const failure = 'Key saved. Reconnect the network founder and save again.';
+ mocks.get.mockResolvedValueOnce(status);
+ if (next instanceof Error) mocks.get.mockRejectedValue(next); else mocks.get.mockResolvedValue(next);
+ mocks.save.mockRejectedValue(new Error(failure)); mocks.remove.mockRejectedValue(new Error(failure));
+ render(ProviderBalance, { providerId: 'p1' });
+ await screen.findByText('$12.34');
+ await fireEvent.click(screen.getByRole('button', { name: button }));
+ if (button === 'Replace') {
+  await fireEvent.input(screen.getByLabelText('New management key'), { target: { value: 'management-test-only' } });
+  await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+ }
+ await screen.findByText(shown);
+ expect(screen.queryByText('$12.34')).toBeNull();
+ expect(screen.getByText(failure)).toBeTruthy();
+ expect(mocks.get).toHaveBeenCalledTimes(2);
+});
 it('refused xAI management access hides the stale amount and asks for a replacement key', async () => {
  mocks.get.mockResolvedValue({ ...status, credits: null, needs_reauth: true, status: 'unavailable' });
  render(ProviderBalance, { providerId: 'p1' });
