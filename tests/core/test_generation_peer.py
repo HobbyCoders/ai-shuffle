@@ -167,6 +167,13 @@ async def test_a_job_still_running_reads_well_on_an_older_worker(monkeypatch, de
         **({"detach": True} if detach else {})}, "origin-worker"))["result"]
     if detach:
         assert "error" not in output and output["job"] == job
+        # Ended at once, it still names its job: the asking worker collects it by that ID.
+        Sources.execute_local.return_value = {"success": True}
+        ended = await peer.handle({
+            "version": peer.WIRE_VERSION, "operation": "execute", "source": "fal", "kind": "video", "model": fal.model, "options": {},
+            "prompt": "tree", "price": PRICE, "session_id": "session", "command_id": "00000000-0000-4000-8000-000000000001",
+            "detach": True}, "origin-worker")
+        assert ended["result"]["job"] == {"job_id": "00000000-0000-4000-8000-000000000001"}
     else:
         assert all(fact in output["error"] for fact in ("req-1", "fal-ai/x", "$0.05", "still working", "Do not submit it again"))
         assert "getGeneration" not in output["error"]

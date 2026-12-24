@@ -363,9 +363,11 @@ class Sources:
         try:
             if candidate.worker != self.local_worker():
                 from app.network import generation
-                if candidate.source == "fal" and await generation.keeps_jobs(candidate.worker):
+                if candidate.source == "fal":
                     from app.core import generation_jobs
-                    return await generation_jobs.run_remote(candidate, prompt, context)
+                    if await generation.keeps_jobs(candidate.worker):
+                        return await generation_jobs.run_remote(candidate, prompt, context)
+                    return generation_jobs.portable_answer(await generation.execute(candidate, prompt, context))
                 return await generation.execute(candidate, prompt, context)
             if candidate.source == "fal":  # its own bounds: generation_jobs
                 return await self.execute_local(candidate, prompt, context)
