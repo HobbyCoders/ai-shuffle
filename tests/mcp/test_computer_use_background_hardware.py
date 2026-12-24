@@ -142,6 +142,9 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
     tools = sdk.create_computer_use_server(enabled=True, session_id=sid)
     assert tools
     mouse = Controller()
+    # A previous interrupted drag intentionally left the pointer on this
+    # same pad. Reset the runner before the cover claims the last input.
+    mouse.position = (32, 32)
     web = kind in ("chrome", "electron")
     cmd = browser(tmp_path, kind) if web else [fixture, kind]
     target = subprocess.Popen(cmd)
@@ -207,6 +210,7 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             print("BACKGROUND foreground lock ms", lock_ms.value)
         time.sleep(1.1)
         pointer = mouse.position
+        assert pointer == (32, 32)
         from app.mcp.computer_use import safety
         def order():
             # Ignore the host's indicator, which sits immediately above the target.
