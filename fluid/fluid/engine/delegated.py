@@ -1490,6 +1490,8 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         # A user message was kept off a finished call's result because another
         # call of the batch still ran: that one's end carries it, denied or not.
         self._held_back = False
+        # Messages being written to the CLI, each with its receipt (_hand_over).
+        self._hand_overs: set[asyncio.Future[Exception | None]] = set()
         # The permission request the turn's reader is parked on.
         self._parked_permission: PermissionBridge | None = None
         # The PreToolUse decision the reader waits for, only for a call that is
@@ -1807,11 +1809,20 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         text is part of the conversation and must be treated as sent. Nor can
         one be recalled after "Send now": the step is being cut for it.
         """
-        return live_cut(self) is None and await self.recall_steer(steer_id)
+        return live_cut(self) is None and self._take_back(steer_id)
 
     async def recall_steer(self, steer_id: str) -> bool:
         """Take a held message back for a Stop, "Send now" or not. True: the CLI
-        never got it and never will. False: it is written, or being written."""
+        never got it and never will. False: the log has its ``SteerDelivered``,
+        or never will (unknown, or the CLI did not take it): a write under way
+        is waited for."""
+        if self._take_back(steer_id):
+            return True
+        if self._hand_overs:
+            await asyncio.wait(set(self._hand_overs))
+        return False
+
+    def _take_back(self, steer_id: str) -> bool:
         for index, pending in enumerate(self._pending_peers):
             if steer_id and pending.id == steer_id:
                 del self._pending_peers[index]
@@ -1974,10 +1985,13 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         message its host still holds as unsent, and would send again. Returns why
         the CLI did not take the frame, or None."""
         sid, turn_id = self.session_id, self._active_turn_id
+        taken = False
 
         async def write() -> Exception | None:
+            nonlocal taken
             try:
                 await self._write_frame(frame)
+                taken = True
             except (OSError, RuntimeError) as exc:
                 self._forget_boundary(carried)
                 return exc
@@ -1992,12 +2006,18 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             return None
 
         task = asyncio.ensure_future(write())
+        self._hand_overs.add(task)
+        task.add_done_callback(self._hand_overs.discard)
         try:
             return await asyncio.shield(task)
         except asyncio.CancelledError:
-            # Bounded: a CLI that no longer reads its stdin never takes it.
+            # Bounded only until the CLI has the frame: one that no longer reads
+            # its stdin never takes it, but a taken one is receipted however
+            # slow the store is.
             await asyncio.wait({task}, timeout=_HAND_OVER_GRACE_S)
-            task.cancel()
+            if not taken:
+                task.cancel()
+            await asyncio.wait({task})
             raise
 
     # ─── ExecutionEngine interface ───────────────────────────────────────

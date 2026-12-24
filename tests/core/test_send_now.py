@@ -5,6 +5,7 @@ cannot be done, the turn is interrupted and the queue runs the message, as every
 client before this did. Nothing here may lose a message or cut a later turn.
 """
 import asyncio
+import json
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -18,7 +19,7 @@ from app.db import turns as turns_db
 from fluid.context.steering import STEER_CUT_TEXT
 from fluid.engine.step_cut import StepCut
 from fluid.events.model import ToolResult
-from tests.core.test_send_steering import _Adapter, _pooled, _start_live
+from tests.core.test_send_steering import _Adapter, _pooled, _pump_env, _start_live
 from tests.core.test_steering_delivery_flows import (
     _clean_module_state as _clean_module_state,
     _harness, _live_runtime, _native_loop, _seed_session, _ws_handler, _ws_sync,
@@ -241,19 +242,49 @@ def _shown(sid):
             for e in session_events.get_events(sid) if e["event_type"] == "message.user"]
 
 
-async def _stop_right_after_send_now(sid, *, now=True, handed_over, receipted):
+def _log_receipt(sid, steer_id, *, ts=None):
+    """The engine's own durable record that the model was handed the message."""
+    from app.db import database
+    from app.db.base import get_db
+
+    database.update_session(sid, sdk_session_id=f"fluid-{sid}")
+    with get_db() as conn:
+        conn.cursor().execute(
+            "INSERT INTO fluid_session_events (session_id, seq, event) VALUES (%s, 1, %s)",
+            (f"fluid-{sid}", json.dumps({
+                "_cls": "SteerDelivered", "ts": time.time() if ts is None else ts,
+                "steers": [{"id": steer_id, "text": "do B"}]})))
+
+
+async def _stop_right_after_send_now(sid, monkeypatch, *, now=True, handed_over, receipt):
     from app.core.query_session_lifecycle import enter_user_stop
     from app.core.turn_recorder import TurnRecorder
 
+    monkeypatch.setattr(session_runtime, "_STEER_RECEIPT_WAIT_SECONDS", 0.3)
     live, runtime, [row] = _setup(sid, "do B")
-    recorder = TurnRecorder(sid, None, live["id"], None, "test")
+    recorder = runtime._recorder = TurnRecorder(sid, None, live["id"], None, "test")
+    event = {"steers": [{"id": row["id"], "text": "do B"}]}
 
     async def then():
+        if receipt in ("read", "half read", "unread"):
+            _log_receipt(sid, row["id"])
         await asyncio.sleep(0.1)  # the Stop is already clearing the queue
-        if receipted:
-            await runtime._on_steer_delivered(recorder, {"steers": [{"id": row["id"], "text": "do B"}]})
-        else:
-            runtime._steering_closed = True  # the ending turn dropped it
+        if receipt == "read":
+            await runtime._on_steer_delivered(recorder, event)
+        elif receipt == "half read":
+            absorb = runtime._absorb_delivered_row
+
+            async def slow(row_id):
+                stream.cancel()  # the escalated Stop ends the stream right here
+                await asyncio.sleep(0.5)
+                return await absorb(row_id)
+
+            runtime._absorb_delivered_row = slow
+            stream = asyncio.create_task(runtime._on_steer_delivered(recorder, event))
+        elif receipt == "an earlier turn's":
+            _log_receipt(sid, row["id"], ts=runtime._created_at - 60)
+        elif receipt == "dropped":
+            runtime._steering_closed = True
 
     with _pooled(_EngineAtStop(handed_over=handed_over, then=then if handed_over else None)):
         await runtime.steer_pending()
@@ -265,13 +296,17 @@ async def _stop_right_after_send_now(sid, *, now=True, handed_over, receipted):
 
 
 @pytest.mark.parametrize("now", [True, False], ids=["send now", "default"])
-@pytest.mark.parametrize("handed_over, receipted, sent", [
-    (True, True, True), (True, False, False), (False, False, False),
-], ids=["delivered", "dropped with the turn", "never handed over"])
-async def test_a_stop_gives_the_message_one_outcome(mock_db, now, handed_over, receipted, sent):
-    sid = f"now-stop-{now}-{handed_over}-{receipted}"
+@pytest.mark.parametrize("handed_over, receipt, sent", [
+    (True, "read", True), (True, "half read", True), (True, "unread", True),
+    (True, "an earlier turn's", False), (True, "dropped", False), (False, None, False),
+])
+async def test_a_stop_gives_the_message_one_outcome(
+    mock_db, monkeypatch, now, handed_over, receipt, sent,
+):
+    """The engine's receipt decides, however far the turn's stream has got."""
+    sid = f"now-stop-{now}-{handed_over}-{receipt}"
     _live, runtime, row = await _stop_right_after_send_now(
-        sid, now=now, handed_over=handed_over, receipted=receipted)
+        sid, monkeypatch, now=now, handed_over=handed_over, receipt=receipt)
     assert (row["state"], row["stop_reason"]) == (
         ("completed", "steered") if sent else ("aborted", "removed_from_queue"))
     assert _shown(sid) == [("do B", not sent)]
@@ -279,11 +314,41 @@ async def test_a_stop_gives_the_message_one_outcome(mock_db, now, handed_over, r
     assert await runtime.steer_pending() == 0
 
 
-async def test_a_delivered_message_the_stop_named_does_not_run_after_it(mock_db):
+async def test_a_turn_that_breaks_off_settles_the_receipts_it_never_read(mock_db):
+    """No Stop: left on the queue, the delivered message would run again."""
+    sid = "now-broken-off"
+    _seed_session(sid)
+    live = turns_db.enqueue_turn(sid, "user", prompt="the live one")
+    row = turns_db.enqueue_turn(sid, "user", prompt="do B")
+    dropped = turns_db.enqueue_turn(sid, "user", prompt="do C")
+    runtime = session_runtime.SessionRuntime(live)
+
+    async def pump(*_args, **_kwargs):
+        yield {"type": "tool_use", "name": "Bash"}
+        await runtime.steer_pending()
+        _log_receipt(sid, row["id"])
+        raise RuntimeError("the stream broke")
+
+    with _pump_env(pump) as env, _pooled(_CuttingAdapter()):
+        env["recorder"].close.side_effect = lambda: closed_at.append(
+            env["recorder"].record_steered_user_message.await_count)
+        closed_at: list = []
+        assert await runtime.execute() == "aborted"
+    assert closed_at == [1]  # recorded once, while the turn could still record
+    # Read and unanswered, so it runs again without a second copy in the chat
+    # (_requeue_stranded_steers); the one never handed over is still waiting.
+    assert [(t["prompt"], bool(t["payload"].get("user_message_already_recorded")))
+            for t in turns_db.get_queued_turns(sid)] == [("do B", True), ("do C", False)]
+    assert turns_db.get_turn(row["id"])["stop_reason"] == "steered"
+    assert turns_db.get_turn(dropped["id"])["state"] == "queued"
+
+
+async def test_a_delivered_message_the_stop_named_does_not_run_after_it(mock_db, monkeypatch):
     """It was read by a turn that then ended with no answer. That is requeued
     after an error, but this Stop withdrew every message waiting at the time."""
     sid = "now-stop-unanswered"
-    live, runtime, _row = await _stop_right_after_send_now(sid, handed_over=True, receipted=True)
+    live, runtime, _row = await _stop_right_after_send_now(
+        sid, monkeypatch, handed_over=True, receipt="read")
     later = turns_db.enqueue_turn(sid, "user", prompt="sent after the Stop")
     runtime._interrupt_requested_at = 0.0  # both were read by the ending turn
     runtime._steer_absorbed[later["id"]] = (1.0, later)

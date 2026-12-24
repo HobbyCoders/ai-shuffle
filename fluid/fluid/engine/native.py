@@ -2389,16 +2389,22 @@ class NativeLoop(BackgroundLifecycleMixin):
         After "Send now" took it (:meth:`send_steer_now`) the step is already
         being cut for this message, so it is no longer recallable either.
         """
-        return live_cut(self) is None and await self.recall_steer(steer_id)
+        return live_cut(self) is None and self._take_back(steer_id)
 
     async def recall_steer(self, steer_id: str) -> bool:
         """Take a waiting message back for a Stop, "Send now" or not.
 
-        True: it was not handed to the model and now never will be. False: it
-        was, so its ``SteerDelivered`` is out or on its way (or the id is
-        unknown). Every delivery takes what it carries before its first wait,
-        so there is no third answer.
+        True: it was not handed to the model and now never will be. False:
+        the log has its ``SteerDelivered``, or it never will (an unknown id, a
+        write that failed). Every delivery takes what it carries before its
+        first wait, and one under way is waited for, so the log is the answer.
         """
+        if self._take_back(steer_id):
+            return True
+        await self._settlement.join()
+        return False
+
+    def _take_back(self, steer_id: str) -> bool:
         write = getattr(self, "_pending_peer_write", None)
         being_written = write[1] if write else ()
         for index, op in enumerate(self._pending_steers):

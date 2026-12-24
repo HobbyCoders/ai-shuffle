@@ -734,6 +734,26 @@ def _is_user_steer(steer: Any) -> bool:
     )
 
 
+def steer_receipts(session_id: str, since: float) -> Dict[str, Dict[str, Any]]:
+    """``steer id -> SteerDelivered`` for what chat ``session_id``'s engine has
+    receipted since ``since`` (epoch seconds; a re-queued message keeps its id)."""
+    from app.db.base import get_cursor, get_db
+
+    with get_db() as conn:
+        cursor = get_cursor(conn)
+        cursor.execute(
+            "SELECT event FROM fluid_session_events WHERE session_id = "
+            "(SELECT sdk_session_id FROM sessions WHERE id = %s) "
+            "AND event ->> '_cls' = 'SteerDelivered' ORDER BY seq",
+            (session_id,),
+        )
+        events = [_as_dict(dict(row).get("event")) for row in cursor.fetchall()]
+    return {
+        steer["id"]: event for event in events if (event.get("ts") or 0) >= since
+        for steer in event.get("steers") or [] if isinstance(steer, dict) and steer.get("id")
+    }
+
+
 def _tool_result_blocks(node: Dict[str, Any]) -> List[Dict[str, Any]]:
     blocks = _as_dict(node.get("message")).get("content") or []
     return [

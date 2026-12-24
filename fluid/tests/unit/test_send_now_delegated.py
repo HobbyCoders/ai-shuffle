@@ -236,24 +236,41 @@ async def test_a_cut_marks_the_main_threads_open_calls_as_dropped_and_tells_the_
 # ─── handed over and receipted as one ────────────────────────────────────────
 
 
-async def test_a_turn_cancelled_as_the_cli_takes_a_message_still_receipts_it() -> None:
+@pytest.mark.parametrize("slow", ["the pipe", "the store"])
+async def test_a_turn_cancelled_as_the_cli_takes_a_message_still_receipts_it(
+    monkeypatch, slow,
+) -> None:
+    """However long the receipt takes to store, once the CLI has the text. A
+    Stop asking meanwhile hears back when the log can be read."""
     loop, mapper = await _loop(STEER)
-    taken, write = asyncio.Event(), loop._write_frame
+    taken, write, receipt = asyncio.Event(), loop._write_frame, loop._receipt_boundary
 
-    async def slow(frame):
+    async def slow_write(frame):
         await write(frame)
         taken.set()
-        await asyncio.sleep(0.05)  # the pipe drains after the CLI has the text
+        if slow == "the pipe":
+            await asyncio.sleep(0.05)  # it drains after the CLI has the text
 
-    loop._write_frame = slow
+    async def slow_receipt(*args, **kwargs):
+        await asyncio.sleep(0.05)
+        await receipt(*args, **kwargs)
+
+    loop._write_frame = slow_write
+    if slow == "the store":
+        monkeypatch.setattr(delegated, "_HAND_OVER_GRACE_S", 0.01)
+        loop._receipt_boundary = slow_receipt
     call = asyncio.create_task(
         loop._answer_hook_request(_hook("PostToolUse", "toolu_main"), mapper=mapper))
     await asyncio.wait_for(taken.wait(), 5)
-    assert not await loop.recall_steer("q1")
+    recall = asyncio.create_task(loop.recall_steer("q1"))
+    recall.add_done_callback(lambda _: known.append(_receipts(loop)))
+    known: list = []
+    await asyncio.sleep(0)
     call.cancel()
     with pytest.raises(asyncio.CancelledError):
         await call
     assert "do B instead" in str(loop.answers) and _receipts(loop) == ["q1"]
+    assert await recall is False and known == [["q1"]]
 
 
 async def test_a_stop_takes_back_a_message_the_cli_never_got() -> None:
