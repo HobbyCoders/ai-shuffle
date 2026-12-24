@@ -115,6 +115,54 @@ it('a key saved on return replaces the refusal of the one before it', async () =
  expect(screen.getByText('$12.34')).toBeTruthy();
  expect(screen.queryByRole('alert')).toBeNull();
 });
+it('a refusal shown on return outlasts later balance reads, until the next key change', async () => {
+ vi.useFakeTimers();
+ const none = { ...status, configured: false, credits: null };
+ let refuse!: (e: Error) => void;
+ mocks.get.mockResolvedValue(none);
+ mocks.save.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; })).mockReturnValue(new Promise(() => {}));
+ const enterKey = async () => {
+  await fireEvent.input(screen.getByLabelText('Management key'), { target: { value: 'management-test-only' } });
+  await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+ };
+ const page = render(ProviderBalance, { providerId: 'p1' });
+ await vi.advanceTimersByTimeAsync(0);
+ await enterKey();
+ page.unmount();
+ refuse(new Error('Refused key'));
+ await vi.advanceTimersByTimeAsync(0);
+ mocks.get.mockResolvedValue({ ...none, refreshing: true });
+ render(ProviderBalance, { providerId: 'p1' });
+ await vi.advanceTimersByTimeAsync(0);
+ expect(screen.getByRole('alert').textContent).toBe('Refused key');
+ mocks.get.mockClear().mockResolvedValue(none);
+ await vi.advanceTimersByTimeAsync(1000);
+ expect(mocks.get).toHaveBeenCalledTimes(1); // the automatic re-read
+ expect(screen.getByRole('alert').textContent).toBe('Refused key');
+ await fireEvent.click(screen.getByRole('button', { name: 'Refresh balance' }));
+ await vi.advanceTimersByTimeAsync(0);
+ expect(mocks.get).toHaveBeenCalledTimes(2);
+ expect(screen.getByRole('alert').textContent).toBe('Refused key');
+ await enterKey();
+ expect(screen.queryByRole('alert')).toBeNull();
+});
+it('a refused replacement key leaves the balance the saved key reads, and stays up when that is read again', async () => {
+ vi.useFakeTimers();
+ mocks.get.mockResolvedValue({ ...status, fetched_at: Date.now(), fresh_until: Date.now() + 30_000 });
+ mocks.save.mockRejectedValue(new Error('Refused key'));
+ render(ProviderBalance, { providerId: 'p1' });
+ await vi.advanceTimersByTimeAsync(0);
+ await fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
+ await fireEvent.input(screen.getByLabelText('New management key'), { target: { value: 'management-test-only' } });
+ await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+ await vi.advanceTimersByTimeAsync(0);
+ expect(screen.getByRole('alert').textContent).toBe('Refused key');
+ expect(screen.getByText('$12.34')).toBeTruthy();
+ mocks.get.mockResolvedValue({ ...status, fetched_at: Date.now(), fresh_until: Date.now() + 600_000, credits: { balance_remaining: 11 } });
+ await vi.advanceTimersByTimeAsync(70_000);
+ expect(screen.getByText('$11.00')).toBeTruthy();
+ expect(screen.getByRole('alert').textContent).toBe('Refused key');
+});
 it('refused xAI management access hides the stale amount and asks for a replacement key', async () => {
  mocks.get.mockResolvedValue({ ...status, credits: null, needs_reauth: true, status: 'unavailable' });
  render(ProviderBalance, { providerId: 'p1' });
