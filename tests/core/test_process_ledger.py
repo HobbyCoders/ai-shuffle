@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import psutil
 import pytest
@@ -266,3 +267,32 @@ async def test_an_install_awaiting_approval_still_stops_its_previous_runs_proces
     assert _gone(recorded.pid) and _gone(orphan_pid)
     assert bystander.poll() is None
     assert json.loads(path.read_text(encoding="utf-8"))["processes"] == {}
+
+
+def test_start_times_are_read_only_for_processes_carrying_a_dead_runs_id(ledger):
+    """Windows takes long to give the start time of a protected process, and
+    whatever took over a recycled pid must pass both checks itself."""
+    marked = {process_ledger.RUN_MARKER: "dead"}
+
+    class Proc:
+        def __init__(self, pid, environments, created=200.0):
+            self.pid, self.environments, self.created, self.asked = pid, list(environments), created, 0
+
+        def environ(self):
+            answer = self.environments.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        def create_time(self):
+            self.asked += 1
+            return self.created
+
+    ours = Proc(1, [marked, marked])
+    other, protected = Proc(2, [{}]), Proc(3, [PermissionError()])
+    recycled, older = Proc(4, [marked, {}]), Proc(5, [marked, marked], created=50.0)
+    procs = [ours, other, protected, recycled, older]
+    taken = process_ledger._marked_by(SimpleNamespace(process_iter=lambda: procs),
+                                      {"dead": {"server_create_time": 100.0}})
+    assert taken == [ours]
+    assert (other.asked, protected.asked) == (0, 0)
