@@ -166,6 +166,9 @@ class TestATaskTheUsersMessageSkipped:
         extra = {"model": "claude"} if lane is AssistantMessage else {}
         return await _run("sess-skipped", [
             _launch("toolu_s", "Task", tool_input), lane(content=[block], **extra),
+            StreamEvent(uuid="u", session_id="s", event={
+                "type": "content_block_delta", "index": 0,
+                "delta": {"type": "text_delta", "text": "Read it."}}),
         ])
 
     async def test_app_dispatch_shows_the_call_as_an_ordinary_one(self, lane, tail):
@@ -179,8 +182,9 @@ class TestATaskTheUsersMessageSkipped:
 
     async def test_the_clis_own_card_settles_at_once(self, lane, tail):
         events = await self._events(lane, CLI_TASK_INPUT, tail)
-        shown = [e for e in events if str(e.get("type")).startswith(("subagent", "tool_"))]
-        assert [e["type"] for e in shown] == ["subagent_start", "subagent_done"]
+        shown = [e for e in events if str(e.get("type")).startswith(("subagent", "tool_", "stream_delta"))]
+        # Before the reply goes on, not with the flush at the end of the turn.
+        assert [e["type"] for e in shown] == ["subagent_start", "subagent_done", "stream_delta"]
         assert shown[1]["result"].startswith(STEER_SKIP_TEXT) and shown[1]["is_error"] is False
 
 
