@@ -34,6 +34,7 @@ All turn sources use this runtime through the turn manager and scheduler.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import time
@@ -94,6 +95,9 @@ def _notify_run_change(session_id: str, *, force: bool = False) -> None:
 # escalates (mirrors chat_ws_handler._INTERRUPT_DRAIN_TIMEOUT_SECONDS). Tests
 # shrink it.
 ESCALATION_TIMEOUT_SECONDS = 8.0
+# How long a step cut by "Send now" may take to stop before the turn is
+# interrupted instead (``SessionRuntime._watch_send_now``).
+SEND_NOW_STUCK_SECONDS = 15.0
 # How long an interrupt stands behind each step ahead of the provider signal. A
 # step that outlasts this carries on beside the signal: Stop must reach the
 # provider whatever the event log's locks are doing (#1065).
@@ -299,6 +303,27 @@ async def try_cancel_steer(session_id: str, turn_id: str, *, withdraw: bool = Fa
             session_id, turn_id, exc_info=True,
         )
         return "not_submitted"
+
+
+async def try_send_now(session_id: str, row_id: str, turn_id: Optional[str] = None) -> bool:
+    """Get the queued message ``row_id`` read now by the turn that is running.
+
+    True when nothing more is needed: the running step is being cut for it, or
+    there is nothing to cut (it was read already, it is gone, or the turn
+    ``turn_id`` the user was looking at is over and the queue runs it). False
+    when only ending the turn delivers it now: an agent that cannot be cut
+    mid-turn, or a message that has to run as its own turn (another model or
+    agent, a /compact).
+    """
+    runtime = _live_runtimes.get(session_id)
+    if runtime is None:
+        return False
+    try:
+        return await runtime.send_now(row_id, turn_id)
+    except Exception:  # noqa: BLE001 - the interrupt path still delivers it.
+        logger.warning("SessionRuntime: send now failed for %s turn %s",
+                       session_id, row_id, exc_info=True)
+        return False
 
 
 def get_reader_lock(session_id: str) -> asyncio.Lock:
@@ -835,6 +860,8 @@ class SessionRuntime:
         # no-longer-attempted row and hand it to the engine again — delivering
         # the very message the user cancelled. Never steered again this turn.
         self._steer_withdrawn: set = set()
+        # Watches a "Send now" whose step does not stop (``_watch_send_now``).
+        self._send_now_watch: Optional[asyncio.Task] = None
         # Rows whose attachments are being written into the live turn's folder:
         # attempted, but not yet handed to the engine (``cancel_steer``).
         self._steer_preparing: set = set()
@@ -2476,6 +2503,52 @@ class SessionRuntime:
         # Delivered: the receipt owns the row now, nothing to bar.
         self._steer_withdrawn.discard(turn_id)
         return "delivered"
+
+    async def send_now(self, row_id: str, turn_id: Optional[str] = None) -> bool:
+        """Cut the running step so queued turn ``row_id`` is read now, in this
+        turn. The answer means what :func:`try_send_now` says."""
+        if turn_id and turn_id != self.turn_id:
+            return True  # that turn is over: never cut the one after it
+        # Usually submitted when it was sent; one queued while the turn was
+        # still starting is handed over here.
+        await self.steer_pending()
+        row = await asyncio.to_thread(turns_db.get_turn, row_id)
+        if row is None or row.get("session_id") != self.session_id or row.get("state") != "queued":
+            return True
+        adapter = self._live_adapter()
+        if row_id not in self._steer_attempted or adapter is None:
+            return row_id in self._steer_withdrawn
+        send = getattr(adapter, "send_steer_now", None)
+        if send is None:
+            return False
+        from app.core import task_dispatch
+
+        cut = await send(
+            self._steer_ids.get(row_id, row_id),
+            detach_tasks=functools.partial(task_dispatch.detach_sync_tasks, self.session_id),
+        )
+        logger.info("steer send-now session=%s row=%s runtime_turn=%s cut=%s at=%.6f",
+                    self.session_id, row_id, self.turn_id, cut, time.time())
+        if cut is None:
+            return False
+        if cut and (self._send_now_watch is None or self._send_now_watch.done()):
+            self._send_now_watch = asyncio.create_task(self._watch_send_now(adapter))
+            self._send_now_watch.add_done_callback(lambda t: t.cancelled() or t.exception())
+        return True
+
+    async def _watch_send_now(self, adapter: Any) -> None:
+        """End the turn when the step a "Send now" cut will not stop: the
+        messages still go out, as the turn the queue then runs."""
+        deadline = time.monotonic() + SEND_NOW_STUCK_SECONDS
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.5)
+            if self._steering_closed or getattr(adapter, "cut_in_flight", False) is not True:
+                return
+        from app.core import turn_manager
+
+        logger.warning("SessionRuntime: the step cut for a message on %s turn %s has not "
+                       "stopped; interrupting the turn", self.session_id, self.turn_id)
+        await turn_manager.interrupt_async(self.session_id, "send_now", turn_id=self.turn_id)
 
     async def _turn_is_dying(self) -> bool:
         """Whether this turn has stopped being a safe place to put a message.

@@ -1583,14 +1583,20 @@ export function createMessageSender(deps: MessageSenderDeps) {
 
 		// ── Pending Messages (server-side queue) ────────────────────────
 
-		/** Deliver the existing queue; unlike Stop, preserve messages and background work. */
-		interruptForQueuedMessages() {
+		/** "Send now" on a pending message: the running step is cut short and the
+		 *  same turn reads it, with any queued before it. A worker that cannot do
+		 *  that (or predates it) ends the turn and runs the queue. Unlike Stop, it
+		 *  keeps every message and the background work. False: nothing was sent. */
+		sendQueuedMessageNow(id: string): boolean {
 			const state = getState();
-			if (!state.sessionId || !state.queuedMessages.length) return;
-			wsConn.send({
+			const entry = state.queuedMessages.find(m => m.id === id);
+			if (!state.sessionId || !entry) return false;
+			return wsConn.send({
 				type: 'interrupt_for_query',
 				session_id: state.sessionId,
 				...(state.liveTurnId ? { turn_id: state.liveTurnId } : {}),
+				message_id: entry.id,
+				...(entry.clientMessageId ? { client_message_id: entry.clientMessageId } : {}),
 			});
 		},
 

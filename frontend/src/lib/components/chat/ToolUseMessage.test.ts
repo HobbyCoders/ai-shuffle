@@ -37,6 +37,18 @@ function renderTool(over: Record<string, unknown> = {}) {
 	});
 }
 
+describe('ToolUseMessage — a call the reader\'s own message skipped or stopped', () => {
+	it.each([
+		['Not run', 'complete', 'Not run: the user sent a message before this call started. Read it first.'],
+		['Stopped', 'error', 'Stopped before it finished: the user chose to send a message now. It may have partly run.']
+	] as const)('reads as %s, never as a failure', (label, status, result) => {
+		const { container } = render(ToolUseMessage, { name: 'Bash', input: { command: 'make' }, status, result });
+		expect(screen.getByText(label)).toBeTruthy();
+		expect(screen.queryByText('Failed')).toBeNull();
+		expect(container.querySelector('.is-error')).toBeNull();
+	});
+});
+
 describe('ToolUseMessage — dismissed AskUserQuestion', () => {
 	it('renders a dismissed label instead of the generic error chrome', () => {
 		const { container } = renderTool();

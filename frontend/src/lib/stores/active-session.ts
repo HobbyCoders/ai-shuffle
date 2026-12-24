@@ -1203,7 +1203,7 @@ export const activeSession = {
 	reserveSend: (): SendReservation => messageSender.reserveSend(),
 
 	stopGeneration: () => messageSender.stopGeneration(),
-	interruptForQueuedMessages: () => messageSender.interruptForQueuedMessages(),
+	sendQueuedMessageNow: (id: string) => messageSender.sendQueuedMessageNow(id),
 
 	// ── Permission & Question Responses (delegated to permission-handler) ──
 

@@ -10,6 +10,7 @@
  * Pure and dependency-free: everything here is unit-testable, and the row
  * component just renders what it returns.
  */
+import type { ChatMessage } from '$lib/stores/types';
 import { displayToolName } from './tool-icons';
 
 /** Field order used when a tool has no dedicated rule. Historical behaviour. */
@@ -189,6 +190,18 @@ function commandProgram(command: string): string | null {
 			continue;
 		}
 		return token.split(/[\\/]/).at(-1) || null;
+	}
+	return null;
+}
+
+/** The tool the main agent is running right now, as its card names it. */
+export function runningToolName(messages: readonly ChatMessage[]): string | null {
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const message = messages[i];
+		if (message.role === 'user') return null;
+		if (message.type === 'tool_use' && message.toolStatus === 'running' && message.toolName) {
+			return displayToolName(message.toolName);
+		}
 	}
 	return null;
 }

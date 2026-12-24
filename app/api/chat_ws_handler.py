@@ -2164,7 +2164,12 @@ class ChatWebSocketHandler:
     # ------------------------------------------------------------------
 
     async def handle_interrupt_for_query(self, data: dict) -> None:
-        """Handle 'interrupt_for_query' — Phase 1 of the two-phase interrupt+query.
+        """Handle 'interrupt_for_query' — "Send now" on a queued message.
+
+        With ``message_id`` / ``client_message_id`` (the queued message) the
+        running step is cut and the same turn reads the message; the turn is
+        interrupted only when it cannot (``send_message_now``). Without them,
+        as older clients send it: Phase 1 of the two-phase interrupt+query.
 
         Interrupts the active streaming session, waits for the drain to complete,
         then sends 'interrupt_confirmed' back to the frontend.  The frontend
@@ -2193,17 +2198,35 @@ class ChatWebSocketHandler:
         # the live slot by the unique live index until the draining turn
         # settles, so it can never cross a mid-turn CLI. Confirm unconditionally so
         # the frontend's replacement query is unblocked.
+        message = {
+            key: value for key in ("message_id", "client_message_id")
+            if isinstance(value := data.get(key), str) and value
+        }
         try:
+            steered = False
             owner_device = await self._network_owner(session_id)
             if owner_device:
                 from app.network import control
                 try:
-                    await control.interrupt(
+                    answer = await control.interrupt(
                         owner_device, session_id, "send_now",
-                        turn_id=data.get("turn_id") or None,
+                        turn_id=data.get("turn_id") or None, **message,
                     )
+                    steered = answer.get("steered") is True
                 except (control.RunnerUnreachable, control.ControlRefused) as exc:  # maybe-applied: only logged
                     logger.info("send_now forward to %s failed: %s", owner_device, exc)
+            elif message:
+                from app.core.query_session_lifecycle import send_message_now
+
+                steered = await send_message_now(
+                    session_id, data.get("turn_id") or None,
+                    message.get("message_id"), message.get("client_message_id"),
+                )
+            if steered:
+                await self._v2_broadcast_queue(session_id)
+                await self.send_json({"type": "interrupt_confirmed", "session_id": session_id,
+                                      "turn_continues": True})
+                return
             flipped = await turn_manager.interrupt_async(
                 session_id, "send_now", turn_id=data.get("turn_id") or None,
             )

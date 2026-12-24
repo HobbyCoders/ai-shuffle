@@ -10,7 +10,7 @@ Handles AskUserQuestion tool calls by:
 import asyncio
 import logging
 import uuid
-from typing import Dict, Any, List, Optional
+from typing import Collection, Dict, Any, List, Optional
 from weakref import WeakValueDictionary
 
 from app.core.config import settings
@@ -805,15 +805,22 @@ class UserQuestionHandler:
             for row in self._v2_pending_questions(session_id)
         ]
 
-    async def cancel_all(self, session_id: str, *, include_nonblocking: bool = True):
-        """Cancel pending questions, retaining durable prompts on pool eviction."""
+    async def cancel_all(
+        self, session_id: str, *, include_nonblocking: bool = True,
+        tool_use_ids: Optional[Collection[str]] = None,
+    ):
+        """Cancel pending questions (all, or those of ``tool_use_ids``),
+        retaining durable prompts on pool eviction."""
         from app.core import interaction_wait
         from app.db import interactions
 
         cancelled = 0
         cancelled_rows: List[tuple] = []
         for row in self._v2_pending_questions(session_id):
-            if not include_nonblocking and (row.get("payload") or {}).get("nonblocking"):
+            payload = row.get("payload") or {}
+            if not include_nonblocking and payload.get("nonblocking"):
+                continue
+            if tool_use_ids is not None and payload.get("tool_use_id") not in tool_use_ids:
                 continue
             if await run_sync(interactions.cancel_interaction, row["id"]):
                 cancelled += 1

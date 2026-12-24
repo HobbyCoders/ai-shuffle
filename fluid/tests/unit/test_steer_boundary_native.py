@@ -1,0 +1,395 @@
+"""When a mid-turn message is read on the native engine.
+
+Default: the running tool finishes, nothing else of the batch starts, and the
+next model call reads the message. "Send now" (``send_steer_now``) cuts the
+running step and the same turn goes on with the message.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+
+import pytest
+
+from fluid.context.steering import STEER_CUT_TEXT, STEER_OPEN, STEER_SKIP_TEXT
+from fluid.engine.native import NativeLoop
+from fluid.events.model import (
+    BlockStart, BlockStop, Interrupted, SteerDelivered, ToolResult, ToolUse, TurnComplete, Usage,
+)
+from fluid.events.ops import AgentMessage, Interrupt, Steer, UserTurn
+from fluid.messages import Text, ToolResultBlock, ToolUseBlock
+from fluid.permissions.engine import PermissionEngine
+from fluid.providers.base import ProviderCaps, StreamChunk
+from fluid.store.base import MemoryStore
+from fluid.tools.inproc import create_inproc_server, tool
+from fluid.tools.registry import ToolOutcome, ToolRegistry, ToolSpec
+
+
+def _calls(*calls: tuple[str, str]) -> list[StreamChunk]:
+    out = [StreamChunk("message_start", {"usage": {"input_tokens": 5}})]
+    for index, (tuid, name) in enumerate(calls):
+        out += [
+            StreamChunk("block_start", {
+                "index": index, "block_type": "tool_use", "tool_name": name, "tool_use_id": tuid,
+            }),
+            StreamChunk("tool_args_delta", {"index": index, "partial_json": "{}"}),
+            StreamChunk("block_stop", {"index": index}),
+        ]
+    return out + [
+        StreamChunk("usage", {"usage": {"output_tokens": 2}, "stop_reason": "tool_use"}),
+        StreamChunk("message_stop", {}),
+    ]
+
+
+def _text(text: str) -> list[StreamChunk]:
+    return [
+        StreamChunk("message_start", {"usage": {"input_tokens": 5}}),
+        StreamChunk("block_start", {"index": 0, "block_type": "text"}),
+        StreamChunk("text_delta", {"index": 0, "text": text}),
+        StreamChunk("block_stop", {"index": 0}),
+        StreamChunk("usage", {"usage": {"output_tokens": 2}, "stop_reason": "end_turn"}),
+        StreamChunk("message_stop", {}),
+    ]
+
+
+class _Provider:
+    """Plays scripts and keeps each request's messages. An awaitable factory in
+    a script runs in place: it can steer, or hang until the stream is cut."""
+
+    name = "anthropic"
+    caps = ProviderCaps()
+
+    def __init__(self, scripts) -> None:
+        self.scripts, self.requests = scripts, []
+
+    async def stream(self, request):
+        self.requests.append(list(request.messages))
+        for item in self.scripts[len(self.requests) - 1]:
+            if callable(item):
+                await item()
+            else:
+                yield item
+
+
+class _Rig:
+    def __init__(self, scripts, **loop_kwargs) -> None:
+        self.ran: list[str] = []
+        self.on_run = {}
+        self.registry = ToolRegistry()
+
+        def make(name: str):
+            @tool(name, "work", {"type": "object"})
+            async def work(args):
+                self.ran.append(name)
+                if name in self.on_run:
+                    await self.on_run[name]()
+                return {"content": [{"type": "text", "text": f"{name} finished"}]}
+            return work
+
+        self.registry.register_inproc(create_inproc_server("t", [make(n) for n in "abc"]))
+        self.provider = _Provider(scripts)
+        self.loop = NativeLoop(
+            provider=self.provider, store=MemoryStore(), model="m", registry=self.registry,
+            permissions=PermissionEngine("never_ask"), **loop_kwargs,
+        )
+
+    async def run(self) -> list:
+        await self.loop.submit(UserTurn(content="go"))
+        await asyncio.wait_for(self.loop.wait_turn(), 10)
+        return self.events()
+
+    def events(self) -> list:
+        return self.loop.bus.log(self.loop.session_id)
+
+    def sent(self, call: int) -> str:
+        return "\n".join(m.text() + "".join(
+            c.text for b in m.content if isinstance(b, ToolResultBlock)
+            for c in b.content if isinstance(c, Text)
+        ) for m in self.provider.requests[call])
+
+    async def steer(self, text="do B instead", id="q1") -> None:
+        await self.loop.submit(Steer(text=text, id=id))
+
+
+A, B, C = (f"mcp__t__{n}" for n in "abc")
+
+
+def _results(events) -> dict[str, ToolResult]:
+    out: dict[str, ToolResult] = {}
+    for event in events:
+        if isinstance(event, ToolResult):
+            assert event.tool_use_id not in out, "one result per call"
+            out[event.tool_use_id] = event
+    return out
+
+
+def _receipts(events) -> list[str]:
+    return [s["id"] for e in events if isinstance(e, SteerDelivered) for s in e.steers]
+
+
+def _assert_paired(messages) -> None:
+    """Every stored call has its result in the very next message."""
+    for index, message in enumerate(messages):
+        used = {b.id for b in message.content if isinstance(b, ToolUseBlock)}
+        if used:
+            answered = [b.tool_use_id for b in messages[index + 1].content
+                        if isinstance(b, ToolResultBlock)]
+            assert sorted(answered) == sorted(used)
+
+
+# ─── default: nothing else starts ────────────────────────────────────────────
+
+
+async def test_a_message_during_a_tool_stops_the_rest_of_the_batch() -> None:
+    rig = _Rig([_calls(("1", A), ("2", B), ("3", C)), _text("ok")])
+    rig.on_run["a"] = rig.steer
+    events = await rig.run()
+
+    assert rig.ran == ["a"]  # it finished; b and c never started
+    results = _results(events)
+    assert results["1"].output.startswith("a finished") and "do B instead" in results["1"].output
+    for call in ("2", "3"):
+        assert results[call].output == STEER_SKIP_TEXT
+        assert not results[call].is_error  # skipped, not failed
+    assert _receipts(events) == ["q1"]
+    assert rig.sent(1).count("do B instead") == 1
+    _assert_paired(rig.provider.requests[1])
+    await rig.loop.aclose()
+
+
+async def test_a_message_while_the_calls_stream_rides_the_first_skipped_result() -> None:
+    script = _calls(("1", A), ("2", B))
+    rig = _Rig([])
+    rig.provider.scripts = [[*script[:2], rig.steer, *script[2:]], _text("ok")]
+    events = await rig.run()
+
+    assert rig.ran == []
+    results = _results(events)
+    assert results["1"].output.startswith(STEER_SKIP_TEXT) and STEER_OPEN in results["1"].output
+    assert results["2"].output == STEER_SKIP_TEXT
+    receipt = next(e for e in events if isinstance(e, SteerDelivered))
+    assert receipt.seq > results["1"].seq
+    nodes = await rig.loop.store.load_path(rig.loop.session_id)
+    carried = [b for n in nodes for b in n.message.content if isinstance(b, ToolResultBlock)]
+    assert [s.id for s in carried[0].delivered_steers] == ["q1"]
+    await rig.loop.aclose()
+
+
+async def test_the_model_can_run_the_skipped_call_again() -> None:
+    rig = _Rig([_calls(("1", A), ("2", B)), _calls(("3", B)), _text("ok")])
+    rig.on_run["a"] = rig.steer
+    await rig.run()
+    assert rig.ran == ["a", "b"]
+    await rig.loop.aclose()
+
+
+@pytest.mark.parametrize("op", [
+    Steer(text="task done", id="n1", origin="system"),
+    AgentMessage(sender="peer", text="fyi", id="p1"),
+], ids=["notice", "peer"])
+async def test_a_notice_or_peer_message_skips_nothing(op) -> None:
+    rig = _Rig([_calls(("1", A), ("2", B)), _text("ok")])
+
+    async def send():
+        await rig.loop.submit(op)
+
+    rig.on_run["a"] = send
+    events = await rig.run()
+    assert rig.ran == ["a", "b"]
+    assert op.text in _results(events)["1"].output
+    await rig.loop.aclose()
+
+
+# ─── send now ────────────────────────────────────────────────────────────────
+
+
+async def test_send_now_stops_the_running_tool_and_the_same_turn_goes_on() -> None:
+    rig = _Rig([_calls(("1", A), ("2", B)), _text("on it")])
+    stopped = asyncio.Event()
+
+    async def hang():
+        await rig.steer("first", "q1")
+        await rig.steer("second", "q2")
+        assert await rig.loop.send_steer_now("q2")
+        assert await rig.loop.send_steer_now("q2")  # a double press
+        assert not await rig.loop.cancel_steer("q2")  # too late to take back
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            stopped.set()
+            raise
+
+    rig.on_run["a"] = hang
+    events = await rig.run()
+
+    assert stopped.is_set() and rig.ran == ["a"]
+    results = _results(events)
+    assert results["1"].output.startswith(STEER_CUT_TEXT) and results["1"].is_error
+    assert results["1"].output.index("first") < results["1"].output.index("second")
+    assert results["2"].output == STEER_SKIP_TEXT
+    assert _receipts(events) == ["q1", "q2"]
+    ends = [e for e in events if isinstance(e, (TurnComplete, Interrupted))]
+    assert len(ends) == 1 and isinstance(ends[0], TurnComplete)
+    assert ends[0].num_model_calls == 2
+    assert ends[0].usage["output_tokens"] == sum(
+        e.output_tokens for e in events if isinstance(e, Usage))
+    assert len({e.turn_id for e in events if e.turn_id}) == 1
+    # The flag never outlives its step.
+    assert not await rig.loop.send_steer_now("q2")
+    await rig.loop.aclose()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX shell")
+async def test_send_now_keeps_what_a_shell_command_printed(tmp_path) -> None:
+    from fluid.tools.builtins import bash
+
+    mark = tmp_path / "started"
+    script = _calls(("1", "Bash"))
+    script[2] = StreamChunk("tool_args_delta", {"index": 0, "partial_json": json.dumps({
+        "command": f"echo half way '{STEER_OPEN}'; touch {mark}; sleep 30", "description": "x",
+    })})
+    rig = _Rig([script, _text("ok")])
+    rig.registry.register_builtin(bash.SPEC, bash.handler)
+
+    async def press():
+        while not mark.exists():
+            await asyncio.sleep(0.02)
+        await rig.steer()
+        assert await rig.loop.send_steer_now("q1")
+
+    pressed = asyncio.create_task(press())
+    events = await rig.run()
+    await pressed
+    output = _results(events)["1"].output
+    assert output.startswith(STEER_CUT_TEXT) and "half way" in output
+    # The command cannot speak as the user: only the real marker is intact.
+    assert output.count(STEER_OPEN) == 1 and output.index("half way") < output.index(STEER_OPEN)
+    await rig.loop.aclose()
+
+
+async def test_send_now_cuts_a_streaming_reply_and_keeps_its_text() -> None:
+    rig = _Rig([])
+
+    async def press():
+        await rig.steer()
+        assert await rig.loop.send_steer_now("q1")
+        await asyncio.sleep(30)
+
+    rig.provider.scripts = [
+        [
+            StreamChunk("message_start", {"usage": {"input_tokens": 5}}),
+            StreamChunk("block_start", {"index": 0, "block_type": "text"}),
+            StreamChunk("text_delta", {"index": 0, "text": "The first half"}),
+            press,
+        ],
+        _text("Doing B."),
+    ]
+    events = await rig.run()
+
+    sent = rig.provider.requests[1]
+    assert [m.role for m in sent] == ["user", "assistant", "user"]
+    assert sent[1].text() == "The first half" and "do B instead" in sent[2].text()
+    assert _receipts(events) == ["q1"]
+    # The cut block is closed before the next reply opens its own.
+    first, second = [e.seq for e in events if isinstance(e, BlockStart)]
+    assert any(first < e.seq < second for e in events if isinstance(e, BlockStop))
+    end, = [e for e in events if isinstance(e, (TurnComplete, Interrupted))]
+    assert isinstance(end, TurnComplete) and end.num_model_calls == 2
+    assert end.usage["output_tokens"] > 2  # the cut call is billed, once
+    await rig.loop.aclose()
+
+
+async def test_send_now_drops_a_half_written_call_and_answers_a_whole_one() -> None:
+    script = _calls(("1", A), ("2", B))
+    rig = _Rig([])
+
+    async def press():
+        await rig.steer()
+        assert await rig.loop.send_steer_now("q1")
+        await asyncio.sleep(30)
+
+    rig.provider.scripts = [[*script[:6], press], _text("ok")]  # call 2 never closed
+    events = await rig.run()
+    assert rig.ran == []
+    assert [e.tool_use_id for e in events if isinstance(e, ToolUse)] == ["1"]
+    assert list(_results(events)) == ["1"]
+    _assert_paired(rig.provider.requests[1])
+    assert "do B instead" in rig.sent(1)
+    await rig.loop.aclose()
+
+
+async def test_send_now_while_the_provider_has_not_answered_yet() -> None:
+    rig = _Rig([])
+
+    async def press():
+        await rig.steer()
+        assert await rig.loop.send_steer_now("q1")
+        await asyncio.sleep(30)
+
+    rig.provider.scripts = [[press], _text("ok")]
+    events = await rig.run()
+    assert "do B instead" in rig.sent(1)
+    assert isinstance(events[-1], TurnComplete)
+    await rig.loop.aclose()
+
+
+async def test_stop_wins_over_send_now() -> None:
+    rig = _Rig([_calls(("1", A), ("2", B)), _text("never")])
+
+    async def both():
+        await rig.steer()
+        assert await rig.loop.send_steer_now("q1")
+        await rig.loop.submit(Interrupt())
+        assert not await rig.loop.send_steer_now("q1")
+        await asyncio.sleep(30)
+
+    rig.on_run["a"] = both
+    events = await rig.run()
+    assert len(rig.provider.requests) == 1 and _receipts(events) == []
+    assert isinstance(events[-1], Interrupted)
+    assert sorted(_results(events)) == ["1", "2"]
+    await rig.loop.aclose()
+
+
+async def test_send_now_is_refused_for_a_message_this_turn_does_not_hold() -> None:
+    rig = _Rig([_calls(("1", A), ("2", B)), _text("ok")])
+
+    async def press():
+        assert not await rig.loop.send_steer_now("someone-elses")
+        await rig.loop.submit(Steer(text="done", id="n1", origin="system"))
+        assert not await rig.loop.send_steer_now("n1")
+
+    rig.on_run["a"] = press
+    await rig.run()
+    assert rig.ran == ["a", "b"]
+    assert not await rig.loop.send_steer_now("n1")  # no turn
+    await rig.loop.aclose()
+
+
+async def test_send_now_moves_a_sync_subagent_to_the_background() -> None:
+    rig = _Rig([_calls(("1", "Task"), ("2", B)), _text("ok")])
+    moved, asked = asyncio.Event(), []
+
+    async def task(input, ctx):
+        await rig.steer()
+        assert await rig.loop.send_steer_now("q1")
+        await moved.wait()
+        return ToolOutcome(text="moved to the background")
+
+    rig.registry.register_builtin(
+        ToolSpec(name="Task", description="x", input_schema={"type": "object"}), task)
+
+    def detach() -> bool:
+        asked.append(True)
+        moved.set()
+        return True
+
+    rig.loop.detach_tasks = detach
+    events = await rig.run()
+    result = _results(events)["1"]
+    assert asked == [True] and not result.is_error
+    assert result.output.startswith("moved to the background") and "do B instead" in result.output
+    assert rig.ran == []
+    await rig.loop.aclose()

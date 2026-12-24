@@ -70,7 +70,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from app.core.session_pool import DELEGATED_LANE, NATIVE_LANE
 
@@ -423,6 +423,22 @@ def _provider_worker_limit() -> int:
         return int(getattr(settings, "task_worker_max_per_provider", 0) or 0)
     except Exception:  # noqa: BLE001 — a missing setting must not gate dispatch
         return 0
+
+
+#: Synchronous dispatches a chat's turn is waiting on, by calling session.
+_SYNC_HANDOFFS: Dict[str, Set[Any]] = {}
+
+
+def detach_sync_tasks(caller_session_id: str) -> bool:
+    """Move the workers this chat's running step waits on to the background.
+
+    "Send now" ends that step; the workers carry on and report as background
+    Tasks do. False when it waits on none.
+    """
+    handoffs = _SYNC_HANDOFFS.get(caller_session_id) or ()
+    for handoff in handoffs:
+        handoff.request()
+    return bool(handoffs)
 
 
 def _sync_cap_seconds() -> float:
@@ -2366,10 +2382,9 @@ async def _dispatch_task_tool(
         job.add_done_callback(_retrieve_result)
         task_registry.supervise_until_stop(root_session_id, job)
 
-    handoff = (
-        provider_agent.SyncHandoff(on_move=_moved_to_background)
-        if sync_cap > 0 else None
-    )
+    # Also moves it when the user presses "Send now" (``detach_sync_tasks``).
+    handoff = provider_agent.SyncHandoff(on_move=_moved_to_background)
+    _SYNC_HANDOFFS.setdefault(caller_session_id, set()).add(handoff)
     job = asyncio.create_task(
         _dispatch_worker_with_retries(
             kwargs=kwargs,
@@ -2386,13 +2401,11 @@ async def _dispatch_task_tool(
         )
     )
     try:
-        waiters: set = {job}
-        if handoff is not None:
-            waiters.add(handoff.future())
+        waiters: set = {job, handoff.future()}
         try:
             await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
         except asyncio.CancelledError:
-            if handoff is None or not handoff.moved:
+            if not handoff.moved:
                 # Still a foreground dispatch: the parent turn's cancellation
                 # stops the worker, and this call ends once it has.
                 job.cancel()
@@ -2403,10 +2416,15 @@ async def _dispatch_task_tool(
         # what counts that; the reservation only ever covered the gap before it
         # connected (and is dropped by the pool check anyway once it has).
         _release_admission(worker_id)
-    if handoff is not None and handoff.moved:
+        held = _SYNC_HANDOFFS.get(caller_session_id, set())
+        held.discard(handoff)
+        if not held:
+            _SYNC_HANDOFFS.pop(caller_session_id, None)
+    if handoff.moved:
         # Checked BEFORE the job's own result: a worker that finished right
         # after the move reports through the background notification only.
         moved_id = handoff.worker_session_id
+        asked = handoff.requested.is_set()
         moved_payload: Dict[str, Any] = {
             "ok": True,
             "mode": "background",
@@ -2418,11 +2436,13 @@ async def _dispatch_task_tool(
             "worker_session_id": moved_id,
             "description": label,
             "note": (
-                "Still running: moved to the background at the "
-                f"{sync_cap:.0f}s limit for a synchronous Task. Do not "
-                "re-dispatch it or redo its work; you will be woken with its "
-                "report when it completes. End the turn now unless you have "
-                "genuinely disjoint work."
+                "Still running: moved to the background "
+                + ("so you can read the message the user just sent. "
+                   if asked else f"at the {sync_cap:.0f}s limit for a synchronous Task. ")
+                + "Do not re-dispatch it or redo its work; you will be woken with its "
+                "report when it completes. "
+                + ("" if asked else
+                   "End the turn now unless you have genuinely disjoint work.")
             ),
         }
         if queued_seconds >= 1.0:

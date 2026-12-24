@@ -13,12 +13,15 @@
 	 * (same padding, radius, surface) but carries none of its machinery — a
 	 * pending prompt has no timestamp, no rewind target and no copy actions.
 	 *
-	 * Under the last ACTIONABLE bubble (no status) sits one quiet action row: the
-	 * "Not seen yet" hint, an Interrupt link that stops the current turn (which
-	 * delivers the message on the next one), and an "×" that unsends it and puts
-	 * its text back in the composer to edit. Other actionable bubbles get the same
-	 * "×" on hover. Interrupt is the only queue-preserving way to deliver what is
-	 * still pending, so a cancelling or already-sent tail never hides it.
+	 * Under the last ACTIONABLE bubble (no status) sits one quiet action row: a
+	 * hint (what the message waits for, or "Not seen yet"), a "Send now" link that
+	 * cuts the running step short so the agent reads every pending message at once
+	 * and carries on, and an "×" that unsends it and puts its text back in the
+	 * composer to edit. Other actionable bubbles get the same "×" on hover. Send
+	 * now is the only way to deliver sooner what is still pending, so a cancelling
+	 * or already-sent tail never hides it. Once pressed, the hint reads "Sending
+	 * now…" and both controls rest until the message lands (or, if nothing
+	 * happens, become available again).
 	 *
 	 * An unsend is a request, not a fact (#2275): while the server decides, the
 	 * bubble reads "Cancelling…" and its controls are disabled; if the agent had
@@ -49,8 +52,10 @@
 		messages: QueuedMessage[];
 		/** Unsend one pending message (server-side removal); its text returns to the composer. */
 		onRemove: (id: string) => void;
-		/** Stop the live turn so the pending message is delivered next. */
-		onInterrupt: () => void;
+		/** Cut the running step short so this message is read now. False: not sent. */
+		onSendNow: (id: string) => boolean;
+		/** The running tool the messages wait for, when one is. */
+		waitingFor?: string | null;
 		/** The executing worker could not confirm these yet; they are kept, not dropped. */
 		stale?: boolean;
 		/** Who could not be reached, for the stale hint's tooltip. */
@@ -59,7 +64,7 @@
 		questionAnswersFor?: (content: string) => QuestionAnswerMessage | null;
 	}
 
-	let { messages, onRemove, onInterrupt, stale = false, ownerName = null, questionAnswersFor }: Props = $props();
+	let { messages, onRemove, onSendNow, waitingFor = null, stale = false, ownerName = null, questionAnswersFor }: Props = $props();
 
 	const staleTitle = $derived(
 		`${ownerName ? `Can't reach ${ownerName}` : "Can't reach the worker running this chat"} to confirm ` +
@@ -78,12 +83,27 @@
 	// Svelte delegates clicks at the root, where a synthetic click on a disabled
 	// button still arrives — so the guard lives here too, not only in `disabled`.
 	function unsend(msg: QueuedMessage) {
-		if (!msg.status) onRemove(msg.id);
+		if (!msg.status && !isSending(msg)) onRemove(msg.id);
 	}
 
-	function interrupt(msg: QueuedMessage) {
-		if (!msg.status) onInterrupt();
+	// The message "Send now" was pressed for. Keyed by its client identity: its
+	// row id changes when the server confirms it.
+	const SENDING_NOW_MS = 20_000;
+	const keyOf = (msg: QueuedMessage) => msg.clientMessageId ?? msg.id;
+	let sendingNow = $state<string | null>(null);
+	const isSending = (msg: QueuedMessage) => sendingNow === keyOf(msg);
+
+	function sendNow(msg: QueuedMessage) {
+		if (!msg.status && !isSending(msg) && onSendNow(msg.id)) sendingNow = keyOf(msg);
 	}
+
+	// Never a dead button: the server ends a step that will not stop well before
+	// this, so a message still here was not reached. It can be pressed again.
+	$effect(() => {
+		if (sendingNow === null) return;
+		const timer = setTimeout(() => (sendingNow = null), SENDING_NOW_MS);
+		return () => clearTimeout(timer);
+	});
 </script>
 
 {#if messages.length > 0}
@@ -122,23 +142,26 @@
 								<span class="pending-hint is-stale" title="Sending was not confirmed. Unsend this message to recover the text and try again.">Send unconfirmed</span>
 							{:else if stale}
 								<span class="pending-hint is-stale" title={staleTitle}>Unconfirmed · retrying…</span>
+							{:else if isSending(msg)}
+								<span class="pending-hint">Sending now…</span>
 							{:else}
-								<span class="pending-hint">Not seen yet</span>
+								<span class="pending-hint">{waitingFor ? `Waiting for ${waitingFor}` : 'Not seen yet'}</span>
 							{/if}
 							{#if isAnchor && msg.status !== 'delivered' && msg.status !== 'stopped'}
 								<span class="pending-sep" aria-hidden="true">·</span>
 								<button
 									type="button"
 									class="pending-action"
-									disabled={msg.status === 'cancelling'}
-									onclick={() => interrupt(msg)}
-								>Interrupt</button>
+									title="Stop the current step so this is read now"
+									disabled={msg.status === 'cancelling' || isSending(msg)}
+									onclick={() => sendNow(msg)}
+								>Send now</button>
 								<button
 									type="button"
 									class="pending-remove"
 									aria-label="Unsend message and edit it"
 									title={msg.status === 'cancelling' ? 'Cancelling…' : 'Unsend and edit'}
-									disabled={msg.status === 'cancelling'}
+									disabled={msg.status === 'cancelling' || isSending(msg)}
 									onclick={() => unsend(msg)}
 								>×</button>
 							{/if}
@@ -279,15 +302,24 @@
 	}
 
 	/* ── The quiet metadata row under the last bubble ──
-	   The words sit where they always did (4px under the bubble); Interrupt and
+	   The words sit where they always did (4px under the bubble); Send now and
 	   × are real 32px boxes (44px on touch) that grow down from that line, so
 	   the row is taller but the words stay put and no target covers the bubble. */
 	.pending-actions {
 		display: flex;
 		align-items: flex-start;
 		gap: 5px;
+		max-width: 100%;
 		font-size: 11px;
 		color: var(--subtle-foreground);
+	}
+
+	/* A long tool name gives way; the controls beside it never move. */
+	.pending-hint {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	/* The last bubble's row keeps the buttons' height after it loses them
@@ -317,13 +349,14 @@
 		font: inherit;
 		color: var(--muted-foreground);
 		cursor: pointer;
+		flex: none;
 		transition: color 0.15s ease;
 	}
 
 	.pending-remove {
 		min-width: 32px;
 		/* Its own box is most of the spacing, so the glyph stays close to
-		   Interrupt; 2px of clear gap keeps the two boxes from touching. */
+		   Send now; 2px of clear gap keeps the two boxes from touching. */
 		margin-inline-start: -3px;
 		font-size: 13px;
 	}
@@ -347,7 +380,7 @@
 	}
 
 	@media (pointer: coarse), (max-width: 639px) {
-		/* The whole transparent Interrupt box is a hit target, including corners. */
+		/* The whole transparent Send now box is a hit target, including corners. */
 		.pending-action {
 			border-radius: 0;
 		}

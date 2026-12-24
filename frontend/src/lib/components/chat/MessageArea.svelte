@@ -145,6 +145,7 @@
 	import NotesList from '$lib/components/NotesList.svelte';
 	import { notesFromToolMessage } from '$lib/utils/note-tool';
 	import { UI_MOUNT } from '$lib/utils/ui-signature';
+	import { runningToolName } from '$lib/utils/tool-preview';
 	import MediaLightbox from './MediaLightbox.svelte';
 	import PendingMessages from './PendingMessages.svelte';
 	import PendingStatusAnnouncer from './PendingStatusAnnouncer.svelte';
@@ -2744,6 +2745,9 @@
 		$activeSession.messages
 	));
 	const pendingPeerMessages = $derived($activeSession.pendingPeerMessages ?? []);
+	const pendingWaitsFor = $derived(
+		pendingMessages.length && $activeSession.isStreaming ? runningToolName($activeSession.messages) : null
+	);
 
 	// Give a queue handoff's held slot back. Shrinking it above a docked bubble
 	// moves the slot's top edge. In a paint that also grows the reply and
@@ -3172,7 +3176,8 @@
 							stale={!!$activeSession.queueStale}
 							ownerName={$activeSession.isRemote ? $activeSession.ownerDeviceName : null}
 							onRemove={(id) => liveActiveSession.unsendQueuedMessage(id)}
-							onInterrupt={() => liveActiveSession.interruptForQueuedMessages()}
+							onSendNow={(id) => liveActiveSession.sendQueuedMessageNow(id)}
+							waitingFor={pendingWaitsFor}
 							questionAnswersFor={(content) => questionAnswersFor(content, projectedMessages)}
 						/>
 					{/if}

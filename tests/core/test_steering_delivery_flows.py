@@ -544,6 +544,8 @@ def _native_loop(*, running=True):
 
     loop = object.__new__(NativeLoop)
     loop._pending_steers = []
+    loop._cut, loop._interrupted = asyncio.Event(), asyncio.Event()
+    loop._background_closed = False
     if running:
         fut = MagicMock(name="turn_task")
         fut.done.return_value = False

@@ -1296,6 +1296,11 @@ async def _await_worker_idle(
     )
     observation: Optional[asyncio.Task] = None
     observation_expired = False
+    move = (
+        asyncio.ensure_future(wall_cap.move_requested.wait())
+        if wall_cap is not None and wall_cap.move_requested is not None else None
+    )
+    ends = {waiter} if move is None else {waiter, move}
     try:
         while True:
             now = loop.time()
@@ -1308,6 +1313,8 @@ async def _await_worker_idle(
             if waiter.done():
                 waiter.result()
                 return None
+            if move is not None and move.done():
+                return WAIT_MOVE
             if provider_id and rate_limit_breaker.is_tripped(provider_id):
                 return WAIT_RATE_LIMITED
             # Keep at most ONE observation in flight. A slow read/notice cannot
@@ -1324,7 +1331,7 @@ async def _await_worker_idle(
                 wait_seconds = min(wait_seconds, hard_deadline - now)
             slice_end = now + wait_seconds
             queued = False
-            watched = {waiter}
+            watched = set(ends)
             if observation is not None and not observation_expired:
                 watched.add(observation)
             done, _pending = await asyncio.wait(
@@ -1344,8 +1351,9 @@ async def _await_worker_idle(
                 first_frame_deadline = loop.time() + first_frame_budget
             # A quick observation must not spin; retain the original idle/breaker
             # cadence and race idle completion against the remaining slice.
-            if waiter not in done:
-                await asyncio.wait({waiter}, timeout=max(0.0, slice_end - loop.time()))
+            if not ends & done:
+                await asyncio.wait(ends, timeout=max(0.0, slice_end - loop.time()),
+                                   return_when=asyncio.FIRST_COMPLETED)
             if hard_deadline is not None and loop.time() >= hard_deadline:
                 return WAIT_DEADLINE
             if waiter.done():
@@ -1370,6 +1378,8 @@ async def _await_worker_idle(
             if hard_deadline is not None and now >= hard_deadline:
                 return WAIT_DEADLINE
     finally:
+        if move is not None:
+            move.cancel()
         if observation is not None:
             observation.cancel()
             with contextlib.suppress(BaseException):
@@ -1702,6 +1712,9 @@ class _WallCap:
         self.provider_id = provider_id
         self.origin = origin
         self.loop_guarded = loop_guarded
+        #: Set when the user asks for this wait to move to the background
+        #: (``SyncHandoff``); None on a wait that cannot move.
+        self.move_requested: Optional[asyncio.Event] = None
         self._checked = started
 
     def deadline(self) -> Optional[float]:
@@ -1754,6 +1767,10 @@ class SyncHandoff:
     watchdogs, the park watchdog's settle), not by the sync cap. Nor does it
     move when the background lane's own limit (the loop guard's) is already
     spent: it is stopped with that limit's result instead.
+
+    :meth:`request` asks for the same move before the cap: "Send now" cuts the
+    step that waits on this worker, and moving keeps its work. It needs no
+    progress, and any limit on a worker that has shown none still applies.
     """
 
     def __init__(self, on_move: Optional[Callable[[str], None]] = None) -> None:
@@ -1763,7 +1780,12 @@ class SyncHandoff:
         #: The attempt's remaining sync budget when it moved (logging only;
         #: the parent is told the configured cap).
         self.seconds: float = 0.0
+        #: Set by :meth:`request`.
+        self.requested = asyncio.Event()
         self._future: Optional[asyncio.Future] = None
+
+    def request(self) -> None:
+        self.requested.set()
 
     @property
     def moved(self) -> bool:
@@ -2314,6 +2336,9 @@ WAIT_RATE_LIMITED = "rate_limited"
 WAIT_NO_FIRST_FRAME = "no_first_frame"
 #: The worker blew a hard wall-clock cap (synchronous dispatch only).
 WAIT_DEADLINE = "deadline"
+#: The user pressed "Send now" in the chat a synchronous Task holds: the worker
+#: moves to the background (``SyncHandoff.request``).
+WAIT_MOVE = "move_requested"
 
 
 #: Registry statuses that mean the worker did not deliver (task_registry's
@@ -3301,6 +3326,8 @@ async def _dispatch_worker(
             _clock, max_wall_seconds, provider_id=provider_id, origin=origin,
             loop_guarded=loop_guarded,
         )
+        if not background and sync_handoff is not None:
+            wall_cap.move_requested = sync_handoff.requested
 
         wait_verdict = await _await_worker_idle(
             worker_session_id,
@@ -3335,13 +3362,15 @@ async def _dispatch_worker(
             if wait_verdict:
                 # A synchronous Task's cap with a live worker: move it to the
                 # background rather than stop it (SyncHandoff). Every other
-                # verdict, and a worker with no progress, ends the wait.
+                # verdict, and a worker with no progress, ends the wait. A move
+                # the user asked for needs neither.
+                asked = wait_verdict == WAIT_MOVE
                 if not (
-                    wait_verdict == WAIT_DEADLINE
+                    (asked or wait_verdict == WAIT_DEADLINE)
                     and not background
                     and sync_handoff is not None
-                    and not wall_cap.loop_guarded
-                    and await _worker_showed_progress(feed)
+                    and (asked or (not wall_cap.loop_guarded
+                                   and await _worker_showed_progress(feed)))
                     and not supervised.torn_down
                 ):
                     break
@@ -3369,6 +3398,7 @@ async def _dispatch_worker(
                     # below the sync cap) has already run out: moving would
                     # only say "still running" and then stop it. Stop it here
                     # with that limit's own result, still in the foreground.
+                    wait_verdict = WAIT_DEADLINE
                     wall_cap = background_cap
                     break
                 foreground_seconds = wall_cap.seconds
@@ -3377,15 +3407,21 @@ async def _dispatch_worker(
                 task_registry.mark_background_launch(owner_session_id, launch_key)
                 wall_cap = background_cap
                 logger.info(
-                    "ProviderAgent: worker %s still running at the %.0fs sync "
-                    "cap — moved to the background", worker_session_id,
-                    foreground_seconds,
+                    "ProviderAgent: worker %s still running at %s — moved to "
+                    "the background", worker_session_id,
+                    "the user's Send now" if asked else f"the {foreground_seconds:.0f}s sync cap",
                 )
                 sync_handoff.move(worker_session_id, foreground_seconds)
                 wait_verdict = await _await_worker_idle(
                     worker_session_id, provider_id, feed=feed,
-                    first_frame_deadline=None, wall_cap=wall_cap,
+                    # At the cap the worker has shown progress; one moved on
+                    # request may not have yet.
+                    first_frame_deadline=first_frame_deadline if asked else None,
+                    wall_cap=wall_cap,
                 )
+                continue
+            if wall_cap.move_requested is not None and wall_cap.move_requested.is_set():
+                wait_verdict = WAIT_MOVE  # asked while it was parked
                 continue
             await wall_cap.refresh(asyncio.get_event_loop().time())
             hard_deadline = wall_cap.deadline()

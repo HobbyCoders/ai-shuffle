@@ -135,8 +135,8 @@ async def test_stock_cli_model_input(tmp_path, stock_cli, guidance_mod, guard_tr
 
     async def deliver(event, payload):
         seen.append(payload)
-        if len(seen) != 1:
-            return
+        if len(seen) != len(provider.calls):
+            return  # a user steer keeps the calls after it from starting
         await loop.submit(Steer(text="Real user steering", id="real-user"))
         await loop.submit(AgentMessage(text="Real peer delivery", sender="parent",
                                        provenance="same-owner", id="real-peer"))

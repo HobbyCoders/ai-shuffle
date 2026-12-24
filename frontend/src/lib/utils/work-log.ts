@@ -17,6 +17,7 @@
  *   summary, while screenshots, plans/questions, and still-running agent surfaces
  *   never disappear behind a fold.
  */
+import { steerOutcome } from './steer-outcome';
 import type { ChatMessage } from '$lib/stores/types';
 import { completedToolMedia, galleryMediaForTurn, proseMediaSources, type GalleryMedia } from './media-gallery';
 import { resolveMediaUrl } from './media';
@@ -689,7 +690,7 @@ export function summarizeWorkCompact(rows: WorkLogEntry[]): string | null {
 	for (const entry of tools) {
 		const action = summaryAction(entry.message);
 		counts.set(action, (counts.get(action) ?? 0) + 1);
-		if (entry.message.toolStatus === 'error') failed++;
+		if (entry.message.toolStatus === 'error' && !steerOutcome(entry.message.toolResult)) failed++;
 	}
 	const tokens = [...counts.entries()].map(([action, count]) =>
 		COMPACT_ACTION_LABELS[action](count)
@@ -745,7 +746,7 @@ export function summarizeWork(rows: WorkLogEntry[]): string | null {
 	for (const entry of tools) {
 		const action = summaryAction(entry.message);
 		counts.set(action, (counts.get(action) ?? 0) + 1);
-		if (entry.message.toolStatus === 'error') failed++;
+		if (entry.message.toolStatus === 'error' && !steerOutcome(entry.message.toolResult)) failed++;
 	}
 
 	// Delegation closes the sentence: "Read 3 files and delegated 2 tasks".

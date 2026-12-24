@@ -589,6 +589,41 @@ class TestSyncHandoff:
         assert worker_env.tm.interrupts == []
 
 
+    @pytest.mark.parametrize("progress", [True, False])
+    def test_send_now_moves_the_worker_before_the_cap(
+        self, handoff_caller, worker_env, monkeypatch, progress
+    ):
+        """"Send now" ends the step that waits on the worker, not the worker."""
+        from app.core import config as cfg
+        from app.core import turn_manager as tm_mod
+
+        monkeypatch.setattr(cfg.settings, "task_worker_sync_max_seconds", 0, raising=False)
+
+        async def scenario():
+            release = asyncio.Event()
+            monkeypatch.setattr(
+                tm_mod, "wait_session_idle", self._worker(progress, release)
+            )
+            assert td.detach_sync_tasks(handoff_caller) is False
+            call = asyncio.ensure_future(self._dispatch(handoff_caller))
+            while not td.detach_sync_tasks(handoff_caller):
+                await asyncio.sleep(0.01)
+            payload = await asyncio.wait_for(call, 2)
+            assert td.detach_sync_tasks(handoff_caller) is False
+            assert worker_env.tm.interrupts == [] and worker_env.wakes == []
+            release.set()
+            await self._drain_background()
+            await asyncio.sleep(0.05)
+            return payload
+
+        payload = _run(scenario())
+        assert payload["mode"] == "background" and payload["moved_to_background"] is True
+        assert "read the message the user just sent" in payload["note"]
+        assert "End the turn" not in payload["note"]
+        assert [(sid, f["task_id"], f["status"]) for sid, f in worker_env.wakes] == [
+            (handoff_caller, payload["task_id"], "completed")
+        ]
+
     def test_a_sync_worker_that_finishes_in_time_reports_inline(
         self, handoff_caller, worker_env, monkeypatch
     ):

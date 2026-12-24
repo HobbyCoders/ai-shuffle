@@ -856,15 +856,18 @@ describe('message-sender worktreeDeleted no longer triggers a pre-send reopen', 
  * stopped before output" bug). Once a sessionId exists, the stop goes out
  * immediately.
  */
-describe('message-sender pending-message Interrupt', () => {
+describe('message-sender pending-message Send now', () => {
 	it.each([true, false])('preserves the queue when streaming=%s', (isStreaming) => {
-		const queuedMessages = [{ id: 'turn-q', content: 'answer this', queuedAt: 1 }];
+		const queuedMessages = [{ id: 'turn-q', clientMessageId: 'client-q', content: 'answer this', queuedAt: 1 }];
 		const { deps, wsConn, getState } = makeDeps(baseState({
 			sessionId: 'ses-1', isStreaming, liveTurnId: 'turn-parked', queuedMessages,
 		}));
-		createMessageSender(deps).interruptForQueuedMessages();
+		wsConn.send.mockReturnValue(true);
+		expect(createMessageSender(deps).sendQueuedMessageNow('gone')).toBe(false);
+		expect(createMessageSender(deps).sendQueuedMessageNow('turn-q')).toBe(true);
 		expect(wsConn.send).toHaveBeenCalledExactlyOnceWith({
 			type: 'interrupt_for_query', session_id: 'ses-1', turn_id: 'turn-parked',
+			message_id: 'turn-q', client_message_id: 'client-q',
 		});
 		expect(getState().queuedMessages).toEqual(queuedMessages);
 		expect(getState().isStreaming).toBe(isStreaming);

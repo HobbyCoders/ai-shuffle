@@ -11,7 +11,7 @@ Manages tool permission requests with a queue system that supports:
 import asyncio
 import logging
 import fnmatch
-from typing import Optional, Dict, Any, List, Literal, Union
+from typing import Collection, Optional, Dict, Any, List, Literal, Union
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -1412,12 +1412,17 @@ class PermissionHandler:
             )
         return cancelled
 
-    async def cancel_all_requests(self, session_id: str) -> int:
-        """Cancel all pending requests for a session"""
+    async def cancel_all_requests(
+        self, session_id: str, *, tool_use_ids: Optional[Collection[str]] = None,
+    ) -> int:
+        """Cancel a session's pending requests: all, or those of ``tool_use_ids``."""
         from app.core import interaction_wait
         from app.db import interactions
 
         rows = self._v2_pending_permissions(session_id)
+        if tool_use_ids is not None:
+            rows = [row for row in rows
+                    if (row.get("payload") or {}).get("tool_use_id") in tool_use_ids]
         count = 0
         cancelled_rows: List[tuple] = []
         for row in rows:

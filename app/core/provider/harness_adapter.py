@@ -503,6 +503,8 @@ class HarnessAdapter:
         self._perm_requests: Dict[str, str] = {}
         # last pending fluid QuestionRequest id (AskUser).
         self._pending_question_id: Optional[str] = None
+        # The tool call that blocking question belongs to.
+        self._pending_question_call: Optional[str] = None
         self._is_delegated: bool = False
         self._provider_kind: Optional[str] = None
         # "# Workspace facts" card: the session's persisted snapshot (cached
@@ -3646,6 +3648,43 @@ class HarnessAdapter:
             return False
         return bool(await cancel(id))
 
+    async def send_steer_now(
+        self, id: str, *, detach_tasks: Optional[Callable[[], bool]] = None,
+    ) -> Optional[bool]:
+        """End the running step so the pending ``Steer`` ``id`` is read now, in
+        this same turn.
+
+        True when the step is being cut for it. False when there was nothing to
+        cut: the model has the message already, or the turn is ending. None when
+        this engine cannot do it (an Antigravity agent takes a message only as
+        a prompt of its own): the caller interrupts the turn instead.
+        ``detach_tasks`` moves the synchronous Tasks the step waits on to the
+        background.
+        """
+        engine = self._engine
+        send_now = getattr(engine, "send_steer_now", None)
+        if send_now is None:
+            return None
+        engine.detach_tasks = detach_tasks
+        # The prompts open now belong to the step being cut.
+        prompts = [*self._perm_requests, *filter(None, [self._pending_question_call])]
+        accepted = bool(await send_now(id))
+        if accepted and prompts:
+            from app.core.permission_handler import permission_handler
+            from app.core.user_question_handler import user_question_handler
+
+            session_id = await run_sync(self._resolve_app_session_id)
+            if session_id:
+                await permission_handler.cancel_all_requests(session_id, tool_use_ids=prompts)
+                await user_question_handler.cancel_all(
+                    session_id, include_nonblocking=False, tool_use_ids=prompts)
+        return accepted
+
+    @property
+    def cut_in_flight(self) -> bool:
+        """Whether the engine is still stopping the step a "Send now" cut."""
+        return getattr(self._engine, "cut_in_flight", False) is True
+
     async def receive_events(self) -> AsyncIterator[ProviderEvent]:
         """Translate the fluid Event stream into ProviderEvents for one turn.
 
@@ -5016,7 +5055,7 @@ class HarnessAdapter:
             if self._engine is None or not request_id:
                 return
             if self._pending_question_id == request_id:
-                self._pending_question_id = None
+                self._pending_question_id = self._pending_question_call = None
             await self._engine.submit(
                 RespondQuestion(
                     request_id=request_id, answer=answer, user_answered=user_answered
@@ -5755,6 +5794,7 @@ class HarnessAdapter:
             nonblocking = bool(getattr(event, "nonblocking", False))
             if not nonblocking:
                 self._pending_question_id = event.request_id
+                self._pending_question_call = event.tool_use_id
             question_input = {"question": event.message, "schema": event.schema}
             if nonblocking:
                 question_input["_nonblocking"] = True

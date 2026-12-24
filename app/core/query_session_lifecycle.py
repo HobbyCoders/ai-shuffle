@@ -1207,8 +1207,27 @@ async def stop_all_background_tasks(
     return results
 
 
+async def send_message_now(
+    session_id: str, turn_id: Optional[str], message_id: Optional[str], client_message_id: Optional[str],
+) -> bool:
+    """Get one queued message read by the turn this worker runs, without ending
+    it (``session_runtime.try_send_now``). False: end the turn instead."""
+    from app.core.session_runtime import try_send_now
+    from app.db import turns
+    from app.db.async_database import run_sync
+
+    row = await run_sync(turns.get_turn, message_id) if message_id else None
+    if row is None and client_message_id:
+        row = await run_sync(turns.get_turn_by_command, session_id, client_message_id)
+    if row is None or row.get("session_id") != session_id:
+        return False
+    return await try_send_now(session_id, row["id"], turn_id)
+
+
 async def interrupt_owned_session(session_id: str, mode: str = "stop", *, stop_background: bool = False,
-                                  turn_id: Optional[str] = None, source: Optional[str] = None) -> dict:
+                                  turn_id: Optional[str] = None, source: Optional[str] = None,
+                                  message_id: Optional[str] = None,
+                                  client_message_id: Optional[str] = None) -> dict:
     """Interrupt or stop a chat this worker runs; with ``stop_background`` and
     mode ``stop``, the chat's Stop button.
 
@@ -1216,12 +1235,18 @@ async def interrupt_owned_session(session_id: str, mode: str = "stop", *, stop_b
     runs here. Answers ``interrupted``, ``finished`` (only an ENDED target, so
     the asker may say nothing was stopped; an interrupting one is still busy),
     ``turn_id``, and ``incomplete``, ``tasks`` and ``message`` when background
-    work may still run.
+    work may still run. ``steered`` instead, with nothing interrupted, when a
+    ``send_now`` named a queued message the running turn reads
+    (:func:`send_message_now`).
     """
     from app.core import turn_manager
     from app.core.scoped_remote_stop import incomplete_text
     from app.db.async_database import run_sync
 
+    if mode == "send_now" and (message_id or client_message_id) and await send_message_now(
+        session_id, turn_id, message_id, client_message_id,
+    ):
+        return {"interrupted": False, "finished": False, "turn_id": turn_id, "steered": True}
     # Before the flip's wait: once it commits, the next turn can start.
     scope = capture_stop_scope(session_id)
     row = await turn_manager.interrupt_async(session_id, mode, stop_background=stop_background,
