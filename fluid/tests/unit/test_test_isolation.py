@@ -1,6 +1,8 @@
 """Regression coverage for the Fluid test suite's filesystem isolation."""
 
 import os
+import subprocess
+import sys
 
 import pytest
 
@@ -76,3 +78,20 @@ def test_write_guard_is_not_swallowed_by_best_effort_saves(tmp_path):
             except Exception:
                 pass
     assert not (root / "memories.json").exists()
+
+
+def test_no_inherited_git_settings():
+    """Alone this says little; the next test runs it in a shell that has some."""
+    assert not [name for name in os.environ if name.startswith(
+        ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))]
+
+
+def test_git_settings_of_the_launching_shell_are_dropped():
+    env = {key: value for key, value in os.environ.items() if key not in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS")}
+    env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="safe.bareRepository", GIT_CONFIG_VALUE_0="explicit")
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+         f"{__file__}::test_no_inherited_git_settings"],
+        env=env, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

@@ -69,7 +69,13 @@ def requires_symlinks(tmp_path):
 # ``settings`` is rebuilt from the cleaned environment before any other app
 # module binds it. Test-control variables (ALLOW_REAL_PG, TEST_POSTGRES_DSN,
 # AI_SHUFFLE_ALLOW_REAL_CLAUDE, ...) are not settings and stay.
+#
+# So are the git settings (safe.bareRepository=explicit, say) a worker can hand
+# its shells through GIT_CONFIG_COUNT and its numbered pairs: they outrank every
+# config file, and whole runs of the git tests failed on them. A test that needs
+# such settings sets its own, after this.
 
+_GIT_SETTINGS_ENV = ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
 _TEST_SET_ENV = {"TESTING", "DATA_DIR", "CORS_ORIGINS"}
 _DIRECT_ENV_READS = {
     "BROWSER_MCP_ENTRY",
@@ -98,7 +104,9 @@ def _drop_host_worker_environment() -> None:
 
     dropped = settings_env_names() | _DIRECT_ENV_READS
     for name in list(os.environ):
-        if name.upper() in dropped and name.upper() not in _TEST_SET_ENV:
+        if name.upper().startswith(_GIT_SETTINGS_ENV) or (
+            name.upper() in dropped and name.upper() not in _TEST_SET_ENV
+        ):
             del os.environ[name]
     config.settings = config.Settings()
 

@@ -62,3 +62,20 @@ def test_real_pg_run_refuses_app_modules_imported_before_conftest(tmp_path):
     assert result.returncode != 0, output
     assert "still point at the launching worker's database" in output, output
     assert "app.db.base" in output, output
+
+
+def test_no_inherited_git_settings():
+    """Alone this says little; the next test runs it in a shell that has some."""
+    assert not [name for name in os.environ if name.startswith(
+        ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))]
+
+
+def test_git_settings_of_the_launching_shell_are_dropped():
+    env = {key: value for key, value in os.environ.items() if key not in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS")}
+    env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="safe.bareRepository", GIT_CONFIG_VALUE_0="explicit")
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+         f"{__file__}::test_no_inherited_git_settings"],
+        env=env, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

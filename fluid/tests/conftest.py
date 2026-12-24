@@ -32,6 +32,14 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 _REAL_SKILLS_ROOT = Path.home() / ".fluid" / "skills"
 _REAL_HOME = Path.home().resolve()
 
+# A worker can hand its shells git settings (safe.bareRepository=explicit, say)
+# through GIT_CONFIG_COUNT and its numbered pairs. They outrank every config
+# file, so whole runs of the git tests failed on them. CI has none. A test that
+# needs such settings sets its own, after this.
+for _name in list(os.environ):
+    if _name.upper().startswith(("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")):
+        del os.environ[_name]
+
 
 @contextmanager
 def guard_skills_writes(root):
