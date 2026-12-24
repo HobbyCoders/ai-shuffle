@@ -6970,6 +6970,14 @@ class HarnessAdapter:
                 except Exception as exc:  # best-effort; a bad MCP server must not fail connect
                     logger.warning("[HarnessAdapter] connect_mcp(%s) failed: %r", name, exc)
 
+        permitted = _tool_predicate(options) if native else None
+        if permitted is not None and not permitted("ToolSearch") and not _expects_code_mode(options):
+            # MCP schemas start deferred, and this session has neither code mode
+            # nor ToolSearch to reach them: offer the ones its list names.
+            for spec in registry.deferred_tools():
+                if permitted(spec.name):
+                    registry.load_schema(spec.name)
+
         if not builtins_registered and not recorded and not inproc_servers and not external_mcp:
             return None
         # Every shell call this registry serves (native Bash/Monitor, the
@@ -8836,9 +8844,17 @@ def _expects_code_mode(options: SessionOptions) -> bool:
 
     Google-fenced conversations use direct calls: the kernel is not an OS
     sandbox, so even a cell wrapping a read would need its own approval.
+
+    So does an agent whose tool list leaves ``run_python`` out. fluid exempts
+    the wrapper from that list, but the app's approver does not: in Ask and
+    Accept Edits every cell was refused and the agent had no tool left, while
+    in Bypass a "Read, Grep, Glob only" agent held a Python interpreter.
     """
     from app.core.config import settings
 
+    permitted = _tool_predicate(options)
+    if permitted is not None and not permitted("run_python"):
+        return False
     return bool(
         settings.fluid_code_mode
         and not options.extra.get("google_fenced")
