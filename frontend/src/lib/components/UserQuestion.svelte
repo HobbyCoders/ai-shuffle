@@ -215,6 +215,10 @@
 			</div>
 		{:else}
 		{#if current.multiSelect}<p class="selection-hint">Choose one or more.</p>{/if}
+		<!-- Fresh inputs per question: a reused radio keeps the browser's own
+		     checked state from the click that moved on, and clicking it again
+		     fires no `change`. -->
+		{#key active}
 		<fieldset aria-labelledby={`${id}-question`}>
 			<legend class="sr-only">{current.multiSelect ? 'Select all that apply' : 'Choose one answer'}</legend>
 			<div class="choices">
@@ -234,6 +238,7 @@
 				{/each}
 			</div>
 		</fieldset>
+		{/key}
 		<div class="answer-row">
 			<div class="written-answer">
 				<label for={`${id}-written`}>{current.options?.length ? 'Or write your own answer' : 'Your answer'}</label>

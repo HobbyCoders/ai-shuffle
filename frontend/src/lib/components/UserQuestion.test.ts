@@ -131,6 +131,16 @@ describe('UserQuestion — nonmodal answer form', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Send answers' }));
 		expect(onRespond.mock.calls[0][0].answers).toEqual({ 'Which database should we use?': 'SQLite', 'Which cache?': 'Postgres' });
 	});
+	it('the next question starts unpicked and takes the option in the same place', async () => {
+		const onRespond = vi.fn();
+		render(UserQuestion, { data: data([question(), question({ question: 'Which cache?', header: 'Cache' })]), onRespond });
+		await fireEvent.click(screen.getByLabelText('Postgres', { exact: false }));
+		expect(screen.getByRole('heading', { name: 'Which cache?' })).toBeTruthy();
+		expect((screen.getAllByRole('radio') as HTMLInputElement[]).some(option => option.checked)).toBe(false);
+		await fireEvent.click(screen.getByLabelText('Postgres', { exact: false }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Send answers' }));
+		expect(onRespond.mock.calls[0][0].answers).toEqual({ 'Which database should we use?': 'Postgres', 'Which cache?': 'Postgres' });
+	});
 	it('clicking the choice the arrows already picked moves on', async () => {
 		render(UserQuestion, { data: data([question(), question({ question: 'Which cache?', header: 'Cache' })]) });
 		const [first, second] = screen.getAllByRole('radio') as HTMLInputElement[];
