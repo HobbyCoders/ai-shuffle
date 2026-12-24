@@ -391,7 +391,6 @@ async def _ask(root: str) -> AskOutcome:
     from app.core.sync_engine import sync_engine
     from app.core.user_question_handler import (
         DISMISSED_KEY,
-        publish_session_attention,
         user_question_handler,
     )
 
@@ -409,9 +408,6 @@ async def _ask(root: str) -> AskOutcome:
         # timeout), and the chat's page dedupes by request id.
         await sync_engine.broadcast_user_question("admin", payload)
 
-    async def _attention(_payload: Dict[str, Any]) -> None:
-        await publish_session_attention(root)
-
     try:
         result = await user_question_handler._request_answers_v2(
             request_id=request_id,
@@ -419,7 +415,6 @@ async def _ask(root: str) -> AskOutcome:
             session_id=root,
             questions=questions,
             broadcast_func=_to_owner,
-            fanout_func=_attention,
             ttl_seconds=ASK_TTL_SECONDS,
         )
     except asyncio.CancelledError:

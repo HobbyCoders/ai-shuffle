@@ -159,18 +159,24 @@ async def test_remember_for_session_skips_the_next_matching_prompt_only(tmp_path
             await other
 
 
-async def test_cancelled_mid_prompt_clears_the_attention_indicator(tmp_path):
-    """Interrupt while a tool waits on approval: the prompt's attention count
+async def test_cancelled_mid_prompt_clears_the_attention_indicator(mock_db, tmp_path):
+    """Stop while a tool waits on approval: the prompt's attention count
     is released even though no answer ever arrived."""
+    from app.db import database
+
+    database.create_session(SID, "default")
     cb, broadcast, bounds = await _callback(tmp_path)
-    with patch.object(qe, "sync_engine", new=bounds.sync_engine):
+    with patch.object(qe, "sync_engine", new=bounds.sync_engine), \
+            patch("app.core.sync_engine.sync_engine.broadcast_session_attention",
+                  new=AsyncMock()) as published:
         call = asyncio.create_task(cb("Write", {"file_path": "/x"}, _ctx()))
         await _next_prompt(broadcast)
-        call.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await call
-    counts = [c.args[2] for c in bounds.sync_engine.broadcast_session_attention.await_args_list]
-    assert counts == [1, 0]
+        async with asyncio.timeout(5):
+            while not published.await_count:
+                await asyncio.sleep(0.005)
+        await permission_handler.cancel_all_requests(SID)
+        assert not _allowed(await asyncio.wait_for(call, 5))
+    assert [c.args[1:3] for c in published.await_args_list] == [(SID, 1), (SID, 0)]
 
 
 # ─── the permission-mode chain ──────────────────────────────────────────────
@@ -323,9 +329,6 @@ async def test_fluid_ask_user_blocks_for_the_answer_and_hands_it_to_the_tool(tmp
     assert result.updated_input["answers"] == {"Which?": "B"}
     assert result.updated_input[FLUID_ANSWER_KEY] == "B"
     assert fake_uq.request_answers.await_args.kwargs["request_id"].startswith(f"question-{SID}-")
-    counts = [(c.args[2], c.kwargs["kind"])
-              for c in bounds.sync_engine.broadcast_session_attention.await_args_list]
-    assert counts == [(1, "question"), (0, "question")]
 
 
 async def test_fluid_ask_user_dismissed_resolves_to_an_empty_answer(tmp_path):

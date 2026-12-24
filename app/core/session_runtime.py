@@ -3893,7 +3893,17 @@ class SessionRuntime:
             row = await reading
             if (((row or {}).get("payload") or {}).get("interrupt_source") != "session_settled"
                     and not self._replaced_by_newer_runtime()):
-                await permission_handler.cancel_all_requests(sid)
+                from app.core.user_question_handler import user_question_handler
+
+                # Together, not in turn: each reads its rows as it starts, while
+                # they can only be this turn's. A sweep can outlive this step's
+                # wait, and by then a newer turn may have asked its own.
+                await asyncio.gather(
+                    permission_handler.cancel_all_requests(sid),
+                    # Only a question the turn is held on: a posted one outlives
+                    # its turn, and its answer starts the next.
+                    user_question_handler.cancel_all(sid, include_nonblocking=False),
+                )
 
         await self._run_interrupt_step(cancel_prompts(), "pending prompt cancellation")
 

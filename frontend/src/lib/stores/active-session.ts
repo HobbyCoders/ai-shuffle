@@ -19,7 +19,7 @@
 import type { PermissionRequest as PermissionRequestType, UserQuestionRequest, Profile } from '$lib/api/client';
 import { api, getErrorMessage, recheckAuthOn401 } from '$lib/api/client';
 import { acceptUserEvent } from '$lib/services/user-event-dedupe';
-import type { SessionAttention } from './session/ws-message-handlers';
+import type { SessionAttention } from './session/attention';
 import { dismissSettledSessionPrompts, snapshotSessionPrompts, type SettlePromptSnapshot } from './session/settle-prompts';
 import type { SdkContextUsage } from '$lib/api/sessions';
 import type { LiveCompaction } from './session/v2/reducer';
@@ -91,7 +91,7 @@ import { streamingSessions, compactingSessions } from './streaming-sessions';
 const _bpStore = createStore<Map<string, SessionAttention>>(new Map());
 
 /** Track pending prompts (permissions + questions) for non-active sessions.
- *  The value carries the outstanding count AND which kind arrived last, so the
+ *  The value carries the outstanding count AND its kind, so the
  *  sidebar can distinguish "Needs Permission" from "Has Question". */
 export const backgroundPermissions = {
 	get current() { return _bpStore.current; },
@@ -743,6 +743,7 @@ const switcher = createSessionSwitcher({
 	getState: () => _state,
 	ownerObservation: () => ownerObservations,
 	wsSend: (data) => wsConn.send(data),
+	backgroundPermissions,
 	internal,
 	sessionEphemeralCache,
 	onPersistTimerChanged: (timer) => { persistTimer = timer; },

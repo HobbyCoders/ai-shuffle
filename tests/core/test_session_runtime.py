@@ -1520,6 +1520,77 @@ async def test_interrupt_cancels_the_durable_prompt_row(mock_db, monkeypatch):
     assert interactions.get_interaction(row["id"])["state"] == "cancelled"
 
 
+async def test_interrupt_cancels_only_the_question_the_turn_waits_on(mock_db):
+    """A question holding the turn has no reader once it stops, so it leaves
+    ``pending`` like a permission does. A posted one outlives its turn: its
+    answer starts the next one, so it stays answerable."""
+    from app.db import interactions
+
+    turn = turns_db.enqueue_turn("s9g", "user", prompt="hi")
+    turns_db.start_turn(turn["id"], None, "runner")
+    turns_db.interrupt_turn("s9g", "stop")
+    turns_db.settle_turn(turn["id"], "aborted", "racer")
+
+    questions = [{"question": "Which one?"}]
+    held = interactions.create_interaction(
+        "s9g", "question", {"request_id": "q-held", "questions": questions}, 300,
+    )
+    posted = interactions.create_interaction(
+        "s9g", "question",
+        {"request_id": "q-posted", "questions": questions, "nonblocking": True}, None,
+    )
+
+    with _interrupt_env(evict=False), patch(
+        "app.core.user_question_handler.publish_session_attention", new=AsyncMock(),
+    ) as publish:
+        await session_runtime.SessionRuntime(turn).interrupt(escalation_timeout=0.02)
+
+    assert interactions.get_interaction(held["id"])["state"] == "cancelled"
+    assert interactions.get_interaction(posted["id"])["state"] == "pending"
+    publish.assert_awaited_once_with("s9g")
+
+
+async def test_a_slow_interrupt_cancels_its_own_question_and_not_the_next_turns(mock_db, monkeypatch):
+    """The permission sweep may outlive the interrupt's wait. The stopped turn's
+    question still goes; a turn that took over meanwhile keeps the one it asked."""
+    from app.db import interactions
+
+    turn = turns_db.enqueue_turn("s9h", "user", prompt="hi")
+    turns_db.start_turn(turn["id"], None, "runner")
+    turns_db.interrupt_turn("s9h", "stop")
+    turns_db.settle_turn(turn["id"], "aborted", "racer")
+    release, steps = asyncio.Event(), []
+    real_start = session_runtime.start_detached
+
+    def ask(request_id, **payload):
+        return interactions.create_interaction("s9h", "question", {
+            "request_id": request_id, "questions": [{"question": "Next?"}], **payload}, 300)
+
+    held, posted = ask("q-held"), ask("q-posted", nonblocking=True)
+
+    async def slow_sweep(session_id):
+        await release.wait()
+        return 0
+
+    def start(coro):
+        steps.append(real_start(coro))
+        return steps[-1]
+
+    monkeypatch.setattr(session_runtime.permission_handler, "cancel_all_requests", slow_sweep)
+    monkeypatch.setattr(session_runtime, "INTERRUPT_STEP_WAIT_SECONDS", 0.01)
+    monkeypatch.setattr(session_runtime, "start_detached", start)
+
+    with _interrupt_env(evict=False):
+        await session_runtime.SessionRuntime(turn).interrupt(escalation_timeout=0.02)
+        monkeypatch.setitem(session_runtime._live_runtimes, "s9h", object())
+        asked = ask("q-new")
+        release.set()
+        await asyncio.gather(*steps)
+
+    assert [interactions.get_interaction(r["id"])["state"] for r in (held, posted, asked)] == [
+        "cancelled", "pending", "pending"]
+
+
 # ---------------------------------------------------------------------------
 # 7. Exactly-once settlement when a racer settled first
 # ---------------------------------------------------------------------------

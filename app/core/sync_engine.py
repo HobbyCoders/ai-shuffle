@@ -1065,7 +1065,8 @@ class SyncEngine:
         session_id: str,
         count: int,
         kind: str = "question",
-        source_device_id: Optional[str] = None
+        source_device_id: Optional[str] = None,
+        *, questions: int,
     ):
         """Notify all of a user's devices that a session is (or is no longer)
         awaiting user input.
@@ -1081,9 +1082,11 @@ class SyncEngine:
             user_id: The user whose session needs (or no longer needs) input.
             session_id: The session awaiting input.
             count: Number of pending items; 0 clears the indicator.
-            kind: "question" or "permission" (for future per-kind styling).
+            kind: "question" or "permission": how the session is labelled.
             source_device_id: Optional device to exclude (e.g. when that device
                 already tracks the prompt through its per-socket event).
+            questions: How many of ``count`` are questions; the rest are
+                permissions.
         """
         await self._broadcast_user_message(
             user_id,
@@ -1092,6 +1095,7 @@ class SyncEngine:
                 "session_id": session_id,
                 "kind": kind,
                 "count": count,
+                "questions": questions,
             },
             source_device_id=source_device_id,
         )

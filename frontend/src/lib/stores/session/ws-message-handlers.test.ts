@@ -17,6 +17,7 @@ import {
 	type MessageHandlerDeps,
 	type InternalMutableState,
 } from './ws-message-handlers';
+import type { AttentionMap } from './attention';
 import type { ActiveSessionState } from '../active-session';
 import { compactingSessions } from '../streaming-sessions';
 
@@ -531,38 +532,17 @@ describe('ws-message-handlers', () => {
 			);
 		});
 
-		it('clears a stale permission dot for the finished session', () => {
-			const state = mockState();
-			state.sessionId = 'session-active'; // a different session is active here
-			deps = createMockDeps({ getState: vi.fn(() => state) });
-			handlers = createMessageHandlers(deps);
-
-			handlers.handleMessage({ type: 'done', session_id: 'session-bg' });
-
-			// A finished turn can't still be waiting on a permission. The done
-			// handler clears that dot defensively, in case the backend count=0
-			// broadcast was missed — otherwise it stays lit until the user opens
-			// the session.
-			const fn = (deps.backgroundPermissions.update as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0];
-			expect(fn).toBeDefined();
-			expect(fn(new Map([['session-bg', { count: 1, kind: 'permission' as const }]])).has('session-bg')).toBe(false);
-		});
-
-		it('keeps a question dot for the finished session', () => {
-			// Changed behavior: a posted question stays pending after the turn
-			// that asked it ends, so `done` must not erase "Has question". The
-			// server sends the durable count when the question is answered.
+		it.each(['done', 'stopped'])('leaves the finished session waiting on what the server says it waits on (%s)', (type) => {
+			// A posted question and a worker's approval, which its parent holds,
+			// both outlive the turn: the server's count clears them, not this.
 			const state = mockState();
 			state.sessionId = 'session-active';
 			deps = createMockDeps({ getState: vi.fn(() => state) });
 			handlers = createMessageHandlers(deps);
 
-			handlers.handleMessage({ type: 'done', session_id: 'session-bg' });
+			handlers.handleMessage({ type, session_id: 'session-bg' });
 
-			const fn = (deps.backgroundPermissions.update as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0];
-			expect(fn).toBeDefined();
-			const before = new Map([['session-bg', { count: 1, kind: 'question' as const }]]);
-			expect(fn(before).get('session-bg')).toEqual({ count: 1, kind: 'question' });
+			expect(deps.backgroundPermissions.update).not.toHaveBeenCalled();
 		});
 	});
 
@@ -1429,9 +1409,8 @@ describe('ws-message-handlers', () => {
 	describe('session_attention handler', () => {
 		// Applies the function passed to backgroundPermissions.update against a
 		// starting Map so we can assert the resulting attention state. Values are
-		// {count, kind} records — the kind drives the sidebar card's label.
-		type Attention = { count: number; kind: 'permission' | 'question' };
-		function applyAttention(start: Map<string, Attention>): Map<string, Attention> {
+		// SessionAttention records — the kind drives the sidebar card's label.
+		function applyAttention(start: AttentionMap): AttentionMap {
 			const fn = (deps.backgroundPermissions.update as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0];
 			return fn(start);
 		}
@@ -1449,7 +1428,7 @@ describe('ws-message-handlers', () => {
 				kind: 'question',
 			});
 
-			expect(applyAttention(new Map()).get('session-bg')).toEqual({ count: 1, kind: 'question' });
+			expect(applyAttention(new Map()).get('session-bg')).toEqual({ count: 1, kind: 'question', questions: 1 });
 		});
 
 		it('keeps an existing count when a different-kind prompt arrives', () => {
@@ -1462,10 +1441,10 @@ describe('ws-message-handlers', () => {
 			handlers = createMessageHandlers(deps);
 
 			handlers.handleMessage({ type: 'user_question', session_id: 'session-bg', request_id: 'q-1', tool_use_id: 't-1', questions: [{ question: '?', header: 'H' }] });
-			handlers.handleMessage({ type: 'session_attention', session_id: 'session-bg', count: 2, kind: 'question' });
+			handlers.handleMessage({ type: 'session_attention', session_id: 'session-bg', count: 2, kind: 'permission', questions: 1 });
 
-			expect(applyAttention(new Map([['session-bg', { count: 1, kind: 'permission' } as Attention]])).get('session-bg'))
-				.toEqual({ count: 2, kind: 'question' });
+			expect(applyAttention(new Map([['session-bg', { count: 1, kind: 'permission', questions: 0 }]])).get('session-bg'))
+				.toEqual({ count: 2, kind: 'permission', questions: 1 });
 		});
 
 		it('resyncs pending queues for the active session instead of raising a dot', () => {
@@ -1493,7 +1472,7 @@ describe('ws-message-handlers', () => {
 
 		it.each(['question', 'permission'] as const)('keeps a cached chat’s %s until its own queue arrives', (kind) => {
 			let state = mockState(); // cached transcript: isLoadingSession is already false
-			let attention = new Map<string, Attention>([['session-1', { count: 1, kind }]]);
+			let attention = new Map([['session-1', { count: 1, kind, questions: kind === 'question' ? 1 : 0 }]]);
 			deps = createMockDeps({
 				getState: vi.fn(() => state),
 				update: vi.fn((fn) => { state = fn(state); }),
@@ -1503,7 +1482,7 @@ describe('ws-message-handlers', () => {
 			const permissions = { type: 'pending_permissions', session_id: 'session-1' };
 			const questions = { type: 'pending_questions', session_id: 'session-1' };
 			handlers.handleMessage(kind === 'question' ? permissions : questions);
-			expect(attention.get('session-1')).toEqual({ count: 1, kind });
+			expect(attention.get('session-1')).toMatchObject({ count: 1, kind });
 
 			if (kind === 'question') {
 				handlers.handleMessage({ ...questions, questions: [{ request_id: 'q1', questions: [] }] });
@@ -1557,7 +1536,7 @@ describe('ws-message-handlers', () => {
 			handlers.handleMessage({ type: 'session_attention', session_id: 'session-1', count: 0 });
 
 			expect(deps.backgroundPermissions.update).toHaveBeenCalled();
-			expect(applyAttention(new Map([['session-1', { count: 1, kind: 'permission' }]])).has('session-1')).toBe(false);
+			expect(applyAttention(new Map([['session-1', { count: 1, kind: 'permission', questions: 0 }]])).has('session-1')).toBe(false);
 		});
 	});
 
@@ -1589,7 +1568,7 @@ describe('ws-message-handlers', () => {
 				type: 'session_attention_snapshot',
 				sessions: [
 					{ session_id: 'session-q', count: 1, kind: 'question' },
-					{ session_id: 'session-p', count: 2, kind: 'permission' },
+					{ session_id: 'session-p', count: 2, kind: 'permission', questions: 1 },
 					{ session_id: 'session-zero', count: 0, kind: 'question' },
 				],
 			});
@@ -1600,8 +1579,8 @@ describe('ws-message-handlers', () => {
 			const stale = new Map([['session-stale', { count: 1, kind: 'permission' as const }]]);
 			const next = fn(stale);
 			expect([...next.keys()].sort()).toEqual(['session-p', 'session-q']);
-			expect(next.get('session-q')).toEqual({ count: 1, kind: 'question' });
-			expect(next.get('session-p')).toEqual({ count: 2, kind: 'permission' });
+			expect(next.get('session-q')).toEqual({ count: 1, kind: 'question', questions: 1 });
+			expect(next.get('session-p')).toEqual({ count: 2, kind: 'permission', questions: 1 });
 		});
 	});
 
@@ -1945,8 +1924,7 @@ describe('ws-message-handlers', () => {
 	// attention entry and the open session's prompt cards go too. Unsettle
 	// starts fresh and clears nothing.
 	describe.each(['session_updated', 'user_session_updated'])('%s settle dismisses local prompts', (type) => {
-		type Attention = { count: number; kind: 'permission' | 'question' };
-		let attention: Map<string, Attention>;
+				let attention: AttentionMap;
 		let state: ActiveSessionState;
 
 		function frame(sessionId: string, updates: Record<string, unknown>) {
@@ -1956,9 +1934,9 @@ describe('ws-message-handlers', () => {
 		}
 
 		beforeEach(() => {
-			attention = new Map<string, Attention>([
-				['session-1', { count: 1, kind: 'permission' }],
-				['other', { count: 2, kind: 'question' }],
+			attention = new Map([
+				['session-1', { count: 1, kind: 'permission', questions: 0 }],
+				['other', { count: 2, kind: 'question', questions: 2 }],
 			]);
 			state = {
 				...mockState(),
@@ -1978,7 +1956,7 @@ describe('ws-message-handlers', () => {
 		it('clears the settled open session\'s attention entry and prompt cards', () => {
 			handlers.handleMessage(frame('session-1', { is_active: false }));
 			expect(attention.has('session-1')).toBe(false);
-			expect(attention.get('other')).toEqual({ count: 2, kind: 'question' });
+			expect(attention.get('other')).toEqual({ count: 2, kind: 'question', questions: 2 });
 			expect(state.pendingPermissions).toEqual([]);
 			expect(state.deferredPermissions).toEqual([]);
 			expect(state.pendingQuestions).toEqual([]);
@@ -1987,21 +1965,21 @@ describe('ws-message-handlers', () => {
 		it('clears only the attention entry when a background session is settled', () => {
 			handlers.handleMessage(frame('other', { is_active: false }));
 			expect(attention.has('other')).toBe(false);
-			expect(attention.get('session-1')).toEqual({ count: 1, kind: 'permission' });
+			expect(attention.get('session-1')).toEqual({ count: 1, kind: 'permission', questions: 0 });
 			expect(state.pendingPermissions).toHaveLength(1);
 			expect(state.pendingQuestions).toHaveLength(1);
 		});
 
 		it('keeps the waits on a snooze, since a wait is what wakes it early', () => {
 			handlers.handleMessage(frame('session-1', { is_active: false, snoozed_until: '2030-01-01T09:00:00Z' }));
-			expect(attention.get('session-1')).toEqual({ count: 1, kind: 'permission' });
+			expect(attention.get('session-1')).toEqual({ count: 1, kind: 'permission', questions: 0 });
 			expect(state.pendingPermissions).toHaveLength(1);
 			expect(state.pendingQuestions).toHaveLength(1);
 		});
 
 		it('clears nothing on unsettle', () => {
 			handlers.handleMessage(frame('session-1', { is_active: true }));
-			expect(attention.get('session-1')).toEqual({ count: 1, kind: 'permission' });
+			expect(attention.get('session-1')).toEqual({ count: 1, kind: 'permission', questions: 0 });
 			expect(state.pendingPermissions).toHaveLength(1);
 			expect(state.deferredPermissions).toHaveLength(1);
 			expect(state.pendingQuestions).toHaveLength(1);

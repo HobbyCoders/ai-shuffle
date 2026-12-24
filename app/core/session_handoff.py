@@ -1235,7 +1235,7 @@ async def _prepare_questions_once(session_id: str, state: Dict[str, Any], pendin
         return True
     from app.db import interactions, turns
     from app.core import interaction_events, interaction_wait, session_runtime
-    from app.core.user_question_handler import user_question_handler, publish_session_attention
+    from app.core.user_question_handler import user_question_handler
     from app.network.handoff import question_carry
 
     rows = await asyncio.to_thread(interactions.get_pending_interactions, session_id)
@@ -1333,7 +1333,6 @@ async def _prepare_questions_once(session_id: str, state: Dict[str, Any], pendin
         await user_question_handler.post_question(
             session_id=session_id, request_id=payload["request_id"], tool_use_id=payload["tool_use_id"],
             questions=payload["questions"], broadcast_func=broadcast)
-    await publish_session_attention(session_id)
     return True
 
 

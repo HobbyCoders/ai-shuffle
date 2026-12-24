@@ -11,7 +11,8 @@ import { openChatStoredProjectId } from './session-project';
 import { feedController } from './v2/feed-controller';
 import { pendingQueue } from './pending-queue';
 import type { ActiveSessionState, PersistedSession } from '../active-session';
-import type { InternalMutableState } from './ws-message-handlers';
+import { createMessageHandlers, type InternalMutableState, type MessageHandlerDeps } from './ws-message-handlers';
+import type { SessionAttention } from './attention';
 import type { SessionEphemeral } from '../session-cache';
 import type { ChatMessage } from '../types';
 import { appMode } from '../sessionMode.svelte';
@@ -22,6 +23,7 @@ import { api } from '$lib/api/client';
 import { get } from 'svelte/store';
 import { openHeaderDropdown } from '../header-dropdowns';
 import { getPersistedDeviceIntent, setPersistedDeviceIntent } from '../worker-selection';
+import { clearSentQuestions, markQuestionSent } from './sent-questions';
 import { _resetProseQuestions, observeLastUserMessage, proseQuestionSessions } from './prose-questions';
 
 // session-switcher looks up the session row in appData to tailor the load-error
@@ -157,11 +159,13 @@ function makeSwitcher(initial: ActiveSessionState) {
 	};
 
 	const ephemeralStore = new Map<string, SessionEphemeral>();
+	let attention = new Map<string, SessionAttention>();
 
 	const deps: SessionSwitcherDeps = {
 		update,
 		getState,
 		wsSend: vi.fn(() => true),
+		backgroundPermissions: { update: (fn) => { attention = fn(attention); } },
 		internal,
 		sessionEphemeralCache: {
 			save: (id, e) => { ephemeralStore.set(id, e); },
@@ -171,8 +175,67 @@ function makeSwitcher(initial: ActiveSessionState) {
 	};
 
 	const switcher = createSessionSwitcher(deps);
-	return { switcher, getState, ephemeralStore, deps };
+	return { switcher, getState, ephemeralStore, deps, attention: () => attention };
 }
+
+describe('leaving a chat that waits on the user', () => {
+	const permission = { request_id: 'p', tool_name: 'Bash', tool_input: {} } as unknown as ActiveSessionState['pendingPermissions'][number];
+	const question = { request_id: 'q', tool_use_id: 't', questions: [] } as unknown as ActiveSessionState['pendingQuestions'][number];
+	const leave = {
+		'another chat': (s: ReturnType<typeof makeSwitcher>) => s.switcher.switchSession('session-B'),
+		'New chat': (s: ReturnType<typeof makeSwitcher>) => s.switcher.newChat(),
+	};
+	afterEach(() => clearSentQuestions());
+
+	it.each(['another chat', 'New chat'] as const)('keeps its prompts under Needs you when %s opens', async (to) => {
+		for (const [prompts, expected] of [
+			[{ pendingQuestions: [question] }, { count: 1, kind: 'question', questions: 1 }],
+			[{ pendingPermissions: [permission] }, { count: 1, kind: 'permission', questions: 0 }],
+			[{ pendingPermissions: [permission], pendingQuestions: [question] }, { count: 2, kind: 'permission', questions: 1 }],
+			// Prompts can arrive while the transcript still loads.
+			[{ pendingQuestions: [question], isLoadingSession: true }, { count: 1, kind: 'question', questions: 1 }],
+		] satisfies [Partial<ActiveSessionState>, SessionAttention][]) {
+			const s = makeSwitcher(fullState(prompts));
+			await leave[to](s);
+			expect(s.attention().get('session-A')).toEqual(expected);
+			expect(s.getState().pendingQuestions).toEqual([]);
+			s.switcher.destroy();
+		}
+	});
+
+	// The card is still open here when another device answers it: the event that
+	// closes it is late, or the chat was left first. The worker's count follows.
+	it.each(['another chat', 'New chat'] as const)('stops waiting on a prompt answered elsewhere just before %s opened', async (to) => {
+		for (const prompts of [{ pendingQuestions: [question] }, { pendingPermissions: [permission] }]) {
+			const s = makeSwitcher(fullState(prompts));
+			const { handleMessage } = createMessageHandlers({ ...s.deps } as unknown as MessageHandlerDeps);
+			await leave[to](s);
+			expect(s.attention().get('session-A')?.count).toBe(1);
+			handleMessage({ type: 'session_attention', session_id: 'session-A', count: 0, kind: 'question', questions: 0 });
+			expect(s.attention().size).toBe(0);
+			s.switcher.destroy();
+		}
+	});
+
+	it('records nothing for a chat without prompts, one whose answer is on its way, or the same chat re-opened', async () => {
+		const quiet = makeSwitcher(fullState());
+		await quiet.switcher.switchSession('session-B');
+		expect(quiet.attention().size).toBe(0);
+		quiet.switcher.destroy();
+
+		markQuestionSent('q');
+		const answered = makeSwitcher(fullState({ pendingQuestions: [question] }));
+		await answered.switcher.switchSession('session-B');
+		expect(answered.attention().size).toBe(0);
+		answered.switcher.destroy();
+		clearSentQuestions();
+
+		const same = makeSwitcher(fullState({ pendingQuestions: [question] }));
+		await same.switcher.switchSession('session-A');
+		expect(same.attention().size).toBe(0);
+		same.switcher.destroy();
+	});
+});
 
 describe('cancellation verdict across navigation', () => {
 	it('restores a delayed withdrawn message into its session, not the currently open one', async () => {

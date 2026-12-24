@@ -658,7 +658,6 @@ async def _close_cards(worker_session_id: str, parent_session_id: str, cancelled
         from app.core import interaction_events
         from app.core.permission_handler import permission_handler
         from app.core.sync_engine import sync_engine
-        from app.core.user_question_handler import publish_session_attention
 
         for interaction_id, request_id in cancelled:
             await interaction_events.emit_interaction_expired(
@@ -689,7 +688,6 @@ async def _close_cards(worker_session_id: str, parent_session_id: str, cancelled
         )
         if user_id:
             await sync_engine.broadcast_user_permission(user_id, frame)
-        await publish_session_attention(parent_session_id)
     except Exception:  # noqa: BLE001 — teardown must never raise
         logger.warning(
             "ProviderAgent approvals: closing stopped worker %s's cards on %s failed",

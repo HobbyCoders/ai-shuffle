@@ -94,7 +94,6 @@ def fake_sync_engine():
     sync = MagicMock()
     for name in (
         "broadcast_message_added",
-        "broadcast_session_attention",
         "broadcast_user_question",
         "broadcast_user_session_created",
         "broadcast_session_updated",
