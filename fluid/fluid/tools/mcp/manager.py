@@ -16,18 +16,30 @@ class McpManager:
     def __init__(self) -> None:
         self._clients: dict[str, McpClient] = {}
 
-    async def connect(self, name: str, config: dict[str, Any]) -> list[ToolDescriptor]:
+    async def connect(
+        self, name: str, config: dict[str, Any], within: float | None = None,
+    ) -> list[ToolDescriptor]:
+        """Start the server and list its tools.
+
+        ``within``: seconds for both together, in place of ``connect_timeout``
+        for the start and ``call_timeout`` for the list. A list cut short by it
+        can miss tools, so a host sets it only when that cannot change which
+        server a tool name means (``registry.servers_may_share_names``)."""
         # A reconnect under the same name closes the old client first, so its
         # actor task and child process do not outlive the replacement.
         old = self._clients.pop(name, None)
         if old is not None:
             await old.aclose()
         client = McpClient(name, config)
-        # One ``connect_timeout`` covers the start and the first listing: a
-        # server that shakes hands and then falls silent is as unusable as one
-        # that never answers. A failed listing closes the half-open client.
+        if within is None:
+            await client.start()
+            self._clients[name] = client
+            return await client.list_tools()
+        # A server that shakes hands and then falls silent is as unusable as
+        # one that never answers. A failed listing closes the half-open client.
+        client.connect_timeout = within
         clock = asyncio.get_running_loop().time
-        deadline = clock() + client.connect_timeout
+        deadline = clock() + within
         await client.start()
         try:
             tools = await client.list_tools(timeout=max(0.0, deadline - clock()))

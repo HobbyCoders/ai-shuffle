@@ -3585,7 +3585,7 @@ async def test_build_registry_normalizes_before_connect_mcp(monkeypatch):
 
     calls: list = []
 
-    async def fake_connect_mcp(self, name, config):
+    async def fake_connect_mcp(self, name, config, within=None):
         calls.append((name, dict(config)))
         return []
 
@@ -3740,7 +3740,7 @@ async def test_delegated_leg_never_connects_external_mcp(monkeypatch):
 
     calls: list = []
 
-    async def fake_connect_mcp(self, name, config):
+    async def fake_connect_mcp(self, name, config, within=None):
         calls.append(name)
         return []
 

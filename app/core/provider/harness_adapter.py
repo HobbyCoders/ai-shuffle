@@ -79,6 +79,7 @@ import asyncio
 import functools
 import hashlib
 import inspect
+import itertools
 import json
 import logging
 import math
@@ -6968,7 +6969,7 @@ class HarnessAdapter:
         # Antigravity with bridge deferral (``host_mcp``) is the exception: its
         # agent gets only the servers that did not connect here.
         if native or host_mcp:
-            await self._connect_external_mcp(registry, external_mcp, options)
+            await self._connect_external_mcp(registry, external_mcp, options, native=native)
 
         permitted = _tool_predicate(options) if native else None
         if permitted is not None and not permitted("ToolSearch") and not _expects_code_mode(options):
@@ -6999,21 +7000,32 @@ class HarnessAdapter:
 
     async def _connect_external_mcp(
         self, registry: ToolRegistry, servers: Dict[str, Any], options: SessionOptions,
+        *, native: bool,
     ) -> None:
-        """Connect the external MCP servers side by side, then register each in
-        ``servers``' order, so tool order and collision names stay the same
-        whichever answers first. A server that fails costs only its own tools,
-        and one that did not answer a moment ago is not asked.
+        """Connect the external MCP servers, then register each in ``servers``'
+        order. A server that fails costs only its own tools.
+
+        Allow lists, deny lists and saved grants go by tool name, so a server
+        may be given less time or be left out by choice (``_open_together``)
+        only when that cannot change what a name means:
+
+        - No two servers may share a tool name. Then a name belongs to one
+          server, whichever of the others are there.
+        - The chat is native. An Antigravity agent connects a server left out
+          here by itself, and its calls then carry names no list knows.
+
+        Every other chat waits for its servers in turn, each for its own
+        ``connect_timeout`` and ``call_timeout`` (``_open_in_turn``). This is
+        the only place that chooses.
         """
         from app.core.native_browser_proxy import (
             register_native_browser_proxy, uses_native_browser_proxy,
         )
         from fluid.tools.registry import servers_may_share_names
 
-        # Allow lists, deny lists and saved grants go by tool name. Never leave
-        # out a server by choice when another could then take one of its names.
-        always_ask = {name for name in servers if any(
-            other != name and servers_may_share_names(name, other) for other in servers)}
+        names_are_unique = not any(
+            servers_may_share_names(a, b) for a, b in itertools.combinations(servers, 2))
+        connect = _open_together if native and names_are_unique else _open_in_turn
         configs: Dict[str, Any] = {}
         for name, config in servers.items():
             # Native browser discovery needs metadata + RPC forwarding, not
@@ -7027,14 +7039,8 @@ class HarnessAdapter:
             normalized = _normalize_mcp_config_for_fluid(name, config)
             if normalized is None:
                 continue  # unsupported transport; already warned about
-            configs[name] = _with_connect_limit(_with_session_cwd(normalized, options.cwd))
-        # ``return_exceptions`` also makes a cancelled connect wait for every
-        # server's own cleanup before it goes on.
-        opened = dict(zip(configs, await asyncio.gather(
-            *(_open_external_mcp(registry, name, config, may_skip=name not in always_ask)
-              for name, config in configs.items()),
-            return_exceptions=True,
-        )))
+            configs[name] = _with_session_cwd(normalized, options.cwd)
+        opened = await connect(registry, configs)
         for name, config in servers.items():
             if name not in opened:
                 if name == "browser" and register_native_browser_proxy(registry, config):
@@ -7051,11 +7057,13 @@ class HarnessAdapter:
                     reason = exc.skip.reason
                     logger.warning(
                         "[HarnessAdapter] MCP server %s skipped for now: %s when last tried; "
-                        "next try in %.0f s", name, reason, exc.retry_in,
+                        "asked again by a new connection in %.0f s", name, reason, exc.retry_in,
                     )
                 else:
                     reason = failure_reason(exc)
                     logger.warning("[HarnessAdapter] MCP server %s not connected: %s", name, reason)
+                if not native:
+                    continue  # the agent is handed it, so it may not be missing
                 tools = _known_mcp_tools(options, name, {*servers, *(options.mcp_servers or {})})
                 if tools is not None:
                     registry.set_server_unavailable(name, reason, tools)
@@ -7326,17 +7334,21 @@ def _external_mcp_servers(mcp_servers: Optional[Dict[str, Any]]) -> Dict[str, An
     return out
 
 
-# A server's own ``connect_timeout`` counts up to here: a whole chat connect
+# How long ``_open_together`` gives a server to connect and list its tools. A
+# local command may first download its package; one at an address is running.
+MCP_ADDRESS_LIMIT_S = 20.0
+MCP_COMMAND_LIMIT_S = 30.0
+# Its own ``connect_timeout`` counts instead, up to here: a whole chat connect
 # gets 60 s, and a server that ran out of time still has to be closed.
-MCP_CONNECT_MAX_S = 40.0
+MCP_LIMIT_MAX_S = 40.0
 
 
-def _with_connect_limit(config: Any) -> Any:
-    try:
-        too_long = float(config["connect_timeout"]) > MCP_CONNECT_MAX_S
-    except (KeyError, TypeError, ValueError):
-        return config
-    return {**config, "connect_timeout": MCP_CONNECT_MAX_S} if too_long else config
+def _mcp_limit(config: Dict[str, Any]) -> float:
+    from fluid.tools.mcp.client import _timeout_from
+
+    usual = (MCP_COMMAND_LIMIT_S if config.get("transport", "stdio") == "stdio"
+             else MCP_ADDRESS_LIMIT_S)
+    return min(_timeout_from(config, "connect_timeout", usual), MCP_LIMIT_MAX_S)
 
 
 class _McpServerSkipped(Exception):
@@ -7348,19 +7360,39 @@ class _McpServerSkipped(Exception):
         self.retry_in = retry_in
 
 
-async def _open_external_mcp(
-    registry: ToolRegistry, name: str, config: Any, *, may_skip: bool,
-) -> Any:
-    """``registry.open_mcp``, unless the server is known not to answer right now."""
+async def _open_in_turn(registry: ToolRegistry, configs: Dict[str, Any]) -> Dict[str, Any]:
+    """``{name: tool list or exception}``, asking every server, one at a time."""
+    opened: Dict[str, Any] = {}
+    for name, config in configs.items():
+        try:
+            opened[name] = await registry.open_mcp(name, config)
+        except Exception as exc:  # best-effort; the caller reports it
+            opened[name] = exc
+    return opened
+
+
+async def _open_together(registry: ToolRegistry, configs: Dict[str, Any]) -> Dict[str, Any]:
+    """The same, all at once, each within ``_mcp_limit``, and without asking one
+    that did not answer a moment ago."""
+    # ``return_exceptions`` also makes a cancelled connect wait for every
+    # server's own cleanup before it goes on.
+    return dict(zip(configs, await asyncio.gather(
+        *(_open_or_skip(registry, name, config) for name, config in configs.items()),
+        return_exceptions=True,
+    )))
+
+
+async def _open_or_skip(registry: ToolRegistry, name: str, config: Any) -> Any:
+    limit = _mcp_limit(config)
     key = server_key(config)
     if key is None:
-        return await registry.open_mcp(name, config)
+        return await registry.open_mcp(name, config, limit)
     started = unreachable_servers.clock()
-    skip = unreachable_servers.skip(key) if may_skip else None
+    skip = unreachable_servers.skip(key)
     if skip is not None:
         raise _McpServerSkipped(skip, skip.until - started)
     try:
-        descriptors = await registry.open_mcp(name, config)
+        descriptors = await registry.open_mcp(name, config, limit)
     except Exception as exc:
         reason = unreachable_reason(exc)
         if reason is not None:

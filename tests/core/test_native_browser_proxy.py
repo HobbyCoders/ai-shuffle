@@ -205,7 +205,7 @@ async def test_native_adapter_replaces_only_the_managed_browser(
     adapter = HarnessAdapter()
     adapter._provider_kind = kind
     registry = await adapter._build_registry(options, native=True)
-    connect.assert_awaited_once_with("other", {"command": "other"})
+    connect.assert_awaited_once_with("other", {"command": "other"}, 30.0)
     specs = {tool.name: tool for tool in registry.list_tools(loaded_only=False)}
     assert specs["mcp__browser__browser_status"].risk == "write"
     await registry.aclose()
@@ -230,7 +230,7 @@ async def test_native_adapter_falls_back_when_catalog_is_missing(managed, monkey
     registry = await HarnessAdapter()._build_registry(
         SessionOptions(model="gpt-4o", mcp_servers={"browser": config}), native=True
     )
-    connect.assert_awaited_once_with("browser", config)
+    connect.assert_awaited_once_with("browser", config, 30.0)
     await registry.aclose()
 
 

@@ -570,14 +570,19 @@ class ToolRegistry:
         """
         return self.register_mcp(name, config, await self.open_mcp(name, config))
 
-    async def open_mcp(self, name: str, config: dict[str, Any]) -> list[Any]:
+    async def open_mcp(
+        self, name: str, config: dict[str, Any], within: float | None = None,
+    ) -> list[Any]:
         """Connect a server and list its tools, registering nothing yet.
 
         The half of ``connect_mcp`` that waits. A host opens several servers at
         once and then calls ``register_mcp`` for each in its own order, so tool
         order and collision names never depend on which server answered first.
+        ``within``: see ``McpManager.connect``.
         """
-        return await self._manager.connect(name, config)
+        if within is None:
+            return await self._manager.connect(name, config)
+        return await self._manager.connect(name, config, within)
 
     def mcp_listing_timed_out(self, name: str) -> bool:
         """Whether this connected server went silent part way through its list."""

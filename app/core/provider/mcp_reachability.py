@@ -14,8 +14,7 @@ tool list.
 
 A server started as a local command is never skipped: starting it is the only
 way to know. Neither is one that answered with an error (a sign-in it wants,
-say), nor one whose tool names another server of the chat could take
-(``harness_adapter._connect_external_mcp``).
+say). ``harness_adapter._connect_external_mcp`` decides which chats skip at all.
 """
 
 from __future__ import annotations

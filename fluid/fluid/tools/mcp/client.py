@@ -17,8 +17,7 @@ is per client, so ``cacheScope`` is not consulted). Within the TTL a repeat
 sends no TTL is simply never cached.
 
 Deadlines: every await on the server is bounded. ``connect_timeout`` covers
-opening the transport plus the handshake (and, through ``McpManager.connect``,
-the first ``tools/list``), ``call_timeout`` covers one
+opening the transport plus the handshake, ``call_timeout`` covers one
 ``tools/call`` (and, via the SDK's ``read_timeout_seconds``, every other
 request), ``shutdown_timeout`` covers teardown. Each is a per-server config
 key; the defaults below apply when the key is absent.
@@ -39,10 +38,7 @@ from fluid.audio import PCM_RATE
 
 log = logging.getLogger(__name__)
 
-# A local command may first download its package; a server at an address is
-# already running.
 DEFAULT_CONNECT_TIMEOUT_S = 30.0
-DEFAULT_ADDRESS_CONNECT_TIMEOUT_S = 20.0
 # One tools/call, so a server that never answers cannot hold the turn open.
 # 60 s is generous for any tool that is answering at all; a server that needs
 # longer sets call_timeout.
@@ -94,11 +90,7 @@ class McpClient:
         self.catalog_incomplete: str | None = None
         # Whether that was the deadline: the server stopped answering part way.
         self.listing_timed_out = False
-        self.connect_timeout = _timeout_from(
-            config, "connect_timeout",
-            DEFAULT_CONNECT_TIMEOUT_S if config.get("transport", "stdio") == "stdio"
-            else DEFAULT_ADDRESS_CONNECT_TIMEOUT_S,
-        )
+        self.connect_timeout = _timeout_from(config, "connect_timeout", DEFAULT_CONNECT_TIMEOUT_S)
         self.call_timeout = _timeout_from(config, "call_timeout", DEFAULT_CALL_TIMEOUT_S)
         self.shutdown_timeout = _timeout_from(
             config, "shutdown_timeout", DEFAULT_SHUTDOWN_TIMEOUT_S

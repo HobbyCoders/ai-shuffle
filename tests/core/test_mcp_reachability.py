@@ -1,6 +1,7 @@
 """A tool (MCP) server that is slow or not running holds up nothing but itself."""
 import asyncio
 import json
+import random
 import sys
 
 import httpx
@@ -12,9 +13,8 @@ from app.core.agent_types import AgentOptions
 from app.core.provider import mcp_reachability as reach
 from app.core.provider.types import SessionOptions
 from app.core.session_pool import SessionState, reconnect_option_names
-from fluid.tools.mcp import client as mcp_client
 from fluid.tools.mcp.client import ToolDescriptor
-from fluid.tools.registry import ToolRegistry, api_tool_name
+from fluid.tools.registry import ToolRegistry, api_tool_name, servers_may_share_names
 
 from tests.core.helpers import FIXTURES
 
@@ -44,7 +44,7 @@ def servers(monkeypatch):
     """``{name: answer}``: an exception, a tool-name list or an async callable."""
     answers, asked = {}, []
 
-    async def open_mcp(self, name, config):
+    async def open_mcp(self, name, config, within=None):
         asked.append(name)
         answer = answers[name]
         if callable(answer):
@@ -57,15 +57,33 @@ def servers(monkeypatch):
     return answers, asked
 
 
-async def _chat(configs, **restrictions):
+async def _chat(configs, *, native=True, **restrictions):
     adapter = ha.HarnessAdapter()
     registry = await adapter._build_registry(
-        SessionOptions(model="gpt-4o", mcp_servers=configs, **restrictions), native=True)
+        SessionOptions(model="gpt-4o", mcp_servers=configs, **restrictions),
+        native=native, host_mcp=not native)
     return adapter, registry
+
+
+async def _one_after_another(configs):
+    """How every chat connected before some connected their servers together."""
+    registry = ToolRegistry()
+    for name in sorted(configs):
+        try:
+            await registry.connect_mcp(name, ha._normalize_mcp_config_for_fluid(name, configs[name]))
+        except Exception:
+            pass
+    return registry
 
 
 def _mcp_tools(registry):
     return [s.name for s in registry.list_tools(loaded_only=False) if s.source == "mcp"]
+
+
+def _bound(registry):
+    """``[(tool name, its server, the server's own name for it)]``, in order."""
+    return [(name, e.server, e.remote_name) for name, e in registry._entries.items()
+            if e.spec.source == "mcp"]
 
 
 async def test_servers_connect_together_and_register_in_settings_order(servers, clock):
@@ -109,7 +127,7 @@ async def test_a_refusing_server_is_skipped_until_its_time_is_up(servers, clock,
         await adapter.disconnect_transport()
     assert asked == ["down", "up", "up"]
     assert "MCP server down skipped for now: it refused the connection" in caplog.text
-    assert "next try in 60 s" in caplog.text
+    assert "asked again by a new connection in 60 s" in caplog.text
 
     # Changed settings (here a header) are another connection: tried at once.
     adapter, _ = await _chat({"down": {**URL, "headers": {"X-Key": "new"}}})
@@ -181,27 +199,76 @@ async def test_a_server_another_could_stand_in_for_is_never_skipped(
         _, registry = await _chat({down: URL, up: {"command": "up"}})
     assert asked.count(down) == 2
     assert _mcp_tools(registry) == [api_tool_name(down, its_tool, lambda name: False)]
-    # Alone, or beside a server that cannot take its names, it is skipped.
+    # Beside a server that cannot take its names it is skipped, once such a
+    # chat has asked it: the chats above recorded nothing.
     answers["other"] = ["x"]
-    await _chat({down: URL, "other": {"command": "other"}})
-    assert asked.count(down) == 2
+    for _ in range(2):
+        await _chat({down: URL, "other": {"command": "other"}})
+    assert asked.count(down) == 3
 
 
-async def test_a_stalled_server_keeps_its_names_in_the_next_chat(http_server, clock, short_limit):
+async def test_an_antigravity_chat_never_skips_a_server(servers, clock):
+    """Its agent would connect the server itself, past the app's deny list."""
+    answers, asked = servers
+    answers["down"] = REFUSED
+    await _chat({"down": URL})
+    adapter, registry = await _chat({"down": URL}, native=False)
+    assert asked == ["down", "down"] and not adapter._host_mcp_servers
+    assert registry.unavailable_note() == ""
+
+
+@pytest.mark.parametrize("override", [{}, {"connect_timeout": 0.7, "call_timeout": 20}])
+async def test_a_slow_list_keeps_a_name_another_server_would_take(
+    http_server, clock, monkeypatch, override,
+):
     """The names an allow list or a saved grant holds stay bound to one server."""
-    stalled, asked = await http_server(pages=1, of=2, names=["lookup", "more"])
-    whole, _ = await http_server(names=["lookup"])
-    restricted = {"tool_allowlist": ["mcp__team_east__lookup"]}
-    permitted = ha._tool_predicate(SessionOptions(model="m", **restricted))
-    for restrictions in ({}, {}, restricted):
-        asked.clear()
-        adapter, registry = await _chat({"team_east": stalled, "team~east": whole}, **restrictions)
-        assert asked.is_set()
-        bound = {name: entry.server for name, entry in registry._entries.items()
-                 if entry.spec.source == "mcp"}
-        assert bound.pop("mcp__team_east__lookup") == "team_east"
-        assert list(bound.values()) == ["team~east"] and not any(map(permitted, bound))
-        await adapter.disconnect_transport()
+    monkeypatch.setattr(ha, "MCP_ADDRESS_LIMIT_S", 0.7)
+    slow, _ = await http_server(pages=2, of=2, names=["other", "lookup"], delay=1.5)
+    fast, _ = await http_server(names=["lookup"])
+    configs = {"team.east": {**slow, **override}, "team_east": fast}
+    before = await _one_after_another(configs)
+    adapter, registry = await _chat(configs, tool_allowlist=["mcp__team_east__lookup"])
+    assert _bound(registry) == _bound(before)
+    assert ("mcp__team_east__lookup", "team.east", "lookup") in _bound(registry)
+    await adapter.disconnect_transport()
+    await before._manager.aclose()
+
+
+async def test_every_name_means_the_same_server_as_one_after_another(monkeypatch):
+    rng = random.Random(11)
+    names = ["team", "team.east", "team_east", "team~east", "team__east", "team_", "a", "b", "z",
+             LONG + "1", LONG + "2"]
+    tools = ["lookup", "east__lookup", "_lookup", "x.y", "x_y", "t" * 70]
+    answers, limits = {}, []
+
+    async def open_mcp(self, name, config, within=None):
+        limits.append(within)
+        await asyncio.sleep(rng.random() / 500)
+        if answers[name] is None:
+            raise RuntimeError("down")
+        return [ToolDescriptor(n, n, {"type": "object"}) for n in answers[name]]
+
+    monkeypatch.setattr(ToolRegistry, "open_mcp", open_mcp)
+    unique_sets = 0
+    for _ in range(80):
+        chosen = rng.sample(names, rng.randint(2, 4))
+        configs = {name: {"command": name} for name in chosen}
+        answers = {name: rng.sample(tools, rng.randint(1, len(tools))) for name in chosen}
+        unique = not any(servers_may_share_names(a, b) for a in chosen for b in chosen if a != b)
+        unique_sets += unique
+        everything = _bound(await _one_after_another(configs))
+        limits.clear()
+        assert _bound((await _chat(configs))[1]) == everything
+        assert limits == [ha.MCP_COMMAND_LIMIT_S if unique else None] * len(chosen)
+        # One is down: the same as before, and where names are unique, the
+        # other servers' names do not change at all.
+        gone = rng.choice(chosen)
+        answers[gone] = None
+        rest = _bound((await _chat(configs))[1])
+        assert rest == _bound(await _one_after_another(configs))
+        if unique:
+            assert rest == [entry for entry in everything if entry[1] != gone]
+    assert 20 < unique_sets < 60
 
 
 RESTRICTIONS = [
@@ -266,17 +333,18 @@ async def test_a_grant_that_could_be_another_servers_names_nobody(
 
 @pytest.fixture
 def short_limit(monkeypatch):
-    monkeypatch.setattr(mcp_client, "DEFAULT_ADDRESS_CONNECT_TIMEOUT_S", 2.0)
+    monkeypatch.setattr(ha, "MCP_ADDRESS_LIMIT_S", 2.0)
 
 
 @pytest.fixture
 async def http_server():
     """``serve(...)`` starts a small MCP server; returns its config and an event
-    set by each tools/list (or by the handshake it leaves unanswered). ``pages``: how many pages of the list it answers,
-    or -1 to stay silent from the handshake on."""
+    set by each tools/list (or by the handshake it leaves unanswered). ``pages``:
+    how many pages of the list it answers, or -1 to stay silent from the
+    handshake on. ``delay``: seconds before each page after the first."""
     started = []
 
-    async def serve(status=200, pages=1, of=1, names="xyz"):
+    async def serve(status=200, pages=1, of=1, names="xyz", delay=0):
         async def handle(reader, writer):
             try:
                 while head := await reader.readuntil(b"\r\n\r\n"):
@@ -299,6 +367,7 @@ async def http_server():
                             if page >= pages:
                                 await reader.read()
                                 return
+                            await asyncio.sleep(delay if page else 0)
                             result = {"tools": [{"name": names[page], "inputSchema": {"type": "object"}}]}
                             if page + 1 < of:
                                 result["nextCursor"] = str(page + 1)
@@ -386,12 +455,12 @@ async def test_a_server_silent_past_its_own_call_timeout_is_skipped(http_server,
         await adapter.disconnect_transport()
 
 
-def test_every_server_is_given_up_inside_the_chat_connect_limit():
+def test_servers_connected_together_are_given_up_inside_the_chat_connect_limit():
     for config, limit in (
         ({"command": "x"}, 30), ({"transport": "http", "url": "u"}, 20),
         ({"command": "x", "connect_timeout": 5}, 5), ({"command": "x", "connect_timeout": "300"}, 40),
     ):
-        assert mcp_client.McpClient("s", ha._with_connect_limit(config)).connect_timeout == limit
+        assert ha._mcp_limit(config) == limit
 
 
 @pytest.mark.parametrize("exc, said", [
