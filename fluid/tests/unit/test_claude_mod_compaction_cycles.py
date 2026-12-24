@@ -78,9 +78,9 @@ class Chat:
                              else [calls[0], results[0], calls[1], results[1]])
             self.cli.append(self._add(Message('assistant', [Text(f'Done with {t}. ' + 'y' * 400)])))
 
-    def compact(self, trigger: str = 'manual', window: int = 200_000) -> list[dict]:
+    def compact(self, trigger: str = 'manual', window: int = 200_000, **options) -> list[dict]:
         posted = [dict(r) for r in self.cli]
-        out = compact_messages(posted, self.stored, context_window=window, trigger=trigger)
+        out = compact_messages(posted, self.stored, context_window=window, trigger=trigger, **options)
         assert_mod_accepts(out, posted)
         # Claude Code keeps a handled row as it is and builds the rest anew.
         self.cli = [r if 'handle' in r else {**r, 'handle': f'built{next(self._ids)}'} for r in out]

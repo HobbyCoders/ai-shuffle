@@ -92,7 +92,7 @@ from fluid.engine.claude_mod_compaction import (
     compact_messages,
 )
 from fluid.context.compaction import (
-    flat_text, merge_told, render_told, still_missing, told_on_path,
+    HOST_TURN_SOURCES, flat_text, merge_told, render_told, still_missing, told_on_path,
 )
 from fluid.context.recall import HistoryRecall
 from fluid.engine.compact_restore import (
@@ -173,6 +173,7 @@ from fluid.store.base import (
     claim_session,
     discard_events,
     flush_events,
+    iter_events_of_class,
     new_id,
     replay_source,
 )
@@ -2634,6 +2635,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         turn_id = self._active_turn_id
         meta = await self._ensure_session()
         nodes = await self.store.load_path(meta.session_id)
+        host_turns = await self._host_turns(meta.session_id)
         started = time.monotonic()
         archive: list[dict[str, str]] = []
         checkpoint: dict[str, Any] = {}
@@ -2655,8 +2657,8 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             # stream and the bridge's other routes keep moving meanwhile.
             messages = await asyncio.to_thread(
                 compact_messages, body.get("messages"), nodes,
-                context_window=self.compaction_window, trigger=trigger, archive=archive,
-                checkpoint=checkpoint, report=report,
+                host_turns=host_turns, context_window=self.compaction_window, trigger=trigger,
+                archive=archive, checkpoint=checkpoint, report=report,
             )
         except NothingToCompact as exc:
             self._compaction_refusal = str(exc)
@@ -2705,6 +2707,9 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             logger.warning("claude mod compaction %s: no portable checkpoint (%s); a re-seed "
                            "on another worker starts from the stored path, compacted to "
                            "fit its window", compaction_id, checkpoint["skipped"])
+        if report.get("request_folded"):
+            logger.info("claude mod compaction (%s): the running request is too large to keep "
+                        "whole; its opening stays, with a ref to the rest", trigger)
         if report.get("input_tokens_cut"):
             logger.info("claude mod compaction (%s) cut ~%d tokens of old tool call inputs",
                         trigger, report["input_tokens_cut"])
@@ -3337,7 +3342,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             self._turn_compactions = 0
             self._turn_compact_error = None
             self._compact_noop = False
-            await self._drive_turn(sid, turn_id, user_node, content)
+            await self._drive_turn(sid, turn_id, user_node, content, op.source)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -3415,6 +3420,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
 
     async def _drive_turn(
         self, sid: str, turn_id: str, user_node: SessionNode, content: list[Any],
+        source: str | None = None,
     ) -> StreamJsonMapper | None:
         """Write the user frame and read to the result, emitting the terminal
         event; the mapper that saw the result, or None when the retry's CLI
@@ -3460,7 +3466,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                     await self.store.append(sid, user_node)
                     await self._emit(TurnStarted(
                         session_id=sid, node_id=user_node.node_id, turn_id=turn_id,
-                        model=self.model, provider=self.provider,
+                        model=self.model, provider=self.provider, source=source,
                     ))
             if self._interrupted.is_set():
                 # Stopped while the CLI was still starting (or being drained):
@@ -5397,14 +5403,15 @@ class DelegatedLoop(BackgroundLifecycleMixin):
     # ─── Claude Code hooks ───────────────────────────────────────────────
 
     def _cli_hook_events(self) -> tuple[str, ...]:
-        """CLI hook events; PreToolUse always checks output-guard readiness."""
+        """CLI hook events; PreToolUse always checks output-guard readiness, and
+        PreCompact always logs why Claude Code's own summarizer runs."""
         if self.hooks is not None:
             return tuple(_CLI_HOOK_EVENTS)
         if self._needs_policy_hook():
-            return _POLICY_HOOK_EVENTS
+            return (*_POLICY_HOOK_EVENTS, "PreCompact")
         if self.compact_context is not None:
             return ("PreToolUse", *_COMPACT_HOOK_EVENTS)
-        return ("PreToolUse",)
+        return ("PreToolUse", "PreCompact")
 
     def _has_deny_rules(self) -> bool:
         rules = getattr(self.permissions, "rules", None) or ()
@@ -6596,6 +6603,19 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         text = queue.finish(COMPACT_CONTEXT_MAX_CHARS, turn_text)
         self._staged_note = _StagedNote(queue, text)
         return text
+
+    async def _host_turns(self, session_id: str) -> frozenset[str]:
+        """The nodes of the turns the host started, by the source each
+        ``TurnStarted`` recorded. The first event that names a node decides. On
+        a failed read every turn counts as a person's."""
+        sources: dict[str, str | None] = {}
+        try:
+            async for event in iter_events_of_class(self.store, session_id, 0, (TurnStarted,)):
+                sources.setdefault(event.node_id, event.source)
+        except Exception as exc:  # noqa: BLE001 — never worth a refused compaction
+            logger.warning("could not read what started the turns: %s", type(exc).__name__)
+            return frozenset()
+        return frozenset(node for node, source in sources.items() if source in HOST_TURN_SOURCES)
 
     async def _path_nodes(self) -> list[SessionNode]:
         """The session's stored path, or [] when it cannot be read. Never raises."""

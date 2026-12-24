@@ -21,6 +21,7 @@ from fluid.engine.claude_mod_compaction import (
     _row_tokens,
 )
 from fluid.engine.delegated import DelegatedLoop, compaction_summary_in_transcript
+from fluid.events.model import TurnStarted
 from fluid.messages import Message, Text, ToolResultBlock, ToolUseBlock
 from fluid.messages.content import SteerDelivery
 from fluid.store.base import MemoryStore
@@ -32,6 +33,7 @@ from tests.unit.test_claude_mod_compaction_cycles import (
     Chat,
     _held_or_named,
     _loop_with,
+    recoverable,
 )
 
 
@@ -124,6 +126,95 @@ def test_the_running_request_and_what_was_said_in_it_outlive_every_pass(size, re
         assert not _held_or_named(chat, chat.cli)
 
 
+def says(chat: Chat, role: str, text: str) -> str:
+    chat.cli.append(chat._add(Message(role, [Text(text)])))
+    return chat.stored[-1].node_id
+
+
+def works(chat: Chat, name: str, calls: int) -> None:
+    for i in range(calls):
+        one_call(chat, f'{name}-{i}', ToolResultBlock(f'{name}-{i}', [Text(f'OUT-{name}-{i} ' + 'x' * 5_000)]))
+
+
+def shown_in(chat: Chat) -> str:
+    return '\n'.join(r['text'] + '\n'.join(t['text'] for t in r.get('toolResults', [])) for r in chat.cli)
+
+
+RESUME = '[auto-resume] The usage limit has reset. Continue.'
+TASK_DONE = '<task-notification>task t1 finished</task-notification>'
+
+
+@pytest.mark.parametrize('size', [5_000, 13_000])
+@pytest.mark.parametrize('turns', [[RESUME], [TASK_DONE], [RESUME, TASK_DONE, 'Scheduled check.', RESUME]])
+def test_a_request_stays_whole_while_only_the_host_starts_turns(size, turns):
+    """A turn the host starts made the person's request a finished turn, which
+    a digest cuts to its first 2,000 characters while the work still ran on."""
+    rules = [f'RULE-{k:03d} keep column number {k} as it is now.' for k in range(size // 45)]
+    chat = Chat()
+    chat.grow(4)
+    says(chat, 'user', 'Migrate the store.\n' + '\n'.join(rules))
+    works(chat, 'own', 60)
+    one_call(chat, 'said', ToolResultBlock('said', [Text('OUT-said ' + 'x' * 5_000)], delivered_steers=[
+        SteerDelivery(text=STEER, id='q1')], delivery_metadata_version=1))
+    host: set[str] = set()
+    for cycle in range(4):
+        for n, text in enumerate(turns):
+            says(chat, 'assistant', 'Waiting.')
+            host.add(says(chat, 'user', text))
+            works(chat, f'h{cycle}-{n}', 110 // len(turns))
+        chat.compact('auto', host_turns=frozenset(host))
+        shown = shown_in(chat)
+        assert [shown.count(rule) for rule in rules] == [1] * len(rules)
+        places = [shown.index(text) for text in (*rules, STEER)]
+        assert places == sorted(places) and shown.count(STEER) == 1
+        assert not _held_or_named(chat, chat.cli)
+    # The person's next request ends that: the old one folds, with a ref.
+    says(chat, 'user', ASK)
+    works(chat, 'next', 110)
+    chat.compact('auto', host_turns=frozenset(host))
+    shown = shown_in(chat)
+    assert shown.count(ASK) == 1 and rules[-1] not in shown
+    assert recoverable(chat.stored, chat.cli, rules[-1])
+    assert not _held_or_named(chat, chat.cli)
+
+
+def test_a_kept_message_keeps_its_whole_tool_group():
+    """The text that opens a message, its parallel calls and their results stay
+    together when one of the results carried the person's words."""
+    chat = Chat()
+    says(chat, 'user', ASK)
+    works(chat, 'a', 40)
+    says(chat, 'assistant', 'Checking both halves.')
+    for i in ('p1', 'p2'):
+        chat.cli.append(chat._add(Message('assistant', [ToolUseBlock(i, 'Bash', {'command': f'run {i}'})])))
+    for i in ('p1', 'p2'):
+        chat.cli.append(chat._add(Message('user', [ToolResultBlock(
+            i, [Text(f'OUT-{i}')], delivered_steers=[SteerDelivery(text=STEER, id=i)] if i == 'p1' else [],
+            delivery_metadata_version=int(i == 'p1'))])))
+    works(chat, 'b', 40)
+    host = says(chat, 'user', TASK_DONE)
+    works(chat, 'c', 110)
+    out = chat.compact('auto', host_turns=frozenset({host}))
+    at = next(i for i, r in enumerate(out) if r['text'] == 'Checking both halves.')
+    group = out[at:at + 5]
+    assert [u['tool_use_id'] for r in group for u in r['toolUses']] == ['p1', 'p2']
+    assert [t['tool_use_id'] for r in group for t in r.get('toolResults', [])] == ['p1', 'p2']
+
+
+def test_a_request_too_large_to_keep_folds_before_anything_is_refused():
+    chat = Chat()
+    says(chat, 'user', 'Migrate the store.\n' + 'rule ' * 4_000 + 'LAST-RULE')
+    host = says(chat, 'user', RESUME)
+    for i in range(6):
+        one_call(chat, f'h{i}', ToolResultBlock(f'h{i}', [Text(f'OUT-h{i} ' + 'x' * 300)]))
+    posted, report, archive = [dict(r) for r in chat.cli], {}, []
+    out = chat.compact('auto', window=20_000, host_turns=frozenset({host}), report=report, archive=archive)
+    assert report['request_folded'] and _row_tokens(out) < _row_tokens(posted) * AUTO_MAX_RETAINED
+    assert 'Migrate the store.' in shown_in(chat)
+    assert recoverable(chat.stored, chat.cli, 'LAST-RULE')
+    assert len({entry['node_id'] for entry in archive}) == len(archive)
+
+
 def test_only_a_message_the_engine_appended_counts_as_one():
     steer = format_steer(STEER)
 
@@ -159,6 +250,40 @@ def test_the_text_and_the_calls_of_one_message_are_not_split():
         one_call(chat, f'n{i}', ToolResultBlock(f'n{i}', [Text(f'OUT-n{i} ' + 'x' * 5_000)]))
     chat.compact('auto')  # and the next one still knows every row
     assert not _held_or_named(chat, chat.cli)
+
+
+async def test_what_started_a_turn_is_read_from_its_record_never_from_its_text():
+    """A turn that merely reads like a host's is the person's, and so is one
+    without a recorded source; a host's turn may read like anything."""
+    chat = Chat()
+    big = 'Migrate the store.\n' + 'rule ' * 1_000 + 'LAST-RULE'
+    started = {says(chat, 'user', big): 'user'}
+    works(chat, 'a', 60)
+    started[says(chat, 'user', 'Please go on with the next part.')] = 'wakeup'
+    works(chat, 'b', 110)
+    loop, _ = await _loop_with(chat)
+    try:
+        async def record(node: str, source: str | None) -> None:
+            await loop._emit(TurnStarted(session_id=loop.session_id, node_id=node, turn_id=node,
+                                         model='m', provider='p', source=source))
+        for node, source in started.items():
+            await record(node, source)
+        status, answer = await _compact(loop, chat.cli)
+        assert status == 200 and [r['text'] for r in answer['messages']].count(big) == 1
+
+        # The same turn, sent by a person who pasted a host's words.
+        pasted = says(chat, 'user', RESUME)
+        works(chat, 'c', 110)
+        await loop.store.append(loop.session_id, chat.stored[-221])
+        for node in chat.stored[-220:]:
+            await loop.store.append(loop.session_id, node)
+        for source in ('user', None):
+            await record(pasted, source)
+            assert pasted not in await loop._host_turns(loop.session_id)
+        status, answer = await _compact(loop, chat.cli)
+        assert status == 200 and big not in [r['text'] for r in answer['messages']]
+    finally:
+        await loop.aclose()
 
 
 # ── Every fallback says why ──────────────────────────────────────────────────

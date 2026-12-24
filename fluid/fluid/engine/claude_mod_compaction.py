@@ -33,6 +33,7 @@ from fluid.context.compaction import (
     Promotion,
     is_turn_start,
     is_wake_text,
+    runs_between,
     strip_system_reminders,
 )
 from fluid.context.peer import PEER_OPEN_PREFIX
@@ -778,6 +779,47 @@ def _is_request(node: SessionNode) -> bool:
                 or _COMPACT_COMMAND.match(text))
 
 
+def _persons_words(nodes: list[SessionNode], host_turns: frozenset[str]) -> frozenset[str]:
+    """The stored nodes with the words of the person whose request still runs:
+    the newest request a person wrote, and each tool group that carried a
+    message they sent since.
+
+    It runs for as long as only turns the host started follow it (a usage-limit
+    resume, finished background work, a wake, an automation, another agent's
+    message). ``host_turns`` names those turns' nodes from the recorded source,
+    never from their text. A typed ``/compact`` is a command, not a request. A
+    group is kept with the text or thinking that opens its message, so a call
+    never loses its result nor its message."""
+    request = next((i for i in range(len(nodes) - 1, -1, -1)
+                    if is_turn_start(nodes[i]) and nodes[i].node_id not in host_turns
+                    and not _COMPACT_COMMAND.match(nodes[i].message.prompt_text().strip())), None)
+    if request is None:
+        return frozenset()
+    kept = {nodes[request].node_id}
+    group: list[str] = []
+    pending: set[str] = set()
+    carries = False
+    for node in nodes[request + 1:]:
+        if is_turn_start(node):
+            group, pending, carries = [], set(), False
+            continue
+        group.append(node.node_id)
+        for block in node.message.content:
+            if isinstance(block, ToolUseBlock):
+                pending.add(block.id)
+            elif isinstance(block, ToolResultBlock):
+                pending.discard(block.tool_use_id)
+                carries = carries or _ends_with_unrecorded_steer(block) or any(
+                    steer.origin == "user" and steer.sender is None for steer in block.delivered_steers)
+        if node.message.role == "user" and not pending:
+            if carries:
+                kept.update(group)
+            group, carries = [], False
+    if carries:  # a call of the group is still open
+        kept.update(group)
+    return frozenset(kept)
+
+
 def _pinned_requests(view: list[SessionNode], unknown: list[tuple[int, dict[str, Any]]]) -> tuple[
         list[int], set[int]]:
     """The view positions of the requests a person made, and those whose
@@ -914,11 +956,40 @@ def _without_replayed_results(rows: Any) -> Any:
 
 
 def compact_messages(
+    rows: Any, nodes: list[SessionNode], *, host_turns: frozenset[str] = frozenset(),
+    archive: list[dict[str, str]] | None = None, report: dict[str, Any] | None = None,
+    **options: Any,
+) -> list[dict[str, Any]]:
+    """:func:`_compact` with the running request's words kept whole
+    (:func:`_persons_words`; ``host_turns`` are the nodes of the turns the host
+    started). When they are so large that this saves too little, the request
+    folds as a finished one does (its opening, and a ``HistoryExpand`` ref to
+    the rest) before anything is refused: ``report["request_folded"]``."""
+    kept = _persons_words(nodes, host_turns)
+    archived = len(archive) if archive is not None else 0
+    try:
+        return _compact(rows, nodes, keep=kept, archive=archive, report=report, **options)
+    except NothingToCompact:
+        newest = next((node for node in reversed(nodes) if is_turn_start(node)), None)
+        if not kept or newest is None or newest.node_id in kept:
+            raise  # a request with no turn after it is never folded anyway
+    if archive is not None:
+        del archive[archived:]
+    if report is not None:
+        report.clear()
+    final = _compact(rows, nodes, keep=frozenset(), archive=archive, report=report, **options)
+    if report is not None:
+        report["request_folded"] = True
+    return final
+
+
+def _compact(
     rows: Any, nodes: list[SessionNode], *, config: CompactionConfig | None = None,
     context_window: int | None = None, trigger: str = "manual",
     archive: list[dict[str, str]] | None = None,
     checkpoint: dict[str, Any] | None = None,
     report: dict[str, Any] | None = None,
+    keep: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Claude Code's rows, compacted mechanically against the stored path.
 
@@ -1063,6 +1134,8 @@ def compact_messages(
                                f"stored history ({len(nodes)} messages)")
 
     compactor = Compactor(config=config)
+    # What an earlier compaction already folded stays folded.
+    compactor.keep_whole = keep - {view[p].node_id for a, b, _ in seeds for p in range(a, b + 1)}
     compactor.rehydrate(
         [Promotion(tier=1, trimmed=tuple(dict.fromkeys(trims)))]
         + [Promotion(tier=3 if kind == EPOCH_STUB else 2,
@@ -1078,8 +1151,11 @@ def compact_messages(
     # whole path for every span, which a long first compaction cannot afford).
     deep = _deep_history_end(view, min(tail, len(view)), target * 4 * DEEP_FOLD_FACTOR)
     if deep is not None:
-        compactor.rehydrate([Promotion(tier=3, spans=(
-            (view[0].node_id, view[deep].node_id, EPOCH_STUB),))])
+        # Never through a fold that is already there: its cut-off rest would show.
+        deep = max([deep] + [b for a, b, _ in seeds if a <= deep < b])
+        compactor.rehydrate([Promotion(tier=3, spans=tuple(
+            (run[0].node_id, run[-1].node_id, EPOCH_STUB)
+            for run in runs_between(view[:deep + 1], compactor.keep_whole)))])
         compactor._settle_replay(view)
     # Every guarded rung per pass, then the old folds merge into one: until
     # the target is met or a pass changes nothing.
@@ -1089,6 +1165,8 @@ def compact_messages(
             decision_reason="manual",
         )
         merged = compactor.merge_epochs(view, before=tail)
+        while merged is not None and compactor.keep_whole and compactor.merge_epochs(view, before=tail):
+            pass  # one run between kept nodes at a time
         if compactor.estimate_view_tokens(view) <= target or (not promoted and merged is None):
             break
 

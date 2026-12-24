@@ -44,7 +44,7 @@ from fluid.events import (
 )
 from fluid.events.ops import Interrupt, SetPermissionMode, Steer
 from fluid.hooks.bus import HookBus
-from fluid.store.base import MemoryStore
+from fluid.store.base import MemoryStore, iter_events_of_class
 from fluid.store.jsonl import JsonlStore
 from fluid.tools.inproc import create_inproc_server, tool
 from fluid.tools.mcp.bundled_server import _answer, _parse_address, serve_registry_socket, write_bundled_config
@@ -1433,6 +1433,29 @@ async def test_dead_resume_handle_is_dropped_and_the_turn_replayed(scenario) -> 
     finally:
         await loop.aclose()
     assert (await store.get_session(sid)).cli_session_id == "cli-sess-123"
+
+
+async def test_a_replayed_turn_keeps_what_started_it() -> None:
+    """The replay stores the frame it really sent as a second node. Without its
+    source a turn the host started counted as a person's newest request."""
+    store = MemoryStore()
+    sid = (await store.create_session()).session_id
+    await store.set_cli_session_id(sid, "cli-dead")
+    loop = _make_loop("l", store=store, session_id=sid, cli_session_id="cli-dead")
+
+    async def fresh(_content, _pin):
+        return "<system•reminder>fresh context</system•reminder>"
+
+    loop.fresh_context = fresh
+    try:
+        await loop.submit(UserTurn(content="go on", source="wakeup"))
+        await loop.wait_turn()
+        started = [e async for e in iter_events_of_class(store, sid, 0, (TurnStarted,))]
+        assert len({e.node_id for e in started}) == 2
+        assert {e.source for e in started} == {"wakeup"}
+        assert await loop._host_turns(sid) == {e.node_id for e in started}
+    finally:
+        await loop.aclose()
 
 
 async def test_failed_result_becomes_an_error_event_not_a_completion() -> None:

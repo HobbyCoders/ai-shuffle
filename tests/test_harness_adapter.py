@@ -1321,6 +1321,7 @@ async def test_native_loop_text_turn():
     [
         ("user", "user"), ("queue", "user"), ("failover", "user"),
         ("api", "user"), ("automation", "automation"), ("automation_step", "automation"), (None, "user"),
+        ("watch", "automation"),
         ("agent_message", "agent_message"),
         ("wakeup", "wakeup"), ("auto_continue", "wakeup"),
         ("unpark", "unpark"), ("unpark_pump", "unpark"),

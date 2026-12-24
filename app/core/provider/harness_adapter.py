@@ -242,6 +242,7 @@ _FLUID_TURN_SOURCES = {
     "promotion": "promotion",
     "automation": "automation",
     "automation_step": "automation",
+    "watch": "automation",
 }
 
 
