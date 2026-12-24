@@ -711,17 +711,20 @@ class DisplayManager:
                 self._checked_windows.add(m["id"])
         return m
 
-    @staticmethod
-    def _grab_zoomed(left: int, top: int, width: int, height: int):
+    def _grab_zoomed(self, left: int, top: int, width: int, height: int, window=None):
         """Grab a physical rect and size it for reading: native pixels, scaled
         down to fit ZOOM_MAX_SIDE or up (at most ZOOM_MAX_UPSCALE) so small
         crops reach ZOOM_MIN_SIDE on their long side."""
         import mss as _mss
         from PIL import Image
 
-        with _mss.mss() as sct:
-            raw = sct.grab({"left": left, "top": top, "width": width, "height": height})
-        img = Image.frombytes("RGB", (raw.width, raw.height), raw.rgb)
+        region = {"left": left, "top": top, "width": width, "height": height}
+        if window and self.window_source:
+            img = self.window_source(window, region)
+        else:
+            with _mss.mss() as sct:
+                raw = sct.grab(region)
+            img = Image.frombytes("RGB", (raw.width, raw.height), raw.rgb)
         long_side = max(img.width, img.height)
         if long_side > ZOOM_MAX_SIDE:
             ratio = ZOOM_MAX_SIDE / long_side
@@ -754,7 +757,7 @@ class DisplayManager:
         y1 = min(m["vh"], math.ceil((bottom - m["top"]) * s))
         return [x0, y0, x1, y1] if x1 > x0 and y1 > y0 else None
 
-    def capture_rect(self, left: int, top: int, width: int, height: int) -> tuple[bytes, dict]:
+    def capture_rect(self, left: int, top: int, width: int, height: int, *, window=None) -> tuple[bytes, dict]:
         """Zoomed capture of a physical desktop rect (e.g. one window), on any
         display. Does not change the click mapping of the last screenshot."""
         displays = self.list_displays()
@@ -768,7 +771,7 @@ class DisplayManager:
         x1, y1 = min(int(left + width), ux1), min(int(top + height), uy1)
         if x1 <= x0 or y1 <= y0:
             raise ValueError("that area is not on any display")
-        png, iw, ih = self._grab_zoomed(x0, y0, x1 - x0, y1 - y0)
+        png, iw, ih = self._grab_zoomed(x0, y0, x1 - x0, y1 - y0, window)
         shot = self.screenshot_rect(x0, y0, x1, y1)
         m = self._map.get(self.selected_index)
         info = {"region": [x0, y0, x1 - x0, y1 - y0], "display": self.selected_index,
@@ -809,7 +812,7 @@ class DisplayManager:
         gw = min(max(1, round((x1 - x0) / scale)), m["left"] + m["pw"] - gx0)
         gh = min(max(1, round((y1 - y0) / scale)), m["top"] + m["ph"] - gy0)
 
-        png, iw, ih = self._grab_zoomed(gx0, gy0, gw, gh)
+        png, iw, ih = self._grab_zoomed(gx0, gy0, gw, gh, m.get("window_id"))
         return png, {"region": [gx0, gy0, gw, gh], "display": self.selected_index,
                      "image_width": iw, "image_height": ih,
                      "coordinate_space": "full_screenshot",

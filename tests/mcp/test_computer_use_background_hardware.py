@@ -69,13 +69,17 @@ def browser(tmp, kind):
         onscroll=oninput=onchange=report; report();</script>""")
     if kind == "electron":
         import shutil
-        exe = shutil.which("electron")
-        if not exe:
-            pytest.skip("Electron not installed")
+        version = json.loads(Path("desktop/package.json").read_text())["devDependencies"]["electron"]
+        (tmp/"package.json").write_text('{"name":"quiet-test","main":"main.js"}')
+        subprocess.run([shutil.which("npm.cmd"), "install", "--no-audit", "--no-fund", f"electron@{version}"],
+                       cwd=tmp, check=True, timeout=70)
+        exe = tmp/"node_modules/electron/dist/electron.exe"
+        if not exe.exists():
+            subprocess.run([shutil.which("node"), "node_modules/electron/install.js"], cwd=tmp, check=True)
         main = tmp / "main.js"
         main.write_text("const {app,BrowserWindow}=require('electron');let w;app.whenReady().then(()=>{"
                         "w=new BrowserWindow({x:100,y:100,width:480,height:400});w.loadFile('app.html');});")
-        return [exe, main, "--force-renderer-accessibility"]
+        return [exe, tmp, "--force-renderer-accessibility"]
     exe = Path(os.environ["ProgramFiles"]) / "Google/Chrome/Application/chrome.exe"
     return [exe, "--user-data-dir="+str(tmp/"profile"), "--no-first-run", "--no-default-browser-check",
             "--force-renderer-accessibility", "--app="+page.as_uri(), "--window-size=480,400", "--window-position=100,100"]
@@ -159,6 +163,21 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind):
             assert not changes
         assert windows.foreground_window() == front.id and mouse.position == pointer
         assert overlay.status()["available"], overlay.status()
+        if kind == "win32":
+            # Force a real, checked click while covered. The state is polled
+            # independently of the route and returned image.
+            result = await run("click_element", element_id=control("CheckBox"), route="mouse", view=False)
+            assert result["route"] == "borrowed"
+            wait(lambda: named("QuietTest:N:hello:Y"))
+            assert changes and windows.foreground_window() == front.id and mouse.position == pointer
+            changes.clear()
+            access.grant(sid, ["Notepad"])
+            launched = await run("open_application", app="Notepad", view=False)
+            assert launched["window"]["process"].lower() == "notepad.exe"
+            assert windows.foreground_window() == front.id and mouse.position == pointer
+            with capsys.disabled():
+                print("BACKGROUND visible launch gap ms", round((changes[-1]-changes[0])*1000) if changes else 0)
+            win32gui.PostMessage(launched["window"]["id"], 0x10, 0, 0)
     finally:
         done.set()
         await tools["release_control"]({})

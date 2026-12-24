@@ -61,6 +61,10 @@ class StatusResponse(BaseModel):
     display_label: Optional[str] = None  # human label, e.g. "Display 1 · 3440×1440 (primary)"
     action: Optional[str] = None
     busy: bool = False
+    mode: Optional[str] = None
+    app: Optional[str] = None
+    route: Optional[str] = None
+    waiting_reason: Optional[str] = None
     cursor: Optional[list[int]] = None
     geometry: Optional[dict] = None
     apps: list[str] = []  # apps the controlling chat was granted (when active)
@@ -140,6 +144,8 @@ async def get_status(token: str = Depends(require_auth)) -> StatusResponse:
         active=bool(snap["active"]),
         voice_control=talk_control.voice_activity(snap["session_id"]),
         display=snap["display"],
+        mode=snap.get("mode"), app=snap.get("app"), route=snap.get("route"),
+        waiting_reason=snap.get("waiting_reason"),
         display_label=label,
         action=snap["action"], busy=snap["busy"], cursor=snap["cursor"], geometry=snap["geometry"],
         apps=apps, seconds_since=snap["seconds_since"], stop_reason=snap["stop_reason"],

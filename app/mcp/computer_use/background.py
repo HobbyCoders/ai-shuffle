@@ -25,7 +25,7 @@ def shell(cls):
 
 
 def unsafe_patterns(cls):
-    return chromium(cls) is False and (cls.startswith("Tk") or cls == "#32768" or shell(cls))
+    return cls.startswith("Tk") or cls == "#32768" or shell(cls)
 
 
 def pattern(cls, el, mode="auto"):
@@ -67,6 +67,12 @@ def hit(backend, hwnd, point, check, axis=None):
     except Exception:
         # Some windows cannot expose a tree. This lookup never sends input.
         return None
+
+
+def reread(provider, hwnd, result):
+    found = provider.find(hwnd, result.element.runtime_id)
+    if found and uia.same_target(result.element, found[0]):
+        return uia.ActResult(result.route, result.element, found[0])
 
 
 def confirm(result, value):
