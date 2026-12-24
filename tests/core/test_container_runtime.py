@@ -1540,6 +1540,45 @@ def test_offline_database_commands_exempt_sql_defaults_but_keep_process_deadline
     assert "PGOPTIONS" not in runtime.client_env(db.url)
 
 
+@pytest.mark.parametrize("options,flushed", [
+    ({}, True),  # what run(), dump and restore construct: every installed worker
+    ({"disposable": False, "durable": False}, True),
+    ({"disposable": True, "durable": True}, True),
+    ({"disposable": True}, False),
+])
+def test_only_a_disposable_cluster_skips_disk_flushes(settings_factory, monkeypatch, options, flushed):
+    """Installed databases must survive a power cut: no option but the explicit
+    disposable one may relax PostgreSQL's durable defaults, at initdb or any start."""
+    db = runtime.Database(settings_factory(), **options)
+    db.pg.mkdir(parents=True)
+    commands = []
+
+    def command(args, **kwargs):
+        commands.append(args)
+        return f"{args[0]} (PostgreSQL) 16.4"
+
+    monkeypatch.setattr(db, "command", command)
+    monkeypatch.setattr(db, "control_identifier", lambda: "1")
+    monkeypatch.setattr(db, "wait_ready", Mock())
+    monkeypatch.setattr(db, "query", Mock())
+    monkeypatch.setattr(runtime.subprocess, "Popen", lambda args, **kwargs: commands.append(args) or Mock())
+    try:
+        db.initialize()
+        db.pg_log.close()
+        db.private_runtime.cleanup()
+        db.start()  # a later start on the same data: a wake, or a container restart
+    finally:
+        db.pg_log.close()
+        db.private_runtime.cleanup()
+    initdb = [args for args in commands if args[0] == "initdb" and "-D" in args]
+    servers = [args for args in commands if args[0] == "postgres" and "-D" in args]
+    assert (len(initdb), len(servers)) == (1, 2)
+    assert ("--no-sync" in initdb[0]) is not flushed
+    for args in servers:
+        relaxed = {arg for arg in args if arg.partition("=")[0] in ("fsync", "synchronous_commit", "full_page_writes")}
+        assert relaxed == (set() if flushed else {"fsync=off", "synchronous_commit=off", "full_page_writes=off"})
+
+
 @pytest.fixture
 def pg_enabled():
     if os.environ.get("CONTAINER_RUNTIME_TEST_PG") != "1":
@@ -1623,6 +1662,24 @@ def test_real_pg_retains_identity_authenticates_and_dumps_online_offline(setting
         broken.close()
 
 
+FLUSH_SETTINGS = ("fsync", "synchronous_commit", "full_page_writes")
+
+
+def test_real_pg_disposable_cluster_keeps_its_data_over_a_clean_stop(settings_factory, pg_enabled):
+    """The dev loop's pause and wake: unflushed, closed cleanly, opened again."""
+    for start in range(2):
+        db = runtime.Database(settings_factory(), port=pg_enabled, disposable=True)
+        try:
+            db.open()
+            assert [db.query(f"SHOW {name}") for name in FLUSH_SETTINGS] == ["off"] * 3
+            if start == 0:
+                db.query("CREATE TABLE kept AS SELECT generate_series(1, 5000) AS id")
+            assert db.query("SELECT count(*) FROM kept") == "5000"
+        finally:
+            db.close()
+        assert db._shut_down()
+
+
 def test_real_pg_failed_role_ddl_never_logs_generated_password(settings_factory, pg_enabled):
     db = runtime.Database(settings_factory(), port=pg_enabled)
     try:
@@ -1631,6 +1688,7 @@ def test_real_pg_failed_role_ddl_never_logs_generated_password(settings_factory,
         assert db.query("SHOW log_min_error_statement") == "panic"
         assert (db.query("SHOW max_wal_size"), db.query("SHOW checkpoint_timeout")) == ("4GB", "15min")
         assert db.query("SHOW wal_compression") == "lz4"
+        assert [db.query(f"SHOW {name}") for name in FLUSH_SETTINGS] == ["on"] * 3
         logpath = db.pg / "server.log"
         previous_log_size = logpath.stat().st_size
         # Bootstrap-style DDL can fail (the role already exists here). Keep

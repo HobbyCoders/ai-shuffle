@@ -1,6 +1,6 @@
 """Run many agents at once on a dev instance and report what that costs.
 
-    python -m scripts.devloop up --no-vite --no-pause            # under Monitor
+    python -m scripts.devloop up --no-vite --no-pause --durable-db    # under Monitor
     python -m scripts.perf.agent_load --agents 120 [--script load-agent] [--json OUT]
 
 Every agent is a chat message sent over the UI's own socket, so it takes the real
@@ -213,7 +213,7 @@ def main(argv: list[str] | None = None) -> int:
 
     status = read_status(args.status or default_status_path())
     if not status or status.get("state") != "ready":
-        parser.exit(2, "No ready dev instance. Start one: python -m scripts.devloop up --no-vite --no-pause\n")
+        parser.exit(2, "No ready dev instance. Start one: python -m scripts.devloop up --no-vite --no-pause --durable-db\n")
     args.profile = args.profile or status["seed"]["agent_id"]
     result = run(Instance(status), args)
     text = json.dumps(result, indent=2)
