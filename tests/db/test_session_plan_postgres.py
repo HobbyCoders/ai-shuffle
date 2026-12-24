@@ -116,3 +116,22 @@ def test_plan_and_normal_event_writer_use_compatible_lock_order(monkeypatch):
     assert session_plans.read(sid)["plan"]["revision"] == 1
     types = [event["event_type"] for event in session_events.get_events(sid)]
     assert types == ["system.note", "system.note", "plan.updated"]
+
+
+def test_reading_the_plan_takes_no_lock_and_stays_with_the_owner():
+    """Every turn's note reads the plan; it must not queue behind a writer."""
+    sid = "plan-read-" + uuid4().hex
+    with base.get_db() as conn:
+        conn.cursor().execute("INSERT INTO sessions(id,title,owner_device_id) VALUES (%s,'Plan read','source')", (sid,))
+
+    def get(device_id="source"):
+        return session_plans.execute(sid, {"action": "get"}, device_id=device_id, runner_id="runner", proof=None)
+
+    with ThreadPoolExecutor(max_workers=1) as pool, base.get_db() as conn:
+        conn.cursor().execute("SELECT id FROM sessions WHERE id=%s FOR UPDATE", (sid,))
+        assert pool.submit(get).result(timeout=5) == session_plans.read(sid)
+    with pytest.raises(ValueError, match="another worker"):
+        get("mirror")
+    with pytest.raises(ValueError, match="another worker"):
+        session_plans.execute(sid, {"action": "update", "request_id": "r", "expected_revision": 0},
+                              device_id="mirror", runner_id="runner", proof=(sid, "run", 1))
