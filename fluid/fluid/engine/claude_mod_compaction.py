@@ -617,7 +617,7 @@ def _stand_in(role: str, node_ids: list[str]) -> dict[str, Any]:
 
 
 def _alternate(out: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Roles alternate outside an open tool group, as the mod demands.
+    """No two user rows in a row outside an open tool group, as the mod demands.
 
     Two built rows of one role merge: a parallel group's calls with calls and
     its results with results, so a rebuilt group is one call message and one
@@ -625,6 +625,12 @@ def _alternate(out: list[dict[str, Any]]) -> list[dict[str, Any]]:
     epoch and note rows with each other. Any other text is never merged into
     another row (the next compaction must still recognise each stored
     message): it gets a separator row, as a kept row (it has a handle) does.
+
+    Assistant rows follow each other with nothing between them, as Claude Code
+    lists the text and the calls of one message. A user row there made each
+    such message read as "I'll go on with X", a full stop, and somebody asking
+    for more; a model that saw a few of them ended its own turn the same way,
+    in the middle of the work.
     """
     final: list[dict[str, Any]] = []
     pending: set[Any] = set()
@@ -645,11 +651,10 @@ def _alternate(out: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 if left.get("toolResults") or row.get("toolResults"):
                     merged["toolResults"] = left.get("toolResults", []) + row.get("toolResults", [])
                 final[-1] = merged
-            elif pending:
-                final.append(row)  # the engine's own rows of an open group
+            elif pending or row["role"] == "assistant":
+                final.append(row)  # the engine's own rows of an open group or message
             else:
-                final.append({"role": "assistant" if row["role"] == "user" else "user",
-                              "text": SPACER_TEXT, "toolUses": []})
+                final.append({"role": "assistant", "text": SPACER_TEXT, "toolUses": []})
                 final.append(row)
         else:
             if not final and row["role"] != "user":
@@ -1132,6 +1137,9 @@ def _compact(
     # whole path for every span, which a long first compaction cannot afford).
     deep = _deep_history_end(view, min(tail, len(view)), target * 4 * DEEP_FOLD_FACTOR)
     if deep is not None:
+        # Never through a fold that is already there: its cut-off rest would
+        # show again until the merge below, which the second pass may not run.
+        deep = max([deep] + [b for a, b, _ in seeds if a <= deep < b])
         compactor.rehydrate([Promotion(tier=3, spans=(
             (view[0].node_id, view[deep].node_id, EPOCH_STUB),))])
         compactor._settle_replay(view)

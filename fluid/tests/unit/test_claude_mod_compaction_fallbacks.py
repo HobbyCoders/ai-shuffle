@@ -15,6 +15,7 @@ import pytest
 from fluid.context.steering import format_steer
 from fluid.engine.claude_mod_compaction import (
     AUTO_MAX_RETAINED,
+    SPACER_TEXT,
     NothingToCompact,
     _retained,
     _row_tokens,
@@ -169,6 +170,28 @@ def test_the_running_request_stays_between_older_folds_and_its_own_digests():
         out = chat.compact('auto')
         assert [r['text'] for r in out].count(ASK) == 1
         assert not _held_or_named(chat, chat.cli)
+
+
+def test_the_text_and_the_calls_of_one_message_are_not_split():
+    """Claude Code lists a message's text and its calls as rows side by side. A
+    filler user row between them made the kept messages read as "I'll go on",
+    a full stop, and somebody asking for more: a model ended its turn the same
+    way, in the middle of a long request."""
+    chat = Chat()
+    chat.cli.append(chat._add(Message('user', [Text(ASK)])))
+    for batch in range(80):
+        chat.cli.append(chat._add(Message('assistant', [Text(f'Going on with batch {batch}.')])))
+        stream_group(chat, [f'b{batch}-{k}' for k in range(3)], 'cccrrr')
+    posted = [dict(r) for r in chat.cli]
+    out = chat.compact('auto')
+    said = [i for i, r in enumerate(out) if r['text'].startswith('Going on with batch')]
+    assert said and len(out) < len(posted)
+    for i in said:
+        assert out[i + 1]['role'] == 'assistant' and out[i + 1]['toolUses']
+    assert not [r for r in out if r['role'] == 'user' and r['text'] == SPACER_TEXT]
+    steps(chat, 0, 400)
+    chat.compact('auto')  # and the next one still knows every row
+    assert not _held_or_named(chat, chat.cli)
 
 
 def test_only_a_compaction_that_would_be_summarized_takes_the_second_pass():

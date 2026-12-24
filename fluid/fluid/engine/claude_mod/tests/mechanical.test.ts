@@ -82,6 +82,13 @@ describe('mechanical compaction', () => {
     })
   }
 
+  test('the text and the calls of one message stay side by side', () => {
+    const text = { role: 'assistant' as const, text: 'Going on with the next files.', toolUses: [], handle: 'text-1' }
+    const listed = [ROWS[0], text, ...THREE.slice(1)]
+    const rows = postedRows(listed)
+    expect(compactionAnswer({ messages: rows }, rows, listed)).toEqual({ messages: listed })
+  })
+
   test('the hook posts and checks the slim rows, and hands kept rows back as the engine\'s own', async ($, on) => {
     const calls = engine(on)
     mock.env(on, ENV)
