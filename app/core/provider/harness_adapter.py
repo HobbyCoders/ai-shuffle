@@ -806,6 +806,7 @@ class HarnessAdapter:
             cli_env = apply_delegated_cli_limits(await run_sync(
                 inject_claude_code_auth, dict(options.env or {}),
                 options.extra.get("provider_id"),
+                sign_in=getattr(self._sdk_options, "aih_claude_sign_in", None),
             ))
             self._bound_cli_projects = None
             if CONFIG_DIR_ENV in cli_env.get(UNSET_ENV, "").split(","):
