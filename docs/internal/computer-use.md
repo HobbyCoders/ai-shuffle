@@ -85,14 +85,17 @@ The delegated Claude CLI requests each tool result separately. Each call waits
 for its own view, so use `computer_batch` for predictable actions to pay that
 cost once. Explicit `screenshot` and `zoom`
 still return their images. Set `view=false` on the last action or batch to opt
-out. No automatic capture runs while a key or button is held. A saved Deny on
+out. No automatic view is returned while a key or button is held. A saved Deny on
 `screenshot` blocks automatic views too. A missing view (`view_missing`) does
 not undo successful input. Check the screen before retrying.
 
-The host samples just before input, then every 50 ms, ignoring changes to at
-most 1% of samples so a caret can blink. It allows 600 ms for a first visible
-reaction. If none appears, `changed=false` and `settled=false`: observe again,
-not a second click. A reaction needs 100 ms of quiet to count as settled. After
+Just before input, including a key or mouse release, the host takes a private
+reference without publishing it or changing the screenshot id. It compares
+native pixels every 50 ms, ignoring changes confined to a 2-by-32 pixel caret.
+If no reaction appears in 600 ms, `changed=false` and `settled=false`: observe
+again, don't click twice. Without a reference, `changed` is omitted. After a
+reaction, 100 ms of quiet counts as settled. This second check tolerates small
+animations affecting up to 1% of a 96-by-54 thumbnail's byte samples. After
 one second the host stops sampling even if the screen is still changing
 (`settled=false`). Stop interrupts either wait. If the
 image matches the last one exactly, the result says `unchanged` instead of
@@ -259,8 +262,11 @@ step naming one returns `UNSUPPORTED_CAPABILITY`.
 - `open_application` first focuses an open, granted window. Otherwise, if
   exactly one AppsFolder display name matches the full granted name, Windows
   launches that shell item. Matching trims whitespace, normalizes Unicode to
-  NFC and ignores case, but keeps punctuation. The tool waits for the window
-  and checks that it took focus. If Windows refuses, it reports `FOCUS_BLOCKED`.
+  NFC and ignores case, but keeps punctuation. The tool waits up to eight
+  seconds for a matching window and checks that it took focus. If Windows
+  refuses, it reports `FOCUS_BLOCKED`. If no window matches, `still_opening`
+  confirms dispatch only. A batch stops before further input. A different
+  host, such as Terminal for PowerShell, needs its own grant.
   With no unique match it uses Start search, waiting up to two seconds for
   Start/Search focus before typing the granted name. Windows ranks search
   results itself and can open a different app. Verify the window before input.

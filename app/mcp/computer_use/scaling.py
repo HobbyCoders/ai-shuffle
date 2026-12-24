@@ -333,26 +333,60 @@ def foreground_display(displays: list["DisplayInfo"]) -> "DisplayInfo | None":
         return None
 
 
-def settle(sample, sleep, reference, clock=time.monotonic, *, geometry_changed=False) -> tuple[bool, bool]:
-    """Return (visible reaction, quiet). Give a delayed repaint twelve 50 ms
-    intervals to start, reserving 400 ms for motion within a one-second cap.
-    Ignore tiny changes such as the caret or a spinner throughout.
+def _reacted(before, current, width: int) -> bool:
+    """Compare MSS buffers at native resolution. Ignore only a thin caret.
+
+    Buffer and row comparisons run in C; inspect individual pixels only on
+    the first differing row. A glyph or a tick can be smaller than one cell
+    of the motion thumbnail.
+    """
+    if before == current:
+        return False
+    stride = width * 4
+    caret = None
+    for pos in range(0, len(current), stride):
+        a, b = before[pos:pos + stride], current[pos:pos + stride]
+        if a == b:
+            continue
+        if caret is None:
+            col = next(i for i, (x, y) in enumerate(zip(a, b)) if x != y) // 4 * 4
+            caret = (pos, col)
+        top, col = caret
+        if pos - top >= 32 * stride or a[:col] != b[:col] or a[col + 8:] != b[col + 8:]:
+            return True
+    return False
+
+
+def _thumbnail(raw, width):
+    from PIL import Image
+
+    size = width, len(raw) // (width * 4)
+    img = Image.frombuffer("RGBA", size, raw, "raw", "RGBA", 0, 1)
+    return img.resize((96, 54), Image.Resampling.NEAREST).tobytes()
+
+
+def settle(sample, sleep, reference, width, clock=time.monotonic, *, geometry_changed=False):
+    """Allow 600 ms for a reaction; use a coarser test for 100 ms of quiet
+    so a small animation does not hold a changed view to the one-second cap.
     """
     started = quiet = clock()
-    previous = None if geometry_changed else reference
+    previous = None
     changed = geometry_changed
     for _ in range(22):
-        current = sample()
+        frame = sample()
+        if reference is None:
+            reference = frame
+        if not changed:
+            changed = _reacted(reference, frame, width)
+        if changed:
+            current = _thumbnail(frame, width)
+            if previous is None or sum(a != b for a, b in zip(previous, current)) > len(current) // 100:
+                quiet, previous = clock(), current
         now = clock()
         elapsed = now - started
         if elapsed > 1.0:
             break
-        if previous is None:
-            previous = current
-        elif sum(a != b for a, b in zip(previous, current)) > len(current) // 100:
-            changed = True
-            quiet, previous = now, current
-        elif changed and now - quiet >= .099:
+        if changed and now - quiet >= .099:
             return True, True
         if elapsed >= (1.0 if changed else .6):
             break
@@ -472,21 +506,13 @@ class DisplayManager:
                 raise ValueError("Window is off screen")
         return dict(zip(("left", "top", "width", "height"), rect))
 
-    @staticmethod
-    def _thumbnail(sct, region):
-        from PIL import Image
-
-        # MSS excludes the cursor by default. The desktop overlay and the
-        # direct call's pointer are excluded by Windows display affinity.
-        raw = sct.grab(region)
-        img = Image.frombuffer("RGBA", (raw.width, raw.height), raw.raw, "raw", "RGBA", 0, 1)
-        return img.resize((96, 54), Image.Resampling.NEAREST).tobytes()
-
     def reference(self, window):
         import mss
         region = self._probe_region(window)
         with mss.mss() as sct:
-            return region, self._thumbnail(sct, region)
+            # MSS excludes the cursor. This private sample never gets a
+            # screenshot id, enters the capture feed or reaches the model.
+            return region, sct.grab(region).raw
 
     def wait_for_view(self, window, check, sleep, before):
         import mss
@@ -494,13 +520,12 @@ class DisplayManager:
         with mss.mss() as sct:
             def sample():
                 check()
-                return self._thumbnail(sct, region)
+                return sct.grab(region).raw
 
             # A move, resize or change of observation region is visible even
             # when the thumbnail itself is identical (e.g. a blank editor).
-            if before is not None and before[0] != region:
-                return settle(sample, sleep, b"", geometry_changed=True)
-            return settle(sample, sleep, before[1] if before else None)
+            moved = before is not None and before[0] != region
+            return settle(sample, sleep, before[1] if before else None, region["width"], geometry_changed=moved)
 
     def capture(self, crop: "Optional[tuple[int, int, int, int]]" = None, *,
                 window=None, feed=None, automatic=False) -> tuple[bytes, dict]:

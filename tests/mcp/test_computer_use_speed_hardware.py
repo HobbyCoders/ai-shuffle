@@ -101,6 +101,7 @@ async def test_notepad_speed_and_delivery(monkeypatch, capsys, method, caplog):
             user.SendMessageW(edit, 13, len(buf), buf)
             assert buf.value == "hello"
             assert view["window_id"] == win.id
+            assert view["changed"] and view["settled"], view
             return
         start = time.perf_counter()
         _, view = await run("focus_window", window_id=win.id)

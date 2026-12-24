@@ -1277,8 +1277,7 @@ def _covers(
 
 @dataclass
 class _NativeStep(StepView):
-    # Hold result events (and their ordered steer receipts) only from the
-    # first pending view until the final action of this assistant message.
+    # One result and its ordered steer receipts, never multiple calls.
     pending: list[Event] = field(default_factory=list)
 
 
@@ -5255,51 +5254,47 @@ class NativeLoop(BackgroundLifecycleMixin):
                     ))
             else:
                 view = _NativeStep(permitted=self._tool_wired, interrupted=self._interrupted.is_set)
-                view_index = -1
-                for tu in result.tool_uses:
-                    if self._hook_stop_reason is not None:
-                        # A hook ended the turn on an earlier call of this
-                        # batch: nothing after it runs, but every published
-                        # ToolUse still gets its result.
-                        blocks.append(await self._skip_tool(
-                            sid, turn_id, tu, HOOK_STOP_SKIP,
-                        ))
-                        continue
-                    if tu.get("arg_error"):
-                        tu["arg_error"] = _explain_truncation(
-                            tu["arg_error"], result.stop_reason
-                        )
-                    previous = view.capture
-                    token = current_step_view.set(view)
-                    try:
-                        blocks.append(await self._dispatch_tool_interruptible(sid, turn_id, tu))
-                    finally:
-                        current_step_view.reset(token)
-                    if view.capture is not previous:
-                        view_index = len(blocks) - 1
-                # Attach the very same conditioned image to the persisted
-                # block and the live/replay event, without a second result.
                 try:
-                    if view.capture and not self._interrupted.is_set() and self._hook_stop_reason is None:
+                    for tu in result.tool_uses:
+                        # A cell's result closes its inner calls in the replay
+                        # log. Never dispatch another tool before publishing it.
+                        await self._flush_step_result(view)
+                        if self._hook_stop_reason is not None:
+                            # A hook ended the turn on an earlier call of this
+                            # batch: nothing after it runs, but every published
+                            # ToolUse still gets its result.
+                            blocks.append(await self._skip_tool(
+                                sid, turn_id, tu, HOOK_STOP_SKIP,
+                            ))
+                            continue
+                        if tu.get("arg_error"):
+                            tu["arg_error"] = _explain_truncation(
+                                tu["arg_error"], result.stop_reason
+                            )
+                        token = current_step_view.set(view)
+                        try:
+                            blocks.append(await self._dispatch_tool_interruptible(sid, turn_id, tu))
+                        finally:
+                            current_step_view.reset(token)
+                    if (view.pending and view.capture and not self._interrupted.is_set()
+                            and self._hook_stop_reason is None):
                         outcome = await view.capture()
-                        block = blocks[view_index]
                         images = []
                         for img in outcome.images:
                             media, data = await asyncio.to_thread(condition_image, img.media_type, img.data)
                             images.append(Image(media_type=media, data=data))
                         if not self._interrupted.is_set():
-                            blocks[view_index] = replace(block, content=[*block.content, Text(outcome.text), *images])
-                            for i, event in enumerate(view.pending):
-                                if isinstance(event, ToolResult) and event.tool_use_id == block.tool_use_id:
-                                    view.pending[i] = replace(
-                                        event, output=event.output + "\n" + outcome.text,
-                                        images=event.images + [{"media_type": img.media_type, "data": img.data}
-                                                               for img in images],
-                                    )
-                                    break
+                            # Only the last call is still unpublished. Deliver
+                            # the same view to the model, live log and replay.
+                            block, event = blocks[-1], view.pending[0]
+                            blocks[-1] = replace(block, content=[*block.content, Text(outcome.text), *images])
+                            view.pending[0] = replace(
+                                event, output=event.output + "\n" + outcome.text,
+                                images=event.images + [{"media_type": img.media_type, "data": img.data}
+                                                       for img in images],
+                            )
                 finally:
-                    for event in view.pending:
-                        await self._emit(event)
+                    await self._flush_step_result(view)
             answers = await self.pending_question_answers()
             if answers and blocks and not self._interrupted.is_set():
                 blocks[-1] = replace(
@@ -6790,12 +6785,22 @@ class NativeLoop(BackgroundLifecycleMixin):
 
     # ─── Tool dispatch ───────────────────────────────────────────────────
 
+    async def _flush_step_result(self, view: _NativeStep) -> None:
+        # Take ownership before awaiting: _emit tracks in-flight writes and
+        # settlement joins them if the caller is cancelled.
+        pending, view.pending = view.pending, []
+        for event in pending:
+            await self._emit(event)
+
     async def _skip_tool(
         self, sid: str, turn_id: str, tu: dict[str, Any], text: str,
     ) -> ToolResultBlock:
         """Answer a published ToolUse that will not run with an error result,
         so the transcript keeps its one-result-per-use invariant (a result
         already written, or still being written, is kept instead)."""
+        view = current_step_view.get()
+        if isinstance(view, _NativeStep):
+            await self._flush_step_result(view)
         await self._settlement.join(tu["tool_use_id"])
         published = self._settlement.published_block(tu["tool_use_id"])
         if published is not None:
@@ -6895,10 +6900,10 @@ class NativeLoop(BackgroundLifecycleMixin):
             # Arguments that never parsed: fail this call, not the turn. The
             # model reissues the call; the transcript keeps its
             # one-result-per-use invariant either way.
-            await self._emit(ToolResult(
+            await self._publish_tool_result([ToolResult(
                 session_id=sid, turn_id=turn_id, tool_use_id=tool_use_id,
                 name=tu["name"], output=arg_error, is_error=True,
-            ))
+            )])
             return ToolResultBlock(
                 tool_use_id=tool_use_id, content=[Text(arg_error)], is_error=True,
             )
@@ -7787,13 +7792,16 @@ class NativeLoop(BackgroundLifecycleMixin):
                     for steer_id, text, sender, origin in delivered
                 ],
             ))
+        await self._publish_tool_result(results)
+        return outcome
+
+    async def _publish_tool_result(self, results: list[Event]) -> None:
         view = current_step_view.get()
-        if isinstance(view, _NativeStep) and (view.capture or view.pending):
-            view.pending.extend(results)
+        if isinstance(view, _NativeStep) and view.capture:
+            view.pending = results
         else:
             for event in results:
                 await self._emit(event)
-        return outcome
 
     @staticmethod
     def _merge_usage(

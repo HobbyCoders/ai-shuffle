@@ -15,6 +15,72 @@ desktop = base.desktop
 payload = base.payload
 
 
+_real_reference = scaling.DisplayManager.reference
+_real_settle = scaling.settle
+
+
+@pytest.mark.parametrize("effect", ["x", "hello", "sixty", "checkbox", "highlight", "blink", "late", "none",
+                                    "mouse_up", "left_mouse_up", "key_up", "no_reference"])
+async def test_rendered_reaction(desktop, monkeypatch, effect):
+    import time
+    from types import SimpleNamespace
+    from PIL import Image, ImageDraw
+    import mss
+
+    monkeypatch.setattr(scaling.DisplayManager, "reference", _real_reference)
+    monkeypatch.setattr(scaling, "settle", _real_settle)
+    monitor = desktop.monitors[1]
+    monitor.update(width=1920, height=1080)
+    blank = Image.new("RGB", (1920, 1080), "white")
+    frame = blank.copy()
+    draw = ImageDraw.Draw(frame)
+    if effect == "blink":
+        draw.rectangle((502, 230, 503, 249), fill="black")
+    elif effect == "checkbox":
+        draw.rectangle((503, 230, 518, 245), outline="black")
+        draw.line([(505, 237), (509, 241), (516, 233)], fill="blue", width=2)
+    elif effect == "highlight":
+        draw.rectangle((505, 208, 594, 237), fill="blue")
+    elif effect != "none":
+        draw.text((505, 208), "a" * 60 if effect == "sixty" else effect, fill="black")
+    def render(img):
+        return SimpleNamespace(width=img.width, height=img.height, rgb=img.tobytes(),
+                               raw=bytearray(img.tobytes("raw", "BGRX")))
+    old, new = render(blank), render(frame)
+    acted = []
+    def record(*args):
+        acted.append(time.monotonic())
+    samples = []
+    def grab(self, region):
+        samples.append(bool(acted))
+        if not acted and effect == "no_reference":
+            raise OSError("no reference")
+        return new if acted and (effect != "late" or time.monotonic() - acted[0] >= .3) else old
+    monkeypatch.setattr(mss.mss, "grab", grab)
+    tools = desktop.tools
+    if effect.endswith("_up"):
+        args = {"text": "shift"} if effect == "key_up" else {}
+        device = desktop.keyboard if args else desktop.mouse
+        assert payload(await tools[effect.replace("_up", "_down")](args))["success"]
+        assert not device.release.called
+        samples.clear()
+        device.release.side_effect = record
+        result = await tools[effect](args)
+        device.release.assert_called_once()
+    else:
+        desktop.keyboard.type.side_effect = record
+        result = await tools["type"]({"text": "hello" if effect == "hello" else "x"})
+    info = notes(result)[-1]
+    assert samples[0] is False and samples[-1] is True
+    if effect == "no_reference":
+        assert "changed" not in info
+    else:
+        reacted = effect not in ("blink", "none")
+        assert info["changed"] is info["settled"] is reacted, info
+        if effect == "late":
+            assert time.monotonic() - acted[0] >= .39
+
+
 async def test_guidance_and_search(desktop):
     from fluid.codemode.projection import Projection
     from fluid.tools.mcp.bridge_child import tool_entry
@@ -171,8 +237,8 @@ def test_settle_delayed_repaint(repaint, expected_time, state):
     def sleep(seconds):
         clock[0] += seconds
     def sample():
-        return bytes([int(clock[0] * 100) % 256] * 10 + [int(clock[0] >= repaint)] * 4990)
-    assert scaling.settle(sample, sleep, bytes(5000), lambda: clock[0]) == state
+        return bytes([int(clock[0] * 100) % 256] * 8 + [int(clock[0] >= repaint)] * 4992)
+    assert scaling.settle(sample, sleep, bytes(5000), 50, lambda: clock[0]) == state
     assert expected_time - .01 <= clock[0] < expected_time + .06
 
 
@@ -182,7 +248,7 @@ def test_settle_cap_and_stop():
         clock[0] += seconds
     def sample():
         return bytes([int(clock[0] * 100) % 256] * 5000)
-    assert scaling.settle(sample, sleep, bytes(5000), lambda: clock[0]) == (True, False)
+    assert scaling.settle(sample, sleep, bytes(5000), 50, lambda: clock[0]) == (True, False)
     assert .9 <= clock[0] <= 1.01
     clock[0] = 0
     def stop(seconds):
@@ -190,7 +256,49 @@ def test_settle_cap_and_stop():
         if clock[0] >= .3:
             raise abort.Aborted()
     with pytest.raises(abort.Aborted):
-        scaling.settle(lambda: bytes(5000), stop, bytes(5000), lambda: clock[0])
+        scaling.settle(lambda: bytes(5000), stop, bytes(5000), 50, lambda: clock[0])
+
+
+@pytest.mark.parametrize("state", ["slow", "missing", "hosted", "stop", "batch"])
+async def test_cold_apps_folder(desktop, monkeypatch, state):
+    clock = [0.0]
+    def sleep(inputs, duration):
+        clock[0] += duration
+        if state == "stop" and clock[0] >= 3:
+            abort.request_stop("test")
+        if state == "slow" and clock[0] >= 4 and not desktop.native.focused:
+            desktop.windows.append(notepad)
+        inputs.check()
+
+    monkeypatch.setattr(sdk.sys, "platform", "win32")
+    monkeypatch.setattr(sdk, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(sdk.safety.SafeInput, "sleep", sleep)
+    monkeypatch.setattr(windows, "launch_app", lambda name, dispatch: dispatch(lambda: None) or True)
+    t = desktop.tools
+    notepad = desktop.windows.pop(0)
+    app = "Windows PowerShell" if state == "hosted" else "Notepad"
+    if state == "hosted":
+        desktop.windows[0] = replace(desktop.windows[0], app="Terminal", names=("Windows Terminal",))
+    await t["request_access"]({"apps": [app], "reason": "test"})
+    if state == "batch":
+        result = await t["computer_batch"]({"actions": [
+            {"action": "open_application", "app": app}, {"action": "type", "text": "private"}]})
+        assert result["isError"] and notes(result)[-1]["code"] == "TARGET_CHANGED"
+        assert notes(result)[-1]["completed_actions"] == [0]
+    else:
+        result = await t["open_application"]({"app": app, "view": False})
+        if state == "slow":
+            assert 4 <= clock[0] < 4.2 and desktop.native.focused == [101]
+            assert payload(result)["success"]
+        elif state == "stop":
+            assert result["isError"] and 3 <= clock[0] < 3.2
+        else:
+            assert 7.99 <= clock[0] <= 8.01
+            assert payload(result)["success"] and payload(result)["still_opening"]
+            assert "still be opening" in payload(result)["note"]
+            assert not desktop.native.focused
+            assert payload(await t["list_granted_applications"]({}))["apps"] == [app]
+    desktop.keyboard.type.assert_not_called()
 
 
 def test_launch_exact_only():
@@ -280,6 +388,64 @@ async def test_unicode_and_partial_interruption(desktop, monkeypatch):
     events.clear()
     result = await desktop.tools["type"]({"text": "x" * 2000})
     assert payload(result)["outcome"] == "partial" and 0 < len(events) < 4000
+
+
+async def test_reload_two_native_cells(desktop, monkeypatch):
+    from fluid.codemode.session import CodeModeSession
+    from fluid.engine.native import NativeLoop
+    from fluid.events import ToolResult, UserTurn
+    from fluid.events.model import event_to_dict
+    from fluid.permissions.engine import PermissionEngine
+    from fluid.providers.base import ProviderCaps, StreamChunk
+    from fluid.store.base import MemoryStore
+    from fluid.tools.registry import ToolRegistry
+
+    from app.core.provider.fluid_tool_bridge import register_recorded_sdk_servers
+    from app.core.provider.fluid_transcript import _inner_calls_by_block
+
+    class Provider:
+        name = "anthropic"
+        caps = ProviderCaps()
+        acted = False
+
+        async def stream(self, request):
+            yield StreamChunk("message_start", {"usage": {"input_tokens": 1}})
+            if not self.acted:
+                self.acted = True
+                for index, key in enumerate("ab"):
+                    yield StreamChunk("block_start", {"index": index, "block_type": "tool_use",
+                                                      "tool_name": "run_python", "tool_use_id": key})
+                    code = f"from tools.key import key\nkey(text='{key}')"
+                    yield StreamChunk("tool_args_delta", {"index": index, "partial_json": json.dumps({"code": code})})
+                    yield StreamChunk("block_stop", {"index": index})
+                stop = "tool_use"
+            else:
+                yield StreamChunk("block_start", {"index": 0, "block_type": "text"})
+                yield StreamChunk("text_delta", {"index": 0, "text": "done"})
+                yield StreamChunk("block_stop", {"index": 0})
+                stop = "end_turn"
+            yield StreamChunk("usage", {"usage": {"output_tokens": 1}, "stop_reason": stop})
+            yield StreamChunk("message_stop", {})
+
+    monkeypatch.setattr("app.mcp.sdk_compat.patch_sdk_server", patch_sdk_server)
+    cfg = sdk.create_computer_use_server(enabled=True, session_id="test")
+    registry = ToolRegistry()
+    register_recorded_sdk_servers(registry, {"computer-use": cfg})
+    store = MemoryStore()
+    loop = NativeLoop(provider=Provider(), store=store, model="claude-sonnet-5", registry=registry,
+                      codemode=CodeModeSession(registry), permissions=PermissionEngine("never_ask"))
+    try:
+        await loop.submit(UserTurn(content="act"))
+        await loop.wait_turn()
+        sid = loop.session_id
+    finally:
+        await loop.aclose()
+    events = await store.events_since(sid, 0)
+    results = [e for e in events if isinstance(e, ToolResult)]
+    assert [e.tool_use_id for e in results if e.name == "run_python"] == ["a", "b"]
+    assert [e.tool_use_id for e in results if e.images] == ["b"]
+    calls = _inner_calls_by_block([{"event": event_to_dict(e)} for e in events], {"a", "b"})
+    assert {key: [r["input"]["text"] for r in rows] for key, rows in calls.items()} == {"a": ["a"], "b": ["b"]}
 
 
 async def test_actions_through_kernel_and_sdk_bridge(desktop, monkeypatch):

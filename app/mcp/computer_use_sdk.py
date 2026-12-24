@@ -1556,7 +1556,8 @@ def create_computer_use_server(
             launch()
 
         if windows.launch_app(name, dispatch):
-            for _ in range(40):
+            deadline = monotonic() + 8.0
+            for _ in range(161):
                 inputs.check()
                 win = _running_window(name)
                 if win and win.bounds:
@@ -1568,9 +1569,15 @@ def create_computer_use_server(
                         raise ActionError("TARGET_CHANGED", "Application lost focus after opening.",
                                           outcome="partial")
                     return {"method": "apps_folder", **_after_change(win.id)}
-                inputs.sleep(0.05)
-            raise ActionError("TARGET_CHANGED", "Application may still be opening. Check list_windows; "
-                              "do not launch it again.", outcome="unknown")
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    break
+                inputs.sleep(min(0.05, remaining))
+            # Some shell items open inside another host (e.g. Terminal). A
+            # successful dispatch does not grant or identify that window.
+            return {"method": "apps_folder", "still_opening": True,
+                    "note": "Launch sent. The app may still be opening or running inside another app. "
+                            "Check list_windows before input. Do not relaunch."}
         # No exact, unique entry. Preserve the guarded Start search fallback.
         _chord([], Key.cmd)
         focused = False
@@ -1729,11 +1736,15 @@ def create_computer_use_server(
         return [_text_item({"success": True, "view_missing": True,
                             "note": "Action succeeded. No view available; observe before more input."})]
 
-    def _reference(args):
+    def _reference(args, action):
         """Only sample where a screenshot is allowed. Never publish a mapping."""
         from app.api.computer_use import get_computer_use_enabled
 
-        if inputs.held or args.get("view") is False:
+        if args.get("view") is False or action in ("mouse_down", "left_mouse_down", "key_down"):
+            return None
+        # A release can repaint immediately. Read the private frame before
+        # releasing, without publishing a mapping or disturbing the hold.
+        if inputs.held and action not in ("mouse_up", "left_mouse_up", "key_up"):
             return None
         try:
             if not get_computer_use_enabled():
@@ -1783,7 +1794,9 @@ def create_computer_use_server(
             info = json.loads(shot[0]["text"])
             if overlay.capture_unreliable:
                 changed = settled = False
-            info.update(changed=changed, settled=settled)
+            info["settled"] = settled
+            if before is not None:
+                info["changed"] = changed
             return [_text_item(info), *shot[1:]]
         except _Aborted:
             raise
@@ -1850,7 +1863,7 @@ def create_computer_use_server(
             def run():
                 if action not in _VIEW_ACTIONS:
                     return _execute(action, params)
-                before = _reference(params)
+                before = _reference(params, action)
                 result = _execute(action, params)
                 return _with_view(result, params, token, lease, before)
 
@@ -2370,14 +2383,16 @@ def create_computer_use_server(
     tools.append(release_control)
 
     # ----- batch -------------------------------------------------------------
-    def _activate_batch_app(app: str) -> int:
+    def _activate_batch_app(app: str) -> int | None:
         _ready("list_windows")
         existing = _running_window(app)
         if existing is not None:
             _execute("focus_window", {"window_id": existing.id})
             target = existing.id
         else:
-            _execute("open_application", {"app": app})
+            result = _execute("open_application", {"app": app})
+            if json.loads(result[0]["text"]).get("still_opening"):
+                return None  # AppsFolder already spent the cold-start budget.
             # Start returns before a cold application is ready. Observe only:
             # never launch twice or pull focus away from another window.
             target = None
@@ -2393,8 +2408,7 @@ def create_computer_use_server(
                     break
                 inputs.sleep(min(0.1, remaining))
             if target is None:
-                raise ActionError("TARGET_CHANGED", f"{app} may still be opening. "
-                                  "Check list_windows; do not launch it again.")
+                return None
         inputs.check()
         win = _capturable_window(target)
         if not windows.name_matches(app, win.names) or windows.foreground_window() != target:
@@ -2480,6 +2494,7 @@ def create_computer_use_server(
             batch_start = inputs.sent
             started = monotonic()
             target = None
+            opening = False
             before = None
             last_input = next((a for i, a in reversed(steps) if i is None or
                                (isinstance(a.get("action"), str) and a["action"] in _VIEW_ACTIONS)), None)
@@ -2487,17 +2502,31 @@ def create_computer_use_server(
             for i, a in steps:
                 sent_before = inputs.sent
                 try:
+                    if opening and a.get("action") in _INPUT_ACTIONS:
+                        raise ActionError("TARGET_CHANGED", "Launch sent but no granted target appeared. "
+                                          "Check list_windows before input. Do not relaunch.")
                     if target is not None and windows.foreground_window() != target:
                         raise ActionError("TARGET_CHANGED", "Keyboard focus changed. Observe again.")
                     if want_view and a is last_input:
-                        before = _reference(args)
+                        before = _reference(args, a.get("action"))
                     if i is not None:
                         if a.get("action") in ("screenshot", "ui_tree"):
                             _check_saved(a["action"], a)
                         out.extend(_execute(a.get("action"), a))
+                        if a.get("action") == "open_application":
+                            # An unconfirmed shell launch (including Start
+                            # search) must not send the next input to whichever
+                            # window currently happens to be in front.
+                            opening = pinned["window"] is None
                         done.append(i)
                     else:
                         target = _activate_batch_app(app)
+                        if target is None:
+                            if any(step.get("action") in _INPUT_ACTIONS for step in actions):
+                                raise ActionError("TARGET_CHANGED", f"{app} may still be opening. "
+                                                  "Check list_windows; do not launch it again.")
+                            out.append(_text_item({"success": True, "still_opening": True,
+                                                   "note": "Launch sent; app may still be opening. Check list_windows."}))
                     continue
                 except _Aborted:
                     failure = _aborted_payload(sent_before)

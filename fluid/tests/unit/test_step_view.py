@@ -85,6 +85,75 @@ async def test_one_final_view(cell, tmp_path):
         await store.aclose()
 
 
+@pytest.mark.parametrize("case", ["close", "interrupt", "raise"])
+async def test_settle_each_tool_in_order(case, tmp_path, monkeypatch):
+    import threading
+    from fluid.engine import native
+    from fluid.events import Interrupt
+
+    registry = ToolRegistry()
+    started = asyncio.Event()
+    first_done = []
+    release = threading.Event()
+    host = asyncio.get_running_loop()
+
+    def condition(media, data):
+        host.call_soon_threadsafe(started.set)
+        release.wait(5)
+        return media, data
+
+    async def capture():
+        return ToolOutcome(text="shot-7", images=(ToolImage(media_type="image/png", data=PNG_B64),))
+
+    async def act(args, ctx):
+        if args["x"] == 1:
+            current_step_view.get().capture = capture
+            return ToolOutcome(text="acted")
+        first_done.extend(e.tool_use_id for e in loop.bus.log(loop.session_id) if isinstance(e, ToolResult))
+        if case == "raise":
+            raise ValueError("failed on purpose")
+        if case == "close":
+            started.set()
+            await asyncio.Event().wait()
+        return ToolOutcome(text="finished", images=(ToolImage(media_type="image/png", data=PNG_B64),))
+
+    if case == "interrupt":
+        monkeypatch.setattr(native, "condition_image", condition)
+    registry.register_builtin(ToolSpec(name="act", description="Act.", source="inproc", input_schema={
+        "type": "object", "properties": {"x": {"type": "integer"}}}), act)
+    script = _tool("a", "act", '{"x":1}')[:4] + _tool("b", "act", '{"x":2}')[1:]
+    for chunk in script[4:7]:
+        chunk.payload["index"] = 1
+    provider = ScriptedProvider([script, _text("done")])
+    store = JsonlStore(tmp_path)
+    loop = NativeLoop(provider=provider, store=store, model="claude-sonnet-5", registry=registry,
+                      permissions=PermissionEngine("never_ask"))
+    try:
+        await loop.submit(UserTurn(content="act"))
+        if case != "raise":
+            await asyncio.wait_for(started.wait(), timeout=5)
+        if case == "interrupt":
+            await loop.submit(Interrupt())
+            await asyncio.wait_for(loop.wait_turn(), timeout=3)
+        if case == "raise":
+            await loop.wait_turn()
+            _assert_view(provider.requests[1].messages)
+    finally:
+        release.set()
+        await loop.aclose()
+        await store.aclose()
+    events = [e for e in loop.bus.log(loop.session_id) if isinstance(e, ToolResult)]
+    assert [e.tool_use_id for e in events] == ["a", "b"]
+    assert first_done == ["a"]
+    assert events[0].output == "acted" and not events[0].is_error and not events[0].images
+    if case == "interrupt":
+        assert events[1].output == "finished" and not events[1].is_error
+    else:
+        assert events[1].is_error
+    if case == "raise":
+        assert "shot-7" in events[1].output and len(events[1].images) == 1
+
+
 async def test_bridge_started_inside_a_step_does_not_inherit_it():
     registry = ToolRegistry()
 

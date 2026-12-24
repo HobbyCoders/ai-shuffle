@@ -210,8 +210,8 @@ def desktop(monkeypatch):
     # No test using this fixture may inject native input or launch a real app.
     monkeypatch.setattr(windows, "unicode_available", lambda: False)
     monkeypatch.setattr(windows, "launch_app", lambda name, dispatch: False)
-    monkeypatch.setattr(scaling.DisplayManager, "reference", lambda *args: None)
-    monkeypatch.setattr(scaling, "settle", lambda *args: (True, True))
+    monkeypatch.setattr(scaling.DisplayManager, "reference", lambda *args: ({}, b""))
+    monkeypatch.setattr(scaling, "settle", lambda *args, **kwargs: (True, True))
     tools = sdk.create_computer_use_server(enabled=True, permission_mode="bypassPermissions",
                                            session_id="test", virtual_size=(150, 100))
     # The session's first request was approved: these tests drive the actions.
