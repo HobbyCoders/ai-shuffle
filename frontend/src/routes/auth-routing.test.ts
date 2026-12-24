@@ -434,6 +434,13 @@ it('does not ask for the phone chat list before the worker confirms the sign-in'
 	status.resolve(Response.json(anonymous));
 	await waitFor(() => expect(view.getByText('Your session on this worker has expired.')).toBeTruthy());
 	expect(appData.prefetchSessions).not.toHaveBeenCalled();
+	// The sign-in itself is settled only by its own answer.
+	const again = deferred();
+	statusRequests.mockReturnValueOnce(again.promise);
+	await fireEvent.click(view.getByRole('button', { name: 'Try again' }));
+	expect(appData.prefetchSessions).not.toHaveBeenCalled();
+	again.resolve(Response.json(signedIn));
+	await waitFor(() => expect(appData.prefetchSessions).toHaveBeenCalledOnce());
 });
 
 it('prepares a signed-in phone UI boot once, not again on later auth checks', async () => {
