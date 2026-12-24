@@ -746,9 +746,11 @@ function foldDroppedAttempt(state: V2SessionState): {
  * each open tool call, then a `connection_dropped` retry note). After those
  * nothing is left here to close.
  *
- * A `turn.started` for the turn that is still live is a retry: nothing else
- * starts that way (a parked turn that goes on was parked first). A tool call
- * already sent may have run, so its card stays, with the text that led to it.
+ * A `turn.started` for the turn that is still live is a retry, unless it is
+ * marked `continued`: that is a parked turn going on, and the `turn.parked`
+ * before it can be missing from the log, so its finished answer is left alone.
+ * A tool call already sent may have run, so its card stays, with the text that
+ * led to it.
  */
 function closeCrashedRun(state: V2SessionState, event: WireEvent, seq: number, createdAt: string): V2SessionState {
 	// A voice exchange can land in the middle of the run; its cards are not the run's.
@@ -1625,8 +1627,11 @@ function reduceInternal(
 			// the user moves on (supersedeRetryCards) — the provider can take a
 			// minute or two to answer, and a resume that fails again must leave
 			// the way back on screen. Pure state, so a from_seq=0 replay agrees.
-			const crashRetry = !!turnId && state.liveTurnId === turnId && !state.parked;
+			const startedAgain = !!turnId && state.liveTurnId === turnId && !state.parked;
+			const crashRetry = startedAgain && !event.continued;
 			if (crashRetry) state = closeCrashedRun(state, event, seq, createdAt);
+			// The log misses this turn's park: end its answer here, as the park would.
+			else if (startedAgain) state = closeOpen(state);
 			const arming = (d: Record<string, unknown> | undefined) =>
 				!!d?.exhausted && !d.recovered && !d.superseded && !d.resuming;
 			let messages = state.messages;

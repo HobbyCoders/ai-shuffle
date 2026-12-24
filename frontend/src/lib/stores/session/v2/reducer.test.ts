@@ -2554,6 +2554,35 @@ describe('system + unknown events', () => {
 			expect(texts(s)).toEqual(['Before the tools.', 'Partial answer', 'Full answer']);
 			expect(cards(s)).toEqual([]);
 		});
+
+		it('keeps the finished answer when the log misses the park before a turn goes on', () => {
+			const s = fold([
+				...crashed(),
+				ev('turn.started', { ...t, continued: true }),
+				ev('message.user', { ...t, content: 'go', accepted_input_id: 'next' }),
+				...retry(),
+			]);
+			expect(users(s)).toEqual(['go', 'go']);
+			expect(texts(s)).toEqual(['Before the tools.', 'Partial answer', 'Full answer']);
+			expect(cards(s)).toEqual([]);
+		});
+
+		it('folds only the cut-off part when a continuation crashed and recovery noted it', () => {
+			const goesOn = ev('turn.started', { ...t, continued: true });
+			const s = fold([
+				...crashed(),
+				ev('turn.parked', { ...t, task_ids: [] }),
+				goesOn,
+				ev('message.user', { ...t, content: 'next', accepted_input_id: 'next' }),
+				ev('assistant.text_delta', { ...t, text: 'Cut o' }),
+				...restart().slice(0, -1),
+				{ ...goesOn, id: 'again', seq: goesOn.seq + 100 },
+				...retry(),
+			]);
+			expect(users(s)).toEqual(['go', 'next']);
+			expect(texts(s)).toEqual(['Before the tools.', 'Partial answer', 'Full answer']);
+			expect(cards(s).map((m) => (m.systemData as { superseded: unknown }).superseded)).toEqual([{ text: 'Cut o', tools: [] }]);
+		});
 	});
 
 	describe('attempt discarded by a safety check', () => {

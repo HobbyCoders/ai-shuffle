@@ -1049,8 +1049,10 @@ function reduceInternal(state, event, observe) {
   switch (event.type) {
     // ── Turn lifecycle ──────────────────────────────────────────────
     case "turn.started": {
-      const crashRetry = !!turnId && state.liveTurnId === turnId && !state.parked;
+      const startedAgain = !!turnId && state.liveTurnId === turnId && !state.parked;
+      const crashRetry = startedAgain && !event.continued;
       if (crashRetry) state = closeCrashedRun(state, event, seq, createdAt);
+      else if (startedAgain) state = closeOpen(state);
       const arming = (d) => !!d?.exhausted && !d.recovered && !d.superseded && !d.resuming;
       let messages = state.messages;
       let mayHaveLiveRetry = state.mayHaveLiveRetry;
@@ -2492,7 +2494,7 @@ function materializeProjection(body, records, epoch, runtime) {
 }
 
 // scripts/transcript-reducer-node.ts
-var REDUCER_FINGERPRINT = "8e9adfd4f62c229898e60c1de5010a6eddc3c68fc7f8ccb61403ab15432feeb5";
+var REDUCER_FINGERPRINT = "06d3009dacbb1252c38c89ce8d25271b446bd8fcb722cb055aac5c9bb6ed7386";
 var RPC_VERSION = 1;
 var MAX_PACKET_BYTES = 24 * 1024 * 1024;
 function dispatch(method, params) {

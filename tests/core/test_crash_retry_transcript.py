@@ -167,6 +167,23 @@ async def test_a_wake_after_a_park_the_log_missed_is_no_retry(turn: dict, ran_be
     assert kept == "Report.The answer."
 
 
+@pytest.mark.parametrize("extra", [{"voice_delegation": True}, {"requeued_from_turn_id": "swallowed"}], ids=["voice", "requeued_steer"])
+async def test_a_recorded_message_that_resumes_a_turn_whose_park_is_missing_is_no_retry(turn: dict, extra: dict) -> None:
+    run = runs_db.claim_run(SID, "first-runner", 60)
+    assert run is not None
+    turns_db.start_turn(turn["id"], run["id"], "first-runner")
+    _write(turn, ("turn.started", {}), ("message.user", {"content": PROMPT}), ("assistant.text_delta", {"text": "Report."}))
+    turns_db.park_turn(turn["id"], ["monitor"])  # The row parks; its event never reached the log.
+    assert runs_db.release_run(run["id"], run["fence_token"])
+    await _run_again(turns_db.enqueue_turn(
+        SID, "user", prompt="next", payload={"user_message_already_recorded": True, **extra}))
+    resumed = _events("turn.started")[-1]
+    assert (resumed["turn_id"], resumed["payload"]["continued"]) == (turn["id"], True)
+    assert _retry_notes() == []
+    kept = "".join(e["payload"].get("text", "") for e in surviving_events(session_events.get_events(SID)))
+    assert kept == "Report.The answer."
+
+
 @pytest.mark.parametrize("ended", ["turn.completed", "turn.parked", "turn.aborted"])
 async def test_a_run_that_ended_is_not_taken_back(turn: dict, ended: str) -> None:
     await _dead_run(turn, wrote=(("assistant.text_delta", {"text": "Said."}), (ended, {})))
