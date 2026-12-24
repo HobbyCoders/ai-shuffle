@@ -37,6 +37,7 @@
 		formSelect?: boolean;
 		catalogOverride?: PickerCatalog;
 		disabled?: boolean;
+		/** Names the trigger for screen readers, its value moving to the description. */
 		label?: string;
 		/**
 		 * When true, list only provider-curated models — suppress the native
@@ -80,6 +81,7 @@
 	const catalog = $derived(catalogOverride ?? buildModelPickerCatalog({ providerModelsOnly, providerScope, apiKeyOnly }));
 	const access = getSettingsAccess();
 	const row = getRowContext();
+	const named = $derived(formSelect || !!label);
 	const blocked = $derived(disabled || (formSelect && access.readOnly));
 	const pickerId = $props.id();
 	const selectionId = `${pickerId}-selection`;
@@ -278,14 +280,14 @@
 		aria-haspopup="listbox"
 		aria-expanded={open && !blocked}
 		disabled={blocked}
-		{...(formSelect ? controlAria(row, label) : {})}
-		aria-describedby={formSelect ? [selectionId, row?.hintId].filter(Boolean).join(' ') : undefined}
+		{...(named ? controlAria(row, label) : {})}
+		aria-describedby={named ? [selectionId, row?.hintId].filter(Boolean).join(' ') : undefined}
 		onclick={toggleOpen}
 	>
 		{#if currentGroup}
 			<span class="mpk-glyph"><ProviderGlyph kind={currentGroup.glyph} size={15} /></span>
 		{/if}
-		<span class="mpk-current" id={formSelect ? selectionId : undefined}>{currentLabel}</span>
+		<span class="mpk-current" id={named ? selectionId : undefined}>{currentLabel}</span>
 		<ChevronDown size={15} class="mpk-chev" />
 	</button>
 

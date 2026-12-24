@@ -47,7 +47,8 @@ _AGENT_SETTINGS_SCHEMA: Dict[str, Any] = {
         "additionalProperties": {"type": "string"},
         "description": (
             "Its model when run as a subagent, by caller provider "
-            "(__native__ Claude, __voice__ voice, else a provider id)."
+            "(__any__ every provider, __native__ Claude, __voice__ voice, "
+            "else a provider id)."
         ),
     },
     "enabled_plugins": {**_STRINGS, "description": "Plugins to load."},

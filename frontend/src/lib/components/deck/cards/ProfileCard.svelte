@@ -34,6 +34,7 @@
 	import {
 		getDefaultModel,
 		normalizeModel,
+		ANY_PROVIDER_KEY,
 		NATIVE_PROVIDER_KEY
 	} from '$lib/constants/models';
 	import { computerUse } from '$lib/stores/computerUse.svelte';
@@ -446,7 +447,7 @@
 
 		const providerModels = { ...((config as any).provider_models || {}) } as Record<string, string>;
 		const legacyProviderKey = config.provider || NATIVE_PROVIDER_KEY;
-		if (config.model && !providerModels[legacyProviderKey]) {
+		if (config.model && !providerModels[legacyProviderKey] && !providerModels[ANY_PROVIDER_KEY]) {
 			providerModels[legacyProviderKey] = normalizeModel(config.model) || config.model;
 		}
 
@@ -691,7 +692,10 @@
 			};
 			rememberSelection(data.id);
 		}
-		if (writtenSnapshot === formSnapshot()) lastPersisted = writtenSnapshot;
+		lastPersisted = writtenSnapshot;
+		// An edit undone while this save ran equals the old saved form, so the
+		// autosave effect let it pass: the server now holds the undone edit.
+		if (viewMode === 'form' && formSnapshot() !== writtenSnapshot && !saveTimer && !persistDirty) schedulePersist();
 	}
 
 	function schedulePersist() {
@@ -730,13 +734,15 @@
 		return inFlightPromise;
 	}
 
+	/**
+	 * Save everything pending before the form changes hands. Edits made while
+	 * that runs belong to the same agent, so repeat until nothing is left: a
+	 * timer that outlived this would save the next agent's form instead.
+	 */
 	async function flushPendingPersist() {
-		const hadTimer = !!saveTimer;
-		if (saveTimer) {
-			clearTimeout(saveTimer);
+		while (saveTimer || saveInFlight) {
+			if (saveTimer) clearTimeout(saveTimer);
 			saveTimer = null;
-		}
-		if (hadTimer || saveInFlight) {
 			await persistNow();
 		}
 	}
@@ -747,6 +753,9 @@
 		saveTimer = null;
 		persistDirty = false;
 		if (inFlightPromise) await inFlightPromise;
+		// The save that just finished may have queued a follow-up.
+		if (saveTimer) clearTimeout(saveTimer);
+		saveTimer = null;
 	}
 
 	$effect(() => {
@@ -889,7 +898,8 @@
 		// becomes the configured prompt (ruling A12).
 		const spContent =
 			agent.system_prompt_type === 'custom' ? agent.system_prompt_content || '' : agent.system_prompt_append || '';
-		const exported = agent.provider_models?.[NATIVE_PROVIDER_KEY] || normalizeModel(agent.model);
+		const single = agent.provider_models?.[ANY_PROVIDER_KEY];
+		const exported = agent.provider_models?.[NATIVE_PROVIDER_KEY] || (single ? '' : normalizeModel(agent.model));
 
 		profileForm = {
 			...emptyForm(),
@@ -901,7 +911,7 @@
 				...(agent.provider_models || {}),
 				...(exported
 					? { [NATIVE_PROVIDER_KEY]: exported }
-					: subagentDefault
+					: subagentDefault || single
 						? {}
 						: defaultModelBinding(getDefaultModel()))
 			},

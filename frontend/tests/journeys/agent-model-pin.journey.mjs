@@ -1,6 +1,7 @@
 // Journey: the Agents page's autosave, through the preview cookie a dev
 // instance is reached with (#989). Pin a model on an agent's Models tab, wait
-// for it to say Saved, reload, and read the saved pin back from the page.
+// for it to say Saved, reload, and read the saved pin back from the page. Once
+// for a pin on one provider, once for one model whichever provider calls.
 //
 // Only a throwaway instance's cookie may save an agent; on an installed worker
 // the same cookie stays read-only (tests/api/test_preview_project_management.py).
@@ -14,6 +15,10 @@ const PINNED_LABEL = 'Fake Ai Safe';
 
 function fakeProviderRow(page) {
 	return page.locator('.st-row').filter({ hasText: 'Fake AI (dev)' });
+}
+
+function singleModelRow(page) {
+	return page.locator('.st-row').filter({ hasText: 'For work other agents hand to this one.' });
 }
 
 async function agentOnDisk(page) {
@@ -97,6 +102,41 @@ await runJourney({
 				const shown = (await fakeProviderRow(page).locator('.mpk-trigger').innerText()).trim();
 				expect(shown === PINNED_LABEL, `the reopened agent shows the saved model: ${shown}`);
 				log(`Saved through the preview cookie and read back: ${value}`);
+			} finally {
+				await restoreAgent(page, seeded);
+			}
+		}
+	}, {
+		name: 'one-model-saves-and-reopens',
+		viewports: ['desktop', 'phone'],
+		throttles: ['fast'],
+		async setup({ page, status, variant }) {
+			await gotoApp(page, status);
+			seeded = await agentOnDisk(page);
+			await openAgentModels(page, variant);
+		},
+		async act({ page, mark }) {
+			try {
+				await mark('use one model for this agent');
+				await page.locator('[data-mode="single"]').click();
+				await singleModelRow(page).locator('.mpk-trigger').click();
+				await page.locator('.mpp-row-label').getByText(PINNED_LABEL, { exact: true }).click();
+				await page.getByRole('status').filter({ hasText: 'Saved' }).waitFor({ timeout: 15_000 });
+			} catch (error) {
+				await restoreAgent(page, seeded).catch(() => {});
+				throw error;
+			}
+		},
+		async verify({ page, variant, log }) {
+			try {
+				const models = (await agentOnDisk(page)).config.provider_models ?? {};
+				expect(Object.keys(models).join() === '__any__' && models.__any__.includes(PINNED), `one model for every caller was saved: ${JSON.stringify(models)}`);
+				await page.reload();
+				await reopenAgentModels(page, variant);
+				expect(await page.locator('[data-mode="single"]').getAttribute('aria-checked') === 'true', 'the reopened agent uses one model');
+				const shown = (await singleModelRow(page).locator('.mpk-trigger').innerText()).trim();
+				expect(shown === PINNED_LABEL, `the reopened agent shows the saved model: ${shown}`);
+				log(`One model saved and read back: ${models.__any__}`);
 			} finally {
 				await restoreAgent(page, seeded);
 			}

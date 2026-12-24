@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 
 from app.core.agent_provider_models import (
+    ANY_PROVIDER_KEY,
     NATIVE_PROVIDER_KEY,
     VOICE_PROVIDER_KEY,
     available_subagents,
@@ -43,6 +44,17 @@ def test_explicit_assignments_preserve_legacy_default():
         NATIVE_PROVIDER_KEY: "opus",
         "openai-row": "gpt-worker",
     }
+
+
+def test_one_model_for_every_provider_yields_to_a_provider_entry():
+    config = {
+        "model": "opus",  # legacy: retired by the entry that covers every provider
+        "provider_models": {ANY_PROVIDER_KEY: "haiku", "provider-1": "gpt-worker"},
+    }
+
+    assert model_for_provider(config, "provider-1") == "gpt-worker"
+    assert model_for_provider(config, "provider-2") == "haiku"
+    assert model_for_provider(config, None) == "haiku"
 
 
 def test_native_roster_applies_allowlist_and_excludes_self(mock_db):

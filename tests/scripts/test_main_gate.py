@@ -4,7 +4,11 @@ import http.client
 import importlib.util
 import io
 import json
+import os
+import re
+import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 import urllib.error
 
 import pytest
@@ -694,3 +698,141 @@ def test_only_a_run_of_every_backend_test_records_a_backend_pass():
     jobs = [job for job in listing() if job["name"] not in BACKEND_SHARDS]
     jobs.append({"id": 801, "name": BACKEND_SHARD_TEMPLATE, "status": "completed", "conclusion": "skipped"})
     assert "backend" not in gate.passes(PLAN, backend_choice(jobs, [], "none") + [SELF], planned())
+
+
+# --- Reading faster at the end, within GitHub's hourly limit -------------------------
+
+def left_running(count):
+    jobs = listing() + [SELF]
+    for job in [job for job in jobs if "UI journeys (" in job["name"] or "backend-shard" in job["name"]][:count]:
+        job.update(status="in_progress", conclusion=None)
+    return jobs
+
+
+def quota(monkeypatch, remaining, reset):
+    """GitHub said ``remaining`` requests are left and the limit resets in ``reset`` seconds."""
+    monkeypatch.setitem(gate.QUOTA, "remaining", remaining)
+    monkeypatch.setitem(gate.QUOTA, "reset", None if reset is None else 10_000 + reset)
+    monkeypatch.setattr(gate, "time", SimpleNamespace(time=lambda: 10_000))
+
+
+@pytest.mark.parametrize(("count", "remaining", "reset", "seconds"), [
+    (4, 1000, 60, gate.POLL_SECONDS), (3, 1000, 60, gate.LAST_POLL_SECONDS), (1, 1000, 3600, gate.LAST_POLL_SECONDS),
+    # Five gates at 20 s need 900 requests an hour, and one more each: kept until the limit resets.
+    (1, 905, 3600, gate.LAST_POLL_SECONDS), (1, 904, 3600, gate.POLL_SECONDS),
+    (1, 500, 3600, gate.POLL_SECONDS), (1, 500, 1800, gate.LAST_POLL_SECONDS),
+    (1, 0, 60, gate.POLL_SECONDS), (1, 5, -5, gate.LAST_POLL_SECONDS),
+    (1, None, 60, gate.POLL_SECONDS), (1, 1000, None, gate.POLL_SECONDS)])
+def test_the_last_jobs_are_read_more_often_while_requests_are_left(monkeypatch, count, remaining, reset, seconds):
+    quota(monkeypatch, remaining, reset)
+    run = Run(left_running(count), listing() + [SELF])
+    watch(run)
+    assert run.slept == [seconds, gate.CONFIRM_SECONDS]
+
+
+@pytest.mark.parametrize("gates", [1, 2, 3, 5])
+def test_gates_that_overlap_for_an_hour_never_use_up_the_limit(monkeypatch, gates):
+    jobs = gate.judged(PLAN, left_running(1))
+    now, remaining, due, fast = 0, 1000, [0] * gates, 0
+    while now < 3600:
+        for index in range(gates):
+            if due[index] <= now:
+                remaining -= 1
+                quota(monkeypatch, remaining, 3600 - now)
+                wait = gate.pause(PLAN, jobs)
+                fast += wait == gate.LAST_POLL_SECONDS
+                due[index] = now + wait
+        now += 1
+    assert remaining >= 0 and fast > 0
+    if gates == 1:
+        assert fast == 720, "one run alone always reads fast"
+
+
+def test_jobs_not_listed_yet_count_as_left(monkeypatch):
+    quota(monkeypatch, 1000, 60)
+    early = [job for job in listing() if job["name"] not in SHARDS[:4]]
+    assert gate.pause(PLAN, gate.judged(PLAN, early)) == gate.POLL_SECONDS
+    assert gate.pause(PLAN, []) == gate.POLL_SECONDS
+
+
+def test_the_limit_is_read_from_each_answer(monkeypatch):
+    quota(monkeypatch, None, None)
+
+    class Answer(io.BytesIO):
+        headers = {"X-RateLimit-Remaining": "742", "X-RateLimit-Reset": "1798152029"}
+
+    assert gate.request("GET", "/x", "t", urlopen=lambda call, timeout: Answer(b'{"a": 1}')) == {"a": 1}
+    assert gate.QUOTA == {"remaining": 742, "reset": 1798152029}
+    Answer.headers = {}
+    gate.request("GET", "/x", "t", urlopen=lambda call, timeout: Answer(b""))
+    assert gate.QUOTA == {"remaining": None, "reset": None}
+
+
+# --- Uploading the records in one step (scripts/ci/record_passes.cjs) ------------------
+
+UPLOADER = """
+const fs = require('fs');
+const own = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.startsWith('INPUT_')));
+fs.writeFileSync(`${process.env.SEEN}/${own.INPUT_NAME}`, JSON.stringify(own));
+// Leaves only once every upload has started: proves that they run together.
+const until = Date.now() + 20000;
+(function wait() {
+  if (fs.readdirSync(process.env.SEEN).length >= Number(process.env.EXPECT)) process.exit(own.INPUT_NAME === process.env.FAIL ? 1 : 0);
+  if (Date.now() > until) process.exit(3);
+  setTimeout(wait, 20);
+})();
+"""
+
+
+def record(tmp_path, expect, **env):
+    seen = tmp_path / "seen"
+    seen.mkdir()
+    (tmp_path / "uploader.js").write_text(UPLOADER)
+    code = ("const lost = []; require(process.argv[1])({ program: process.argv[2], "
+            "core: { info() {}, setFailed: (message) => lost.push(message) } })"
+            ".then(() => console.log(JSON.stringify(lost)))")
+    done = subprocess.run(["node", "-e", code, str(ROOT / "scripts/ci/record_passes.cjs"), str(tmp_path / "uploader.js")],
+                          env={"PATH": os.environ["PATH"], "SEEN": str(seen), "EXPECT": str(expect),
+                               "INPUT_GITHUB-TOKEN": "synthetic", **env},
+                          capture_output=True, text=True, timeout=60, check=True)
+    return {path.name: json.loads(path.read_text()) for path in seen.iterdir()}, json.loads(done.stdout)
+
+
+def test_every_record_is_uploaded_at_the_same_time_under_its_own_name(tmp_path):
+    outputs = {"backend": "true", "backend-needs": "{}", **{f"pass-{area}": name for area, name in RECORDS.items()}}
+    found, lost = record(tmp_path, len(RECORDS), VERDICT=json.dumps(outputs), BACKEND_RECEIPTS="success",
+                         WINDOWS_RECEIPTS="success")
+    assert set(found) == set(RECORDS.values()) and lost == []
+    for inputs in found.values():
+        assert inputs["INPUT_PATH"] == "pass.txt" and inputs["INPUT_RETENTION-DAYS"] == "7"
+        assert inputs["INPUT_OVERWRITE"] == "true" and "INPUT_GITHUB-TOKEN" not in inputs
+
+
+@pytest.mark.parametrize("outcome", ["failure", "skipped", ""])
+def test_backend_and_windows_are_not_recorded_without_their_receipts(tmp_path, outcome):
+    outputs = {f"pass-{area}": RECORDS[area] for area in ("backend", "windows", "fluid")}
+    found, _ = record(tmp_path, 1, VERDICT=json.dumps(outputs), BACKEND_RECEIPTS=outcome, WINDOWS_RECEIPTS=outcome)
+    assert set(found) == {RECORDS["fluid"]}
+
+
+def test_a_record_that_could_not_be_uploaded_is_named(tmp_path):
+    outputs = {f"pass-{area}": RECORDS[area] for area in ("desktop", "fluid")}
+    _, lost = record(tmp_path, 2, VERDICT=json.dumps(outputs), FAIL=RECORDS["fluid"])
+    assert len(lost) == 1 and RECORDS["fluid"] in lost[0] and RECORDS["desktop"] not in lost[0]
+
+
+def test_the_gate_job_records_in_one_step_that_can_never_fail_the_run():
+    steps = workflow("ci.yml")["jobs"]["ci"]["steps"]
+    names = [step.get("name") for step in steps]
+    uploader = steps[names.index("Get the artifact uploader")]
+    assert uploader["with"]["repository"] == "actions/upload-artifact" and uploader["continue-on-error"] == "true"
+    assert re.fullmatch("[0-9a-f]{40}", uploader["with"]["ref"]), "its program runs in this job: pinned to one commit"
+    # Fetched while the other jobs still run, not after them.
+    assert names.index("Get the artifact uploader") < names.index("Judge every job as it finishes")
+    step = steps[names.index("Record the areas that passed on these files")]
+    assert step["continue-on-error"] == "true" and "record_passes.cjs" in step["with"]["script"]
+    assert step["env"] == {"VERDICT": "${{ toJSON(steps.verdict.outputs) }}",
+                           "BACKEND_RECEIPTS": "${{ steps.backend-receipts.outcome }}",
+                           "WINDOWS_RECEIPTS": "${{ steps.windows-receipts.outcome }}"}
+    receipts = {step["id"]: step["name"] for step in steps if step.get("id", "").endswith("-receipts")}
+    assert receipts == {f"{area}-receipts": name for area, name in ci_plan.RECEIPT_STEPS.items()}

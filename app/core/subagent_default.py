@@ -4,7 +4,8 @@ Every agent the lead dispatches runs on, in order (#1827, #1830):
 
 1. a model named for this task, used only when the user asked for it (see
    ``app.core.model_override``);
-2. the agent's pinned model for the caller's provider (``provider_models``);
+2. the agent's pinned model (``provider_models``): the one for the caller's
+   provider, else its one model for every provider (``__any__``);
 3. this global default;
 4. the owner's answer in their chat (``ask_in_chat``), saved as this default;
    with no owner to ask, or no answer, the start is refused and the owner is
