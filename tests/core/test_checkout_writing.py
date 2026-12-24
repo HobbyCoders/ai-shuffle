@@ -220,3 +220,17 @@ async def test_run_on_uses_the_given_pool_and_passes_on_a_cancel():
         with pytest.raises(asyncio.CancelledError):
             await task
     assert seen == [("own-pool_0", False)]
+
+
+def test_using_an_existing_checkout_takes_few_git_calls(project, base_checkout, monkeypatch):
+    """Each one costs about 25 ms on Windows, on every turn start."""
+    path = _create(project, "fix/reused")
+    real, calls = git_service._run_git, []
+
+    def run(cwd, args, *rest, **kwargs):
+        calls.append(args)
+        return real(cwd, args, *rest, **kwargs)
+
+    monkeypatch.setattr(git_service, "_run_git", run)
+    assert checkout_manager.ensure_checkout(project, branch="fix/reused", runner_id=RUNNER) == path
+    assert len(calls) <= 4, calls

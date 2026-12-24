@@ -337,6 +337,10 @@ def switch_detached_checkout_to_branch(path: str, branch: str) -> Optional[str]:
 def _require_branch_binding(path: str, branch: str) -> None:
     """Refuse stale/adopted branch paths without switching HEAD or rewriting rows."""
     _require_checkout_root(path)
+    _require_head(path, branch)
+
+
+def _require_head(path: str, branch: str) -> None:
     actual = git_service.get_current_branch(path)
     if actual != branch:
         raise WorktreeError(
@@ -376,7 +380,8 @@ def _accept_branch_checkout(
             raise
         if reattach and git_service.get_current_branch(path) != branch:
             _reattach_detached_checkout(path, branch)
-        _require_branch_binding(path, branch)
+        # Its root was checked above, under this lock.
+        _require_head(path, branch)
         # Preserve legacy relative-row semantics; never create a second row.
         registered = stored if same else path
         if os.path.isabs(registered) and (not same or row.get("status") != "active"):

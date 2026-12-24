@@ -701,8 +701,12 @@ class GitWorktreeMixin:
         result = self._run_git(main_dir, ["rev-parse", "--git-common-dir"], timeout=10)
         if result.returncode or not (result.stdout or "").strip():
             raise WorktreeAddError(f"Cannot locate materialization metadata for {path!r}")
+        return self._materializing_marker(Path(main_dir) / result.stdout.strip(), path)
+
+    @staticmethod
+    def _materializing_marker(common: Path, path: str) -> Path:
         key = hashlib.sha256(os.path.normcase(os.path.realpath(path)).encode()).hexdigest()
-        return Path(main_dir) / result.stdout.strip() / "ai-shuffle-materializing" / key
+        return common / "ai-shuffle-materializing" / key
 
     def require_complete_worktree(self, path: str, *, force: bool = False) -> None:
         """Validate fresh/unfinished materializations, never ordinary user edits.
@@ -719,11 +723,14 @@ class GitWorktreeMixin:
             self._require_complete_worktree_locked(path, force=force)
 
     def _require_complete_worktree_locked(self, path: str, *, force: bool) -> None:
-        pending = self._worktree_materializing_marker(path, path)
-        result = self._run_git(path, ["rev-parse", "--git-path", WORKTREE_ADD_FAILED_MARKER], timeout=10)
-        if result.returncode or not (result.stdout or "").strip():
+        # One call for both: every turn start in a checkout asks this.
+        result = self._run_git(path, ["rev-parse", "--git-common-dir", "--git-path", WORKTREE_ADD_FAILED_MARKER],
+                               timeout=10)
+        located = (result.stdout or "").splitlines()
+        if result.returncode or len(located) != 2 or not all(located):
             raise WorktreeAddError(f"Cannot locate checkout failure metadata for {path!r}")
-        failed = Path(path) / result.stdout.strip()
+        common, failed = (Path(path) / line for line in located)
+        pending = self._materializing_marker(common, path)
         if not force and not pending.exists() and not failed.exists():
             return
         if not self._checkout_is_complete(path):
