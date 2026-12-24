@@ -17,6 +17,14 @@ class BackgroundWindow {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     static extern int GetWindowText(IntPtr h, System.Text.StringBuilder value, int size);
 
+    sealed class Shortcuts : F.IMessageFilter {
+        public F.Form Owner;
+        public bool PreFilterMessage(ref F.Message msg) {
+            if (msg.Msg!=0x100 || msg.WParam.ToInt32()!=(int)F.Keys.F8) return false;
+            F.MessageBox.Show(Owner,"Answer","Question"); outcome=":answered";
+            return true;
+        }
+    }
     static string outcome="";
     static string Report(bool check, string text, double scroll) {
         return "QuietTest:" + (check ? "Y" : "N") + ":" + text + ":" + (scroll > 0 ? "Y" : "N") + outcome;
@@ -93,12 +101,10 @@ class BackgroundWindow {
             surface.MouseDown += (s,ev) => start=ev.X;
             surface.MouseUp += (s,ev) => { if(start>=0 && ev.X-start>25) outcome=":dragged"; };
             form.Controls.Add(surface);
-            form.KeyPreview=true;
-            form.KeyDown += (s,ev) => {
-                if (ev.KeyCode==F.Keys.F8) {
-                    F.MessageBox.Show(form,"Answer","Question"); outcome=":answered";
-                }
-            };
+            F.Application.AddMessageFilter(new Shortcuts { Owner=form });
+            var wheel=new F.Panel { Left=310,Top=210,Width=100,Height=70 };
+            wheel.MouseWheel += (s,ev) => { if(ev.Delta<0) outcome=":wheeled"; };
+            form.Controls.Add(wheel);
         }
         tick.Start(); F.Application.Run(form);
     }

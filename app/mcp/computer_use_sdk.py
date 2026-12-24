@@ -1773,7 +1773,8 @@ def create_computer_use_server(
             out.append(" ".join(fields))
         return {"success": True, "window_id": win.id, "screenshot_id": shot,
                 "elements": out, "truncated": _TRUNCATED.get(truncated or "", False),
-                "note": _UI_TREE_NOTE,
+                "note": ("A dialog or popup opened. " if win.owner else "") + _UI_TREE_NOTE,
+                **({"dialog": True, "owner_id": win.owner} if win.owner else {}),
                 **({"possibly_stale": True, "hint": "Take a screenshot once the window is visible."}
                    if background() and window_capture.possibly_stale(win) else {})}
 
@@ -2054,6 +2055,7 @@ def create_computer_use_server(
                 last_image = None
                 mgr._map.clear()
                 pinned["window"] = None
+                pending_focus.clear()
             inputs.token = token
             inputs.check()
             others = set(activity.active_sessions()) - {session_id or "_global"}
@@ -2186,6 +2188,9 @@ def create_computer_use_server(
             _check_saved("screenshot", params)
             check()
             win = _capturable_window(pin["id"]) if pin else None
+            if background() and win and (popup := windows.popup_for(win, mgr.list_displays())):
+                _check_saved("screenshot", {"window_id": popup.id})
+                win = _capturable_window(popup.id)
             if win and win.display != mgr.selected_index:
                 mgr.select_display(win.display)
             changed, settled = mgr.wait_for_view(win, check, inputs.sleep, before)

@@ -212,6 +212,74 @@ async def test_optional_deny_uses_real_click(monkeypatch, desktop, deny):
     assert result["route"] == "borrowed" and desktop.mouse.press.call_count == 1, result
 
 
+async def test_delayed_repaint_not_a_40ms_snapshot(desktop):
+    d = desktop
+    await call(d, "screenshot", window_id=101)
+    d.native.frames = [(0, 0, 0)] * 5
+    result = await call(d, "left_click", coordinate=[25, 20], view=False)
+    assert result["confirmed"] and result["settled"] and not d.native.frames, result
+    d.mouse.press.assert_called_once()
+
+
+async def test_no_keys_in_old_editor_after_pattern_click(desktop):
+    d = desktop
+    tree = await call(d, "ui_tree", window_id=101)
+    result = await call(d, "click_element", element_id=tree["elements"][2].split()[0], view=False)
+    assert result["route"] == "uia"
+    d.uia.focused_id = lambda: (1, 1)
+    result = await call(d, "key", text="a", view=False)
+    assert result["code"] == "TARGET_CHANGED" and not d.keyboard.press.called
+    assert d.windows[1].foreground
+
+
+@pytest.mark.parametrize("visible,overlap", [(False,True), (False,False), (True,True)])
+def test_match_hit_path(desktop, visible, overlap):
+    d = desktop
+    d.uia.window_hit = 101 if visible else 202
+    def node(n):
+        return SimpleNamespace(GetCachedPropertyValue=lambda _: (0,0,24,24),
+                               GetCurrentPropertyValue=lambda _: (n,))
+    prompt, delete = node(1), node(2)
+    nodes = SimpleNamespace(Length=2, GetElement=lambda i: (prompt,delete)[i])
+    root_node = SimpleNamespace(FindAllBuildCache=lambda *args: nodes)
+    walker = SimpleNamespace(GetParentElement=lambda n: prompt if not overlap and n is delete else None)
+    auto = SimpleNamespace(ElementFromHandle=lambda _: root_node, RawViewWalker=walker,
+                           CreateTrueCondition=lambda: None, ElementFromPoint=lambda _: prompt)
+    provider = SimpleNamespace(auto=auto, cache=None, UIA=SimpleNamespace(tagPOINT=lambda x,y: (x,y)),
+        _element=lambda n, cached: uia.Element(n.GetCurrentPropertyValue(30000), "Button", "Control"))
+    backend = SimpleNamespace(call=lambda fn, check: fn(provider))
+    found = bg.hit(backend, 101, (3,3), lambda: None)
+    if visible:
+        assert found.runtime_id == (1,)
+    elif overlap:
+        assert found is None
+    else:
+        assert found.runtime_id == (2,)
+
+
+@pytest.mark.parametrize("recycled", [False, True])
+def test_stop_drag_always_releases_same_owner(monkeypatch, desktop, recycled):
+    from app.mcp.computer_use import windows
+    posted = []
+    owners = {55: 1, 101: 1}
+    user = SimpleNamespace(PostMessageW=lambda hwnd, m, wp, lp: posted.append(m) or True,
+                           GetAncestor=lambda child, mode: 101)
+    monkeypatch.setattr(windows, "_api", lambda: (None,None,user))
+    monkeypatch.setattr(windows, "owner_pid", owners.get)
+    monkeypatch.setattr(windows, "class_name", lambda h: "Canvas")
+    monkeypatch.setattr(bg, "child_at", lambda h,p: 55)
+    monkeypatch.setattr(bg, "client", lambda h,p: SimpleNamespace(x=p[0],y=p[1]))
+    def interrupt(seconds):
+        if recycled:
+            owners[55] = 2
+        raise safety.abort.Aborted()
+    inputs = safety.SafeInput("test", desktop.mouse, desktop.keyboard)
+    inputs.sleep = interrupt
+    with pytest.raises(ActionError if recycled else safety.abort.Aborted):
+        bg.message(desktop.windows[0], "Frame", "left_click_drag", {}, (1,1), (4,4), inputs, lambda: None)
+    assert posted == ([0x201] if recycled else [0x201,0x202])
+
+
 def test_guidance(monkeypatch, desktop):
     from app.mcp import computer_use_sdk as sdk
     monkeypatch.setattr(sdk, "_windows_tools_supported", lambda: True)

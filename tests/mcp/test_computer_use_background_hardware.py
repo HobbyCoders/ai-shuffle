@@ -36,6 +36,37 @@ def fixture(tmp_path_factory):
     return exe
 
 
+def test_hook_cost_and_escape(monkeypatch, capsys):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from app.mcp.computer_use import safety
+
+    event = SimpleNamespace(flags=0, pt=SimpleNamespace(x=42, y=43))
+    count = 100000
+    start = time.perf_counter_ns()
+    for _ in range(count):
+        safety._mouse_filter(0x200, event)
+    with capsys.disabled():
+        print("BACKGROUND evidence mouse callback ns/event", (time.perf_counter_ns()-start)//count)
+    # No physical input on hosted runners. Simulate delivery at the hook
+    # callback, not by manufacturing key state in another application.
+    assert safety.ensure_started()
+    stop = Mock()
+    monkeypatch.setattr(safety.abort, "stop_active", stop)
+    for sid in ("one", "two"):
+        assert safety.start_idle_watch(sid)
+    safety.stop_idle_watch("one")
+    try:
+        assert safety.hooks_ready()
+        safety._win32_event_filter(0x100, SimpleNamespace(flags=0, vkCode=27))
+        stop.assert_called_once()
+    finally:
+        safety.stop_idle_watch("two")
+    assert not safety.hooks_ready() and safety.escape_available()
+    safety._win32_event_filter(0x100, SimpleNamespace(flags=0, vkCode=27))
+    assert stop.call_count == 2
+
+
 def test_layers(capsys):
     # windows-suite uploads only its log. Encode our synthetic layer pixels,
     # never a screenshot of other windows, in that private test artifact.
@@ -291,10 +322,30 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
         wait(lambda: ":typed:Y" in win32gui.GetWindowText(win.id))
         restored()
         if kind in ("win32", "forms"):
-            posted = await run("type", text="Z", view=False)
-            assert posted["route"] == "message", posted
+            # The inactive thread can report no keyboard focus. Never guess
+            # which edit to send a WM_CHAR to; require covered typing to work.
+            await run("type", text="Z", view=False)
             wait(lambda: ":typedZ:Y" in win32gui.GetWindowText(win.id))
             restored()
+            # With an actual focused Edit, prove WM_CHAR delivery and verify
+            # it does not move focus. Bare native children lose focus on
+            # deactivation, so reacquire it explicitly for this case.
+            assert windows.foreground(win.id)
+            await run("click_element", element_id=control("Edit"), route="mouse", view=False)
+            await run("key", text="End", view=False)
+            posted = await run("type", text="Q", view=False)
+            assert posted["route"] == "message", posted
+            wait(lambda: ":typedZQ:Y" in win32gui.GetWindowText(win.id))
+            assert windows.foreground_window() == win.id and mouse.position == pointer
+            assert windows.foreground(front.id)
+            changes.clear()
+            # The bare panel has no UIA ScrollPattern. The wheel must reach
+            # the panel behind the cover, with zero intervening foreground.
+            wheel = await run("scroll", coordinate=client(352,236), view=False)
+            assert wheel["route"] == "message", wheel
+            wait(lambda: ":wheeled" in win32gui.GetWindowText(win.id))
+            restored()
+            assert not changes
         with capsys.disabled():
             print("BACKGROUND evidence", kind, "shortcut and typing")
         # F8 opens a modal native dialog in desktop apps and a page dialog
@@ -325,6 +376,21 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
         restored()
         with capsys.disabled():
             print("BACKGROUND evidence", kind, "right click and menu pick")
+        # Injected input from a second process is ignored by design. Simulate
+        # physical movement in the hook while the real runner button is held.
+        from types import SimpleNamespace
+        def takeover():
+            wait(lambda: ctypes.windll.user32.GetAsyncKeyState(1) & 0x8000)
+            safety._mouse_filter(0x200, SimpleNamespace(flags=0, pt=SimpleNamespace(x=7, y=9)))
+        interrupter = threading.Thread(target=takeover)
+        interrupter.start()
+        response = await tools["left_click_drag"]({"start_coordinate":client(327,135),
+            "coordinate":client(384,135), "duration":1., "view":False})
+        interrupter.join(5)
+        assert json.loads(response["content"][0]["text"])["code"] == "USER_INTERRUPTED", response
+        assert not (ctypes.windll.user32.GetAsyncKeyState(1) & 0x8000)
+        assert mouse.position != pointer and windows.foreground_window() == front.id
+        assert win32gui.GetWindowText(front.id) == "QuietCover:input"
     finally:
         done.set()
         await tools["release_control"]({})
