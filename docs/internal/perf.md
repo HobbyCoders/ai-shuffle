@@ -135,8 +135,9 @@ Each start logs one content-free line, `perf.app_startup`, with
 `spawn_to_lifespan_ms` (interpreter start and importing `app.main`, Linux
 only), `lifespan_ms`, the module count, and one millisecond figure per startup
 phase (`init_core`, `boot_reconcile`, `workspace`, `prerequisites`, `services`
-and the others named in `app/main.py`'s lifespan). Read it from the instance
-log instead of adding timers. `python -m scripts.perf.profile_imports` gives
+and the others named in `app/main.py`'s lifespan). A second line,
+`perf.boot_reconcile`, splits that phase into its parts. Read both from the
+instance log instead of adding timers. `python -m scripts.perf.profile_imports` gives
 the module count of `import app.main`; compare it before and after a change
 (on Linux, 2026-12-19: 1232 modules, of which 432 `app.*` and 161 `fluid.*`;
 Windows loads a few more, such as `app.core.windows_conpty`).
