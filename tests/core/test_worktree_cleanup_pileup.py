@@ -330,6 +330,76 @@ def test_automatic_branch_grace(repository, monkeypatch):
     assert branches(dry_run=False, observations=observations)["deleted"] == 1
 
 
+def test_automatic_pass_asks_github_once_about_an_unchanged_kept_branch(repository, monkeypatch):
+    from app.core.github_service import github_service
+
+    repo, _ = repository
+    git(repo, "remote", "add", "origin", "https://github.com/example/disposable.git")
+    git(repo, "branch", "pr113", pushed_commit(repo, "refs/remotes/origin/feat/x"))
+    lookups, finished = [], []
+
+    def pulls(_repo, state="all", head=None, **_kw):
+        lookups.append(head)
+        return [pr for pr in finished if pr.head_branch == head]
+
+    monkeypatch.setattr(github_service, "list_pulls", pulls)
+    monkeypatch.setattr(github_service, "list_commit_pulls", lambda *a, **k: lookups.append("commit") or [])
+    clock = [1000.0]
+    monkeypatch.setattr(rc, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock[0]))
+    observations = {}
+
+    def look(**kwargs):
+        lookups.clear()
+        result = branches(dry_run=False, **kwargs)
+        return result["items"][0]["reason"], bool(lookups)
+
+    automatic = {"observations": observations}
+    kept = "pushed, but no merged or closed PR for it; integration not proven"
+    assert look(**automatic) == (kept, True)
+    assert look(**automatic) == (kept, False)
+    # The owner's own check always asks.
+    assert look() == (kept, True)
+    # Everything the verdict was based on counts: default tip, remote refs, branch tip, time.
+    edit_on_main(repo, "other.txt", "main moved\n")
+    assert look(**automatic) == (kept, True)
+    git(repo, "update-ref", "refs/remotes/origin/feat/y", "pr113")
+    assert look(**automatic) == (kept, True)
+    git(repo, "branch", "-f", "pr113", content_commit(repo, "more.txt", "a new commit\n"))
+    assert look(**automatic) == ("unmerged and not pushed; integration not proven", True)
+    assert look(**automatic)[1] is False
+    clock[0] += rc.KEPT_BRANCH_SECONDS + 1
+    assert look(**automatic)[1] is True
+    # A chat using the branch is still seen at once, without GitHub.
+    monkeypatch.setattr(rc, "_project_sessions", lambda source: [{"id": "s", "branch": "pr113", "is_active": True}])
+    reason, asked = look(**automatic)
+    assert "integration" not in reason and asked is False
+    monkeypatch.setattr(rc, "_project_sessions", lambda source: [])
+    # Expired again: the finished PR is found, and the delete asks afresh.
+    tip = git(repo, "rev-parse", "pr113")
+    git(repo, "update-ref", "refs/remotes/origin/feat/x", tip)
+    finished.append(SimpleNamespace(number=113, state="CLOSED", head_branch="feat/x", head_sha=tip))
+    assert "grace" in look(**automatic)[0]
+    assert look(**automatic)[1] is True  # a delete verdict is never remembered
+    finished.clear()
+    assert look(**automatic) == (kept, True)
+    git(repo, "branch", "-D", "pr113")
+    assert branches(dry_run=False, **automatic)["items"] == []
+    assert not [k for k in rc._kept_branches if k[0] == str(repo)]
+
+
+def test_an_automatic_lookup_that_fails_is_not_remembered(repository, monkeypatch):
+    from app.core.github_service import github_service
+
+    repo, _ = repository
+    git(repo, "remote", "add", "origin", "https://github.com/example/disposable.git")
+    git(repo, "branch", "chore/task-wip", content_commit(repo, "wip.txt"))
+    down = Mock(side_effect=RuntimeError("gh is offline"))
+    monkeypatch.setattr(github_service, "list_pulls", down)
+    for _ in range(2):
+        assert branches(dry_run=False, observations={})["items"][0]["error"] is True
+    assert down.call_count == 2
+
+
 # --- 8. Abandoned worker scratch: archive, never delete --------------------------
 
 

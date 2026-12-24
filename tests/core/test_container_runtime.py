@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -338,6 +339,63 @@ def test_busy_but_live_app_is_never_restarted_and_a_frozen_one_is():
     assert runtime.FREEZE_CAPTURE_AT < runtime.LIVE_PROBE_FAILURES
 
 
+TEST_PROBE = "AI_SHUFFLE_TEST_ONLY_READY_PROBE_SECONDS"
+
+
+def _probe_limits():
+    return (runtime.READY_PROBE_INTERVAL, runtime.READY_PROBE_FAILURES, runtime.READY_PROBE_STARTUP_FAILURES,
+            runtime.LIVE_PROBE_FAILURES)
+
+
+@pytest.fixture
+def probe_limits(monkeypatch):
+    for name in ("READY_PROBE_INTERVAL", "READY_PROBE_FAILURES", "READY_PROBE_STARTUP_FAILURES", "LIVE_PROBE_FAILURES"):
+        monkeypatch.setattr(runtime, name, getattr(runtime, name))  # put back after the test
+    monkeypatch.delenv(TEST_PROBE, raising=False)
+
+
+def test_a_normal_install_probes_every_30s(probe_limits, capsys):
+    runtime.apply_test_probe_interval()
+    assert _probe_limits() == (30.0, 4, 30, 10)
+    assert capsys.readouterr().err == ""
+    # Nothing that builds, starts or documents an install names the setting.
+    root = Path(__file__).resolve().parents[2]
+
+    def users(text, *paths):
+        return set(subprocess.run(["git", "grep", "-l", "-e", text, "--", *paths], cwd=root, capture_output=True,
+                                  text=True, check=True).stdout.split())
+
+    assert users(TEST_PROBE) <= {"docker/container_runtime.py", "scripts/ci/env_allowlist.json",
+                                 "scripts/verify_container_postgres.py", "tests/core/test_container_runtime.py"}
+    # Only the pull request's updater lane asks for it; release images are checked with the real timing.
+    flag = "--test-only-probe-interval"
+    assert users(flag, ".github", "scripts", "Makefile") == {".github/workflows/container-postgres.yml",
+                                                              "scripts/verify_container_postgres.py"}
+    workflow = (root / ".github/workflows/container-postgres.yml").read_text()
+    assert workflow.count(flag) == 1 and "${{ matrix.lane == 'updater' && '--test-only-probe-interval 2' || '' }}" in workflow
+
+
+@pytest.mark.parametrize("seconds", ["1", "2", "7", "29"])
+def test_the_test_only_interval_keeps_every_limit_as_long(probe_limits, monkeypatch, capsys, seconds):
+    before = [count * 30 for count in _probe_limits()[1:]]
+    monkeypatch.setenv(TEST_PROBE, seconds)
+    runtime.apply_test_probe_interval()
+    interval, *counts = _probe_limits()
+    assert interval == float(seconds)
+    assert all(limit <= count * interval < limit + interval for limit, count in zip(before, counts))
+    assert f"WARNING: {TEST_PROBE} is set" in capsys.readouterr().err
+    monitor = runtime.ReadinessMonitor("http://127.0.0.1:1/health/ready")
+    assert (monitor.limit, monitor.startup_limit, monitor.live_limit) == tuple(counts)
+
+
+@pytest.mark.parametrize("value", ["", "soon", "nan", "-1", "0", "0.5", "30", "900", "inf"])
+def test_an_invalid_test_only_interval_changes_nothing(probe_limits, monkeypatch, capsys, value):
+    monkeypatch.setenv(TEST_PROBE, value)
+    runtime.apply_test_probe_interval()
+    assert _probe_limits() == (30.0, 4, 30, 10)
+    assert "WARNING: ignoring" in capsys.readouterr().err
+
+
 def test_probe_live_distinguishes_missing_endpoint_from_failure():
     import http.server
 
@@ -523,6 +581,23 @@ def test_run_probes_the_application_port(settings_factory, monkeypatch):
     runtime.STOP.clear()
     assert runtime.run(cfg, "run") == 0
     assert seen["url"] == "http://127.0.0.1:18080/health/ready"
+
+
+def test_run_applies_the_test_only_interval_before_it_supervises(settings_factory, monkeypatch, probe_limits):
+    db = runtime.Database(settings_factory())
+    for name in ("open", "close", "publish_descriptor"):
+        monkeypatch.setattr(db, name, Mock())
+    monkeypatch.setattr(runtime, "Database", lambda settings: db)
+    monkeypatch.setattr(runtime.subprocess, "Popen", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(runtime, "shutdown", Mock())
+    monkeypatch.setenv("START_CHROME", "0")
+    monkeypatch.setenv(TEST_PROBE, "2")
+    seen = []
+    monkeypatch.setattr(runtime, "watch", lambda app, db, chrome, monitor, *args, **kwargs: seen.append(
+        (runtime.READY_PROBE_INTERVAL, monitor.startup_limit, monitor.live_limit)) or 0)
+    runtime.STOP.clear()
+    assert runtime.run(db.settings, "run") == 0
+    assert seen == [(2.0, 450, 150)], "15 minutes to start and 5 minutes of failed liveness, as without it"
 
 
 def test_backend_refuses_legacy_sqlite_before_creating_directories_or_connecting(tmp_path, monkeypatch):

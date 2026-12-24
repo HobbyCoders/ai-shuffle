@@ -64,6 +64,15 @@ CALLER_GATED = {
 }
 PASSED = ("success", "skipped")
 POLL_SECONDS = 20
+# Once this few jobs are left the run is about to end: read more often, so the
+# pull request does not wait up to POLL_SECONDS after its last job.
+LAST_JOBS = 3
+LAST_POLL_SECONDS = 5
+# Every run's token shares one hourly request limit per repository (1,000).
+# The short interval is used only while the requests left would let this many
+# gates read every POLL_SECONDS until the limit resets. Below that line all of
+# them slow down, which is what the rest of the hour was kept for.
+SHARING_GATES = 5
 CONFIRM_SECONDS = 5
 # Every listed job finished yet an expected one never appeared: fail, naming it.
 STALL_SECONDS = 300
@@ -81,6 +90,11 @@ UNREADABLE = (urllib.error.URLError, http.client.HTTPException, TimeoutError, Va
 EXPRESSION = re.compile(r"\$\{\{.*?\}\}")
 
 
+# What GitHub's last answer said of the hourly limit: the requests left and when
+# it resets (seconds since the epoch). None until an answer says.
+QUOTA = {"remaining": None, "reset": None}
+
+
 def request(method, path, token, urlopen=urllib.request.urlopen):
     call = urllib.request.Request(API + path, method=method, headers={
         "Authorization": f"Bearer {token}",
@@ -89,6 +103,9 @@ def request(method, path, token, urlopen=urllib.request.urlopen):
     })
     with urlopen(call, timeout=30) as response:
         body = response.read()
+        for key, name in (("remaining", "X-RateLimit-Remaining"), ("reset", "X-RateLimit-Reset")):
+            value = response.headers.get(name) or ""
+            QUOTA[key] = int(value) if value.isdigit() else None
     return json.loads(body) if body else {}
 
 
@@ -578,6 +595,18 @@ def settle(plan, repository, run, attempt, token, call, sleep, clock, out):
     return False
 
 
+def pause(plan, jobs):
+    """Seconds until the next read: short once the run is about to end and requests are left."""
+    left = sum(job.get("status") != "completed" for job in jobs)
+    if left > LAST_JOBS or left + len(missing(plan, jobs)) > LAST_JOBS:
+        return POLL_SECONDS
+    if None in QUOTA.values():
+        return POLL_SECONDS
+    # One more read each: those already under way when the line is reached.
+    kept = SHARING_GATES * (max(0, QUOTA["reset"] - time.time()) / POLL_SECONDS + 1)
+    return LAST_POLL_SECONDS if QUOTA["remaining"] >= kept else POLL_SECONDS
+
+
 def watch(plan, repository, run, attempt, token, call=request, sleep=time.sleep, clock=time.monotonic,
           out=sys.stdout, summary_path=None, stop_early=True, seen=None):
     """Poll until the run is decided. Return the judged jobs, or raise SystemExit(1).
@@ -634,7 +663,7 @@ def watch(plan, repository, run, attempt, token, call=request, sleep=time.sleep,
         else:
             stalled_since = None
         confirming = None
-        sleep(POLL_SECONDS)
+        sleep(pause(plan, jobs))
 
 
 def write_outputs(environ, values):
