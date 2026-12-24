@@ -201,6 +201,11 @@ def relay_config(config):
     }
 
 
+def uses_native_browser_proxy(config) -> bool:
+    """Whether ``register_native_browser_proxy`` would take this server."""
+    return _managed(config) is not None
+
+
 def register_native_browser_proxy(registry, config) -> bool:
     """Return True only when the managed STDIO helper has been replaced."""
     managed = _managed(config)

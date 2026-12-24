@@ -592,6 +592,11 @@ async def build_tool_surface(*, refresh: bool = False) -> Dict[str, Any]:
     Group order is the editor's: harness, app, vault, ai, browser,
     computer_use, app_config, then MCP servers alphabetically.
     """
+    if refresh:
+        # The owner asked again: chats stop skipping servers that did not answer.
+        from app.core.provider.mcp_reachability import unreachable_servers
+
+        unreachable_servers.forget_all()
     errors: List[Dict[str, str]] = []
     groups: List[Dict[str, Any]] = []
 

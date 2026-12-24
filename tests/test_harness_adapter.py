@@ -3589,7 +3589,7 @@ async def test_build_registry_normalizes_before_connect_mcp(monkeypatch):
         calls.append((name, dict(config)))
         return []
 
-    monkeypatch.setattr(ha.ToolRegistry, "connect_mcp", fake_connect_mcp)
+    monkeypatch.setattr(ha.ToolRegistry, "open_mcp", fake_connect_mcp)
 
     servers = {
         "local": {"command": "node", "args": ["s.js"]},
@@ -3740,7 +3740,7 @@ async def test_delegated_leg_never_connects_external_mcp(monkeypatch):
         calls.append(name)
         return []
 
-    monkeypatch.setattr(ha.ToolRegistry, "connect_mcp", fake_connect_mcp)
+    monkeypatch.setattr(ha.ToolRegistry, "open_mcp", fake_connect_mcp)
 
     servers = {
         "local": {"command": "node", "args": ["s.js"]},

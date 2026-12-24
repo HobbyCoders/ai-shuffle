@@ -24,6 +24,7 @@ from fastapi import HTTPException
 
 from app.core.fs_utils import retry_sharing_violation
 from app.core.platform import is_docker_mode, get_claude_credentials_dir
+from app.core.provider.mcp_reachability import unreachable_servers
 
 logger = logging.getLogger(__name__)
 
@@ -324,6 +325,9 @@ class McpService:
                 json.dump(data, f, indent=2)
             # Windows refuses the rename while a reader has the file open.
             retry_sharing_violation(lambda: temp_path.replace(path))
+            # The owner changed a server: try every one again, even one that
+            # did not answer a moment ago.
+            unreachable_servers.forget_all()
             return True
         except IOError as e:
             logger.error(f"Error writing {path}: {e}")

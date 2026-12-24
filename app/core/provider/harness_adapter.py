@@ -124,6 +124,7 @@ from app.core.session_modes import (
 # from here — but a session replayed through this adapter must be decodable,
 # and only this import teaches the codec that class.
 from app.core.provider import legacy_events as _legacy_events  # noqa: F401
+from app.core.provider.mcp_reachability import server_key, unreachable_reason, unreachable_servers
 from app.core.provider.types import (
     PermissionRequestEvent,
     ProviderEvent,
@@ -546,6 +547,8 @@ class HarnessAdapter:
         # (fluid denies those after ``permission_timeout``).
         self._can_use_tool: Optional[Any] = None
         self._perm_bridge_tasks: set = set()
+        # One per MCP server that did not answer (_connect_when_back).
+        self._mcp_retry_tasks: set = set()
         # httpx client injected into the native provider client purely to
         # capture upstream usage/quota headers (see _usage_capture_http_client).
         # The fluid client does not own it, so disconnect() closes it.
@@ -1767,6 +1770,10 @@ class HarnessAdapter:
             for task in list(self._perm_bridge_tasks):
                 task.cancel()
             self._perm_bridge_tasks.clear()
+            # Before the registry closes, or a retry could connect after it.
+            retries = self._stop_mcp_retries()
+            if retries:
+                await asyncio.gather(*retries, return_exceptions=True)
             if self._registry is not None:
                 try:
                     await self._registry.aclose()
@@ -1805,6 +1812,7 @@ class HarnessAdapter:
 
     async def release_dead_transport(self) -> None:
         """Free the delegated engine's CLI and bridge; a native one holds neither."""
+        self._stop_mcp_retries()
         release = getattr(self._engine, "release_abandoned", None)
         if release is not None:
             await release()
@@ -6956,35 +6964,12 @@ class HarnessAdapter:
         # Antigravity with bridge deferral (``host_mcp``) is the exception: its
         # agent gets only the servers that did not connect here.
         if native or host_mcp:
-            from app.core.native_browser_proxy import register_native_browser_proxy
+            # Only the native leg keeps trying a server that did not answer: an
+            # Antigravity agent is handed that server and connects it itself.
+            await self._connect_external_mcp(registry, external_mcp, options, keep_trying=native)
 
-            for name, config in external_mcp.items():
-                # Native browser discovery needs metadata + RPC forwarding, not
-                # one proxy process per agent. Delegated legs get a small one
-                # (_agent_mcp_servers); source-only installs fall back to STDIO.
-                if name == "browser" and register_native_browser_proxy(registry, config):
-                    self._host_mcp_servers.add(name)
-                    continue
-                # The app speaks the SDK's config dialect; fluid's MCP client
-                # speaks ``transport``. Normalize (never mutate — the delegated
-                # leg serializes the ORIGINAL map into its --mcp-config file).
-                normalized = _normalize_mcp_config_for_fluid(name, config)
-                if normalized is None:
-                    continue  # unsupported transport; already warned about
-                normalized = _with_session_cwd(normalized, options.cwd)
-                try:
-                    await registry.connect_mcp(name, normalized)
-                    self._host_mcp_servers.add(name)
-                except Exception as exc:  # best-effort; a bad MCP server must not fail connect
-                    logger.warning("[HarnessAdapter] connect_mcp(%s) failed: %r", name, exc)
-
-        permitted = _tool_predicate(options) if native else None
-        if permitted is not None and not permitted("ToolSearch") and not _expects_code_mode(options):
-            # MCP schemas start deferred, and this session has neither code mode
-            # nor ToolSearch to reach them: offer the ones its list names.
-            for spec in registry.deferred_tools():
-                if permitted(spec.name):
-                    registry.load_schema(spec.name)
+        if native:
+            _load_unsearchable_schemas(registry, options)
 
         if not builtins_registered and not recorded and not inproc_servers and not external_mcp:
             return None
@@ -7004,6 +6989,120 @@ class HarnessAdapter:
             # no longer asks before it.
             self._guard_assistant_dispatch(registry, options, native=native)
         return registry
+
+    async def _connect_external_mcp(
+        self, registry: ToolRegistry, servers: Dict[str, Any], options: SessionOptions,
+        *, keep_trying: bool,
+    ) -> None:
+        """Connect the external MCP servers side by side, then register each in
+        ``servers``' order, so tool order and collision names stay the same
+        whichever answers first. A server that fails costs only its own tools.
+        """
+        from app.core.native_browser_proxy import (
+            register_native_browser_proxy, uses_native_browser_proxy,
+        )
+
+        configs: Dict[str, Any] = {}
+        for name, config in servers.items():
+            # Native browser discovery needs metadata + RPC forwarding, not
+            # one proxy process per agent. Delegated legs get a small one
+            # (_agent_mcp_servers); source-only installs fall back to STDIO.
+            if name == "browser" and uses_native_browser_proxy(config):
+                continue
+            # The app speaks the SDK's config dialect; fluid's MCP client
+            # speaks ``transport``. Normalize (never mutate — the delegated
+            # leg serializes the ORIGINAL map into its --mcp-config file).
+            normalized = _normalize_mcp_config_for_fluid(name, config)
+            if normalized is None:
+                continue  # unsupported transport; already warned about
+            configs[name] = _with_session_cwd(normalized, options.cwd)
+        # ``return_exceptions`` also makes a cancelled connect wait for every
+        # server's own cleanup before it goes on.
+        opened = dict(zip(configs, await asyncio.gather(
+            *(_open_external_mcp(registry, name, config) for name, config in configs.items()),
+            return_exceptions=True,
+        )))
+        for name, config in servers.items():
+            if name not in opened:
+                if name == "browser" and register_native_browser_proxy(registry, config):
+                    self._host_mcp_servers.add(name)
+                continue
+            result = opened[name]
+            try:
+                if isinstance(result, BaseException):
+                    raise result
+                registry.register_mcp(name, configs[name], result)
+                self._host_mcp_servers.add(name)
+            except (Exception, asyncio.CancelledError) as exc:  # a bad server must not fail connect
+                reason = self._report_external_mcp_failure(registry, name, exc, options)
+                if keep_trying and reason and server_key(configs[name]):
+                    task = asyncio.create_task(
+                        self._connect_when_back(registry, name, configs[name], options),
+                        name=f"mcp-retry-{name}",
+                    )
+                    self._mcp_retry_tasks.add(task)
+                    task.add_done_callback(self._mcp_retry_tasks.discard)
+
+    @staticmethod
+    def _report_external_mcp_failure(
+        registry: ToolRegistry, name: str, exc: BaseException, options: SessionOptions,
+    ) -> Optional[str]:
+        """Say why a server's tools are missing: a warning for the owner (in the
+        app's logs) and a note the agent gets when it looks for a missing tool.
+        Returns the reason when the server did not answer at all."""
+        if isinstance(exc, _McpServerSkipped):
+            reason: Optional[str] = exc.skip.reason
+            logger.warning(
+                "[HarnessAdapter] MCP server %s skipped for now: %s when last tried; "
+                "next try in %.0f s", name, reason, exc.retry_in,
+            )
+        else:
+            reason = unreachable_reason(exc)
+            logger.warning("[HarnessAdapter] connect_mcp(%s) failed: %r", name, exc)
+        if _may_use_mcp_server(options, name):
+            registry.set_server_unavailable(name, reason or f"it failed to connect ({type(exc).__name__})")
+        return reason
+
+    async def _connect_when_back(
+        self, registry: ToolRegistry, name: str, config: Dict[str, Any], options: SessionOptions,
+    ) -> None:
+        """Add a server that did not answer to this live chat once it does.
+
+        Without it a chat opened while the server was skipped would stay
+        without its tools for as long as it is reused. Runs beside the turns,
+        so no turn waits for it, over this chat's own connection. Only for
+        servers at an address (``server_key``): no program is started.
+        """
+        key = server_key(config)
+        assert key is not None
+        while True:
+            skip = unreachable_servers.skip(key)
+            if skip is not None or not unreachable_servers.begin_check(key):
+                # Short naps: another chat's success or the owner's refresh
+                # ends the skip early.
+                left = skip.until - unreachable_servers.clock() if skip is not None else 1.0
+                await asyncio.sleep(max(0.05, min(left, _MCP_RETRY_NAP_S)))
+                continue
+            try:
+                registry.register_mcp(name, config, await _open_external_mcp(registry, name, config))
+            except Exception as exc:  # noqa: BLE001 — reported; the chat goes on without it
+                if isinstance(exc, _McpServerSkipped):
+                    continue
+                if self._report_external_mcp_failure(registry, name, exc, options) is None:
+                    return  # it answers now, with an error waiting will not fix
+                continue
+            finally:
+                unreachable_servers.end_check(key)
+            self._host_mcp_servers.add(name)
+            _load_unsearchable_schemas(registry, options)
+            logger.info("[HarnessAdapter] MCP server %s answers again; its tools are available", name)
+            return
+
+    def _stop_mcp_retries(self) -> List[asyncio.Task]:
+        tasks = list(self._mcp_retry_tasks)
+        for task in tasks:
+            task.cancel()
+        return tasks
 
     def _guard_assistant_dispatch(self, registry: ToolRegistry, options: SessionOptions, *,
                                   native: bool = False) -> None:
@@ -7269,6 +7368,63 @@ def _external_mcp_servers(mcp_servers: Optional[Dict[str, Any]]) -> Dict[str, An
             continue
         out[name] = cfg
     return out
+
+
+# How often a waiting chat looks whether a skipped MCP server may be tried again.
+_MCP_RETRY_NAP_S = 5.0
+
+
+class _McpServerSkipped(Exception):
+    """The server did not answer a moment ago, so this connect did not ask it."""
+
+    def __init__(self, skip: Any, retry_in: float) -> None:
+        super().__init__(skip.reason)
+        self.skip = skip
+        self.retry_in = retry_in
+
+
+async def _open_external_mcp(registry: ToolRegistry, name: str, config: Any) -> Any:
+    """``registry.open_mcp``, unless the server is known not to answer right now."""
+    key = server_key(config)
+    if key is None:
+        return await registry.open_mcp(name, config)
+    started = unreachable_servers.clock()
+    skip = unreachable_servers.skip(key)
+    if skip is not None:
+        raise _McpServerSkipped(skip, skip.until - started)
+    try:
+        descriptors = await registry.open_mcp(name, config)
+    except Exception as exc:
+        reason = unreachable_reason(exc)
+        if reason is not None:
+            unreachable_servers.failed(key, reason, started)
+        raise
+    unreachable_servers.reached(key)
+    return descriptors
+
+
+def _load_unsearchable_schemas(registry: ToolRegistry, options: SessionOptions) -> None:
+    """MCP schemas start deferred. A native session with neither code mode nor
+    ToolSearch cannot reach them, so offer the ones its tool list names."""
+    permitted = _tool_predicate(options)
+    if permitted is None or permitted("ToolSearch") or _expects_code_mode(options):
+        return
+    for spec in registry.deferred_tools():
+        if permitted(spec.name):
+            registry.load_schema(spec.name)
+
+
+def _may_use_mcp_server(options: SessionOptions, name: str) -> bool:
+    """Whether this session's tool lists leave it any tool of server ``name``."""
+    from fnmatch import fnmatchcase
+
+    prefix = f"mcp__{name}__"
+    if any(fnmatchcase(prefix, str(entry)) for entry in options.disallowed_tools or ()):
+        return False
+    allowed = _tool_allowlist(options)
+    return allowed is None or any(
+        entry.startswith(prefix) or fnmatchcase(prefix, entry) for entry in allowed
+    )
 
 
 def _agent_mcp_servers(mcp_servers: Optional[Dict[str, Any]]) -> Dict[str, Any]:

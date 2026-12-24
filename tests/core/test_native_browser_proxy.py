@@ -198,7 +198,7 @@ async def test_native_adapter_replaces_only_the_managed_browser(
 
     config, _ = managed
     connect = AsyncMock(return_value=[])
-    monkeypatch.setattr(ToolRegistry, "connect_mcp", connect)
+    monkeypatch.setattr(ToolRegistry, "open_mcp", connect)
     options = SessionOptions(
         model="gpt-4o", mcp_servers={"browser": config, "other": {"command": "other"}}
     )
@@ -226,7 +226,7 @@ async def test_native_adapter_falls_back_when_catalog_is_missing(managed, monkey
     config, catalog = managed
     catalog.unlink()
     connect = AsyncMock(return_value=[])
-    monkeypatch.setattr(ToolRegistry, "connect_mcp", connect)
+    monkeypatch.setattr(ToolRegistry, "open_mcp", connect)
     registry = await HarnessAdapter()._build_registry(
         SessionOptions(model="gpt-4o", mcp_servers={"browser": config}), native=True
     )

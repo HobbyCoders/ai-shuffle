@@ -455,6 +455,11 @@ class CodeModeSession:
             deferred = set()
         return Projection(specs, tool_filter=self.tool_filter, deferred=deferred)
 
+    def _unavailable_note(self) -> str:
+        """The registry's line on servers that did not connect ("" for a double)."""
+        note = getattr(self._registry, "unavailable_note", None)
+        return note() if note is not None else ""
+
     # ── the three discovery tools (tools + persistent skills) ──
     def render_list(self) -> str:
         entries = self._projection().entries()
@@ -469,7 +474,7 @@ class CodeModeSession:
                 for s in saved:
                     flag = f" [BROKEN, not mounted: {s.broken}]" if s.broken else ""
                     lines.append(f"- {s.name}: {_brief(s.description)} [used {s.uses}x]{flag}")
-        return "\n".join(lines) if lines else "No tools available."
+        return ("\n".join(lines) if lines else "No tools available.") + self._unavailable_note()
 
     def render_search(self, query: str) -> str:
         hits = [(leaf, one) for leaf, one in self._projection().search(query)]
@@ -480,7 +485,7 @@ class CodeModeSession:
                 if any(t in hay for t in tokens) or (not tokens and query.lower() in hay):
                     hits.append((f"skills.{s.name}", _brief(s.description)))
         if not hits:
-            return f"No tools match {query!r}."
+            return f"No tools match {query!r}." + self._unavailable_note()
         return "\n".join(f"- {leaf}: {one}" for leaf, one in hits)
 
     def render_docs(self, name: str) -> str:
@@ -493,7 +498,8 @@ class CodeModeSession:
         if src is None:
             if skill is not None:
                 return skill.source
-            return f"No such tool: {name!r}. Try list_tools or search_tools."
+            return (f"No such tool: {name!r}. Try list_tools or search_tools."
+                    + self._unavailable_note())
         if skill is not None:
             src += f"\n\n(A saved skill is also named {name}; read skills.{name} for its source.)"
         # A repeat fetch returns the docs anyway — a compaction may have taken

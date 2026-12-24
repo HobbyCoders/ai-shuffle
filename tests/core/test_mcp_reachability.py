@@ -1,0 +1,315 @@
+"""A tool (MCP) server that is slow or not running holds up nothing but itself."""
+import asyncio
+import sys
+
+import httpx
+import psutil
+import pytest
+
+import app.core.provider.harness_adapter as ha
+from app.core.provider import mcp_reachability as reach
+from app.core.provider.types import SessionOptions
+from fluid.tools.mcp.client import ToolDescriptor
+from fluid.tools.registry import ToolCtx, ToolRegistry
+
+from tests.core.helpers import FIXTURES
+
+URL = {"type": "http", "url": "http://127.0.0.1:9/mcp"}
+KEY = reach.server_key(ha._normalize_mcp_config_for_fluid("x", URL))
+REFUSED = httpx.ConnectError("All connection attempts failed")
+
+
+class Clock:
+    now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(ha, "unreachable_servers", reach.UnreachableServers(clock))
+    monkeypatch.setattr(ha, "_MCP_RETRY_NAP_S", 0.01)
+    return clock
+
+
+@pytest.fixture
+def servers(monkeypatch):
+    """``{name: answer}``: an exception, a tool-name list or an async callable."""
+    answers, asked = {}, []
+
+    async def open_mcp(self, name, config):
+        asked.append(name)
+        answer = answers[name]
+        if callable(answer):
+            answer = await answer()
+        if isinstance(answer, BaseException):
+            raise answer
+        return [ToolDescriptor(n, n, {"type": "object"}) for n in answer]
+
+    monkeypatch.setattr(ToolRegistry, "open_mcp", open_mcp)
+    return answers, asked
+
+
+async def _chat(configs, **restrictions):
+    adapter = ha.HarnessAdapter()
+    registry = await adapter._build_registry(
+        SessionOptions(model="gpt-4o", mcp_servers=configs, **restrictions), native=True)
+    return adapter, registry
+
+
+def _mcp_tools(registry):
+    return [s.name for s in registry.list_tools(loaded_only=False) if s.source == "mcp"]
+
+
+async def _until(check):
+    async with asyncio.timeout(5):
+        while not check():
+            await asyncio.sleep(0.01)
+
+
+async def test_servers_connect_together_and_register_in_settings_order(servers, clock):
+    answers, asked = servers
+    everyone, last_done = asyncio.Event(), asyncio.Event()
+
+    def answer(tools, wait_for, done=None):
+        async def run():
+            if len(asked) == 3:
+                everyone.set()
+            await asyncio.wait_for(everyone.wait(), 5)  # one after another never gets here
+            if wait_for is not None:
+                await wait_for.wait()
+            if done is not None:
+                done.set()
+            return tools
+        return run
+
+    # "a.b" and "a_b" both become a_b: the name depends on who registers first.
+    answers.update({"a": answer(["x.y", "x_y"], last_done), "b": answer(RuntimeError("broken"), None),
+                    "c": answer(["z"], None, last_done)})
+    adapter, registry = await _chat({n: {"command": n} for n in "cba"})
+    together = _mcp_tools(registry)
+    assert together[0] == "mcp__a__x_y" and together[-1] == "mcp__c__z" and len(together) == 3
+
+    one_by_one = ToolRegistry()
+    answers.update({"a": ["x.y", "x_y"], "c": ["z"]})
+    for name in "ac":
+        await one_by_one.connect_mcp(name, {})
+    assert together == _mcp_tools(one_by_one)
+    await adapter.disconnect_transport()
+
+
+async def test_a_refusing_server_is_skipped_until_its_time_is_up(servers, clock, caplog):
+    answers, asked = servers
+    answers.update(down=REFUSED, up=["x"])
+    configs = {"down": URL, "up": {"command": "up"}}
+    for _ in range(2):
+        adapter, registry = await _chat(configs)
+        assert _mcp_tools(registry) == ["mcp__up__x"]
+        await adapter.disconnect_transport()
+    assert asked == ["down", "up", "up"]
+    assert "MCP server down skipped for now: it refused the connection" in caplog.text
+    assert "next try in 60 s" in caplog.text
+
+    # Changed settings (here a header) are another connection: tried at once.
+    adapter, _ = await _chat({"down": {**URL, "headers": {"X-Key": "new"}}})
+    await adapter.disconnect_transport()
+    assert asked.count("down") == 2
+    clock.now += 61
+    answers["down"] = ["back"]
+    adapter, registry = await _chat(configs)
+    assert _mcp_tools(registry) == ["mcp__down__back", "mcp__up__x"]
+    await adapter.disconnect_transport()
+
+
+@pytest.mark.parametrize("exc", [httpx.HTTPStatusError("401", request=None, response=None),
+                                 FileNotFoundError("no such program")])
+async def test_an_error_that_is_not_silence_is_never_remembered(servers, clock, exc):
+    answers, asked = servers
+    answers["s"] = exc
+    for _ in range(2):
+        adapter, registry = await _chat({"s": URL})
+        assert not adapter._mcp_retry_tasks
+        await adapter.disconnect_transport()
+    assert asked == ["s", "s"]
+
+
+async def test_a_local_command_that_never_answers_is_not_skipped(servers, clock):
+    answers, asked = servers
+    answers["s"] = TimeoutError()
+    for _ in range(2):
+        adapter, _ = await _chat({"s": {"command": "s"}})
+        assert not adapter._mcp_retry_tasks  # an idle chat starts no program
+    assert asked == ["s", "s"]
+
+
+async def test_a_live_chat_gets_the_server_when_it_answers_again(servers, clock):
+    answers, asked = servers
+    answers["down"] = REFUSED
+    first, registry = await _chat({"down": URL})
+    second, other = await _chat({"down": URL})
+    try:
+        await asyncio.sleep(0.05)
+        assert asked == ["down"]  # nobody asks before the time is up
+        out = await registry.dispatch("mcp__down__x", {}, ToolCtx())
+        assert "down: it refused the connection or could not be reached" in out.text
+        clock.now += 61
+        await _until(lambda: len(asked) == 2)
+        await asyncio.sleep(0.05)
+        assert asked == ["down"] * 2  # one check for both chats, then a longer wait
+        assert ha.unreachable_servers.skip(KEY).until == clock.now + 120
+        answers["down"] = ["x"]
+        clock.now += 121
+        await _until(lambda: _mcp_tools(registry) == _mcp_tools(other) == ["mcp__down__x"])
+        assert registry.unavailable_note() == ""
+        # As for one connected at the start: known, its schema loaded on demand.
+        assert "mcp__down__x" in {s.name for s in registry.deferred_tools()}
+        await _until(lambda: not first._mcp_retry_tasks and not second._mcp_retry_tasks)
+    finally:
+        await first.disconnect_transport()
+        await second.disconnect_transport()
+
+
+async def test_the_missing_server_is_named_only_to_a_session_that_may_use_it(servers, clock):
+    answers, _ = servers
+    answers["down"] = REFUSED
+    for restrictions, named in (
+        ({}, True), ({"tool_allowlist": ["Read", "mcp__down__x"]}, True),
+        ({"tool_allowlist": ["mcp__down__*"]}, True), ({"tool_allowlist": ["Read"]}, False),
+        ({"disallowed_tools": ["mcp__down__*"]}, False),
+    ):
+        adapter, registry = await _chat({"down": URL}, **restrictions)
+        assert ("down" in registry.unavailable_note()) is named, restrictions
+        await adapter.disconnect_transport()
+
+
+async def test_a_session_without_tool_search_gets_the_late_schemas(servers, clock):
+    answers, _ = servers
+    answers["down"] = REFUSED
+    adapter, registry = await _chat({"down": URL}, tool_allowlist=["Read", "mcp__down__x"],
+                                    extra={"session_mode": "chat"})
+    answers["down"] = ["x", "y"]
+    clock.now += 61
+    await _until(lambda: _mcp_tools(registry))
+    assert [s.name for s in registry.list_tools() if s.source == "mcp"] == ["mcp__down__x"]
+    await adapter.disconnect_transport()
+
+
+async def test_closing_a_chat_ends_its_retry(servers, clock):
+    answers, asked = servers
+    answers["down"] = REFUSED
+    adapter, _ = await _chat({"down": URL})
+    [task] = adapter._mcp_retry_tasks
+    never = asyncio.Event()
+    answers["down"] = never.wait
+    clock.now += 61
+    await _until(lambda: len(asked) == 2)  # closed while the retry is connecting
+    await adapter.disconnect_transport()
+    assert task.cancelled()
+    assert ha.unreachable_servers.begin_check(KEY)  # the next chat may ask
+
+
+async def test_closing_a_chat_while_servers_connect_leaves_no_process(tmp_path):
+    def running():
+        return [p for p in psutil.Process().children(recursive=True) if p.status() != psutil.STATUS_ZOMBIE]
+
+    before = {p.pid for p in running()}
+    silent = {"command": sys.executable, "args": [str(FIXTURES / "fake_mcp_server.py")],
+              "env": {"FLUID_FAKE_HANG_HANDSHAKE": "1"}}
+    answering = {"command": sys.executable, "args": [str(FIXTURES / "fake_mcp_server.py")]}
+    adapter = ha.HarnessAdapter()
+
+    async def connect(options):
+        await adapter._build_registry(options, native=True)
+
+    adapter._connect = connect
+    task = asyncio.create_task(adapter.connect(SessionOptions(
+        model="gpt-4o", cwd=str(tmp_path), mcp_servers={"a": silent, "b": answering, "c": silent})))
+    async with asyncio.timeout(20):
+        while len({p.pid for p in running()} - before) < 3:
+            assert not task.done()
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(0.5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert {p.pid for p in running()} <= before
+
+
+# ── the memory itself ──
+
+
+def test_the_wait_grows_to_five_minutes_and_starts_over_after_a_success():
+    clock = Clock()
+    memory = reach.UnreachableServers(clock)
+    waits = []
+    for _ in range(5):
+        memory.failed("k", reach.REFUSED, clock.now)
+        waits.append(memory.skip("k").until - clock.now)
+        clock.now = memory.skip("k").until
+        assert memory.skip("k") is None
+    assert waits == [60, 120, 240, 300, 300]
+    memory.reached("k")
+    clock.now += 1
+    memory.failed("k", reach.REFUSED, clock.now)
+    assert memory.skip("k").until - clock.now == 60
+
+
+def test_failures_side_by_side_count_once():
+    clock = Clock()
+    memory = reach.UnreachableServers(clock)
+    started = clock.now
+    clock.now += 2
+    memory.failed("k", reach.REFUSED, started)
+    memory.failed("k", reach.REFUSED, started)
+    assert memory.skip("k").failures == 1
+
+
+@pytest.mark.parametrize("reset", [lambda m: m.reached("k"), lambda m: m.forget_all()])
+def test_an_attempt_older_than_a_success_or_a_reset_says_nothing(reset):
+    clock = Clock()
+    memory = reach.UnreachableServers(clock)
+    started = clock.now
+    clock.now += 10
+    reset(memory)
+    clock.now += 20
+    memory.failed("k", reach.NO_ANSWER, started)
+    assert memory.skip("k") is None
+
+
+def test_old_entries_are_dropped():
+    clock = Clock()
+    memory = reach.UnreachableServers(clock)
+    memory.failed("down", reach.REFUSED, clock.now)
+    memory.reached("up")
+    clock.now += reach.FIRST_SKIP_S + reach.FORGET_AFTER_S + 1
+    memory.reached("other")
+    assert not memory._skips and list(memory._reached) == ["other"]
+
+
+def test_only_servers_at_an_address_have_a_key():
+    assert KEY and "127.0.0.1" not in KEY
+    assert reach.server_key({"command": "x"}) is None
+
+
+async def test_saving_a_server_or_refreshing_the_tools_forgets(tmp_path, monkeypatch):
+    from app.core import tool_catalog
+    from app.core.mcp_service import McpService
+
+    memory = reach.unreachable_servers
+
+    def fail():
+        memory.failed("k", reach.REFUSED, memory.clock() + 1)
+        assert memory.skip("k")
+
+    fail()
+    assert McpService(tmp_path)._write_json_file(tmp_path / "servers.json", {})
+    assert memory.skip("k") is None
+
+    monkeypatch.setattr(tool_catalog, "_configured_mcp_servers", lambda errors: (None, {}))
+    fail()
+    await tool_catalog.build_tool_surface()
+    assert memory.skip("k")
+    await tool_catalog.build_tool_surface(refresh=True)
+    assert memory.skip("k") is None

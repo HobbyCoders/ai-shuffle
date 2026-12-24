@@ -460,6 +460,8 @@ class ToolRegistry:
         # server name -> the server's own usage instructions (MCP
         # ``instructions``). Hosts render them into the system prompt.
         self._server_instructions: dict[str, str] = {}
+        # server name -> why it is not connected (set_server_unavailable).
+        self._unavailable_servers: dict[str, str] = {}
 
     def set_server_instructions(self, server: str, text: str | None) -> None:
         """Record (or with an empty ``text``, forget) a server's instructions.
@@ -553,7 +555,42 @@ class ToolRegistry:
         Tools become *known* and searchable immediately but stay unloaded until
         ``load_schema`` — the progressive-disclosure seam.
         """
-        descriptors = await self._manager.connect(name, config)
+        return self.register_mcp(name, config, await self.open_mcp(name, config))
+
+    async def open_mcp(self, name: str, config: dict[str, Any]) -> list[Any]:
+        """Connect a server and list its tools, registering nothing yet.
+
+        The half of ``connect_mcp`` that waits. A host opens several servers at
+        once and then calls ``register_mcp`` for each in its own order, so tool
+        order and collision names never depend on which server answered first.
+        """
+        return await self._manager.connect(name, config)
+
+    def set_server_unavailable(self, server: str, reason: str) -> None:
+        """Record why a configured server's tools are missing from this session.
+
+        ``reason`` is shown to the model, so pass the host's own words, never
+        text the server sent."""
+        self._unavailable_servers[server] = reason
+
+    def unavailable_note(self) -> str:
+        """One line naming the servers that did not connect, or ``""``.
+
+        For answers to "no such tool": the tool may exist on one of them. A
+        name can come from a project's own file, so its markers are defanged."""
+        if not self._unavailable_servers:
+            return ""
+        listed = "; ".join(
+            f"{' '.join(defang_harness_markers(name).split())}: {why}"
+            for name, why in self._unavailable_servers.items()
+        )
+        return f"\nThese MCP servers are not connected, so their tools are missing: {listed}."
+
+    def register_mcp(
+        self, name: str, config: dict[str, Any], descriptors: list[Any],
+    ) -> list[ToolSpec]:
+        """Register the catalog ``open_mcp`` returned for this server."""
+        self._unavailable_servers.pop(name, None)
         lookup = getattr(self._manager, "client", None)
         client = lookup(name) if callable(lookup) else None
         self.set_server_instructions(name, getattr(client, "instructions", None))
@@ -730,7 +767,8 @@ class ToolRegistry:
 
         entry = self._entries.get(name)
         if entry is None:
-            return ToolOutcome(text=f"unknown tool: {name}", is_error=True)
+            note = self.unavailable_note() if name.startswith("mcp__") else ""
+            return ToolOutcome(text=f"unknown tool: {name}{note}", is_error=True)
         if entry.spec.check_available is not None and not self.available(name):
             return ToolOutcome(
                 text=(

@@ -121,8 +121,10 @@ class McpClient:
         except BaseException:
             # The caller was cancelled mid-connect. Nobody has registered this
             # client yet, so nobody else would ever close it: end the actor and
-            # its transport (and the server process) here.
+            # its transport here, and wait until the server process is gone.
             self._task.cancel()
+            if not await self._wait_task(self._task, self.shutdown_timeout):
+                log.warning("mcp: server %r is still stopping after a cancelled connect", self.name)
             raise
 
     async def aclose(self) -> None:
