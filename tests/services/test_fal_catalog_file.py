@@ -277,6 +277,35 @@ async def test_a_model_used_before_its_details_are_read_gets_them_now(fal, catal
     assert fal.calls == []
 
 
+async def test_a_list_opened_during_the_first_build_shows_fals_price_not_the_base_rate(fal, catalog):
+    from app.core.generation_resolver import RunContext
+    from app.services.generation_sources import Sources
+
+    fal.hold["details"] = asyncio.Event()  # the background is still at its first step
+    await catalog.ensure()
+    await asyncio.sleep(0)
+    catalog._fill_task.cancel()
+    fal.hold.clear()
+    fal.fail["estimate"] = httpx.Response(500)
+    sources = Sources(None, RunContext(session_id="s", unattended=False, owner=True), local_only=True)
+    listed = (await sources.local_catalog("video", source="fal"))[0].price
+    assert listed["total"] is None and listed["reason"] == "pricing_request_failed"  # never $0.06 a second
+    fal.fail.clear()
+    listed = (await sources.local_catalog("video", source="fal"))[0].price
+    assert listed["total"] == "0.84"
+    await settle(catalog)
+
+
+async def test_models_on_screen_are_priced_before_the_rest_is_read(fal, catalog, monkeypatch):
+    monkeypatch.setattr(fal_catalog, "DETAIL_BATCH", 1)
+    await catalog.ensure()
+    catalog.price_soon([IMAGE], KEY)
+    await settle(catalog)
+    steps = [(step, ids) for step, ids in fal.calls if step != "listing"]
+    priced = next(i for i, (step, ids) in enumerate(steps) if step == "estimate" and IMAGE in ids)
+    assert priced < max(i for i, (step, _) in enumerate(steps) if step == "details")
+
+
 async def test_prices_on_screen_older_than_a_day_are_read_behind_the_page(fal, catalog):
     await built(catalog)
     image = catalog.get(IMAGE)

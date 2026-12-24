@@ -261,12 +261,37 @@ describe('CatalogDetail, fal.ai models', () => {
 		expect(mocks.patch).not.toHaveBeenCalledWith('/settings/integrations/image/model', expect.anything());
 	});
 
-	it('refreshes from fal.ai', async () => {
-		mocks.post.mockResolvedValue({ success: true, models_fetched: 9, categories });
+	it('shows each stored or usual price, and why a model cannot run', async () => {
+		const reason = "This is a live streaming endpoint, which fal's job queue cannot run.";
+		mocks.get.mockImplementation(async (url: string) => {
+			if (url === '/catalog/categories') return { categories, total_models: 3 };
+			if (url.startsWith('/catalog/models')) return { models: [
+				model('fal-ai/priced', { price: USD('0.84') }),
+				model('fal-ai/usual', { price: { ...USD(null, 'unknown'), typical: '0.0033' } }),
+				model('fal-ai/live', { unavailable: reason }),
+				model('fal-ai/transcribe', { category: 'speech-to-text', output_type: 'text', price: USD('0.02') })
+			], total: 4, catalog_size: 4 };
+			return {};
+		});
+		await catalogStore.load(true);
+		settingsNav.selectItem('catalog', 'models');
+		render(ModelsCollection);
+		await fireEvent.click(await screen.findByRole('tab', { name: 'fal.ai models' }));
+		const row = (id: string) => document.querySelector<HTMLElement>(`[data-model-id="${id}"]`)!;
+		await waitFor(() => expect(row('fal-ai/priced').textContent).toContain('$0.84'));
+		expect(row('fal-ai/usual').textContent).toContain('usually ~$0.0033');
+		expect(row('fal-ai/transcribe').textContent).toContain('$0.02'); // no media kind
+		expect(row('fal-ai/live').textContent).toContain(reason);
+		expect(row('fal-ai/live').getAttribute('aria-disabled')).toBe('true');
+	});
+
+	it('refreshes from fal.ai and says how many models were new or changed', async () => {
+		mocks.post.mockResolvedValue({ success: true, models_fetched: 9, categories, changes: { new: 2, changed: 1, removed: 0 } });
 		await openFal();
 		await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
 		expect(mocks.post).toHaveBeenCalledWith('/catalog/refresh', {});
 		await waitFor(() => expect(screen.getByPlaceholderText('Search 9 models')).toBeTruthy());
+		expect(await screen.findByText(/2 new/)).toBeTruthy();
 	});
 });
 

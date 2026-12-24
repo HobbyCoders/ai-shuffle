@@ -668,11 +668,28 @@ class FalCatalogService:
         old = time.time() - PRICE_TTL
         for endpoint_id in endpoint_ids:
             model = self.get(endpoint_id)
-            if model and not model.unavailable and model.price_at < old:
+            if model and not model.unavailable and (model.price_at < old or self._needs_typical(model)):
                 self._urgent[endpoint_id] = None
-                if model.price_at:
+                if model.price_at and model.price_at < old:
                     model.rate_at = model.price_at = 0
         self._fill(api_key)
+
+    async def price_now(self, models: list[CatalogModel], api_key: Optional[str]) -> None:
+        """Price models the background has not reached yet. A failed read
+        leaves them unpriced."""
+        new = [m for m in models if not m.price]
+        if not new or not self.knows(api_key):
+            return
+        try:
+            for need, read, most in ((self._needs_details, self._read_details, DETAIL_BATCH),
+                                     (self._needs_rate, self._read_rates, fal_pricing.BATCH),
+                                     (self._needs_price, self._read_prices, fal_pricing.ESTIMATE_BATCH)):
+                waiting = [m for m in new if need(m)]
+                for start in range(0, len(waiting), most):
+                    await read(waiting[start:start + most], api_key)
+        except FalRequestFailed as e:
+            logger.info(f"fal.ai prices for a list are not in yet: {e}")
+        self._changed()
 
     # What each background step still has to read. Its results are on the
     # model, so a restart carries on where the last run stopped.
@@ -708,17 +725,22 @@ class FalCatalogService:
                  (self._needs_price, self._read_prices, fal_pricing.ESTIMATE_BATCH, ESTIMATE_PAUSE),
                  (self._needs_typical, self._read_typical, 1, TYPICAL_PAUSE))
         failures, sizes, skipped = 0, {}, set()
+
+        def left(step) -> list[CatalogModel]:
+            """Models this step still has to read, the ones on screen first."""
+            return sorted((m for m in self._cache if step[0](m) and (step[0], m.endpoint_id) not in skipped),
+                          key=lambda m: m.endpoint_id not in self._urgent)
+
         try:
             while self.knows(api_key):
-                # The first step with work left, models on screen before others.
-                for need, read, most, pause in steps:
-                    waiting = [m for m in self._cache if need(m) and (need, m.endpoint_id) not in skipped]
-                    if waiting:
-                        break
-                else:
+                # Models on screen get their price first. Usual costs come last:
+                # fal answers only a few of those a minute.
+                todo = [(step, waiting) for step in steps if (waiting := left(step))]
+                if not todo:
                     logger.info("fal.ai catalog details and prices are up to date")
                     return
-                waiting.sort(key=lambda m: m.endpoint_id not in self._urgent)
+                (need, read, most, pause), waiting = next(
+                    (t for t in todo if t[0] is not steps[-1] and t[1][0].endpoint_id in self._urgent), todo[0])
                 batch = waiting[:sizes.get(need, most)]
                 try:
                     await read(batch, api_key)

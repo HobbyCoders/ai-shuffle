@@ -139,7 +139,7 @@
 		color: var(--st-mfg);
 		font-variant-numeric: tabular-nums;
 		text-align: right;
-		max-width: 9.5rem;
+		max-width: min(9.5rem, 28vw);
 	}
 	.mopt:disabled,
 	.mopt.unusable {

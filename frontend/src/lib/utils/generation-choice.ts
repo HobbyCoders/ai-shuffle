@@ -377,8 +377,9 @@ export function rateText(rate: GenerationPrice['rate']): string | undefined {
 	return `$${rate.amount} per ${/^[a-z]+s$/.test(unit) ? unit.slice(0, -1) : unit}`;
 }
 
-export function priceView(price: GenerationPrice | null | undefined, kind: GenerationKind): PriceView {
-	const noun = KIND_LABEL[kind].noun;
+/** `kind` names the priced thing (`per image`); without one it is a run. */
+export function priceView(price: GenerationPrice | null | undefined, kind?: GenerationKind): PriceView {
+	const noun = kind ? KIND_LABEL[kind].noun : 'run';
 	if (!price || price.currency !== 'USD') return { figure: 'Unknown', note: 'price unavailable', priced: false, asksFirst: false, total: null };
 	if (price.status === 'included') return { figure: 'Included', note: 'in your plan', priced: true, asksFirst: false, total: 0 };
 	const amount = money(price.amount);

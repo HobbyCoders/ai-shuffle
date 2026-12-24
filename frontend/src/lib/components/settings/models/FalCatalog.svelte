@@ -15,7 +15,7 @@
 	import ModelOption from './ModelOption.svelte';
 	import SearchBox from './SearchBox.svelte';
 	import { GENERATION_TOOL_KIND, toolMeta } from './media-tools.svelte';
-	import { KIND_LABEL, priceView, type GenerationKind } from '$lib/utils/generation-choice';
+	import { KIND_LABEL, priceView } from '$lib/utils/generation-choice';
 	import { getModelsState } from './tasks.svelte';
 
 	const NO_TOOL = 'No tool uses this model';
@@ -80,7 +80,7 @@
 	/** Its place on the right: a price, what a run usually costs, or fal's rate. */
 	function rowPrice(model: CatalogModel): string | undefined {
 		if (!model.price || model.unavailable) return undefined;
-		const view = priceView(model.price, (model.output_type ?? 'image') as GenerationKind);
+		const view = priceView(model.price);
 		return view.figure === 'Unknown' ? (view.rate ?? 'No price') : view.figure;
 	}
 

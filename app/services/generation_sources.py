@@ -252,7 +252,8 @@ class Sources:
             stored = listing_prices and catalog_service.knows(key)
             if stored:
                 catalog_service.price_soon([m.endpoint_id for m in models], key)
-            unpriced = [m.endpoint_id for m in models if not (stored and m.price)]
+                await catalog_service.price_now(models, key)
+            unpriced = [] if stored else [m.endpoint_id for m in models]
             if listing_prices and unpriced:
                 try:
                     # One pricing request for the page; fal rate-limits per-model reads.
@@ -262,8 +263,9 @@ class Sources:
             for m in models:
                 schema = await schema_service.get_schema(m.endpoint_id, key)
                 options = schema.defaults() if schema else {}
-                if schema and m.endpoint_id not in unpriced:
-                    price = m.price_view()
+                if schema and stored:
+                    # Never the bare base rate: it is too low for many models.
+                    price = m.price_view() or fal_pricing.unknown("pricing_request_failed", row=m.rate)
                     if prompt and price.get("reason") == "needs_prompt" and m.supports_estimate is False:
                         price = fal_pricing.price_from_row(m.rate, schema, options, prompt)
                 elif listing_prices:
