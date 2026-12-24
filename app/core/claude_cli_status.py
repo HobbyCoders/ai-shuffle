@@ -16,9 +16,16 @@ sign-in the probe also runs ``claude auth status --text`` and takes the plan
 from its ``Login method: Claude <Tier> account`` line ("ultra"), keeping the
 JSON value when that run fails or prints another shape.
 
+Who is signed in is always asked with ``auth status --json``. The version and
+the plan name say nothing about that, so their two extra runs are skipped for
+up to five minutes: the version while the program file is the same one, the
+plan name while the folder, account and JSON plan are the same. A forced
+refresh and ``invalidate()`` ask for them again.
+
 The result is cached briefly: a positive answer for a minute, a negative one
 for a few seconds so a login done in another terminal shows up quickly.
-``invalidate()`` drops the cache after a login or logout the app ran itself.
+``invalidate()`` drops the cache after a login or logout the app ran itself,
+together with every sign-in check :mod:`app.core.claude_subscriptions` holds.
 
 When a probe finds that the sign-in or the plan changed since the previous
 readable probe, ``get_status`` publishes a ``settings`` resource change. Every
@@ -47,6 +54,7 @@ logger = logging.getLogger(__name__)
 POSITIVE_TTL_SECONDS = 60.0
 NEGATIVE_TTL_SECONDS = 5.0
 _COMMAND_TIMEOUT_SECONDS = 15.0
+_DETAILS_MAX_AGE_SECONDS = 300.0
 
 # Environment variables that would make the CLI report a key instead of its own
 # login. The API key is shown separately in Settings and is injected only into
@@ -239,6 +247,31 @@ def _supports_auth_status(binary: str, run: Optional[Callable] = None) -> bool:
 
 _auth_support: dict[tuple[str, Optional[str]], bool] = {}
 
+# Version and plan name only, never whether or as whom the CLI is signed in.
+_details: dict[tuple, tuple[float, str]] = {}
+
+
+def _recall(key: Optional[tuple]) -> Optional[str]:
+    held = _details.get(key) if key is not None else None
+    return held[1] if held is not None and time.monotonic() - held[0] < _DETAILS_MAX_AGE_SECONDS else None
+
+
+def _remember(key: Optional[tuple], value: Optional[str]) -> None:
+    if key is None or not value:
+        return
+    if len(_details) >= 64:
+        _details.clear()
+    _details[key] = (time.monotonic(), value)
+
+
+def _program_key(binary: str) -> Optional[tuple]:
+    """The program file itself, links followed; an update in place changes it."""
+    try:
+        info = os.stat(binary)
+        return ("version", os.path.realpath(binary), info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino)
+    except (OSError, ValueError):
+        return None
+
 
 def _env_config_dir(env: dict) -> Optional[str]:
     """The sign-in folder a ``claude`` run with this env uses: its config dir, else the home's ``.claude``."""
@@ -288,7 +321,7 @@ def probe(resolver: Optional[Callable[[], str]] = None) -> ClaudeCliStatus:
         env = _probe_env()
     except Exception:  # noqa: BLE001 — the probe below reports what went wrong
         return replace(_probe(resolver, None), config_dir=None)
-    return _with_config_dir(_probe(resolver, lambda argv: _run(argv, env)), env)
+    return _with_config_dir(_probe(resolver, lambda argv: _run(argv, env), _env_config_dir(env)), env)
 
 
 def probe_home(home_env: dict, resolver: Optional[Callable[[], str]] = None) -> ClaudeCliStatus:
@@ -298,7 +331,7 @@ def probe_home(home_env: dict, resolver: Optional[Callable[[], str]] = None) -> 
     sign-in. This is the only way a saved sign-in's email and plan are read.
     """
     env = _probe_env(home_env)
-    return _with_config_dir(_probe(resolver, lambda argv: _run(argv, env)), env)
+    return _with_config_dir(_probe(resolver, lambda argv: _run(argv, env), _env_config_dir(env)), env)
 
 
 def run_home(args: list[str], home_env: dict) -> subprocess.CompletedProcess:
@@ -306,7 +339,9 @@ def run_home(args: list[str], home_env: dict) -> subprocess.CompletedProcess:
     return _run([_default_resolver(), *args], _probe_env(home_env))
 
 
-def _probe(resolver: Optional[Callable[[], str]], run: Optional[Callable]) -> ClaudeCliStatus:
+def _probe(resolver: Optional[Callable[[], str]], run: Optional[Callable],
+           folder: Optional[str] = None) -> ClaudeCliStatus:
+    """``folder`` is the sign-in folder the plan name is remembered for; None asks for it every time."""
     run = run or _run
     status = ClaudeCliStatus()
     try:
@@ -317,14 +352,18 @@ def _probe(resolver: Optional[Callable[[], str]], run: Optional[Callable]) -> Cl
     status.installed = True
     status.binary_path = binary
 
-    try:
-        version = run([binary, "--version"])
-        match = _VERSION_RE.search(version.stdout or "")
-        status.cli_version = match.group(0) if match else None
-    except (OSError, subprocess.SubprocessError) as exc:
-        status.installed = False
-        status.error = f"The Claude Code CLI at {binary} could not be started: {type(exc).__name__}"
-        return status
+    program = _program_key(binary)
+    status.cli_version = _recall(program)
+    if status.cli_version is None:
+        try:
+            version = run([binary, "--version"])
+            match = _VERSION_RE.search(version.stdout or "")
+            status.cli_version = match.group(0) if match else None
+        except (OSError, subprocess.SubprocessError) as exc:
+            status.installed = False
+            status.error = f"The Claude Code CLI at {binary} could not be started: {type(exc).__name__}"
+            return status
+        _remember(program, status.cli_version)
 
     key = (binary, status.cli_version)
     if key not in _auth_support:
@@ -351,7 +390,13 @@ def _probe(resolver: Optional[Callable[[], str]], run: Optional[Callable]) -> Cl
         parse_json_status(data, status)
         if status.signed_in and status.auth_method == "claude.ai":
             # Max and Ultra both read "max" in JSON; the text form names the tier.
-            status.plan = _text_tier(binary, run) or status.plan
+            plan = None if folder is None else (
+                "plan", folder, status.email, status.org_id, status.plan, _string(data.get("planTier")))
+            tier = _recall(plan)
+            if tier is None:
+                tier = _text_tier(binary, run)
+                _remember(plan, tier)
+            status.plan = tier or status.plan
     else:
         parse_text_status(output + "\n" + (result.stderr or ""), status)
     if status.signed_in is None and result.returncode in (0, 1):
@@ -402,31 +447,60 @@ def get_status(force: bool = False, resolver: Optional[Callable[[], str]] = None
     Blocking (spawns the CLI on a miss); async callers use ``get_status_async``.
     Concurrent callers share one probe.
     """
-    global _cached, _cached_at, _last_account
     with _lock:
         now = time.monotonic()
         if not force and _cached is not None:
             ttl = POSITIVE_TTL_SECONDS if _cached.signed_in else NEGATIVE_TTL_SECONDS
             if now - _cached_at < ttl:
                 return _cached
+        if force:
+            _details.clear()
         result = probe(resolver)
-        _cached, _cached_at = result, time.monotonic()
-        if result.error:
-            logger.info("Claude Code CLI status: %s", result.error)
-        changed = False
-        # A probe that could not read the sign-in says nothing about the
-        # account, so it neither counts as a change nor resets the baseline.
-        if result.signed_in is not None:
-            account = (bool(result.signed_in), result.plan)
-            changed = _last_account is not None and account != _last_account
-            _last_account = account
+        changed = _store(result)
     if changed:
-        logger.info(
-            "Claude Code CLI sign-in changed (signed in: %s, plan: %s)",
-            result.signed_in, result.plan,
-        )
-        _announce_account_change()
+        _account_changed(result)
     return result
+
+
+def _store(result: ClaudeCliStatus) -> bool:
+    """Keep *result* (``_lock`` held); whether the account differs from the last readable one."""
+    global _cached, _cached_at, _last_account
+    _cached, _cached_at = result, time.monotonic()
+    if result.error:
+        logger.info("Claude Code CLI status: %s", result.error)
+    # A probe that could not read the sign-in says nothing about the
+    # account, so it neither counts as a change nor resets the baseline.
+    if result.signed_in is None:
+        return False
+    account = (bool(result.signed_in), result.plan)
+    changed = _last_account is not None and account != _last_account
+    _last_account = account
+    return changed
+
+
+def _account_changed(result: ClaudeCliStatus) -> None:
+    logger.info(
+        "Claude Code CLI sign-in changed (signed in: %s, plan: %s)",
+        result.signed_in, result.plan,
+    )
+    _announce_account_change()
+
+
+def note_status(result: ClaudeCliStatus, still_current: Callable[[], bool]) -> None:
+    """Keep a check a turn just made, so nothing asks the CLI again for it.
+
+    ``still_current`` is asked under the lock: an ``invalidate()`` that came
+    first refuses the result, one that comes later drops it. Skipped while
+    another caller is asking the CLI, whose answer is the newer one.
+    """
+    if not _lock.acquire(blocking=False):
+        return
+    try:
+        changed = still_current() and _store(result)
+    finally:
+        _lock.release()
+    if changed:
+        _account_changed(result)
 
 
 async def get_status_async(force: bool = False) -> ClaudeCliStatus:
@@ -468,6 +542,12 @@ def is_signed_in_cached() -> bool:
 
 
 def invalidate() -> None:
+    """A login, logout, switch or CLI update ended: nothing learned before it is used again."""
     global _cached, _cached_at
+    from app.core import claude_subscriptions
+
+    # First, so a check already running is rejected by whoever waits for it.
+    claude_subscriptions.invalidate_identity()
     with _lock:
+        _details.clear()
         _cached, _cached_at = None, 0.0

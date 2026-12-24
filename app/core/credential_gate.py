@@ -163,20 +163,35 @@ def agent_credentials_ready(cli=None) -> Tuple[bool, Optional[str]]:
         return False, CHECK_FAILED_MESSAGE
 
 
-def turn_refusal(leg: Optional[str]) -> Optional[str]:
+def turn_refusal(leg: Optional[str], options=None) -> Optional[str]:
     """The setup message that refuses a turn, or None to let it start.
 
     ``leg`` is the harness leg the turn will run on (``"delegated"`` is the
     Claude Code CLI; anything else is a provider row with its own credential).
+    ``options`` are the turn's built options: the sign-in check made while
+    building them answers here too, instead of asking the CLI again.
     """
     if leg in (None, "delegated"):
-        ready, reason = agent_credentials_ready()
+        ready, reason = agent_credentials_ready(_checked_sign_in(options))
         return None if ready else reason
     return None
 
 
-async def turn_refusal_async(leg: Optional[str]) -> Optional[str]:
-    return await asyncio.to_thread(turn_refusal, leg)
+def _checked_sign_in(options):
+    check = getattr(options, "aih_claude_sign_in", None)
+    if check is None:
+        return None
+    try:
+        from app.core import claude_subscriptions
+
+        return claude_subscriptions.recent_status(check)
+    except Exception:  # noqa: BLE001 — the gate then asks for itself
+        logger.warning("Could not use the turn's Claude sign-in check; asking again", exc_info=True)
+        return None
+
+
+async def turn_refusal_async(leg: Optional[str], options=None) -> Optional[str]:
+    return await asyncio.to_thread(turn_refusal, leg, options)
 
 
 def leg_for_options(options) -> str:
@@ -351,7 +366,7 @@ def refusal_for_options(options, api_user_id: Optional[str] = None) -> Optional[
     refusal = requester_refusal(options, api_user_id)
     if refusal:
         return refusal
-    return turn_refusal(leg_for_options(options))
+    return turn_refusal(leg_for_options(options), options)
 
 
 async def refusal_for_options_async(options, api_user_id: Optional[str] = None) -> Optional[str]:

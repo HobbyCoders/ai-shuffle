@@ -2251,7 +2251,7 @@ async def _stream_to_websocket_turn(
     ):
         _requester = None
     _refusal = await async_database.run_sync(credential_gate.requester_refusal, options, _requester)
-    _refusal = _refusal or await credential_gate.turn_refusal_async(_leg)
+    _refusal = _refusal or await credential_gate.turn_refusal_async(_leg, options)
     startup_timing.part("credential_gate")
     if _refusal:
         logger.warning(f"[WS] Turn refused for session {session_id}: {_refusal}")

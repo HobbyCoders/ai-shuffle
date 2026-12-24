@@ -23,6 +23,12 @@ whole folders (:mod:`app.core.claude_cli_home`): preparing one links the shared
 state and creates an empty ``settings.json`` (``{}``) in the default folder if it
 has none, and deleting a saved entry removes its app-made folder entirely after
 ``claude auth logout`` there.
+
+Every turn asks the CLI afresh (:func:`turn_check`); no answer is carried from
+one turn to the next. The credential gate and the CLI launch of that same turn
+start reuse the answer (:class:`TurnCheck`) instead of asking again, and ask
+again on any doubt. For the launch that includes any change to the sign-in's
+files, noticed from their size, times and inode; their contents are never read.
 """
 
 from __future__ import annotations
@@ -30,9 +36,14 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
+import stat
+import sys
 import threading
 import time
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any, Optional
 from uuid import uuid4
 
@@ -53,6 +64,8 @@ KIND_SAVED = "saved"
 DEFAULT_LABEL = "Claude subscription"
 _PROBE_INTERVAL_SECONDS = 3.0
 _VERIFY_INTERVAL_SECONDS = 30.0
+# How long the later steps of one turn start may use that turn's own check.
+_TURN_CHECK_SECONDS = 5.0
 _lock = threading.RLock()
 # Serializes creating/repairing a saved folder on the spawn path against
 # removing one, so a spawn never recreates a folder that is being deleted.
@@ -186,21 +199,111 @@ def select_default() -> None:
         _switched()
 
 
+def _candidate_homes() -> list[Optional[str]]:
+    """Local folders that may hold the selection, the active one first (None: the default)."""
+    state = _load(cached=True) if home.platform_support()[0] else _empty()
+    saved = [a["id"] for a in state["accounts"]
+             if a["kind"] == KIND_SAVED and home.valid_id(a["id"]) and home.intact(a["id"])]
+    preferred = _active_saved_id(state)
+    homes = [preferred, *(candidate for candidate in [None, *saved] if candidate != preferred)]
+    if preferred is not None and preferred not in saved:
+        homes.remove(preferred)
+    return homes
+
+
 def shared_home(target: str, *, force: bool = False):
     """Return (local home id, matching CLI status), or raise if unavailable."""
     if re.fullmatch(r"[0-9a-f]{64}", target):
-        state = _load(cached=True) if home.platform_support()[0] else _empty()
-        saved = [a["id"] for a in state["accounts"]
-                 if a["kind"] == KIND_SAVED and home.valid_id(a["id"]) and home.intact(a["id"])]
-        preferred = _active_saved_id(state)
-        homes = [preferred, *(candidate for candidate in [None, *saved] if candidate != preferred)]
-        if preferred is not None and preferred not in saved:
-            homes.remove(preferred)
-        for home_id in homes:
+        for home_id in _candidate_homes():
             status = _current_identity(home_id, force=force)
             if _binding(status) == target:
                 return home_id, status
     raise SubscriptionError("selected_subscription_unavailable", SELECTION_UNAVAILABLE)
+
+
+# ─── One check per turn start ────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class TurnCheck:
+    """What the CLI said when one turn started, for that turn's later steps."""
+
+    target: str
+    home_id: Optional[str]
+    status: Any
+    generation: int
+    # Taken before the CLI was asked, so a change during the check counts too.
+    files: Optional[tuple]
+    asked_at: float
+
+
+def turn_check(target: str) -> TurnCheck:
+    """Ask the CLI now which local folder holds *target*; raises if none does."""
+    asked_at = time.monotonic()
+    generation = _identity_generation
+    files = {home_id: _sign_in_files(home_id) for home_id in _candidate_homes()}
+    home_id, status = shared_home(target, force=True)
+    return TurnCheck(target, home_id, replace(status, selected_home=(target, home_id)),
+                     generation, files.get(home_id), asked_at)
+
+
+def _recent(check: Optional[TurnCheck], target: Optional[str]) -> bool:
+    return (check is not None and check.target == target and check.generation == _identity_generation
+            and 0 <= time.monotonic() - check.asked_at <= _TURN_CHECK_SECONDS)
+
+
+def recent_status(check: Optional[TurnCheck]):
+    """The turn's own answer for the credential gate, or None to ask as usual.
+
+    Never older than the gate's own cache would allow, so it needs no look at
+    the files; the launch below does.
+    """
+    if not _recent(check, shared_target()):
+        return None
+    from app.core import claude_cli_status
+
+    claude_cli_status.note_status(check.status, lambda: _recent(check, check.target))
+    return check.status
+
+
+def _sign_in_files(home_id: Optional[str]) -> Optional[tuple]:
+    """Size, times and inode of every file the CLI's sign-in answer comes from.
+
+    Metadata only; no file is opened. The list is what the CLI was seen to use
+    on Linux. Elsewhere a sign-in may live in a system store no file shows, so
+    the answer is None, which never equals an unchanged state.
+    """
+    if sys.platform != "linux":
+        return None
+    try:
+        user = Path.home()
+        folder = home.account_dir(home_id) if home_id is not None else user / ".claude"
+        profiles = Path(os.environ.get("XDG_CONFIG_HOME") or user / ".config") / "anthropic"
+        managed = Path("/etc/claude-code")
+        found: list[tuple] = []
+        for directory in (folder, managed, managed / "managed-settings.d",
+                          profiles, profiles / "configs", profiles / "credentials"):
+            try:
+                paths = sorted(entry.path for entry in os.scandir(directory))
+            except FileNotFoundError:
+                continue
+            if directory == folder and home_id is None:
+                paths.append(str(user / ".claude.json"))  # the default folder's identity is beside it
+            for path in paths:
+                try:
+                    info = os.stat(path)
+                except FileNotFoundError:  # removed meanwhile, or a dangling link
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    found.append((path, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino))
+        return tuple(found) or None
+    except (OSError, RuntimeError):
+        return None
+
+
+def _still_launches(check: Optional[TurnCheck], target: str) -> bool:
+    """Whether the turn's check still holds for starting the CLI. Any doubt is False."""
+    return (_recent(check, target) and check.files is not None and check.home_id in _candidate_homes()
+            and _sign_in_files(check.home_id) == check.files)
 
 
 def active_home_env(*, force: bool = False) -> dict[str, str]:
@@ -218,7 +321,10 @@ def active_home_env(*, force: bool = False) -> dict[str, str]:
     return legacy_home_env()
 
 
-def verified_home_env(target: str, *, force: bool = True) -> dict[str, str]:
+def verified_home_env(target: str, *, force: bool = True, check: Optional[TurnCheck] = None) -> dict[str, str]:
+    """The folder env for *target*; ``check`` is the calling turn's own check, used while it holds."""
+    if _still_launches(check, target):
+        return home.env_for(check.home_id)
     return home.env_for(shared_home(target, force=force)[0])
 
 
@@ -252,16 +358,16 @@ def apply_cli_home(env: dict) -> dict:
     return env
 
 
-def fingerprint_part() -> str:
-    """Non-secret pooled-session identity of the active sign-in folder."""
+def fingerprint_part() -> tuple[str, Optional[TurnCheck]]:
+    """Non-secret pooled-session identity of the active sign-in folder, and the check behind it."""
     target = shared_target()
     if target is None:
-        return _legacy_home_id() or "default"
+        return _legacy_home_id() or "default", None
     try:
-        local_home, _ = shared_home(target, force=True)
+        check = turn_check(target)
     except SubscriptionError:
-        return target + ":unavailable"
-    return f"{target}:{local_home or 'default'}"
+        return target + ":unavailable", None
+    return f"{target}:{check.home_id or 'default'}", check
 
 
 # ─── Identity, from `claude auth status` only ────────────────────────────────

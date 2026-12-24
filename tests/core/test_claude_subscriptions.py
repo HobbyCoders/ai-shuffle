@@ -421,7 +421,7 @@ def test_every_claude_spawn_gets_the_active_folder(world, monkeypatch):
     subs.change(default_id, "activate")
     assert "CLAUDE_CONFIG_DIR" not in inject_claude_code_auth({})
     assert "CLAUDE_CONFIG_DIR" not in cs._probe_env()
-    assert subs.fingerprint_part().endswith(":default")
+    assert subs.fingerprint_part()[0].endswith(":default")
     assert claude_auth_mode.spawn_fingerprint() != default_fingerprint
 
 
@@ -832,6 +832,181 @@ async def test_switch_evicts_only_idle_sessions_on_the_old_sign_in(world, monkey
     assert await subs.reap_idle_pooled_clis() == 1
     assert evicted == [("old-idle", "claude_auth")]
     assert set(pool._pool) == {"old-busy", "current", "provider"}
+
+
+# ─── One sign-in check per turn start ────────────────────────────────────────
+
+@pytest.fixture
+def turn(world, monkeypatch):
+    """A selected extra sign-in, and the steps of one turn start around its single check."""
+    from app.core import credential_gate
+    from app.core.environment import inject_claude_code_auth
+
+    monkeypatch.setattr(cs, "_cached", None)
+    monkeypatch.setattr(cs, "_last_account", None)
+    monkeypatch.setattr(subs.sys, "platform", "linux")
+    account = _add(world, "paid@example.com")
+    folder = world.root / account
+    (folder / ".claude.json").write_text("paid")
+    (folder / "login-store").write_text("token-1")
+    world.probed.clear()
+
+    def build():
+        fingerprint, check = claude_auth_mode.spawn_identity()
+        return SimpleNamespace(aih_claude_auth_fingerprint=fingerprint, aih_claude_sign_in=check)
+
+    return SimpleNamespace(
+        world=world, account=account, folder=folder, build=build,
+        gate=lambda options: credential_gate.turn_refusal("delegated", options),
+        launch=lambda options: inject_claude_code_auth({}, sign_in=options.aih_claude_sign_in),
+        asked=lambda: len(world.probed),
+    )
+
+
+@pytest.mark.real_agent_gate
+def test_a_turn_start_asks_the_cli_once_and_the_next_turn_asks_again(turn):
+    options = turn.build()
+    assert turn.gate(options) is None
+    assert turn.launch(options)["CLAUDE_CONFIG_DIR"] == str(turn.folder)
+    assert turn.asked() == 1
+    # The gate kept the answer for status readers, so they do not ask either.
+    assert cs.get_status().email == "paid@example.com" and turn.asked() == 1
+    assert cs.peek().selected_home == (subs.shared_target(), turn.account)
+
+    # Nothing is carried over: an unchanged sign-in is still asked about.
+    again = turn.build()
+    assert again.aih_claude_auth_fingerprint == options.aih_claude_auth_fingerprint and turn.asked() == 2
+
+
+def test_two_turns_starting_at_once_each_use_their_own_check(turn):
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.map(lambda _: turn.build(), range(2))
+    assert first.aih_claude_sign_in is not second.aih_claude_sign_in
+    assert [turn.launch(o)["CLAUDE_CONFIG_DIR"] for o in (first, second)] == [str(turn.folder)] * 2
+    assert turn.asked() == 2
+
+
+def _replace_file(path, text):
+    """How the CLI writes: a new file renamed over the old one."""
+    fresh = path.with_name(path.name + ".tmp")
+    fresh.write_text(text)
+    os.replace(fresh, path)
+
+
+def _login_elsewhere(turn, monkeypatch):
+    _replace_file(turn.folder / ".claude.json", "free")
+    turn.world.signed[str(turn.folder)] = "free@example.com"
+
+
+def _login_elsewhere_in_place_with_an_older_time(turn, monkeypatch):
+    # Same length, same file, and a clock that went backwards.
+    path = turn.folder / ".claude.json"
+    before = path.stat()
+    path.write_text("free")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert (path.stat().st_size, path.stat().st_mtime_ns, path.stat().st_ino) == (
+        before.st_size, before.st_mtime_ns, before.st_ino)
+    turn.world.signed[str(turn.folder)] = "free@example.com"
+
+
+def _logout_elsewhere(turn, monkeypatch):
+    (turn.folder / "login-store").unlink()
+    turn.world.signed.pop(str(turn.folder))
+
+
+def _settings_now_name_a_key(turn, monkeypatch):
+    # Shared through a link into the default folder.
+    _replace_file(turn.world.base / "settings.json", '{"apiKeyHelper": "x"}')
+    turn.world.signed.pop(str(turn.folder))
+
+
+def _folder_removed(turn, monkeypatch):
+    home.remove(turn.account)
+
+
+def _login_ended_in_the_app(turn, monkeypatch):
+    turn.world.signed[str(turn.folder)] = "free@example.com"
+    cs.invalidate()
+
+
+def _changed_unseen_after_a_long_wait(turn, monkeypatch):
+    turn.world.signed[str(turn.folder)] = "free@example.com"
+    now = subs.time.monotonic()
+    monkeypatch.setattr(subs.time, "monotonic", lambda: now + subs._TURN_CHECK_SECONDS + 1)
+
+
+def _changed_where_no_file_shows_it(turn, monkeypatch):
+    # macOS keeps the sign-in in the Keychain; Windows is not proven either.
+    turn.world.signed[str(turn.folder)] = "free@example.com"
+    monkeypatch.setattr(subs.sys, "platform", "win32")
+
+
+@pytest.mark.parametrize("change", [
+    _login_elsewhere, _login_elsewhere_in_place_with_an_older_time, _logout_elsewhere, _settings_now_name_a_key,
+    _folder_removed, _login_ended_in_the_app, _changed_unseen_after_a_long_wait, _changed_where_no_file_shows_it,
+])
+def test_a_sign_in_that_changes_during_a_turn_start_never_launches(turn, monkeypatch, change):
+    from app.core.environment import ProviderTurnRefused
+
+    options = turn.build()
+    change(turn, monkeypatch)
+    with pytest.raises(ProviderTurnRefused, match="selected Claude subscription"):
+        turn.launch(options)
+
+
+def test_a_token_refresh_during_a_turn_start_is_checked_and_still_launches(turn):
+    options = turn.build()
+    _replace_file(turn.folder / "login-store", "token-2")
+    assert turn.launch(options)["CLAUDE_CONFIG_DIR"] == str(turn.folder)
+    assert turn.asked() == 2
+
+
+@pytest.mark.real_agent_gate
+def test_switching_accounts_during_a_turn_start_launches_the_new_choice(turn):
+    options = turn.build()
+    other = _add(turn.world, "other@example.com")
+    assert turn.gate(options) is None and cs.peek().email == "other@example.com"
+    assert turn.launch(options)["CLAUDE_CONFIG_DIR"] == str(turn.world.root / other)
+    # The chat's stored identity is the old account's, so its next turn reconnects.
+    assert turn.build().aih_claude_auth_fingerprint != options.aih_claude_auth_fingerprint
+
+
+@pytest.mark.real_agent_gate
+def test_a_peers_switch_without_a_local_sign_in_refuses_the_launch(turn):
+    from app.core.environment import ProviderTurnRefused
+
+    options = turn.build()
+    choice = json.loads(turn.world.values[claude_auth_mode.SELECTION_SETTING])
+    turn.world.values[claude_auth_mode.SELECTION_SETTING] = json.dumps({**choice, "subscription": "0" * 64})
+    assert turn.gate(options) == subs.SELECTION_UNAVAILABLE
+    with pytest.raises(ProviderTurnRefused):
+        turn.launch(options)
+
+
+def test_a_check_overtaken_by_a_login_is_not_kept_for_status_readers(turn):
+    options = turn.build()
+    status = options.aih_claude_sign_in.status
+    cs.invalidate()
+    assert subs.recent_status(options.aih_claude_sign_in) is None
+    cs.note_status(status, lambda: False)
+    assert cs.peek() is None
+
+
+@pytest.mark.real_agent_gate
+def test_a_missing_sign_in_leaves_the_turn_without_a_check(turn):
+    turn.world.signed.pop(str(turn.folder))
+    options = turn.build()
+    assert options.aih_claude_sign_in is None
+    assert turn.gate(options) == subs.SELECTION_UNAVAILABLE
+
+
+def test_sign_in_files_are_compared_without_opening_them(turn, monkeypatch):
+    import builtins
+
+    monkeypatch.setattr(builtins, "open", lambda *a, **k: pytest.fail("a sign-in file was opened"))
+    monkeypatch.setattr(os, "open", lambda *a, **k: pytest.fail("a sign-in file was opened"))
+    names = {Path(entry[0]).name for entry in subs._sign_in_files(turn.account)}
+    assert {".claude.json", "login-store", "settings.json"} <= names
 
 
 def test_no_credential_file_is_named_in_the_new_modules():
