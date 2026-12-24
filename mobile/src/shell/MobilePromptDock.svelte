@@ -525,6 +525,7 @@
 	.p-head :global(.t-ico.keyc) { color: var(--warning); }
 	.p-head :global(.t-ico.q) { color: var(--primary); }
 	.p-head strong { flex-shrink: 0; font-weight: 650; }
+	.p-head .what { color: var(--muted-foreground); }
 	/* The headline wraps instead of being cut: it is what the person approves. */
 	.p-head strong.p-headline { flex: 1 1 auto; min-width: 0; line-height: 1.3; overflow-wrap: anywhere; }
 	.p-tool { margin: 0 2px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted-foreground); }
@@ -649,7 +650,7 @@
 	/* How long the answer lasts: three 44px chips in one row. */
 	.scope-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin: 8px 0 2px; padding: 2px; border: 1px solid var(--border); border-radius: var(--radius); background: color-mix(in oklch, var(--muted) 60%, var(--card)); }
 	.scope-chip { min-height: 44px; padding: 0 6px; border: 1px solid transparent; border-radius: calc(var(--radius) - 3px); background: transparent; color: var(--muted-foreground); font: inherit; font-size: 13px; font-weight: 550; cursor: pointer; -webkit-tap-highlight-color: transparent; }
-	.scope-chip[aria-checked='true'] { background: var(--card); border-color: var(--border); color: var(--foreground); box-shadow: var(--shadow-s); }
+	.scope-chip[aria-checked='true'] { background: var(--segment-selected); border-color: var(--border); color: var(--foreground); box-shadow: var(--shadow-s); }
 	.scope-chip[data-option='profile'][aria-checked='true'] { color: var(--warning); border-color: color-mix(in oklab, var(--warning) 45%, var(--border)); background: color-mix(in oklab, var(--warning) 10%, var(--card)); }
 	.p-error { margin: 6px 2px 0; padding: 6px 10px; border: 1px solid color-mix(in oklab, var(--destructive) 40%, var(--border)); border-radius: calc(var(--radius) - 2px); background: color-mix(in oklab, var(--destructive) 8%, var(--card)); font-size: 12.5px; line-height: 1.4; }
 	.scope-hint { margin: 4px 2px 6px; font-size: 12px; line-height: 1.4; color: var(--muted-foreground); }

@@ -347,6 +347,7 @@ html:root[data-platform='mobile'] .tiptap-editor {
 
 html:root[data-platform='mobile'] .top-row .top-arrow { opacity: 1;
 }
+html:root[data-platform='mobile'] .stats-empty-row { padding-block: 12px; }
 /* The column headings are hidden here, so the first row is the top of its card. */
 html:root[data-platform='mobile'] .prov-head + .prov-row { padding-top: 0; border-top: 0; }
 html:root[data-platform='mobile'] .prov-row:last-child { padding-bottom: 0; }
@@ -818,7 +819,16 @@ html:root[data-platform='mobile'] .chat-waits::before {
 	rotate: 45deg;
 }
 html:root[data-platform='mobile'] .chat-waits.failed { color: var(--destructive); }
-html:root[data-platform='mobile'] .chat-waits.failed::before { background: var(--destructive); }
+/* The drawer's cross for a failed chat (SessionCard.svelte), so it never reads as one that asks. */
+html:root[data-platform='mobile'] .chat-waits.failed::before {
+	width: 9px;
+	height: 9px;
+	margin: 0 6px 0 0;
+	border-radius: 0;
+	background: var(--destructive);
+	rotate: none;
+	clip-path: polygon(20% 0, 50% 30%, 80% 0, 100% 20%, 70% 50%, 100% 80%, 80% 100%, 50% 70%, 20% 100%, 0 80%, 30% 50%, 0 20%);
+}
 @media (prefers-reduced-motion: reduce) {
 	html:root[data-platform='mobile'] .new-chat-start section { animation: none; }
 }

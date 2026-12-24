@@ -561,12 +561,12 @@
 		pointer-events: none;
 	}
 	.tb-badge {
-		top: 6px;
+		top: 1px; /* Above the icon's top line, so its three lines stay readable. */
 		right: 4px; /* From the right, so "9+" grows over the icon, not the title. */
 		min-width: 16px;
 		height: 16px;
 		box-sizing: border-box;
-		padding: 0 4px;
+		padding: 0 3px;
 		background: var(--warning);
 		color: var(--warning-foreground);
 		font-size: 10.5px;

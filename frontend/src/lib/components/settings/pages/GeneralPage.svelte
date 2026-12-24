@@ -9,6 +9,7 @@
 	 * the server through preferenceSync, so a change made elsewhere arrives
 	 * through the same store.
 	 */
+	import { platform } from '$lib/stores/platform.svelte';
 	import { onMount } from 'svelte';
 	import { theme, themePreference, currentPresetId, themePresets } from '$lib/stores/theme.svelte';
 	import { timezonePreference } from '$lib/stores/timezonePreference.svelte';
@@ -152,7 +153,7 @@
 	{#if desktop?.loginItem}
 		<DesktopStartup loginItem={desktop.loginItem} platform={desktop.platform} />
 	{/if}
-	<RowGroup title="Conversation">
+	<RowGroup title={platform.isMobile ? 'Chat' : 'Conversation'}>
 		{#each CONVERSATION as [id, key] (id)}
 			{@render chatRow(id, key)}
 		{/each}
