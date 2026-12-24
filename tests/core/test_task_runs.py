@@ -535,6 +535,54 @@ async def test_a_handoffs_parked_report_reaches_the_task_when_its_wake_is_a_new_
     assert "Added the price column. Server stopped." in progress
 
 
+async def test_a_handoffs_wake_queued_behind_another_loses_and_repeats_nothing(
+    owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
+    monkeypatch: MonkeyPatch,
+) -> None:
+    from app.core import turn_scheduler
+    from app.db.session_events import append_events
+
+    monkeypatch.setattr(turn_scheduler, "kick", lambda sid: None)
+    task = await handoff_task(chat)
+    await approve(await propose(task))
+    await agent_actions.run_once()
+    [row] = handoff_rows(task)
+    sid, first = row["session_id"], row["start_turn_id"]
+
+    def write(turn_id: str, source: str, text: str, end_type: str, **payload: Any) -> None:
+        append_events(sid, [
+            {"type": "turn.started", "turn_id": turn_id, "payload": {"source": source}},
+            {"type": "message.assistant", "turn_id": turn_id, "payload": {"content": text}},
+            {"type": end_type, "turn_id": turn_id, "payload": payload}])
+
+    def queue() -> dict[str, Any]:
+        return turns.enqueue_turn(sid, "unpark", prompt="exit 0", profile_id="default")
+
+    async def finish(turn: dict[str, Any], text: str, **payload: Any) -> str:
+        write(turn["id"], "unpark", text, "turn.completed", **payload)
+        turns.settle_turn(turn["id"], "completed")
+        await turn_scheduler.on_turn_settled(sid, turn["id"], "completed")
+        return str(task_store.get(task["task_id"])["progress"])
+
+    assert turns.start_turn(first)
+    write(first, "user", "Added the price column.", "turn.parked")
+    assert turns.park_turn(first, ["monitor"])
+    wake = queue()
+    assert turns.start_turn(wake["id"])
+    turns.settle_parked_turns(sid, exclude_turn_id=wake["id"])
+    behind = queue()
+    assert "price column" not in await finish(wake, "Server stopped.")
+    assert turns.start_turn(behind["id"])
+    assert "Added the price column. Server stopped. Logs archived." in await finish(behind, "Logs archived.")
+    # A failed wake reports its error, and never makes the sent text due again.
+    for text, payload, shown in [("", {"is_error": True, "errors": "overloaded"}, "overloaded"),
+                                 ("Disk cleaned.", {}, "Disk cleaned.")]:
+        later = queue()
+        assert turns.start_turn(later["id"])
+        progress = await finish(later, text, **payload)
+        assert progress.endswith(shown) and "price column" not in progress
+
+
 async def test_a_conversation_start_for_a_task_runs_in_ask_mode_and_counts(
     owner: dict[str, Any], chat: dict[str, Any], allow: AsyncMock, projects: dict[str, Any],
     monkeypatch: MonkeyPatch,

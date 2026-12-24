@@ -31,7 +31,7 @@ import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import (
-    TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple,
+    TYPE_CHECKING, Any, Callable, Container, Dict, List, Mapping, Optional, Sequence, Tuple,
 )
 
 from app.core import rate_limit_breaker
@@ -617,7 +617,7 @@ _WAKE_EVENT_SOURCE = "unpark"
 
 
 def closing_text(
-    events: Sequence[Mapping[str, Any]], turn_id: str, *, skip_reported: bool = False,
+    events: Sequence[Mapping[str, Any]], turn_id: str, *, reported: Container[str] = (),
 ) -> Tuple[List[str], str]:
     """``(blocks, everything)``: what the work ending in ``turn_id`` reported.
 
@@ -631,9 +631,11 @@ def closing_text(
     its own, and both count. A message the worker wrote nothing after leaves
     the report before it standing.
 
-    ``skip_reported`` is for a caller that reports every turn that completes:
-    earlier turns count only back to the last one that did. A turn that parked
-    and was then replaced by its wake never completed, so it still counts.
+    ``reported`` is for a caller that may report more than once for one
+    request: the turns whose report was sent. Earlier turns count only back to
+    the last of those. A completed turn is no proof that it was sent: with a
+    wake already queued behind it, nothing is. A turn that failed sent only its
+    error, so the text before it still counts.
 
     ``everything`` is all text since the same request, tool narration included.
     """
@@ -650,7 +652,7 @@ def closing_text(
     index = order.index(turn_id) if turn_id in opened else 0
     while index > 0 and opened[order[index]] == _WAKE_EVENT_SOURCE:
         index -= 1
-        if skip_reported and order[index] in completed:
+        if order[index] in completed and order[index] in reported:
             break
         turn_ids.add(order[index])
 

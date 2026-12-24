@@ -418,8 +418,10 @@ def _report(session_id: str, settled: dict[str, Any], outcome: str) -> dict[str,
     handoff = task_runs.handoff(session_id)
     if not handoff:
         return None
+    # Rows from before ``note_report_sent`` have only the last report's receipt.
+    reported = {*so._reported_turns(session_id), handoff.get("reported_turn_id")}
     status, report, _needs = so._turn_report(session_id, settled["id"], outcome,
-                                             handoff["start_turn_id"])
+                                             handoff["start_turn_id"], reported=reported)
     project = _project_name(handoff["project_id"])
     # Untrusted text: the next run reads it only inside its framed task block.
     line = so.defang_harness_markers(f"{project} chat {status}: {' '.join(report.split())}")
@@ -432,6 +434,8 @@ def _report(session_id: str, settled: dict[str, Any], outcome: str) -> dict[str,
             # why, not "interrupted".
             line = None
         task = _charge(conn, locked, line, reported_turn_id=settled["id"])
+        if line is not None and task is not None:
+            so.note_report_sent(settled["id"], conn)
     if line is None:
         return None
     if task is None:

@@ -143,7 +143,7 @@ def test_a_continuation_reports_through_its_wake_and_still_reports_a_failure():
 
 def test_a_remote_child_reports_all_of_it_and_a_started_chat_never_repeats_itself(mock_db, monkeypatch):
     """The remote child reports once, after its last turn. A chat started with
-    StartSession reports every turn, so the earlier one was already sent."""
+    StartSession may report between them, so what was sent is left out."""
     database.create_session(session_id="child", profile_id="default")
     first = turns.enqueue_turn("child", "provider_agent", prompt="work", profile_id="default")
     wake = turns.enqueue_turn("child", "unpark", prompt="exit 0", profile_id="default",
@@ -158,16 +158,56 @@ def test_a_remote_child_reports_all_of_it_and_a_started_chat_never_repeats_itsel
     monkeypatch.setattr("app.db.remote_tasks.latest_resume_turn", lambda sid: first["id"])
     body = remote_task.build_child_report("child")
     assert (body["report"], body["headline"]) == (BOTH, f"Findings (then: {ACK})")
-    _, report, _ = session_orchestration._turn_report("child", wake["id"], "completed", first["id"])
+    _, report, _ = session_orchestration._turn_report("child", wake["id"], "completed", first["id"],
+                                                      reported={first["id"]})
     assert report == ACK
 
 
-def test_the_wake_names_the_saved_report_when_the_headline_is_not_all_of_it():
+def test_the_owners_record_keeps_a_report_whose_wake_had_another_queued_behind_it(mock_db, monkeypatch):
+    from app.core import working_record
+    from app.db import working_record as store
+
+    monkeypatch.setattr(session_orchestration, "is_owner_session", lambda row, **_: True)
+    database.create_session(session_id="chat", profile_id="default")
+    rows = [turns.enqueue_turn("chat", source, prompt="x", profile_id="default")
+            for source in ("user", "unpark", "unpark", "unpark")]
+    first, unrecorded, wake, later = (row["id"] for row in rows)
+    for event in [*_reported(first), _end(first, "turn.parked"),
+                  *_wake(unrecorded, _text(unrecorded, ACK), resumed=False), _end(unrecorded),
+                  *_wake(wake, _text(wake, "Logs archived."), resumed=False), _end(wake),
+                  *_wake(later, _text(later, "Disk cleaned."), resumed=False), _end(later)]:
+        session_events.append_events("chat", [
+            {"type": event["event_type"], "turn_id": event["turn_id"], "payload": event["payload"]}])
+    for turn in (wake, later):
+        working_record.record_completion("chat", {"id": turn}, "completed")
+    summaries = {item["source_turn_id"]: item["content"] for item in store.items() if item["kind"] == "report"}
+    assert f"{BOTH}\n\nLogs archived." in summaries[wake]
+    assert "Disk cleaned." in summaries[later] and "Findings" not in summaries[later]
+
+
+def test_the_wake_names_the_saved_report_when_the_headline_is_not_all_of_it(tmp_path):
     from app.core.turn_scheduler import _build_task_notification_prompt
 
     frame = {"task_id": "w1", "status": "completed", "summary": "Findings",
              "report_path": "/reports/w1.md", "report_chars": 4812}
     assert ("<report>Full report (4812 characters): /reports/w1.md</report>"
             in _build_task_notification_prompt([frame]))
-    whole = {**frame, "summary": "All good.", "report_chars": len("All good.")}
+    saved = tmp_path / "w1.md"
+    whole = {**frame, "summary": "All good.", "report_path": str(saved), "report_chars": len("All good.")}
+    assert "<report>" in _build_task_notification_prompt([whole])  # unreadable: never assume
+    saved.write_text("All good.", encoding="utf-8")
     assert "<report>" not in _build_task_notification_prompt([whole])
+
+
+def test_a_headline_as_long_as_the_report_still_names_the_file(tmp_path):
+    from app.core.turn_scheduler import _build_task_notification_prompt
+
+    blocks = ["Verdict:\nFAILED", "Stopped."]
+    report, headline = "\n\n".join(blocks), provider_agent.report_headline(blocks)
+    assert len(headline) == len(report) and "FAILED" not in headline
+    saved = tmp_path / "w1.md"
+    saved.write_text(report, encoding="utf-8")
+    prompt = _build_task_notification_prompt([{
+        "task_id": "w1", "status": "completed", "summary": headline,
+        "report_path": str(saved), "report_chars": len(report)}])
+    assert f"<report>Full report ({len(report)} characters): {saved}</report>" in prompt

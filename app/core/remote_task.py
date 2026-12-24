@@ -1259,7 +1259,6 @@ def _child_report(session_id: str) -> Tuple[Optional[Dict[str, Any]], List[str]]
     # Keep the card's report separate from Task's head/tail report contract.
     status, report, needs = _turn_report(
         session_id, settled["id"], settled["_outcome"], origin_id, bound=False,
-        reports_once=True,
     )
     reason = None
     lost: List[str] = []

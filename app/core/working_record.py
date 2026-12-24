@@ -88,7 +88,8 @@ def record_completion(session_id: str, settled: dict[str, Any], outcome: str) ->
     row = sessions.get_session(session_id)
     if outcome != "completed" or not orch.is_owner_session(row):
         return
-    status, report, needs = orch._turn_report(session_id, settled["id"], outcome, settled["id"])
+    status, report, needs = orch._turn_report(session_id, settled["id"], outcome, settled["id"],
+                                              reported=store.reported_turns(session_id))
     record_report(session_id, {"task_id": session_id, "agent_message_turn_id": settled["id"],
                               "status": status, "summary": report, "needs_owner": needs,
                               "title": row.get("title")})

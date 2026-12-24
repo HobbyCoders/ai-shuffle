@@ -78,42 +78,127 @@ def wakes(session_id):
         return [turns._row(row) for row in cursor.fetchall()]
 
 
-async def test_a_parked_report_replaced_by_its_wake_is_sent_once(home):
-    """The execution binding changed while the chat was parked, so its wake runs
-    as a new turn and the parked turn settles without reporting (S4)."""
+VERDICT = "Verdict: DO NOT MERGE."
+
+
+def write(sid, turn_id, source, text, end="turn.completed", **payload):
+    session_events.append_events(sid, [
+        {"type": "turn.started", "turn_id": turn_id, "payload": {"source": source}},
+        {"type": "message.user", "turn_id": turn_id, "payload": {"source": source, "content": "input"}},
+        {"type": "assistant.text_delta", "turn_id": turn_id, "payload": {"text": text}},
+        {"type": end, "turn_id": turn_id, "payload": payload}])
+
+
+async def parked_chat(home):
+    """A started chat that wrote its verdict and parked on its Monitors."""
+    result = json.loads((await call(home[0], "start", start_args())).text)
+    sid, first = result["session_id"], result["turn_id"]
+    assert turns.start_turn(first)
+    write(sid, first, "agent_message", VERDICT, "turn.parked")
+    assert turns.park_turn(first, ["monitor"])
+    await turn_scheduler.on_turn_settled(sid, first, "parked")
+    assert wakes(home[0]) == []
+    return sid
+
+
+def start_wake(sid, queued=None):
+    """A Monitor ended. The execution binding changed since the chat parked,
+    so its wake runs as a turn of its own."""
     from app.core.session_runtime import SessionRuntime
 
-    result = json.loads((await call(home[0], "start", start_args())).text)
-    sid = result["session_id"]
+    queued = queued or turns.enqueue_turn(sid, "unpark", prompt="exit 0", profile_id="assistant-agent",
+                                          overrides={"effort": "low"})
+    running = turns.start_turn(queued["id"], can_resume=SessionRuntime._can_resume_parked)
+    assert running["id"] == queued["id"]
+    turns.settle_parked_turns(sid, exclude_turn_id=queued["id"])
+    return queued
 
-    def write(turn_id, source, *events):
-        session_events.append_events(sid, [
-            {"type": "turn.started", "turn_id": turn_id, "payload": {"source": source}},
-            {"type": "message.user", "turn_id": turn_id, "payload": {"source": source, "content": "input"}},
-            *({"type": kind, "turn_id": turn_id, "payload": payload} for kind, payload in events)])
 
-    async def wake(text):
-        queued = turns.enqueue_turn(sid, "unpark", prompt="exit 0", profile_id="assistant-agent",
-                                    overrides={"effort": "low"})
-        running = turns.start_turn(queued["id"], can_resume=SessionRuntime._can_resume_parked)
-        assert running["id"] == queued["id"]
-        turns.settle_parked_turns(sid, exclude_turn_id=queued["id"])
-        write(queued["id"], "unpark", ("assistant.text_delta", {"text": text}), ("turn.completed", {}))
-        turns.settle_turn(queued["id"], "completed")
-        await turn_scheduler.on_turn_settled(sid, queued["id"], "completed")
-        return "".join(row["prompt"] for row in wakes(home[0]))
+async def finish_wake(home, sid, turn, text, **payload):
+    """End the wake through the settlement hook; what the starter got so far."""
+    write(sid, turn["id"], "unpark", text, **payload)
+    turns.settle_turn(turn["id"], "completed")
+    await turn_scheduler.on_turn_settled(sid, turn["id"], "completed")
+    return "".join(row["prompt"] for row in wakes(home[0]))
 
-    assert turns.start_turn(result["turn_id"])
-    write(result["turn_id"], "agent_message",
-          ("assistant.text_delta", {"text": "Verdict: DO NOT MERGE."}), ("turn.parked", {}))
-    assert turns.park_turn(result["turn_id"], ["monitor"])
-    await turn_scheduler.on_turn_settled(sid, result["turn_id"], "parked")
-    assert wakes(home[0]) == []
 
-    assert "Verdict: DO NOT MERGE.\n\nServer stopped." in await wake("Server stopped.")
-    sent = await wake("Logs archived.")
+def restart(monkeypatch):
+    """Everything this process knew is gone; the database is not."""
+    from app.core import task_registry as registry
+
+    monkeypatch.setattr(registry, "task_registry", registry.TaskRegistry())
+    turn_scheduler._terminal_delivery_locks.clear()
+    orch._report_locks.clear()
+
+
+async def test_a_parked_report_replaced_by_its_wake_is_sent_once(home):
+    sid = await parked_chat(home)
+    assert f"{VERDICT}\n\nServer stopped." in await finish_wake(home, sid, start_wake(sid), "Server stopped.")
+    sent = await finish_wake(home, sid, start_wake(sid), "Logs archived.")
     assert "Logs archived." in sent
-    assert sent.count("DO NOT MERGE") == 1 and sent.count("Server stopped.") == 1
+    assert sent.count(VERDICT) == 1 and sent.count("Server stopped.") == 1
+
+
+@pytest.mark.parametrize("restarted", [False, True], ids=["running", "restart_between_wakes"])
+@pytest.mark.parametrize("texts", [("Server stopped.", "Logs archived."),
+                                   ("Server stopped.", "Logs archived.", "Ports closed.")])
+async def test_a_wake_queued_behind_another_loses_nothing(home, monkeypatch, texts, restarted):
+    """The queue drains before a completed wake reports, so its text and the
+    verdict before it go out with the last wake, each once."""
+    sid = await parked_chat(home)
+    turn = start_wake(sid)
+    for text in texts[:-1]:
+        behind = turns.enqueue_turn(sid, "unpark", prompt="exit 0", profile_id="assistant-agent",
+                                    overrides={"effort": "low"})
+        assert await finish_wake(home, sid, turn, text) == ""
+        if restarted:
+            restart(monkeypatch)
+        turn = start_wake(sid, behind)
+    sent = await finish_wake(home, sid, turn, texts[-1])
+    assert "\n\n".join((VERDICT, *texts)) in sent
+    # Sent now: a later wake brings only its own text.
+    if restarted:
+        restart(monkeypatch)
+    sent = await finish_wake(home, sid, start_wake(sid), "Disk cleaned.")
+    assert "Disk cleaned." in sent
+    assert [sent.count(text) for text in (VERDICT, *texts)] == [1] * (len(texts) + 1)
+
+
+@pytest.mark.parametrize("steered", [False, True])
+async def test_a_sent_report_is_known_without_the_other_record(home, monkeypatch, steered):
+    """A mid-turn steer writes no admission receipt, and a stop right after the
+    admission leaves no note on the turn. Either one alone is enough."""
+    sid = await parked_chat(home)
+    if steered:
+        monkeypatch.setattr(turn_scheduler, "_try_steer_terminal_notification", AsyncMock(return_value=True))
+    else:
+        monkeypatch.setattr(orch, "note_report_sent", lambda *args: None)
+    first = start_wake(sid)
+    await finish_wake(home, sid, first, "Server stopped.")
+    assert bool(turns.get_turn(first["id"])["payload"].get("report_sent")) is steered
+    _, _, frame = orch.build_started_report(sid, turns.get_turn(first["id"]), "completed")
+    assert frame["summary"] == f"{VERDICT}\n\nServer stopped."
+    later = start_wake(sid)
+    write(sid, later["id"], "unpark", "Logs archived.")
+    _, _, frame = orch.build_started_report(sid, turns.settle_turn(later["id"], "completed"), "completed")
+    assert frame["summary"] == "Logs archived."
+
+
+async def test_a_report_the_starter_never_got_goes_with_the_next_one(home):
+    """A starter at rest defers the report onto the started chat."""
+    sid = await parked_chat(home)
+    database.set_session_active(home[0], False)
+    assert await finish_wake(home, sid, start_wake(sid), "Server stopped.") == ""
+    database.set_session_active(home[0], True)
+    assert f"{VERDICT}\n\nServer stopped.\n\nLogs archived." in await finish_wake(
+        home, sid, start_wake(sid), "Logs archived.")
+
+
+async def test_a_failed_wake_reported_its_error_not_the_verdict(home):
+    sid = await parked_chat(home)
+    sent = await finish_wake(home, sid, start_wake(sid), "", is_error=True, errors="overloaded")
+    assert "overloaded" in sent and VERDICT not in sent
+    assert VERDICT in await finish_wake(home, sid, start_wake(sid), "Logs archived.")
 
 
 # ---------------------------------------------------------------------------
