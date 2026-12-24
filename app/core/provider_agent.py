@@ -31,7 +31,7 @@ import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import (
-    TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple,
+    TYPE_CHECKING, Any, Callable, Container, Dict, List, Mapping, Optional, Sequence, Tuple,
 )
 
 from app.core import rate_limit_breaker
@@ -579,15 +579,19 @@ def final_assistant_text(session_id: str) -> str:
     takes the first non-empty line — would put the worker's OPENING sentence on
     the registry row as the headline of what came back.
 
-    So: the last turn's text, cut at its last ``tool.result``. The whole
-    concatenation is the fallback for the one worker shape that has no such cut
-    — a single answer with no tool calls at all — and for a final turn that ends
-    on a tool result with nothing after it.
+    So: the closing text of the last turn (:func:`closing_text`). All of its
+    text is the fallback for a final turn that ends on a tool result with
+    nothing after it.
 
     The turn is the LAST completed turn, falling back to the
     turn of the last assistant text event when nothing completed. Never raises
     (returns "").
     """
+    return "\n\n".join(final_report_blocks(session_id))
+
+
+def final_report_blocks(session_id: str) -> List[str]:
+    """:func:`final_assistant_text` as the blocks it is joined from."""
     events = _load_session_events(session_id)
 
     target_turn_id = None
@@ -601,25 +605,89 @@ def final_assistant_text(session_id: str) -> str:
                 target_turn_id = ev.get("turn_id")
                 break
     if target_turn_id is None:
-        return ""
+        return []
+    blocks, everything = closing_text(events, target_turn_id)
+    return blocks or ([everything] if everything else [])
 
-    parts: List[Tuple[bool, str]] = []
-    #: Text seen since the LAST ``tool.result`` — reset every time one lands, so
-    #: what survives the loop is exactly the closing statement.
-    tail: List[Tuple[bool, str]] = []
+
+#: What the event log records as the source of a turn, or of an input resuming
+#: a parked one, that the session's own background work woke
+#: (``harness_adapter.fluid_turn_source``; a retried wake keeps it).
+_WAKE_EVENT_SOURCE = "unpark"
+
+
+def closing_text(
+    events: Sequence[Mapping[str, Any]], turn_id: str, *, reported: Container[str] = (),
+) -> Tuple[List[str], str]:
+    """``(blocks, everything)``: what the work ending in ``turn_id`` reported.
+
+    ``blocks`` are the closing texts, each the text after the last tool result.
+    A new request (a prompt, a SendMessage) starts over: the answer to that
+    request is the report. A wake from the session's own background work asks
+    for nothing, so what was written before it stays and what was written after
+    it is the next block. A worker often reports while a Monitor is still
+    shutting down and answers the wake with one line; that line may also
+    correct the report. A wake can resume the parked turn or run as a turn of
+    its own, and both count. A message the worker wrote nothing after leaves
+    the report before it standing.
+
+    ``reported`` is for a caller that may report more than once for one
+    request: the turns whose report was sent. Earlier turns count only back to
+    the last of those. A completed turn is no proof that it was sent: with a
+    wake already queued behind it, nothing is. A turn that failed sent only its
+    error, so the text before it still counts.
+
+    ``everything`` is all text since the same request, tool narration included.
+    """
+    opened: Dict[Any, Any] = {}
+    completed = set()
     for ev in events:
-        if ev.get("turn_id") != target_turn_id:
+        payload = ev.get("payload") or {}
+        if ev.get("event_type") == "turn.started":
+            opened.setdefault(ev.get("turn_id"), payload.get("source"))
+        elif ev.get("event_type") == "turn.completed" and not payload.get("is_error"):
+            completed.add(ev.get("turn_id"))
+    order = list(opened)
+    turn_ids = {turn_id}
+    index = order.index(turn_id) if turn_id in opened else 0
+    while index > 0 and opened[order[index]] == _WAKE_EVENT_SOURCE:
+        index -= 1
+        if order[index] in completed and order[index] in reported:
+            break
+        turn_ids.add(order[index])
+
+    #: One ``(tail, parts)`` per input since the last request: the text after
+    #: the last ``tool.result``, and all text.
+    inputs: List[Tuple[List[Any], List[Any]]] = [([], [])]
+    answered = inputs
+    for ev in events:
+        if ev.get("turn_id") not in turn_ids:
             continue
-        if ev.get("event_type") in ("tool.result", "message.user"):
-            # A parked worker's wake is a new input in the same turn; what it
-            # wrote before parking is an interim remark, not the report.
-            tail = []
-            continue
-        piece = assistant_text_piece(ev)
-        if piece is not None:
-            parts.append(piece)
-            tail.append(piece)
-    return join_assistant_text(tail).strip() or join_assistant_text(parts).strip()
+        etype = ev.get("event_type")
+        if etype in ("turn.started", "message.user"):
+            if (ev.get("payload") or {}).get("source") == _WAKE_EVENT_SOURCE:
+                inputs.append(([], []))
+            elif etype == "message.user":
+                if any(parts for _, parts in inputs):
+                    answered = inputs
+                inputs = [([], [])]
+        elif etype == "tool.result":
+            inputs[-1][0].clear()
+        else:
+            piece = assistant_text_piece(ev)
+            if piece is not None:
+                for texts in inputs[-1]:
+                    texts.append(piece)
+    if not any(parts for _, parts in inputs):
+        inputs = answered
+
+    blocks: List[str] = []
+    for tail, _ in inputs:
+        text = join_assistant_text(tail).strip()
+        if text and blocks[-1:] != [text]:
+            blocks.append(text)
+    everything = "\n\n".join(filter(None, (join_assistant_text(parts).strip() for _, parts in inputs)))
+    return blocks, everything
 
 
 def assistant_text_piece(event: Mapping[str, Any]) -> Optional[Tuple[bool, str]]:
@@ -2302,6 +2370,22 @@ def _completion_summary(report: Optional[str]) -> Optional[str]:
     return None
 
 
+def report_headline(blocks: Sequence[str]) -> Optional[str]:
+    """:func:`_completion_summary` of a report made of ``closing_text`` blocks.
+
+    The longest block (the latest on a tie) leads, so a waiting remark before
+    the report or an acknowledgement after it does not. Whatever closed the
+    work is named too: it may be a correction.
+    """
+    if not blocks:
+        return None
+    main = max(range(len(blocks)), key=lambda index: (len(blocks[index]), index))
+    headline = _completion_summary(blocks[main])
+    if main != len(blocks) - 1:
+        headline = f"{headline} (then: {_completion_summary(blocks[-1])})"
+    return headline
+
+
 def _persist_worker_report(
     parent_row: Optional[Mapping[str, Any]],
     worker_session_id: str,
@@ -2458,6 +2542,9 @@ async def _notify_caller_terminal(
     launch_key: str,
     status: str,
     summary: Optional[str],
+    *,
+    report_path: Optional[str] = None,
+    report_chars: Optional[int] = None,
 ) -> None:
     """Proactively wake the CALLER now that this worker reached a terminal state.
 
@@ -2484,7 +2571,8 @@ async def _notify_caller_terminal(
     ``task_id`` is MANDATORY on the frame (the contentless-frame choke drops a
     frame carrying nothing renderable) and is the worker's session id — the same
     value ``start_task`` registered, so the registry lookup behind the ownership
-    gate resolves.
+    gate resolves. ``summary`` is one line, so the frame also says where the
+    saved report is and how long.
 
     Never raises — a wake failure must not change how the worker's dispatch
     reports.
@@ -2515,6 +2603,7 @@ async def _notify_caller_terminal(
             "status": status,
             "tool_use_id": launch_key,
             "summary": summary or "",
+            **({"report_path": report_path, "report_chars": report_chars} if report_path else {}),
         })
     except Exception:  # noqa: BLE001 — the worker's own outcome stands regardless
         logger.exception(
@@ -3598,7 +3687,8 @@ async def _dispatch_worker(
         # The card has its own 64-KiB paragraph-aware bound. Do not feed it the
         # Task report's independent 60,000-character head/tail truncation.
         preview = final_text.strip()
-        completion_summary = _completion_summary(report)
+        completion_summary = (report_headline(final_report_blocks(worker_session_id))
+                              or _completion_summary(report))
         if background:
             # A SYNC dispatch still returns its report inline to a live caller
             # frame, and ``task_dispatch`` writes the file from there. A
@@ -3844,6 +3934,8 @@ async def _dispatch_worker(
                     launch_key,
                     status,
                     terminal_summary or preview,
+                    report_path=report_path,
+                    report_chars=report_chars,
                 ))
             # Attribution: the authoritative per-provider numbers, recorded
             # while the record is still live so the parent's turn can read them.

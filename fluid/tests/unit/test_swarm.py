@@ -388,10 +388,22 @@ def test_dependency_handoffs_keep_every_result_with_valid_bounded_json(count, co
     decoded = json.loads(encoded)
     assert list(decoded) == keys
     for key in keys:
-        assert decoded[key].endswith(" [truncated; consult worker report]")
-        assert rows[key]["result"].startswith(decoded[key].split(" [truncated;")[0])
-        assert decoded[key].startswith(content)
+        # Both ends: a result can close with a correction or a verdict.
+        head, tail = decoded[key].split(" [truncated; consult worker report] ")
+        assert rows[key]["result"].startswith(head) and head.startswith(content)
+        assert rows[key]["result"].endswith(tail) and tail.endswith(content)
     assert rows[keys[0]]["result"] == content * RESULT_LIMIT
+
+
+def test_a_long_result_keeps_its_closing_correction_within_the_limit():
+    from fluid.swarm import RESULT_LIMIT, bound_result
+
+    exact = "x" * RESULT_LIMIT
+    assert bound_result(exact) == exact
+    bounded = bound_result("# Findings\n" + exact + "\n\nCorrection: MERGE.")
+    assert len(bounded) == RESULT_LIMIT
+    assert bounded.startswith("# Findings\n") and bounded.endswith("\n\nCorrection: MERGE.")
+    assert " [truncated; consult worker report] " in bounded
 
 
 async def test_cli_peer_scope_and_no_resume():

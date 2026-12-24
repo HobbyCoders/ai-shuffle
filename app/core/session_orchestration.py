@@ -2308,28 +2308,65 @@ def _origin_turn(session_id, settled):
         return turns._row(cursor.fetchone())
 
 
-def _turn_report(session_id, turn_id, outcome, origin_id, *, bound=True):
+# On a settled turn's payload, once its report was handed over: the turn's own
+# id, so a payload copied to another turn claims nothing.
+REPORT_SENT_KEY = "report_sent"
+
+
+def note_report_sent(turn_id, conn=None):
+    """Record on ``turn_id`` that its report was handed over. Blocking."""
+    from contextlib import nullcontext
+    from app.db import turns
+    from app.db.base import transaction
+    with (nullcontext(conn) if conn is not None else transaction()) as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM turns WHERE id=%s FOR UPDATE", (turn_id,))
+        row = turns._row(cursor.fetchone())
+        if row:
+            cursor.execute("UPDATE turns SET payload=%s WHERE id=%s",
+                           (json.dumps({**(row.get("payload") or {}), REPORT_SENT_KEY: turn_id}), turn_id))
+
+
+def _reported_turns(session_id, home=None):
+    """The turns of ``session_id`` whose report was handed over. Blocking.
+
+    ``home``: the starter here. Its admission receipt is written with the wake,
+    so it also covers a stop between that and :func:`note_report_sent`."""
+    from app.db.base import get_db
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT id, payload ->> 'report_sent' AS sent FROM turns "
+                       "WHERE session_id=%s AND state='completed'", (session_id,))
+        rows = [dict(row) for row in cursor.fetchall()]
+        receipts = {}
+        if home:
+            cursor.execute("SELECT id, payload FROM pending_interactions WHERE session_id=%s AND kind=%s",
+                           (home, REPORT_RECEIPT_KIND))
+            receipts = {row["id"]: row["payload"] for row in cursor.fetchall()}
+    # A deferral has a receipt too, but the starter never got that report.
+    taken = {key for key, payload in receipts.items() if _DEFERRED_REPORT not in str(payload)}
+    return {row["id"] for row in rows if row["sent"] == row["id"] or report_event_id(
+        home, {"task_id": session_id, "agent_message_turn_id": row["id"]}) in taken}
+
+
+def _turn_report(session_id, turn_id, outcome, origin_id, *, bound=True, reported=()):
     """``(status, report text, needs-owner items)`` for one settled turn.
 
-    Needs-owner items are approvals deferred since ``origin_id`` began."""
+    Needs-owner items are approvals deferred since ``origin_id`` began.
+    A wake's report includes what the turns before it closed with, back to the
+    last of ``reported`` (the turns whose report the reader already has)."""
     from app.core import provider_agent
     from app.core.away_mode import DECISION_SUBTYPE
     from app.core.task_registry import task_registry
     events = provider_agent._load_session_events(session_id)
-    text = ""
+    turn_events = [event for event in events if event.get("turn_id") == turn_id]
+    blocks, _ = provider_agent.closing_text(events, turn_id, reported=reported)
+    text = "\n\n".join(blocks)
     failed = outcome == "aborted"
-    for event in events:
-        if event.get("turn_id") != turn_id:
-            continue
+    for event in turn_events:
         payload = event.get("payload") or {}
         kind = event.get("event_type")
-        if kind == "tool.result":
-            text = ""
-        elif kind == "assistant.text_delta":
-            text += payload.get("text") or payload.get("delta") or ""
-        elif kind == "message.assistant" and payload.get("kind") in (None, "text"):
-            text += payload.get("content") or ""
-        elif kind == "turn.aborted":
+        if kind == "turn.aborted":
             failed = True
             text = payload.get("message") or "The chat was interrupted before it finished."
         elif kind == "turn.completed" and payload.get("is_error"):
@@ -2375,7 +2412,8 @@ def build_started_report(session_id, settled, outcome):
     if (not origin or turns.logical_source(origin) != "agent_message"
             or origin_payload.get("orchestration_sender") != start_payload.get("orchestration_sender")):
         return None
-    status, report, needs = _turn_report(session_id, settled["id"], outcome, origin["id"])
+    status, report, needs = _turn_report(session_id, settled["id"], outcome, origin["id"],
+                                         reported=_reported_turns(session_id, home))
     row = sessions.get_session(session_id) or {}
     frame = {"task_id": session_id, "status": status, "summary": defang_harness_markers(report),
              "agent_message_turn_id": settled["id"], "kind": "session",
@@ -2396,6 +2434,9 @@ async def record_started_report(starter_id, frame, *, started_here=False):
     import functools
     from app.core.working_record import record_report
     await asyncio.to_thread(functools.partial(record_report, starter_id, frame, started_here=started_here))
+
+
+_DEFERRED_REPORT = "deferred-report:"
 
 
 async def defer_started_report(starter_id, frame, admit=None, *, reason=None):
@@ -2423,7 +2464,7 @@ async def defer_started_report(starter_id, frame, admit=None, *, reason=None):
     if (reason is None and runs_work(row) and row.get("status") != "archived"
             and not await user_stop_holds(starter_id)):
         return False
-    event_id = "deferred-report:" + hashlib.sha256(
+    event_id = _DEFERRED_REPORT + hashlib.sha256(
         f"{starter_id}:{frame.get('task_id')}:{frame.get('agent_message_turn_id')}".encode()).hexdigest()
     def record(given=None):
         from app.db.base import transaction
@@ -2487,7 +2528,8 @@ async def report_settled_start(session_id, settled, outcome):
         if home:
             # The first delivery of this worker's own settled chat: nothing
             # retries it, so it may steer into a live turn without a receipt.
-            await deliver_started_report(home, remote_frame, steer=True)
+            if await deliver_started_report(home, remote_frame, steer=True) in _HANDED_OVER:
+                await asyncio.to_thread(note_report_sent, settled["id"])
             return
         frame = remote_frame
         from app.core import provider_capability
@@ -2509,9 +2551,19 @@ async def report_settled_start(session_id, settled, outcome):
             log.warning("Report of started chat %s kept on that chat, not sent: %s", session_id, reason)
             return
         # Nothing durable says this report is owed, and the receiving worker
-        # keeps no receipt of it, so it is never resent.
-        await control.call(device, REPORT_ACTION, {"session_id": session_id, "report": frame},
-                           timeout=REMOTE_TIMEOUT, on_dispatch=lambda sent: dispatched.__setitem__(0, sent))
+        # keeps no receipt of it, so it is never resent. One that may have
+        # arrived counts as sent; the next report repeats only a refused one.
+        try:
+            answer = await control.call(
+                device, REPORT_ACTION, {"session_id": session_id, "report": frame},
+                timeout=REMOTE_TIMEOUT, on_dispatch=lambda sent: dispatched.__setitem__(0, sent))
+        except control.RunnerUnreachable as exc:
+            if control.may_have_applied(exc):
+                await asyncio.to_thread(note_report_sent, settled["id"])
+            raise
+        # An older worker does not name the outcome.
+        if not isinstance(answer, dict) or answer.get("outcome", "admitted") in _HANDED_OVER:
+            await asyncio.to_thread(note_report_sent, settled["id"])
     except asyncio.CancelledError:
         # A shutdown (or restart) cancelled the send. Before the request left,
         # the report is kept on the started chat with the owner notified, as
@@ -2519,6 +2571,8 @@ async def report_settled_start(session_id, settled, outcome):
         # never kept or sent twice.
         if frame is not None and not dispatched[0]:
             await asyncio.shield(_keep_unsent_report(session_id, sender, frame))
+        elif frame is not None:
+            await asyncio.shield(asyncio.to_thread(note_report_sent, settled["id"]))
         raise
     except Exception:  # noqa: BLE001 — a report never breaks settlement
         log.warning("Could not report started chat %s back to the assistant", session_id, exc_info=True)
@@ -2599,8 +2653,8 @@ async def handle_remote_report(body, from_device):
     home, frame = await run_sync(accept_remote_report, body, from_device)
     # The settled chat's worker sends this once and never resends it (a reply
     # it lost is MaybeApplied), so like a local first delivery it may steer.
-    await deliver_started_report(home, frame, steer=True)
-    return {"delivered": True}
+    outcome = await deliver_started_report(home, frame, steer=True)
+    return {"delivered": True, "outcome": outcome}
 
 
 # ---------------------------------------------------------------------------
@@ -2629,6 +2683,9 @@ _FORWARD_REFUSED = "report_forward_refused"
 # the started chat for a parent at rest), or refused by policy for good.
 _DELIVERED = ("admitted", "steered", "deferred")
 _FINAL = ("suppressed", "refused", "gone")
+# The starter has the report, or the outbox delivers it. A deferred one stayed
+# on the started chat, so the chat's next report carries its text.
+_HANDED_OVER = ("admitted", "steered", "forwarded")
 # One forwarding pass follows a chat that keeps moving this many workers; the
 # last holder keeps the report and retries it later.
 MAX_FORWARD_HOPS = 4

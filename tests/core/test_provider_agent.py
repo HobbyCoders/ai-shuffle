@@ -844,6 +844,14 @@ class TestDispatchWorker:
         assert record["model"] == "prov-openai · gpt-5.5"
         task_registry.clear_session("parent-1")
 
+    def test_a_waiting_remark_before_the_result_is_not_the_headline(self, dispatch_env, monkeypatch):
+        blocks = ["Waiting for background checks.", "Checks failed: 3 of 40. Do not merge."]
+        monkeypatch.setattr(pa, "final_report_blocks", lambda sid: blocks)
+        monkeypatch.setattr(pa, "final_assistant_text", lambda sid: "\n\n".join(blocks))
+        outcome = _dispatch_bg()
+        [(_, frame)] = dispatch_env.wakes
+        assert frame["summary"] == blocks[1]
+        assert outcome.report == "\n\n".join(blocks)
 
     def test_failure_summary_puts_the_message_before_the_headers(self):
         """The live rate-limit incident: the provider's stringified error leads

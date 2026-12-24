@@ -8,7 +8,7 @@ import logging
 from collections.abc import AsyncIterator
 from typing import Any
 from fluid.swarm import (
-    RESULT_LIMIT, TERMINAL, SwarmCoordinator, current_launch, now, recover, validate,
+    TERMINAL, SwarmCoordinator, bound_result, current_launch, now, recover, validate,
 )
 from fluid.tools.registry import ToolOutcome
 
@@ -406,10 +406,10 @@ def _worker_outcome(session_id: str, task: dict) -> tuple[str, str]:
     if path:
         try:
             with open(path, encoding="utf-8") as report:
-                return "completed", report.read(RESULT_LIMIT)
+                return "completed", bound_result(report.read())
         except OSError:
             pass
-    return "completed", str(record.get("summary") or "")[:RESULT_LIMIT]
+    return "completed", bound_result(str(record.get("summary") or ""))
 
 
 def _reconcile_items(

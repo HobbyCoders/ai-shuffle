@@ -98,9 +98,19 @@ def _retrieve_result(task: asyncio.Task) -> None:
         logger.error("task_dispatch: detached dispatch failed", exc_info=exc)
 
 #: How much of a sync worker's report rides the tool result itself. The whole
-#: report always lands in the report file; this head is the "did it work and
+#: report always lands in the report file; this is the "did it work and
 #: roughly what happened" glance that decides whether to read further.
 SYNC_REPORT_HEAD_CHARS = 2_000
+#: How much of that is the report's end, where a worker corrects or concludes.
+SYNC_REPORT_TAIL_CHARS = 500
+
+
+def report_glance(report: str) -> str:
+    """``report_head``: the whole report, or its start and end when it is long."""
+    from fluid.swarm import bound_result
+
+    return bound_result(report, SYNC_REPORT_HEAD_CHARS, tail=SYNC_REPORT_TAIL_CHARS)
+
 
 # ``None`` is a real provider binding (native Claude), so callers that know the
 # effective turn provider must be able to pass it distinctly from callers that
@@ -2437,7 +2447,7 @@ async def _dispatch_task_tool(
         report = outcome.report or "(no report)"
         report_path = write_task_report(caller_row, outcome.session_id, report)
         payload["report_chars"] = len(report)
-        payload["report_head"] = report[:SYNC_REPORT_HEAD_CHARS]
+        payload["report_head"] = report_glance(report)
         if report_path:
             payload["report_path"] = report_path
             payload["note"] = (
@@ -2445,11 +2455,11 @@ async def _dispatch_task_tool(
                 "text on disk. Nothing further to read."
                 if len(report) <= SYNC_REPORT_HEAD_CHARS
                 else (
-                    f"report_head is the first {SYNC_REPORT_HEAD_CHARS} of "
-                    f"{len(report)} characters. The rest is at report_path — "
-                    "read it with Read(offset=..., limit=...) only if the head "
-                    "does not already answer your question, and never print "
-                    "the whole file."
+                    "report_head is the start and end of a report of "
+                    f"{len(report)} characters. The middle is in the file at "
+                    "report_path — read it with Read(offset=..., limit=...) only "
+                    "if report_head does not already answer your question, and "
+                    "never print the whole file."
                 )
             )
         else:
