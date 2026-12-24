@@ -178,6 +178,23 @@ async def test_real_focus_boundaries(monkeypatch, desktop, case):
         assert d.keyboard.press.called == (case == "failed_restore")
 
 
+async def test_delivered_click_before_takeover_keeps_completion(desktop, monkeypatch):
+    import json
+    d = desktop
+    await call(d, "screenshot", window_id=101)
+    sleep = safety.SafeInput.sleep
+    def interrupt(self, seconds):
+        if d.mouse.release.called and self.borrow_stamp is not None:
+            safety._mouse_filter(513, SimpleNamespace(flags=0))
+        return sleep(self, seconds)
+    monkeypatch.setattr(safety.SafeInput, "sleep", interrupt)
+    response = await d.tools["computer_batch"]({"actions":[{"action":"left_click", "coordinate":[30,20]},
+        {"action":"key", "text":"a"}], "view":False})
+    failure = json.loads(response["content"][-1]["text"])
+    assert failure["code"] == "USER_INTERRUPTED" and failure["completed_actions"] == [0]
+    assert not d.keyboard.press.called and d.windows[1].foreground and d.mouse.position != (20,20)
+
+
 async def test_owned_dialog_view_and_keys(desktop):
     from dataclasses import replace
     d = desktop

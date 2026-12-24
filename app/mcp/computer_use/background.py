@@ -74,8 +74,7 @@ def hit(backend, hwnd, point, check, axis=None):
             candidate = hits.pop(rid, None)
             if candidate:
                 el = candidate[1]
-                if axis is None or (el.scroll and el.scroll[axis] >= 0):
-                    match = match or el
+                match = match or el
             if visible and (axis is None or match):
                 return match
             if not hits:
@@ -234,7 +233,7 @@ def message(win, cls, action, p, point, end, inputs, validate):
 
 
 class Borrow:
-    """One foreground interval per serialized call (including a whole batch)."""
+    """One short foreground interval per focus-dependent sequence."""
     def __init__(self, inputs, status):
         self.inputs = inputs
         self.status = status
@@ -264,7 +263,7 @@ class Borrow:
             raise ActionError("DESKTOP_LOCKED", "Pointer unavailable.")
         self.front = windows.foreground_window()
         self.pid = windows.owner_pid(self.front)
-        self.target = self.owner = self.deadline = None
+        self.target = self.owner = self.surface = self.deadline = None
         self.sequence = False
         self.started = time.perf_counter()
         self.active = True
@@ -309,7 +308,6 @@ class Borrow:
                 raise ActionError("INVALID_ARGUMENT", "End held input before waiting or observing.", outcome="partial")
         elif not (self.sequence and following in ("key", "type") and action != "type"):
             return False
-        self.inputs.sleep(.016)
         return True
 
     def finish(self, *, completed=False):
@@ -320,11 +318,11 @@ class Borrow:
         try:
             try:
                 inputs.release_all()
-                inputs.sleep(.016)
+                inputs.sleep(.032 if self.deadline else .016)
+                if inputs.mouse.position != self.pointer:
+                    inputs.move(self.pointer)
             finally:
                 self.restore_focus()
-            if inputs.mouse.position != self.pointer:
-                inputs.move(self.pointer)
         except ActionError as exc:
             # Physical input during the delivery gap takes the pointer, but
             # cannot undo a step whose final event has already been sent.

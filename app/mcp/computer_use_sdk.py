@@ -1047,7 +1047,8 @@ def create_computer_use_server(
                 raise stale("Control was interrupted. Take a screenshot before acting.")
             if action in _INPUT_ACTIONS or action in ("switch_display", "screenshot"):
                 action_lease.call.mark = None
-        action_displays[:] = mgr.list_displays()
+        if not loan.active:
+            action_displays[:] = mgr.list_displays()
         if background() and action in _VIEW_ACTIONS and action not in ("focus_window", "open_application"):
             return _route(action, p, following)
         if action in _INPUT_ACTIONS:
@@ -1088,7 +1089,13 @@ def create_computer_use_server(
         cls = windows.class_name(target)
         system = ((bg.shell(cls) and windows.is_shell_window(target))
                   or (windows.start_search_focused() and windows.foreground_window() == target))
-        win = None if system else _granted_window(target)
+        if loan.active and keyboard_action and loan.surface and loan.surface.id == target:
+            # Never enumerate every app in the middle of a key sequence.
+            # validate() still checks identity, grants and elevation per send;
+            # re-resolve any dialog/menu below and check actual foreground.
+            win = loan.surface
+        else:
+            win = None if system else _granted_window(target)
         if element and (win is None or win.pid != element_win.pid or win.bounds != element_win.bounds):
             raise bg.changed()
         if win and pin and target == pin["id"] and win.pid != pin.get("pid"):
@@ -1201,6 +1208,7 @@ def create_computer_use_server(
             loan.begin()
             loan.target = target, pid
             loan.owner = win.owner if win else None
+            loan.surface = win
             if win and not inputs.held and action != "window_control":
                 _validate(win)
             validate()
@@ -2029,11 +2037,11 @@ def create_computer_use_server(
                               "name was not typed. Take a screenshot before retrying.")
         _type_text(name, launching=True)
         inputs.sleep(0.6)
-        if _direct_call(action_lease) or background():
+        if _direct_call(action_lease):
             field = _focused_value()
             if field is not None and field[1].strip().casefold() != name.strip().casefold():
                 raise ActionError("TARGET_CHANGED", "Search text differs from the app name. Observe again.")
-        if (action_lease is not None or background()) and not windows.start_search_focused():
+        if action_lease is not None and not windows.start_search_focused():
             raise ActionError("TARGET_CHANGED", "Start Search lost focus.")
         _chord([], Key.enter)
         if not _direct_call(action_lease):  # Direct batches wait for the target below.
@@ -2952,6 +2960,13 @@ def create_computer_use_server(
             for i, a in steps:
                 sent_before = inputs.sent
                 try:
+                    if loan.active:
+                        # Record the previous step as completed before waiting
+                        # for its delivery. A takeover cancels only what remains.
+                        # Allow the menu's own input loop to start before
+                        # the first navigation key, inside the 200 ms cap.
+                        inputs.sleep(.05 if i and actions[i-1].get("action") == "right_click" else .011)
+                        loan.check_deadline()
                     if opening and a.get("action") in _INPUT_ACTIONS:
                         raise ActionError("TARGET_CHANGED", "Launch sent but no granted target appeared. "
                                           "Check list_windows before input. Do not relaunch.")
@@ -2991,6 +3006,13 @@ def create_computer_use_server(
                     logger.exception("computer-use batch step %s failed", a.get("action"))
                     failure = _failure(e, sent_before, "ACTION_FAILED", f"{a.get('action')} failed: {e}")
                 inputs.release_all()
+                if loan.active:
+                    try:
+                        loan.finish(completed=True)
+                    except _Aborted:
+                        failure = _aborted_payload(sent_before)
+                    except ActionError as exc:
+                        failure = exc.payload()
                 # Earlier steps sent input: partial. Never hide an unknown
                 # outcome, and steps that only looked (screenshot, zoom)
                 # changed nothing, so a refusal after them stays rejected.
