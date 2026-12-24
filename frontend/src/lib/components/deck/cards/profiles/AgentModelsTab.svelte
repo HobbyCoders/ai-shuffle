@@ -21,7 +21,8 @@
 	 *
 	 * With the subagent default available: a card with the one global default
 	 * (Change, or Choose while none is set), then this agent's choice: use the
-	 * default (no pinned model) or pin a model per provider. Without the
+	 * default (no pinned model), use one model of its own whichever provider
+	 * calls it, or pin a model per provider. Without the
 	 * endpoint (an older worker answers 404) only the per-provider pickers show,
 	 * as before. Voice has its own card either way.
 	 */
@@ -30,8 +31,8 @@
 	import SettingRow from '$lib/components/settings/rows/SettingRow.svelte';
 	import InlineBanner from '$lib/components/settings/rows/InlineBanner.svelte';
 	import ModelPicker from '$lib/components/settings/ModelPicker.svelte';
-	import { NATIVE_PROVIDER_KEY, VOICE_PROVIDER_KEY, subagentPickerValue } from '$lib/constants/models';
-	import { isPinned } from './agentList';
+	import { ANY_PROVIDER_KEY, NATIVE_PROVIDER_KEY, VOICE_PROVIDER_KEY, subagentPickerValue } from '$lib/constants/models';
+	import { modelMode, type ModelMode } from './agentList';
 	import { onMount } from 'svelte';
 	import { providers as providersStore } from '$lib/stores/providers.svelte';
 	import { claudeInUse, claudeUsageRecorded } from '$lib/components/settings/providers/providers-model';
@@ -62,12 +63,17 @@
 	onMount(() => {
 		if (!providersStore.current.claude) void providersStore.loadClaude();
 	});
-	const pinnedNow = $derived(isPinned(providerModels));
-	/** "Pin" picked but nothing chosen yet; lasts while this agent is open. */
-	let pinChoice = $state(false);
-	/** Pins set aside by "Use the subagent default", so Pin brings them back. */
-	let stash = $state<Record<string, string> | null>(null);
-	const mode = $derived<'default' | 'pinned'>(pinnedNow || pinChoice ? 'pinned' : 'default');
+	const MODES: ModelMode[] = ['default', 'single', 'pinned'];
+	/** The choice the saved models amount to. */
+	const stored = $derived(modelMode(providerModels));
+	/**
+	 * A choice picked with no model chosen for it yet; lasts while this agent is
+	 * open. The saved models stay in force until one is.
+	 */
+	let picked = $state<ModelMode | null>(null);
+	const mode = $derived(picked ?? stored);
+	/** Models set aside by changing the choice, so changing back restores them. */
+	let stash = $state<Partial<Record<ModelMode, Record<string, string>>>>({});
 
 	let changing = $state(false);
 
@@ -75,24 +81,46 @@
 		onModelsChange({ ...providerModels, [key]: model });
 	}
 
-	function chooseMode(next: 'default' | 'pinned') {
+	function voiceOnly(): Record<string, string> {
+		const voice = providerModels[VOICE_PROVIDER_KEY];
+		return voice ? { [VOICE_PROVIDER_KEY]: voice } : {};
+	}
+
+	/** Set the saved choice's models aside for changing back to it. */
+	function setAside() {
+		if (stored === 'default') return;
+		const { [VOICE_PROVIDER_KEY]: _voice, ...models } = providerModels;
+		stash = { ...stash, [stored]: models };
+	}
+
+	/** A model for the open choice; it replaces the models of another one. */
+	function setAgentModel(key: string, model: string) {
+		if (mode === stored) return setProviderModel(key, model);
+		setAside();
+		onModelsChange({ ...voiceOnly(), [key]: model });
+	}
+
+	function chooseMode(next: ModelMode) {
 		if (next === mode) return;
-		if (next === 'default') {
-			const pins = Object.fromEntries(Object.entries(providerModels).filter(([k]) => k !== VOICE_PROVIDER_KEY));
-			stash = isPinned(pins) ? pins : stash;
-			pinChoice = false;
-			const voice = providerModels[VOICE_PROVIDER_KEY];
-			onModelsChange(voice ? { [VOICE_PROVIDER_KEY]: voice } : {});
-		} else {
-			pinChoice = true;
-			if (stash) onModelsChange({ ...stash, ...providerModels });
+		if (next === stored) {
+			picked = null;
+			return;
 		}
+		const saved = stash[next];
+		if (next !== 'default' && !saved) {
+			picked = next;
+			return;
+		}
+		setAside();
+		picked = null;
+		onModelsChange({ ...saved, ...voiceOnly() });
 	}
 
 	function modeKey(event: KeyboardEvent) {
 		if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return;
 		event.preventDefault();
-		const next = mode === 'default' ? 'pinned' : 'default';
+		const step = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1;
+		const next = MODES[(MODES.indexOf(mode) + step + MODES.length) % MODES.length];
 		chooseMode(next);
 		const group = (event.currentTarget as HTMLElement).closest('[role="radiogroup"]');
 		queueMicrotask(() => group?.querySelector<HTMLElement>(`[data-mode="${next}"]`)?.focus());
@@ -114,7 +142,7 @@
 				allowEmpty
 				emptyLabel="Not offered"
 				allowCustom={false}
-				onSelect={(value) => setProviderModel(provider.id, value)}
+				onSelect={(value) => setAgentModel(provider.id, value)}
 			/>
 		</SettingRow>
 	{/each}
@@ -127,7 +155,20 @@
 				allowEmpty
 				emptyLabel="Not offered"
 				allowCustom={false}
-				onSelect={(value) => setProviderModel(NATIVE_PROVIDER_KEY, value)}
+				onSelect={(value) => setAgentModel(NATIVE_PROVIDER_KEY, value)}
+			/>
+		</SettingRow>
+	{/if}
+	{#if providerModels[ANY_PROVIDER_KEY] && (stored === 'pinned' || !subagentDefault)}
+		<!-- Both kinds at once (set through the API or an agent): show the one
+		     the empty rows above fall back to. -->
+		<SettingRow label="Any other provider" hint="Callers without a row above.">
+			<ModelPicker
+				value={providerModels[ANY_PROVIDER_KEY]}
+				allowEmpty
+				emptyLabel="Not set"
+				allowCustom={false}
+				onSelect={(value) => setProviderModel(ANY_PROVIDER_KEY, value)}
 			/>
 		</SettingRow>
 	{/if}
@@ -144,7 +185,7 @@
 	<RowGroup title="All agents">
 		<SettingRow
 			label="Subagent default"
-			hint={dm ? 'Used by every agent.' : 'Unpinned agents need one.'}
+			hint={dm ? 'For agents without their own model.' : 'Unpinned agents need one.'}
 			expanded={changing ? changeEditor : undefined}
 		>
 			{#if dm}
@@ -172,7 +213,7 @@
 
 	<RowGroup title="This agent">
 		<div class="tiers" role="radiogroup" aria-label="Model for this agent">
-			{#each ['default', 'pinned'] as const as id (id)}
+			{#each MODES as id (id)}
 				{@const on = mode === id}
 				<button
 					type="button"
@@ -190,18 +231,32 @@
 							<span class="t">Use the subagent default</span>
 							<span class="h">No setup needed.</span>
 							<span class="res">{dm ? `${modelLabel(dm)} · for all agents` : 'Choose a default first.'}</span>
+						{:else if id === 'single'}
+							<span class="t">Use one model for this agent</span>
+							<span class="h">Whichever provider calls it.</span>
+							<span class="res">Other agents keep the default.</span>
 						{:else}
-							<span class="t">Pin a model for this agent</span>
-							<span class="h">Advanced. Per provider.</span>
+							<span class="t">Pin a model per provider</span>
+							<span class="h">Advanced. Depends on the caller.</span>
 							<span class="res">Stays fixed until you change it.</span>
 						{/if}
 					</span>
 				</button>
+				{#if on && id === 'single'}
+					<div class="pins">
+						<SettingRow label="Model" hint="For work other agents hand to this one.">
+							<ModelPicker
+								value={stored === 'single' ? providerModels[ANY_PROVIDER_KEY] : ''}
+								allowCustom={false}
+								onSelect={(value) => value && setAgentModel(ANY_PROVIDER_KEY, value)}
+							/>
+						</SettingRow>
+					</div>
+				{:else if on && id === 'pinned'}
+					<div class="pins">{@render pickers()}</div>
+				{/if}
 			{/each}
 		</div>
-		{#if mode === 'pinned'}
-			<div class="pins">{@render pickers()}</div>
-		{/if}
 	</RowGroup>
 	{#if mode === 'pinned'}
 		<p class="st-note">Leave a provider empty to hide it there.</p>
@@ -254,7 +309,7 @@
 		display: flex;
 		justify-content: flex-end;
 	}
-	.tiers > .tier + .tier {
+	.tiers > * + .tier {
 		border-top: 1px solid var(--st-border);
 	}
 	.tier {

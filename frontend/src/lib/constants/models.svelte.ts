@@ -142,6 +142,12 @@ export const NATIVE_PROVIDER_KEY = '__native__';
  */
 export const VOICE_PROVIDER_KEY = '__voice__';
 
+/**
+ * An agent's one subagent model for every calling provider. An entry for the
+ * caller's own provider wins over it. Mirrors the backend's `ANY_PROVIDER_KEY`.
+ */
+export const ANY_PROVIDER_KEY = '__any__';
+
 // ---------------------------------------------------------------------------
 // Provider-model composite codec (`prov:<providerId>:<modelId>`)
 // ---------------------------------------------------------------------------
@@ -210,7 +216,7 @@ export function subagentPickerValue(
 	const value = (stored || '').trim();
 	if (!value) return '';
 	if (isProviderModel(value)) return value;
-	if (key === NATIVE_PROVIDER_KEY || key === VOICE_PROVIDER_KEY) return value;
+	if (key === NATIVE_PROVIDER_KEY || key === VOICE_PROVIDER_KEY || key === ANY_PROVIDER_KEY) return value;
 	if (isPresetModel(value)) return normalizeModel(value) || value;
 	return encodeProviderModel(key, value);
 }

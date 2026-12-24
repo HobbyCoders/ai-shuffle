@@ -34,6 +34,7 @@
 	import {
 		getDefaultModel,
 		normalizeModel,
+		ANY_PROVIDER_KEY,
 		NATIVE_PROVIDER_KEY
 	} from '$lib/constants/models';
 	import { computerUse } from '$lib/stores/computerUse.svelte';
@@ -446,7 +447,7 @@
 
 		const providerModels = { ...((config as any).provider_models || {}) } as Record<string, string>;
 		const legacyProviderKey = config.provider || NATIVE_PROVIDER_KEY;
-		if (config.model && !providerModels[legacyProviderKey]) {
+		if (config.model && !providerModels[legacyProviderKey] && !providerModels[ANY_PROVIDER_KEY]) {
 			providerModels[legacyProviderKey] = normalizeModel(config.model) || config.model;
 		}
 
@@ -889,7 +890,8 @@
 		// becomes the configured prompt (ruling A12).
 		const spContent =
 			agent.system_prompt_type === 'custom' ? agent.system_prompt_content || '' : agent.system_prompt_append || '';
-		const exported = agent.provider_models?.[NATIVE_PROVIDER_KEY] || normalizeModel(agent.model);
+		const single = agent.provider_models?.[ANY_PROVIDER_KEY];
+		const exported = agent.provider_models?.[NATIVE_PROVIDER_KEY] || (single ? '' : normalizeModel(agent.model));
 
 		profileForm = {
 			...emptyForm(),
@@ -901,7 +903,7 @@
 				...(agent.provider_models || {}),
 				...(exported
 					? { [NATIVE_PROVIDER_KEY]: exported }
-					: subagentDefault
+					: subagentDefault || single
 						? {}
 						: defaultModelBinding(getDefaultModel()))
 			},

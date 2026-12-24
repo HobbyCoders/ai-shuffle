@@ -30,8 +30,8 @@ _PROVIDER_MODELS_SCHEMA = {
     "type": "object",
     "additionalProperties": {"type": "string"},
     "description": (
-        "Task model per caller provider (__native__ = Claude, __voice__ = voice, "
-        "else a provider id); replaces the map."
+        "Task model per caller provider (__any__ = every provider, __native__ = "
+        "Claude, __voice__ = voice, else a provider id); replaces the map."
     ),
 }
 _SUBAGENT_LIST_FIELDS = ("tools", "skills")
@@ -61,7 +61,8 @@ def _create_subagent_tools(is_admin: bool) -> list:
         "listSubagents",
         "List all available subagents with their provider-scoped Task assignments, "
         "legacy model, memory scope, and status. provider_models is keyed by the "
-        "caller's provider (__native__ for Claude, __voice__ for voice); model is "
+        "caller's provider (__any__ for every provider, __native__ for Claude, "
+        "__voice__ for voice); model is "
         "the legacy fallback.",
         {"type": "object", "properties": {}},
     )
@@ -90,8 +91,9 @@ def _create_subagent_tools(is_admin: bool) -> list:
     @tool(
         "getSubagent",
         "Get full configuration of a specific subagent. provider_models holds "
-        "Task assignments keyed by the caller's provider (__native__ for Claude, "
-        "__voice__ for voice); model is the legacy fallback.",
+        "Task assignments keyed by the caller's provider (__any__ for every "
+        "provider, __native__ for Claude, __voice__ for voice); model is the "
+        "legacy fallback.",
         {
             "type": "object",
             "properties": {

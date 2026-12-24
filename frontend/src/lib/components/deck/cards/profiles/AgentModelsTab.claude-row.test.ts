@@ -68,3 +68,29 @@ describe('the Claude caller row', () => {
 		expect(within(row).getByRole('button', { name: /GPT 6\.1 Sol/ })).toBeTruthy();
 	});
 });
+
+describe('one model for this agent', () => {
+	it('replaces the pins with the picked model, keeps voice, and changing back restores them', async () => {
+		const onModelsChange = vi.fn();
+		const pins = { __native__: 'opus', __voice__: 'sonnet' };
+		const single = { __any__: encodeProviderModel('chatgpt-row', 'gpt-6.1-sol'), __voice__: 'sonnet' };
+		const view = render(AgentModelsTab, {
+			providerModels: pins,
+			subagentDefault: { model: 'opus' },
+			onModelsChange,
+			onDefaultModel: vi.fn()
+		});
+
+		await fireEvent.click(screen.getByRole('radio', { name: /Use one model/ }));
+		await fireEvent.click(screen.getByRole('button', { name: /Select a model/ }));
+		const tab = screen.queryByRole('tab', { name: /OpenAI|ChatGPT/ });
+		if (tab) await fireEvent.click(tab);
+		const list = within(screen.getByRole('listbox', { name: 'Model' }));
+		await fireEvent.click(list.getByRole('option', { name: /GPT 6\.1 Sol/ }));
+		expect(onModelsChange).toHaveBeenLastCalledWith(single);
+
+		await view.rerender({ providerModels: single });
+		await fireEvent.click(screen.getByRole('radio', { name: /per provider/ }));
+		expect(onModelsChange).toHaveBeenLastCalledWith(pins);
+	});
+});

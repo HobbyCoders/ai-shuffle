@@ -8,6 +8,7 @@ import {
 	FOLDER_NONE,
 	duplicateAgentName,
 	defaultModelBinding,
+	modelMode,
 	pinnedModel,
 	profileModels,
 	sectionAgents,
@@ -81,6 +82,19 @@ describe('models', () => {
 		expect(pinnedModel({ codex: 'prov:codex:gpt', __native__: 'opus' })).toBe('opus');
 		expect(pinnedModel({ codex: 'prov:codex:gpt' })).toBe('prov:codex:gpt');
 		expect(pinnedModel({ __voice__: 'x' })).toBeNull();
+		expect(pinnedModel({ codex: 'prov:codex:gpt', __any__: 'haiku' })).toBe('haiku');
+	});
+
+	it('tells the default, one model for every provider and per-provider pins apart', () => {
+		expect(modelMode({ __voice__: 'opus' })).toBe('default');
+		expect(modelMode({ __any__: 'haiku', __voice__: 'opus' })).toBe('single');
+		expect(modelMode({ __any__: 'haiku', __native__: 'opus' })).toBe('pinned');
+	});
+
+	it('does not fold a legacy model into an agent with one model for every provider', () => {
+		expect(profileModels(agent('a', { config: { model: 'opus', provider_models: { __any__: 'haiku' } } }))).toEqual({
+			__any__: 'haiku'
+		});
 	});
 
 	it('folds a legacy top-level model into the map', () => {
