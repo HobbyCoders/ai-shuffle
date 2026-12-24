@@ -1264,9 +1264,21 @@ class SessionPool:
             self._pop_session(session_id)
 
         # Slow work (subprocess teardown, eviction callback) happens OUTSIDE the
-        # critical section. The evicted id is still returned only after teardown
-        # completes, so per-caller semantics are unchanged.
-        return await self._finish_evict(session_id, state, reason)
+        # critical section. The evicted id is returned only once the old CLI has
+        # stopped and its cleanup has run. The one thing not waited for is the
+        # victim's session reflection: it starts after its CLI is gone, is its
+        # own tracked task, and used to hold the incoming chat for up to the
+        # five-second close grace. It must not belong to the incoming turn
+        # either, or that turn's release would wait for the reflection's threads.
+        from fluid.codemode import journal
+
+        from app.core.provider.session_admission import context_outside_turn
+
+        with journal.deferred_drain_waits():
+            return await asyncio.create_task(
+                self._finish_evict(session_id, state, reason),
+                context=context_outside_turn(),
+            )
 
     async def _do_evict(
         self, session_id: str, state: SessionState, reason: str = "evicted"

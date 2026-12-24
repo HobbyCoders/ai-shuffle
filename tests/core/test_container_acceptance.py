@@ -28,6 +28,25 @@ def test_pull_request_lanes_together_run_every_container_check():
     assert job["strategy"]["fail-fast"] is False
 
 
+def test_only_the_updater_lane_builds_on_a_placeholder_ui():
+    from scripts.verify_container_postgres import ROOT
+
+    steps = yaml.safe_load((ROOT / ".github/workflows/container-postgres.yml").read_text())["jobs"]["container-postgres"]["steps"]
+    (stub,) = [step for step in steps if "placeholder-ui" in step.get("run", "")]
+    (build,) = [step for step in steps if step.get("uses", "").startswith("docker/build-push-action")]
+    assert stub["if"] == "matrix.lane == 'updater'" and steps.index(stub) < steps.index(build)
+    assert build["with"]["build-contexts"] == (
+        "${{ matrix.lane == 'updater' && format('frontend-builder={0}/placeholder-ui', runner.temp) || '' }}")
+    # The context stands in for the stage: same name, and the folder the image copies from it.
+    dockerfile = (ROOT / "Dockerfile").read_text()
+    assert " AS frontend-builder\n" in dockerfile
+    assert "COPY --from=frontend-builder --chown=root:root /src/frontend/build/ /app/app/static/" in dockerfile
+    assert "placeholder-ui/src/frontend/build" in stub["run"]
+    # Images that ship always hold the real UI.
+    for name in ("docker-publish.yml", "build-branch.yml"):
+        assert "build-contexts" not in (ROOT / ".github/workflows" / name).read_text()
+
+
 def test_backup_helper_uses_a_real_isolated_compose_service(monkeypatch, tmp_path):
     monkeypatch.setenv("DATABASE_URL", "postgresql://never-forward.invalid/production")
     monkeypatch.setenv("POSTGRES_PASSWORD", "never-forward-this-password")
