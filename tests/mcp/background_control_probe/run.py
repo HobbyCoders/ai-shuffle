@@ -68,7 +68,8 @@ class FileApp:
 
     def ready(self, timeout=90) -> None:
         if not wait(lambda: self.state().get("rects") and self.state().get("hwnd"), timeout)[0]:
-            raise RuntimeError("target did not start: " + (self.dir / "stderr.txt").read_text(
+            raise RuntimeError(f"target did not start, exit code {self.proc.poll()}, state "
+                               f"{str(self.state())[:200]}: " + (self.dir / "stderr.txt").read_text(
                 encoding="utf-8", errors="replace")[-800:])
         self.hwnd = int(self.state()["hwnd"])
 
@@ -799,6 +800,76 @@ class Peek:
         n.user32.SetWindowPos(self.hwnd, self.below, *self.at, 0, 0, 0x1 | 0x10)
 
 
+def after_effects(bench: Bench) -> None:
+    """Does a page still wake up for the person after each way of waking it?"""
+    app, top, u = bench.app, bench.app.hwnd, n.user32
+    x, y, *_ = n.rect(top)
+    p = mid(app.rects()["list"])
+    peek, ghost = Peek(top, bench.cover.hwnd), Ghost(top, bench.cover.hwnd)
+    stay = 0x1 | 0x4 | 0x10
+
+    def visible():
+        return app.state().get("visibility") == "visible"
+
+    def hidden():
+        return app.state().get("visibility") == "hidden"
+
+    def ghost_on():
+        ghost.on()
+        u.SetWindowPos(top, 0, x + 1, y, 0, 0, stay)
+
+    def back():
+        u.SetWindowPos(top, 0, x, y, 0, 0, stay)
+
+    def nudge():
+        u.SetWindowPos(top, 0, x + 1, y, 0, 0, stay)
+        time.sleep(0.1)
+        back()
+
+    def fake():
+        with activated(top):
+            time.sleep(0.05)
+
+    def style_last():
+        u.SetWindowPos(top, bench.cover.hwnd, x, y, 0, 0, 0x1 | 0x10)
+        time.sleep(0.1)
+        u.SetWindowLongPtrW(top, -20, ghost.style)
+    nothing = (lambda: None)
+    for name, on, during, off in (
+            ("nothing", nothing, nothing, nothing),
+            ("fake-activate while covered", nothing, fake, nothing),
+            ("1 px peek", peek.on, nothing, peek.off),
+            ("1 px peek + fake-activate", peek.on, fake, peek.off),
+            ("1 px peek + fake-activate + nudge", peek.on, fake, lambda: (peek.off(), nudge())),
+            ("ghost + 1 px move", ghost_on, nothing, lambda: (ghost.off(), back())),
+            ("ghost, then a second nudge", ghost_on, nothing, lambda: (ghost.off(), back(), nudge())),
+            ("ghost, style restored last", ghost_on, nothing, style_last),
+            ("ghost, style restored last + nudge", ghost_on, nothing, lambda: (style_last(), nudge())),
+            ("nothing again", nothing, nothing, nothing)):
+        bench.cover_up()
+        wait(hidden, 2)
+        app.cmd("reset")
+        on()
+        woke, woke_s = wait(visible, 2) if on is not nothing else (None, 0)
+        during()
+        off()
+        slept, slept_s = wait(hidden, 3)
+        time.sleep(0.3)
+        for turn in (1, 2):  # the person clicks the browser's window, twice
+            before = app.state()["scroll"]
+            n.force_foreground(top)
+            seen, seen_s = wait(visible, 3)
+            time.sleep(0.05)
+            n.real_wheel(p, -3)
+            scrolled, _ = wait(lambda b=before: app.state()["scroll"] > b, 1)
+            log(f"after {name}: woke {woke} {woke_s * 1000:.0f} ms, slept again {slept} "
+                f"{slept_s * 1000:.0f} ms | brought to front, turn {turn}: visible {seen} "
+                f"{seen_s * 1000:.0f} ms, scrolls {scrolled}, at {n.rect(top)[:2] == (x, y)}, "
+                f"style kept {hex(u.GetWindowLongPtrW(top, -20) & 0xFFFFFFFF)}")
+            bench.cover_up()
+            wait(hidden, 2)
+
+
 def awake_rows(bench: Bench) -> None:
     """The browser cells that failed while the page was asleep, with it awake."""
     app, cell, top = bench.app, bench.cell, bench.app.hwnd
@@ -1208,6 +1279,7 @@ def app_probe(kind: str, work: Path) -> None:
             parts = parts[:1]
         elif isinstance(app, WebApp):
             parts.insert(1, lambda: reveal_rows(bench))
+            parts.insert(2, lambda: after_effects(bench))
             parts.append(lambda: awake_rows(bench))
         for part in parts:
             try:
