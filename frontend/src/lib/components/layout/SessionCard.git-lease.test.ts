@@ -142,4 +142,15 @@ describe('SessionCard checkout lease', () => {
 		expect(mocks.getGitStatus).toHaveBeenCalledTimes(2);
 		expect(mocks.getGitStatus).toHaveBeenLastCalledWith('project-a', 'wt-2', expect.anything(), 'session-a');
 	});
+
+	it('cards in the project folder share one read; a branch or another worker gets its own', async () => {
+		const base = { worktree_id: null, branch: null };
+		render(SessionCardRowHarness, { props: props(row({ ...base, id: 'main-1' })) });
+		render(SessionCardRowHarness, { props: props(row({ ...base, id: 'main-2' })) });
+		render(SessionCardRowHarness, { props: props(row({ ...base, id: 'branch', branch: 'feat/x' })) });
+		render(SessionCardRowHarness, { props: props(row({ ...base, id: 'remote', is_remote: true })) });
+		await flush();
+		expect(mocks.getGitStatus.mock.calls.map((call) => call[3])).toEqual(['main-1', 'branch', 'remote']);
+		expect(sessionGitState.get('main-2')?.diffStats?.additions).toBe(3);
+	});
 });
