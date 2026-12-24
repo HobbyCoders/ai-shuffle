@@ -29,6 +29,22 @@ PROVIDER_ID = "prov-fetch-1"
 RAW_TOKEN = "sk-or-v1-abcdefghijklmnopqrstuvwxyz0123456789"
 
 
+def test_refresh_reports_a_refused_key_that_changes_no_revision(authenticated_client, mock_db, monkeypatch):
+    """The catalog says ``usable: false`` from then on, so a client must be able to tell."""
+    unlock_encryption(mock_db)
+    _make_provider(auth_token=encryption.encrypt_value(RAW_TOKEN))
+    db.update_model_provider(PROVIDER_ID, models_json=[{"id": "m", "label": "M"}])
+    before = db.get_model_provider(PROVIDER_ID)
+    answers = {200: [PROVIDER_ID], 401: []}
+    for status, usable in answers.items():
+        mp_api._capability_results.clear()
+        mp_api._capability_locks.clear()
+        _install_mock_transport(monkeypatch, lambda request, status=status: httpx.Response(status, json={"data": []}))
+        body = authenticated_client.post(ROOT + "/refresh-capabilities", json={"provider_ids": [PROVIDER_ID]}).json()
+        assert body["revisions"] == {PROVIDER_ID: before["revision"]}
+        assert body["usable"] == usable
+
+
 def test_codex_refresh_repairs_v1_null_despite_missing_curated_model(
     authenticated_client, mock_db, monkeypatch,
 ):
@@ -61,7 +77,7 @@ def test_codex_refresh_repairs_v1_null_despite_missing_curated_model(
         after = db.get_model_provider(PROVIDER_ID)
         assert after["revision"] != before["revision"]
         assert response.json() == {"refreshed": [PROVIDER_ID], "failed": [],
-                                   "revisions": {PROVIDER_ID: after["revision"]}}
+                                   "revisions": {PROVIDER_ID: after["revision"]}, "usable": [PROVIDER_ID]}
         assert after["default_model"] == before["default_model"]
         assert [(m["id"], m["label"]) for m in after["models_json"]] == [
             (m["id"], m["label"]) for m in before["models_json"]]

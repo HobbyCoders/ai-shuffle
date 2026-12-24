@@ -406,7 +406,7 @@ async def test_refresh_preserves_curation_singleflight_and_failure(monkeypatch):
     upstream.side_effect = RuntimeError("sensitive upstream detail")
     body = api.RefreshCapabilitiesRequest(provider_ids=["p", "p", "disabled"])
     assert await api.refresh_capabilities(body, token="test") == {
-        "refreshed": [], "failed": ["p", "disabled"], "revisions": {"p": None}}
+        "refreshed": [], "failed": ["p", "disabled"], "revisions": {"p": None}, "usable": []}
     assert not await api._refresh_provider_capabilities("p")
     assert upstream.await_count == 2  # Failed refresh is also on cooldown.
     assert len(writes) == 1

@@ -53,11 +53,13 @@ describe('capability migration hydration', () => {
   await vi.waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(count + 1));
   expect(mocks.post).toHaveBeenCalledTimes(1); // even when refresh returned stale data
  });
- it.each([['skips', 'rev-1', 0], ['repeats', 'rev-2', 1]])('%s the catalog read when the refresh leaves the provider at revision %s', async (_, revision, reads) => {
-  const id = `revision-${revision}`;
+ it.each([
+  ['skips', 'rev-1', true, 0], ['repeats', 'rev-2', true, 1], ['repeats', 'rev-1', false, 1],
+ ] as const)('%s the catalog read when the refresh leaves the provider at %s with a working key: %s', async (_, revision, usable, reads) => {
+  const id = `revision-${revision}-${usable}`;
   const catalog = payload(id, [{ id: 'model', effort_levels: null, effort_metadata_version: 1 }]);
-  mocks.post.mockClear().mockResolvedValue({ refreshed: [id], failed: [], revisions: { [id]: revision } });
-  mocks.get.mockClear().mockResolvedValue({ ...catalog, providers: [{ ...catalog.providers[0], capability_generation: 'rev-1' }] });
+  mocks.post.mockClear().mockResolvedValue({ refreshed: [id], failed: [], revisions: { [id]: revision }, usable: usable ? [id] : [] });
+  mocks.get.mockClear().mockResolvedValue({ ...catalog, providers: [{ ...catalog.providers[0], capability_generation: 'rev-1', usable: true }] });
   await hydrateModelRegistry();
   await vi.waitFor(() => expect(mocks.post).toHaveBeenCalledOnce());
   await new Promise(resolve => setTimeout(resolve, 0));

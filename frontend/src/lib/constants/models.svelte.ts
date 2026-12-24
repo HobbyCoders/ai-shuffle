@@ -1030,18 +1030,19 @@ function refreshStaleCapabilities(providers: RegistryProviderPayload[]) {
 			const batch = pending.slice(offset, offset + 4);
 			const controller = new AbortController();
 			const timeout = setTimeout(() => controller.abort(), 45_000);
-			let result: { refreshed: string[]; failed: string[]; revisions?: Record<string, string | null> } | null = null;
+			let result: { refreshed: string[]; failed: string[]; revisions?: Record<string, string | null>; usable?: string[] } | null = null;
 			try {
 				result = await api.post('/model-providers/refresh-capabilities', {
 					provider_ids: batch.map(([id]) => id)
 				}, { signal: controller.signal });
 			} catch { /* Reconcile any work the server finished before disconnect. */ }
 			finally { clearTimeout(timeout); }
-			// Nothing was saved: every provider still has the revision this
-			// catalog came with, so reading it again would answer the same.
-			// A worker that predates `revisions` is read again as before.
+			// Every provider still has the revision and the working (or refused)
+			// key this catalog came with, so reading it again would answer the same.
+			// A worker that predates these fields is read again as before.
 			const unchanged = batch.every(([id, attempt]) => attempt.generation != null
-				&& result?.revisions?.[id] === attempt.generation);
+				&& result?.revisions?.[id] === attempt.generation
+				&& latestCapabilityProviders.find(p => p.id === id)?.usable === result.usable?.includes(id));
 			const hydrated = unchanged || await hydrateRegistry(false);
 			for (const [id, attempt] of batch) {
 				if (capabilityAttempts.get(id) !== attempt) continue;
