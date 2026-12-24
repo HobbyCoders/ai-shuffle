@@ -599,10 +599,22 @@ def create_computer_use_server(
 
     loan = bg.Borrow(inputs, status)
 
+    def _announce_owned(info, win):
+        try:
+            children = windows.owned_surfaces(win, action_displays)
+        except ActionError as exc:
+            info.update(dialog=True, note=str(exc))
+            return
+        if children:
+            info["owned_windows"] = [{"window_id": child.id, "title": child.title,
+                                      "bounds": child.bounds} for child in children]
+            if any(child.modal or child.menu for child in children):
+                info.update(dialog=True, note="A dialog or menu opened. Observe it before clicking.")
+
     def _pin(win: "Optional[windows.WindowInfo]", action: str) -> None:
         """Frame ``win`` in the overlay when it is a granted app's visible
         window; otherwise frame the display."""
-        if win and win.owner and background():
+        if win and (win.modal or win.menu) and background():
             win = _granted_window(win.owner)
         frame = windows.frame(win) if win is not None else None
         if frame is not None and not windows.is_granted(win, _grant_info()["apps"]):
@@ -701,7 +713,7 @@ def create_computer_use_server(
         if action_lease is not None:
             _pointer_target(point)
         inputs.move(point)
-        inputs.sleep(_MOVE_SETTLE)
+        inputs.sleep(.012 if loan.active else _MOVE_SETTLE)
         third = _pointer()
         if third is not None and _near(third, point):
             logger.info("computer-use %s: pointer re-placed (expected=%s was=%s)", action, tuple(point), second)
@@ -718,7 +730,7 @@ def create_computer_use_server(
     def _click_at(point, button, count: int, mods, action: str) -> None:
         """Place the pointer, verify it stayed, then click (the one click path)."""
         _move(point, action)
-        inputs.sleep(_MOVE_SETTLE)
+        inputs.sleep(.012 if loan.active else _MOVE_SETTLE)
         _check_pointer(point, action)
         _pointer_target(point)
         pressed = [m for m in mods if (keyboard, m) not in inputs.held]
@@ -979,7 +991,7 @@ def create_computer_use_server(
 
     last_image = None
 
-    def _execute(action: str, p: dict, *, automatic=False) -> list:
+    def _execute(action: str, p: dict, *, automatic=False, following=None) -> list:
         nonlocal last_image
         # A title-bar drag can move the crop's window between paired calls.
         # Keep shot-id/topology checks, but defer window-bounds validation until
@@ -989,7 +1001,9 @@ def create_computer_use_server(
         mgr.begin_action(defer_window_check=continuing_drag)
         try:
             previous = mgr.current_observation()
-            result = _execute_action(action, p, automatic=automatic)
+            result = _execute_action(action, p, automatic=automatic, following=following)
+            if background() and not automatic and action in ("screenshot", "ui_tree"):
+                pending_focus.clear()
             if not quiet and action_lease is None and sys.platform == "win32" and action in _VIEW_ACTIONS:
                 info = json.loads(result[0]["text"])
                 info.update(mode="foreground", warning="Idle hooks unavailable; using foreground control.")
@@ -1022,7 +1036,7 @@ def create_computer_use_server(
         finally:
             mgr.end_action()
 
-    def _execute_action(action: str, p: dict, *, automatic=False) -> list:
+    def _execute_action(action: str, p: dict, *, automatic=False, following=None) -> list:
         inputs.check()
         if action_lease is not None:
             _grant_info()  # recheck every step, including inspection in a batch
@@ -1035,14 +1049,14 @@ def create_computer_use_server(
                 action_lease.call.mark = None
         action_displays[:] = mgr.list_displays()
         if background() and action in _VIEW_ACTIONS and action not in ("focus_window", "open_application"):
-            return _route(action, p)
+            return _route(action, p, following)
         if action in _INPUT_ACTIONS:
             _user_mouse_wait()
         if action in ("key", "key_down", "hold_key", "type"):
             _keyboard_target()
         return _perform(action, p, automatic=automatic)
 
-    def _route(action, p):
+    def _route(action, p, following):
         nonlocal route, working_app, indicator
         route = indicator = None
         element = point = end = None
@@ -1082,12 +1096,10 @@ def create_computer_use_server(
         if win and action != "window_control":
             popup = windows.popup_for(win, action_displays)
             if popup:
-                if element:
-                    raise ActionError("TARGET_CHANGED", "A dialog opened. Inspect the dialog first.")
-                if point:
-                    x, y, w, h = popup.bounds
-                    if not (x <= point[0] < x + w and y <= point[1] < y + h):
-                        raise ActionError("TARGET_CHANGED", "A dialog opened. Inspect the dialog first.")
+                if point or element:
+                    # A display hit already resolved the actual popup HWND.
+                    # Never redirect coordinates from a pre-dialog crop.
+                    raise stale("A dialog opened. Observe its own view before clicking.")
                 win = _granted_window(popup.id)
                 target = win.id
                 cls = windows.class_name(target)
@@ -1126,9 +1138,7 @@ def create_computer_use_server(
             except (ValueError, OSError):
                 return None  # no screenshot authority or no usable readback
 
-        if not loan.active and not keyboard_action:
-            before = sample()
-        elif action == "type":
+        if not loan.active:
             before = sample()
         out = {"action": action, "success": True}
         if element:
@@ -1153,7 +1163,7 @@ def create_computer_use_server(
                         inputs.sleep(delay)
                         validate()
                         current = _uia_backend().call(
-                            lambda provider: bg.reread(provider, win.id, result), inputs.check)
+                            lambda provider: bg.reread(provider, win.id, result, value), inputs.check)
                         if not current:
                             break
                         confirmed = bg.confirm(current, value)
@@ -1169,7 +1179,25 @@ def create_computer_use_server(
             if action == "set_value":
                 raise ActionError("UNSUPPORTED_CAPABILITY", "No safe ValuePattern. Batch click and type instead.")
             route = "borrowed"
+            if keyboard_action and (target, pid) in pending_focus:
+                # Only inspect the focused control when it belongs to this
+                # granted app. Never walk UIA while someone else's focus is on loan.
+                if windows.foreground_window() != target:
+                    raise ActionError("TARGET_CHANGED", "Keyboard focus is outside this app. "
+                                      "Observe again or batch a real click with typing.")
+                _check_saved("ui_tree", {"window_id": target})
+                def inspect(provider):
+                    validate()
+                    if windows.foreground_window() != target:
+                        raise bg.changed()
+                    return provider.focused_control()
+                rid, name = _uia_backend().call(inspect, inputs.check)
+                if rid != pending_focus[target, pid]:
+                    raise ActionError("TARGET_CHANGED", f"Focus moved to {name}. Observe before sending keys.")
+                pending_focus.pop((target, pid))
             _user_mouse_wait()
+            wake_scroll = (win and action == "scroll" and bg.chromium(cls)
+                           and window_capture.possibly_stale(win))
             loan.begin()
             loan.target = target, pid
             loan.owner = win.owner if win else None
@@ -1183,36 +1211,27 @@ def create_computer_use_server(
                     raise bg.changed()
             if win and action != "window_control":
                 front = windows.foreground_window()
-                if front != target and not (win.owner == front and windows.owner_pid(front) == pid):
+                if front != target and not (win.menu and win.owner == front and windows.owner_pid(front) == pid):
                     if not windows.foreground(target):
                         raise ActionError("FOCUS_BLOCKED", "Windows refused to activate the target.")
-                    inputs.sleep(.3 if action == "scroll" and bg.chromium(cls) else .016)
+                    inputs.sleep(.3 if wake_scroll else .016)
             if point and action != "window_control" and windows.window_at(point) != target:
                 hit = windows.window_at(point)
                 if windows.class_name(hit) != "#32768" or windows.owner_pid(hit) != pid:
                     raise bg.changed()
 
-            # Do not mistake a title-bar activation repaint for success.
-            before = sample()
-
             def real_target():
+                loan.check_deadline()
                 validate()
                 if keyboard_action or win and action != "window_control":
                     front = windows.foreground_window()
-                    if front != target and not (win and win.owner == front and windows.owner_pid(front) == pid):
+                    if front != target and not (win and win.menu and win.owner == front and windows.owner_pid(front) == pid):
                         raise bg.changed()
 
             inputs.before_send = real_target
             try:
                 _ready(action)
                 real_target()
-                if keyboard_action and (target, pid) in pending_focus:
-                    expected = pending_focus[target, pid]
-                    _check_saved("ui_tree", {"window_id": target})
-                    if not _uia_backend().call(lambda provider: provider.focused_id() == expected, inputs.check):
-                        raise ActionError("TARGET_CHANGED", "The clicked control does not have keyboard focus. "
-                                          "Observe and focus the intended field before sending keys.")
-                    pending_focus.pop((target, pid))
                 if element:
                     if not point or element.offscreen:
                         raise bg.changed()
@@ -1234,6 +1253,12 @@ def create_computer_use_server(
                 _check_pointer(point, action)
             if action == "window_control" or action.endswith(("_down", "_up")) or action == "mouse_move":
                 confirmed = True  # verified state change or a gesture still in progress
+            # Continue only a focus-dependent sequence. Never retain a
+            # loan across an observation, a model wait or a pattern action.
+            if loan.continues(action, following):
+                _record(action, cursor=end or point)
+                return [_text_item({**out, "confirmed": bool(confirmed), "route": route})]
+            loan.finish(completed=True)
         _record(action, cursor=end or point)
         # Only a contradictory read-back is an error. A sent shortcut,
         # unchanged caret or late repaint must not stop the next batch step.
@@ -1243,11 +1268,14 @@ def create_computer_use_server(
                 current = _granted_window(win.id)
                 if current.pid != win.pid:
                     raise bg.changed()
+                _announce_owned(out, current)
                 stale_browser = bool(current.bounds and window_capture.possibly_stale(current))
                 if confirmed is None and before is not None and current.bounds and not stale_browser:
                     _check_saved("screenshot", {"window_id": win.id})
                     changed, settled = mgr.wait_for_view(current, inputs.check, inputs.sleep, before)
                     out.update(confirmed=changed, settled=settled)
+                    if not out.get("dialog"):
+                        _announce_owned(out, current)
             except (ValueError, OSError):
                 # It may have closed. Never fall back to the whole desktop.
                 inputs.check()
@@ -1359,9 +1387,10 @@ def create_computer_use_server(
             png, info = mgr.capture(crop, window=win, feed=feed, automatic=automatic)
             if background():
                 _view_quality(info, win)
+                _announce_owned(info, win)
                 if win.owner:
-                    info.update(dialog=True, owner_id=win.owner,
-                                note="A dialog or popup opened. This view shows it alone. " + info["note"])
+                    info.update(dialog=win.modal or win.menu, owner_id=win.owner,
+                                note="An owned window opened. This view shows it alone. " + info["note"])
             else:
                 info["occluded_by"] = windows.occluders(win, windows.list_windows(action_displays))
             if not automatic:
@@ -1386,7 +1415,7 @@ def create_computer_use_server(
                        else windows.find_window(p["window_id"], mgr.list_displays()))
                 if not win.bounds:
                     raise ActionError("INVALID_ARGUMENT",
-                                      "that window is minimized; focus_window it first")
+                                      "Window is minimized. Use window_control(operation=restore) first.")
                 png, info = mgr.capture_rect(*win.bounds, window=win)
                 info["window_id"] = win.id
                 _pin(win, action)
@@ -1479,7 +1508,7 @@ def create_computer_use_server(
             for point in points:
                 _pointer_target(point)
             _move(start, action)
-            inputs.sleep(_MOVE_SETTLE)
+            inputs.sleep(.012 if loan.active else _MOVE_SETTLE)
             _check_pointer(start, action)
             pressed = [m for m in mods if (keyboard, m) not in inputs.held]
             try:
@@ -1490,7 +1519,8 @@ def create_computer_use_server(
                 _pulse(start)
                 inputs.sleep(hold)
                 previous = start
-                for point in points:
+                began = monotonic()
+                for step, point in enumerate(points, 1):
                     # Never re-place the pointer when someone takes over mid-drag.
                     actual = _pointer()
                     if actual is None or not _near(actual, previous):
@@ -1498,7 +1528,8 @@ def create_computer_use_server(
                                           "input was released. Take a screenshot.", outcome="partial")
                     _pointer_target(point)
                     _move(point, action)
-                    inputs.sleep(duration / len(points))
+                    delay = duration / len(points)
+                    inputs.sleep(max(0, began + step * delay - monotonic()) if loan.active else delay)
                     previous = point
                 inputs.sleep(drop)
                 actual = _pointer()
@@ -1536,7 +1567,7 @@ def create_computer_use_server(
                 inputs.press(keyboard, m)
             if point is not None:
                 _move(point, action)
-                inputs.sleep(_MOVE_SETTLE)
+                inputs.sleep(.012 if loan.active else _MOVE_SETTLE)
                 _check_pointer(point, action)
                 _pointer_target(point)
             if down:
@@ -1610,7 +1641,7 @@ def create_computer_use_server(
             mods = parse_modifiers(p.get("text", ""))
             _pointer_target((gx, gy))
             _move((gx, gy), action)
-            inputs.sleep(_MOVE_SETTLE)
+            inputs.sleep(.012 if loan.active else _MOVE_SETTLE)
             _check_pointer((gx, gy), action)
             _pointer_target((gx, gy))
             pressed = [m for m in mods if (keyboard, m) not in inputs.held]
@@ -1788,8 +1819,8 @@ def create_computer_use_server(
             out.append(" ".join(fields))
         return {"success": True, "window_id": win.id, "screenshot_id": shot,
                 "elements": out, "truncated": _TRUNCATED.get(truncated or "", False),
-                "note": ("A dialog or popup opened. " if win.owner else "") + _UI_TREE_NOTE,
-                **({"dialog": True, "owner_id": win.owner} if win.owner else {}),
+                "note": ("An owned window opened. " if win.owner else "") + _UI_TREE_NOTE,
+                **({"dialog": win.modal or win.menu, "owner_id": win.owner} if win.owner else {}),
                 **({"possibly_stale": True, "hint": "Take a screenshot once the window is visible."}
                    if background() and window_capture.possibly_stale(win) else {})}
 
@@ -1874,7 +1905,7 @@ def create_computer_use_server(
             out["toggle_state"] = after.toggle_state
         if action == "set_value" and after is not None and not after.password:
             out["value"] = after.value
-            out["value_matches"] = after.value == uia.clip(value)
+            out["value_matches"] = result.value_matches
         out["note"] = "Check the returned view; an explicit screenshot replaces element ids."
         return out
 
@@ -1942,13 +1973,13 @@ def create_computer_use_server(
         def dispatch(launch):
             _ready("open_application")
             _enforce_grant("open_application", {"app": name})
+            if background():
+                loan.begin()
             inputs.begin_launch()
             if background():
                 loan.dispatched()
             launch()
 
-        if background():
-            loan.begin()
         if windows.launch_app(name, dispatch):
             deadline = monotonic() + 8.0
             for _ in range(161):
@@ -1956,7 +1987,7 @@ def create_computer_use_server(
                 win = _running_window(name)
                 if win and win.bounds:
                     if background():
-                        loan.target = win.id, win.pid
+                        loan.target = win.id, windows.owner_pid(win.id)
                         loan.restore_focus()
                         _select_window(win, "open_application")
                         return {"method": "apps_folder", **_after_change(win.id)}
@@ -1977,7 +2008,11 @@ def create_computer_use_server(
             return {"method": "apps_folder", "still_opening": True,
                     "note": "Launch sent. The app may still be opening or running inside another app. "
                             "Check list_windows before input. Do not relaunch."}
-        # No exact, unique entry. Preserve the guarded Start search fallback.
+        if background():
+            # Interactive Start search needs observation and arbitrary waits
+            # in the foreground. Never borrow the desktop for those.
+            raise ActionError("TARGET_NOT_FOUND", "No unique Start entry. Check the exact name or ask the user to open it.")
+        # Interactive Start is available only under the foreground contract.
         _chord([], Key.cmd)
         focused = False
         deadline = monotonic() + 2.0
@@ -2001,17 +2036,6 @@ def create_computer_use_server(
         if (action_lease is not None or background()) and not windows.start_search_focused():
             raise ActionError("TARGET_CHANGED", "Start Search lost focus.")
         _chord([], Key.enter)
-        if background():
-            loan.dispatched()
-            for _ in range(160):
-                inputs.sleep(.05)
-                win = _running_window(name)
-                if win and win.bounds:
-                    loan.target = win.id, win.pid
-                    loan.restore_focus()
-                    _select_window(win, "open_application")
-                    return {"method": "start_menu", **_after_change(win.id)}
-            return {"method": "start_menu", "still_opening": True}
         if not _direct_call(action_lease):  # Direct batches wait for the target below.
             inputs.sleep(0.8)
         return {"method": "start_menu",
@@ -2935,12 +2959,13 @@ def create_computer_use_server(
                         raise bg.changed()
                     if target is not None and not background() and windows.foreground_window() != target:
                         raise ActionError("TARGET_CHANGED", "Keyboard focus changed. Observe again.")
-                    if want_view and a is last_input:
+                    if want_view and a is last_input and not loan.active:
                         before = _reference(args, a.get("action"))
                     if i is not None:
                         if background() or a.get("action") in ("screenshot", "ui_tree"):
                             _check_saved(a["action"], a)
-                        out.extend(_execute(a.get("action"), a))
+                        following = actions[i+1].get("action") if i+1 < len(actions) else None
+                        out.extend(_execute(a.get("action"), a, following=following))
                         if a.get("action") == "open_application":
                             # An unconfirmed shell launch (including Start
                             # search) must not send the next input to whichever

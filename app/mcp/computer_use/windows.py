@@ -77,6 +77,8 @@ class WindowInfo:
     display: Optional[int]
     names: tuple[str, ...] = field(default=(), repr=False)  # identities for grant matching
     owner: Optional[int] = None  # listed root for an owned transient surface
+    modal: bool = False
+    menu: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -549,10 +551,10 @@ def owned_by(parent, hwnd):
     return False
 
 
-def popup_for(parent, displays):
-    """Frontmost owned surface, including native menus without an Alt+Tab entry."""
-    if parent.owner or not parent.bounds:
-        return None
+def owned_surfaces(parent, displays):
+    """Return owned windows in z order without promoting a palette to modal."""
+    if not parent.bounds:
+        return []
     u = _api()[2]
     hwnd = parent.id
     candidates = []
@@ -570,17 +572,27 @@ def popup_for(parent, displays):
         if (owner and owned_by(parent.id, hwnd)) or (_pid(hwnd) == parent.pid and not owner
                                    and cls in ("#32768", "ComboLBox", "ComboBoxEx32")):
             candidates.append(hwnd)
+    children = []
+    disabled = not u.IsWindowEnabled(parent.id)
     for hwnd in reversed(candidates):
         if not related_window(parent.id, hwnd, displays):
             continue
         if not parent.pid or _pid(hwnd) != parent.pid:
+            if not disabled:
+                continue
             raise ActionError("PERMISSION_REQUIRED", "A dialog opened in a different process. "
                               "The app grant does not cover it. Ask the user to handle it.")
         child = _describe(hwnd, displays, foreground_window())
         if child.bounds and child.display and child.pid == parent.pid:
             child.owner = parent.id
-            return child
-    return None
+            child.menu = class_name(hwnd) in ("#32768", "ComboLBox", "ComboBoxEx32")
+            child.modal = disabled and bool(u.IsWindowEnabled(hwnd))
+            children.append(child)
+    return children
+
+
+def popup_for(parent, displays):
+    return next((item for item in owned_surfaces(parent, displays) if item.modal or item.menu), None)
 
 
 def find_surface(window_id, displays):
@@ -592,9 +604,9 @@ def find_surface(window_id, displays):
             raise
         for parent in list_windows(displays):
             if parent.pid and parent.pid == owner_pid(int(window_id)):
-                child = popup_for(parent, displays)
-                if child and child.id == int(window_id):
-                    return child
+                for child in owned_surfaces(parent, displays):
+                    if child.id == int(window_id):
+                        return child
         raise
 
 
@@ -613,7 +625,10 @@ def _set_foreground(hwnd) -> None:
     # Windows only lets the foreground thread hand focus over; borrow its
     # input state for the call.
     current = kernel32.GetCurrentThreadId()
-    fg_thread = user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), None)
+    front = user32.GetForegroundWindow()
+    if user32.IsHungAppWindow(hwnd) or (front and user32.IsHungAppWindow(front)):
+        return
+    fg_thread = user32.GetWindowThreadProcessId(front, None)
     attached = bool(fg_thread and fg_thread != current
                     and user32.AttachThreadInput(current, fg_thread, True))
     try:

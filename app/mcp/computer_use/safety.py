@@ -118,11 +118,13 @@ class Takeover:
 _physical = 0.0
 _mouse_listener = None
 _watchers: set[str] = set()
+_seen_tick = None
 _placement = None
 
 
 def _mouse_filter(msg, data):
-    global _physical
+    global _physical, _seen_tick
+    _seen_tick = getattr(data, "time", _seen_tick)
     if not data.flags & 1:  # LLMHF_INJECTED
         placed = _placement
         if msg == 0x200 and placed and time.monotonic() - placed[1] < .1:
@@ -134,6 +136,28 @@ def _mouse_filter(msg, data):
 
 def hooks_ready():
     return bool(escape_available() and _mouse_listener and _mouse_listener.is_alive())
+
+
+def presentation_busy():
+    # QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE.
+    import ctypes
+    state = ctypes.c_int()
+    return (ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) == 0
+            and state.value in (2, 3, 4))
+
+
+def _last_tick():
+    import ctypes
+    info = (ctypes.c_uint32 * 2)(8, 0)
+    return info[1] if ctypes.windll.user32.GetLastInputInfo(info) else None
+
+
+def hooks_current():
+    # LastInputInfo includes injected events. Compare against *all* hook
+    # timestamps, not the physical idle timer. Account for 32-bit wrap.
+    tick = _last_tick()
+    seen = _seen_tick
+    return tick is not None and seen is not None and not 0 < (tick - seen) % (1 << 32) < (1 << 31)
 
 
 def physical_held():
@@ -153,14 +177,20 @@ def stop_idle_watch(session_id):
 
 
 def start_idle_watch(session_id):
-    global _mouse_listener, _physical
+    global _mouse_listener, _physical, _seen_tick
     if sys.platform != "win32" or not escape_available():
         return False
     with _listener_lock:
         if hooks_ready():
             _watchers.add(session_id or "_global")
+            if not hooks_current():
+                # An input may still be in flight. A persistent gap means
+                # Windows dropped a hook even if pynput's thread is alive.
+                time.sleep(.016)
+                return hooks_current()
             return True
         try:
+            _seen_tick = _last_tick()
             from pynput.mouse import Listener
             listener = Listener(win32_event_filter=_mouse_filter)
             listener.start()
@@ -184,7 +214,8 @@ def start_idle_watch(session_id):
 
 
 def _win32_event_filter(msg, data):
-    global _physical
+    global _physical, _seen_tick
+    _seen_tick = getattr(data, "time", _seen_tick)
     if not data.flags & _LLKHF_INJECTED:
         _physical = time.monotonic()
     # Physical Escape only: the agent's key('Escape') must still close

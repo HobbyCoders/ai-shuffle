@@ -279,7 +279,9 @@ A step that needs the real mouse or keyboard (`borrowed`) waits up to three
 seconds for one second without physical input. `USER_BUSY` means that step
 sent nothing. Do other work or tell the user. Physical input during a borrow
 interrupts it and releases held inputs. Otherwise the host waits at least 16 ms
-for delivery and tries to restore the pointer and foreground. Keep menu picks
+for delivery and tries to restore the pointer and foreground before checking
+for a response. A `wait` ends the borrow. A full-screen app, presentation
+or full-screen game reported by Windows prevents borrowing. Keep menu picks
 and gestures together in one batch. Physical Esc and Stop work in every mode.
 
 A successful send alone doesn't prove an effect. The tool checks the relevant
@@ -288,11 +290,15 @@ without an error means the send succeeded but nothing visibly changed. The
 batch continues. A contradictory property read or a stale browser reports
 `NOT_CONFIRMED`. Observe before deciding what to do. Never automatically retry.
 
-A same-process dialog or popup uses its own view and coordinates. The tool
-names the dialog and checks the grant, process and elevation again. A file
+An open menu or a modal dialog takes over the view and uses its own coordinates.
+Observe again before clicking. A palette or Find window appears in `owned_windows`
+without replacing the main window. Target it by its own ID. The host checks the
+grant, process and elevation on each actual target. A file
 picker hosted by another process isn't covered by the app grant. Ask the user
 to handle that dialog. If a pattern click didn't focus its target, the next
-key is refused rather than sent to the previously focused control.
+key is refused rather than sent to the previously focused control. Inspect the
+new focus with a screenshot or `ui_tree` before trying again. Value checks
+compare the full contents on the UI Automation thread, not the clipped preview.
 
 The ordinary Windows mouse hook runs from the first granted desktop action
 until release or turn end. A held button or key prevents borrowing. The
@@ -318,7 +324,9 @@ another desktop poll.
   focus back. Foreground mode checks focus. If no window matches, `still_opening`
   confirms dispatch only. A batch stops before further input. A different
   host, such as Terminal for PowerShell, needs its own grant.
-  With no unique match it uses Start search, waiting up to two seconds for
+  With no unique match, background mode asks for the exact name or for the
+  user to open the app. Only foreground mode uses Start search. It waits up
+  to two seconds for
   Start/Search focus before typing the granted name. Windows ranks search
   results itself and can open a different app. Do not send further input
   until the tool identifies the matching window.

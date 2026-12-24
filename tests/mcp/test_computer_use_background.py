@@ -151,9 +151,11 @@ def test_loan(monkeypatch, desktop, stop, during):
 
 
 @pytest.mark.parametrize("value", ["x" * 250, "line one\nline two"])
-def test_value_matches_uia_display(value):
+def test_value_matches_full_text_on_provider_thread(value):
     el = uia.Element((1,), "Edit", "Title", value=uia.clip(value))
-    assert bg.confirm(uia.ActResult("set_value", el, el), value)
+    for actual, expected in [(value, True), (value.replace("\n", " ") if "\n" in value else value + "x", False)]:
+        assert uia.value_matches(SimpleNamespace(), None, uia.Element((1,), "Edit", "Title", value=actual), value) is expected
+        assert bg.confirm(uia.ActResult("set_value", el, el, expected), value) is expected
 
 
 @pytest.mark.parametrize("case", ["refused", "held", "failed_restore", "switched"])
@@ -180,7 +182,10 @@ async def test_owned_dialog_view_and_keys(desktop):
     from dataclasses import replace
     d = desktop
     await call(d, "focus_window", window_id=101, view=False)
-    d.native.popup = replace(d.windows[0], id=404, owner=101, bounds=(12, 12, 80, 40))
+    old = await call(d, "screenshot", window_id=101)
+    d.native.popup = replace(d.windows[0], id=404, owner=101, modal=True, bounds=(12, 12, 80, 40))
+    click = await call(d, "left_click", coordinate=[20, 20], screenshot_id=old["screenshot_id"])
+    assert click["code"] == "STALE_OBSERVATION" and not d.mouse.press.called
     shot = await call(d, "screenshot", window_id=101)
     assert shot["dialog"] and shot["window_id"] == 404 and shot["physical_width"] == 80
     d.uia.window_hit = 404
@@ -189,6 +194,84 @@ async def test_owned_dialog_view_and_keys(desktop):
     result = await call(d, "key", text="Return", view=False)
     assert result["success"] and not result["confirmed"], result
     d.keyboard.press.assert_called_once()
+
+
+async def test_owned_palette_preserves_main_and_its_own_keyboard_target(desktop):
+    from dataclasses import replace
+    d = desktop
+    d.native.popup = replace(d.windows[0], id=404, owner=101, bounds=(55, 25, 45, 25))
+    shot = await call(d, "screenshot", window_id=101)
+    assert shot["window_id"] == 101 and shot["owned_windows"][0]["window_id"] == 404
+    assert (await call(d, "left_click", coordinate=[15,10], view=False))["route"] == "borrowed"
+    assert d.native.focused == [101,202]
+    d.uia.window_hit = 404
+    shot = await call(d, "screenshot", window_id=404)
+    assert not shot["dialog"]
+    assert (await call(d, "key", text="b", view=False))["route"] == "borrowed"
+    assert d.native.focused[-2:] == [404,202]
+
+
+@pytest.mark.parametrize("reason", ["lost_hook", "presentation"])
+async def test_not_quiet(desktop, monkeypatch, reason):
+    monkeypatch.setattr(bg, "WAIT", 0)
+    if reason == "lost_hook":
+        monkeypatch.setattr(safety, "_last_tick", lambda: 2)
+    else:
+        monkeypatch.setattr(safety, "presentation_busy", lambda: True)
+    await call(desktop, "focus_window", window_id=101, view=False)
+    result = await call(desktop, "key", text="a", view=False)
+    assert result["code"] == "USER_BUSY" and not desktop.native.focused
+
+
+async def test_launch_host_pid_and_pointer(desktop, monkeypatch):
+    from dataclasses import replace
+    from app.mcp.computer_use import access, windows
+    from app.mcp import computer_use_sdk as sdk
+    d = desktop
+    access.grant("test", ["Calculator"])
+    monkeypatch.setattr(sdk, "sys", SimpleNamespace(platform="win32"))
+    calc = d.windows.pop()
+    native_owner = windows.owner_pid
+    monkeypatch.setattr(windows, "owner_pid", lambda hwnd: 456 if hwnd == calc.id else native_owner(hwnd))
+    def launch(name, dispatch):
+        assert d.mouse.position == (20,20)
+        def open_window():
+            d.windows.append(replace(calc, bounds=(0,0,100,40), state="normal", display=1))
+            assert windows.foreground(calc.id)
+            safety._mouse_filter(513, SimpleNamespace(flags=0))
+        dispatch(open_window)
+        return True
+    monkeypatch.setattr(windows, "launch_app", launch)
+    await call(d, "screenshot", window_id=101)
+    response = await d.tools["computer_batch"]({"actions":[{"action":"left_click", "coordinate":[30,20]},
+        {"action":"open_application", "app":"Calculator"}], "view":False})
+    assert not response.get("isError"), response
+    assert windows.foreground_window() == 202 and d.native.focused == [101,202,303,202]
+
+
+async def test_capture_and_wait_outside_borrow(desktop, monkeypatch):
+    from app.mcp.computer_use import windows, window_capture
+    import json
+    d = desktop
+    tree = await call(d, "ui_tree", window_id=101)
+    positions = []
+    capture, sleep = window_capture.capture, safety.SafeInput.sleep
+    def record(*args):
+        positions.append(windows.foreground_window())
+        return capture(*args)
+    def observe(self, seconds):
+        if seconds == .125:
+            positions.append(windows.foreground_window())
+        return sleep(self, seconds)
+    monkeypatch.setattr(window_capture, "capture", record)
+    monkeypatch.setattr(safety.SafeInput, "sleep", observe)
+    result = await d.tools["computer_batch"]({"actions": [
+        {"action":"key", "text":"a"}, {"action":"wait", "duration":.125},
+        {"action":"key", "text":"b"},
+        {"action":"set_value", "element_id":tree["elements"][0].split()[0], "value":"value"}], "view":False})
+    assert not result.get("isError"), result
+    assert positions and set(positions) == {202}
+    assert json.loads(result["content"][-1]["text"])["route"] == "uia"
 
 
 async def test_unchanged_keys_continue_and_include_final_view(desktop):
@@ -227,10 +310,14 @@ async def test_no_keys_in_old_editor_after_pattern_click(desktop):
     tree = await call(d, "ui_tree", window_id=101)
     result = await call(d, "click_element", element_id=tree["elements"][2].split()[0], view=False)
     assert result["route"] == "uia"
-    d.uia.focused_id = lambda: (1, 1)
+    from app.mcp.computer_use import windows
+    assert windows.foreground(101)
+    d.uia.focused_control = lambda: ((1, 1), "Edit Amount")
     result = await call(d, "key", text="a", view=False)
     assert result["code"] == "TARGET_CHANGED" and not d.keyboard.press.called
-    assert d.windows[1].foreground
+    assert "Edit Amount" in result["error"] and d.windows[0].foreground
+    await call(d, "screenshot", window_id=101)
+    assert (await call(d, "key", text="a", view=False))["route"] == "borrowed"
 
 
 @pytest.mark.parametrize("visible,overlap", [(False,True), (False,False), (True,True)])

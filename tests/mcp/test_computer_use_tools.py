@@ -228,7 +228,10 @@ def desktop(monkeypatch, request):
         def foreground(hwnd):
             if hwnd in native.refuse or not surface(hwnd):
                 return False
-            return fake_focus(hwnd, None)
+            result = fake_focus(hwnd, None)
+            if native.popup:
+                native.popup.foreground = hwnd == native.popup.id
+            return result
 
         def bounds(hwnd):
             win = surface(hwnd)
@@ -242,12 +245,18 @@ def desktop(monkeypatch, request):
             return Image.new("RGB", (region["width"], region["height"]), color)
 
         monkeypatch.setattr(safety, "hooks_ready", lambda: True)
+        monkeypatch.setattr(safety, "_last_tick", lambda: 1)
+        monkeypatch.setattr(safety, "_seen_tick", 1)
         monkeypatch.setattr(safety, "physical_held", lambda: native.held)
         monkeypatch.setattr(safety, "_physical", 0.)
         monkeypatch.setattr(windows, "start_search_focused", lambda: False)
         monkeypatch.setattr(windows, "foreground", foreground)
-        monkeypatch.setattr(windows, "popup_for", lambda win, displays: native.popup
-                            if native.popup and native.popup.owner == win.id else None)
+        monkeypatch.setattr(windows, "foreground_window", lambda: native.popup.id
+                            if native.popup and native.popup.foreground else
+                            next((w.id for w in open_windows if w.foreground), None))
+        monkeypatch.setattr(safety, "presentation_busy", lambda: False)
+        monkeypatch.setattr(windows, "owned_surfaces", lambda win, displays: [native.popup]
+                            if native.popup and native.popup.owner == win.id else [])
         monkeypatch.setattr(windows, "class_name", lambda hwnd: "Chrome_WidgetWin_1")
         monkeypatch.setattr(windows, "owner_pid", lambda h: surface(h).pid if surface(h) else 0)
         monkeypatch.setattr(windows, "_app_pid", lambda h, cls: windows.owner_pid(h))

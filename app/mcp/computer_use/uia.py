@@ -569,9 +569,13 @@ class ComProvider:
     def read(self, handle):
         return self._element(handle, cached=False)
 
-    def focused_id(self):
+    def focused_control(self):
         el = self.auto.GetFocusedElement()
-        return tuple(el.GetCurrentPropertyValue(_P_RUNTIME_ID) or ()) if el else None
+        if not el:
+            return None, "no focused control"
+        current = self._element(el, cached=False)
+        name = "password field" if current.password else clip(current.name)
+        return current.runtime_id, f"{current.control_type} {name}".strip()
 
     def focused_value(self):
         """Best-effort readable field evidence for paste verification; never passwords."""
@@ -636,6 +640,19 @@ class ActResult:
     route: str
     element: Element          # as found before the action
     after: Optional[Element]  # re-read after a pattern action
+    value_matches: Optional[bool] = None
+
+
+def value_matches(provider, handle, after, expected):
+    """Compare on the COM thread. Only return a boolean, never the full text."""
+    if after is None or after.password:
+        return None
+    actual = after.value
+    if isinstance(provider, ComProvider):
+        if handle.GetCurrentPropertyValue(_P_PASSWORD):
+            return None
+        actual = handle.GetCurrentPropertyValue(_P_VALUE)
+    return actual == expected if isinstance(actual, str) else None
 
 
 def act(backend: Backend, hwnd: int, stored: Element, *, route_for: Callable[[Element], str],
@@ -686,9 +703,10 @@ def act(backend: Backend, hwnd: int, stored: Element, *, route_for: Callable[[El
             provider.perform(handle, route, value)
         try:
             after = provider.read(handle)
+            match = value_matches(provider, handle, after, value) if route == "set_value" else None
         except Exception:
-            after = None
-        return ActResult(route, current, after)
+            after = match = None
+        return ActResult(route, current, after, match)
 
     def timed_out() -> ActionError:
         with dispatch_lock:

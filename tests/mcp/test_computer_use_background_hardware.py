@@ -156,8 +156,22 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
         return next((w for w in windows.list_windows(displays) if w.title.startswith(prefix)), None)
 
     async def run(tool, **params):
-        start = time.monotonic()
+        start = time.perf_counter()
+        baseline = windows.foreground_window(), mouse.position
+        first = len(samples)
         response = await tools[tool](params)
+        intervals = []
+        began = None
+        for stamp, state in samples[first:]:
+            if state != baseline:
+                if began is None:
+                    began = stamp
+            elif began is not None:
+                intervals.append(round((stamp-began)*1000, 1))
+                began = None
+        if began is not None:
+            intervals.append(round((time.perf_counter()-began)*1000, 1))
+        elapsed = max(intervals, default=0)
         info = json.loads(response["content"][0]["text"])
         if len(response["content"]) > 1 and response["content"][-1]["type"] == "image":
             from PIL import Image
@@ -168,7 +182,16 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
                                 if g > 130 and r < 30 and b < 30)
         with capsys.disabled():
             print("BACKGROUND", kind, tool, info.get("route"), info.get("code"),
-                  round((time.monotonic()-start)*1000), "ms", flush=True)
+                  round((time.perf_counter()-start)*1000), "ms away", intervals, flush=True)
+        if info.get("route") == "borrowed" and baseline[0] == front.id:
+            limit = 150
+            if tool == "left_click_drag":
+                limit += 1000*params["duration"]
+            elif tool == "computer_batch":
+                limit = 250
+            elif tool == "scroll" and web and full:
+                limit += 300  # Chromium wake budget, in addition to the input budget.
+            assert 0 < elapsed <= limit, (kind, tool, elapsed, limit)
         if response.get("isError") and web:
             time.sleep(.6)
             retry = await tools["ui_tree"]({"window_id": win.id})
@@ -178,6 +201,8 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
                       "visible ms", round(1000*(visible[-1]-visible[0])) if visible else 0,
                       [s for s in state.get("elements", []) if "CheckBox" in s or " Edit " in s][:5])
         assert not response.get("isError"), info
+        if tool == "computer_batch":
+            info["steps"] = [json.loads(i["text"]) for i in response["content"] if i["type"] == "text"]
         return info
 
     try:
@@ -218,8 +243,10 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
 
         original = order()
         visible = []
+        samples = []
         def watch():
-            while not done.wait(.003):
+            while not done.wait(.002):
+                samples.append((time.perf_counter(), (windows.foreground_window(), mouse.position)))
                 if web and full and windows.window_at((win.bounds[0]+80, win.bounds[1]+130)) == win.id:
                     visible.append(time.monotonic())
                 foreground = windows.foreground_window()
@@ -284,8 +311,7 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
               round((sy-win.bounds[1])*shot["virtual_height"]/shot["physical_height"])]
         result = await run("scroll", coordinate=xy, screenshot_id=shot["screenshot_id"], view=False)
         wait(lambda: named("QuietTest:Y:hello:Y"))
-        if result["route"] != "borrowed":
-            assert not changes
+        assert result["route"] == "uia" and not changes, result
         assert windows.foreground_window() == front.id and mouse.position == pointer
         assert overlay.status()["available"], overlay.status()
         if kind == "win32":
@@ -298,12 +324,30 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             assert win32gui.GetWindowText(front.id) == "QuietCover:input"
             changes.clear()
             access.grant(sid, ["Notepad"])
-            launched = await run("open_application", app="Notepad", view=False)
+            sequence = await run("computer_batch", actions=[
+                {"action":"click_element", "element_id":control("Edit"), "route":"mouse"},
+                {"action":"open_application", "app":"Notepad"}], view=False)
+            assert sequence["route"] == "borrowed"
+            launched = sequence["steps"][1]
             assert launched["window"]["process"].lower() == "notepad.exe"
             assert windows.foreground_window() == front.id and mouse.position == pointer
             with capsys.disabled():
                 print("BACKGROUND visible launch gap ms", round((changes[-1]-changes[0])*1000) if changes else 0)
             win32gui.PostMessage(launched["window"]["id"], 0x10, 0, 0)
+        if kind == "forms":
+            assert windows.foreground(win.id)
+            before = await run("key", text="F8", view=False)
+            assert before["dialog"] and windows.foreground_window() not in (win.id, front.id)
+            await run("key", text="Return", view=False)
+            wait(lambda: windows.foreground_window() == win.id)
+            await run("key", text="F7", view=False)
+            palette = await run("screenshot", window_id=win.id)
+            assert palette["window_id"] == win.id and not palette.get("dialog")
+            assert any(w["title"] == "Find" for w in palette["owned_windows"])
+            await run("key", text="F6", view=False)
+            wait(lambda: ":closed" in win32gui.GetWindowText(win.id))
+            assert windows.foreground(front.id)
+            assert mouse.position == pointer
         # Exercise a native click, selection shortcut and typing in one
         # borrow. Check real application state, not the route's return code.
         access.grant(sid, [win.process], system_keys=True)
@@ -319,6 +363,12 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             return [round((px-win.bounds[0])*shot["virtual_width"]/shot["physical_width"]),
                     round((py-win.bounds[1])*shot["virtual_height"]/shot["physical_height"])]
 
+        updated = await run("computer_batch", actions=[
+            {"action":"key", "text":"F2"},
+            {"action":"set_value", "element_id":control("Edit"), "value":"changed"}], view=False)
+        assert [step["route"] for step in updated["steps"]] == ["borrowed", "uia"]
+        wait(lambda: ":changed:Y" in win32gui.GetWindowText(win.id))
+        restored()
         await run("computer_batch", actions=[
             {"action":"click_element", "element_id":control("Edit"), "route":"mouse"},
             {"action":"key", "text":"Home"}, {"action":"key", "text":"shift+End"},
@@ -382,8 +432,7 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
         restored()
         with capsys.disabled():
             print("BACKGROUND evidence", kind, "drag")
-        actions = [{"action":"right_click", "coordinate":client(327,135), "screenshot_id":shot["screenshot_id"]},
-                   {"action":"wait", "duration":.15}]
+        actions = [{"action":"right_click", "coordinate":client(327,135), "screenshot_id":shot["screenshot_id"]}]
         if not web:
             actions.append({"action":"key", "text":"Down"})
         actions.append({"action":"key", "text":"Return"})

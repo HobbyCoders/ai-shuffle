@@ -52,6 +52,8 @@ def hit(backend, hwnd, point, check, axis=None):
             x, y, w, h = rect
             if x <= point[0] < x + w and y <= point[1] < y + h:
                 el = provider._element(node, True)
+                if axis is not None and (not el.scroll or el.scroll[axis] < 0):
+                    continue
                 if not el.offscreen and el.runtime_id:
                     hits[el.runtime_id] = (node, el)
         if not hits:
@@ -93,10 +95,12 @@ def hit(backend, hwnd, point, check, axis=None):
         return None
 
 
-def reread(provider, hwnd, result):
+def reread(provider, hwnd, result, value):
     found = provider.find(hwnd, result.element.runtime_id)
     if found and uia.same_target(result.element, found[0]):
-        return uia.ActResult(result.route, result.element, found[0])
+        after, handle = found
+        match = uia.value_matches(provider, handle, after, value) if result.route == "set_value" else None
+        return uia.ActResult(result.route, result.element, after, match)
 
 
 def confirm(result, value):
@@ -105,7 +109,7 @@ def confirm(result, value):
     if new is None:
         return None  # action closed the window, or no property was readable
     if result.route == "set_value" and not old.password:
-        return bool(new and not new.password and new.value == uia.clip(value))
+        return result.value_matches
     if result.route == "toggle":
         return bool(new and old.toggle_state and new.toggle_state and new.toggle_state != old.toggle_state)
     if result.route == "select":
@@ -246,7 +250,10 @@ class Borrow:
             stamp = safety._physical
             if not safety.hooks_ready():
                 raise ActionError("USER_BUSY", "Input hooks stopped. No real input sent.")
-            if time.monotonic() - stamp >= QUIET and not safety.physical_held():
+            if (time.monotonic() - stamp >= QUIET and not safety.physical_held()
+                    and not safety.presentation_busy()):
+                if not safety.hooks_current():
+                    raise ActionError("USER_BUSY", "Input hook lost. No real input sent.")
                 break
             if time.monotonic() >= until:
                 raise ActionError("USER_BUSY", "User still active. Nothing sent for this step.")
@@ -257,7 +264,9 @@ class Borrow:
             raise ActionError("DESKTOP_LOCKED", "Pointer unavailable.")
         self.front = windows.foreground_window()
         self.pid = windows.owner_pid(self.front)
-        self.target = self.owner = None
+        self.target = self.owner = self.deadline = None
+        self.sequence = False
+        self.started = time.perf_counter()
         self.active = True
         inputs.borrow_stamp = stamp
         inputs.check()
@@ -268,6 +277,8 @@ class Borrow:
         if not self.front or current == self.front or not self.target:
             return
         hwnd, pid = self.target
+        if self.pid == pid:
+            return  # Already working in this app. Follow its own dialog changes.
         if windows.owner_pid(current) != pid or (
                 current not in (hwnd, self.owner) and not windows.owned_by(hwnd, current)):
             return  # user chose another window
@@ -283,7 +294,25 @@ class Borrow:
         self.active = False
         self.status("working")
 
-    def finish(self):
+    def check_deadline(self):
+        if self.deadline and time.perf_counter() >= self.deadline:
+            raise ActionError("TARGET_CHANGED", "Menu hold expired. Observe again.")
+
+    def continues(self, action, following):
+        if action in ("click_element", "left_click", "double_click", "right_click"):
+            self.sequence = True
+        if action == "right_click":
+            self.deadline = time.perf_counter() + .2
+        if self.inputs.held:
+            if following not in ("mouse_move", "mouse_up", "left_mouse_up", "key_up", "key_down",
+                                  "mouse_down", "left_mouse_down", "key", "type", "left_click", "right_click"):
+                raise ActionError("INVALID_ARGUMENT", "End held input before waiting or observing.", outcome="partial")
+        elif not (self.sequence and following in ("key", "type") and action != "type"):
+            return False
+        self.inputs.sleep(.016)
+        return True
+
+    def finish(self, *, completed=False):
         inputs = self.inputs
         inputs.before_send = None
         if not self.active:
@@ -296,5 +325,12 @@ class Borrow:
                 self.restore_focus()
             if inputs.mouse.position != self.pointer:
                 inputs.move(self.pointer)
+        except ActionError as exc:
+            # Physical input during the delivery gap takes the pointer, but
+            # cannot undo a step whose final event has already been sent.
+            if not completed or exc.code != "USER_INTERRUPTED":
+                raise
         finally:
+            import logging
+            logging.getLogger(__name__).debug("Borrow interval %.1f ms", (time.perf_counter()-self.started)*1000)
             self.dispatched()

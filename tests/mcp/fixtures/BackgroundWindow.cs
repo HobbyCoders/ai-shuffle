@@ -19,8 +19,19 @@ class BackgroundWindow {
 
     sealed class Shortcuts : F.IMessageFilter {
         public F.Form Owner;
+        private F.Form palette;
         public bool PreFilterMessage(ref F.Message msg) {
-            if (msg.Msg!=0x100 || msg.WParam.ToInt32()!=(int)F.Keys.F8) return false;
+            if (msg.Msg!=0x100) return false;
+            if (msg.WParam.ToInt32()==(int)F.Keys.F7) {
+                palette=new F.Form { Text="Find", Width=180, Height=90, Location=new Point(340,180),
+                    StartPosition=F.FormStartPosition.Manual, ShowInTaskbar=false };
+                palette.Show(Owner);
+                return true;
+            }
+            if (msg.WParam.ToInt32()==(int)F.Keys.F6) {
+                palette.Close(); outcome=":closed"; return true;
+            }
+            if (msg.WParam.ToInt32()!=(int)F.Keys.F8) return false;
             F.MessageBox.Show(Owner,"Answer","Question"); outcome=":answered";
             return true;
         }
