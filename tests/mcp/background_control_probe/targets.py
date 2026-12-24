@@ -214,6 +214,10 @@ def tk_app(cover: bool) -> None:
             cmd = next_cmd()
             if cmd and cmd[0] == "reset":
                 entry.delete(0, "end")
+            elif cmd and cmd[0] == "lock":
+                # What Windows does by itself while a person works in a window:
+                # other processes may not take the foreground.
+                S["locked"] = bool(ctypes.windll.user32.LockSetForegroundWindow(1))
             save()
             root.after(10, tick)
         root.after(50, tick)

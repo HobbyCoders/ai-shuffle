@@ -22,7 +22,8 @@ pytestmark = [
     pytest.mark.timeout(900),
 ]
 ROOT = Path(__file__).resolve().parents[2]
-KINDS = ["win32", "winforms", "wpf", "tk", "chrome", "edge", "electron", "winui", "uwp"]
+KINDS = ["win32", "winforms", "wpf", "tk", "chrome", "chrome-noocclusion", "edge",
+         "electron", "winui", "uwp"]
 
 
 @pytest.mark.parametrize("kind", KINDS)

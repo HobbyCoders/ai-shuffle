@@ -44,13 +44,15 @@ def borrowing(bench, _uia, rounds: int = 25) -> None:
     timeout = wt.DWORD()
     n.user32.SystemParametersInfoW(0x2000, 0, ctypes.byref(timeout), 0)
     _log("foreground lock timeout", timeout.value)
-    for method in ("plain", "attach"):
+    for method, locked in (("plain", False), ("attach", False), ("plain", True), ("attach", True)):
         took, gave = [], []
         for _ in range(rounds):
             bench.cover_up()
             # The person's last input went to the covering window.
             n.real_click((400, 680))
             time.sleep(0.05)
+            if locked:
+                cover.cmd("lock")
             t0 = time.perf_counter()
             _set_fg(method, app.hwnd)
             t = time.perf_counter()
@@ -65,7 +67,7 @@ def borrowing(bench, _uia, rounds: int = 25) -> None:
                 time.sleep(0.001)
             gave.append((n.fg() == cover.hwnd, (time.perf_counter() - t0) * 1000))
         for name, got in (("take", took), ("give back", gave)):
-            _log(f"foreground {name} [{method}]: {sum(ok for ok, _ in got)}/{rounds}, median "
+            _log(f"foreground {name} [{method}, locked={locked}]: {sum(ok for ok, _ in got)}/{rounds}, median "
                  f"{statistics.median(ms for _, ms in got):.1f} ms, max {max(ms for _, ms in got):.0f} ms")
 
     # How soon may the foreground go back after SendInput returns?
@@ -138,11 +140,19 @@ def idle(bench, uia) -> None:
         _log(f"idle clock: {name}: GetLastInputInfo advanced {n.last_input_tick() != tick}; "
              f"hook saw mouse {mouse} keys {keys} (msg, flags, extraInfo)")
     # pynput is what the product sends with: is its input flagged and tagged?
-    from pynput.mouse import Controller
-    mark = bench.obs.mark()
-    Controller().move(3, 3)
-    time.sleep(0.1)
-    _log("pynput move seen as", [(hex(m), hex(f), hex(e)) for _, m, f, e in bench.obs.mouse[mark[1]:]])
+    from pynput.keyboard import Controller as Keys, Key
+    from pynput.mouse import Button, Controller
+    bench.cover_up()
+    mouse = Controller()
+    for name, act in (("position =", lambda: setattr(mouse, "position", (400, 680))),
+                      ("click", lambda: mouse.click(Button.left)),
+                      ("key", lambda: Keys().tap(Key.f15))):
+        tick, mark = n.last_input_tick(), bench.obs.mark()
+        act()
+        time.sleep(0.15)
+        got = bench.obs.mouse[mark[1]:] + bench.obs.keys[mark[2]:]
+        _log(f"pynput {name}: idle clock advanced {n.last_input_tick() != tick}, hook saw",
+             [(hex(m), hex(f), hex(e)) for _, m, f, e in got])
 
 
 class _PointerInfo(ctypes.Structure):
@@ -297,7 +307,7 @@ def uwp(work: Path) -> None:
     from tests.mcp.background_control_probe import wgc
     bench = r.Bench("uwp", work)
     before = set(n.top_windows())
-    subprocess.run(["cmd", "/c", "start", "ms-settings:about"], check=False)
+    subprocess.run(["cmd", "/c", "start", "ms-settings:"], check=False)
 
     def find():
         return next((h for h in n.top_windows() if h not in before and n.user32.IsWindowVisible(h)
@@ -309,7 +319,7 @@ def uwp(work: Path) -> None:
         _log("NOT MEASURED: no UWP window. Visible:", [(n.cls(h), n.text(h)) for h in n.top_windows()
                                                        if n.user32.IsWindowVisible(h)])
         return
-    time.sleep(3)
+    time.sleep(8)
     n.user32.SetWindowPos(top, 0, 20, 10, 780, 640, 0x10)
     n.force_foreground(top)
     time.sleep(1)
@@ -350,6 +360,10 @@ def uwp(work: Path) -> None:
     t0 = time.perf_counter()
     flat = uia.snapshot(top)
     _log(f"uwp tree {len(flat)} elements in {(time.perf_counter() - t0) * 1000:.0f} ms")
+    from collections import Counter
+    _log("uwp types", dict(Counter(el.CachedControlType for el, *_ in flat)))
+    _log("uwp interactive", [uia.name(el) for el, *_ in flat
+                             if el.GetCachedPropertyValue(30031) or el.GetCachedPropertyValue(30036)][:40])
     edits = [(el, rc) for el, rc, *_ in flat if el.CachedControlType == 50004]
     items = [(el, rc) for el, rc, *_ in flat if el.CachedControlType == 50007 and el.CachedName]
     _log("uwp edits", [el.CachedName for el, _ in edits], "items", [el.CachedName for el, _ in items][:12])
@@ -405,8 +419,8 @@ def uwp(work: Path) -> None:
             ("uia Select/Invoke", lambda rc: _activate(uia, top, r.mid(rc))),
             ("BORROWED SendInput", lambda rc: r.borrow(bench, lambda: n.real_click(r.mid(rc)), 0.1)))):
         now = [(el.CachedName, rc) for el, rc, *_ in uia.snapshot(top)
-               if el.CachedControlType == 50007 and el.CachedName and rc[2] > rc[0]
-               and 60 < rc[1] < 600]
+               if el.CachedName and rc[2] > rc[0] and 60 < rc[1] < 600 and rc[3] - rc[1] < 120
+               and (el.GetCachedPropertyValue(30031) or el.GetCachedPropertyValue(30036))]
         if len(now) < 2:
             _log("uwp: too few list items to click", now)
             break

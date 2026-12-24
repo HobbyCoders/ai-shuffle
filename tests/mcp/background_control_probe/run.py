@@ -86,6 +86,7 @@ class WebApp(FileApp):
         app = self
         self._state: dict = {}
         self._subs: list[queue.Queue] = []
+        self.origin = None
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *_):
@@ -142,7 +143,11 @@ class WebApp(FileApp):
                      if n.cls(h) == "Chrome_RenderWidgetHostHWND"), 0)
 
     def rects(self) -> dict:
-        x, y, *_ = n.rect(self.render() or self.hwnd)
+        # The legacy child window stops tracking the page once it is covered, so
+        # its position is only read once, while the page is on screen.
+        if self.origin is None:
+            self.origin = n.rect(self.render())[:2]
+        x, y = self.origin
         d = self._state.get("dpr", 1)
         out = {k: [round(x + r[0] * d), round(y + r[1] * d), round(x + r[2] * d),
                    round(y + r[3] * d)] for k, r in self._state["client"].items()}
@@ -196,11 +201,12 @@ def launch(kind: str, work: Path):
     elif kind in ("winforms", "wpf"):
         exe = build_cs({"winforms": "WinFormsApp", "wpf": "WpfApp"}[kind], work)
         app = FileApp([str(exe), str(folder)], folder)
-    elif kind in ("chrome", "edge"):
-        exe = browser_exe(kind)
+    elif kind in ("chrome", "edge", "chrome-noocclusion"):
+        exe = browser_exe(kind.split("-")[0])
+        extra = ["--disable-features=CalculateNativeWinOcclusion"] if "-" in kind else []
         app = WebApp(lambda url: [exe, f"--user-data-dir={work / 'profile'}", "--no-first-run",
                                   "--no-default-browser-check", "--window-position=30,10",
-                                  "--window-size=720,620", "--new-window", url], folder)
+                                  "--window-size=720,620", *extra, "--new-window", url], folder)
     elif kind == "electron":
         want = json.loads((HERE.parents[2] / "desktop/package.json").read_text("utf-8"))
         version = want["devDependencies"]["electron"]
@@ -268,7 +274,8 @@ class Bench:
         s = self.cover.state()
         return s["keys"] + s["downs"] + s["wheels"]
 
-    def cell(self, action: str, method: str, act, check, *, timeout=1.0, reset=True, note=""):
+    def cell(self, action: str, method: str, act, check, *, timeout=1.0, reset=True, note="",
+             lock=False, show=None):
         """Run one action and read its effect, and side effects, back."""
         app = self.app
         if n.fg() != self.cover.hwnd or n.cursor() != PARK:
@@ -276,6 +283,9 @@ class Bench:
         if reset:
             app.cmd("reset")
             time.sleep(0.03)
+        if lock:
+            self.cover.cmd("lock")
+            note = f"{note} [foreground locked: {self.cover.state().get('locked')}]".strip()
         before, leaks, mark = app.state(), self.leaks(), self.obs.mark()
         error = ""
         t0 = time.perf_counter()
@@ -289,13 +299,18 @@ class Bench:
         ok, _ = wait(lambda: check(before, app.state()), 0.05 if error else timeout)
         effect_ms = (time.perf_counter() - t0) * 1000
         time.sleep(0.1)
-        fg_events = [h for _, h in self.obs.foreground[mark[0]:]]
+        names = {self.cover.hwnd: "cover", app.hwnd: "target", 0: "none"}
+        seen = [names.get(h, n.cls(h)[:24]) for h in self.obs.front[mark[3]:]]
+        if show:
+            note = f"{note} got {str(app.state().get(show))[:60]!r}".strip()
+        if f"{show}_events" in before:
+            note += f" input events {app.state()[f'{show}_events'] - before[f'{show}_events']}"
         row = {"app": self.kind, "action": action, "method": method, "call": error or "ok",
                "effect": bool(ok), "call_ms": round(call_ms, 1),
                "effect_ms": round(effect_ms, 1) if ok else None,
                "pointer_moved": n.cursor() != PARK or len(self.obs.mouse) > mark[1],
                "fg_changed": n.fg() != self.cover.hwnd,
-               "fg_events": len(fg_events), "leaked": self.leaks() - leaks, "note": note}
+               "fg_seen": seen, "leaked": self.leaks() - leaks, "note": note}
         self.rows.append(row)
         print("PROBE", json.dumps(row, ensure_ascii=True), flush=True)
         return ok
@@ -316,6 +331,9 @@ class Uia:
         from app.mcp.computer_use.uia import ComProvider
         self.p = ComProvider()
         self.U, self.auto = self.p.UIA, self.p.auto
+        self.auto2 = self.auto.QueryInterface(self.U.IUIAutomation2)
+        log("uia AutoSetFocus default:", bool(self.auto2.AutoSetFocus))
+        self.auto2.AutoSetFocus = False
         self.cache = self.auto.CreateCacheRequest()
         from app.mcp.computer_use import uia
         for pid in (*uia._PROPS, 30034):  # IsScrollPatternAvailable
@@ -428,6 +446,8 @@ def post_click_keystate(hwnd, pt, right=False):
     down, up, mk = ((n.WM_RBUTTONDOWN, n.WM_RBUTTONUP, 2) if right
                     else (n.WM_LBUTTONDOWN, n.WM_LBUTTONUP, 1))
     with n.attached(hwnd) as t:
+        n.post(hwnd, n.WM_MOUSEMOVE, 0, lp)
+        time.sleep(0.03)
         t.keys(vk)
         n.post(hwnd, down, mk, lp)
         time.sleep(0.06)
@@ -520,7 +540,7 @@ def capture_rows(bench: Bench, reference, ref_colour: str) -> None:
     app = bench.app
     rects = app.rects()
     canvas = mid(rects["canvas"])
-    area = (rects["a"][0], rects["a"][1], rects["button"][2], rects["list"][3])
+    area = (rects["a"][0], rects["a"][1], rects["list"][2], rects["list"][3])
 
     def report(method, shoot, colour, note=""):
         times, img, origin, error = [], None, None, ""
@@ -601,6 +621,25 @@ def hit_test_rows(bench: Bench, uia: Uia) -> None:
         return any("Press" in (el.CachedName or "") for el, *_ in flat)
     ok, _ = wait(named, 8)
     log("uia: button first visible in tree", ok, f"after {(time.perf_counter() - t0) * 1000:.0f} ms")
+    if not ok and isinstance(app, WebApp):
+        for how, nudge in (
+                ("WM_GETOBJECT client to the page window",
+                 lambda: n.send(app.render(), 0x3D, 0, 0xFFFFFFFC)),
+                ("WM_GETOBJECT id 1 to the page window",
+                 lambda: n.send(app.render(), 0x3D, 0, 1)),
+                ("MSAA name read",
+                 lambda: Msaa().hit(app.render(), mid(rects["button"]))[0].accName(0)),
+                ("bringing it to the front", lambda: n.force_foreground(app.hwnd))):
+            t0 = time.perf_counter()
+            try:
+                nudge()
+            except Exception as exc:  # noqa: BLE001
+                log("uia nudge error", how, repr(exc)[:100])
+            ok, _ = wait(named, 4)
+            log(f"uia: after {how}: page in tree {ok}, {(time.perf_counter() - t0) * 1000:.0f} ms")
+            if ok:
+                break
+        bench.cover_up()
     times = []
     for _ in range(5):
         t0 = time.perf_counter()
@@ -629,7 +668,8 @@ def hit_test_rows(bench: Bench, uia: Uia) -> None:
         except Exception as exc:  # noqa: BLE001
             over = repr(exc)[:60]
         out = []
-        for h in (app.hwnd, n.child_at(app.hwnd, pt)):
+        for h in (app.hwnd, app.render() if isinstance(app, WebApp)
+                  else n.child_at(app.hwnd, pt)):
             t0 = time.perf_counter()
             try:
                 acc, child = msaa.hit(h, pt)
@@ -641,12 +681,51 @@ def hit_test_rows(bench: Bench, uia: Uia) -> None:
             f"ElementFromPoint {over} | accHitTest {out}")
 
 
+def reveal_rows(bench: Bench) -> None:
+    """What makes a covered browser page render again without activating it?"""
+    app = bench.app
+    canvas = mid(app.rects()["canvas"])
+    x, y, *_ = n.rect(app.hwnd)
+
+    def trial(name, do, undo, colour):
+        mark = bench.obs.mark()
+        t0 = time.perf_counter()
+        do()
+        vis, vis_s = wait(lambda: app.state().get("visibility") == "visible", 3)
+        app.cmd("color", colour)
+        dx, dy = n.rect(app.hwnd)[0] - x, n.rect(app.hwnd)[1] - y
+
+        def fresh():
+            img, o = n.print_window(app.hwnd, 2)
+            return near(colour_at(img, o, (canvas[0] + dx, canvas[1] + dy)), colour)
+        ok, _ = wait(fresh, 2)
+        log(f"reveal by {name}: page visible {vis} after {vis_s * 1000:.0f} ms, fresh capture {ok} "
+            f"after {(time.perf_counter() - t0) * 1000:.0f} ms, foreground kept "
+            f"{n.fg() == bench.cover.hwnd}, windows seen in front {len(bench.obs.front) - mark[3]}")
+        undo()
+        gone, gone_s = wait(lambda: app.state().get("visibility") == "hidden", 5)
+        log(f"  undone: hidden again {gone} after {gone_s * 1000:.0f} ms")
+    flags = 0x1 | 0x10  # no size, no activate
+    u = n.user32
+
+    def lower():
+        u.SetWindowPos(app.hwnd, bench.cover.hwnd, x, y, 0, 0, flags)
+    trial("raising it without activating", lambda: u.SetWindowPos(app.hwnd, 0, x, y, 0, 0, flags),
+          lower, "20a0a0")
+    for px, colour in ((1, "a02020"), (8, "2020a0"), (40, "707010")):
+        border = n.frame_rect(app.hwnd)[2] - n.rect(app.hwnd)[0]
+        left = n.frame_rect(bench.cover.hwnd)[2] + px - border
+        trial(f"letting {px} px stick out",
+              lambda left=left: u.SetWindowPos(app.hwnd, 0, left, y, 0, 0, flags | 0x4), lower, colour)
+
+
 def matrix(bench: Bench, uia: Uia) -> None:
     app, cell = bench.app, bench.cell
     R = app.rects()
+    web = isinstance(app, WebApp)
     top = app.hwnd
     pt = {k: mid(v) for k, v in R.items()}
-    kid = {k: n.child_at(top, p) for k, p in pt.items()}
+    kid = {k: app.render() if web else n.child_at(top, p) for k, p in pt.items()}
     log("child windows", {k: n.cls(h) for k, h in kid.items()}, "top", n.cls(top))
     has_kids = any(h != top for h in kid.values())
 
@@ -680,6 +759,11 @@ def matrix(bench: Bench, uia: Uia) -> None:
                               and b["downs"] > a["downs"])):
         p, h = pt[key], kid[key]
         cell(what, "uia hit-test + pattern", lambda: uia_click(p), check)
+        if what == "click button":
+            uia.auto2.AutoSetFocus = True
+            cell(what, "uia pattern, AutoSetFocus on (product today)", lambda: uia_click(p), check)
+            cell(what, "same, foreground locked", lambda: uia_click(p), check, lock=True)
+            uia.auto2.AutoSetFocus = False
         cell(what, "posted to child", lambda: post_click(h, p), check)
         if h != top:
             cell(what, "posted to top-level", lambda: post_click(top, p), check)
@@ -689,35 +773,67 @@ def matrix(bench: Bench, uia: Uia) -> None:
         if h != top:
             cell(what, "fake-activate + posted to top-level",
                  lambda: web_act(top, lambda: post_click(top, p, gap=0.03)), check)
+            if web:
+                cell(what, "posted to top-level, foreground locked", lambda: post_click(top, p),
+                     check, lock=True)
+                cell(what, "fake-activate + posted to top-level, foreground locked",
+                     lambda: web_act(top, lambda: post_click(top, p, gap=0.03)), check, lock=True)
+        cell(what, "fake-activate + key state + posted to child",
+             lambda: web_act(h, lambda: post_click_keystate(h, p)), check)
         if what == "click button":
             cell(what, "BM_CLICK", lambda: n.post(h, n.BM_CLICK), check)
             cell(what, "accHitTest + accDoDefaultAction", lambda: msaa_click(p), check)
         cell(what, "BORROWED SendInput", lambda: borrow(bench, lambda: n.real_click(p)), check)
 
     # Typing. A was focused when the app was last active; B never was.
-    for key, label in (("a", "type (field last focused)"), ("b", "type (other field)")):
+    keyboard = next((c for c in n.children(top) if n.cls(c) == "InputSiteWindowClass"), 0)
+    for key, label in (("a", "type (field last focused)"), ("b", "type (other field)"),
+                       ("ce", "type (contenteditable)")):
+        if key not in R:
+            continue
         p, h = pt[key], kid[key]
         check = eq(key, TYPED)
 
         def value_pattern():
             uia.pattern(uia.at(top, p, 30043), 10002, "IUIAutomationValuePattern").SetValue(TYPED)
-        cell(label, "uia ValuePattern", value_pattern, check)
-        cell(label, "WM_CHAR to child", lambda: post_text(h, TYPED), check)
+        cell(label, "uia ValuePattern", value_pattern, check, show=key)
+        cell(label, "WM_CHAR to child", lambda: post_text(h, TYPED), check, show=key)
         if h != top:
-            cell(label, "WM_CHAR to top-level", lambda: post_text(top, TYPED), check)
+            cell(label, "WM_CHAR to top-level", lambda: post_text(top, TYPED), check, show=key)
         cell(label, "attach + SetFocus(child) + WM_CHAR",
-             lambda: attached_do(h, h, lambda: post_text(h, TYPED)), check)
+             lambda: attached_do(h, h, lambda: post_text(h, TYPED)), check, show=key)
         cell(label, "fake-activate + WM_CHAR to child",
-             lambda: web_act(h, lambda: post_text(h, TYPED)), check)
+             lambda: web_act(h, lambda: post_text(h, TYPED)), check, show=key)
         if h != top:
             cell(label, "fake-activate + WM_CHAR to top-level",
-                 lambda: web_act(top, lambda: post_text(top, TYPED)), check)
+                 lambda: web_act(top, lambda: post_text(top, TYPED)), check, show=key)
+
+        if keyboard:
+            cell(label, "fake-activate + WM_CHAR to input-site child",
+                 lambda: web_act(keyboard, lambda: post_text(keyboard, TYPED)), check, show=key)
+
+        def click_top_then_type():
+            with activated(top):
+                post_click(top, p, gap=0.03)
+                time.sleep(0.1)
+                post_text(top, TYPED)
+                time.sleep(0.05)
+        if web:
+            cell(label, "fake-activate + posted click + WM_CHAR, all to top-level",
+                 click_top_then_type, check, show=key)
+            cell(label, "same, foreground locked", click_top_then_type, check, show=key, lock=True)
+
+        def click_keys_then_type():
+            post_click_keystate(h, p)
+            web_act(h, lambda: post_text(h, TYPED))
+        cell(label, "posted click with key state, then fake-activate + WM_CHAR",
+             click_keys_then_type, check, show=key)
 
         def click_then_type():
             post_click(h, p)
             time.sleep(0.1)
             post_text(h, TYPED)
-        cell(label, "posted click + WM_CHAR to child", click_then_type, check)
+        cell(label, "posted click + WM_CHAR to child", click_then_type, check, show=key)
 
         def focus_then_type(real=False):
             uia.at(top, p, 30009).SetFocus()
@@ -725,19 +841,19 @@ def matrix(bench: Bench, uia: Uia) -> None:
             seen = "stole the foreground" if n.fg() == top else "foreground kept"
             post_text(h, TYPED)
             return f"SetFocus {seen}"
-        cell(label, "uia SetFocus + WM_CHAR to child", focus_then_type, check)
+        cell(label, "uia SetFocus + WM_CHAR to child", focus_then_type, check, show=key)
 
         def focus_fake():
             uia.at(top, p, 30009).SetFocus()
             time.sleep(0.1)
             web_act(h, lambda: post_text(h, TYPED))
-        cell(label, "uia SetFocus + fake-activate + WM_CHAR", focus_fake, check)
+        cell(label, "uia SetFocus + fake-activate + WM_CHAR", focus_fake, check, show=key)
 
         def real():
             n.real_click(p)
             time.sleep(0.03)
             n.real_type(TYPED)
-        cell(label, "BORROWED SendInput", lambda: borrow(bench, real), check)
+        cell(label, "BORROWED SendInput", lambda: borrow(bench, real), check, show=key)
 
     # Chords. Field A holds text first, focused through a real activation.
     p, h = pt["a"], kid["a"]
@@ -762,8 +878,11 @@ def matrix(bench: Bench, uia: Uia) -> None:
              lambda: attached_do(h, h, lambda: post_chord(h, 0x41, False), 0x11)),
             ("fake-activate + attach + key state + posted A",
              lambda: web_act(h, lambda: attached_do(h, None, lambda: post_chord(h, 0x41, False), 0x11))),
+            ("fake-activate + attach + key state + posted A, to top-level", lambda: web_act(
+                top, lambda: attached_do(top, None, lambda: post_chord(top, 0x41, False), 0x11))),
             ("uia TextPattern select", text_select),
-            ("BORROWED SendInput", lambda: borrow(bench, lambda: n.real_chord(0x11, 0x41)))):
+            ("BORROWED SendInput", lambda: borrow(bench, lambda: (n.real_click(p), time.sleep(0.03),
+                                                               n.real_chord(0x11, 0x41))))):
         app.cmd("reset")
         fill()
         cell("Ctrl+A", method, act, selected, reset=False)
@@ -773,7 +892,10 @@ def matrix(bench: Bench, uia: Uia) -> None:
              lambda: attached_do(h, h, lambda: post_chord(h, 0x53, False), 0x11)),
             ("fake-activate + attach + key state + posted S",
              lambda: web_act(h, lambda: attached_do(h, None, lambda: post_chord(h, 0x53, False), 0x11))),
-            ("BORROWED SendInput", lambda: borrow(bench, lambda: n.real_chord(0x11, 0x53)))):
+            ("fake-activate + attach + key state + posted S, to top-level", lambda: web_act(
+                top, lambda: attached_do(top, None, lambda: post_chord(top, 0x53, False), 0x11))),
+            ("BORROWED SendInput", lambda: borrow(bench, lambda: (n.real_click(p), time.sleep(0.03),
+                                                               n.real_chord(0x11, 0x53))))):
         cell("Ctrl+S", method, act, inc("saves"))
 
     # Scrolling.
@@ -791,6 +913,10 @@ def matrix(bench: Bench, uia: Uia) -> None:
     if h != top:
         cell("scroll", "posted wheel to top-level",
              lambda: n.post(top, n.WM_MOUSEWHEEL, wheel_wp, n.lparam(*p)), moved)
+        cell("scroll", "fake-activate + posted wheel to top-level", lambda: web_act(
+            top, lambda: n.post(top, n.WM_MOUSEWHEEL, wheel_wp, n.lparam(*p))), moved)
+    cell("scroll", "fake-activate + posted wheel to child", lambda: web_act(
+        h, lambda: n.post(h, n.WM_MOUSEWHEEL, wheel_wp, n.lparam(*p))), moved)
     cell("scroll", "posted WM_VSCROLL to child", lambda: n.post(h, n.WM_VSCROLL, 3, 0), moved)
     cell("scroll", "BORROWED SendInput",
          lambda: borrow(bench, lambda: n.real_wheel(p, -3), 0.06), moved)
@@ -819,17 +945,36 @@ def matrix(bench: Bench, uia: Uia) -> None:
                     uia.pattern(el, 10000, "IUIAutomationInvokePattern").Invoke()
                     return f"in {n.cls(w)}"
         raise LookupError("menu item not found")
+    def pick_keys():
+        for vk in (0x28, 0x0D):
+            n.post(top, n.WM_KEYDOWN, vk, key_lp(vk))
+            n.post(top, n.WM_KEYUP, vk, key_lp(vk, True))
+            time.sleep(0.05)
+
+    def pick_msaa():
+        menu = next(w for w in n.top_windows() if n.cls(w) == "#32768" and n.user32.IsWindowVisible(w))
+        acc, child = Msaa().hit(menu, mid(n.rect(menu)))
+        acc.accDoDefaultAction(child)
+        return f"on {acc.accName(child)!r}"
     for method, act in (
             ("posted to child", lambda: post_click(h, p, right=True)),
             ("posted to child + key state", lambda: post_click_keystate(h, p, right=True)),
             ("posted to top-level", lambda: post_click(top, p, right=True)),
             ("fake-activate + posted to child",
              lambda: web_act(h, lambda: post_click(h, p, right=True, gap=0.03))),
+            ("fake-activate + posted to top-level",
+             lambda: web_act(top, lambda: post_click(top, p, right=True, gap=0.03))),
             ("WM_CONTEXTMENU to child", lambda: n.post(h, n.WM_CONTEXTMENU, h, n.lparam(*p))),
             ("uia ShowContextMenu", show_context),
             ("BORROWED SendInput", lambda: borrow(bench, lambda: n.real_click(p, right=True), 0.15))):
         if cell("right-click", method, act, inc("rclicks")):
             cell("pick menu item", f"uia Invoke after {method}", pick, inc("picks"), reset=False)
+            if method == "posted to child":
+                for how, picker in (("posted Down+Enter", pick_keys), ("accDoDefaultAction", pick_msaa)):
+                    close_menu()
+                    act()
+                    time.sleep(0.3)
+                    cell("pick menu item", f"{how} after {method}", picker, inc("picks"), reset=False)
         close_menu()
 
     # Drags: inside the custom-drawn area, then system drag and drop.
@@ -843,6 +988,7 @@ def matrix(bench: Bench, uia: Uia) -> None:
             ("posted to child", lambda: post_drag(h, a, b)),
             ("posted to child + key state", lambda: post_drag(h, a, b, True)),
             ("fake-activate + posted to child", lambda: web_act(h, lambda: post_drag(h, a, b))),
+            ("posted to top-level", lambda: post_drag(top, a, b)),
             ("fake-activate + posted to top-level",
              lambda: web_act(top, lambda: post_drag(top, a, b))),
             ("BORROWED SendInput", lambda: borrow(bench, lambda: n.real_drag(a, b)))):
@@ -852,6 +998,8 @@ def matrix(bench: Bench, uia: Uia) -> None:
         for method, act in (
                 ("posted to child", lambda: post_drag(h, pt["src"], pt["dst"])),
                 ("posted to child + key state", lambda: post_drag(h, pt["src"], pt["dst"], True)),
+                ("fake-activate + key state + posted to top-level", lambda: web_act(
+                    top, lambda: post_drag(top, pt["src"], pt["dst"], True))),
                 ("BORROWED SendInput", lambda: borrow(
                     bench, lambda: n.real_drag(pt["src"], pt["dst"], 20, 0.02), 0.15))):
             cell("system drag and drop", method, act, inc("drops"))
@@ -878,6 +1026,7 @@ def app_probe(kind: str, work: Path) -> None:
                              "height": n.user32.GetSystemMetrics(1)})
         reference = Image.frombytes("RGB", shot.size, shot.rgb)
         rects = app.rects()
+        log("page window", app.render() if isinstance(app, WebApp) else None)
         log("window", n.rect(app.hwnd), "frame", n.frame_rect(app.hwnd), "rects", rects)
         log("ground truth colour on screen:", reference.getpixel(mid(rects["canvas"])))
         log("cover in front:", bench.cover_up(), "| every target point covered:", bench.covered())
@@ -886,8 +1035,13 @@ def app_probe(kind: str, work: Path) -> None:
         log("app state once covered:", {k: s.get(k) for k in
                                         ("visibility", "focused", "active", "kbfocus", "color")})
         uia = Uia()
-        for part in (lambda: capture_rows(bench, reference, "c81e64"),
-                     lambda: hit_test_rows(bench, uia), lambda: matrix(bench, uia)):
+        parts = [lambda: capture_rows(bench, reference, "c81e64"),
+                 lambda: hit_test_rows(bench, uia), lambda: matrix(bench, uia)]
+        if kind == "chrome-noocclusion":
+            parts = parts[:1]
+        elif isinstance(app, WebApp):
+            parts.insert(1, lambda: reveal_rows(bench))
+        for part in parts:
             try:
                 part()
             except Exception:  # noqa: BLE001 - keep the other parts' measurements
@@ -900,7 +1054,7 @@ def app_probe(kind: str, work: Path) -> None:
         app.stop()
         bench.cover.stop()
     log("rows", len(bench.rows))
-    if len(bench.rows) < 30:
+    if len(bench.rows) < 30 and kind != "chrome-noocclusion":
         raise SystemExit("too few rows measured")
 
 

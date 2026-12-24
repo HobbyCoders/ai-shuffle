@@ -359,8 +359,19 @@ class Observer:
         self.mouse: list[tuple[float, int, int, int]] = []  # t, msg, flags, extra
         self.keys: list[tuple[float, int, int, int]] = []
         self._ready = threading.Event()
+        self.front: list[int] = []  # every window seen in front, polled each ms
         threading.Thread(target=self._run, daemon=True).start()
+        threading.Thread(target=self._poll, daemon=True).start()
         self._ready.wait(5)
+
+    def _poll(self):
+        last = None
+        while True:
+            now = fg()
+            if now != last:
+                last = now
+                self.front.append(now)
+            time.sleep(0.001)
 
     def _run(self):
         def on_fg(_h, _e, hwnd, *_):
@@ -387,8 +398,8 @@ class Observer:
             user32.TranslateMessage(ctypes.byref(msg))
             user32.DispatchMessageW(ctypes.byref(msg))
 
-    def mark(self) -> tuple[int, int, int]:
-        return len(self.foreground), len(self.mouse), len(self.keys)
+    def mark(self) -> tuple[int, int, int, int]:
+        return len(self.foreground), len(self.mouse), len(self.keys), len(self.front)
 
 
 # --- GDI capture ------------------------------------------------------------------

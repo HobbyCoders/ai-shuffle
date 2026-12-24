@@ -14,19 +14,20 @@ body > * { position: absolute; box-sizing: border-box }
 <div id="list" tabindex="0" role="list" aria-label="Rows"></div>
 <canvas id="canvas" width="300" height="250"></canvas>
 <div id="src" draggable="true">Drag me</div><div id="dst">Drop here</div>
+<div id="ce" contenteditable="true" role="textbox" aria-label="Rich field" style="border:1px solid"></div>
 <div id="menu" role="menu"><button role="menuitem" id="item">Ctx item</button></div>
 <script>
 const $ = id => document.getElementById(id);
 const boxes = { a: [20, 20, 250, 26], b: [20, 60, 250, 26], button: [300, 20, 100, 30], checklabel: [300, 60, 100, 24],
-  list: [20, 100, 250, 150], canvas: [300, 100, 300, 250], src: [20, 270, 100, 40], dst: [150, 270, 120, 40] };
+  list: [20, 100, 250, 150], canvas: [300, 100, 300, 250], src: [20, 270, 100, 40], dst: [150, 270, 120, 40], ce: [20, 325, 250, 26] };
 for (const [id, [x, y, w, h]] of Object.entries(boxes))
   Object.assign($(id).style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' });
 $('list').innerHTML = Array.from({ length: 100 }, (_, i) => `<div role="listitem">Row ${i}</div>`).join('');
 const S = { presses: 0, saves: 0, downs: 0, ups: 0, moves: 0, wheels: 0, rclicks: 0, picks: 0, ole_starts: 0,
-  ole_ends: 0, drops: 0, a_events: 0, frames: 0, ack: 0, color: 'c81e64' };
+  ole_ends: 0, drops: 0, a_events: 0, b_events: 0, ce_events: 0, frames: 0, ack: 0, color: 'c81e64' };
 let last = '';
 function save() {
-  S.a = $('a').value; S.b = $('b').value; S.tick = $('check').checked;
+  S.a = $('a').value; S.ce = $('ce').innerText; S.b = $('b').value; S.tick = $('check').checked;
   S.sel = $('a').selectionEnd - $('a').selectionStart; S.scroll = Math.round($('list').scrollTop);
   S.visibility = document.visibilityState; S.focused = document.hasFocus(); S.active = document.activeElement.id;
   S.dpr = devicePixelRatio;
@@ -43,7 +44,7 @@ const inc = k => { S[k]++; save(); };
 $('button').onclick = () => inc('presses');
 $('check').onchange = save;
 $('a').oninput = () => inc('a_events');
-$('b').oninput = save;
+$('b').oninput = () => inc('b_events'); $('ce').oninput = () => inc('ce_events');
 document.addEventListener('selectionchange', save);
 document.addEventListener('visibilitychange', save);
 addEventListener('focus', save); addEventListener('blur', save);
@@ -63,7 +64,7 @@ addEventListener('keydown', e => { if (e.ctrlKey && e.key.toLowerCase() === 's')
 new EventSource('/events').onmessage = m => {
   const [n, cmd, arg] = m.data.split('|');
   S.ack = +n;
-  if (cmd === 'reset') { $('a').value = ''; $('b').value = ''; $('list').scrollTop = 0; }
+  if (cmd === 'reset') { $('a').value = ''; $('b').value = ''; $('ce').innerText = ''; $('list').scrollTop = 0; }
   if (cmd === 'closemenu') $('menu').style.display = 'none';
   if (cmd === 'color') { S.color = arg; paint(); }
   save();
