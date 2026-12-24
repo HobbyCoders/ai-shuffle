@@ -116,6 +116,18 @@ describe('user rewind capability', () => {
 			['u1', undefined], [undefined, false], ['u2', true]
 		]);
 	});
+	it('puts the answer to a message that cut the reply below that message', () => {
+		const rows = (notSent: boolean) => fold([
+			ev('message.user', { content: 'story' }),
+			ev('assistant.text_delta', { text: 'Once upon' }),
+			ev('message.user', { content: 'enough', checkpoint_backed: false, ...(notSent ? { not_sent: true } : {}) }),
+			ev('assistant.text_delta', { text: ' The end.' })
+		]).messages.map((m) => [m.role, m.content]);
+		expect(rows(false)).toEqual([['user', 'story'], ['assistant', 'Once upon'], ['user', 'enough'], ['assistant', ' The end.']]);
+		// The model never read a "Not sent" row, so the reply above it goes on.
+		expect(rows(true)).toEqual([['user', 'story'], ['assistant', 'Once upon The end.'], ['user', 'enough']]);
+	});
+
 	it('replaces an optimistic steer with the durable non-checkpoint capability', () => {
 		let state = initialState();
 		state = { ...state, messages: [{ id: 'optimistic', role: 'user', content: 'steer', commandId: 'cmd' }] };

@@ -2015,7 +2015,9 @@ function reduceInternal(
 			// discarded after it.
 			const startsAgentTurn = state.pendingAgentWake && !event.not_sent;
 			if (startsAgentTurn) state = { ...state, pendingAgentWake: false };
-			if (!syntheticTranscript && !event.not_sent) state = markAttemptBoundary(state, seq);
+			// A message the model has read ends the text it was writing: the answer
+			// is a new row below that message, never more of the row above it.
+			if (!syntheticTranscript && !event.not_sent) state = closeOpen(markAttemptBoundary(state, seq));
 			const content = str(event.content);
 
 			// Background-task wake turns persist their synthesized prompt as a

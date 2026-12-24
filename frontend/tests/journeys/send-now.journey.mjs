@@ -153,6 +153,10 @@ await runJourney({
 				log(`delivered ${Date.now() - t0}ms after Send now`);
 				await waitTurnSettled(page, { messagesAtLeast: 4 });
 				await expectDeliveredOnce(page, text, seen);
+				// The answer is a row of its own, below the message.
+				const rows = await page.locator('.sequence-row').allTextContents();
+				const [first, mine, answer] = [SLOW_REPLY.start, text, 'Fake AI here'].map((part) => rows.findIndex((row) => row.includes(part)));
+				expect(first >= 0 && first < mine && mine < answer, `reply, message, answer in order (rows ${first}, ${mine}, ${answer})`);
 				// What was already written stays; the rest of it never came.
 				expect((await page.getByText(SLOW_REPLY.start, { exact: false }).count()) > 0, 'the partial reply is kept');
 				expect((await page.getByText(SLOW_REPLY.end, { exact: false }).count()) === 0, 'the old reply did not go on');
