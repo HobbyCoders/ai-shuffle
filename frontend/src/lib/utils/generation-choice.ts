@@ -41,6 +41,10 @@ export interface GenerationPrice {
 	detail?: string;
 	/** Unknown only: fal's raw rate, when it lists one. */
 	rate?: { amount: string; unit: string };
+	/** Unknown only: what one run cost on average, in USD. Informs; never a price. */
+	typical?: string;
+	/** Unknown only: the part fal could price, so the least a run costs. */
+	at_least?: string;
 	/** Estimated: the assumptions behind the figure (e.g. "length up to 30 s"). */
 	basis?: string;
 }
@@ -337,13 +341,14 @@ function money(value: string | null): number | null {
 
 export function formatUsd(n: number): string {
 	if (n === 0) return '$0';
+	if (n > 0 && n < 0.0001) return 'under $0.0001';
 	if (n < 0.01) return `$${n.toFixed(4).replace(/0+$/, '')}`;
 	if (n < 1) return `$${n.toFixed(3).replace(/0$/, '')}`;
 	return `$${n.toFixed(2)}`;
 }
 
 export interface PriceView {
-	/** Big figure: `$0.025`, `Included`, `Unknown`. */
+	/** Big figure: `$0.025`, `Included`, `usually ~$0.003`, `Unknown`. */
 	figure: string;
 	/** Small print: `per image`, `in your plan`, `3 × $0.02`. */
 	note: string;
@@ -356,6 +361,8 @@ export interface PriceView {
 	detail?: string;
 	/** Unknown price with fal's raw rate, e.g. `$0.30 per second`. */
 	rate?: string;
+	/** Unknown price: what a run usually costs, e.g. `about $0.0033 per run`. */
+	usual?: string;
 	/** Unknown quantity at a rate that applies: the owner may approve one run. */
 	approvable?: boolean;
 }
@@ -378,15 +385,22 @@ export function priceView(price: GenerationPrice | null | undefined, kind: Gener
 	const total = money(price.total);
 	if (amount === null || total === null || price.status === 'unknown') {
 		const rate = rateText(price.rate);
+		const typical = money(price.typical ?? null);
+		const least = money(price.at_least ?? null);
+		const known = typical ? `usually ~${formatUsd(typical)}` : least ? `at least ${formatUsd(least)}` : null;
 		return {
-			figure: 'Unknown',
-			note: rate ?? 'price unavailable',
+			figure: known ?? 'Unknown',
+			note: known ? 'per run, can be more' : (rate ?? 'price unavailable'),
 			priced: false,
 			asksFirst: false,
 			total: null,
 			...(price.detail ? { detail: price.detail } : {}),
 			...(rate ? { rate } : {}),
-			...(rate && APPROVABLE_REASONS.has(price.reason ?? '') ? { approvable: true } : {})
+			...(typical ? { usual: `about ${formatUsd(typical)} per run` } : {}),
+			// A unit we cannot read may still be approved where fal says what a run usually costs.
+			...(rate && (APPROVABLE_REASONS.has(price.reason ?? '') || (price.reason === 'unsupported_unit' && typical))
+				? { approvable: true }
+				: {})
 		};
 	}
 	const count = amount > 0 ? Math.round(total / amount) : 1;

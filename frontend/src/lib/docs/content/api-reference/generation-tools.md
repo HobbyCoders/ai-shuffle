@@ -25,10 +25,15 @@ The same source/account/model/options on several workers is one option: a usable
 local holder is preferred, otherwise the holder is chosen by worker ID. Different
 accounts or options remain separate. A single quoted match exposes its price both
 on the option and at the top level; with several matches, read each option's price.
-Default options are resolved by the same pricing code used for generation. fal
-prices come from fal's per-endpoint rate and unit (image, megapixel, second,
-minute, second blocks such as "5 seconds", characters, video tokens). A
-quantity set to `auto` or left unset is priced at the largest value the
+Default options are resolved by the same pricing code used for generation. Where
+fal can estimate a model, a run's price is fal's own estimate of that exact
+request, after any account discount; an approximate one gets a 15% margin, named
+in `price.basis`. fal's listed rate for such a model is only its base rate, so it
+never stands in for a missing estimate. Other models are priced from fal's
+per-endpoint rate and unit (image, megapixel, second,
+minute, second blocks such as "5 seconds", characters, video tokens). fal is
+never sent local paths or file contents for a price; a sample address takes
+their place. A quantity set to `auto` or left unset is priced at the largest value the
 model declares (for example the longest duration), so the estimate never
 under-reserves the daily cap. An estimate built on such an assumption carries
 `price.basis`, for example `length up to 30 s (the model picks it)`. Picking
@@ -41,12 +46,20 @@ in `price.detail` and, when fal lists one, its raw `price.rate`
 `no_pricing_row`, `pricing_request_failed`, `schema_unavailable`,
 `unsupported_unit`, `billed_by_usage`, `depends_on_input` (for example input
 video length), `needs_option` (pick a size or length), `length_not_declared`,
-`needs_prompt`, `rate_not_listed` and `invalid_options`.
+`needs_prompt`, `rate_not_listed` and `invalid_options`. An unknown price can
+also carry `price.typical`, what one run cost on average according to fal, and
+`price.at_least`, the part of the run fal could price. Both are USD per run and
+only inform: the status stays `unknown`.
 
-Catalog and search listings may reuse fal rates read in the last few hours.
-Admitting a run (the quote behind the cap, the confirmation and a peer's
-submit check) reads fal's current rate; if that read fails the price is
-`pricing_request_failed` and nothing is submitted.
+fal's models, their inputs, rates and default prices are kept in one file,
+`fal-catalog.json` in the data folder. It is served at once, also after a
+restart. An hour-old list is refreshed behind the reply, and only new or changed
+models are read again. Prices in it are read with the owner's key, shown only to
+the owner and dropped when the key changes. A model missing from the list is
+looked up by its exact ID. Admitting a run (the quote behind the cap, the
+confirmation and a peer's submit check) always asks fal for the current price; if
+that read fails the price is `pricing_request_failed` and nothing is submitted. An
+input fal refuses is reported with the field and the reason before anything is paid.
 
 `searchModels` returns compact schemas by default: declared field names, types,
 required flags, enums, defaults and numeric bounds, without descriptions or the
@@ -65,9 +78,11 @@ submitted unattended. One interactive exception: in a chat turn with a
 permission prompt, a local fal model whose listed rate applies but whose
 quantity is unknown (`billed_by_usage`, `depends_on_input`, `needs_option`,
 `length_not_declared`) may run once if the user approves it on that prompt.
-A missing, failed or inapplicable rate (`rate_not_listed`, for example
-Seedance at 4k) never qualifies. The prompt shows fal's rate and says the
-total is not bounded; one billing unit is reserved against the daily cap
+`unsupported_unit` qualifies only with a `typical` cost. A missing, failed or
+inapplicable rate (`rate_not_listed`, for example
+Seedance at 4k) never qualifies. The prompt shows fal's rate, what a run usually
+costs when fal knows it, and says the total is not bounded. The largest of one
+billing unit, `typical` and `at_least` is reserved against the daily cap
 first, and a full cap refuses it. Remote workers, unattended runs and clients
 without a prompt keep refusing. If fal's price differs after any approval,
 the call returns `reason: "price_changed"` with the new price and submits
@@ -119,14 +134,17 @@ nothing. The choice card never remembers an unpriced pick.
   from the card or Catalog and remember it to run unasked. A worker that holds
   a fal key applies its own setting too: if its Image generation is the
   ChatGPT plan, it lists no fal image models for peers and refuses to run one.
-- **`runFalModel`** runs fal endpoints with a declared text prompt, including
-  image-to-video, through the same guard. `output_type` is optional when the
-  kind can be inferred. An unattended call needs a remembered or job-stored
+- **`runFalModel`** runs any fal endpoint with published inputs, including
+  image-to-video, upscalers and other models that take no prompt, through the
+  same guard. A prompt is needed only where the model requires one, and none is
+  ever made up. `output_type` is optional when the kind can be inferred; `text`
+  runs models that answer with data (captions, transcripts, JSON), returned as
+  `data`. Text models have no choice card and run on this worker only. An unattended call needs a remembered or job-stored
   choice and must pass pricing, confirmation and daily-cap checks; otherwise
   it skips and reports why. Interactive calls the guard cannot price or resolve
-  are refused, never sent to the previous handler. Missing schemas, unknown
-  output types and prompt-less models (such as audio-to-audio) are refused
-  interactively or skipped unattended. While images are set to the ChatGPT
+  are refused, never sent to the previous handler. Models without published
+  inputs, live streaming endpoints and unknown output types are refused
+  interactively or skipped unattended, with the reason. While images are set to the ChatGPT
   plan it still refuses fal image models.
 - **Old or unreachable peers** are listed as unavailable but never make a
   named request ambiguous when a usable candidate matches.
@@ -200,9 +218,11 @@ Parameters are `source` (default `fal`, or an account), `operation`, `query`
 (1–50, default 20), and `worker` for fal (a fal provider row's `worker`; omitted
 means this worker). The response has `models`, `total`, `offset`, `limit`,
 `has_more`, `worker`, `notice` and `available`. Rows are catalog entries plus fal's `name`, `category` and
-`description`, and a `status`. A page reads fal's rates in one batch and no
-schemas, so a fal row is `unpriced` with `price.reason: "not_quoted"` and the raw
-`price.rate` until its schema is cached; then it carries a real price. A model fal
+`description`, and a `status`. A page comes from the catalog file with each
+model's price at default options, and prices older than a day are read again behind
+it. A model not priced yet is `unpriced` with `price.reason: "not_quoted"` and, when
+known, the raw `price.rate`. With a key other than the owner's, a page reads fal's
+rates in one batch instead. A model fal
 has no rate for keeps its own reason (for example `no_pricing_row`). When fal's
 pricing service is rate limited, the page keeps rates it already knows and marks
 the rest `pricing_request_failed`. Unknown totals are null, never zero. fal pages
@@ -402,7 +422,9 @@ in view. A collapsed chat card still says unattended runs will skip the pick.
 `DELETE /api/v1/generation/choices/{kind}` asks again next time.
 `GET /api/v1/generation/options/{kind}` lists priced options across accounts
 and `POST /api/v1/generation/quote` validates options against the model's
-declared schema and prices them, with nothing reserved or submitted. Settings,
+declared schema and prices them, with nothing reserved or submitted. Its optional
+`operation` says what the pick is for: the file that operation's tool supplies is
+priced with a stand-in. Settings,
 Default models shows and changes the remembered choice per kind.
 
 The chat choice card opens on the agent's recommended options and your saved or
@@ -482,7 +504,12 @@ to 10 MB of files per run travel inside the request; the rest are uploaded to
 fal first. A named file that does not exist is refused before anything is
 submitted. A run returns the model's product first and its other files after
 it: a 3D run returns the GLB before other formats, never a thumbnail in its
-place.
+place. A file over 100 MB is not kept with the chat; its saved path or fal's link is
+returned instead. Reply data longer than 60,000 characters is cut, with
+`data_truncated` and the whole reply at `data_url`.
+
+A fal run may take 30 minutes. Past that the call ends with an error saying that fal
+may still finish and bill the run; it must not be repeated without the user's word.
 
 ## Current limits of this backend draft
 
@@ -495,7 +522,7 @@ Reported overruns increase the founder's accounting, even beyond the daily cap;
 they never authorize another submission. Lower costs do not release the
 conservative reservation. A provider-reported cost is not a verified invoice.
 
-fal rates come from the account's pricing API. The shared model-schema service
+fal prices come from the account's pricing API. For models priced by rate, the shared model-schema service
 normalizes capitalization, plurals and `per` unit labels. It resolves
 item/request/generation counts, seconds or minutes (including multi-second billing
 blocks) with declared duration units, characters or 1K-character/UTF-8-byte blocks

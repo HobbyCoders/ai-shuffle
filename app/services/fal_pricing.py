@@ -140,10 +140,12 @@ def estimate_input(schema, options: dict, prompt: str | None) -> tuple[dict, set
 
 
 async def _post(body: dict, api_key: str | None, *, retry: bool) -> dict:
+    # Prices after the account's discount; fal refuses this for past costs.
+    params = {"expand": "account_pricing"} if "items" in body else {}
     async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
         for delay in (*RETRY_DELAYS, None) if retry else (None,):
             try:
-                response = await client.post(ESTIMATE_URL, params={"expand": "account_pricing"}, json=body,
+                response = await client.post(ESTIMATE_URL, params=params, json=body,
                                              headers={"Authorization": "Key " + (api_key or "")})
             except httpx.HTTPError:
                 raise PricingRequestFailed("fal pricing could not be reached.") from None

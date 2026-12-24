@@ -130,6 +130,13 @@ describe('labels and prices', () => {
 		expect(priceView({ ...PRICE, amount: '0.25', total: '0.25' } as never, 'video').asksFirst).toBe(true);
 		expect(priceView({ ...PRICE, amount: '0', total: '0', status: 'included' } as never, 'image')).toMatchObject({ figure: 'Included', priced: true });
 		expect(priceView({ ...PRICE, amount: null, total: null, status: 'unknown' } as never, 'image')).toMatchObject({ figure: 'Unknown', priced: false });
+		// What a run usually costs informs; it is never a price.
+		const usual = { ...PRICE, amount: null, total: null, status: 'unknown', reason: 'unsupported_unit', rate: { amount: '0.0001', unit: '1000 tokens' } };
+		expect(priceView({ ...usual, typical: '0.003333' } as never, 'image')).toMatchObject({
+			figure: 'usually ~$0.0033', note: 'per run, can be more', priced: false, total: null, usual: 'about $0.0033 per run', approvable: true
+		});
+		expect(priceView(usual as never, 'image').approvable).toBeUndefined();
+		expect(priceView({ ...usual, reason: 'depends_on_input', at_least: '4.23' } as never, 'video')).toMatchObject({ figure: 'at least $4.23', priced: false });
 		expect(priceView(null, 'audio').priced).toBe(false);
 		const unbounded = priceView({ ...PRICE, amount: null, total: null, status: 'unknown', reason: 'billed_by_usage', detail: 'Billed by usage.', rate: { amount: '0.0214', unit: '1000 tokens' } } as never, 'video');
 		expect(unbounded).toMatchObject({ figure: 'Unknown', priced: false, note: '$0.0214 per 1000 tokens', rate: '$0.0214 per 1000 tokens', detail: 'Billed by usage.', approvable: true });

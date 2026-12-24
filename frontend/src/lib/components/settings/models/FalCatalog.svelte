@@ -5,7 +5,8 @@
 	 * description, id and tags; category chips. Picking an image, video, audio
 	 * or 3D generation model makes it the remembered choice for that kind; any
 	 * other model is pinned for the tool fal.ai files it under (editing, image
-	 * to video...). A model no tool uses is greyed out.
+	 * to video...). A model no tool uses, or fal cannot run, is greyed out
+	 * and says why. The price is that of a run with default options.
 	 */
 	import { catalogStore } from '$lib/stores/catalog';
 	import { CATEGORY_LABELS, type CatalogModel } from '$lib/types/ai-models';
@@ -14,7 +15,7 @@
 	import ModelOption from './ModelOption.svelte';
 	import SearchBox from './SearchBox.svelte';
 	import { GENERATION_TOOL_KIND, toolMeta } from './media-tools.svelte';
-	import { KIND_LABEL } from '$lib/utils/generation-choice';
+	import { KIND_LABEL, priceView, type GenerationKind } from '$lib/utils/generation-choice';
 	import { getModelsState } from './tasks.svelte';
 
 	const NO_TOOL = 'No tool uses this model';
@@ -76,16 +77,25 @@
 		return CATEGORY_LABELS[value] ?? value;
 	}
 
-	function rowMeta(model: CatalogModel): { text?: string; badge: boolean } {
+	/** Its place on the right: a price, what a run usually costs, or fal's rate. */
+	function rowPrice(model: CatalogModel): string | undefined {
+		if (!model.price || model.unavailable) return undefined;
+		const view = priceView(model.price, (model.output_type ?? 'image') as GenerationKind);
+		return view.figure === 'Unknown' ? (view.rate ?? 'No price') : view.figure;
+	}
+
+	function rowBadges(model: CatalogModel): string[] {
+		if (!tools.isDefault(model.endpoint_id)) return [];
 		const tool = tools.toolForCatalogModel(model);
-		if (tools.isDefault(model.endpoint_id)) {
-			return { text: tool && GENERATION_TOOL_KIND[tool.id] ? 'Remembered' : 'Pinned', badge: true };
-		}
-		if (!tool) return { text: 'No tool uses this', badge: false };
-		return { badge: false };
+		return [tool && GENERATION_TOOL_KIND[tool.id] ? 'Remembered' : 'Pinned'];
+	}
+
+	function rowNote(model: CatalogModel): string | undefined {
+		return model.unavailable ?? (tools.toolForCatalogModel(model) ? undefined : 'No tool uses this');
 	}
 
 	function rowTitle(model: CatalogModel): string {
+		if (model.unavailable) return `${model.endpoint_id}: ${model.unavailable}`;
 		const tool = tools.toolForCatalogModel(model);
 		if (!tool) return `${model.endpoint_id}: ${NO_TOOL}`;
 		const kind = GENERATION_TOOL_KIND[tool.id];
@@ -122,15 +132,15 @@
 	{#if page.length}
 		<div class="st-mopts">
 			{#each page as model (model.endpoint_id)}
-				{@const meta = rowMeta(model)}
 				<ModelOption
 					name={model.display_name}
 					id={model.endpoint_id}
 					kind={categoryLabel(model.category)}
-					meta={meta.text}
-					metaBadge={meta.badge}
+					badges={rowBadges(model)}
+					note={rowNote(model)}
+					meta={rowPrice(model)}
 					pressed={tools.isDefault(model.endpoint_id)}
-					unusable={!tools.toolForCatalogModel(model)}
+					unusable={!!rowNote(model)}
 					disabled={tools.saving !== null}
 					title={rowTitle(model)}
 					onpick={() => tools.selectFromCatalog(model)}

@@ -230,8 +230,10 @@ class CatalogModel:
 
     @classmethod
     def from_file(cls, row: dict) -> "CatalogModel":
-        """Tool and output type follow this version's category map, not the file's."""
-        model = cls(**{f.name: row[f.name] for f in fields(cls) if f.name in row})
+        """Empty values are not in the file. Tool and output type follow this
+        version's category map, not the file's."""
+        model = cls(**{"display_name": "", "category": "", "description": "",
+                       **{f.name: row[f.name] for f in fields(cls) if f.name in row}})
         model.tool_type, model.output_type = resolve_tool_type(model.category), resolve_output_type(model.category)
         return model
 

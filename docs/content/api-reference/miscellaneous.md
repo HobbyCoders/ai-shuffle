@@ -1589,7 +1589,7 @@ Without `source_home` the server's own home folder is read. In Docker, `source_h
 
 ## Media Model Catalog
 
-The image, video, audio and 3D models available through your fal.ai key (see `POST /api/v1/settings/integrations/fal-ai`). The list is cached for an hour.
+The image, video, audio and 3D models available through your fal.ai key (see `POST /api/v1/settings/integrations/fal-ai`). The list is kept in a file on this worker and answers at once; an hour-old list is refreshed behind the reply.
 
 **Auth:** Required
 
@@ -1600,14 +1600,14 @@ The image, video, audio and 3D models available through your fal.ai key (see `PO
 | `q` | Search name, description, model id or tags |
 | `category` | fal.ai category, such as `text-to-image` |
 | `tool_type` | Tool type, such as `image_generation` |
-| `output_type` | `image`, `video`, `3d` or `audio` |
+| `output_type` | `image`, `video`, `3d`, `audio` or `text` |
 
 ```bash
 curl "http://localhost:8000/api/v1/catalog/models?output_type=video&q=kling" \
   -H "Authorization: Bearer aih_your_key"
 ```
 
-Returns `models`, `total` (matches) and `catalog_size`. Each model has `endpoint_id`, `display_name`, `category`, `description`, `status`, `thumbnail_url`, `tags`, `group_key`, `group_label`, `updated_at`, `tool_type` and `output_type`.
+Returns `models`, `total` (matches) and `catalog_size`. Each model has `endpoint_id`, `display_name`, `category`, `description`, `status`, `thumbnail_url`, `tags`, `group_key`, `group_label`, `updated_at`, `tool_type`, `output_type` and `unavailable` (why the model cannot be run, or `null`). The owner also gets `price`, the price of a run with default options, or `null` until it was read.
 
 `tool_type` is the media tool the model can be chosen for: `image_generation`, `image_editing`, `video_generation`, `image_to_video`, `text_to_3d`, `image_to_3d`, `tts`, `stt`, `audio_generation` or `audio_to_audio`. A model whose fal.ai category maps to none of them has `tool_type` `generic`; no media tool setting uses it, so the model browser in settings shows it greyed out with "No tool uses this model". `output_type` is `null` when the category does not say what the model produces.
 
@@ -1621,7 +1621,7 @@ The input parameters of one model. Query: `endpoint_id` (required) and `refresh`
 
 ### POST /api/v1/catalog/refresh
 
-Reload the catalog from fal.ai now. Returns `success`, `models_fetched` and `categories`. If fal.ai cannot be read, the cached catalog is kept and the response is `502` with `success: false`, `error`, `cached_models` (the number of cached models still served), `categories` and a `detail` message.
+Reload the catalog from fal.ai now. Returns `success`, `models_fetched`, `changes` (how many models are `new`, `changed` and `removed`) and `categories`. Details and prices of new and changed models are then read in the background. If fal.ai cannot be read, the cached catalog is kept and the response is `502` with `success: false`, `error`, `cached_models` (the number of cached models still served), `categories` and a `detail` message.
 
 ## Computer Use
 

@@ -372,7 +372,7 @@
 			timerKey = null;
 			let result: Quoted;
 			try {
-				const quote = await generationChoices.quote(kind, choiceOf(option, chosen), prompt);
+				const quote = await generationChoices.quote(kind, choiceOf(option, chosen), prompt, operation);
 				result = quote.ok && quote.price
 					? { price: quote.price, error: null }
 					: { price: null, error: quote.error || 'These options cannot be priced.' };
@@ -802,7 +802,7 @@
 			{#if currentPrice.detail}<p class="gcc-note gcc-basis" role="note">{currentPrice.detail}</p>{/if}
 		{:else if current && approvable}
 			<p class="gcc-note warn" role="note" data-testid="gcc-unbounded">
-				<TriangleAlert aria-hidden="true" />{currentPrice.detail ? `${currentPrice.detail} ` : ''}fal charges {currentPrice.rate}, so the total is not bounded. You'll be asked to approve this one run.
+				<TriangleAlert aria-hidden="true" />{currentPrice.detail ? `${currentPrice.detail} ` : ''}fal charges {currentPrice.rate}{currentPrice.usual ? `, usually ${currentPrice.usual}` : ''}, so the total is not bounded. You'll be asked to approve this one run.
 			</p>
 		{:else if current && !currentPrice.priced}
 			<p class="gcc-note warn" role="note"><TriangleAlert aria-hidden="true" />{currentPrice.detail ? `${currentPrice.detail} ` : 'This price is unknown. '}It cannot run{variant === 'chat' ? '' : ' unattended'}. Pick another option.</p>

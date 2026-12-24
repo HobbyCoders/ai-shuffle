@@ -55,6 +55,14 @@
 		void tools.catalogVersion;
 		return catalogStore.error;
 	});
+	/** What the last Refresh found, in a sentence. */
+	const falChanges = $derived.by(() => {
+		void tools.catalogVersion;
+		const c = catalogStore.changes;
+		if (!c) return '';
+		const parts = [c.new && `${c.new} new`, c.changed && `${c.changed} changed`, c.removed && `${c.removed} removed`].filter(Boolean);
+		return parts.length ? `Refreshed: ${parts.join(', ')}.` : 'Refreshed: no new or changed models.';
+	});
 	const remembered = $derived(Object.keys(generationChoices.remembered).length);
 	const pinned = $derived(ALL_TOOLS.filter((t) => !GENERATION_TOOL_KIND[t.id] && tools.modelId(t)).length);
 
@@ -105,6 +113,8 @@
 				</button>
 			{/snippet}
 		</InlineBanner>
+	{:else if tab === 'fal' && falChanges}
+		<InlineBanner tone="info">{falChanges}</InlineBanner>
 	{/if}
 {/snippet}
 

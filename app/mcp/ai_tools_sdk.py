@@ -1005,7 +1005,7 @@ def _create_unified_tools(worker, context=None, *, lanes=None, tool_env=None):
             f"{schema.primary_text_field} must be text" if not isinstance(prompt, str) else
             f"this model needs a text prompt in {schema.primary_text_field}" if not prompt and schema.needs_prompt else None)
         if problem:
-            message = f"{problem[0].upper()}{problem[1:]}. Nothing was submitted."
+            message = f"{problem if problem.startswith('fal.ai') else problem[0].upper() + problem[1:]}. Nothing was submitted."
             return _tool_result(result("skipped" if current.unattended else "refused",
                                        reason="invalid_request", error=message, message=message))
         request = {"prompt": prompt, "source": "fal", "model": endpoint, "options": values,

@@ -281,7 +281,7 @@
 								{#if view.priced}
 									<span class="gmb-figure">{view.figure}</span>
 								{:else}
-									{#if unpriced}<span class="gmb-figure">Unknown</span>{/if}
+									{#if unpriced}<span class="gmb-figure">{view.figure}</span>{/if}
 									<span class={unpriced ? 'gmb-rate' : 'gmb-figure'}>{view.rate ?? (unpriced ? '' : 'Unpriced')}</span>
 								{/if}
 							</span>

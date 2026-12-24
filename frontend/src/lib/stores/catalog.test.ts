@@ -32,4 +32,16 @@ describe('catalogStore.refresh', () => {
 		expect(catalogStore.loading).toBe(false);
 		expect(catalogStore.loaded).toBe(false);
 	});
+
+	it('keeps what a refresh found, and forgets it when the next one fails', async () => {
+		const changes = { new: 2, changed: 1, removed: 0 };
+		fetchMock
+			.mockResolvedValueOnce(Response.json({ success: true, models_fetched: 0, categories: [], changes }))
+			.mockResolvedValueOnce(Response.json({ models: [], total: 0 }))
+			.mockResolvedValueOnce(Response.json({ detail: 'no' }, { status: 502 }));
+		await catalogStore.refresh();
+		expect(catalogStore.changes).toEqual(changes);
+		await catalogStore.refresh();
+		expect(catalogStore.changes).toBeNull();
+	});
 });
