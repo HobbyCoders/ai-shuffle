@@ -1486,7 +1486,7 @@ class AutomationManager:
             step_type = step.get("type")
 
             if step_type == "connector_action":
-                from app.core.connectors.manager import connector_manager
+                from app.core.connectors.manager import connector_manager, wait_for_boot_starts
 
                 connector_id = step.get("connector_id")
                 action_id = step.get("action_id")
@@ -1500,6 +1500,7 @@ class AutomationManager:
                     continue
 
                 try:
+                    await wait_for_boot_starts(connector_id)
                     instance = await connector_manager.get_running_connector(connector_id)
                     if not instance:
                         logger.error(
@@ -1884,7 +1885,7 @@ class AutomationManager:
     ) -> None:
         """Send response via a connector."""
         from app.core.connectors.base import OutgoingMessage
-        from app.core.connectors.manager import connector_manager
+        from app.core.connectors.manager import connector_manager, wait_for_boot_starts
 
         connector_id = output_config.get("connector_id")
         platform_chat_id = output_config.get("platform_chat_id")
@@ -1892,6 +1893,7 @@ class AutomationManager:
         if not connector_id or not platform_chat_id:
             raise ValueError("Output config missing connector_id or platform_chat_id")
 
+        await wait_for_boot_starts(connector_id)
         instance = await connector_manager.get_running_connector(connector_id)
 
         if not instance:
@@ -1934,13 +1936,14 @@ class AutomationManager:
     ) -> None:
         """Notify admin via connectors that an automation needs approval."""
         try:
-            from app.core.connectors.manager import connector_manager
+            from app.core.connectors.manager import connector_manager, wait_for_boot_starts
 
             # Get all active connectors to notify about pending approval. One
             # hop; the per-connector work below is all awaits.
             connectors = await run_sync(database.get_active_connectors)
             for conn_row in connectors:
                 cid = conn_row["id"]
+                await wait_for_boot_starts(cid)
                 instance = await connector_manager.get_running_connector(cid)
                 if not instance:
                     continue

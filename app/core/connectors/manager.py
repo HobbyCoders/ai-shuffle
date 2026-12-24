@@ -36,6 +36,9 @@ CONNECTING_STALE_SECONDS = 120.0
 RUN, STOP = "run", "stop"
 TEARDOWN_NOTICE_SECONDS = 10.0
 SHUTDOWN_SETTLE_SECONDS = 5.0
+#: The app serves while its connectors are still connecting. For this long after
+#: a start, whoever needs one waits for it (``wait_for_boot_starts``).
+BOOT_START_WAIT_SECONDS = 10.0
 PREVIOUS_CLIENT_NOT_STOPPED_MESSAGE = (
     "The previous client of this connection has not stopped yet. "
     "The connection moves on by itself once it does."
@@ -54,7 +57,7 @@ CONNECTOR_NEEDS_PROFILE_MESSAGE = (
 class _Lane:
     """One connector's lifecycle lane: the wanted state and the task moving toward it."""
 
-    __slots__ = ("asked", "client_asked", "connect", "stop_asked", "task", "waiters", "want")
+    __slots__ = ("asked", "client", "client_asked", "connect", "stop_asked", "task", "waiters", "want")
 
     def __init__(self) -> None:
         self.want = STOP
@@ -66,6 +69,7 @@ class _Lane:
         self.waiters: List[Tuple[int, asyncio.Future]] = []
         self.task: Optional[asyncio.Task] = None
         self.connect: Optional[asyncio.Future] = None  # in-flight connect(), cancelled when STOP is wanted
+        self.client: Optional[BaseConnector] = None  # the client that connect() belongs to
 
 
 class ConnectorManager:
@@ -85,6 +89,7 @@ class ConnectorManager:
         self._receiver_locks: dict[str, asyncio.Lock] = {}
         self._lanes: Dict[str, _Lane] = {}
         self._closing = False  # set by shutdown_all: no new starts
+        self._boot_wait_until = 0.0  # time.monotonic(); set by reopen
         self._discarding: set = set()  # disconnects of clients whose lane was cancelled mid-connect
         self._event_relay = None
         # Waiters hold a strong reference; idle chats leave no permanent lock entry.
@@ -99,9 +104,9 @@ class ConnectorManager:
     async def start_all(self, wait: bool = True) -> None:
         """Start the active connectors this install owns.
 
-        With *wait* (app startup) each start is awaited in turn; without it
-        (the network reconcile) each connector is only handed RUN, so a
-        connect that never returns holds up nobody.
+        With *wait* each start is awaited in turn; without it (app startup and
+        the network reconcile) each connector is only handed RUN, so a slow
+        connect, or one that never returns, holds up nobody.
 
         Two installs can share one Postgres, so we must not both connect the
         same connector (that would duplicate every inbound reply). Each active
@@ -222,6 +227,33 @@ class ConnectorManager:
         """Accept starts again after ``shutdown_all`` (app startup only; the
         process keeps this manager across app lifespans, as the tests do)."""
         self._closing = False
+        self._boot_wait_until = time.monotonic() + BOOT_START_WAIT_SECONDS
+
+    async def wait_for_boot_starts(self, connector_id: Optional[str] = None) -> None:
+        """Let a connector the app start is still connecting finish first.
+
+        For callers that would otherwise answer "not running" about a
+        connector that is moments from running. Waits for *connector_id*, or
+        for every start in flight, and only in the first
+        ``BOOT_START_WAIT_SECONDS`` after an app start: later, a connector that
+        is not running is reported at once, as ever. Never cancels a start.
+        """
+        left = self._boot_wait_until - time.monotonic()
+        if left <= 0:
+            return
+        loop = asyncio.get_running_loop()
+        starting = [
+            lane.task for cid, lane in self._lanes.items()
+            if lane.want == RUN and connector_id in (None, cid)
+            and lane.task is not None and lane.task.get_loop() is loop
+        ]
+        if starting:
+            await asyncio.wait(starting, timeout=left)
+
+    def starting_connectors(self) -> List[Tuple[str, BaseConnector]]:
+        """``(connector_id, client)`` for clients whose first connect is in flight."""
+        return [(cid, lane.client) for cid, lane in list(self._lanes.items())
+                if lane.client is not None and lane.want == RUN]
 
     def receiver_lock(self, connector_id: str) -> asyncio.Lock:
         """Serialize receiver startup with a Telegram journal transfer fence."""
@@ -624,6 +656,7 @@ class ConnectorManager:
             return None
         # The only client this lane starts; earlier ones were unregistered first.
         lane.client_asked = lane.asked
+        lane.client = instance
         connect = lane.connect = asyncio.ensure_future(instance.connect())
         try:
             await asyncio.wait({connect})
@@ -632,7 +665,7 @@ class ConnectorManager:
             connect.add_done_callback(lambda task: self._discard_late(connector_id, instance, task))
             raise
         finally:
-            lane.connect = None
+            lane.connect = lane.client = None
         return connect.result()  # raises CancelledError when a STOP cancelled it
 
     def _discard_late(self, connector_id: str, instance: BaseConnector, connect: asyncio.Future) -> None:
@@ -1485,3 +1518,5 @@ class ConnectorManager:
 
 # Module-level singleton
 connector_manager = ConnectorManager()
+wait_for_boot_starts = connector_manager.wait_for_boot_starts
+starting_connectors = connector_manager.starting_connectors

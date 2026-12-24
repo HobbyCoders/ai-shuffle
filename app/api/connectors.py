@@ -170,11 +170,12 @@ async def discover_discord_resources(
 async def teams_activity(connector_id: str, request: Request):
     from app.core.connector_packages import is_offered
     from app.core.connector_service import receive_teams_activity
-    from app.core.connectors.manager import connector_manager
+    from app.core.connectors.manager import connector_manager, wait_for_boot_starts
     from app.core.msteams_auth import InvalidBotToken
 
     if not is_offered("msteams"):
         raise HTTPException(status_code=404, detail="Teams is not enabled")
+    await wait_for_boot_starts(connector_id)
     connector = next((instance for cid, instance in
                       connector_manager.get_running_connectors("msteams")
                       if cid == connector_id), None)
@@ -232,8 +233,9 @@ async def inbound_webhook(webhook_slug: str, request: Request):
         )
 
     # Find matching webhook connector
-    from app.core.connectors.manager import connector_manager
+    from app.core.connectors.manager import connector_manager, wait_for_boot_starts
 
+    await wait_for_boot_starts()
     matched = False
     for connector_id, connector in connector_manager.get_running_connectors("webhook"):
         config = connector.config
@@ -670,7 +672,7 @@ async def execute_connector_action(
     token: str = Depends(require_admin),
 ):
     """Execute a connector action directly."""
-    from app.core.connectors.manager import connector_manager
+    from app.core.connectors.manager import connector_manager, wait_for_boot_starts
     from app.core.connectors.registry import get_connector_class
 
     connector = await run_sync(database.get_connector, connector_id)
@@ -695,6 +697,7 @@ async def execute_connector_action(
         )
 
     # Get the running connector instance
+    await wait_for_boot_starts(connector_id)
     instance = await connector_manager.get_running_connector(connector_id)
     if not instance:
         owner = await run_sync(_runs_elsewhere, connector)
@@ -781,7 +784,7 @@ async def whatsapp_webhook_receive(request: Request):
     # Verify Meta webhook signature (X-Hub-Signature-256)
     signature = request.headers.get("x-hub-signature-256")
 
-    from app.core.connectors.manager import connector_manager
+    from app.core.connectors.manager import connector_manager, wait_for_boot_starts
     from app.core.connector_service import decrypt_config
 
     any_error = False
@@ -848,6 +851,7 @@ async def whatsapp_webhook_receive(request: Request):
             recipients.append((connector_id, connector))
         return recipients, rejected
 
+    await wait_for_boot_starts()
     recipients, rejected = await run_sync(_select_recipients)
     if rejected and not recipients:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid signature")

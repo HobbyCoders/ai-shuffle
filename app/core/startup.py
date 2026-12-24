@@ -485,7 +485,8 @@ async def start_services() -> None:
     composer_suggestions.start()
     from app.core.connectors.manager import connector_manager
     connector_manager.reopen()  # a previous shutdown in this process refused starts
-    await connector_manager.start_all()
+    # Not awaited: a slow outside service must not hold up the whole app.
+    await connector_manager.start_all(wait=False)
     connector_manager.start_event_relay()
 
     from app.core.automation_manager import automation_manager

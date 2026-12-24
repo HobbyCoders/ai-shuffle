@@ -121,8 +121,9 @@ async def _resolve_gateway(
             connector_id = cid
             break
 
-    from app.core.connectors.manager import connector_manager
+    from app.core.connectors.manager import connector_manager, wait_for_boot_starts
 
+    await wait_for_boot_starts(connector_id)
     if not linked_cs or not connector_id:
         if not allow_global:
             return None, None, _err(
@@ -257,12 +258,14 @@ def build_gateway_tools(session_id: Optional[str]) -> List[Any]:
 
     # Non-messaging gateway connectors (Home Assistant, Gmail, ...) have no
     # session/channel binding, so their pairs register for every session while
-    # an instance is running — the same reach their legacy tools had.
+    # an instance is running or, just after an app start, still connecting —
+    # the same reach their legacy tools had. A turn keeps the tools it began
+    # with, so one that starts first must not lose them.
     global_types: List[str] = []
     try:
-        from app.core.connectors.manager import connector_manager
+        from app.core.connectors.manager import connector_manager, starting_connectors
 
-        for _cid, instance in connector_manager.get_running_connectors():
+        for _cid, instance in [*connector_manager.get_running_connectors(), *starting_connectors()]:
             ctype = instance.connector_type
             if ctype in linked_types or ctype in global_types:
                 continue

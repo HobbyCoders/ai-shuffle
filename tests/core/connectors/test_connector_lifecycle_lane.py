@@ -377,3 +377,42 @@ async def test_a_stop_after_connect_returned_but_before_registering_restarts(mgr
         assert not clients("c1")[-1].disconnect_started
     finally:
         await cleanup(*callers)
+
+
+@pytest.mark.asyncio
+async def test_app_start_does_not_wait_for_a_slow_connector(mgr, db, monkeypatch):
+    """Start-up hands over and goes on; a caller that needs the connector in
+    the first seconds waits for that one, and sees it as starting until then."""
+    gate = GatedConnector.connect_gates["c1"] = asyncio.Event()
+    monkeypatch.setattr(ownership, "decide_connector", lambda row: "start")
+    monkeypatch.setattr(database, "get_active_connectors", lambda: list(db.rows.values()))
+    mgr.reopen()
+    await asyncio.wait_for(mgr.start_all(wait=False), 1)
+    await until(lambda: connecting("c1") and mgr.get_running_instance("c2") is not None)
+    assert mgr.get_running_instance("c1") is None
+    assert statuses(db, "c1") == ["connecting"]  # what connector pages show meanwhile
+    assert mgr.starting_connectors() == [("c1", clients("c1")[0])]
+
+    await asyncio.wait_for(mgr.wait_for_boot_starts("c2"), 1)  # another one's delay is not ours
+    waiting = asyncio.create_task(mgr.wait_for_boot_starts("c1"))
+    await settle()
+    assert not waiting.done()
+    gate.set()
+    await asyncio.wait_for(waiting, 1)
+    assert mgr.get_running_instance("c1") is clients("c1")[0]
+    assert mgr.starting_connectors() == []
+
+
+@pytest.mark.asyncio
+async def test_the_wait_for_a_starting_connector_is_bounded_and_only_after_app_start(
+        mgr, db, monkeypatch):
+    GatedConnector.connect_gates["c1"] = asyncio.Event()
+    mgr.request_run("c1")
+    await until(lambda: connecting("c1"))
+    await asyncio.wait_for(mgr.wait_for_boot_starts("c1"), 1)  # no app start: no wait
+
+    monkeypatch.setattr(manager_module, "BOOT_START_WAIT_SECONDS", 0.05)
+    mgr.reopen()
+    await asyncio.wait_for(mgr.wait_for_boot_starts("c1"), 1)
+    assert connecting("c1") and not clients("c1")[0].connect_cancelled
+    assert mgr.get_running_instance("c1") is None

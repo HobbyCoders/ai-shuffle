@@ -51,7 +51,7 @@ class FakeManager:
     def reopen(self):
         pass
 
-    async def start_all(self):
+    async def start_all(self, wait=True):
         pass
 
     def start_event_relay(self):
@@ -886,6 +886,23 @@ class TestInboundWebhook:
             {"message": "hi"}, request_method="POST",
             headers={"user-agent": "testclient", "content-type": "application/json"},
         )
+
+    def test_a_delivery_during_app_start_waits_for_its_connector(self, owner, fake_manager, monkeypatch):
+        """The app serves before its connectors are up; the hook is not lost to a 404."""
+        from app.core.connectors import manager
+
+        hook = self._hook(owner, fake_manager, inbound_token="hook-token")
+        starting = dict(fake_manager.running)
+        fake_manager.running.clear()
+
+        async def connected(connector_id=None):
+            fake_manager.running.update(starting)
+
+        monkeypatch.setattr(manager, "wait_for_boot_starts", connected)
+        response = owner.post(BASE + "/hooks/deploys", json={"message": "hi"},
+                              headers={"X-Webhook-Token": "hook-token"})
+        assert response.status_code == 200
+        hook.handle_webhook_payload.assert_awaited_once()
 
     @pytest.mark.parametrize("prefix", ["", "sha256="])
     def test_hmac_signed_payload_is_dispatched(self, owner, fake_manager, prefix):

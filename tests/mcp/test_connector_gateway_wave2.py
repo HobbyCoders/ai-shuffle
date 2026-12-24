@@ -274,6 +274,16 @@ class TestRegistration:
             "gmail_actions", "gmail_invoke",
         }
 
+    def test_a_connector_still_connecting_after_an_app_start_registers_too(self):
+        # A turn resumed by the start keeps the tools it began with.
+        with patched_connector_db(), patch(
+            "app.core.connectors.manager.connector_manager.get_running_connectors", return_value=[],
+        ), patch(
+            "app.core.connectors.manager.starting_connectors", return_value=[("gm1", make_gmail())],
+        ):
+            tools = build_gateway_tools("ai-1")
+        assert {t.name for t in tools} == {"gmail_actions", "gmail_invoke"}
+
     @pytest.mark.asyncio
     async def test_global_invoke_resolves_first_running_instance(self):
         ha = make_ha()

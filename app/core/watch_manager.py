@@ -228,8 +228,9 @@ class WatchManager:
         if not await run_sync(owner_services.detection_wanted):
             return
         from app.core import owner_introduction as introductions
-        from app.core.connectors.manager import connector_manager
+        from app.core.connectors.manager import connector_manager, wait_for_boot_starts
 
+        await wait_for_boot_starts()
         runner = owner_services.assistant_id()
         ids = await run_sync(introductions.owner_gmail_connectors, runner)
         emails = []

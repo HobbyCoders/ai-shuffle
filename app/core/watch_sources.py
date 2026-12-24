@@ -445,8 +445,9 @@ async def poll(watch: dict[str, Any]) -> tuple[list[tuple[str, dict[str, Any]]],
     kind = source["kind"]
     if kind == "connector":
         connector = await run_sync(connector_allowed, watch)
-        from app.core.connectors.manager import connector_manager
+        from app.core.connectors.manager import connector_manager, wait_for_boot_starts
 
+        await wait_for_boot_starts(connector["id"])
         instance = await connector_manager.get_running_connector(connector["id"])
         if instance is None:
             raise ValueError("Connector is offline")

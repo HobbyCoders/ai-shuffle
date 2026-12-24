@@ -77,7 +77,7 @@ async def deliver_permission_prompt(
     """
     try:
         from app.core.connectors.base import OutgoingMessage
-        from app.core.connectors.manager import connector_manager
+        from app.core.connectors.manager import connector_manager, wait_for_boot_starts
     except Exception:  # noqa: BLE001 — imports must never break the flow
         logger.debug("connector_permissions: imports unavailable", exc_info=True)
         return
@@ -104,6 +104,7 @@ async def deliver_permission_prompt(
             # so no reply in a chat can answer it.
             watch = tool_name == _WATCH_TOOL
             action = None if watch else await asyncio.to_thread(_action_to_offer, cs, tool_name, tool_input)
+            await wait_for_boot_starts(connector_id)
             instance = connector_manager.get_running_instance(connector_id)
             if instance is None:
                 logger.debug(
