@@ -7,7 +7,8 @@ chat sessions do not read an agent's model — they carry their own, picked at
 creation — so the legacy ``config.provider`` / ``config.model`` pair survives
 here only as a fallback for agents configured before that change.
 
-The current caller provider chooses the map **entry**. That entry may name any
+The current caller provider chooses the map **entry**, else the agent's
+``__any__`` entry (one model for every caller). That entry may name any
 leg — a native Claude alias or a ``prov:<providerId>:<modelId>`` composite —
 and a mismatch pins the worker onto the named provider. A model-authored Task
 call never chooses or changes providers.
@@ -34,6 +35,12 @@ NATIVE_PROVIDER_KEY = "__native__"
 # is what makes an agent dispatchable from a voice call at all. Same sentinel
 # discipline as the native key: it can never collide with a provider row id.
 VOICE_PROVIDER_KEY = "__voice__"
+
+# The agent's one model for every chat caller, whichever provider calls it. An
+# entry for the caller's own provider wins over it; the owner's subagent
+# default applies only when the agent has neither. Voice never reads it: a
+# ``__voice__`` entry is what makes an agent dispatchable from a call at all.
+ANY_PROVIDER_KEY = "__any__"
 
 
 def provider_key(provider_id: str | None) -> str:
@@ -93,7 +100,8 @@ def normalized_provider_models(config: Mapping[str, Any]) -> dict[str, str]:
     agent becomes available on native Claude, and an old provider-bound agent
     becomes available on that provider. Neither is inferred onto other
     providers. Newer agents have no top-level model at all, so for them the
-    stored map is the whole answer.
+    stored map is the whole answer. An ``__any__`` entry already covers every
+    provider, so it retires the legacy binding instead of losing to it.
     """
     result: dict[str, str] = {}
     raw = config.get("provider_models")
@@ -107,7 +115,10 @@ def normalized_provider_models(config: Mapping[str, Any]) -> dict[str, str]:
                 result[clean_key] = clean_value
 
     legacy_model = config.get("model")
-    if isinstance(legacy_model, str) and legacy_model.strip():
+    if (
+        isinstance(legacy_model, str) and legacy_model.strip()
+        and ANY_PROVIDER_KEY not in result
+    ):
         result.setdefault(
             provider_key(config.get("provider")), legacy_model.strip()
         )
@@ -119,10 +130,12 @@ def model_for_provider(
 ) -> str | None:
     """Resolve an agent's saved assignment on the caller's original binding.
 
+    The caller's own provider entry first, else the agent's ``__any__`` model.
     Runtime row reads follow the active slot, but map keys stay pinned: switching
     credentials must not choose a different subagent model saved under a sibling.
     """
-    return normalized_provider_models(config).get(provider_key(provider_id))
+    models = normalized_provider_models(config)
+    return models.get(provider_key(provider_id)) or models.get(ANY_PROVIDER_KEY)
 
 
 @dataclass(frozen=True)
@@ -215,8 +228,8 @@ def available_subagents(
     """Return the exact Task roster for a caller and its current provider.
 
     Every agent in the caller's optional invoke allowlist is listed. Its model
-    is its own valid assignment **for** the current provider when it has one
-    (``model_source="pin"``), else the owner's subagent default
+    is its own valid assignment for the current provider, or its ``__any__``
+    model for every provider (``model_source="pin"``), else the owner's subagent default
     (``"default"``), else nothing (``"unset"``: dispatch refuses and asks the
     owner, never falling back to the session's model). An assignment or the
     default may name another leg; those targets come back pinned so dispatch

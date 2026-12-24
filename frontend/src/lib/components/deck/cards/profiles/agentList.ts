@@ -6,7 +6,7 @@
  */
 import type { Profile } from '$lib/api/client';
 import { codePoints, cutCodePoints } from '$lib/utils/code-points';
-import { NATIVE_PROVIDER_KEY, VOICE_PROVIDER_KEY, decodeProviderModel } from '$lib/constants/models';
+import { ANY_PROVIDER_KEY, NATIVE_PROVIDER_KEY, VOICE_PROVIDER_KEY, decodeProviderModel } from '$lib/constants/models';
 
 /**
  * A new agent's subagent binding for the default model. A Claude alias pins
@@ -74,33 +74,41 @@ export function sectionAgents(profiles: Profile[], opts: ListQuery): AgentSectio
 	return out;
 }
 
-/** Provider rows with a model, the voice leg aside. */
+/** Provider rows with a model, the voice leg and the one-model-for-all entry aside. */
 export function pinnedProviders(models: Record<string, string> | null | undefined): string[] {
 	return Object.entries(models ?? {})
-		.filter(([key, value]) => key && key !== VOICE_PROVIDER_KEY && typeof value === 'string' && value.trim())
+		.filter(([key, value]) => key && key !== VOICE_PROVIDER_KEY && key !== ANY_PROVIDER_KEY && typeof value === 'string' && value.trim())
 		.map(([key]) => key);
 }
 
-/** An agent is pinned when it carries a model for at least one provider. */
-export function isPinned(models: Record<string, string> | null | undefined): boolean {
-	return pinnedProviders(models).length > 0;
+/** How an agent's subagent model is set: the shared default, one model of its own, or one per provider. */
+export type ModelMode = 'default' | 'single' | 'pinned';
+
+export function modelMode(models: Record<string, string> | null | undefined): ModelMode {
+	if (pinnedProviders(models).length > 0) return 'pinned';
+	return models?.[ANY_PROVIDER_KEY]?.trim() ? 'single' : 'default';
 }
 
-/** The pinned model to show on a list row: native Claude first, then any provider. */
+/** The pinned model to show on a list row: native Claude, then the one for every provider, then any provider. */
 export function pinnedModel(models: Record<string, string> | null | undefined): string | null {
 	const m = models ?? {};
 	const native = m[NATIVE_PROVIDER_KEY]?.trim();
 	if (native) return native;
+	const any = m[ANY_PROVIDER_KEY]?.trim();
+	if (any) return any;
 	const key = pinnedProviders(m)[0];
 	return key ? m[key].trim() : null;
 }
 
-/** Profile config's subagent model map, folding in a legacy top-level model. */
+/**
+ * Profile config's subagent model map, folding in a legacy top-level model. An
+ * agent with one model for every provider has retired that legacy binding.
+ */
 export function profileModels(p: Profile): Record<string, string> {
 	const config = (p.config ?? {}) as { provider_models?: Record<string, string>; model?: string; provider?: string | null };
 	const models = { ...(config.provider_models ?? {}) };
 	const key = config.provider || NATIVE_PROVIDER_KEY;
-	if (config.model && !models[key]) models[key] = config.model;
+	if (config.model && !models[key] && !models[ANY_PROVIDER_KEY]) models[key] = config.model;
 	return models;
 }
 
