@@ -569,6 +569,10 @@ class ToolRegistry:
         """
         return await self._manager.connect(name, config)
 
+    def mcp_listing_timed_out(self, name: str) -> bool:
+        """Whether this connected server went silent part way through its list."""
+        return getattr(self._manager.client(name), "listing_timed_out", False)
+
     def set_server_unavailable(
         self, server: str, reason: str, tools: tuple[str, ...] = (),
     ) -> None:

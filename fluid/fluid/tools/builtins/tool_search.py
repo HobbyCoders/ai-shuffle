@@ -359,7 +359,8 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
         if missing:
             candidates = _candidates(registry, projection, visible)
             listing = ", ".join(n + _did_you_mean(n, candidates) for n in missing)
-            note = f"\nNot loaded — no such tool: {listing}."
+            note = (f"\nNot loaded — no such tool: {listing}."
+                    + _unavailable_note(registry, tool_filter))
         already = [n for n in resolved if n in loaded]
         specs = [registry.load_schema(n) for n in resolved if n not in loaded]
         # A leaf that resolved to a different wire name: on the JSON surface

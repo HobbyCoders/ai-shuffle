@@ -4,8 +4,8 @@ A chat connects its servers before its first model call, so one that is not
 running used to delay every new chat (about 2 s for a refused connection on
 Windows, 30 s for a server that never answers). After such a failure the next
 connects skip the server for a minute, then for up to five while it keeps
-failing. A chat that skipped one connects anew at its first turn after that
-(``session_pool.reconnect_option_names``).
+failing. A chat that skipped some connects anew once, at its first turn when
+none of them is skipped any more (``session_pool.reconnect_option_names``).
 
 Only that verdict is shared between chats, never a connection or a credential.
 It is keyed by a hash of the whole connection config, headers included, so
@@ -60,6 +60,9 @@ def unreachable_reason(exc: BaseException) -> Optional[str]:
             return REFUSED
         if isinstance(leaf, (TimeoutError, httpx.TimeoutException)):
             return NO_ANSWER
+        # The MCP SDK's own limit (``call_timeout``), when it is the shorter one.
+        if getattr(getattr(leaf, "error", None), "code", None) == httpx.codes.REQUEST_TIMEOUT:
+            return NO_ANSWER
     return None
 
 
@@ -106,9 +109,9 @@ class UnreachableServers:
             found = self._skips.get(key) if key else None
             return found if found is not None and self.clock() < found.until else None
 
-    def any_to_try(self, keys: Iterable[str]) -> bool:
-        """Whether one of these skipped servers is no longer to be skipped."""
-        return any(self.skip(key) is None for key in keys)
+    def all_to_try(self, keys: Iterable[str]) -> bool:
+        """Whether none of these skipped servers is to be skipped any more."""
+        return all(self.skip(key) is None for key in keys)
 
     def failed(self, key: str, reason: str, started: float) -> None:
         """An attempt that began at ``started`` got no answer."""

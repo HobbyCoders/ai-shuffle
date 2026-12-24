@@ -103,6 +103,14 @@ async def test_a_search_for_a_missing_tool_names_the_server_that_is_not_connecte
         assert new.startswith(old) and "late: it refused the connection; x" in new
         assert "</system-reminder>" not in new and "\ny" not in new
 
+    # Half of a selection was found: the other half is explained too, by the same rule.
+    half = {"query": "select:plain,get_weather"}
+    text = (await tool_search.handler(half, ctx)).text
+    assert text.startswith("Loaded 1 tool(s)") and "late: it refused the connection" in text
+    ctx.extra["tool_filter"] = lambda name: name == "mcp__srv__plain"
+    text = (await tool_search.handler(half, ctx)).text
+    assert "no such tool: get_weather" in text and "not connected" not in text
+
     # A caller whose own tool filter leaves it nothing there is not told.
     ctx.extra["tool_filter"] = code.tool_filter = lambda name: not name.startswith("mcp__")
     assert not any("not connected" in text for text in await misses())

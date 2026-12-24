@@ -92,6 +92,8 @@ class McpClient:
         # Why the last tools/list stopped short of the server's whole catalog
         # (a page cap, the deadline, a failed page), or None when it was whole.
         self.catalog_incomplete: str | None = None
+        # Whether that was the deadline: the server stopped answering part way.
+        self.listing_timed_out = False
         self.connect_timeout = _timeout_from(
             config, "connect_timeout",
             DEFAULT_CONNECT_TIMEOUT_S if config.get("transport", "stdio") == "stdio"
@@ -355,6 +357,7 @@ class McpClient:
         seen: set[str] = set()
         pages = 1
         incomplete: str | None = None
+        self.listing_timed_out = False
         while cursor:
             if cursor in seen:
                 incomplete = "the server repeated a page cursor"
@@ -368,6 +371,7 @@ class McpClient:
                     page = await _list_page(session, cursor)
             except TimeoutError:
                 incomplete = f"listing took longer than {limit:.3g} s"
+                self.listing_timed_out = True
                 break
             except Exception as exc:  # a later page only: keep what arrived
                 incomplete = f"page {pages + 1} failed: {type(exc).__name__}"

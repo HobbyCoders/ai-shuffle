@@ -89,7 +89,7 @@ import time
 import weakref
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Dict, List, NamedTuple, Optional, Tuple, cast
+from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple, cast
 
 import httpx
 
@@ -125,7 +125,7 @@ from app.core.session_modes import (
 # and only this import teaches the codec that class.
 from app.core.provider import legacy_events as _legacy_events  # noqa: F401
 from app.core.provider.mcp_reachability import (
-    failure_reason, server_key, unreachable_reason, unreachable_servers,
+    NO_ANSWER, failure_reason, server_key, unreachable_reason, unreachable_servers,
 )
 from app.core.provider.types import (
     PermissionRequestEvent,
@@ -7057,7 +7057,7 @@ class HarnessAdapter:
                 else:
                     reason = failure_reason(exc)
                     logger.warning("[HarnessAdapter] MCP server %s not connected: %s", name, reason)
-                tools = _known_mcp_tools(options, name)
+                tools = _known_mcp_tools(options, name, {*servers, *(options.mcp_servers or {})})
                 if tools is not None:
                     registry.set_server_unavailable(name, reason, tools)
         return frozenset(skipped)
@@ -7366,15 +7366,25 @@ async def _open_external_mcp(registry: ToolRegistry, name: str, config: Any) -> 
         if reason is not None:
             unreachable_servers.failed(key, reason, started)
         raise
-    unreachable_servers.reached(key)
+    if registry.mcp_listing_timed_out(name):
+        # This chat keeps the tools that arrived. The next ones do without them
+        # for a while instead of each waiting out the whole limit.
+        unreachable_servers.failed(key, NO_ANSWER, started)
+    else:
+        unreachable_servers.reached(key)
     return descriptors
 
 
-def _known_mcp_tools(options: SessionOptions, server: str) -> Optional[tuple]:
+def _known_mcp_tools(
+    options: SessionOptions, server: str, configured: Iterable[str] = (),
+) -> Optional[tuple]:
     """Which tools of an MCP server that did not connect this session may use:
     ``()`` for all of it, the exact names its allow list still grants, or None
     when no such tool can be named. The server's catalog is unknown, so a deny
-    entry that may cover any of it leaves only the exact names certain."""
+    entry that may cover any of it leaves only the exact names certain, and an
+    allow entry that could mean another server's tool (``team__east`` is a
+    server, or a tool prefix of ``team``) counts for neither. ``configured``:
+    every server name of the session."""
     from fnmatch import fnmatchcase
 
     from fluid.tools.registry import API_TOOL_NAME_MAX, api_server_prefix
@@ -7390,11 +7400,17 @@ def _known_mcp_tools(options: SessionOptions, server: str) -> Optional[tuple]:
         head = re.split(r"[*?\[]", entry, maxsplit=1)[0]
         return head.startswith(prefix) or (head != entry and prefix.startswith(head))
 
+    def one_reading(name: str) -> bool:
+        return len(re.findall("(?=__)", name[len("mcp__"):])) == 1
+
     allowed = _tool_allowlist(options)
+    if allowed is not None and (not one_reading(prefix) or any(
+            other != server and api_server_prefix(other) == prefix for other in configured)):
+        return None
     whole = allowed is None or any(e.endswith("*") and fnmatchcase(prefix, e) for e in allowed)
     if whole and not any(may_cover(str(e)) for e in options.disallowed_tools or ()):
         return ()
-    exact = tuple(e for e in allowed or () if e.startswith(prefix)
+    exact = tuple(e for e in allowed or () if e.startswith(prefix) and one_reading(e)
                   and not re.search(r"[*?\[]", e) and permitted(e))
     return exact or None
 

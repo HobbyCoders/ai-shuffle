@@ -12,7 +12,7 @@ from app.core import session_pool
 from app.core.agent_types import AgentOptions
 from app.core.provider import mcp_reachability as reach
 from app.core.provider.types import SessionOptions
-from app.core.session_pool import SessionState, reconnect_option_names
+from app.core.session_pool import SessionPool, SessionState, reconnect_option_names
 from fluid.tools.mcp import client as mcp_client
 from fluid.tools.mcp.client import ToolDescriptor
 from fluid.tools.registry import ToolRegistry
@@ -176,6 +176,53 @@ async def test_a_chat_that_skipped_a_server_connects_anew_once(servers, clock, o
         await adapter.disconnect_transport()
 
 
+async def test_staggered_skips_connect_a_chat_anew_only_once_in_its_life(servers, clock):
+    answers, asked = servers
+    configs = {"a": URL, "b": {**URL, "url": "http://127.0.0.1:9/b"}}
+    answers.update(a=REFUSED, b=TimeoutError())
+    await _chat({"a": URL})
+    clock.now += 20
+    await _chat({"b": configs["b"]})  # each skip ends at its own time
+
+    pool, options, rebuilt = SessionPool(), AgentOptions(), []
+
+    async def turn():
+        state = pool.peek("chat")
+        if state is None or session_pool.requires_reconnect(state, options):
+            if state is not None:
+                rebuilt.append(clock.now)
+                await pool.remove("chat", preserve_session=True)
+            adapter, _ = await _chat(configs)
+            pool.put("chat", SessionState(adapter=adapter, connect_options=options))
+
+    async def others():  # new chats find both still down, 20 s apart
+        await _chat({"a": URL})
+        clock.now += 20
+        await _chat({"b": configs["b"]})
+
+    await turn()
+    assert len(pool.peek("chat").adapter.skipped_mcp_keys) == 2
+    clock.now += 45  # only a's skip is over
+    await turn()
+    assert rebuilt == []
+    clock.now += 20  # now b's is too
+    await turn()
+    assert len(rebuilt) == 1 and asked == ["a", "b", "a", "b"]
+
+    # Several more rounds, some with a client that had to skip them again.
+    for _ in range(4):
+        clock.now += 301
+        await others()
+        await turn()
+        await pool.remove("chat", preserve_session=True)  # say, another project folder
+        await turn()
+        assert len(pool.peek("chat").adapter.skipped_mcp_keys) == 2
+        for _ in range(4):
+            clock.now += 80
+            await turn()
+    assert len(rebuilt) == 1
+
+
 RESTRICTIONS = [
     ({}, True),
     ({"tool_allowlist": ["Read", "mcp__team_service__x"]}, True),
@@ -207,15 +254,43 @@ async def test_the_missing_server_is_named_only_to_a_session_that_may_use_it(
     await adapter.disconnect_transport()
 
 
+@pytest.mark.parametrize("down, up, allowed, named", [
+    # The grant is a tool of the server that is up, or one of "team" called east__lookup.
+    ("team", "team__east", ["ToolSearch", "mcp__team__east__lookup"], False),
+    ("team__east", "team", ["mcp__team__east__lookup"], False),
+    ("team__east", "team", ["mcp__team__*"], False),
+    ("team", "team_", ["mcp__team___lookup"], False),
+    ("a.b", "a_b", ["mcp__a_b__lookup"], False),
+    ("a.b", "a_b", ["mcp__a_b__*"], False),
+    ("team", "team__east", ["mcp__team__lookup", "mcp__team__east__lookup"], True),
+    ("team", "team__east", ["mcp__team__*"], True),
+    ("team__east", "team", None, True),
+])
+async def test_a_grant_that_could_be_another_servers_names_nobody(
+    servers, clock, down, up, allowed, named,
+):
+    answers, _ = servers
+    answers.update({down: REFUSED, up: ["lookup"]})
+    restrictions = {} if allowed is None else {"tool_allowlist": allowed}
+    adapter, registry = await _chat({down: URL, up: {"command": "up"}}, **restrictions)
+    permitted = ha._tool_predicate(SessionOptions(model="m", **restrictions))
+    assert (f"{down}: it refused" in registry.unavailable_note(permitted)) is named
+    if not named:
+        assert registry.unavailable_note() == ""
+    await adapter.disconnect_transport()
+
+
 # ── against a real HTTP server ──
 
 
 @pytest.fixture
 async def http_server():
-    """``serve(status, list_delay)`` starts a small MCP server and returns its config."""
+    """``serve(...)`` starts a small MCP server; returns its config and an event
+    set by each tools/list. ``pages``: how many pages of the list it answers,
+    or -1 to stay silent from the handshake on."""
     started = []
 
-    async def serve(status=200, answer_list=True):
+    async def serve(status=200, pages=1, of=1):
         async def handle(reader, writer):
             try:
                 while head := await reader.readuntil(b"\r\n\r\n"):
@@ -227,13 +302,19 @@ async def http_server():
                         code = 405
                     elif status == 200 and "id" not in ask:
                         code = 202
+                    elif pages < 0:
+                        await reader.read()
+                        return
                     elif status == 200:
                         if ask["method"] == "tools/list":
                             seen.set()
-                            if not answer_list:
+                            page = int((ask.get("params") or {}).get("cursor") or 0)
+                            if page >= pages:
                                 await reader.read()
                                 return
-                            result = {"tools": [{"name": "x", "inputSchema": {"type": "object"}}]}
+                            result = {"tools": [{"name": "xyz"[page], "inputSchema": {"type": "object"}}]}
+                            if page + 1 < of:
+                                result["nextCursor"] = str(page + 1)
                         else:
                             result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
                                       "serverInfo": {"name": "t", "version": "1"}}
@@ -274,7 +355,7 @@ async def test_a_server_that_never_lists_its_tools_times_out_and_is_skipped(
     http_server, clock, monkeypatch,
 ):
     monkeypatch.setattr(mcp_client, "DEFAULT_ADDRESS_CONNECT_TIMEOUT_S", 0.5)
-    silent, asked = await http_server(answer_list=False)
+    silent, asked = await http_server(pages=0)
     healthy, _ = await http_server()
     async with asyncio.timeout(10):
         adapter, registry = await _chat({"silent": silent, "healthy": healthy})
@@ -289,6 +370,34 @@ async def test_a_server_that_never_lists_its_tools_times_out_and_is_skipped(
     assert not asked.is_set() and adapter.skipped_mcp_keys
     assert "silent: it did not answer in time" in registry.unavailable_note()
     await adapter.disconnect_transport()
+
+
+async def test_a_list_that_stalls_part_way_delays_one_chat_only(http_server, clock, monkeypatch):
+    monkeypatch.setattr(mcp_client, "DEFAULT_ADDRESS_CONNECT_TIMEOUT_S", 0.5)
+    stalled, asked = await http_server(pages=1, of=2)
+    whole, _ = await http_server(pages=2, of=2)
+    configs = {"stalled": stalled, "whole": whole}
+    async with asyncio.timeout(10):
+        adapter, registry = await _chat(configs)
+    # The chat that waited keeps what arrived, and is not rebuilt for the rest.
+    assert _mcp_tools(registry) == ["mcp__stalled__x", "mcp__whole__x", "mcp__whole__y"]
+    assert registry.unavailable_note() == "" and not adapter.skipped_mcp_keys
+    await adapter.disconnect_transport()
+
+    asked.clear()
+    adapter, registry = await _chat(configs)
+    assert not asked.is_set() and _mcp_tools(registry) == ["mcp__whole__x", "mcp__whole__y"]
+    assert "stalled: it did not answer in time" in registry.unavailable_note()
+    await adapter.disconnect_transport()
+
+
+async def test_a_server_silent_past_its_own_call_timeout_is_skipped(http_server, clock):
+    silent, _ = await http_server(pages=-1)
+    silent["call_timeout"] = 0.3  # the SDK gives up first, with an error of its own
+    for skipped in (0, 1):
+        adapter, _ = await _chat({"silent": silent})
+        assert len(adapter.skipped_mcp_keys) == skipped
+        await adapter.disconnect_transport()
 
 
 def test_every_server_is_given_up_inside_the_chat_connect_limit():
