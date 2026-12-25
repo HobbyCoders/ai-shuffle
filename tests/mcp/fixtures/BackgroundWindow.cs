@@ -135,7 +135,7 @@ class BackgroundWindow {
         var tick = new F.Timer { Interval=20 };
         if (args[0] == "cover") {
             form.Text="QuietCover";
-            if (args.Length>1 && args[1]=="cover") {
+            if (args.Length>1 && args[1]=="busy") {
                 int n=0;
                 // Busy *after* deactivation: no sleep in a synchronous
                 // callback on the attached thread during activation.
