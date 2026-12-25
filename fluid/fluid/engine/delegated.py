@@ -92,7 +92,7 @@ from fluid.engine.claude_mod_compaction import (
     compact_messages,
 )
 from fluid.context.compaction import (
-    flat_text, merge_told, render_told, still_missing, told_on_path,
+    flat_text, host_started, merge_told, render_told, still_missing, told_on_path,
 )
 from fluid.context.recall import HistoryRecall
 from fluid.engine.compact_restore import (
@@ -173,6 +173,7 @@ from fluid.store.base import (
     claim_session,
     discard_events,
     flush_events,
+    iter_events_of_class,
     new_id,
     replay_source,
 )
@@ -2634,6 +2635,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         turn_id = self._active_turn_id
         meta = await self._ensure_session()
         nodes = await self.store.load_path(meta.session_id)
+        host_turns = await self._host_turns(meta.session_id)
         started = time.monotonic()
         archive: list[dict[str, str]] = []
         checkpoint: dict[str, Any] = {}
@@ -2655,8 +2657,8 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             # stream and the bridge's other routes keep moving meanwhile.
             messages = await asyncio.to_thread(
                 compact_messages, body.get("messages"), nodes,
-                context_window=self.compaction_window, trigger=trigger, archive=archive,
-                checkpoint=checkpoint, report=report,
+                host_turns=host_turns, context_window=self.compaction_window, trigger=trigger,
+                archive=archive, checkpoint=checkpoint, report=report,
             )
         except NothingToCompact as exc:
             self._compaction_refusal = str(exc)
@@ -2705,6 +2707,9 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             logger.warning("claude mod compaction %s: no portable checkpoint (%s); a re-seed "
                            "on another worker starts from the stored path, compacted to "
                            "fit its window", compaction_id, checkpoint["skipped"])
+        if report.get("request_folded"):
+            logger.info("claude mod compaction (%s): keeping the running request and what was "
+                        "typed since whole would save too little; they fold like finished ones", trigger)
         if report.get("input_tokens_cut"):
             logger.info("claude mod compaction (%s) cut ~%d tokens of old tool call inputs",
                         trigger, report["input_tokens_cut"])
@@ -3327,7 +3332,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             # parity with NativeLoop requires the loop to own this event.
             await self._emit(TurnStarted(
                 session_id=sid, node_id=user_node.node_id, turn_id=turn_id,
-                model=self.model, provider=self.provider, source=op.source,
+                model=self.model, provider=self.provider, source=op.source, automatic=op.automatic,
             ))
             self._journal_turn_start(content)
             self._turn_compact_requested = _is_compact_command(content)
@@ -3337,7 +3342,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             self._turn_compactions = 0
             self._turn_compact_error = None
             self._compact_noop = False
-            await self._drive_turn(sid, turn_id, user_node, content)
+            await self._drive_turn(sid, turn_id, user_node, content, op)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -3415,6 +3420,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
 
     async def _drive_turn(
         self, sid: str, turn_id: str, user_node: SessionNode, content: list[Any],
+        op: UserTurn | None = None,
     ) -> StreamJsonMapper | None:
         """Write the user frame and read to the result, emitting the terminal
         event; the mapper that saw the result, or None when the retry's CLI
@@ -3461,6 +3467,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                     await self._emit(TurnStarted(
                         session_id=sid, node_id=user_node.node_id, turn_id=turn_id,
                         model=self.model, provider=self.provider,
+                        source=op.source if op else None, automatic=bool(op and op.automatic),
                     ))
             if self._interrupted.is_set():
                 # Stopped while the CLI was still starting (or being drained):
@@ -4095,7 +4102,8 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         if op.origin != "user":
             self._unacked_notices.append((record, False))
             return
-        self._delivered_on(None, [SteerDelivery(id=op.id, text=op.text, accepted_at=op.accepted_at)])
+        self._delivered_on(None, [SteerDelivery(id=op.id, text=op.text, accepted_at=op.accepted_at,
+                                                automatic=op.automatic)])
         await self._emit(SteerDelivered(
             session_id=self.session_id, turn_id=self._active_turn_id,
             steers=[record],
@@ -4392,7 +4400,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         the transcript.
         """
         deliveries = [
-            SteerDelivery(id=op.id, text=op.text, accepted_at=op.accepted_at)
+            SteerDelivery(id=op.id, text=op.text, accepted_at=op.accepted_at, automatic=op.automatic)
             if isinstance(op, Steer)
             else SteerDelivery(id=op.id, text=op.text, sender=op.sender, origin=op.provenance)
             for op in peers
@@ -6597,6 +6605,19 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         text = queue.finish(COMPACT_CONTEXT_MAX_CHARS, turn_text)
         self._staged_note = _StagedNote(queue, text)
         return text
+
+    async def _host_turns(self, session_id: str) -> frozenset[str]:
+        """The nodes of the turns the host started, by what each
+        ``TurnStarted`` recorded (:func:`host_started`). The first event that names a node decides. On
+        a failed read every turn counts as a person's."""
+        host: dict[str, bool] = {}
+        try:
+            async for event in iter_events_of_class(self.store, session_id, 0, (TurnStarted,)):
+                host.setdefault(event.node_id, host_started(event.source, event.automatic))
+        except Exception as exc:  # noqa: BLE001 — never worth a refused compaction
+            logger.warning("could not read what started the turns: %s", type(exc).__name__)
+            return frozenset()
+        return frozenset(node for node, started in host.items() if started)
 
     async def _path_nodes(self) -> list[SessionNode]:
         """The session's stored path, or [] when it cannot be read. Never raises."""
