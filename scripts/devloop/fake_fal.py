@@ -330,7 +330,7 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
                 return self._send(200, wav(), "audio/wav")
             if name.endswith(".mp4"):
                 return self._send(200, b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2" + b"\x00" * (64 + pad), "video/mp4")
-            return self._send(200, b"Kaydara FBX Binary  \x00" + b"\x00" * 64, "application/octet-stream")
+            return self._send(200, b"Kaydara FBX Binary  \x00" + f"{request_id}/{name}".encode(), "application/octet-stream")
 
     return Handler
 

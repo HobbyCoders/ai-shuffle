@@ -231,13 +231,14 @@ describe('ToolUseMessage — generated media results (#784)', () => {
 			success: true, output_url: art('m'),
 			outputs: [
 				{ url: art('m'), key: 'model_glb', filename: 'fal-gen-1.glb', mime_type: 'model/gltf-binary' },
+				{ url: art('o'), key: 'model_urls.obj', filename: 'fal-gen-1-2.obj', mime_type: 'model/obj' },
 				{ url: art('t'), key: 'textures.0', filename: 'fal-gen-2.zip', mime_type: 'application/zip' },
 				{ url: art('i'), key: 'thumbnail', filename: 'fal-gen-3.png', mime_type: 'image/png' }
 			],
 			files: [{ key: 'debug.log', url: 'https://files.example.com/out.txt' }]
 		}));
 		const links = [...c.querySelectorAll('[data-testid="tool-media-file"]')];
-		expect(links.map((link) => link.textContent?.trim())).toEqual(['Model GLB', 'Textures 1 (ZIP)', 'Debug log (TXT)']);
+		expect(links.map((link) => link.textContent?.trim())).toEqual(['Model GLB', 'Model OBJ', 'Textures 1 (ZIP)', 'Debug log (TXT)']);
 		expect(links[0].compareDocumentPosition(outside(c)!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		expect(outside(c)?.querySelector('img')?.getAttribute('alt')).toBe('Thumbnail');
 	});

@@ -531,6 +531,43 @@ async def test_a_run_whose_call_was_cut_off_is_found_without_a_prompt(fal):
     assert found["result"]["data"] == {"output": "A red fox."} and len(fal.submitted) == 1
 
 
+@pytest.mark.parametrize("now", ["file gone", "price unknown", "refused by fal"])
+async def test_a_paid_request_is_found_though_it_could_not_run_now(fal, monkeypatch, tmp_path, now):
+    from app.core.generation_resolver import UNKNOWN_PRICE, Resolver
+    from app.services.fal_schema import ModelSchema, ParamField, schema_service
+
+    photo = tmp_path / "in.png"
+    photo.write_bytes(b"png")
+    monkeypatch.setattr(schema_service, "get_schema", AsyncMock(return_value=ModelSchema(
+        MODEL, [ParamField("prompt", is_primary_text=True), ParamField("image_url", type="file", is_file=True)], "prompt")))
+    source = Sources(SimpleNamespace(submit=fal.submit, cwd=str(tmp_path)), OWNER, local_only=True)
+    for name, value in {"catalog": [replace(PICK, worker=source.local_worker())], "fal_key": "fal-key", "fal_price": PRICE, "reserve": True}.items():
+        monkeypatch.setattr(source, name, AsyncMock(return_value=value))
+    ask = AsyncMock(return_value=None)
+
+    def generate():
+        return Resolver(source).generate("3d", {"prompt": "a robot", "source": "fal", "model": MODEL, "options": {"image_url": "in.png"}},
+                                         replace(OWNER, spend_prompt=ask))
+
+    call = asyncio.create_task(generate())
+    await until(lambda: (r := store.for_session(SID)) and r[0]["status"] == "running")
+    call.cancel()
+    await asyncio.gather(call, return_exceptions=True)
+    fal.finish()
+    await until(lambda: store.for_session(SID)[0]["status"] == "completed")
+    if now == "file gone":
+        photo.unlink()
+    elif now == "price unknown":
+        source.fal_price.return_value = dict(UNKNOWN_PRICE)
+    else:
+        source.fal_price.side_effect = ValueError("fal.ai refuses image_url.")
+    again = await generate()
+    assert again["status"] == "completed" and "Nothing new was submitted" in again["message"], again
+    assert len(fal.submitted) == 1 and source.reserve.await_count == ask.await_count == 1
+    if now == "file gone":  # shown now: the next one would be a new run, and says what is missing
+        assert "Local file not found" in (await generate())["error"]
+
+
 async def test_every_file_of_a_job_arrives_labelled(fal, tmp_path):
     outputs = []
     for key, name in (("model_glb", "a.glb"), ("texture", "b.png")):

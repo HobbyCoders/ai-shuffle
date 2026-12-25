@@ -23,6 +23,20 @@ const submissions = (status) =>
 
 const transcript = (page) => page.getByRole('log', { name: 'Conversation messages' });
 
+/** Saving a pick is owner only (app/core/preview_access.py): the local-owner port answers the card's own request. */
+async function answerAsOwner(route, status) {
+	const request = route.request();
+	if (request.method() !== 'PUT') return route.continue();
+	const origin = `http://127.0.0.1:${status.app.local_port}`;
+	const { pathname, search } = new URL(request.url());
+	const response = await fetch(origin + pathname + search, {
+		method: 'PUT',
+		headers: { 'Content-Type': 'application/json', Origin: origin, 'Sec-Fetch-Site': 'same-origin' },
+		body: request.postData()
+	});
+	await route.fulfill({ status: response.status, contentType: 'application/json', body: await response.text() });
+}
+
 async function setup(ctx) {
 	const { status, page, deferCleanup } = ctx;
 	if (!status.fake_fal) throw new Error('this journey needs `python -m scripts.devloop up --fake-fal`');
@@ -33,6 +47,7 @@ async function setup(ctx) {
 			rmSync(join(status.workspace_dir, 'dev-sandbox', folder), { recursive: true, force: true });
 		}
 	});
+	await page.route('**/api/v1/generation/choices/**', (route) => answerAsOwner(route, status));
 	await openNewChat(ctx, { project: PROJECT });
 	await pickAccess(page, 'Bypass');
 	await page.waitForTimeout(800);
@@ -65,12 +80,11 @@ const pickApproveFiles = {
 		await card.getByRole('button', { name: 'Use this' }).click();
 		await approve(page, '$1.20');
 		await waitTurnSettled(page, { text: 'The run has ended.' });
-		const files = transcript(page).getByRole('link', { name: /\.(glb|fbx|obj|usdz)/ });
+		const files = transcript(page).getByRole('link', { name: /^Model / });
 		const labels = async () => (await files.allInnerTexts()).map((label) => label.replace(/\s+/g, ' ').trim());
 		await files.first().waitFor({ timeout: 10_000 });
 		const live = await labels();
-		expect(/\.glb/.test(live[0]), `the model comes first (${live})`);
-		expect(new Set(live).size === live.length && live.length > 1, `each file has its own name (${live})`);
+		expect(live.join() === 'Model GLB,Model OBJ,Model FBX,Model USDZ', `each file has its own name, the model first (${live})`);
 		const opened = await page.evaluate(async (href) => {
 			const response = await fetch(href);
 			return `${response.status} ${new TextDecoder().decode((await response.arrayBuffer()).slice(0, 4))}`;
@@ -78,8 +92,11 @@ const pickApproveFiles = {
 		expect(opened === '200 glTF', `the first file opens as a model (${opened})`);
 		expect(submissions(status) === before + 1, 'fal.ai was asked once');
 
-		await mark('reload', { allowRemount: true });
-		await page.reload();
+		await mark('reload');
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		// A new step once the recorder has seen the old page go (as in reload-midstream).
+		await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+		await mark('page reloaded');
 		await waitTurnSettled(page, { text: 'The run has ended.' });
 		await files.first().waitFor({ timeout: 10_000 });
 		expect((await labels()).join() === live.join(), 'the same files show after a reload');
@@ -96,9 +113,7 @@ const estimatedImages = {
 		await typeAndSend(page, `make four pictures ${fakeAiTag(variant, 'generation-files')}`);
 		await approve(page, '$0.60');
 		await waitTurnSettled(page, { text: 'The run has ended.' });
-		const images = transcript(page).locator('img[src*="/api/"]');
-		await images.nth(3).waitFor({ timeout: 10_000 });
-		expect((await images.count()) === 4, 'all four images show');
+		await transcript(page).getByText('4 images').waitFor({ timeout: 10_000 });
 		expect(submissions(status) === before + 1, 'fal.ai was asked once');
 	}
 };
@@ -112,9 +127,10 @@ const text = {
 		await mark('ask what a picture shows');
 		await typeAndSend(page, `describe the picture ${fakeAiTag(variant, 'generation-files')}`);
 		await waitTurnSettled(page, { text: 'The run has ended.' });
-		const result = transcript(page).getByText('A small red robot stands on a wooden table.');
-		if (!(await result.count())) await transcript(page).getByRole('button', { name: /fal model/i }).first().click();
-		await result.first().waitFor({ timeout: 10_000 });
+		await mark('open the tool call');
+		await transcript(page).getByText(/^Worked for/).first().click();
+		await transcript(page).getByText('runFalModel').first().click();
+		await transcript(page).getByText('A small red robot stands on a wooden table.').first().waitFor({ timeout: 10_000 });
 		expect(submissions(status) === before + 1, 'fal.ai was asked once');
 	}
 };

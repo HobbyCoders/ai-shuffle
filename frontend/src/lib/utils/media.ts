@@ -422,9 +422,10 @@ const FAL_FILE_NOTE = "The other files are at fal.ai's own links, which stop wor
 
 const FORMAT_WORD = /^(?:glb|gltf|obj|fbx|stl|usdz|ply|png|jpe?g|webp|mp4|wav|mp3|zip|json)$/i;
 
-/** `stems.0.audio` as `Stems 1 audio`, `model_glb` as `Model GLB`. */
+/** `stems.0.audio` as `Stems 1 audio`, `model_urls.obj` as `Model OBJ`. */
 function keyLabel(key: unknown): string | undefined {
-	const words = (text(key) ?? '').split(/[^A-Za-z0-9]+/).filter(Boolean)
+	const parts = (text(key) ?? '').split(/[^A-Za-z0-9]+/).filter(Boolean);
+	const words = parts.filter((word) => parts.length === 1 || !/^urls?$/i.test(word))
 		.map((word) => (/^\d+$/.test(word) ? String(Number(word) + 1) : FORMAT_WORD.test(word) ? word.toUpperCase() : word)).join(' ');
 	return words ? words[0].toUpperCase() + words.slice(1) : undefined;
 }
