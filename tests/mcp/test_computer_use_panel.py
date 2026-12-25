@@ -5,7 +5,7 @@ import time
 from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from app.api import computer_use as api, sessions_helpers
@@ -19,7 +19,8 @@ def client(monkeypatch):
     app = FastAPI()
     app.include_router(api.router)
     app.dependency_overrides[require_auth] = lambda: 'owner'
-    monkeypatch.setattr(sessions_helpers, 'require_transcript_session', AsyncMock(return_value={'id': 'test'}))
+    monkeypatch.setattr(sessions_helpers.database, 'get_session', lambda sid: {'id': sid})
+    monkeypatch.setattr(api.control, 'owner_of', lambda session: None)
     monkeypatch.setattr(api, 'computer_use_available', lambda: (True, 'ok'))
     monkeypatch.setattr(api, 'get_computer_use_input_mode', lambda: 'shared_desktop')
     with TestClient(app, base_url='http://testserver/api/v1/computer-use/') as client:
@@ -48,10 +49,19 @@ async def test_panel_frames_and_scope(desktop, client, monkeypatch):
     assert not status(client, panel=True, known=opened['frame_id']).get('image')
     assert not status(client, panel=True, session_id='other')['active']
     assert 'title' not in opened
-    sessions_helpers.require_transcript_session.side_effect = HTTPException(403)
+    from app.core import artifact_access
+
+    def paired(request: Request):
+        request.state.paired_client = {'id': 'viewer'}
+        return 'paired_client:viewer'
+
+    client.app.dependency_overrides[require_auth] = paired
+    monkeypatch.setattr(artifact_access.mobile_hub, 'ownership', lambda **kwargs: None)
+    monkeypatch.setattr(artifact_access, 'session_provenance', lambda row: None)
     assert client.get('status?session_id=test&panel=true').status_code == 403
     assert command(client, 'pause', opened['control_id']).status_code == 403
-    sessions_helpers.require_transcript_session.side_effect = None
+    monkeypatch.setattr(artifact_access, 'session_provenance', lambda row: {'owner': 'paired:viewer'})
+    assert status(client, panel=True)['image'] == opened['image']
     for token in ('preview:test', 'api_key:restricted'):
         client.app.dependency_overrides[require_auth] = lambda: token
         assert client.get('status?session_id=test&panel=true').status_code == 403
@@ -208,3 +218,46 @@ async def test_mirror_routes_to_owner_and_never_falls_back(desktop, client, monk
     assert client.get('status?session_id=test&panel=true').status_code == 503
     assert command(client, 'pause', 'other-turn').status_code == 503
     assert not activity.paused('test')
+
+
+def test_late_uia_lookup_cannot_dispatch_after_handback(desktop):
+    from app.mcp.computer_use import uia
+    element = desktop.uia.trees[101][2]
+    abandoned = []
+
+    class Interrupted:
+        def call(self, run, check, on_timeout):
+            abandoned.append(run)
+            raise abort.Aborted()
+
+    with pytest.raises(abort.Aborted):
+        uia.act(Interrupted(), 101, element, route_for=lambda _: 'toggle',
+                value=None, check=lambda: None, on_dispatch=lambda: None)
+    # A new generation has been installed, so the shared check passes now.
+    with pytest.raises(abort.Aborted):
+        abandoned[0](desktop.uia)
+    assert not desktop.uia.performed
+
+
+async def test_pause_does_not_survive_disable_or_touch_another_chat(desktop, client, monkeypatch):
+    await call(desktop, 'screenshot', window_id=101)
+    activity.record(1, session_id='other', mode='working')
+    assert command(client, 'pause').is_success
+    assert activity.snapshot('other')['mode'] == 'working' and not abort.is_stopped('other')
+    monkeypatch.setattr(api, 'set_system_setting', lambda *args: None)
+    await api.set_enabled(api.SetEnabledRequest(enabled=False))
+    assert not activity.paused('test') and not activity.snapshot('test')['active']
+
+
+async def test_preview_cookie_and_call_mode(desktop, client, monkeypatch):
+    await call(desktop, 'screenshot', window_id=101)
+    key = status(client)['control_id']
+    with monkeypatch.context() as preview:
+        preview.setattr(api.preview_access, 'grant', lambda request: object())
+        assert client.get('status?session_id=test&panel=true').status_code == 403
+        assert command(client, 'pause', key).status_code == 403
+        assert client.post('stop').status_code == 403
+    monkeypatch.setattr(api.talk_control, 'voice_activity', lambda sid: True)
+    current = status(client, panel=True)
+    assert current['voice_control'] and not current['control_id'] and not current['image']
+    assert command(client, 'pause', key).status_code == 409

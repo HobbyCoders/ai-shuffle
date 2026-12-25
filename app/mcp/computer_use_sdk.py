@@ -1046,7 +1046,8 @@ def create_computer_use_server(
                 activity.completed(session_id, action, round((perf_counter() - started) * 1000),
                                    (route or "background") if background() else "foreground")
             if action == "ui_tree" and action_lease is None:
-                activity.observed(session_id, {}, None, None)
+                with abort.input_guard(session_id, inputs.token):
+                    activity.observed(session_id)
             if background() and not automatic and action in ("screenshot", "ui_tree"):
                 pending_focus.clear()
             if not quiet and action_lease is None and sys.platform == "win32" and action in _VIEW_ACTIONS:

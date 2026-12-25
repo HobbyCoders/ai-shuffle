@@ -5,13 +5,14 @@ The agent marker retains its last input position when the human moves the mouse.
 
 from __future__ import annotations
 
+import threading
 import time
 from uuid import uuid4
-import threading
 
 _LOCK = threading.RLock()
 _sessions: dict[str, dict] = {}
 _last_stop: str | None = None
+_last_owner: str | None = None
 
 
 def record(display: int | None, *, session_id: str | None = None,
@@ -34,12 +35,15 @@ def record(display: int | None, *, session_id: str | None = None,
         # A frame belongs to a specific target. Never expose it through the
         # overlay snapshot or carry it over to a different window.
         if not same_display or not same_target:
-            previous.pop('_frame', None)
-        if mode != 'waiting':
-            previous.pop('_borrow', None)
+            previous.pop("_frame", None)
+        if mode != "waiting":
+            previous.pop("_borrow", None)
+        # A delayed one-use permission must not authorize a later wait.
+        new_wait = mode == "waiting" and previous.get("mode") != "waiting"
+        if not same_target or new_wait or not previous:
+            previous["control_id"] = uuid4().hex
         _sessions[key] = {
             **previous,
-            "control_id": (previous.get("control_id") if same_target else None) or uuid4().hex,
             "session_id": key, "display": display, "action": action,
             "busy": True,
             "mode": mode, "route": route, "waiting_reason": waiting_reason,
@@ -58,17 +62,17 @@ def idle(session_id: str | None) -> None:
         state = _sessions.get(session_id or "_global")
         if state:
             state["busy"] = False
-            state.pop('_borrow', None)
-            if state['mode'] in ('waiting', 'borrowing'):
-                state.update(mode='working', waiting_reason=None)
+            state.pop("_borrow", None)
+            if state["mode"] in ("waiting", "borrowing"):
+                state.update(mode="working", waiting_reason=None)
 
 
 def finish(session_id: str | None = None, *, reason: str | None = None) -> None:
-    global _last_stop
+    global _last_stop, _last_owner
     with _LOCK:
         removed = _sessions.pop(session_id or "_global", None)
-        if removed and reason:
-            _last_stop = reason
+        if removed:
+            _last_stop, _last_owner = reason, session_id
     from app.mcp.computer_use import safety
     safety.stop_idle_watch(session_id)
 
@@ -117,7 +121,7 @@ def consume_borrow(session_id, stamp):
         return bool(grant and grant[0] == stamp and grant[1] >= time.monotonic())
 
 
-def observed(session_id, info, image, digest):
+def observed(session_id, info=None, image=None, digest=None):
     """Reuse the already encoded response. Keep one granted window, never
     a whole display, clipboard, UI tree, window title or action parameters."""
     with _LOCK:
@@ -125,6 +129,8 @@ def observed(session_id, info, image, digest):
         if not state or state.get("_paused"):
             return
         state.pop("_needs_view", None)
+        if info is None:  # A UI tree is a fresh observation, not a new image.
+            return
         old = state.pop("_frame", None)
         if not info.get("window_id") or info["window_id"] != (state["window"] or {}).get("id"):
             return
@@ -153,7 +159,7 @@ def snapshot(session_id=None, *, panel=False, known=None) -> dict:
         latest = (_sessions.get(session_id) if session_id else
                   max(_sessions.values(), key=lambda s: s["at"], default=None))
         if latest is None:
-            return inactive(None if session_id else _last_stop)
+            return inactive(_last_stop if not session_id or session_id == _last_owner else None)
         public = {k: v for k, v in latest.items() if not k.startswith("_")}
         now = time.monotonic()
         if panel:

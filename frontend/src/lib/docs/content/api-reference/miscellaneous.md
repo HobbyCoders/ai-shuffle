@@ -1647,6 +1647,14 @@ Lets agents see and control this computer's screen. Available only where AI Shuf
 
 On Windows, `mode` shows whether the agent is `working`, `waiting` for an idle moment, `borrowing` real input or using `foreground` control. `app` names the target. `route` identifies the last input method (`uia`, `message` or `borrowed`). `waiting_reason` is `user_active` while the agent waits. These fields can be `null`.
 
+Add `session_id` to read the desktop status for a chat on the worker running it. The viewer must be signed in and able to read that chat. API keys and agent previews cannot read this view or use its controls. `mode` can also be `paused`. An active chat returns a `control_id` unless a call has control.
+
+While the panel is open, pass `panel=true` for up to five recent actions and the last window view. `image` is a base64 PNG, not a video feed. Pass `known=<frame_id>` to omit unchanged pixels. `region` gives the image’s left, top, width and height in desktop pixels. `possibly_stale` warns that a covered window may have stopped updating. Discard the image when `frame_id` disappears or the panel closes.
+
+### POST /api/v1/computer-use/control
+
+Send `session_id`, the latest `control_id` and one `command`: `pause`, `resume`, `stop`, `front` (bring the granted window forward), or `borrow` (allow one use of the mouse while the agent waits). A successful request returns `{"ok": true}`. If control changed or ended, refresh status rather than replaying the command.
+
 ### GET /api/v1/computer-use/enabled
 
 Returns `{"enabled": false}`, the global switch.

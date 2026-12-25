@@ -6,14 +6,16 @@
 	 * desktop app's window controls or over the composer. Hiding it shrinks it
 	 * in place to a chip that keeps Stop within reach; it does not move.
 	 */
-	import { ChevronDown, ChevronUp, Square, X } from 'lucide-svelte';
+	import { onMount } from 'svelte';
+	import { ChevronDown, ChevronUp, Monitor, Square, X } from 'lucide-svelte';
+	import { sidePanel, sessionPanelKey } from '$lib/stores/side-panel.svelte';
 	import { computerUse, stopNotice } from '$lib/stores/computerUse.svelte';
 	import { voiceCallState } from '$lib/services/voiceCall';
 	import PcSoundButton from './voice/PcSoundButton.svelte';
 	import NotificationSlot from './NotificationSlot.svelte';
 	import { DOCK_ORDER } from '$lib/stores/notification-dock.svelte';
 
-	$effect(() => {
+	onMount(() => {
 		computerUse.start();
 		return () => computerUse.stop();
 	});
@@ -41,7 +43,7 @@
 	const hint = $derived(`${computerUse.apps.length ? `Apps: ${computerUse.apps.join(', ')} · ` : ''}Shared mouse & keyboard · ${computerUse.escapeAvailable ? 'Esc on host to stop' : 'Use Stop computer use to take control'}${!computerUse.overlayAvailable ? ' · Screen overlay unavailable' : ''}`);
 </script>
 
-{#if computerUse.showControls}
+{#if computerUse.showControls && !computerUse.panelOpen}
 	<NotificationSlot order={DOCK_ORDER.computerUse}>
 	<aside class="cu-bar" class:collapsed aria-label="Computer use controls" data-testid="computer-use-banner">
 		<span class="cu-dot" class:lost={computerUse.connectionLost} aria-hidden="true"></span>
@@ -51,25 +53,34 @@
 			<div class="cu-copy" role="status">
 				<div class="cu-line">
 					<strong class="cu-title">Computer use</strong>
-					<span class="cu-target">{computerUse.displayLabel ?? 'Host desktop'}</span>
-					<span class="cu-sep" aria-hidden="true">·</span>
-					<span class="cu-action">{detail}</span>
+					<span class="cu-target">{computerUse.status?.app ?? computerUse.displayLabel ?? 'Host desktop'}</span>
+					{#if !computerUse.sessionId}
+						<span class="cu-sep" aria-hidden="true">·</span>
+						<span class="cu-action">{detail}</span>
+					{/if}
 				</div>
-				<small class="cu-hint">{hint}</small>
+				<small class="cu-hint">{computerUse.sessionId ? computerUse.controlError || computerUse.modeText : hint}</small>
 			</div>
 		{/if}
 		{#if $voiceCallState.status === 'live' && $voiceCallState.pcAudioTask}
 			<PcSoundButton />
 		{/if}
-		<button class="cu-stop" onclick={() => computerUse.halt()} disabled={computerUse.stopping}>
-			<Square size={10} fill="currentColor" aria-hidden="true" />{computerUse.stopping ? 'Stopping…' : 'Stop computer use'}
-		</button>
+		{#if computerUse.sessionId}
+			<button class="cu-open" onclick={() => sidePanel.open(sessionPanelKey(computerUse.sessionId!), 'computer')}>
+				<Monitor size={15} aria-hidden="true" /> Show desktop
+			</button>
+		{/if}
+		{#if !computerUse.sessionId || computerUse.status?.control_id}
+			<button class="cu-stop" onclick={() => computerUse.halt()} disabled={computerUse.stopping || computerUse.pending === 'stop'}>
+				<Square size={10} fill="currentColor" aria-hidden="true" />{computerUse.stopping || computerUse.pending === 'stop' ? 'Stopping…' : 'Stop computer use'}
+			</button>
+		{/if}
 		<button class="cu-icon" aria-label={collapsed ? 'Show computer use details' : 'Hide computer use message'} title={collapsed ? 'Show details' : 'Hide details (computer use continues)'} aria-expanded={!collapsed} onclick={() => collapsed = !collapsed}>
 			{#if collapsed}<ChevronDown size={15} aria-hidden="true" />{:else}<ChevronUp size={15} aria-hidden="true" />{/if}
 		</button>
 	</aside>
 	</NotificationSlot>
-{:else if !computerUse.active && notice && !dismissed}
+{:else if !computerUse.active && !computerUse.panelOpen && notice && !dismissed}
 	<NotificationSlot order={DOCK_ORDER.computerUse}>
 	<aside class="cu-bar stopped" aria-label={notice.title}>
 		<span class="cu-dot idle" aria-hidden="true"></span>
@@ -122,6 +133,11 @@
 	button:focus-visible { outline: 2px solid var(--cu-accent, #8b6cff); outline-offset: 2px; }
 	.cu-stop { gap: 6px; height: 28px; padding: 0 10px; background: #7c3aed; color: #fff; font-size: 12px; font-weight: 600; }
 	.cu-stop:hover { background: #6d28d9; }
+	.cu-open { gap: 6px; padding: 6px 8px; background: var(--secondary); color: var(--secondary-foreground); }
+	.cu-open:hover { background: var(--accent); }
+	.cu-bar:has(.cu-open) { flex-wrap: wrap; }
+	.cu-bar:has(.cu-open) .cu-copy { flex: 1 1 230px; }
+	.cu-bar:has(.cu-open) .cu-hint { white-space: normal; }
 	.cu-stop:disabled { opacity: 0.65; cursor: wait; }
 	.collapsed .cu-stop { border-radius: 999px; }
 	.cu-icon { width: 28px; height: 28px; color: var(--muted-foreground, #a1a1aa); }

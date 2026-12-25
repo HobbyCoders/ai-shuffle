@@ -735,6 +735,11 @@ def act(backend: Backend, hwnd: int, stored: Element, *, route_for: Callable[[El
     try:
         return backend.call(run, check, on_timeout=timed_out)
     except (ActionError, Aborted):
+        # The polling caller can leave while a COM lookup is still running.
+        # Its pooled input controller may already have a new token by the
+        # time that lookup finishes after Hand back. Fence this request too.
+        with dispatch_lock:
+            state["expired"] = True
         raise
     except Exception as exc:
         if is_gone(exc):

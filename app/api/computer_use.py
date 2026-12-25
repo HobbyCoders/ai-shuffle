@@ -10,7 +10,7 @@ import asyncio
 import logging
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, ValidationError
 
 from app.core import preview_access, talk_control
@@ -147,7 +147,8 @@ def _restricted(request, token):
 
 @router.get("/status", response_model=StatusResponse)
 async def get_status(request: Request, response: Response, token: str = Depends(require_auth),
-                     session_id: str = "", panel: bool = False, known: str | None = None):
+                     session_id: str = Query("", max_length=128), panel: bool = False,
+                     known: str | None = None):
     response.headers["Cache-Control"] = "no-store"
     if session_id:
         if _restricted(request, token):
@@ -276,7 +277,7 @@ async def peer_action(body: dict, from_device: str) -> dict:
 async def _dispatch(request, body):
     from app.api.sessions_helpers import require_transcript_session
     session = await require_transcript_session(request, body.session_id)
-    owner = control.owner_of(session)
+    owner = await run_sync(control.owner_of, session)
     if not owner:
         return await _local(body)
     if not await run_sync(desktop_live._active_worker, owner):

@@ -18,6 +18,8 @@
  * backend was already struggling, every call slow.
  */
 import {
+	controlComputerUse,
+	type ComputerCommand,
 	getComputerUseStatus,
 	setComputerUseEnabled,
 	setComputerUseInputMode,
@@ -106,7 +108,77 @@ class ComputerUseStore {
 	overlayAvailable = $state(false);
 	stopping = $state(false);
 	connectionLost = $state(false);
+	sessionId = $state<string | null>(null);
+	panelOpen = $state(false);
+	status = $state.raw<ComputerUseStatus | null>(null);
+	pending = $state<ComputerCommand | null>(null);
+	controlError = $state('');
 	#revision = 0;
+	#refreshAgain = false;
+	#commandId = 0;
+
+	get modeText(): string {
+		if (this.connectionLost) return 'Connection lost. Desktop status is unknown.';
+		if (!this.status) return 'Checking the desktop…';
+		if (!this.active) return this.stopReason === 'completed' ? 'The turn ended. You have control.' : 'Computer use stopped.';
+		if (this.status.voice_control) return 'The call controls this computer.';
+		switch (this.status.mode) {
+			case 'paused': return 'You have control. The agent is paused.';
+			case 'waiting': return 'Waiting for a quiet moment to use the mouse.';
+			case 'borrowing': case 'foreground': return 'The agent is using the mouse.';
+			default: return 'Working in the background. Your mouse and keyboard are free.';
+		}
+	}
+
+	selectSession(id: string | null) {
+		if (id === this.sessionId) return;
+		this.sessionId = id;
+		this.#commandId++;
+		this.status = null;
+		this.active = false;
+		this.#wasActive = false;
+		this.controlError = '';
+		this.connectionLost = false;
+		this.stopReason = null;
+		this.pending = null;
+		this.#changed();
+	}
+
+	showPanel(open: boolean) {
+		this.panelOpen = open;
+		if (!open && this.status) this.status = { ...this.status, image: null, frame_id: null };
+		this.#changed();
+	}
+
+	// An old poll must never put another chat's frame back, even if that
+	// chat is reopened before the network answers. Keep one request in flight.
+	#changed() {
+		this.#revision++;
+		if (this.#inFlight) this.#refreshAgain = true;
+		else if ((this.#polling || this.panelOpen) && !pageHidden()) void this.refresh();
+	}
+
+	async control(command: ComputerCommand) {
+		const session = this.sessionId;
+		const key = this.status?.control_id;
+		if (!session || !key || (this.pending && command !== 'stop') || this.pending === 'stop' || this.status?.voice_control) return;
+		this.pending = command;
+		this.controlError = '';
+		const commandId = ++this.#commandId;
+		this.#revision++;
+		try {
+			await controlComputerUse(session, key, command);
+		} catch {
+			if (commandId === this.#commandId) this.controlError = command === 'stop'
+				? 'Could not confirm Stop. Press Esc on the host or use Stop in chat.'
+				: 'Could not confirm the change. Check the current desktop status.';
+		} finally {
+			if (commandId === this.#commandId) {
+				this.pending = null;
+				this.#changed();
+			}
+		}
+	}
 
 	#timer: ReturnType<typeof setTimeout> | null = null;
 	#subscribers = 0;
@@ -132,8 +204,12 @@ class ComputerUseStore {
 		this.#inFlight = true;
 		const revision = this.#revision;
 		try {
-			const s = await getComputerUseStatus();
+			const previous = this.status;
+			const known = previous?.image ? previous.frame_id ?? undefined : undefined;
+			const s = await getComputerUseStatus(this.sessionId, this.panelOpen, known);
 			if (revision !== this.#revision) return;
+			this.status = { ...s, image: this.panelOpen && s.active && s.frame_id
+				? s.image ?? (known === s.frame_id ? previous?.image : null) : null };
 			this.connectionLost = false;
 			this.available = s.available;
 			this.reason = s.reason;
@@ -141,6 +217,7 @@ class ComputerUseStore {
 			this.enabled = s.enabled;
 			this.inputMode = s.input_mode === 'dedicated_desktop' ? 'dedicated_desktop' : 'shared_desktop';
 			this.active = s.active;
+			if (!s.active || previous?.control_id !== s.control_id) this.controlError = '';
 			// Only this page's call dock / away bar can stand in for Stop. Other
 			// clients, old servers and normal desktop activity keep the safety UI.
 			const call = get(voiceCallState);
@@ -159,7 +236,7 @@ class ComputerUseStore {
 			this.overlayAvailable = s.overlay_available ?? false;
 			// Toast on the rising edge of control activity, so the user is told
 			// the moment the agent starts driving a screen (and which one).
-			if (this.showControls && !this.#wasActive) {
+			if (this.showControls && !this.#wasActive && !this.panelOpen && s.mode !== 'paused') {
 				notify(`AI Shuffle is controlling ${s.display_label ?? 'your screen'}`, {
 					severity: 'info',
 					duration_ms: 4000
@@ -167,14 +244,22 @@ class ComputerUseStore {
 			}
 			this.#wasActive = this.showControls;
 		} catch {
-			if (revision === this.#revision) this.connectionLost = true;
+			if (revision === this.#revision) {
+				this.connectionLost = true;
+				if (this.status) this.status = { ...this.status, image: null, frame_id: null };
+			}
 		} finally {
 			this.#inFlight = false;
+			if (this.#refreshAgain) {
+				this.#refreshAgain = false;
+				if (!pageHidden()) await this.refresh();
+			}
 		}
 	}
 
 	/** Release host input immediately; don't wait for the next status poll. */
 	async halt() {
+		if (this.sessionId) return this.control('stop');
 		if (this.stopping) return;
 		this.stopping = true;
 		this.#revision++;
@@ -214,6 +299,9 @@ class ComputerUseStore {
 		this.#polling = false;
 		this.#clearTimer();
 		this.#removeVisibilityListener();
+		this.#revision++;
+		this.#refreshAgain = false;
+		this.status = null;
 	}
 
 	/** Set the global computer-use toggle (persisted server-side). */
@@ -221,6 +309,10 @@ class ComputerUseStore {
 		const prev = this.enabled;
 		// Optimistic flip; rolled back below if the server rejects it.
 		this.enabled = on;
+		if (!on) {
+			this.#revision++;
+			this.status = null;
+		}
 		try {
 			const res = await setComputerUseEnabled(on);
 			this.enabled = res.enabled;

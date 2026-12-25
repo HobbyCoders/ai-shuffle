@@ -330,10 +330,28 @@ new focus with a screenshot or `ui_tree` before trying again. Value checks
 compare the full contents on the UI Automation thread, not the clipped preview.
 
 The ordinary Windows mouse hook runs from the first granted desktop action
-until release or turn end. A held button or key prevents borrowing. The
-status fields `mode`, `app`, `route` and `waiting_reason` are also for the
-next chat panel change. They come from the existing activity snapshot, not
-another desktop poll.
+until release or turn end. A held button or key prevents borrowing.
+
+### Watching and taking over
+
+Choose **Show desktop** in the chat banner. The panel uses the same status
+poll as the banner. It asks the chat's worker for the latest window image
+only while open. The worker keeps one encoded view in memory, never captures
+for the panel and never includes action arguments in the history. Both the
+transcript access check and the worker's ownership check apply. Peer requests
+use the authenticated HTTPS control channel. Preview sessions and API keys
+cannot use the panel.
+
+**Take over** fences pending input, releases held keys and buttons and waits
+for any borrowed pointer and foreground to return. Desktop tools, including
+screenshots, return `USER_IN_CONTROL` without a tool error. The turn continues.
+**Hand back** requires a new observation before input. Neither button replays
+a step. **Use the mouse now** skips only the idle delay for one borrow within
+three seconds. New physical input still interrupts it. **Stop** ends desktop
+control for this chat. Physical Esc remains the host stop.
+
+Release, Stop, turn end and disabling computer use discard the panel state.
+A Control computer call keeps its own controls and video path.
 
 - `list_windows` lists the windows a user could Alt+Tab to, front to back, with
   id, title, app, process, state, foreground, display, physical `bounds`, the
