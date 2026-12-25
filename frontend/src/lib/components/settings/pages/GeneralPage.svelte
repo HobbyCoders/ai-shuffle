@@ -10,6 +10,7 @@
 	 * through the same store.
 	 */
 	import { platform } from '$lib/stores/platform.svelte';
+	import { revealFrom } from '$lib/motion/reveal';
 	import { onMount } from 'svelte';
 	import { theme, themePreference, currentPresetId, themePresets } from '$lib/stores/theme.svelte';
 	import { timezonePreference } from '$lib/stores/timezonePreference.svelte';
@@ -26,6 +27,12 @@
 	import ThemeStyleGrid from './editors/ThemeStyleGrid.svelte';
 	import DesktopStartup from './DesktopStartup.svelte';
 	import { desktop } from '$lib/services/desktop';
+
+	/** The new colours spread out from the choice that was pressed. */
+	function spread(change: () => void) {
+		if (platform.isMobile) change();
+		else revealFrom(document.activeElement, change);
+	}
 
 	type ThemeChoice = 'light' | 'dark' | 'system';
 	const THEME_OPTIONS: { value: ThemeChoice; label: string }[] = [
@@ -95,12 +102,12 @@
 	});
 
 	function setTheme(next: ThemeChoice) {
-		theme.setTheme(next);
+		spread(() => theme.setTheme(next));
 		flashSaved();
 	}
 
 	function setPreset(id: string) {
-		theme.setPreset(id || null);
+		spread(() => theme.setPreset(id || null));
 		flashSaved();
 	}
 
