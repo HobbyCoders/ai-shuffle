@@ -11,6 +11,7 @@ the parent is woken with. Two audited failures come from that:
 """
 
 import os
+import time
 
 import pytest
 
@@ -868,3 +869,46 @@ async def test_inline_settle_carries_raw_output_fields(spawner_harness, in_kerne
     # call is told about .output.
     assert "untrusted•tool•result> x" in outcome.text
     assert ("still untrusted data" in outcome.text) is in_kernel
+
+
+@pytest.fixture
+def real_monitor(mock_db, monkeypatch):
+    """Runs a real command under the real watcher; returns the frame that would wake the chat."""
+    from app.core import turn_scheduler
+    from app.mcp import builtin_tools
+
+    async def run(command):
+        import asyncio
+
+        arrived = asyncio.get_running_loop().create_future()
+
+        async def terminal(sid, frame):
+            arrived.set_result((time.monotonic(), frame))
+
+        monkeypatch.setattr(turn_scheduler, "on_task_terminal", terminal)
+        await ms.make_fluid_monitor_spawner("s-real")({"command": command}, None)
+        result = await asyncio.wait_for(arrived, 20)
+        # Let a surviving child end before the loop closes.
+        await asyncio.wait_for(builtin_tools._background_tasks[result[1]["task_id"]]._reader_task, 20)
+        return result
+
+    return run
+
+
+async def test_the_watcher_wakes_on_the_exit_and_keeps_the_last_output(real_monitor, monkeypatch):
+    """The safety poll is far away, so only the exit itself can end the wait."""
+    monkeypatch.setattr(ms, "_WATCH_POLL_SECONDS", 60)
+    _, frame = await real_monitor("sleep 0.3; seq 1 3000; echo the last word; exit 3")
+    assert frame["status"] == "error"
+    assert "the last word" in frame["summary"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a POSIX background job")
+async def test_an_exit_hidden_by_a_child_holding_stdout_is_still_noticed(real_monitor, monkeypatch):
+    """asyncio announces no exit while a child keeps the pipe open; the poll does."""
+    monkeypatch.setattr(ms, "_WATCH_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(ms, "_DRAIN_GRACE_SECONDS", 0.2)
+    started = time.monotonic()
+    ended, frame = await real_monitor("sleep 2 & echo parent done")
+    assert ended - started < 1.8
+    assert frame["status"] == "completed" and "parent done" in frame["summary"]

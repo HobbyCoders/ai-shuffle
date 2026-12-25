@@ -210,7 +210,7 @@ async def _local_dispatch(monkeypatch, parent_id, profile_id="worker-agent", **k
     monkeypatch.setattr(pa, "_worker_still_working", lambda sid: False)
     monkeypatch.setattr(pa, "final_turn_outcome", lambda sid: {
         "usage": {}, "error": None, "interrupted": False, "terminal_found": True})
-    monkeypatch.setattr(pa, "final_assistant_text", lambda sid: "report")
+    monkeypatch.setattr(pa, "final_report_blocks", lambda sid: ["report"])
     monkeypatch.setattr(turn_scheduler, "on_task_terminal", AsyncMock())
     outcome = await pa.dispatch_worker(parent_session_id=parent_id, profile_id=profile_id,
                                        prompt="do the work", **kwargs)
@@ -522,7 +522,7 @@ async def test_swarm_worker_of_a_chat_starts_in_the_chats_mode(chat_parent, monk
                         ("_worker_still_working", lambda sid: False),
                         ("final_turn_outcome", lambda sid: {"usage": {}, "error": None, "interrupted": False,
                                                             "terminal_found": True}),
-                        ("final_assistant_text", lambda sid: "report"),
+                        ("final_report_blocks", lambda sid: ["report"]),
                         ("dispatch_worker", dispatch_without_run)):
         monkeypatch.setattr(pa, name, value)
     monkeypatch.setattr("app.core.turn_scheduler.on_task_terminal", AsyncMock())
