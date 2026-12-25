@@ -1,6 +1,6 @@
 # Phone chat controls: split by question
 
-Status: built. This is the design as it shipped. "Today" below means the phone composer before this change.
+Status: built, then redesigned. The composer now has one control row; "The composer" and "What waits on you" describe it as it is. The first version (#1816) had a quick bar and a context line, and the sections after those two still explain the sheets it introduced. There, "today" means the phone composer before #1816, and "the chip", "the bar" and "the line" are now the Setup button.
 The design was first drawn as a tappable mockup; where a number below says it was measured in the mockup, it was measured there and not again on the build. The mockup is not in the repo: the app is the reference now, and `mobile/tests/chat-controls.html` renders the real components in every state for review.
 
 ## The problem
@@ -24,97 +24,64 @@ This causes four problems:
 
 ## The design in one line
 
-Tap a value to change it. Each sheet answers one question. There is no catch-all.
+The composer is for writing. Everything about how the chat runs is one tap away, behind the name of the model.
 
-| Question | You tap | Sheet | Holds |
-| --- | --- | --- | --- |
-| How does it think? | Model chip | **Model** | The model picker, Speed or Fast mode, Reasoning effort |
-| What may it do? | Permission chip | **Permissions** | Tool access, Away mode |
-| How full is it? | Usage ring | **Context and usage** | Unchanged |
-| Where does it work? | **Setup**, or a name beside it | **Setup** | Agent, Runs on, Project, Branch, Worktree |
-| What is running? | The Tasks button | **Running tasks** or **Watches** | The task and watch list |
-| What is open beside the chat? | Browser, Terminal or Vault, each its own button | None: the panel opens | |
-
-Nothing is lost: every row, state and rule of today's sheet moves into one of the sheets or onto the context line. The **Chat controls** sheet, its name, the word "Controls" on the context line, the small effort and tool access popover, and the bar's pull-up gesture are removed.
+| Question | You tap | What opens |
+| --- | --- | --- |
+| How does it run, what may it do, how full is it, where does it work? | **Setup** | One sheet, one choice at a time |
+| What is running? | The Tasks button | **Running tasks** or **Watches** |
+| What is open beside the chat? | Browser, Terminal or Vault, each its own button | The panel |
 
 ## The composer
 
-The composer keeps its three rows and its height: the input row (56 px), the quick bar (44 px) and the context line (32 px). The input row does not change: its buttons stay 40 px circles, each inside a 44 px tap area, as today. Every target on the bar and the line is at least 44 by 44 px, as today.
+Text first. The composer is one filled card: the text on top, one row of controls under it. It has no border, no divider and no second line of settings.
 
-### Quick bar
+### The row
 
-Three cells, the same three in every chat, before and after the first message:
+Left to right, always on one line, every target 44 px tall:
 
-1. **Model chip**: the model name, a dot, the effort level, a chevron ("Opus 5.5 · High"). A bolt marks Fast, two bolts mark Ultrafast. Tap: the Model sheet.
-   - The level shown is the level that runs. A level the person pinned is in the full text colour. When effort is on Auto, the chip shows the level Auto picks (the level inside today's "Auto (High)") in the muted text colour and a lighter weight, and the accessible name says "reasoning effort Auto (High)". The word "Auto" never appears on this chip, so it cannot be read as the permission mode beside it.
-   - When a model has no adjustable effort, or Auto's level is not known, the chip shows the model name alone.
-   - When the model is locked for the chat (today: a voice chat on a fixed engine, `modelLocked`), the chip keeps today's locked look: the subtle colour, a lock in place of the chevron, no effort level and no bolt, and ", locked" in its accessible name. One thing differs. Today the locked chip opens nothing and the reason sits in the catch-all sheet. With that sheet gone, a tap opens the Model sheet, which shows the reason and nothing to pick (see "Model").
-2. **Permission chip**: the mode's icon, its short name (`ACCESS_SHORT`: Ask first, Auto, Edits, Bypass), a chevron. Bypass uses the danger colour and a crossed shield. A moon marks Away mode. Tap: the Permissions sheet.
-   - While the chat's permission mode is still loading, the chip reads "Access" with a spinner, as the cell does today.
-   - While a change is being saved, a spinner takes the chevron's place and the accessible name ends ", saving", as today.
-   - A chat with no tool access shows no permission chip, as today.
-3. **Usage ring**, at the right edge, always present. Tap: the Context and usage sheet. It keeps today's states:
-   - nothing used yet: the empty ring with no number (new: this lets a person check plan limits before the first message, which today takes the catch-all sheet);
-   - known window: the ring and the percent;
-   - unknown window: a dashed ring and the tokens used ("48k");
-   - over the limit: a full ring and "Over".
+1. **Attach**.
+2. **The chat's tools**, icon only, each there only when it has something to open:
+   - **Browser** and **Terminal** open or close their panel. The button of an open panel is lit (`aria-pressed`). When the terminal cannot open on this worker the button is muted, still answers a tap, and a screen reader hears why (`disabledReason`).
+   - **Vault** shows for a chat under way whose Vault has a request, access or a saved sign-in. Waiting requests show as a count in the warning colour; otherwise a dot marks active access or an error.
+   - **Tasks** opens the task and watch list and carries the count of running tasks.
+3. **Setup**, a word at the right: the model that runs. It opens the Setup sheet, where every other setting is. Bypass and Away mode are said on it as well, because they change what the chat may do; Bypass is never shown while the chat's own setting is still loading. When the row runs out of room the word becomes the sliders icon. Its accessible name always carries every value.
+4. **The mic**.
+5. **One circle**, the only filled button.
 
-   It keeps today's colours too (`usageSeverity`): neutral below 70%, the warning colour from 70%, the danger colour above 90% and when over. Neutral, not the theme's primary colour, is the rule for healthy usage.
+### The circle
 
-Model and effort share one chip because that is what lets the permission chip stay. Four cells do not fit 360 px; three do.
+The last seat always holds one action (`phoneRow` in `composer-wrap.ts`):
 
-**When the bar runs out of room**, parts give way in this order, and only as far as needed:
+| The chat | The circle | The seat beside it |
+| --- | --- | --- |
+| Nothing typed | Call, or Send where calls are off | Mic |
+| Something to send | Send | Mic |
+| Work running, nothing typed | Stop | Mic |
+| Work running, something typed | Send | Stop, in the mic's seat |
 
-1. the chevrons (a hairline in the border colour then stands between the two chips, so they still read as two buttons);
-2. the usage number (the ring keeps its full track and its colour, so it still reads as a meter; the number stays in its accessible name). "Over" is a warning, not a number, and never hides;
-3. the permission icon, except in Bypass, which keeps its crossed shield;
-4. the model name shortens with an ellipsis, down to eight characters;
-5. only if that is still too wide, the effort level leaves the chip.
+The icon turns inside the circle. The circle does not move, and neither does anything beside it.
 
-Decoration goes before information. The permission word never shortens and never hides. The implementation measures the fit; it does not use fixed widths. In the mockup's worst case, measured before the build ("GPT 6.2 Sol · XHigh", Ultrafast, Away mode) step 5 is not reached at 320 px, with two exceptions, each of which keeps something the other states let go: in Bypass the shield stays, and over the limit "Over" stays. In both, the effort level leaves the chip and the model name is whole again. The level stays in the chip's accessible name and in the Model sheet.
+### Growing
 
-**Gestures.** No gesture is added. The permission chip keeps today's sideways step, with today's limits: in a new chat only, one mode per swipe, never onto Bypass (`stepValue` is unchanged). The pull-up gesture goes away because there is no sheet for it to pull up.
+The bottom edge of the card never moves. Text grows it upwards, a line at a time, up to six lines; after that the text scrolls. The layout takes its new size at once and only the card's edge glides to it (`phone/card-motion.ts`), so the transcript is laid out once. With reduced motion nothing glides.
 
-### Context line
+### A new chat
 
-Today the line is the names, then the word "Controls". In this design it has three parts, and each keeps its place in every chat:
+A new chat has no hero and no second composer. The question ("What should change in Storefront?") is the empty text field's own placeholder, set large on the page, on a line that ripples from the caret as you type. Recent projects are plain words under the line. A long message goes down to the normal text size (`writtenLarge`). The card is only the control row, at the bottom.
 
-- **Left: the chat's tool buttons**, the ones the desktop composer has, one tap each, icon only:
-  - **Tasks** opens the task and watch list. It shows under today's rule for the tasks and watches row (`showRunChip`: a running task, a live watch, or a saved worker for new watches). While tasks are running it carries their count; watches alone show no count, as today.
-  - **Browser** and **Terminal** open or close their panel. The button of an open panel is lit (`aria-pressed`). When the terminal cannot open on this worker the button is muted and still answers a tap, as today, and a screen reader hears the reason (`disabledReason`).
-  - **Vault** opens the Vault panel. It shows under the desktop chip's rule: a chat under way whose Vault has a request, access or a saved sign-in. Requests waiting for you show as a count in the warning colour; otherwise a dot marks active access or an error.
+One quiet note appears under the projects when the chat will not run in the usual place (another worker, another branch), or when Send waits for an agent ("Choose an agent to send"). A tap on it opens that choice.
 
-  A new chat before its first message has no browser or Vault button; it has Terminal where this viewer can open one, and Tasks when the account has a watch.
-- **Centre: the names**, the ones `composerContextLine` returns today, centred in the room between the two sides:
-  - new chat: agent, project (and the worker, when one other than the header's was picked);
-  - chat with a project: project, branch;
-  - chat with no project: agent, worker.
-- **Right: "Setup"**, a labelled button with the sliders icon. It opens the Setup sheet. It is always there, so there is always a visible way to the agent, worker, project, branch and worktree, including the ones the line has no room to name.
+On send, the words fly from the page into their message bubble, and the line settles into the composer's top edge.
 
-**On a small phone screen a chat under way is icons only.** At 480 px wide or less (the width at which the web UI switches to the phone composer), a chat that has started shows no names: the line is the tool buttons on the left and the icon of "Setup" on the right. "Setup" still names every value in its accessible name, and its sheet lists them. A new chat keeps its names, because they are how it gets set up, and so does any chat with a reason Send waits for. A wider screen in the phone app (a tablet, a Fold's inner screen) keeps the names.
+## What waits on you
 
-**A name does what its Setup row does today** (`openSetupRow`, issue #1888):
+An approval, a Vault request or a question does not open a second card. The composer's own card grows upwards to hold it (`mobile/src/shell/MobilePromptDock.svelte`), and the state line above it opens a gap in the warning colour until it is answered. The control row stays where it was. Under an approval the text field stays too. An open question has its own answers, so it takes the empty text field's place; a draft stays in view, and folding the question brings the field back.
 
-- A row with a picker page (Agent, Runs on, and Project in a new chat that has none) opens that page straight away. The page has no back button, because the person came from the composer: a pick, Close, Escape or Android Back all return there.
-- A row whose menu opens in place (Workspace folders, and Branch wherever the branch can change) opens the Setup list with that row in view and its menu open.
-- A row that is fixed for this chat (the branch of a chat that runs in a worktree, the worker of a chat that cannot move) opens the Setup list with that row in view and marked with the app's focus ring, where the lock and "Fixed for this chat" under the row's name explain it.
-
-**When the line runs out of room**, parts give way in this order, and only as far as needed (`data-fit` on the line):
-
-1. the names lose their chevrons (the warning mark on a reason Send waits for is not a chevron and stays), and the first name in the order below shortens with an ellipsis, down to six characters;
-2. only the icon of "Setup" remains (its accessible name is unchanged);
-3. beside a reason Send waits for, the other names go from six characters down to their 44 px target;
-4. the second name in the order shortens, down to six characters;
-5. the rest shorten the same way (a reason Send waits for wraps here, never sooner);
-6. only the first name stays. "Setup" still names every value in its accessible name, and its sheet lists them.
-
-The names shorten in this order: the branch, then the project, a picked worker, the agent. One name shortens at a time, and a name whose turn has not come keeps its full width, so the project is never cut while the branch still has room to give.
-
-Marks go before words, and the end of a branch name goes before the word "Setup", which is the line's one labelled way in. The tool buttons and the reason Send waits never give way: a tool that is one tap away is worth more than the end of a branch name, which Setup shows in full.
-
-**Touch targets.** Every button on the line is at least 44 px wide and 44 px tall in every step above, including a short name that has lost its chevron. The line is 32 px tall, so each target reaches the extra 12 px downward, into the composer's bottom padding (16 px or the safe area, whichever is larger). It never reaches up into the quick bar. No two targets overlap.
-
-**When Send waits for an agent** ("Choose an agent to send", "Create an agent to start"), the reason takes the agent's place, as today. A warning mark in the warning colour leads it and the words are in the text colour. The mark sits in the text, at the start of the first line, so a second line wraps under it and the mark costs no line of its own; it shows in every step above. (Today the words themselves are in the warning colour, which on the light theme's white is too faint to read, about 3.6:1.) It is never cut short. Everything else gives way first, through the steps above. Only then does it wrap, to two lines, which fit the 32 px line, so the composer is no taller. If a larger system text size forces a third line, the line grows downward, as its buttons do today, and never up into the bar.
+- **An approval** says what will run, with the exact command or code open under it. **Deny** is a word: one tap. Approving is a slide, or a tap by keyboard and screen reader. Releasing the knob early sends it back.
+- **How long** ("Once") is one word that opens the other choices. A choice wider than once says what it covers and changes both labels ("Slide to allow in this chat").
+- **A question** lists its answers as plain rows. Its own text field and Skip are under them. It folds down to one line, and keeps what was typed.
+- When several things wait, a count steps through them.
 
 ## The sheets
 
@@ -237,13 +204,11 @@ A Setup row with a line under its name (a fixed Branch, Worktree or Runs on, and
 
 A row that opens a page has a right chevron. A row whose menu opens in place has a down chevron. A fixed row has a lock. A page opened from the list has today's icon-only back button, labelled "Back to Setup" for screen readers.
 
-### Tools and tasks
+### Tasks
 
-There is no sheet for the tools. Browser, Terminal and Vault are buttons on the context line (above), and each opens its own panel, as the desktop composer's buttons do. An earlier draft of this design put them in a fifth sheet, "Panels"; it was dropped because it hid three one-tap tools behind a second tap and a word that named nothing.
+**Tasks** is the one tool with a list, so its button opens a sheet: the task and watch list (`RunningTasksList`), with no back button, because the person came from the composer. Its title says what the button promised: "Running tasks" while tasks are running and "Watches" where the list holds watches only. The button's accessible name carries the counts: "3 tasks running: 2 agents · 1 shell. Open the list", "2 watches: 1 paused. Open the list".
 
-**Tasks** is the one tool with a list, so its button opens a sheet: the task and watch list the old sheet opened (`RunningTasksList`), now a sheet of its own with no back button, because the person came from the composer. Its groups (tasks, watches, finished) are inset cards on the sheet's surface, like the rows of Setup and Permissions. A task's title takes the row's width, with the time and the worker on one line under it ("4m 15s · DesktopWorker"), as a watch row is laid out; a swarm keeps one line, because its name is the button that opens its tasks. The filter (All, Agents, Shell, Watches) is drawn as the sheets' segmented control, flush with the search field. Its title says what the button promised: "Running tasks" while tasks are running, as today, and "Watches" where the list holds watches only (today that page is titled "Running tasks" too, over a list with no task in it; this is a wording change). The button's accessible name carries today's row text: "3 tasks running: 2 agents · 1 shell. Open the list", "2 watches: 1 paused. Open the list".
-
-If the last watch is stopped while its list is open in a new chat, the list stays and the watch reads "Stopped" until the sheet closes, as it does today. If no task, watch or saved watch worker is left then, the Tasks button is gone from the line when the sheet closes, and focus lands on "Setup", the nearest control still there.
+If the last watch is stopped while its list is open in a new chat, the list stays and the watch reads "Stopped" until the sheet closes. If no task, watch or saved watch worker is left then, the Tasks button is gone when the sheet closes, and focus lands on Setup.
 
 ## Wording
 
@@ -259,49 +224,17 @@ Accessible names carry the value: "Model: Opus 5.5, reasoning effort Auto (High)
 
 The design uses the app's theme tokens and no new colour: `--primary` for a selected effort level, the Fast and Away marks and a switch that is on; `--muted-foreground` (and regular weight) for a level Auto picked; `--destructive` for Bypass; `--warning` and `--warning-foreground` for the Vault count on the line; `--warning` for the mark that leads the reason Send waits, whose words are `--foreground`; `--border-strong` for the hairline between the chips, the token the composer's own border uses; `--ring` for the marked row. The usage ring keeps today's colours: neutral foreground while usage is healthy, `--warning` from 70%, `--destructive` above 90% and when over.
 
-## Taps, before and after
-
-Counted from the composer to the change being made. "+ close" means the sheet stays open and has to be dismissed.
-
-| Task | Today | This design |
-| --- | --- | --- |
-| Change the model | 2 | 2 |
-| Change reasoning effort | 2 | 2 |
-| Turn Fast mode on, or change speed | 2 + close | 2 + close |
-| Change the context limit | 2 + close | 2 + close when it is in view; 3 + close with a long list (the jump, then the limit) |
-| See the permission mode in a running chat | 1 | 0 |
-| Change tool access, new chat | 2 | 2 |
-| Change tool access, running chat | 2 + close | 2 |
-| Check usage and plan limits before the first message | 2 | 1 |
-| Change the agent or the project, new chat | 2 | 2 |
-| Change the branch, new chat | 3 + close | 3 + close |
-| Change the branch, running chat in the main checkout | 2 + close | 2 + close |
-| Change the agent in a running project chat | 3 + close | 3 + close |
-| Move a project chat to another worker | 3 + close | 3 + close |
-| Open the terminal or the browser | 2 | 1 |
-| Open the Vault when it waits for you | 2 | 1 |
-| Open the task list | 2 | 1 |
-| Open the watch list from a new chat | 2 | 1 |
-
-Seven tasks take fewer taps than today. One can take one more: the context limit, when the model list is long enough to push it out of view (see Trade-offs). Every other task takes the same.
-
 ## Trade-offs
 
+- **Permissions and usage are one tap further away.** They were on the bar; they are in Setup now. The row shows only what changes what the chat may do (Bypass, Away). The gain is a composer that is calm at rest.
 - **Changing both the model and its effort means opening the Model sheet twice.** A pick closes the sheet. The common case, one change, is fastest that way, and one rule for every pick is easier to learn than a sheet that sometimes stays.
 - **Speed and effort come before the model list, so fewer models show at first.** The sheet opens on the two settings of the model in use, and four to six models show under them on an ordinary phone where today's model page shows about eight. Favorites come first, so the models a person switches between are the ones in view. The rest is one flick away and the search row holds to the top once it is scrolled. Putting the list first would bury Speed and effort under every model the person has.
 - **Context limit is no longer always in view.** Today it is fixed under the model list. Here it follows the last model: in view at once with a short list or a search, and one tap on the search row's "Context limit" jump away with a long one, which is one tap more than today. It is the least used control on the sheet, and keeping it fixed was measured and dropped: it left three models in view on an ordinary phone and none on a short one.
 - **The list no longer opens on the model in use.** Today the model page scrolls to the checked row. Here it opens on Speed and effort, and a model that is not a favorite can be below the fold. The label over the first card names the model, and making it a favorite puts its row in view.
 - **Speed and effort scroll away with the list.** Nothing on the sheet is pinned except the search row, so there is one scroll and no list inside a list. A person who scrolled down to find a model scrolls back up to change effort.
 - **The top of the sheet holds one control that stays and one that closes.** Speed stays; an effort level closes the sheet. The two rows look alike, and that is a real cost. The order is always the same (stays on top, closes under it) and each matches the fastest way to do that job today. Making effort stay would turn today's two-tap change into two taps and a close.
-- **The chip shows the level Auto picked, not the word "Auto".** The muted colour and lighter weight mark a level the person did not pin. Someone who misses the colour finds the lit Auto pill in the Model sheet, and a screen reader hears "Auto (High)". Today's cell says "Auto" and never says which level runs.
 - **Speed and effort are at the top of a tall sheet, not under the thumb.** They are in view the moment the sheet opens, which was judged to matter more than reach: a strip pinned at the bottom left the list three models on an ordinary phone.
-- **The tool buttons are icons with no words.** Four buttons with words do not fit beside the names. They are the desktop composer's icons, in the same order, and each has its accessible name. The cost is that a person new to the app learns four icons.
-- **The tool buttons take room from the names.** With all four showing, a long branch is cut sooner than on a line with names alone, and on the narrowest phone only the first name may stay. "Setup" shows every name in full.
-- **The permission chip's sideways step works only in a new chat, as today.** In a running chat the chip is new, and a swipe on it does nothing. Changing the mode mid-chat stays a deliberate two taps.
-- **The left side of the line changes with the chat.** A tool button shows only when it has something to open: Browser and Vault arrive with the first message, Tasks with a task or a watch. "Setup" on the right and the names in the centre do not move when they do.
-- **Agent and worker are not named on the line in a project chat.** They are behind "Setup", in the same number of taps as today. The line cannot hold four names at 360 px.
-- **On a 320 px phone with a long model name and every badge on, the chevrons, the usage number and the permission icon hide and the model name shortens,** and "Setup" is its icon once the branch has shortened as far as it goes and the line is still too wide. In Bypass, which keeps its shield, and over the limit, which keeps "Over", the effort level leaves the chip as well. The ring still shows the fill and its colour, each control keeps its accessible name, and the permission word is whole.
-- **The names are centred in the room that is left, not on the screen.** With tool buttons on the left and "Setup" on the right, the names sit between them; with no tool showing they are centred on the line as today.
+- **The tool buttons are icons with no words.** Four buttons with words do not fit the row. They are the desktop composer's icons, in the same order, and each has its accessible name. The cost is that a person new to the app learns four icons.
 
 ## Declined
 
@@ -314,31 +247,28 @@ Seven tasks take fewer taps than today. One can take one more: the context limit
 - **A fifth sheet, "Panels", for Tasks, Browser, Terminal and Vault.** Built first and dropped: the tools are one tap on the desktop composer, and a sheet made each of them two.
 - **The tools in the attach (+) menu.** Attaching a file would become two taps.
 - **The tools in the header.** The Vault moved from the header into the composer area in #1954; this would reverse it.
-- **"Setup" on the left.** Tried first; the tool buttons are the ones a thumb reaches for most, and the left edge is where the desktop composer has them.
-- **Four bar cells.** They do not fit 360 px with real model names.
-- **A swipe on the model chip to step effort.** It would be a new gesture with no visible hint. Effort by tap is two taps, as today.
 
 ## Implementation shape
 
-- `phone/MobileComposerControlsSheet.svelte` draws the quick bar (the three cells, the fit measurement, the permission step) and one sheet shell (scrim, grab handle, title, Close, drag to close, focus trap, page history and back) with a body per sheet: Model (speed, effort, then `ModelPickerPanel` in its `sheet` mode), Permissions, Context and usage (`ContextUsageBar inline`; the floating `bottomSheet` mode is removed, and the ring and the inline copy share one reading through `stores/context-reading.ts`), Setup (`ContextPillBar sheetMode` with `menuHosts`, and its Agent, Runs on and Project pages) and the task list (`RunningTasksList`). `openSetupRow` keeps its three cases.
+- `phone/MobileComposerControlsSheet.svelte` draws one sheet shell (scrim, grab handle, title, Close, drag to close, focus trap, page history and back) with a body per sheet: Model (speed, effort, then `ModelPickerPanel` in its `sheet` mode), Permissions, Context and usage (`ContextUsageBar inline`; the floating `bottomSheet` mode is removed, and the ring and the inline copy share one reading through `stores/context-reading.ts`), Setup (`ContextPillBar sheetMode` with `menuHosts`, and its Agent, Runs on and Project pages) and the task list (`RunningTasksList`). `openSetupRow` keeps its three cases.
 - `ModelPickerPanel`'s `sheet` mode lifts its height limit, makes its search row sticky with the "Context limit" jump, puts Context limit after the list under a heading that names the model, drops the scroll to the checked row, and outlines the Enter target while a search is typed. The desktop picker does not use the mode and is as it was.
-- `phone/ComposerContextLine.svelte` draws the line: the tool buttons, the names and "Setup", and measures its own fit. `phone/context-line.ts` keeps its rules for the names.
-- `composer-shell.ts` names the sheets (`ComposerSheetKind`: model, permissions, usage, setup, tasks) and what the sheet tells the line about tasks (`ComposerTasksState`). `ControlsDock` opens a sheet by kind, or Setup on a row (`setMobileSheetOpen`).
-- `phone/quick-controls.ts` keeps `stepValue`, the labels and `taskSummary`. The pull-up gesture and its module (`mobile-panel-gesture.ts`) are gone.
+- `phone/ComposerContextLine.svelte` draws the tools and Setup, and `phone/phone-composer.css` places the row. `phone/NewChatStart.svelte` is what sits under the words of a new chat, with its rules in `phone/context-line.ts`.
+- `composer-shell.ts` names the sheets (`ComposerSheetKind`: model, permissions, usage, setup, tasks) and what the row is told about tasks (`ComposerTasksState`) and the chat's run (`ComposerSetupState`). `ControlsDock` opens a sheet by kind, or Setup on a row (`setMobileSheetOpen`).
+- `phone/quick-controls.ts` keeps the slide's end point (`slideAnswer`), the labels and `taskSummary`.
 
 The desktop composer does not change.
 
 ## Acceptance
 
-- At 320, 360 and 390 px, in both themes, in a new chat and in a running chat, with the longest model, effort and permission words, Ultrafast, Away mode, a long branch and a Vault count: the composer is the same height as today, and every target on the bar and the line is at least 44 by 44 px, measured as the target's own bounds. No two targets' bounds intersect, between the bar and the line included. The input row's buttons keep today's 44 px tap area round a 40 px circle.
-- The same holds at 320 px for a new chat with three names on the line, "Create an agent to start" and a live watch: the reason is whole on no more than two lines, "Setup" is its icon before the reason wraps, and the Tasks button stays.
-- Over the limit, "Over" is on the bar at every width.
-- The permission word is whole at every width. A running chat in Bypass shows "Bypass" with the crossed shield in the danger colour.
-- The usage ring is on the bar before the first message, with an unknown window, and over the limit, in today's colours at each level.
-- The Tasks button is there without any sheet having been opened: the watches load when the composer mounts.
-- Each tool button is on the line exactly when it has something to open: Tasks with a task, a watch or a saved watch worker (a new chat included), Browser in a chat under way, Terminal where this viewer can open one, Vault under the desktop chip's rule. Browser, Terminal and Vault open their panel in one tap; no sheet lists them.
-- The tool buttons are on the left, the names are centred between the sides, and "Setup" is on the right, in every chat. On a screen 480 px wide or less, a chat under way shows no names, only the tool buttons and the icon of "Setup".
-- A locked model's chip opens the Model sheet with "The model is locked for this chat." and nothing to pick.
+- At 320, 360, 390 and 412 px, in both themes, in a new chat and in a running chat, with every tool showing, the row is one line, every target is 44 px tall and no two targets overlap.
+- The bottom edge of the card does not move when the keyboard opens, when text wraps, when the circle changes or when a sheet opens.
+- Typing the first letter changes the circle and moves nothing else.
+- While work runs, Stop is always on the row, with or without a draft.
+- An idle composer runs no animation. With reduced motion, a send, an approval and a new chat change with no movement.
+- A running chat in Bypass says so on Setup.
+- Browser, Terminal and Vault open their panel in one tap; no sheet lists them.
+- An approval cannot be given by one stray tap, and Deny is one tap.
+- A locked model's page shows "The model is locked for this chat." and nothing to pick.
 - No surface is named "Chat controls" or "Controls".
 - Each setting has one sheet. No setting appears in two sheets, and none has a popover.
 - Every row, state and string of today's sheet is present in a sheet or on the line: Worktree, Workspace folders, the in-place Branch menu, the watches-only and preference-only task states, the Vault's states, the terminal's reason, the usage ring's four states and three colours, the saving state of tool access, the effort sentences, the locked-model sentence, the Ultrafast price line, the context cap editor, the notice that a speed change waits for the next message.
@@ -355,9 +285,8 @@ The desktop composer does not change.
 - With the keyboard up, the search box is at the top of the sheet with results under it, and the custom cap field is fully visible above the keyboard.
 - Speed shows today's price line for the way the route is billed, before and after a change. While a speed change waits for the next message, the notice shows under the speeds, or under the Fast mode switch, with the price line still showing.
 - A Setup row's line under its name ("Fixed for this chat", "Move to another worker") is whole on one line at 320 px, under a branch or worker name of any length. A chat in the main checkout shows that on Worktree only, unless one of today's gates makes the branch read-only too.
-- The ring opens "Context and usage" in the shared sheet, with a title, a Close button and Android Back, before and after the first message. The phone has no floating usage panel.
 - The Tasks sheet is titled "Watches" when its list holds watches only, and has no back button. If its last watch stops in a new chat, the watch reads "Stopped" until the sheet closes. If the Tasks button is gone by then, focus lands on "Setup".
-- In the light theme the reason Send waits meets 4.5:1. Its warning mark shows at every width and step, and the reason is on no more than two lines at 320 px.
-- "Setup" opens the list. Each name does what its Setup row does: a page with no back button, or the list with the row in view.
+- In the light theme the reason Send waits meets 4.5:1, and it is whole at 320 px.
+- Setup opens the list. A new chat's note opens the choice it names.
 - Every sheet has a visible Close button, closes on Escape and Android Back, and returns focus to the control that opened it.
 - Every control is reachable by keyboard and has an accessible name that includes its current value.

@@ -61,7 +61,7 @@ export class VelocityTracker {
 	}
 }
 
-/** Short labels for the quick bar's permission chip. */
+/** Short names for the permission modes. */
 export const ACCESS_SHORT: Record<string, string> = {
 	default: 'Ask first',
 	auto: 'Auto',
@@ -84,19 +84,6 @@ export const ACCESS_LINE: Record<string, string> = {
 	acceptEdits: 'File edits run without asking; every other tool asks',
 	bypassPermissions: 'Runs every tool unasked'
 };
-
-/**
- * The effort word on the model chip: the level that runs. Null where there is
- * no level to show (no adjustable effort, or a default the provider does not
- * name): the chip then shows the model name alone.
- */
-export function chipEffort(
-	options: readonly { value: string; label: string }[],
-	value: string | null,
-	defaultValue: string | null
-): string | null {
-	return (options.find((o) => o.value === value) ?? options.find((o) => o.value === defaultValue))?.label ?? null;
-}
 
 /** "2 agents · 1 shell" for the running-tasks summary row. */
 export function taskSummary(tasks: readonly { kind: string }[]): string {

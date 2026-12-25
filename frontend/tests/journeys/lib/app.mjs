@@ -98,12 +98,15 @@ export async function waitChat(page, want, { timeout = 60_000 } = {}) {
 	}
 }
 
+/** The control that names the model: the model chip, or Setup in a phone's composer. */
+const modelShown = (page) => page.getByRole('button', { name: /^(Model: |Setup: (?!model loading))/ }).first();
+
 /** Load the app (unrecorded) and wait for the chat surface to exist. */
 export async function gotoApp(page, status, path = '/') {
 	await page.goto(new URL(path, status.urls.ui).toString());
 	await page.locator(CHAT).waitFor({ timeout: 90_000 });
-	// The model chip appears once providers have loaded: the app is hydrated.
-	await page.getByRole('button', { name: /^Model: / }).first().waitFor({ timeout: 60_000 });
+	// The model's name appears once providers have loaded: the app is hydrated.
+	await modelShown(page).waitFor({ timeout: 60_000 });
 }
 
 /**
@@ -138,7 +141,7 @@ export async function settleServiceWorker(page, status) {
 	if (!controlled) return;
 	await page.reload();
 	await page.locator(CHAT).waitFor({ timeout: 90_000 });
-	await page.getByRole('button', { name: /^Model: / }).first().waitFor({ timeout: 60_000 });
+	await modelShown(page).waitFor({ timeout: 60_000 });
 }
 
 /**

@@ -22,8 +22,8 @@
 	 * Only one dock popover is open at a time; the ring's own popover closes
 	 * itself on any outside click, so the two never stack.
 	 *
-	 * The phone shell hides this row and shows its quick bar instead
-	 * (MobileComposerControlsSheet). The send button is not here on any
+	 * The phone shell hides this row and shows its own control row instead
+	 * (ComposerContextLine). The send button is not here on any
 	 * viewport: it is ChatInput's.
 	 *
 	 * Computer use is a GLOBAL toggle (Settings > Security), not a composer
@@ -96,7 +96,7 @@
 		inertToolbar?: boolean;
 		/**
 		 * The phone panel's DOM id, so a trigger outside the dock (the Controls
-		 * item on the context line) can name it in `aria-controls`.
+		 * item in the phone composer's row) can name it in `aria-controls`.
 		 */
 		panelId?: string;
 	}
@@ -219,7 +219,7 @@
 	});
 
 	let mobileSheetOpen = $state(false);
-	/** The Setup row the sheet opened on (a name on the composer's context line), else null. */
+	/** The Setup row the sheet opened on (a new chat's note), else null. */
 	let mobileSheetRow = $state<ComposerSetupRow | null>(null);
 	/** The sheet the composer's control row asked for. */
 	let mobileSheetKind = $state<ComposerSheetKind | null>(null);
@@ -571,7 +571,7 @@
 	);
 	// The phone's Setup button reads these out (ComposerContextLine).
 	$effect(() => {
-		onSetupChange?.({ model: modelButtonLabel, access: permissionPending ? '' : permissionLabel, bypass: permissionValue === 'bypassPermissions', away });
+		onSetupChange?.({ model: modelButtonLabel, access: permissionPending ? '' : permissionLabel, bypass: !permissionPending && permissionValue === 'bypassPermissions', away });
 	});
 </script>
 
@@ -692,7 +692,7 @@
 		<!-- What this chat can reach through the Vault. Renders only when the chat
 		     has a request, active access or a saved sign-in to offer, and, like the
 		     browser and terminal, only once the chat is under way. The phone has
-		     all three on the line under its composer (ComposerContextLine). -->
+		     all three in its composer's row (ComposerContextLine). -->
 		{#if !ControlsSheet && !newChat}<VaultChip />{/if}
 
 

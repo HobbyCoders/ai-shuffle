@@ -78,8 +78,8 @@ share. What they must not do is import mobile-only code. The composer's
 mobile behaviour (collapse, swipe-to-open gesture, controls sheet) is reached
 through `frontend/src/lib/components/chat/composer-shell.ts`: the web build
 gets desktop no-op defaults, and `mobile/src/shell/register.ts` registers the
-real implementations at startup. The same registry carries `NewChatStart`, the
-recent projects and chats above the phone's new-chat question. `MainPanel` takes an optional `header`
+real implementations at startup. A new chat on the phone
+is part of the shared composer (`chat/phone/NewChatStart.svelte`). `MainPanel` takes an optional `header`
 snippet so the mobile app can put its `AppTopBar` where the web UI renders
 `StudioTopBar`. The mobile title bar hosts the session breadcrumbs and navigation.
 Chats have a dedicated second action row: transcript download pinned to the left

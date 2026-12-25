@@ -71,13 +71,13 @@ export interface ComposerModelOption extends ComposerControlOption {
 	groupSubtext: string | null;
 }
 
-/** A row of the phone's Setup sheet that the composer's context line names. */
+/** A row of the phone's Setup sheet that a new chat's note can open. */
 export type ComposerSetupRow = 'agent' | 'project' | 'branch' | 'worker';
 
 /** The phone's sheets, one per question (docs/specs/phone-chat-controls.md). */
 export type ComposerSheetKind = 'model' | 'permissions' | 'usage' | 'setup' | 'tasks';
 
-/** What the Tasks button on the phone's context line needs to know. */
+/** What the Tasks button in the phone composer's row needs to know. */
 export interface ComposerTasksState {
 	/** There are tasks or watches to list: the button shows. */
 	shown: boolean;
@@ -103,12 +103,11 @@ export interface ComposerSetupState {
 export interface ComposerSheetProps {
 	open: boolean;
 	/**
-	 * The sheet the composer's context line asked for ("Setup", the task list).
-	 * Null when the quick bar opened one of its own.
+	 * The sheet the composer's control row asked for ("Setup", the task list).
 	 */
 	sheet?: ComposerSheetKind | null;
 	/**
-	 * Opened from one name on the composer's context line: Setup goes
+	 * Opened from a note in a new chat: Setup goes
 	 * straight to that row's selector instead of its list. Null otherwise.
 	 */
 	setupRow?: ComposerSetupRow | null;

@@ -547,7 +547,16 @@
 	/* The upper half of the composer's card. It paints nothing itself: the
 	   composer's surface reaches up behind it (phone-composer.css), so the two
 	   are one shape that grows and shrinks. */
-	.prompt-dock { position: relative; z-index: 2; padding: 0 10px; }
+	.prompt-dock {
+		/* As wide as the composer's column, which stops growing on a phone on its side. */
+		position: relative;
+		z-index: 2;
+		box-sizing: border-box;
+		width: 100%;
+		max-width: calc(var(--column-width) + 20px);
+		margin: 0 auto;
+		padding: 0 10px;
+	}
 	.prompt-line { display: block; height: 14px; margin: 4px 22px 4px; }
 	.prompt {
 		/* The shared form's pinned action row paints this surface. */

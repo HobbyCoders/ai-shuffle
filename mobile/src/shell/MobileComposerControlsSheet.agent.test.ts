@@ -130,7 +130,7 @@ describe('Agent in Setup', () => {
 	it('returns focus to the name that opened it, not to Setup', async () => {
 		session.store.set({ sessionId: null, mode: 'chat', profile: 'overseer', messages: [], activeTasks: [] });
 		const line = document.createElement('div');
-		line.className = 'composer-context-line';
+		line.className = 'new-chat-start';
 		line.innerHTML = '<button class="ccl-btn" data-row="agent">Agent</button><button data-controls-trigger>Setup</button>';
 		document.body.append(line);
 		try {
