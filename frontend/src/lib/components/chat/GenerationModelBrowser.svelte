@@ -435,6 +435,11 @@
 	.gmb-row:hover:not(:disabled, [aria-disabled]) {
 		background: var(--muted);
 	}
+	/* Inside the row: the scrolling list would cut it off. */
+	.gmb-row:focus-visible {
+		outline: 2px solid var(--ring, var(--foreground));
+		outline-offset: -2px;
+	}
 	.gmb-row.selected {
 		border-color: var(--border-strong, var(--foreground));
 		background: var(--muted);
