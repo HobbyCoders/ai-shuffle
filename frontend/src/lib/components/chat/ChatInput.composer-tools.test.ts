@@ -111,6 +111,28 @@ describe('ArrowUp prompt recall', () => {
 		await waitFor(() => expect(editor.textContent).toBe('an older prompt'));
 	});
 
+	it.each([
+		['ArrowDown', async (editor: HTMLElement) => { await fireEvent.keyDown(editor, { key: 'ArrowDown' }); }, 'second prompt'],
+		['another key', async (editor: HTMLElement) => { await fireEvent.keyDown(editor, { key: 'ArrowLeft' }); }, 'first prompt'],
+		['ArrowDown and back up', async (editor: HTMLElement) => {
+			await fireEvent.keyDown(editor, { key: 'ArrowDown' });
+			await fireEvent.keyDown(editor, { key: 'ArrowUp' });
+		}, 'first prompt'],
+		['an edit', async (editor: HTMLElement) => { await fireEvent.input(editor); }, 'first prompt'],
+	])('takes no late step after %s', async (_name, press, shown) => {
+		let arrive!: (loaded: boolean) => void;
+		vi.spyOn(activeSession, 'loadFullHistory').mockReturnValue(new Promise((resolve) => (arrive = resolve)));
+		Object.assign(activeSession.current, { olderHistory: 'available' });
+		const { editor } = renderComposer();
+		for (let i = 0; i < 3; i++) await fireEvent.keyDown(editor, { key: 'ArrowUp' });
+		await press(editor);
+		Object.assign(activeSession.current, { olderHistory: null, messages: [
+			userMessage('u0', 'an older prompt'), ...activeSession.current.messages] });
+		arrive(true);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(editor.textContent).toBe(shown);
+	});
+
 	it('lets go once the user edits the recalled prompt', async () => {
 		const { editor } = renderComposer();
 		await fireEvent.keyDown(editor, { key: 'ArrowUp' });

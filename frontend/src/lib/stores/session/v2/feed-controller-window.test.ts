@@ -177,12 +177,12 @@ describe('opening a long chat', () => {
 	it('takes the output total from the server, never from the turns it holds', async () => {
 		await openLongChat();
 		expect(state.totalTokensOut).toBe(5000);
-		expect(totalReads).toBe(0); // opening read it already
+		expect(totalReads).toBe(1);
 		storedTotal = 5010;
 		live(...turn('t6'));
 		await settle(300);
 		expect(state.totalTokensOut).toBe(5010);
-		expect(totalReads).toBe(1);
+		expect(totalReads).toBe(2);
 	});
 
 	it('is not raised by old answers a joining worker still copies in', async () => {
@@ -203,9 +203,10 @@ describe('opening a long chat', () => {
 		expect(state.totalTokensOut).toBe(10);
 	});
 
-	it('asks for the output total again after a drop', async () => {
+	it.each(['epoch-1', 'epoch-2'])('asks for the output total again after a drop (log %s)', async (next) => {
 		await openLongChat();
 		connections[0].drop();
+		epoch = next; // a repaired mirror starts over on another window
 		turn('t6'); // its end and the sentinel arrive together
 		storedTotal = 5010;
 		await settle(2_000);

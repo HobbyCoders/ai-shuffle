@@ -1455,8 +1455,9 @@ export const feedController: FeedController = {
 					// is now confirmed, so any earlier stall is over.
 					historyStall = null;
 					caughtUp = true;
-					// Back after a drop: turns may have ended meanwhile.
-					if (everCaughtUp) askOutputTotal();
+					// However the feed got here (opened, back after a drop, or started
+					// over on a rewritten log), turns may have ended in the replay.
+					askOutputTotal();
 					everCaughtUp = true;
 					sentinelPending = false;
 					clearCatchupFallback();

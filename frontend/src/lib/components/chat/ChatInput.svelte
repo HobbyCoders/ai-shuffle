@@ -631,8 +631,6 @@
 
 	// ── Prompt recall (ArrowUp in an empty composer) ──────────────────────────
 	const recall = createPromptRecall();
-	/** The chat whose older prompts a press at the oldest one waits for. */
-	let recallWaitsFor: string | null = null;
 
 	function composerIsEmpty(): boolean {
 		return !hasComposerDraft(getDraftJSON()) && uploadedFiles.length === 0;
@@ -645,12 +643,12 @@
 		const { olderHistory, sessionId } = get(activeSession);
 		if (olderHistory && direction === 'up' && recall.atOldest(history)) {
 			// Further presses would only show this prompt again: go on once, when
-			// the older ones are in and this one is still in the composer.
-			if (recallWaitsFor === sessionId) return true;
-			recallWaitsFor = sessionId;
-			void activeSession.loadFullHistory().then((loaded) => {
-				if (recallWaitsFor === sessionId) recallWaitsFor = null;
-				if (loaded && recall.active && sessionId === get(activeSession).sessionId) recallPrompt('up');
+			// the older ones are in, unless another key came in between.
+			const stillWanted = recall.wait();
+			if (stillWanted) void activeSession.loadFullHistory().then((loaded) => {
+				if (!stillWanted()) return;
+				recall.stopWaiting();
+				if (loaded && sessionId === get(activeSession).sessionId) recallPrompt('up');
 			});
 			return true;
 		}
@@ -1759,6 +1757,7 @@
 
 	// Handle keydown for textarea
 	function handleKeyDown(e: KeyboardEvent) {
+		if (e.key !== 'ArrowUp') recall.stopWaiting();
 		// Ctrl/Cmd+S stashes the draft. Only while the composer has focus: the
 		// browser's own Save keeps working everywhere else.
 		if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's' && !e.isComposing) {

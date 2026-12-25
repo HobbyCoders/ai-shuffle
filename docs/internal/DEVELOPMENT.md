@@ -381,7 +381,7 @@ Server-side switches are environment variables read by the worker on each event-
 | --- | --- | --- |
 | `AI_SHUFFLE_PERF_SLIM_USAGE_REPLAY` | Kill switch | The event feed sends stored `turn.usage` rows unchanged. Rows written before this change then carry the full context-usage snapshot twice (about 50 KB each). New rows are written compact regardless; the full breakdown is always available from `GET /api/v1/sessions/{id}/context-usage`. |
 | `AI_SHUFFLE_PERF_COALESCE_SUBAGENT_PROGRESS` | Kill switch | Opening a chat replays one `subagent.progress` frame per subagent text delta, instead of one frame per run of consecutive deltas from the same subagent. |
-| `AI_SHUFFLE_PERF_TAIL_OPEN` | Kill switch (server, read per request) | Opening a long chat sends its whole history before anything shows. Default-on sends about the last 30 turns (fewer past about 4 MB, the newest turn always whole); the page loads the full history the first time the reader needs something older. |
+| `AI_SHUFFLE_PERF_TAIL_OPEN` | Kill switch (server, read per request) | Off, opening a long chat sends its history before anything shows. Default-on sends about the last 30 turns (fewer past about 4 MB, the newest turn always whole); the page loads the full history the first time the reader needs something older. `0` restores the load from before this change: everything, or for a compacted chat what follows the compacted part. |
 
 ## Dark transcript producer
 
