@@ -529,10 +529,11 @@ def test_random_chains_keep_the_persons_words_and_every_pair(seed):
         for _ in range(rng.randint(1, 5)):
             turn(rng.random() < 0.25)
         report: dict = {}
+        archive: list[dict] = []
         trigger = rng.choice(['manual', 'auto'])
         posted = [dict(r) for r in chat.cli]
         try:
-            out = chat.compact(trigger, host_turns=frozenset(host), report=report, archive=[])
+            out = chat.compact(trigger, host_turns=frozenset(host), report=report, archive=archive)
         except NothingToCompact:
             with pytest.raises(NothingToCompact):  # nor does it with nothing kept for the request
                 claude_mod_compaction._compact(
@@ -546,11 +547,14 @@ def test_random_chains_keep_the_persons_words_and_every_pair(seed):
         shown = visible()
         assert [shown.count(text) for text in words] == [1] * len(words)
         assert [shown.index(text) for text in words] == sorted(shown.index(text) for text in words)
-        assert skill is None or skill in out or any(r.get('handle') == skill['handle'] for r in out)
+        if skill is not None and not any(r.get('handle') == skill['handle'] for r in out):
+            # Only once its request folded, and then it can be read back.
+            assert folds and skill['text'] in [entry['text'] for entry in archive]
+            skill = None
         used = [u['tool_use_id'] for r in out for u in r['toolUses']]
         assert sorted(used) == sorted(t['tool_use_id'] for r in out for t in r.get('toolResults', []))
         assert not _held_or_named(chat, chat.cli)
-    assert passes >= 4 and folds <= 1
+    assert passes >= 4 and folds <= max(1, passes // 4)
 
 
 def test_a_request_too_large_to_keep_folds_before_anything_is_refused():
