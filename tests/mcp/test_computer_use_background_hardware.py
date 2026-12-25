@@ -105,7 +105,7 @@ def browser(tmp, kind):
         pad.onmouseup=e=>{if (start>=0 && e.clientX-start>25) outcome=':dragged'};
         pad.oncontextmenu=e=>{e.preventDefault();pick.hidden=false;pick.focus()};
         pick.onclick=()=>{outcome=':picked';pick.hidden=true};
-        onkeydown=e=>{if(e.key==='F8'){e.preventDefault();box.showModal()}};
+        onkeydown=e=>{if(e.key==='F8'){e.preventDefault();outcome=':question';box.showModal();report()}};
         box.onclose=()=>outcome=':answered';
         function report(){document.body.style.background=a.checked?'#00bb00':'#ff4444';document.title='QuietTest:'+(a.checked?'Y':'N')+':'+b.value+':'+((list.scrollTop || scrollY)?'Y':'N')+outcome}
         list.onscroll=onscroll=oninput=onchange=report; setInterval(report,100); report();</script>""")
@@ -131,6 +131,16 @@ def browser(tmp, kind):
                                        ("chrome", True), ("electron", True),
                                        ("chrome", False), ("electron", False)])
 async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
+    await _covered(monkeypatch, tmp_path, capsys, fixture, kind, full)
+
+
+@pytest.mark.parametrize("kind", ["wpf", "win32", "forms", "chrome"])
+@pytest.mark.parametrize("group", range(3))
+async def test_return_loop(monkeypatch, tmp_path, capsys, fixture, kind, group):
+    await _covered(monkeypatch, tmp_path, capsys, fixture, kind, kind != "chrome", 22)
+
+
+async def _covered(monkeypatch, tmp_path, capsys, fixture, kind, full, repeat=0):
     import win32gui
     from app.mcp import computer_use_sdk as sdk
     from app.mcp.computer_use import access, overlay, scaling, windows
@@ -277,6 +287,71 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
         assert shot.get("source") == "window"
         if web and full:
             assert shot["possibly_stale"] and not shot["settled"]
+        if repeat:
+            # The tool entry points and activation paths are unmodified. Inspect
+            # real API results, including calls that leave activation pending.
+            access.grant(sid, [win.process], system_keys=True)
+            user = windows._api()[2]
+            errors = []
+            events = []
+            def trace(name):
+                fn = getattr(user, name)
+                def observed(*args):
+                    start = time.perf_counter()
+                    ok = fn(*args)
+                    events.append((round((start - epoch)*1000, 1), name, args[0], int(bool(ok)),
+                                   round((time.perf_counter()-start)*1000, 1), user.GetForegroundWindow()))
+                    return ok
+                monkeypatch.setattr(user, name, observed)
+            epoch = time.perf_counter()
+            for name in ("SetForegroundWindow", "SendMessageTimeoutW", "AttachThreadInput", "BringWindowToTop"):
+                trace(name)
+            for index in range(repeat):
+                await run("screenshot", window_id=win.id)
+                for key in ("F8", "Return"):
+                    events.clear()
+                    first = len(samples)
+                    epoch = time.perf_counter()
+                    result = await tools["key"]({"text":key, "view":key=="F8"})
+                    current = windows.foreground_window()
+                    stamp = time.perf_counter()
+                    samples.append((stamp, (current, mouse.position)))
+                    times = [(t, f) for t, (f, _) in samples[first:]]
+                    start = next((t for t, f in times if f != front.id), stamp)
+                    stop = next((t for t, f in times if t > start and f == front.id), stamp)
+                    ms = round((stop - start)*1000, 1)
+                    info = json.loads(result["content"][0]["text"])
+                    code = info.get("code", "sent")
+                    refused = key == "Return" and code == "TARGET_CHANGED" and "No key sent" in info["error"]
+                    failed = current != front.id or code == "FOCUS_BLOCKED" or ms > 150
+                    if failed:
+                        errors.append((index, key, code, current, ms))
+                    with capsys.disabled():
+                        print("HANDOFF", kind, index, key, code, ms, current == front.id, flush=True)
+                        if failed or any(not e[3] for e in events):
+                            print("TRACE", kind, index, key, code, "cover", front.id, "owner", win.id,
+                                  "end", current, "calls", events, flush=True)
+                    assert mouse.position == pointer and win32gui.GetWindowText(front.id) == "QuietCover:input"
+                    if current != front.id:
+                        # Separate fixture cleanup, after counting a failure.
+                        assert not current or windows.owner_pid(current) == win.pid
+                        wait(lambda: windows.foreground(front.id))
+                    if key == "F8":
+                        if web:
+                            wait(lambda: ":question" in win32gui.GetWindowText(win.id))
+                        else:
+                            wait(lambda: not win32gui.IsWindowEnabled(win.id))
+                            dialog = wait(lambda: user.GetLastActivePopup(win.id) if user.GetLastActivePopup(win.id) != win.id else None)
+                            assert windows.owner_pid(dialog) == win.pid
+                    else:
+                        if refused:
+                            assert not web and win32gui.IsWindowVisible(dialog)
+                            win32gui.PostMessage(dialog, 0x10, 0, 0)
+                        if not web:
+                            wait(lambda: not win32gui.IsWindow(dialog) and win32gui.IsWindowEnabled(win.id))
+                        wait(lambda: ":answered" in win32gui.GetWindowText(win.id))
+            assert not errors, errors
+            return
         tree = await run("ui_tree", window_id=win.id)
         def control(role):
             line = next((s for s in tree["elements"] if s.split()[1] == role
