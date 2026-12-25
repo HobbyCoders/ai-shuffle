@@ -145,7 +145,7 @@ describe('labels and prices', () => {
 			const view = priceView({ ...PRICE, amount: null, total: null, status: 'unknown', reason, rate: { amount: '0.0214', unit: '1000 tokens' } } as never, 'video');
 			expect(view.approvable, String(reason)).toBeUndefined();
 		}
-		expect(priceView({ ...PRICE, basis: 'length up to 30 s (the model picks it)' } as never, 'video').detail).toBe('Estimate assumes length up to 30 s (the model picks it).');
+		expect(priceView({ ...PRICE, basis: 'length up to 30 s (the model picks it)' } as never, 'video').detail).toBe('Based on length up to 30 s (the model picks it).');
 		expect(rateText({ amount: '0.30', unit: 'seconds' })).toBe('$0.30 per second');
 	});
 
@@ -156,6 +156,13 @@ describe('labels and prices', () => {
 		expect(text).toContain('I saved it as my choice for images.');
 		expect(text).toContain('{"source":"fal-ai","model":"fal-ai/flux/dev","worker":"worker-a","options":{"image_size":"landscape_16_9"}}');
 		expect(pickMessage('generateVideo', 'video', pick, {}, priceView(PRICE as never, 'video'), false)).not.toContain('saved');
+	});
+
+	it('says a total for the whole run is one, whatever the run makes', () => {
+		const total = { currency: 'USD', unit: 'run', amount: '0.6', total: '0.6', status: 'estimated' };
+		expect(priceView(total, 'image')).toMatchObject({ figure: '$0.60', note: 'for this run, estimated' });
+		expect(priceView({ ...total, unit: 'item' }, 'image').note).toBe('per image, estimated');
+		expect(priceView({ ...total, unit: 'item', amount: '0.15' }, 'image').note).toBe('4 × $0.15');
 	});
 
 	it('reads back the figure a reply was picked at', () => {

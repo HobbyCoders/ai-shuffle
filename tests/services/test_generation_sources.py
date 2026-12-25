@@ -418,6 +418,31 @@ async def test_chat_uploads_reach_the_worker_as_the_checked_path(backend, monkey
         await prepared_in_chat(backend, monkeypatch, {"loras": [{"path": str(chat_uploads.parent / "secret.png")}]})
 
 
+async def test_a_missing_local_file_is_refused_before_it_is_priced(backend, monkeypatch, chat_uploads):
+    async def prepare(options, chat_mode=False):
+        await prepared_in_chat(backend, monkeypatch, {name: "https://example.invalid/a.png" for name in options})
+        backend.context, backend.fal_price = replace(CONTEXT, chat_mode=chat_mode), AsyncMock(return_value=dict(UNKNOWN_PRICE))
+        return await backend.prepare(Candidate("fal", "fal-ai", backend.local_worker(), "fake/model", "image", False), options, "x")
+
+    backend.node.cwd = str(chat_uploads.parent)
+    here = {"image_url": "secret.png", "mask_url": (chat_uploads / "a.png").as_uri(), "audio_url": "QUJD" * 100,
+            "loras": [{"path": "owner/repo"}]}
+    assert (await prepare(here)).options == here
+    for gone in ("gone.png", str(chat_uploads), "file://elsewhere/a.png", "~/a.png"):
+        with pytest.raises(ValueError, match=r"Local file not found \(image_urls: .*\)\. Nothing was submitted"):
+            await prepare({"elements": [{"image_urls": [gone]}]})
+        backend.fal_price.assert_not_awaited()
+    # A chat learns that its own upload is missing, never whether a file outside them exists.
+    with pytest.raises(ValueError, match=r"^Local file not found \(image_url\)\. Nothing was submitted\.$"):
+        await prepare({"image_url": "chat-uploads/gone.png"}, chat_mode=True)
+    outside = []
+    for path in ("secret.png", "no-such-secret.png"):
+        with pytest.raises(ValueError) as refused:
+            await prepare({"image_url": path}, chat_mode=True)
+        outside.append(str(refused.value))
+    assert outside[0] == outside[1]
+
+
 def test_chat_guard_and_price_requests_name_the_same_local_files_as_the_node_worker(chat_uploads):
     import json
     from app.services.fal_pricing import estimate_input

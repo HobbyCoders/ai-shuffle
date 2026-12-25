@@ -55,6 +55,12 @@
 		void tools.catalogVersion;
 		return catalogStore.error;
 	});
+	/** What is still to come on the fal.ai tab, '' when every price is in. */
+	const falWaiting = $derived.by(() => {
+		void tools.catalogVersion;
+		const { reading, missing } = catalogStore.pricing;
+		return tab !== 'fal' || !missing ? '' : reading ? 'Reading prices' : 'Some prices missing';
+	});
 	/** What the last Refresh found, in a sentence. */
 	const falChanges = $derived.by(() => {
 		void tools.catalogVersion;
@@ -121,8 +127,8 @@
 <DetailPane
 	name="Generation catalog"
 	icon={CATALOG_ICON}
-	status={busy ? 'busy' : failed ? 'err' : 'ok'}
-	statusText={busy ? 'Refreshing' : failed ? 'Could not load' : 'Synced'}
+	status={busy ? 'busy' : failed ? 'err' : falWaiting ? 'busy' : 'ok'}
+	statusText={busy ? 'Refreshing' : failed ? 'Could not load' : falWaiting || 'Synced'}
 	badge="Catalog"
 	subtitle={tab === 'fal' ? 'Pick to remember or pin a model' : 'Every account, on every worker'}
 	tabs={TABS}

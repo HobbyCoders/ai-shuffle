@@ -10,6 +10,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 from app.api.auth import require_auth
 from app.services.fal_catalog import catalog_service
@@ -56,6 +57,27 @@ async def list_models(
         "total": len(models),
         "catalog_size": catalog_service.model_count,
     }
+
+
+class ShownModels(BaseModel):
+    endpoint_ids: list[str] = Field(max_length=500)
+
+
+@router.post("/prices")
+async def shown_prices(body: ShownModels, request: Request):
+    """The stored prices of the models on screen. Those not read yet are read
+    first, behind this answer: ask again while ``reading`` is true. ``missing``
+    counts the models of the whole catalog that have no price yet. Only the
+    owner gets prices."""
+    await catalog_service.ensure()
+    key = await run_sync(fal_credential.api_key)
+    if getattr(request.state, "api_user", None) is not None or not catalog_service.knows(key):
+        return {"models": {}, "reading": False, "missing": 0}
+    catalog_service.price_soon(body.endpoint_ids, key)
+    asked = set(body.endpoint_ids)
+    return {"models": {m.endpoint_id: {"price": m.price_view(), "unavailable": m.unavailable}
+                       for m in catalog_service.search() if m.endpoint_id in asked},
+            **catalog_service.progress(key)}
 
 
 @router.get("/schema")

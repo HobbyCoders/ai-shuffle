@@ -231,7 +231,8 @@ def read_estimate(item: dict, sampled: set, notes: list | None = None, *, strict
         else:
             notes.append("fal's own estimate")
         text = f"{total.normalize():f}"
-        return {"currency": "USD", "unit": "item", "amount": text, "total": text, "status": "estimated",
+        # One figure for the whole request, however many items it makes.
+        return {"currency": "USD", "unit": "run", "amount": text, "total": text, "status": "estimated",
                 "basis": "; ".join(dict.fromkeys(notes))}
     if kind == "not_supported":
         return NOT_SUPPORTED

@@ -15,7 +15,8 @@ from dataclasses import replace
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
+from urllib.request import url2pathname
 
 from app.core.generation_confirmations import Confirmations
 from app.core.generation_resolver import Candidate, DO_NOT_RETRY, INCLUDED_PRICE, RunContext, UNKNOWN_PRICE, price_total
@@ -64,6 +65,38 @@ def _chat_media(value, key=""):
     if value.lower().startswith("file:") or not chat_mode_read_permitted("Read", {"file_path": value}):
         raise ValueError("Chat generation may read local media only from chat uploads.")
     return str((settings.effective_workspace_dir / value.strip()).resolve())
+
+
+_BASE64 = re.compile(r"[A-Za-z0-9+/\s]{200,}={0,2}\s*")
+
+
+def _missing_files(value, folder, key=""):
+    """``(field, value)`` of each local file of a request that cannot be read:
+    the check sendLocalFiles in tools/providers/fal-generic.ts makes when the
+    run starts, made here before anything is priced or approved."""
+    if isinstance(value, dict):
+        return [m for name, item in value.items() for m in _missing_files(item, folder, name)]
+    if isinstance(value, list):
+        return [m for item in value for m in _missing_files(item, folder, key)]
+    from app.services.fal_schema import names_local_file
+    if not isinstance(value, str) or not names_local_file(key, value):
+        return []
+    try:
+        path = value
+        if value.lower().startswith("file:"):
+            url = urlsplit(value)
+            if url.netloc not in ("", "localhost"):
+                raise ValueError("a file on another host")
+            path = url2pathname(url.path)
+        if not (path := Path(folder or "", path)).is_absolute():
+            return []  # a price asked outside a chat: the folder is not known yet
+        if not path.is_file():
+            raise FileNotFoundError(path)
+        with path.open("rb"):
+            return []
+    except (OSError, ValueError):
+        # Some fields also take raw base64, which is not a path.
+        return [] if _BASE64.fullmatch(value) else [(key, value)]
 
 
 class Sources:
@@ -393,6 +426,10 @@ class Sources:
             values = schema.validate_options(options, prompt)
             if self.context.chat_mode:
                 values = _chat_media(values)
+            if missing := await run_sync(_missing_files, values, getattr(self.node, "cwd", None)):
+                # A chat gets the field only: the value is this worker's own path by now.
+                named = "; ".join(field if self.context.chat_mode else f"{field}: {value[:300]}" for field, value in missing)
+                raise ValueError(f"Local file not found ({named}). Nothing was submitted.")
             values.pop(schema.primary_text_field, None)
             # Prepared prices admit runs (cap, confirmation, the peer's
             # price-equality check), so they come from fal's current rate.
@@ -490,7 +527,7 @@ class Sources:
         urls = []
         for item in output.get("outputs") or [output]:
             # ``url`` is this worker's own by-path route where the file was saved.
-            shown = {name: item[name] for name in ("key", "note") if item.get(name)}
+            shown = {name: item[name] for name in ("key", "note", "mime_type", "filename") if item.get(name)}
             path, url = Path(item["file_path"]) if item.get("file_path") else None, None
             if path is not None:
                 try:

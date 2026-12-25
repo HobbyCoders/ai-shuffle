@@ -5,6 +5,7 @@ Contains functions for processing and truncating SDK event payloads
 before sending them to the frontend via WebSocket.
 """
 
+import json
 import logging
 from typing import Any, Optional
 
@@ -27,9 +28,44 @@ MAX_DISPLAY_OUTPUT_SIZE = settings.max_display_output_chars
 # app/mcp/ai_tools_sdk.py); this cap matches the event log's 64 KiB.
 CARD_RESULT_TOOLS = frozenset({
     *MEDIA_TOOLS,
+    "runFalModel",
     "GenerateNativeImage", "GenerateNativeVideo",  # guarded native aliases, registered bare
 })
 CARD_RESULT_DISPLAY_SIZE = 65_536
+
+
+def bound_card_result(text: str) -> str:
+    """A generation result as the chat gets it. The chat reads the generated
+    files from this JSON, so it stays JSON and keeps them: a reply's own
+    ``data`` is shortened to the size any other tool shows, and what else is
+    dropped from an oversized result is the request it repeats, then the last
+    of a very long list of files."""
+    if len(text) <= MAX_DISPLAY_OUTPUT_SIZE:
+        return text
+    if not text.startswith("{") and (start := text.find("{")) > 0 and (end := text.rfind("}") + 1) > start:
+        # The JSON inside the fence that marks outside content for the model.
+        return text[:start] + bound_card_result(text[start:end]) + text[end:]
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return text[:safe_end(text, CARD_RESULT_DISPLAY_SIZE)]
+    run = value.get("result") if isinstance(value, dict) else None
+    run = run if isinstance(run, dict) else value
+    if not isinstance(run, dict):
+        return text[:safe_end(text, CARD_RESULT_DISPLAY_SIZE)]
+    if "data" in run:
+        data = run["data"] if isinstance(run["data"], str) else json.dumps(run["data"], ensure_ascii=False)
+        if len(data) > MAX_DISPLAY_OUTPUT_SIZE:
+            run |= {"data": data[:safe_end(data, MAX_DISPLAY_OUTPUT_SIZE)], "data_truncated": True}
+            text = json.dumps(value, ensure_ascii=False)
+    if len(text) > CARD_RESULT_DISPLAY_SIZE and isinstance(value.get("choice"), dict):
+        value["choice"].pop("options", None)
+        text = json.dumps(value, ensure_ascii=False)
+    for name in ("files", "outputs"):
+        while len(text) > CARD_RESULT_DISPLAY_SIZE and isinstance(run.get(name), list) and len(run[name]) > 1:
+            run[name] = run[name][:len(run[name]) * 3 // 4]
+            text = json.dumps(value, ensure_ascii=False)
+    return text[:safe_end(text, CARD_RESULT_DISPLAY_SIZE)]
 
 
 def is_card_result_tool(tool_name: Optional[str]) -> bool:
@@ -153,15 +189,13 @@ def truncate_large_payload(
         content: The raw content from a ToolResultBlock
         max_size: Maximum allowed size in characters
         tool_name: The tool that produced it. A generation tool whose result
-            the chat draws as a card keeps up to CARD_RESULT_DISPLAY_SIZE.
+            the chat draws as a card keeps its files (``bound_card_result``).
 
     Returns:
         Truncated string with informative message if content was too large
     """
     if content is None:
         return ""
-    display_size = CARD_RESULT_DISPLAY_SIZE if is_card_result_tool(tool_name) else MAX_DISPLAY_OUTPUT_SIZE
-
     # Handle content block lists: [{"type": "text", "text": "..."}, {"type": "image", ...}]
     # Supports both dict-based (MCP) and Pydantic model-based (SDK) content blocks.
     # Extract text content so downstream consumers get usable strings instead of Python repr
@@ -191,8 +225,10 @@ def truncate_large_payload(
 
     # Convert to string for size checking
     content_str = str(content) if not isinstance(content, str) else content
+    if is_card_result_tool(tool_name):
+        return bound_card_result(content_str)
     content_len = len(content_str)
-    display_size = safe_end(content_str, display_size)
+    display_size = safe_end(content_str, MAX_DISPLAY_OUTPUT_SIZE)
 
     # If it's small enough, return as-is (truncated for display)
     if content_len <= max_size:

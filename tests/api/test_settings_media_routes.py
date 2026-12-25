@@ -280,6 +280,23 @@ def test_catalog_schema_found_and_missing(c, monkeypatch):
     assert c.get("/api/v1/catalog/schema").status_code == 422
 
 
+def test_the_rows_on_screen_get_their_prices_first_and_only_for_the_owner(c, api_user, catalog, monkeypatch):
+    set_encrypted_api_key("fal_api_key", FAL_KEY)
+    url, body = "/api/v1/catalog/prices", {"endpoint_ids": ["fal-ai/kling/video", "fal-ai/none"]}
+    first = []
+    monkeypatch.setattr(catalog.service, "price_soon", lambda ids, key: first.append((ids, key)))
+    row = {"price": None, "unavailable": None}
+    assert c.post(url, json=body).json() == {
+        "models": {"fal-ai/kling/video": row}, "reading": False, "missing": 3}
+    assert first == [(body["endpoint_ids"], FAL_KEY)]
+    catalog.service.get("fal-ai/kling/video").price = price = {"status": "estimated", "total": "0.5"}
+    shown = c.post(url, json=body).json()
+    assert shown["models"]["fal-ai/kling/video"]["price"] == price and shown["missing"] == 2
+    assert c.post(url, json={"endpoint_ids": ["x"] * 501}).status_code == 422
+    c.app.dependency_overrides.clear()  # from here on the request's own key decides
+    assert c.post(url, json=body, headers=api_user).json() == {"models": {}, "reading": False, "missing": 0}
+
+
 def test_catalog_is_open_to_api_users_but_not_anonymous(client, api_user, catalog):
     assert client.get("/api/v1/catalog/categories", headers=api_user).status_code == 200
     assert client.get("/api/v1/catalog/categories").status_code in (401, 403)

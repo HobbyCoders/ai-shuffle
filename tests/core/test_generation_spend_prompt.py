@@ -48,6 +48,13 @@ async def test_approval_on_the_prompt_lets_it_run():
     assert request["tool_input"]["prompt"] == "a tree"
 
 
+async def test_the_price_is_the_whole_runs_and_reads_as_money(monkeypatch):
+    for total, shown in (("0.6", "$0.60 in total"), ("2", "$2.00 in total"), ("0.0125", "$0.0125 in total")):
+        monkeypatch.setattr(CANDIDATE, "price", {"currency": "USD", "total": total})
+        _, request = await _ask(PermissionResultAllow())
+        assert f"Spend about {shown}" in request["title"]
+
+
 async def test_decline_returns_why():
     outcome, _ = await _ask(PermissionResultDeny(message="No thanks"))
     assert outcome == "No thanks"

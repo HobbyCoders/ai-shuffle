@@ -9,6 +9,7 @@ import re
 import secrets
 import time
 import uuid
+from decimal import Decimal
 
 from app.db.async_database import run_sync
 from app.db.base import get_db
@@ -99,9 +100,11 @@ async def ask_on_prompt(session_id, profile_id, kind, candidate, prompt):
     price = candidate.price or {}
     tool_input = spend_request(kind, candidate, prompt)
     amount = tool_input["price"]
+    if amount.replace(".", "", 1).isdigit():
+        amount = f"{Decimal(amount):.{max(2, len(amount.partition('.')[2]))}f}"  # $0.60, not $0.6
     cost = f"${amount}" if price.get("currency") == "USD" else f"{amount} {price.get('currency') or ''}".strip()
     question = (unpriced_question(kind, candidate) if tool_input["price"] == "not bounded"
-                else f"Spend about {cost} to generate this {kind} with {candidate.model}?")
+                else f"Spend about {cost} in total to generate this {kind} with {candidate.model}?")
     decision = await provider_agent_approvals.route_permission({
         "request_id": f"generation-{uuid.uuid4()}",
         "session_id": session_id,

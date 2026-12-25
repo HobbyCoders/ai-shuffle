@@ -182,6 +182,8 @@ async def prepare(candidate, options, prompt, context):
     await _require_fal_estimates(candidate)
     response = await request(candidate.worker, "prepare", kind=candidate.kind, source=candidate.account,
                              model=candidate.model, options=options, prompt=prompt, session_id=context.session_id, chat_mode=context.chat_mode)
+    if isinstance(response.get("invalid"), str):
+        raise ValueError(response["invalid"][:1000])
     prepared = Candidate.from_wire(response.get("candidate"))
     if any(getattr(prepared, key) != getattr(candidate, key) for key in ("worker", "account", "source", "kind", "model")):
         raise ValueError("The account-holding worker changed the selected source.")
@@ -320,7 +322,13 @@ async def handle(body, from_device):
     if (not isinstance(options, dict) or not isinstance(prompt, str) or len(prompt) > 32000
             or not prompt.strip() and candidate.source != "fal"):
         raise ValueError("Invalid generation prompt or options.")
-    candidate = await backend.prepare(candidate, options, prompt)
+    try:
+        candidate = await backend.prepare(candidate, options, prompt)
+    except ValueError as exc:
+        if operation != "prepare":
+            raise
+        # What is wrong with the request (a missing file, an option), for its caller.
+        return {"version": WIRE_VERSION, "invalid": str(exc)}
     if operation == "prepare":
         return {"version": WIRE_VERSION, "candidate": asdict(candidate)}
     if price_total(candidate.price) is None or not same_price(candidate.price, body.get("price")):

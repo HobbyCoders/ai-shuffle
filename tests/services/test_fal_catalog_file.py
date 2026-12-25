@@ -142,7 +142,8 @@ async def test_the_first_build_waits_for_the_listing_only_then_reads_each_model_
     assert fal.asked("details") == sorted([DEAD, IMAGE, VIDEO])
     # The model with no published inputs is set aside before rates are read:
     # one unknown endpoint would answer 404 for the whole batch.
-    assert fal.asked("rates") == sorted([IMAGE, VIDEO])
+    # And only what fal cannot estimate needs its rate.
+    assert fal.asked("rates") == [IMAGE]
     video, image, dead = (catalog.get(e) for e in (VIDEO, IMAGE, DEAD))
     assert video.price["total"] == "0.84" and catalog.supports_estimate(VIDEO)  # not the 0.06 base rate
     assert image.price["total"] == "0.05" and catalog.supports_estimate(IMAGE) is False
@@ -219,22 +220,22 @@ async def test_reading_resumes_where_it_stopped(fal, catalog, monkeypatch):
     fal.fail.clear()
     restart(catalog)
     await built(catalog)
-    assert fal.asked("listing") == fal.asked("details") == [] and fal.asked("rates") == [IMAGE, VIDEO]
+    assert fal.asked("listing") == fal.asked("details") == [] and fal.asked("rates") == [IMAGE]
     assert catalog.get(IMAGE).price["total"] == "0.05"
 
 
-async def test_a_rate_limit_is_waited_out_as_long_as_fal_says(fal, catalog, monkeypatch):
-    pauses, sleep = [], asyncio.sleep
-
-    async def record(seconds, *a):
-        pauses.append(seconds)
-        if seconds == 41:
-            fal.fail.clear()
-        await sleep(0)
-    monkeypatch.setattr(fal_catalog.asyncio, "sleep", record)
-    fal.fail["details"] = httpx.Response(429, headers={"Retry-After": "41"})
-    await built(catalog)
-    assert 41 in pauses and catalog.get(VIDEO).price["total"] == "0.84"
+async def test_a_rate_limit_is_waited_out_as_long_as_fal_says(fal, catalog):
+    fal.fail["details"] = httpx.Response(429, headers={"Retry-After": "1"})
+    await catalog.ensure()
+    while not fal.asked("details"):
+        await asyncio.sleep(0)
+    fal.fail.clear()
+    asked, started = len(fal.calls), time.monotonic()
+    while len(fal.calls) == asked:
+        await asyncio.sleep(0.01)
+    assert time.monotonic() - started > 0.9
+    await settle(catalog)
+    assert catalog.get(VIDEO).price["total"] == "0.84"
 
 
 @pytest.mark.parametrize("content", [b"", b"{not json", b'{"version": 1}', b'{"version": 99, "models": []}', b'[]', b"\xff\xfe"])
@@ -258,30 +259,75 @@ async def test_another_key_never_sees_or_keeps_the_first_ones_prices(fal, catalo
     assert fal.asked("details") == [] and catalog.get(IMAGE).price["total"] == "0.02"
 
 
-@pytest.mark.parametrize("step", ["rates", "estimate", "typical"])
-async def test_an_answer_for_the_old_key_is_not_kept_for_the_new_one(fal, catalog, monkeypatch, step):
+@pytest.mark.parametrize("step,read", [("rates", "_read_rates"), ("estimate", "_read_prices"), ("typical", "_read_typical")])
+async def test_an_answer_for_the_old_key_is_not_kept_for_the_new_one(fal, catalog, monkeypatch, step, read):
     from app.core import fal_credential
 
-    fal.rates[IMAGE], fal.estimates[VIDEO] = ("0.0008", "compute seconds"), "0.84"
+    fal.rates[IMAGE] = ("0.0008", "compute seconds")
+    await built(catalog)
+    # A page's own read, which goes on when the background one is stopped.
+    monkeypatch.setattr(catalog, "_fill", lambda key: None)
+    fal.calls.clear()
     fal.hold[step] = asyncio.Event()
-    await catalog.ensure()
+    waiting = asyncio.create_task(getattr(catalog, read)([catalog.get(VIDEO), catalog.get(IMAGE)], KEY))
     while not fal.asked(step):
         await asyncio.sleep(0)
-    held, old_fill = fal.hold.pop(step), catalog._fill_task
     # The owner's key changes while fal is still answering for the first one.
     monkeypatch.setattr(fal_credential, "api_key", lambda *a: "other-key")
     await catalog.ensure()
-    held.set()
-    await asyncio.wait_for(old_fill, 5)
+    fal.hold.pop(step).set()
+    await waiting
     video, image = catalog.get(VIDEO), catalog.get(IMAGE)
     assert catalog.knows("other-key")
     assert (video.rate, video.price, image.rate, image.price, image.typical) == (None,) * 5
     await catalog.stop()
-    # Nor after a restart: the new key's own answers are what the file holds.
+
+async def test_a_new_key_stops_reading_with_the_old_one_and_starts_at_once(fal, catalog, monkeypatch):
+    from app.core import fal_credential
+
+    monkeypatch.setattr(fal_catalog, "RATE_PAUSE", 60)
+    fal.hold["estimate"] = asyncio.Event()
+    await catalog.ensure()
+    while not fal.asked("estimate"):
+        await asyncio.sleep(0)
+    old = catalog._fill_task
+    monkeypatch.setattr(fal_credential, "api_key", lambda *a: "other-key")
     fal.estimates[VIDEO] = "0.42"
-    restart(catalog)
+    await catalog.ensure()
+    fal.hold.pop("estimate").set()
+    await settle(catalog)
+    assert old.cancelled() and restart(catalog) == 3 and catalog.knows("other-key")
+    assert catalog.get(VIDEO).price["total"] == "0.42" and catalog.get(IMAGE).price["total"] == "0.05"
+
+
+async def test_estimates_come_before_rates_and_the_models_on_screen_before_the_rest(fal, catalog, monkeypatch):
+    text = {"prompt": {"type": "string"}}
+    for i in range(30):
+        name = f"vendor/m{i:02}"
+        fal.models[name] = ["text-to-image", "2026-12-01", openapi(name, text)]
+        (fal.estimates if i % 2 else fal.rates)[name] = "0.5" if i % 2 else ("0.05", "images")
     await built(catalog)
-    assert catalog.get(VIDEO).price["total"] == "0.42" and catalog.get(VIDEO).rate
+    catalog._use_key("other-key")
+    fal.calls.clear()
+    monkeypatch.setattr(fal_catalog, "RATE_PAUSE", 60)
+    monkeypatch.setattr(fal_pricing, "BATCH", 4)
+    shown = ["vendor/m25", "vendor/m26", "vendor/m28", "vendor/m29"]
+    catalog.price_soon(shown, "other-key")
+
+    async def until_priced(names):
+        while not all(catalog.get(n).price for n in names):
+            await asyncio.sleep(0)
+    await asyncio.wait_for(until_priced(shown), 5)
+    # A model fal estimates needs no rate; fal answers few of those questions.
+    steps = [step for step, _ in fal.calls]
+    assert steps.index("estimate") < steps.index("rates") and not set(fal.asked("rates")) & set(fal.estimates)
+    assert set(fal.calls[steps.index("rates")][1]) >= {"vendor/m26", "vendor/m28"}
+    assert catalog.progress("other-key") == {"reading": True, "missing": 16 - 4}
+    # A page opened while the background waits out a limit does not wait with it.
+    catalog.get("vendor/m03").price, catalog.get("vendor/m03").price_at = None, 0
+    catalog.price_soon(["vendor/m03"], "other-key")
+    await asyncio.wait_for(until_priced(["vendor/m03"]), 5)
+    await catalog.stop()
 
 
 async def test_an_answer_about_a_model_that_changed_meanwhile_is_not_kept(fal, catalog):

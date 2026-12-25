@@ -290,6 +290,7 @@ class FalCatalogService:
         # does to a model's row must not bring its base rate back as a price.
         self._estimated: set[str] = set()
         self._urgent: dict[str, None] = {}  # models shown now, read first
+        self._wake: Optional[asyncio.Event] = None  # ends the background's pause early
         self._unknown: dict[str, float] = {}
         # What the last successful refresh found.
         self.last_changes: dict[str, int] = {"new": 0, "changed": 0, "removed": 0}
@@ -630,6 +631,9 @@ class FalCatalogService:
         if not api_key or self.knows(api_key):
             return
         self._scope = fal_pricing.FalRates._scope(api_key)
+        if self._fill_task:  # what it reads is no longer shown; the new key starts at once
+            self._fill_task.cancel()
+            self._fill_task, self._retry_at = None, 0
         for model in self._cache:
             for name in ACCOUNT_FIELDS:
                 setattr(model, name, _EMPTY[name])
@@ -650,10 +654,13 @@ class FalCatalogService:
     def supports_estimate(self, endpoint_id: str) -> Optional[bool]:
         """Whether fal estimates this model; None when that is not known (any
         more). Only a "no" is ever forgotten: with a new schema, and with age."""
-        if endpoint_id in self._estimated:
-            return True
         model = self.get(endpoint_id)
-        known = model and model.has_details and time.time() - model.no_estimate_at <= ESTIMATOR_TTL
+        return self._estimable(model) if model else True if endpoint_id in self._estimated else None
+
+    def _estimable(self, model: CatalogModel) -> Optional[bool]:
+        if model.endpoint_id in self._estimated:
+            return True
+        known = model.has_details and time.time() - model.no_estimate_at <= ESTIMATOR_TTL
         return False if known else None
 
     def learn(self, endpoint_id: str, updated_at: Optional[str], supported: bool) -> None:
@@ -697,7 +704,16 @@ class FalCatalogService:
                 self._urgent[endpoint_id] = None
                 if model.price_at and model.price_at < old:
                     model.rate_at = model.price_at = 0
+        if self._urgent and self._wake:
+            self._wake.set()
         self._fill(api_key)
+
+    def progress(self, api_key: Optional[str]) -> dict:
+        """How far reading this key's prices is: whether it is going on now,
+        and how many models have none yet."""
+        missing = sum(not m.price and not m.unavailable for m in self._cache) if self.knows(api_key) else 0
+        return {"reading": bool(missing and (self._refreshing or self._fill_task and not self._fill_task.done())),
+                "missing": missing}
 
     async def price_now(self, models: list[CatalogModel], api_key: Optional[str]) -> None:
         """Price models the background has not reached yet, or could not
@@ -710,8 +726,8 @@ class FalCatalogService:
                 model.price_at = 0
         try:
             for need, read, most in ((self._needs_details, self._read_details, DETAIL_BATCH),
-                                     (self._needs_rate, self._read_rates, fal_pricing.BATCH),
-                                     (self._needs_price, self._read_prices, fal_pricing.ESTIMATE_BATCH)):
+                                     (self._needs_price, self._read_prices, fal_pricing.ESTIMATE_BATCH),
+                                     (self._needs_rate, self._read_rates, fal_pricing.BATCH)):
                 for start in range(0, len(new), most):
                     # Looked up each time: a refresh can replace the rows meanwhile.
                     rows = [m for e in new[start:start + most] if (m := self.get(e)) and need(m)]
@@ -728,18 +744,23 @@ class FalCatalogService:
     def _needs_details(m: CatalogModel) -> bool:
         return not m.has_details or bool(m.unavailable) and m.read_at < time.time() - UNAVAILABLE_TTL
 
-    @staticmethod
-    def _needs_rate(m: CatalogModel) -> bool:
-        return not m.unavailable and not m.rate_at
+    def _needs_rate(self, m: CatalogModel) -> bool:
+        """fal answers few rate questions a minute: only where the rate is the
+        price, or is what the owner approves a run at."""
+        if m.unavailable:
+            return False
+        if self._estimable(m) is False:
+            return not m.price_at or not m.rate_at
+        return not m.rate_at and bool(m.price) and m.price["status"] == "unknown" and not self._price_failed(m)
 
     @staticmethod
     def _price_failed(m: CatalogModel) -> bool:
         return bool(m.price) and m.price.get("reason") == "pricing_request_failed"
 
-    @classmethod
-    def _needs_price(cls, m: CatalogModel) -> bool:
-        return not m.unavailable and bool(m.schema) and (
-            not m.price_at or cls._price_failed(m) and m.price_at < time.time() - FAILED_PRICE_TTL)
+    def _needs_price(self, m: CatalogModel) -> bool:
+        """fal has to be asked for an estimate; one it cannot give comes from the rate."""
+        return not m.unavailable and bool(m.schema) and self._estimable(m) is not False and (
+            not m.price_at or self._price_failed(m) and m.price_at < time.time() - FAILED_PRICE_TTL)
 
     @staticmethod
     def _needs_typical(m: CatalogModel) -> bool:
@@ -756,10 +777,13 @@ class FalCatalogService:
 
     async def _fill_all(self, api_key: str) -> None:
         steps = ((self._needs_details, self._read_details, DETAIL_BATCH, DETAIL_PAUSE),
-                 (self._needs_rate, self._read_rates, fal_pricing.BATCH, RATE_PAUSE),
                  (self._needs_price, self._read_prices, fal_pricing.ESTIMATE_BATCH, ESTIMATE_PAUSE),
+                 (self._needs_rate, self._read_rates, fal_pricing.BATCH, RATE_PAUSE),
                  (self._needs_typical, self._read_typical, 1, TYPICAL_PAUSE))
         failures, sizes, skipped = 0, {}, set()
+        # fal limits each kind of question on its own, so one waits while others go on.
+        ready = dict.fromkeys((step[0] for step in steps), 0.0)
+        wake = self._wake = asyncio.Event()
 
         def left(step) -> list[CatalogModel]:
             """Models this step still has to read, the ones on screen first."""
@@ -774,8 +798,18 @@ class FalCatalogService:
                 if not todo:
                     logger.info("fal.ai catalog details and prices are up to date")
                     return
+                todo = [t for t in todo if t[0] is not steps[-1]] or todo
+                now = time.monotonic()
+                going = [t for t in todo if ready[t[0][0]] <= now]
+                if not going:
+                    wake.clear()
+                    try:
+                        await asyncio.wait_for(wake.wait(), min(ready[t[0][0]] for t in todo) - now)
+                    except asyncio.TimeoutError:
+                        pass
+                    continue
                 (need, read, most, pause), waiting = next(
-                    (t for t in todo if t[0] is not steps[-1] and t[1][0].endpoint_id in self._urgent), todo[0])
+                    (t for t in going if t[1][0].endpoint_id in self._urgent), going[0])
                 batch = waiting[:sizes.get(need, most)]
                 try:
                     await read(batch, api_key)
@@ -787,18 +821,21 @@ class FalCatalogService:
                         self._retry_at = time.monotonic() + RETRY_SECONDS
                         return
                     if e.retry_after:
-                        pause = e.retry_after
+                        ready = dict.fromkeys(ready, time.monotonic() + e.retry_after)
                     elif len(batch) > 1:
                         sizes[need] = len(batch) // 2  # one model may be failing the batch
                     else:
                         skipped.add((need, batch[0].endpoint_id))
                 self._changed()
-                await asyncio.sleep(pause)
+                ready[need] = max(ready[need], time.monotonic() + pause)
+                await asyncio.sleep(0)
         except Exception:  # noqa: BLE001 - a background read; what is known stays served
             logger.exception("fal.ai catalog details stopped")
             self._retry_at = time.monotonic() + RETRY_SECONDS
         finally:
-            self._urgent.clear()
+            if self._fill_task is asyncio.current_task():  # else another key's run took over
+                self._urgent.clear()
+                self._wake = None
 
     async def _read_details(self, batch: list[CatalogModel], api_key: str) -> None:
         entries = {e["endpoint_id"]: e for e in await fal_schema.fetch_entries([m.endpoint_id for m in batch], api_key)}
@@ -813,18 +850,29 @@ class FalCatalogService:
         for question in asked:
             if model := self._answered(question, api_key):
                 model.rate, model.rate_at = rows.get(model.endpoint_id), time.time()
+                if self._estimable(model) is False:
+                    self._price_by_rate(model)
+                elif model.price and model.price["status"] == "unknown" and (rate := fal_pricing.rate_of(model.rate)):
+                    model.price = {**model.price, "rate": rate}
+
+    @staticmethod
+    def _price_by_rate(model: CatalogModel) -> None:
+        """The default-options price of a model fal cannot estimate, once its rate is known."""
+        schema = fal_schema.schema_service.peek(model.endpoint_id)
+        model.price = fal_pricing.price_from_row(model.rate, schema, {}, None) if model.rate_at else None
+        model.price_at = time.time() if model.rate_at else 0
 
     async def _read_prices(self, batch: list[CatalogModel], api_key: str) -> None:
-        """The price of each model at its default options."""
+        """fal's estimate for each model at its default options. One it cannot
+        estimate is left to :meth:`_read_rates`."""
         asked = [self.asked_of(m) for m in batch]
         revisions = {a[0]: a[1] for a in asked}
-        asks, prices, schemas = {}, {}, {}
+        asks, prices = {}, {}
         for model in batch:
-            schema = schemas[model.endpoint_id] = fal_schema.schema_service.peek(model.endpoint_id)
-            if self.supports_estimate(model.endpoint_id) is not False:
-                body, sampled = fal_pricing.estimate_input(schema, schema.sample_options(_media_of(model.category)),
-                                                           SAMPLE_PROMPT)
-                asks[model.endpoint_id] = (model, schema, body, sampled, [], [])
+            schema = fal_schema.schema_service.peek(model.endpoint_id)
+            body, sampled = fal_pricing.estimate_input(schema, schema.sample_options(_media_of(model.category)),
+                                                       SAMPLE_PROMPT)
+            asks[model.endpoint_id] = (model, schema, body, sampled, [], [])
         for final in (False, True):
             if not asks:
                 break
@@ -850,12 +898,11 @@ class FalCatalogService:
             asks = again
         for question in asked:
             if model := self._answered(question, api_key):
-                price = prices.get(model.endpoint_id)
-                if price is None:
-                    if model.endpoint_id in self._estimated:
-                        continue  # estimated for someone else meanwhile: ask, next time round
-                    price = fal_pricing.price_from_row(model.rate, schemas[model.endpoint_id], {}, None)
-                model.price, model.price_at = price, time.time()
+                if price := prices.get(model.endpoint_id):
+                    model.price, model.price_at = price, time.time()
+                elif self._estimable(model) is False:
+                    self._price_by_rate(model)
+                # Else estimated for someone else meanwhile: asked again next time round.
 
     async def _read_typical(self, batch: list[CatalogModel], api_key: str) -> None:
         for question in [self.asked_of(m) for m in batch]:

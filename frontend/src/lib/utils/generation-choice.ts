@@ -350,7 +350,7 @@ export function formatUsd(n: number): string {
 export interface PriceView {
 	/** Big figure: `$0.025`, `Included`, `usually ~$0.003`, `Unknown`. */
 	figure: string;
-	/** Small print: `per image`, `in your plan`, `3 × $0.02`. */
+	/** Small print: `per image`, `for this run`, `in your plan`, `3 × $0.02`. */
 	note: string;
 	/** Can run (a known price); unknown prices are refused by the resolver. */
 	priced: boolean;
@@ -405,14 +405,16 @@ export function priceView(price: GenerationPrice | null | undefined, kind?: Gene
 		};
 	}
 	const count = amount > 0 ? Math.round(total / amount) : 1;
-	const note = count > 1 ? `${count} × ${formatUsd(amount)}` : `per ${noun}${price.status === 'estimated' ? ', estimated' : ''}`;
+	// fal's own estimate is for everything the request makes, not for each item.
+	const each = price.unit === 'run' ? 'for this run' : `per ${noun}`;
+	const note = count > 1 ? `${count} × ${formatUsd(amount)}` : `${each}${price.status === 'estimated' ? ', estimated' : ''}`;
 	return {
 		figure: formatUsd(total),
 		note,
 		priced: true,
 		asksFirst: Math.max(total, amount) > CONFIRM_ABOVE_USD,
 		total,
-		...(price.basis ? { detail: `Estimate assumes ${price.basis}.` } : {})
+		...(price.basis ? { detail: `Based on ${price.basis}.` } : {})
 	};
 }
 

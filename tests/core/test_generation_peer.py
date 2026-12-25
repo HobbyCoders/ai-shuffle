@@ -281,3 +281,21 @@ async def test_a_worker_that_prices_fal_by_its_base_rate_runs_no_fal_model(netwo
     row["capabilities"]["fal_estimates"] = 1
     assert (await peer.prepare(GROK_VIDEO, {}, "a fox", CONTEXT)).price["total"] == "0.06"
     assert (await peer.execute(GROK_VIDEO, "a fox", CONTEXT))["success"]
+
+
+async def test_what_is_wrong_with_a_request_is_told_by_the_worker_that_would_run_it(network, monkeypatch):
+    from app.network import control
+    from app.services import generation_sources
+
+    monkeypatch.setattr(generation_sources.Sources, "local_catalog", AsyncMock(return_value=[ENTRY]))
+    monkeypatch.setattr(generation_sources.Sources, "prepare", AsyncMock(
+        side_effect=ValueError("Local file not found (image_url: a.png). Nothing was submitted.")))
+
+    async def call(worker, action, body, **kw):
+        try:
+            return await peer.handle(body, "origin-worker")
+        except ValueError:  # the network link does not carry a worker's own exception text
+            raise RuntimeError("The other worker failed.") from None
+    monkeypatch.setattr(control, "call", call)
+    with pytest.raises(ValueError, match="Local file not found"):
+        await peer.prepare(ENTRY, {"image_url": "a.png"}, "tree", CONTEXT)

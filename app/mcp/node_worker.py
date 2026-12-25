@@ -45,6 +45,11 @@ class NodeWorker:
         self._stderr_task: Optional[asyncio.Task] = None
         self._started = False
 
+    @property
+    def cwd(self) -> Optional[str]:
+        """The folder a tool call's relative paths are read from."""
+        return self._cwd
+
     async def _start(self) -> None:
         """Start the worker subprocess and wait for ready signal."""
         from fluid.tools.child_env import child_env_with_overlay

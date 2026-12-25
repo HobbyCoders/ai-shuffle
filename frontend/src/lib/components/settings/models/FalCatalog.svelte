@@ -17,6 +17,7 @@
 	import { GENERATION_TOOL_KIND, toolMeta } from './media-tools.svelte';
 	import { KIND_LABEL, priceView } from '$lib/utils/generation-choice';
 	import { getModelsState } from './tasks.svelte';
+	import { onMount, untrack } from 'svelte';
 
 	const NO_TOOL = 'No tool uses this model';
 	const PAGE = 60;
@@ -49,6 +50,11 @@
 		return catalogStore.error;
 	});
 
+	const pricing = $derived.by(() => {
+		void tools.catalogVersion;
+		return catalogStore.pricing;
+	});
+
 	const q = $derived(query.trim().toLowerCase());
 	const filtered = $derived.by(() => {
 		let result = all;
@@ -73,13 +79,59 @@
 		shown = PAGE;
 	});
 
+	// The rows on screen get their price first, and again until they have one.
+	const READING_MS = 2500;
+	const RETRY_MS = 30_000;
+	const ASK_AT_ONCE = 500;
+	const asked = new Set<string>();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let asking = false;
+	let left = false;
+
+	async function askPrices() {
+		clearTimeout(timer);
+		if (asking || left || !all.length) return;
+		const ids = page.filter((m) => !asked.has(m.endpoint_id) || (!m.price && !m.unavailable))
+			.map((m) => m.endpoint_id).slice(0, ASK_AT_ONCE);
+		if (!ids.length && !pricing.missing) return;
+		asking = true;
+		let wait = RETRY_MS;
+		try {
+			await catalogStore.readPrices(ids);
+			for (const id of ids) asked.add(id);
+			wait = page.some((m) => !asked.has(m.endpoint_id)) ? 1 // more rows were shown meanwhile
+				: catalogStore.pricing.reading ? READING_MS : catalogStore.pricing.missing ? RETRY_MS : 0;
+		} catch {
+			// The list stays as it is; asked again later.
+		}
+		asking = false;
+		if (wait && !left) timer = setTimeout(askPrices, wait);
+	}
+	const pageIds = $derived(page.map((m) => m.endpoint_id).join(' '));
+	$effect(() => {
+		if (pageIds) untrack(() => void askPrices());
+	});
+	onMount(() => () => {
+		left = true;
+		clearTimeout(timer);
+	});
+
+	const pricingText = $derived(
+		!pricing.missing
+			? page.some((m) => m.price) ? 'Prices are for one run with default options.' : ''
+			: pricing.reading
+				? `Reading prices from fal.ai: ${pricing.missing.toLocaleString()} to go.`
+				: `fal.ai has not given ${pricing.missing.toLocaleString()} prices yet. They are asked for again soon.`
+	);
+
 	function categoryLabel(value: string): string {
 		return CATEGORY_LABELS[value] ?? value;
 	}
 
 	/** Its place on the right: a price, what a run usually costs, or fal's rate. */
 	function rowPrice(model: CatalogModel): string | undefined {
-		if (!model.price || model.unavailable) return undefined;
+		if (model.unavailable) return undefined;
+		if (!model.price) return pricing.reading ? 'Reading price' : undefined;
 		const view = priceView(model.price);
 		return view.figure === 'Unknown' ? (view.rate ?? 'No price') : view.figure;
 	}
@@ -130,6 +182,7 @@
 		{/each}
 	</div>
 	{#if page.length}
+		<p class="pricing" role="status">{pricingText}</p>
 		<div class="st-mopts">
 			{#each page as model (model.endpoint_id)}
 				<ModelOption
@@ -190,6 +243,14 @@
 		border: 1px solid var(--st-border);
 		border-radius: var(--st-radius);
 		overflow: hidden;
+	}
+	.pricing {
+		margin: 0 2px 8px;
+		min-height: 1.5em;
+		font-size: 12.5px;
+		line-height: 1.5;
+		color: var(--st-mfg);
+		font-variant-numeric: tabular-nums;
 	}
 	.empty {
 		margin: 0;

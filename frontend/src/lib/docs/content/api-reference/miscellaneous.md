@@ -1611,6 +1611,10 @@ Returns `models`, `total` (matches) and `catalog_size`. Each model has `endpoint
 
 `tool_type` is the media tool the model can be chosen for: `image_generation`, `image_editing`, `video_generation`, `image_to_video`, `text_to_3d`, `image_to_3d`, `tts`, `stt`, `audio_generation` or `audio_to_audio`. A model whose fal.ai category maps to none of them has `tool_type` `generic`; no media tool setting uses it, so the model browser in settings shows it greyed out with "No tool uses this model". `output_type` is `null` when the category does not say what the model produces.
 
+### POST /api/v1/catalog/prices
+
+The stored prices of the models on screen, at most 500. Body: `{"endpoint_ids": ["fal-ai/flux/dev"]}`. Returns `models` (each ID's `price` and `unavailable`), `reading` (whether prices are still being read from fal.ai) and `missing` (how many models of the whole catalog have no price yet). Those without a price are read before all others, behind this answer, so ask again while `reading` is true. Only the owner gets prices; other API users get an empty `models`.
+
 ### GET /api/v1/catalog/categories
 
 Returns `categories` (each `category`, `count`, `tool_type`, which can be `generic`) and `total_models`.

@@ -8,8 +8,8 @@
  * the distinct neutral state, and (just as importantly) that it stays narrow:
  * any other denial keeps the error rendering.
  */
-import { describe, it, expect, afterEach } from 'vitest';
-import { render, cleanup, screen, fireEvent } from '@testing-library/svelte';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { render, cleanup, screen, fireEvent, waitFor } from '@testing-library/svelte';
 import ToolUseMessage from './ToolUseMessage.svelte';
 import { chatPreferences } from '$lib/stores/chatPreferences.svelte';
 
@@ -224,6 +224,70 @@ describe('ToolUseMessage — generated media results (#784)', () => {
 		expect(link).not.toBeNull();
 		expect(link.getAttribute('href')).toContain('/api/v1/artifacts/m');
 		expect(outside(c)).toBeNull();
+	});
+
+	it('names each file by what it is, the main one first', () => {
+		const c = row('mcp__ai-tools__runFalModel', unified({
+			success: true, output_url: art('m'),
+			outputs: [
+				{ url: art('m'), key: 'model_glb', filename: 'fal-gen-1.glb', mime_type: 'model/gltf-binary' },
+				{ url: art('t'), key: 'textures.0', filename: 'fal-gen-2.zip', mime_type: 'application/zip' },
+				{ url: art('i'), key: 'thumbnail', filename: 'fal-gen-3.png', mime_type: 'image/png' }
+			],
+			files: [{ key: 'debug.log', url: 'https://files.example.com/out.txt' }]
+		}));
+		const links = [...c.querySelectorAll('[data-testid="tool-media-file"]')];
+		expect(links.map((link) => link.textContent?.trim())).toEqual(['Model GLB', 'Textures 1 (ZIP)', 'Debug log (TXT)']);
+		expect(links[0].compareDocumentPosition(outside(c)!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(outside(c)?.querySelector('img')?.getAttribute('alt')).toBe('Thumbnail');
+	});
+
+	it('numbers files that have the same name', () => {
+		const note = 'Not saved.';
+		const outputs = ['a', 'b'].map((id) => ({ url: `https://files.example.com/${id}.png`, mime_type: 'image/png', note }));
+		const c = row('mcp__ai-tools__generateImage', unified({ success: true, output_url: outputs[0].url, outputs }));
+		expect([...c.querySelectorAll('[data-testid="tool-media-file"]')].map((link) => link.textContent?.trim()))
+			.toEqual(['Generated image 1', 'Generated image 2']);
+	});
+
+	it('names a 3D model by its real format, not by a number or the format its key promised', () => {
+		const c = row('mcp__ai-tools__runFalModel', unified({
+			success: true, output_url: art('m'),
+			outputs: [
+				{ url: art('m'), filename: 'fal-gen-1798162947619-61apps.obj', mime_type: 'model/obj' },
+				{ url: art('n'), key: 'low_poly_glb', filename: 'fal-gen-1798162947620-7bcdef.obj', mime_type: 'model/obj' }
+			]
+		}));
+		expect([...c.querySelectorAll('[data-testid="tool-media-file"]')].map((link) => link.textContent?.trim()))
+			.toEqual(['3D model (OBJ)', 'Low poly (OBJ)']);
+	});
+
+	it('shows a file that was not saved as a labelled link with its note, never a broken player', async () => {
+		const probes: HTMLElement[] = [];
+		const create = document.createElement.bind(document);
+		const spy = vi.spyOn(document, 'createElement').mockImplementation(((tag: string, options?: ElementCreationOptions) => {
+			const element = create(tag, options);
+			if (tag === 'img' || tag === 'video') probes.push(element);
+			return element;
+		}) as typeof document.createElement);
+		const note = "This file could not be saved here. This is fal.ai's own link.";
+		const link = 'https://files.example.com/b.png';
+		const result = unified({ success: true, image_url: link, output_url: link, outputs: [{ url: link, note, mime_type: 'image/png' }] });
+		// Shown even where the reply embeds the same, by then dead, link.
+		const c = row('mcp__ai-tools__runFalModel', result, { hiddenMedia: new Set([link]) });
+		expect(c.querySelector('img, video')).toBeNull();
+		expect(c.querySelector('[data-testid="tool-media-file"]')?.textContent).toContain('Generated image');
+		expect(c.querySelector('[data-testid="tool-media-file-note"]')?.textContent).toBe(note);
+		cleanup();
+		// While the link still works, the picture joins it.
+		probes.length = 0;
+		const live = row('mcp__ai-tools__runFalModel', result);
+		await waitFor(() => expect(probes).toHaveLength(1));
+		await fireEvent.load(probes[0]);
+		const picture = live.querySelector('img')!;
+		expect(picture.getAttribute('src')).toBe(link);
+		expect(live.querySelector('[data-testid="tool-media-file"]')!.compareDocumentPosition(picture) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		spy.mockRestore();
 	});
 
 	it('still shows the old top-level shape', () => {

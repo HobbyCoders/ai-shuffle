@@ -430,3 +430,11 @@ def test_every_limit_above_a_run_is_longer_than_the_run():
     assert bounds["runFalModel"] == bounds["generateVideo"] == RUN_TOOL_SECONDS and "searchModels" not in bounds
     assert set(generation_call_timeouts(None).values()) == {None}
     assert _codemode_kernel_config().host_call_timeouts["mcp__ai-tools__runFalModel"] == RUN_TOOL_SECONDS
+
+
+async def test_an_estimate_is_one_figure_for_the_run_and_a_rate_is_per_item(fal):
+    images = ParamField("num_images", type="integer", default=4, minimum=1, maximum=4)
+    estimated = await fal([complete("0.6")], images).fal_price(MODEL, {"num_images": 4}, prompt="x", fresh=True)
+    assert (estimated["unit"], estimated["amount"], estimated["total"]) == ("run", "0.6", "0.6")
+    rated = await fal([NOT_SUPPORTED], images, unit="images", rate=0.15).fal_price(MODEL, {"num_images": 4}, prompt="x", fresh=True)
+    assert (rated["unit"], Decimal(rated["amount"]), Decimal(rated["total"])) == ("item", Decimal("0.15"), Decimal("0.6"))

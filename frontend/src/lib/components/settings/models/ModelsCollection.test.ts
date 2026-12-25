@@ -285,6 +285,29 @@ describe('CatalogDetail, fal.ai models', () => {
 		expect(row('fal-ai/live').getAttribute('aria-disabled')).toBe('true');
 	});
 
+	it('asks for the prices of the rows on screen, says they are being read and fills them in', async () => {
+		let shown = 0;
+		mocks.post.mockImplementation(async (url: string, body: { endpoint_ids: string[] }) => {
+			if (url !== '/catalog/prices') return {};
+			shown += 1;
+			return shown === 1
+				? { models: Object.fromEntries(body.endpoint_ids.map((id) => [id, { price: null, unavailable: null }])), reading: true, missing: 5 }
+				: { models: Object.fromEntries(body.endpoint_ids.map((id) => [id, { price: USD('0.84'), unavailable: null }])), reading: false, missing: 3 };
+		});
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		await openFal();
+		await waitFor(() => expect(screen.getByText('Reading prices from fal.ai: 5 to go.')).toBeTruthy());
+		const page = screen.getByRole('region', { name: 'Details' });
+		expect(page.textContent).toContain('Reading prices');
+		expect(page.textContent).not.toContain('Synced');
+		const row = document.querySelector<HTMLElement>('[data-model-id]')!;
+		expect(mocks.post.mock.calls.find(([url]) => url === '/catalog/prices')![1].endpoint_ids).toContain(row.dataset.modelId);
+		await vi.advanceTimersByTimeAsync(2600);
+		await waitFor(() => expect(document.querySelector('[data-model-id]')!.textContent).toContain('$0.84'));
+		expect(page.textContent).toContain('Some prices missing');
+		vi.useRealTimers();
+	});
+
 	it('refreshes from fal.ai and says how many models were new or changed', async () => {
 		mocks.post.mockResolvedValue({ success: true, models_fetched: 9, categories, changes: { new: 2, changed: 1, removed: 0 } });
 		await openFal();

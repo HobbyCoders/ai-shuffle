@@ -37,7 +37,9 @@ their place. A quantity set to `auto` or left unset is priced at the largest val
 model declares (for example the longest duration), so the estimate never
 under-reserves the daily cap. An estimate built on such an assumption carries
 `price.basis`, for example `length up to 30 s (the model picks it)`. Picking
-the options lowers the quote to what they cost.
+the options lowers the quote to what they cost. fal's estimate is one figure for
+the whole run, so its `price.unit` is `run` and `amount` equals `total`, also for a
+run that makes several files; `item` is the price of each file.
 
 A price that still cannot be computed has `status: "unknown"`, null
 `amount`/`total` (never zero), a machine-readable `price.reason`, a sentence
@@ -55,12 +57,16 @@ fal's models, their inputs, rates and default prices are kept in one file,
 `fal-catalog.json` in the data folder. It is served at once, also after a
 restart. An hour-old list is refreshed behind the reply, and only new or changed
 models are read again. Prices in it are read with the owner's key, shown only to
-the owner and dropped when the key changes, even while fal cannot be reached. A
+the owner and dropped when the key changes, even while fal cannot be reached. Estimates
+are read first, models on screen before all others, and rates only where fal cannot
+estimate or a run is approved by its rate. A
 price fal could not give is asked for again after five minutes. A model missing from the list is
 looked up by its exact ID. Admitting a run (the quote behind the cap, the
 confirmation and a peer's submit check) always asks fal for the current price; if
 that read fails the price is `pricing_request_failed` and nothing is submitted. An
 input fal refuses is reported with the field and the reason before anything is paid.
+A local file named in the input has to exist on the worker that would run the model;
+one that does not is refused before the price is read or you are asked to approve it.
 
 `searchModels` returns compact schemas by default: declared field names, types,
 required flags, enums, defaults and numeric bounds, without descriptions or the
