@@ -614,8 +614,12 @@ def _provider_plan_types() -> Dict[str, Optional[str]]:
     return latest
 
 
-def _providers_payload() -> List[Dict[str, object]]:
-    """Serialized ``model_providers`` rows for the registry payload.
+def listed_provider_rows() -> Tuple[List[Dict[str, Any]], Optional[set]]:
+    """The provider rows ``/models`` lists, and the ids of those that can run now.
+
+    The one selection behind the registry payload and the capability refresh's
+    answer: enabled, of a type this worker supports, the built-in Claude API
+    row included. The ids are ``None`` (unknown) when that read fails.
 
     Lazily imports the db layer (core must not import db at module load —
     that would create a core→db import cycle). Never includes the encrypted
@@ -625,12 +629,10 @@ def _providers_payload() -> List[Dict[str, object]]:
     (early boot) — an empty table is a normal, distinct case that still
     returns ``[]`` from the query itself.
     """
-    from app.core.model_speed import ultrafast_supported_for_row
-
     try:
         from app.db import database
     except ImportError:
-        return []
+        return [], None
     try:
         rows = database.get_enabled_model_providers()
     except Exception as e:
@@ -640,7 +642,7 @@ def _providers_payload() -> List[Dict[str, object]]:
         # (psycopg2 ProgrammingError), and pool exhaustion (PoolError). A normal
         # empty table is not this branch: the query itself returns [].
         logger.warning("Could not load model providers for registry payload: %s", e)
-        return []
+        return [], None
     from app.core.environment import ProviderConfigError
     from app.core.provider.harness_adapter import _provider_row_kind
 
@@ -651,10 +653,6 @@ def _providers_payload() -> List[Dict[str, object]]:
         except ProviderConfigError:
             continue  # A newer peer's row must not hide the supported accounts.
         supported_rows.append(row)
-    rows = supported_rows
-    # Plan strings are only meaningful for subscription rows, and only fetched
-    # when at least one such row exists (an all-API-key install skips the read).
-    plan_types = _provider_plan_types() if any(_is_subscription_row(r) for r in rows) else {}
     # Which rows can run now: the same query the credential gate uses, so the
     # browser's own default pick skips a row needing a re-sign-in or with a
     # rejected key. ``None`` (unknown) when the read fails.
@@ -665,6 +663,17 @@ def _providers_payload() -> List[Dict[str, object]]:
     except Exception as e:
         logger.warning("Could not load usable model providers for registry payload: %s", e)
         usable_ids = None
+    return supported_rows, usable_ids
+
+
+def _providers_payload() -> List[Dict[str, object]]:
+    """Serialized :func:`listed_provider_rows` for the registry payload."""
+    from app.core.model_speed import ultrafast_supported_for_row
+
+    rows, usable_ids = listed_provider_rows()
+    # Plan strings are only meaningful for subscription rows, and only fetched
+    # when at least one such row exists (an all-API-key install skips the read).
+    plan_types = _provider_plan_types() if any(_is_subscription_row(r) for r in rows) else {}
     return [
         {
             "id": row.get("id"),

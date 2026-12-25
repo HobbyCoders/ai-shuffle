@@ -600,6 +600,32 @@ describe('first session-list load status (sidebar empty copy)', () => {
 		expect(store.current.sessionListStatus).toBe('ready');
 		expect(store.current.sessions.length).toBeGreaterThan(0);
 	});
+
+	it('account A, signed out, A again: the first read is never shown or reused', async () => {
+		const store = await freshStore();
+		const lists = mocks.get.getMockImplementation()!;
+		const release: (() => void)[] = [];
+		const signals: AbortSignal[] = [];
+		mocks.get.mockImplementation(async (url: string, options?: { signal?: AbortSignal }) => {
+			if (options?.signal) signals.push(options.signal);
+			await new Promise<void>((done) => release.push(done));
+			return { items: [{ id: 'from-first-sign-in', title: 'Old', is_active: true }], next_cursor: null, next_cursor_id: null, has_more: false, total: 1 };
+		});
+		store.prefetchSessions();
+		await vi.waitFor(() => expect(signals.length).toBeGreaterThan(0));
+		// live-sync resets the list on each identity change: signed out, then A again.
+		store.resetSessionListForAccountChange();
+		expect(signals.every((signal) => signal.aborted)).toBe(true);
+		store.resetSessionListForAccountChange();
+		mocks.get.mockClear();
+		mocks.get.mockImplementation(lists);
+		const boot = store.loadSessions(null);
+		for (const done of release) done();
+		await boot;
+		expect(mocks.get.mock.calls.some(([url]) => String(url).startsWith('/sessions/cursor'))).toBe(true);
+		expect(store.current.sessions.length).toBeGreaterThan(0);
+		expect(store.current.sessions.some((row) => row.id === 'from-first-sign-in')).toBe(false);
+	});
 });
 
 describe('sidebar reads have a deadline; the count never holds up the rows', () => {

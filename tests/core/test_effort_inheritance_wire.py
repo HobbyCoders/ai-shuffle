@@ -55,7 +55,7 @@ def child_runtime(
     monkeypatch.setattr(turn_manager, "wait_session_idle", AsyncMock(return_value=True))
     monkeypatch.setattr(pa, "final_turn_outcome", lambda _: {
         "usage": {}, "error": None, "interrupted": False, "terminal_found": True})
-    monkeypatch.setattr(pa, "final_assistant_text", lambda _: "offline completion")
+    monkeypatch.setattr(pa, "final_report_blocks", lambda _: ["offline completion"])
 
     async def submit(session_id: str, source: str, **kwargs: Any) -> str:
         # Persist the producer's exact overrides, without starting a scheduler
