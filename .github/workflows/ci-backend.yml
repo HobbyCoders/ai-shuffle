@@ -674,7 +674,7 @@ jobs:
             tests/db/test_agent_actions_postgres.py tests/db/test_agent_chat_postgres.py
             tests/db/test_agent_tasks_postgres.py
             tests/db/test_agent_session_search_postgres.py tests/db/test_session_recall_postgres.py
-            tests/db/test_session_search_oracle_postgres.py
+            tests/db/test_session_search_oracle_postgres.py tests/db/test_chat_search_oracle_postgres.py
             tests/db/test_assistant_postgres.py tests/db/test_fluid_replay_postgres.py
             tests/db/test_handoff_import_postgres.py tests/db/test_session_orchestration_postgres.py
             tests/db/test_session_plan_postgres.py tests/db/test_session_question_lock_postgres.py
@@ -684,7 +684,7 @@ jobs:
           slow=(tests/db/test_history_indexing_postgres.py tests/db/test_event_write_lock_timeout_postgres.py
             tests/db/test_handoff_bulk_postgres.py)
           sessions=(tests/db/test_agent_session_search_postgres.py tests/db/test_session_recall_postgres.py
-            tests/db/test_session_search_oracle_postgres.py
+            tests/db/test_session_search_oracle_postgres.py tests/db/test_chat_search_oracle_postgres.py
             tests/db/test_assistant_postgres.py tests/db/test_fluid_replay_postgres.py
             tests/db/test_handoff_import_postgres.py tests/db/test_session_orchestration_postgres.py
             tests/db/test_session_plan_postgres.py tests/db/test_session_question_lock_postgres.py

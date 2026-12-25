@@ -825,6 +825,30 @@ async def search_sessions(
     return results
 
 
+async def _search_while_connected(request: Request, **filters):
+    """One page of the search; None when the client left first (it closed the
+    search or typed on), which also ends the running query."""
+    async def disconnected():
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    stop = database.SearchStop()
+    # Query + enrichment in ONE thread hop (see list_sessions).
+    search = asyncio.create_task(run_sync(
+        fetch_and_enrich_search_results, database.search_sessions_paginated, stop=stop, **filters))
+    gone = asyncio.create_task(disconnected())
+    try:
+        await asyncio.wait({search, gone}, return_when=asyncio.FIRST_COMPLETED)
+        if not search.done() and gone.exception() is None:
+            return None
+        return await search
+    finally:
+        gone.cancel()
+        if not search.done():
+            stop.stop()
+            search.add_done_callback(lambda ended: ended.cancelled() or ended.exception())
+
+
 @router.get("/search/paginated", response_model=PaginatedSessionSearchResults)
 async def search_sessions_paginated(
     request: Request,
@@ -838,7 +862,9 @@ async def search_sessions_paginated(
 ):
     """
     Search sessions by title and message content with pagination metadata.
-    Use this endpoint for infinite scroll search UIs.
+    Use this endpoint for infinite scroll search UIs: load on while has_more
+    is true. The search stops at a full page, so total is exact on the last
+    page; before it, total counts the matches so far and one more.
     """
     api_user = get_api_user_from_request(request)
 
@@ -853,10 +879,8 @@ async def search_sessions_paginated(
     elif admin_only:
         filter_api_user_id = None
 
-    # Query + enrichment in ONE thread hop (see list_sessions).
-    results, total = await run_sync(
-        fetch_and_enrich_search_results,
-        database.search_sessions_paginated,
+    found = await _search_while_connected(
+        request,
         query=q,
         project_id=project_id,
         profile_id=profile_id,
@@ -865,6 +889,9 @@ async def search_sessions_paginated(
         limit=limit,
         offset=offset
     )
+    if found is None:
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    results, total = found
 
     enriched = results
     has_more = offset + len(results) < total

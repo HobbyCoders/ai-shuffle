@@ -863,7 +863,11 @@ async function loadMoreSessionsInternal(): Promise<boolean> {
 	}
 }
 
+let _sessionSearch: AbortController | undefined;
+
 async function searchSessionsInternal(query: string) {
+	// A newer query, or none, stops the older one here and on the server.
+	_sessionSearch?.abort();
 	if (!query.trim()) {
 		_update(s => ({
 			...s,
@@ -877,12 +881,14 @@ async function searchSessionsInternal(query: string) {
 		return;
 	}
 
+	const { signal } = _sessionSearch = new AbortController();
 	_update(s => ({ ...s, searchLoading: true, searchQuery: query }));
 	try {
 		const result = await searchSessionsPaginated(query, {
 			adminOnly: true,
 			limit: SEARCH_PAGE_SIZE,
 			offset: 0,
+			signal,
 		});
 		_update(s => ({
 			...s,
@@ -893,6 +899,7 @@ async function searchSessionsInternal(query: string) {
 			searchLoading: false,
 		}));
 	} catch (e) {
+		if (signal.aborted) return;
 		console.error('Failed to search sessions:', e);
 		_update(s => ({ ...s, searchLoading: false }));
 	}
