@@ -20,6 +20,7 @@
 	import { overlayEntry } from '$lib/navigation/app-history.svelte';
 	import { focusTrap } from './focus-trap';
 	import { portal } from './portal';
+	import { shieldTaps } from './tap-shield';
 	import { canStartSheetDrag, moveSheetDrag, sheetDragDismisses, startSheetDrag, type SheetDrag } from './sheet-drag';
 	import './phone-sheet.css';
 
@@ -73,6 +74,7 @@
 				return;
 			}
 			if (!rendered) return;
+			shieldTaps();
 			entry.dismissed();
 			if (reducedMotion()) rendered = false;
 			else {
@@ -86,7 +88,10 @@
 	});
 	onDestroy(() => {
 		clearTimeout(leaveTimer);
-		if (open) entry.dismissed();
+		if (open) {
+			shieldTaps();
+			entry.dismissed();
+		}
 		entry.release();
 	});
 

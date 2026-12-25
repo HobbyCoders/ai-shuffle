@@ -57,6 +57,7 @@
 	import ModelPickerPanel from '$lib/components/settings/ModelPickerPanel.svelte';
 	import { pickerHoldsFocus } from '$lib/components/settings/model-picker-focus';
 	import { wrapTabWithin } from '$lib/components/ui/focus-trap';
+	import { shieldTaps } from '$lib/components/ui/tap-shield';
 	import { portal } from '$lib/components/ui/portal';
 	import ProviderGlyph from '$lib/components/settings/ProviderGlyph.svelte';
 	import type { PickerGroup } from '$lib/constants/model-picker';
@@ -354,6 +355,7 @@
 	let closingPanel = false;
 
 	function closePanel() {
+		if (open) shieldTaps();
 		closingPanel = true;
 		dismissHostedMenus();
 		requestOpen(false);
