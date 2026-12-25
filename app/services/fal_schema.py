@@ -848,8 +848,10 @@ def _normalize_field(name: str, prop: dict, required: bool, root: dict) -> Param
     )
 
 
-def _pick_primary_text(fields: list[ParamField]) -> Optional[str]:
-    """Choose the field the user's main prompt text should populate."""
+def _pick_primary_text(fields: list[ParamField], unions: set) -> Optional[str]:
+    """Choose the field the user's main prompt text should populate.
+    ``unions``: inputs that also take something other than text (an image size
+    by name or by pixels), so never the prompt."""
     by_name = {f.name: f for f in fields}
     named = [f for n in _PRIMARY_TEXT_FIELDS if (f := by_name.get(n)) and f.type == "string" and not f.is_file]
     if named:
@@ -858,7 +860,7 @@ def _pick_primary_text(fields: list[ParamField]) -> Optional[str]:
         return next((f for f in named if f.required), named[0]).name
     # Otherwise: first required free-text string with no enum/format.
     for f in fields:
-        if f.required and f.type == "string" and not f.enum and not f.is_file:
+        if f.required and f.type == "string" and not f.enum and not f.is_file and f.name not in unions:
             return f.name
     return None
 
@@ -908,7 +910,9 @@ def schema_from_input(endpoint_id: str, input_schema: dict) -> ModelSchema:
     required_names = set(input_schema.get("required", []) or [])
     fields = [_normalize_field(name, prop, name in required_names, input_schema)
               for name, prop in (input_schema.get("properties") or {}).items() if isinstance(prop, dict)]
-    primary = _pick_primary_text(fields)
+    unions = {name for name, prop in (input_schema.get("properties") or {}).items() if isinstance(prop, dict)
+              and sum(v.get("type") != "null" for v in prop.get("anyOf") or prop.get("oneOf") or () if isinstance(v, dict)) > 1}
+    primary = _pick_primary_text(fields, unions)
     for f in fields:
         f.is_primary_text = f.name == primary
     return ModelSchema(endpoint_id=endpoint_id, fields=fields, primary_text_field=primary, input_schema=input_schema)

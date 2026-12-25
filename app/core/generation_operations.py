@@ -12,6 +12,7 @@ are the ones that use them.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 
@@ -23,10 +24,8 @@ class Operation:
     categories: tuple[str, ...]
     tools: tuple[str, ...] = ()
     # fal files reference and extend endpoints under broad categories;
-    # these words in the endpoint ID pick them out ...
+    # these words in the endpoint ID pick them out.
     id_hints: tuple[str, ...] = ()
-    # ... and keep them out of the single-input operation sharing the category.
-    exclude_hints: tuple[str, ...] = ()
     # Subscription accounts generate from a prompt only. A text operation
     # takes every prompt-only (``text-to-*``) category of its kind, as fal
     # adds them (text-to-music, text-to-speech, ...); ``categories`` names
@@ -36,11 +35,10 @@ class Operation:
 
 OPERATIONS: dict[str, Operation] = {op.id: op for op in (
     Operation("text-to-image", "image", "Text to image", ("text-to-image",), ("generateImage",), native=True),
-    Operation("edit-image", "image", "Edit image", ("image-to-image",), ("editImage",), exclude_hints=("reference",)),
+    Operation("edit-image", "image", "Edit image", ("image-to-image",), ("editImage",)),
     Operation("reference-to-image", "image", "Image from references", ("image-to-image",), ("generateWithReference",)),
     Operation("text-to-video", "video", "Text to video", ("text-to-video",), ("generateVideo",), native=True),
-    Operation("image-to-video", "video", "Image to video", ("image-to-video",), ("imageToVideo",),
-              exclude_hints=("reference",)),
+    Operation("image-to-video", "video", "Image to video", ("image-to-video",), ("imageToVideo",)),
     Operation("reference-to-video", "video", "Video from references", ("image-to-video", "video-to-video"),
               id_hints=("reference",)),
     Operation("extend-video", "video", "Extend video", ("video-to-video",), ("extendVideo",), id_hints=("extend",)),
@@ -84,76 +82,119 @@ def fits(op: Operation, category: str | None, endpoint_id: str) -> bool:
     elif category not in op.categories:
         return False
     endpoint = endpoint_id.casefold()
-    if any(hint in endpoint for hint in op.exclude_hints):
-        return False
     return not op.id_hints or any(hint in endpoint for hint in op.id_hints)
 
 
-_MEDIA_NOUN = {"image_url": "an image", "image_urls": "an image", "video_url": "a video", "audio_url": "an audio file"}
+# Where a tool puts its source files: each operation's media, and the fields
+# most fal models read it from, the preferred one first.
+_SOURCES = {
+    "edit-image": ("image", ("image_urls", "image_url")),
+    "reference-to-image": ("image", ("image_urls", "image_url")),
+    "image-to-video": ("image", ("image_url", "image_urls")),
+    "image-to-3d": ("image", ("image_url", "image_urls")),
+    "extend-video": ("video", ("video_url", "video_urls")),
+    "audio-to-audio": ("audio", ("audio_url", "audio_urls")),
+}
+_MEDIA_WORDS = {
+    "image": {"image", "images", "img", "photo", "photos", "picture", "pictures", "frame", "frames"},
+    "video": {"video", "videos"},
+    "audio": {"audio", "audios", "voice", "song", "speech", "sound"},
+}
+# A word in an input's name that says it is for another file than the one to
+# work on, and what to call that file.
+_OTHER_FILE = {
+    **dict.fromkeys(("mask", "masks"), "a mask image"), "depth": "a depth map", "pose": "a pose image",
+    **dict.fromkeys(("end", "last", "tail"), "a last frame"), "middle": "frames in between",
+    "texture": "a texture image", "style": "a style image", "structure": "a structure image", "control": "a control image",
+    **dict.fromkeys(("garment", "clothing", "clothes"), "a garment image"), "background": "a background image", "city": "a background image",
+    **dict.fromkeys(("back", "left", "right", "top", "bottom"), "other views of the object"),
+    "voice": "a voice sample", "map": "a map image", "marked": "a marked image", "dissolve": "a second image",
+}
+_STYLE_ONLY = re.compile(r"\bstyle references?\b", re.I)
+# Which of several plain inputs is the one to start from.
+_FIRST = {"start", "first", "front", "input", "source"}
+_NOUN = {"image": "an image", "video": "a video", "audio": "an audio file"}
 
 
 @dataclass(frozen=True)
 class ToolRequest:
-    """The fal request a media tool really builds for a picked endpoint."""
-    endpoint: str
-    # Input fields the tool fills itself. Its values win over model options
-    # (``applyExtraParams`` in tools/providers/shared/fal-helpers.ts).
-    sends: tuple[str, ...]
-    # The one of ``sends`` that carries the tool's media input.
+    """How a media tool runs a fal model: which inputs it fills itself."""
+    # The input that takes the source file, and whether it is a list of them
+    # (None: a text operation, which has none).
     media: str | None = None
+    many: bool = False
+    # Every input the tool fills, ``media`` included; the prompt aside.
+    sends: tuple[str, ...] = ()
+
+    def files(self, given: list):
+        return given if self.many else given[0]
 
 
-def _image_route(model: str, declared: set[str] | None, *, edit: bool, sources: int = 1) -> ToolRequest | str | None:
-    # tools/providers/image/fal-ai.ts: knownEditRoute + catalogEditRoute +
-    # buildEditInput (editImage), referenceRoute (generateWithReference).
-    # Kontext gets one ``image_url``; with two or more references it is sent
-    # to fal-ai/flux-pro/kontext/multi instead.
-    if "kontext" in model:
-        if sources > 1:
-            return ToolRequest("fal-ai/flux-pro/kontext/multi", ("prompt", "image_urls"), "image_urls")
-        return ToolRequest(model, ("prompt", "image_url"), "image_url")
-    if model in ("fal-ai/nano-banana-2", "fal-ai/nano-banana-2/edit"):
-        return ToolRequest("fal-ai/nano-banana-2/edit", ("prompt", "image_urls"), "image_urls")
-    if "nano-banana" in model:
-        return ToolRequest("fal-ai/nano-banana-pro/edit", ("prompt", "image_urls"), "image_urls")
-    if declared is None:
+def _words(name: str) -> set[str]:
+    return set(name.lower().split("_"))
+
+
+def _property(schema, name: str) -> dict:
+    prop = ((schema.input_schema or {}).get("properties") or {}).get(name)
+    return prop if isinstance(prop, dict) else {}
+
+
+def _file_input(name: str) -> bool:
+    """A field that takes a file (an image, video or audio URL)."""
+    return name.endswith("_url") or name.endswith("_urls")
+
+
+def _media_of(schema, field) -> str | None:
+    """The kind of file ``field`` takes by address, alone or in a list."""
+    from app.services.fal_schema import SAMPLE_MEDIA
+
+    words = _words(field.name)
+    if field.type == "array":
+        # A list of addresses, not of labels, sizes or objects that hold one.
+        if not words & {"urls", "images", "videos", "audios", "photos", "frames"} or not _fits(schema, field.name, [SAMPLE_MEDIA], count=False):
+            return None
+    elif not field.is_file and not _file_input(field.name) or "id" in words:
         return None
-    # editImageFieldFromOpenapi: a declared list field wins over a single one.
-    for field in ("image_urls", "image_url"):
-        if field in declared:
-            if field == "image_url" and sources > 1:
-                return "This model takes one reference image."
-            return ToolRequest(model, ("prompt", field), field)
-    return "This model does not take a source image." if edit else "This model does not take a reference image."
+    return next((media for media, names in _MEDIA_WORDS.items() if words & names), None)
 
 
-def tool_request(op: Operation, model: str, declared: set[str] | None, sources: int = 1) -> ToolRequest | str | None:
-    """The request ``op``'s tool builds for fal ``model`` and that many source
-    files, or why it cannot. With ``declared`` None: None when the route depends
-    on what the model declares.
+def tool_request(op: Operation, schema, sources: int = 1) -> ToolRequest | str:
+    """How ``op``'s tool runs the fal model of ``schema`` with that many source
+    files, or why it cannot tell where they go.
 
-    Mirrors the Node builders exactly, id-based routing included;
-    tools/tests/fixtures/generation-tool-requests.json pins both sides.
-    Text operations run through the resolver: the prompt plus the options.
+    Decided from the declared inputs alone, never from the model's ID: the one
+    input of the source's kind the model requires; else the usual field; else
+    the only one there is; else the one named as the start. An input for
+    another file (a mask, a last frame, a style) is never taken for it. The
+    Node tools put the files where this says and decide nothing
+    (tools/tests/fixtures/generation-tool-requests.json pins both sides).
     """
-    if op.id in ("edit-image", "reference-to-image"):
-        return _image_route(model, declared, edit=op.id == "edit-image", sources=sources)
-    if op.id == "image-to-video":
-        # tools/providers/video/fal-ai.ts imageToVideo: a text-to-video ID is
-        # swapped for its image-to-video twin; the tool fills these fields.
-        endpoint = model if "image-to-video" in model else model.replace("text-to-video", "image-to-video")
-        return ToolRequest(endpoint, ("prompt", "image_url", "aspect_ratio", "duration"), "image_url")
-    if op.id == "extend-video":
-        # tools/providers/video/fal-ai.ts extend (prompt only when given).
-        return ToolRequest(model, ("video_url",), "video_url")
-    if op.id == "audio-to-audio":
-        # tools/audio-generation/audioToAudio.ts -> executeFalModel.
-        return ToolRequest(model, ("audio_url",), "audio_url")
-    if op.id == "image-to-3d":
-        # tools/providers/model3d/fal-ai.ts imageTo3D: text-to-3d IDs swapped.
-        endpoint = model.replace("text-to-3d", "image-to-3d") if "text-to-3d" in model else model
-        return ToolRequest(endpoint, ("image_url",), "image_url")
-    return ToolRequest(model, ())
+    if op.id not in _SOURCES:
+        return ToolRequest()
+    media, usual = _SOURCES[op.id]
+    plain = [f for f in schema.fields if _media_of(schema, f) == media and not _words(f.name) & _OTHER_FILE.keys()
+             and not _STYLE_ONLY.search(f.description)]
+    required = [f for f in plain if f.name in _required(schema)]
+    if sources > 1 and plain and (not any(f.type == "array" for f in plain) or any(f.type != "array" for f in required)):
+        return f"This model takes one source {media}; {sources} were given."
+    choice = [f for f in required or plain if sources == 1 or f.type == "array"]
+    names = {f.name: f for f in choice}
+    found = (next((names[n] for n in usual if n in names), None)
+             or (choice[0] if len(choice) == 1 else None)
+             or (first[0] if len(first := [f for f in choice if _words(f.name) & _FIRST]) == 1 else None))
+    if found is None:
+        return f"This model does not say which of its inputs takes the source {media}." if choice else f"This model takes no source {media}."
+    filled = [n for n in ("aspect_ratio", "duration") if op.id == "image-to-video" and any(f.name == n for f in schema.fields)]
+    return ToolRequest(found.name, found.type == "array", (found.name, *filled))
+
+
+def twin(op: Operation, model: str) -> str | None:
+    """The version of a text model that works on a file, for a tool that was
+    given the text model: used only if fal has it, and shown as the model that runs."""
+    if op.id == "edit-image" or op.id == "reference-to-image":
+        return None if model.endswith("/edit") else f"{model}/edit"
+    text = {"image-to-video": "text-to-video", "image-to-3d": "text-to-3d"}.get(op.id)
+    return model.replace(text, op.id) if text and text in model else None
 
 
 def _required(schema) -> set:
@@ -162,16 +203,14 @@ def _required(schema) -> set:
     return {f.name for f in schema.fields if f.required}
 
 
-def _file_input(name: str) -> bool:
-    """A field that takes a file (an image, video or audio URL)."""
-    return name.endswith("_url") or name.endswith("_urls")
-
-
-def _media_fits(schema, name: str, value) -> bool:
-    """Whether the tool's media value satisfies that field's own declaration."""
-    prop = ((schema.input_schema or {}).get("properties") or {}).get(name)
-    if isinstance(prop, dict):
+def _fits(schema, name: str, value, *, count: bool = True) -> bool:
+    """Whether ``value`` satisfies that input's own declaration (``count``
+    False: whatever number of items a list needs)."""
+    prop = _property(schema, name)
+    if prop:
         from jsonschema import Draft7Validator
+        if not count:
+            prop = {k: v for k, v in prop.items() if k not in ("minItems", "maxItems")}
         try:
             Draft7Validator({"type": "object", "properties": {name: prop},
                              "definitions": schema.input_schema.get("definitions", {}),
@@ -181,6 +220,16 @@ def _media_fits(schema, name: str, value) -> bool:
         return True
     field = next((f for f in schema.fields if f.name == name), None)
     return field is None or (field.type == "array") == isinstance(value, list)
+
+
+def fitted_seconds(schema, name: str, seconds: int):
+    """A length in the form the model declares it (5, "5", "5s"): the next one
+    it offers, or its longest. None when no form fits."""
+    field = next(f for f in schema.fields if f.name == name)
+    offered = sorted((float(m[1]), i) for i, item in enumerate(field.enum or ()) if (m := re.fullmatch(r"(\d+(?:\.\d+)?)s?", str(item))))
+    if offered:
+        return field.enum[next((i for size, i in offered if size >= seconds), offered[-1][1])]
+    return next((value for value in (seconds, str(seconds), f"{seconds}s") if _fits(schema, name, value)), None)
 
 
 def _card_takes(schema, name: str) -> bool:
@@ -193,46 +242,58 @@ def _card_takes(schema, name: str) -> bool:
     return bool(field.enum) or field.type in ("integer", "number", "string")
 
 
-def input_problem(op: Operation, schema, options: dict | None = None, *, on_card: bool = False) -> str | None:
+def _in_words(schema, name: str) -> str:
+    """A missing input for a person, with the name a model needs to fill it."""
+    field = next((f for f in schema.fields if f.name == name), None)
+    kind = _media_of(schema, field) if field else None
+    known = next((text for word, text in _OTHER_FILE.items() if word in _words(name)), None) if kind or _file_input(name) else None
+    noun = known or _NOUN.get(kind)
+    return f"{noun} ({name})" if noun else name
+
+
+def input_problem(op: Operation, schema, options: dict | None = None, *, on_card: bool = False, sources: int = 1) -> str | None:
     """Why a fal model's declared inputs do not fit ``op``'s tool, or None.
     ``on_card``: before a pick, so an input the card asks for is no problem.
 
     ``schema`` is the model's ``ModelSchema``; ``options`` the pick's saved
-    options, if any. The request is the one the Node tool really builds
-    (``tool_request``): the picked endpoint must be the one it calls, its
-    media field must be one the model declares and fits, and every other
-    required field needs the tool, a default or a saved option to fill it. A
-    required file input only ever comes from the tool's own call, never a
-    saved option.
+    options, if any; ``sources`` how many files the call gives. The source
+    needs an input that takes it (``tool_request``), and every other required
+    input needs the tool, a default or a saved option to fill it. A required
+    file only ever comes from the tool's own call, never a saved option.
     """
+    from app.services.fal_schema import SAMPLE_MEDIA
+
     tool = op.tools[0] if op.tools else "this tool"
     names = {f.name: f for f in schema.fields}
-    declared = set(names) | set(((schema.input_schema or {}).get("properties") or {}))
-    route = tool_request(op, schema.endpoint_id, declared)
-    if isinstance(route, str):
-        return f"{route[:-1]}, which {tool} sends."
-    if route.endpoint != schema.endpoint_id:
-        return f"{tool} runs {route.endpoint} for this model, not the model picked."
-    if route.media:
-        if route.media not in declared:
-            other = next((n for n in ("image_urls", "image_url") if n in declared and n != route.media), None)
-            where = f" (it takes {other})" if other else ""
-            noun = _MEDIA_NOUN[route.media].split(" ", 1)[1]
-            return f"{tool} sends its {noun} in {route.media}, which this model does not take{where}."
-        from app.services.fal_schema import SAMPLE_MEDIA as sample
-        if not _media_fits(schema, route.media, [sample] if route.media.endswith("_urls") else sample):
-            return f"This model's {route.media} does not accept the one input {tool} sends."
+    route = tool_request(op, schema, sources)
+    if isinstance(route, str) and "takes no" not in route:
+        return f"{route} {_ELSEWHERE}"
     if op.native and not schema.primary_text_field:
-        return f"This model takes no text, and {tool} always sends the prompt."
+        return f"This model takes no text, and {tool} always sends the prompt. {_ELSEWHERE}"
     saved = {k for k in (options or {}) if not _file_input(k)}
     missing = sorted(name for name in _required(schema)
-                     if name not in route.sends and name != schema.primary_text_field
-                     and (_file_input(name) or (name not in saved
-                                                and (name not in names or names[name].default is None)))
+                     if name not in getattr(route, "sends", ()) and name != schema.primary_text_field
+                     and (_file_input(name) or getattr(names.get(name), "is_file", False)
+                          or (name not in saved and (name not in names or names[name].default is None)))
                      and not (on_card and _card_takes(schema, name)))
     if missing:
-        return f"This model needs {', '.join(missing)}, which {tool} does not send."
+        wanted = list(dict.fromkeys(_in_words(schema, name) for name in missing))
+        listed = " and ".join(filter(None, (", ".join(wanted[:-1]), wanted[-1])))
+        return f"This model {'also ' if getattr(route, 'media', None) else ''}needs {listed}, which {tool} does not send. {_ELSEWHERE}"
+    if isinstance(route, str):
+        return f"{route} {_ELSEWHERE}"
+    if route.media and not _fits(schema, route.media, route.files([SAMPLE_MEDIA] * sources)):
+        prop, media = _property(schema, route.media), _SOURCES[op.id][0]
+        if route.many and sources < (least := prop.get("minItems") or 0):
+            return f"This model needs at least {least} {media}s ({route.media}), and {sources} {'was' if sources == 1 else 'were'} given. {_ELSEWHERE}"
+        if route.many and sources > (most := prop.get("maxItems") or sources):
+            return f"This model takes at most {most} {media}s ({route.media}), and {sources} were given."
+        return f"This model's {route.media} does not take a plain {media}. {_ELSEWHERE}"
     return None
+
+
+# For the person who reads the reason and for the model that acts on it.
+_ELSEWHERE = "Ask for it in a chat to run it with runFalModel."
 
 
 def sample_input(op: Operation, model: str, schema: dict | None) -> dict:
@@ -240,12 +301,9 @@ def sample_input(op: Operation, model: str, schema: dict | None) -> dict:
     pick before there is a call. Empty when the tool sends no file."""
     from app.services.fal_schema import SAMPLE_MEDIA
 
-    names = {f.get("name") for f in (schema or {}).get("fields") or [] if isinstance(f, dict)}
-    route = tool_request(op, model, names)
-    media = getattr(route, "media", None)
-    if not media or media not in names:
-        return {}
-    return {media: [SAMPLE_MEDIA] if media.endswith("_urls") else SAMPLE_MEDIA}
+    parsed = _parsed(schema)
+    route = tool_request(op, parsed) if parsed else None
+    return {route.media: route.files([SAMPLE_MEDIA])} if getattr(route, "media", None) else {}
 
 
 def _parsed(schema: dict | None):
@@ -272,7 +330,7 @@ def card_asks(op: Operation, schema: dict | None) -> list[str]:
     parsed = _parsed(schema)
     if parsed is None or input_problem(op, parsed) is None:
         return []
-    return [name for name in missing_inputs(schema, {}) if name not in getattr(tool_request(op, parsed.endpoint_id, {f.name for f in parsed.fields}), "sends", ())]
+    return [name for name in missing_inputs(schema, {}) if name not in getattr(tool_request(op, parsed), "sends", ())]
 
 
 def missing_inputs(schema: dict | None, options: dict | None) -> list[str]:
