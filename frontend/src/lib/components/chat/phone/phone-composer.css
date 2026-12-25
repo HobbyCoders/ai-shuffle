@@ -50,8 +50,8 @@ html:root .phone-composer .input-area .textarea-wrapper {
 }
 
 /* Attach and dictate: bare quiet icons in a 40px band, nothing behind them. The
-   one filled thing in the row is the action at the far right. Listening,
-   preparing and transcribing keep VoiceRecorder's own pill widths and tints. */
+   one filled thing in the row is the action at the far right. Listening and
+   transcribing keep VoiceRecorder's own fills. */
 html:root .phone-composer .composer-attach,
 html:root .phone-composer .send-cluster .voice-btn {
 	display: grid;
@@ -64,14 +64,14 @@ html:root .phone-composer .send-cluster .voice-btn {
 	-webkit-tap-highlight-color: transparent;
 }
 html:root .phone-composer .composer-attach,
-html:root .phone-composer .send-cluster .voice-btn:not(.expanded):not(.preparing):not(.transcribing) {
+html:root .phone-composer .send-cluster .voice-btn {
 	position: relative;
 	width: 40px;
 	border-radius: var(--composer-btn-radius);
 }
 /* A 44px target round each 40px icon and circle. */
 html:root .phone-composer .composer-attach::after,
-html:root .phone-composer .send-cluster .voice-btn:not(.expanded):not(.preparing):not(.transcribing)::after,
+html:root .phone-composer .send-cluster .voice-btn::after,
 html:root .phone-composer .send-btn::after,
 html:root .phone-composer .send-cluster .call-circle::after,
 html:root .phone-composer .send-cluster .stop-btn::after {

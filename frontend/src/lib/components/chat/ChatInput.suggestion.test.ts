@@ -6,6 +6,7 @@ import { activeSession } from '$lib/stores/active-session';
 import { auth } from '$lib/stores/auth.svelte';
 import { chatPreferences } from '$lib/stores/chatPreferences.svelte';
 import { composerSuggestion } from '$lib/stores/session/composer-suggestion';
+import { globalSttState } from '$lib/services/globalStt';
 import '$lib/test-stubs/composer-dom';
 import '$lib/test-stubs/composer-range';
 
@@ -26,6 +27,10 @@ vi.hoisted(() => {
 	}));
 });
 
+vi.stubGlobal('matchMedia', (query: string) => ({
+	matches: query.includes('fine'), media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}
+}));
+
 let sends: MockInstance;
 let turn = 0;
 
@@ -45,6 +50,7 @@ beforeEach(async () => {
 });
 afterEach(() => {
 	cleanup();
+	globalSttState.update((state) => ({ ...state, source: 'global', isRecording: false, isTranscribing: false }));
 	chatPreferences.updatePreference('suggestNextResponse', false);
 	vi.restoreAllMocks();
 });
@@ -64,5 +70,14 @@ describe('composer reply suggestion presentation', () => {
 		await waitFor(() => expect(editor.textContent).toBe(SUGGESTION));
 		expect(container.querySelector('.inline-suggestion')).toBeNull();
 		expect(sends).not.toHaveBeenCalled();
+	});
+
+	it.each(['isRecording', 'isTranscribing'] as const)('is neither shown nor accepted while dictating (%s)', async (phase) => {
+		const { container, editor } = await renderWithSuggestion();
+		globalSttState.update((state) => ({ ...state, source: 'composer', [phase]: true }));
+		await waitFor(() => expect(container.querySelector('.inline-suggestion')).toBeNull());
+		await fireEvent.keyDown(editor, { key: 'Tab' });
+		await tick();
+		expect(editor.textContent).toBe('');
 	});
 });
