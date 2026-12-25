@@ -5,7 +5,7 @@
 // every page, dialog, menu and panel is a Back step too: Back closes the
 // top-most thing and leaves the app only from the first screen.
 import { fakeAiTag, runJourney } from './runner.mjs';
-import { SEEDED, chatState, countUserRows, expect, gotoApp, isPhone, openNewChat, openRailPlace, sidebarRow, typeAndSend, uniq, waitChat, waitTurnSettled } from './lib/app.mjs';
+import { SEEDED, chatState, countUserRows, expect, gotoApp, isPhone, openNewChat, openRailPlace, settleServiceWorker, sidebarRow, typeAndSend, uniq, waitChat, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const mobileShell = process.argv.includes('--mobile-shell');
@@ -140,7 +140,7 @@ async function backToChat(page, origin, log, what, chat) {
 
 /** Open one thing over a page of the phone app; Back must close it alone, and the next Back leave the page. */
 const overPage = (label, what, trigger, layer) => ({
-	name: `phone-${what.replaceAll(' ', '-')}-back-keeps-the-page`,
+	name: `phone-${what.replace(/^the /, '').replaceAll(' ', '-').toLowerCase()}-back-keeps-the-page`,
 	viewports: ['phone'],
 	throttles: ['fast'],
 	async setup({ page, status }) {
@@ -149,8 +149,9 @@ const overPage = (label, what, trigger, layer) => ({
 	async act({ page, mark, log }) {
 		const origin = new URL(page.url()).origin;
 		const chat = await pick(page, SEEDED.no_project);
-		await mark(`open ${label}, then ${what}`);
+		await mark(`open ${label}`);
 		await openPhonePage(page, label);
+		await mark(`open ${what}`);
 		await visible(page.getByRole('button', { name: trigger })).click();
 		await visible(layer(page)).waitFor({ timeout: 10_000 });
 		await page.waitForTimeout(500);
@@ -163,6 +164,9 @@ const overPage = (label, what, trigger, layer) => ({
 		await backToChat(page, origin, log, label, chat);
 	}
 });
+
+/** The Pull requests page asks for the inbox, which needs a sign-in the dev instance does not have. */
+const NO_GITHUB = { kind: 'failed_requests', status: 401, url: /\/github\/inbox(\?|$)/, reason: 'the dev instance has no GitHub sign-in' };
 
 /** Phone app only. */
 const phoneCases = !mobileShell ? [] : [{
@@ -177,8 +181,9 @@ const phoneCases = !mobileShell ? [] : [{
 		const origin = new URL(page.url()).origin;
 		const start = (await chatState(page)).session;
 		for (const label of PHONE_PAGES) {
-			await mark(`open ${label}, then Back`);
+			await mark(`open ${label}`);
 			await openPhonePage(page, label);
+			await mark(`Back from ${label}`);
 			await backToChat(page, origin, log, label, start);
 		}
 	}
@@ -188,24 +193,34 @@ const phoneCases = !mobileShell ? [] : [{
 	throttles: ['fast'],
 	async setup({ page, status }) {
 		await load(page, status);
+		// The case reloads on purpose: start from a settled service worker.
+		await settleServiceWorker(page, status);
 	},
 	async act({ page, mark, log }) {
 		const origin = new URL(page.url()).origin;
 		const chatA = await pick(page, SEEDED.no_project);
 		const chatB = await pick(page, SEEDED.worktree);
-		await mark('over chat B open Agents, Projects, then Files');
-		for (const label of ['Agents', 'Projects', 'Files']) await openPhonePage(page, label);
+		for (const label of ['Agents', 'Projects', 'Files']) {
+			await mark(`open ${label}`);
+			await openPhonePage(page, label);
+		}
 		for (const [left, shown] of [['Files', 'Projects'], ['Projects', 'Agents']]) {
 			await mark(`Back from ${left} shows ${shown}`);
 			await back(page, origin, log, left);
 			const now = await phonePage(page);
 			expect(now === shown, `Back from ${left} shows ${shown} (got ${now ?? 'a chat'})`);
 		}
-		await mark('reload Agents: Back still returns to chat B, then chat A');
-		await page.reload();
+		await mark('reload Agents');
+		// The new document's first paint ends the reload's step (as in settings-address).
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+		await mark('the reloaded app shows Agents again');
 		await page.locator('.topbar-mobile').waitFor({ timeout: 90_000 });
 		await page.waitForTimeout(2500);
+		expect((await phonePage(page)) === 'Agents', 'the reload shows Agents again');
+		await mark('Back from Agents');
 		await backToChat(page, origin, log, 'Agents, reloaded', chatB);
+		await mark('Back from chat B');
 		await backToChat(page, origin, log, 'chat B', chatA);
 	}
 },
@@ -253,9 +268,10 @@ const phoneCases = !mobileShell ? [] : [{
 		await sheet.getByRole('button', { name: 'Rename chat', exact: true }).click();
 		await field.waitFor({ timeout: 5000 });
 		await page.waitForTimeout(400);
-		await mark('Back leaves the field, then the sheet');
+		await mark('Back leaves the field');
 		await back(page, origin, log, 'the rename field');
 		expect(!(await field.isVisible()) && (await sheet.isVisible()), 'Back leaves the rename field and keeps the sheet');
+		await mark('the next Back closes the sheet');
 		await back(page, origin, log, 'the title sheet');
 		expect(!(await sheet.isVisible()), 'the next Back closes the sheet');
 		expect((await chatState(page)).session === chat, 'and keeps the chat open');
@@ -276,11 +292,13 @@ const phoneCases = !mobileShell ? [] : [{
 	async act({ page, mark, log, state }) {
 		const origin = new URL(page.url()).origin;
 		const chatB = (await chatState(page)).session;
-		await mark('open chat A, then chat B, and fork B');
+		await mark('open chat A');
 		const chatA = await pick(page, SEEDED.no_project);
+		await mark('open chat B again');
 		await (await openDrawer(page)).getByRole('group').filter({ hasText: state.words }).first().getByRole('button').first().click();
 		await waitChat(page, { session: chatB, loading: 'false' }, { timeout: 30_000 });
 		await page.waitForTimeout(600);
+		await mark('fork chat B');
 		await page.getByRole('button', { name: /^Chat actions: / }).click();
 		await visible(page.getByRole('button', { name: 'Fork chat', exact: true })).click();
 		await page.waitForFunction((b) => {
@@ -288,13 +306,14 @@ const phoneCases = !mobileShell ? [] : [{
 			return now?.startsWith('s:') && now !== b;
 		}, chatB, { timeout: 30_000 });
 		await page.waitForTimeout(800);
-		await mark('Back returns to chat B, then to chat A');
+		await mark('Back returns to chat B');
 		await backToChat(page, origin, log, 'the fork', chatB);
+		await mark('the next Back returns to chat A');
 		await backToChat(page, origin, log, 'chat B', chatA);
 	}
 }];
 
-await runJourney({ name: 'back-navigation', allow: DEV_INSTANCE_NOISE, cases: [...webCases, {
+await runJourney({ name: 'back-navigation', allow: [...DEV_INSTANCE_NOISE, NO_GITHUB], cases: [...webCases, {
 	name: 'drawer-back-keeps-the-chat',
 	viewports: ['phone'],
 	throttles: ['fast'],
