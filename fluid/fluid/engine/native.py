@@ -2493,9 +2493,9 @@ class NativeLoop(BackgroundLifecycleMixin):
     ) -> SessionNode:
         """Hand the waiting messages over between two model calls.
 
-        "Send now" cut a reply (or a wait) that had no tool call whose result
-        could carry them, so they become a user message of their own, in the
-        same markers and the same order.
+        No tool result is left that could carry them ("Send now" cut a reply or
+        a wait, or they came after the step's last result), so they become a user
+        message of their own, in the same markers and the same order.
         """
         taken = list(self._pending_steers)
         node = SessionNode(
@@ -4630,9 +4630,13 @@ class NativeLoop(BackgroundLifecycleMixin):
                 # still sends the Standard request that follows it.
                 final_stop = "max_calls"
                 break
-            if self._cut.is_set() and not self._interrupted.is_set():
-                # "Send now" ended the last step with no tool result to carry
-                # the message: the next model call reads it as its own.
+            # The user can still write after the last result took its messages,
+            # while the settled screen is added to it or it is stored.
+            late = self._user_steer_waiting() and any(
+                isinstance(block, ToolResultBlock) for block in parent.message.content)
+            if (late or self._cut.is_set()) and not self._interrupted.is_set():
+                # Or "Send now" ended the last step with no tool result to carry
+                # the message. The next model call reads it as its own.
                 parent = await self._deliver_steers_as_message(sid, turn_id, parent)
             nodes = await self._context_path(sid, parent.node_id)
             if num_calls == 0:

@@ -300,3 +300,83 @@ async def test_a_code_mode_cell_keeps_its_message_and_screen(send_now) -> None:
     assert outer.output.count("do B instead") == 1 and _receipts(events) == ["q1"]
     assert ("shot-7" in outer.output, len(outer.images)) == ((False, 0) if send_now else (True, 1))
     await rig.loop.aclose()
+
+
+@pytest.mark.parametrize("when", ["settling", "storing"])
+async def test_a_message_after_the_last_result_is_in_the_very_next_request(when) -> None:
+    """The last call's result has gone by the queue already, and no call is left
+    to skip: the message goes in as its own, after the result and its screen."""
+    rig = _Rig([_calls(("1", A), ("2", B)), _calls(("3", C)), _text("ok")])
+    screen = _Screen(rig, during=rig.steer if when == "settling" else None)
+    rig.on_run["b"] = screen.act
+    append = rig.loop._append_node
+
+    async def store(sid, node):
+        if when == "storing" and "2" in _blocks([node.message]):
+            await rig.steer()
+        await append(sid, node)
+
+    rig.loop._append_node = store
+    events = await rig.run()
+
+    assert rig.ran == ["a", "b", "c"] and screen.taken == 1  # nothing was skipped
+    assert _order(events) == ["1", "2", "receipt", "3"] and _receipts(events) == ["q1"]
+    *_, results, message = rig.provider.requests[1]
+    last = results.content[-1]
+    assert last.tool_use_id == "2" and "shot-7" in _said(last) and any(isinstance(c, Image) for c in last.content)
+    assert [type(c) for c in message.content] == [Text] and "do B instead" in message.content[0].text
+    assert [rig.sent(n).count("do B instead") for n in (0, 1, 2)] == [0, 1, 1]
+    for request in rig.provider.requests[1:]:
+        _assert_paired(request)
+    nodes = await rig.loop.store.load_path(rig.loop.session_id)
+    assert sum("do B instead" in c.text for n in nodes for c in n.message.content if isinstance(c, Text)) == 1
+    assert rig.loop._pending_steers == [] and not rig.loop._cut.is_set()
+    await rig.loop.aclose()
+
+
+@pytest.mark.parametrize("stop", ["settling", "handing over", "handed over"])
+async def test_a_stop_right_after_such_a_message_gives_it_one_outcome(stop) -> None:
+    """Taken back ("Not sent") or in the log with its receipt, never both."""
+    rig = _Rig([_calls(("1", A)), _text("late")])
+    reached, go_on = asyncio.Event(), asyncio.Event()
+
+    async def pause():
+        reached.set()
+        await go_on.wait()
+
+    async def settle():
+        await rig.steer()
+        if stop == "settling":
+            await pause()
+
+    rig.on_run["a"] = _Screen(rig, during=settle).act
+    append, context = rig.loop._append_node, rig.loop._context_path
+
+    async def store(sid, node):
+        if stop == "handing over" and "do B instead" in "".join(
+                c.text for c in node.message.content if isinstance(c, Text)):
+            await pause()
+        await append(sid, node)
+
+    async def path(sid, node_id):
+        if stop == "handed over" and _receipts(rig.events()):
+            await pause()
+        return await context(sid, node_id)
+
+    rig.loop._append_node, rig.loop._context_path = store, path
+    await rig.loop.submit(UserTurn(content="go"))
+    await asyncio.wait_for(reached.wait(), 5)
+    await rig.loop.submit(Interrupt())
+    recalling = asyncio.create_task(rig.loop.recall_steer("q1"))
+    await asyncio.sleep(0.05)
+    go_on.set()
+    recalled = await asyncio.wait_for(recalling, 3)
+    await asyncio.wait_for(rig.loop.wait_turn(), 3)
+
+    assert recalled is (stop == "settling")
+    events, nodes = rig.events(), await rig.loop.store.load_path(rig.loop.session_id)
+    stored = sum("do B instead" in c.text for n in nodes for c in n.message.content if isinstance(c, Text))
+    assert (_receipts(events), stored) == (([], 0) if recalled else (["q1"], 1))
+    assert [type(e) for e in events if isinstance(e, (TurnComplete, Interrupted))] == [Interrupted]
+    assert rig.loop._pending_steers == []
+    await rig.loop.aclose()
