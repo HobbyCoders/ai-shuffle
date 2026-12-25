@@ -16,9 +16,9 @@ import {
 } from '../types.js';
 import {
   handleFalError,
-  runFal,
 } from '../shared/fal-helpers.js';
-import { saveMedia } from '../fal-generic.js';
+import { runFal, type FalTarget } from '../shared/fal-queue.js';
+import { getAudioDir, saveFalResult } from '../fal-generic.js';
 import { existsSync, readFileSync } from 'fs';
 
 // ============================================================================
@@ -99,13 +99,8 @@ export const falAudioProvider: AudioProvider = {
         }
       }
 
-      const result = await runFal(model, falInput);
-
-      const outputs = await saveMedia(result, 'audio', 'fal-tts', 1);
-      if ('error' in outputs) return { success: false, error: outputs.error };
-      const [{ url, ...audio }] = outputs;
-      return { success: true, audio_url: url, ...audio };
-
+      const target: FalTarget = { type: 'audio', dir: getAudioDir(), prefix: 'fal-tts', only: true };
+      return await saveFalResult(await runFal(model, falInput, target), target, model);
     } catch (error) {
       return { success: false, error: handleFalError(error) };
     }
@@ -153,7 +148,7 @@ export const falAudioProvider: AudioProvider = {
         falInput.chunk_level = 'word';
       }
 
-      const result = await runFal('fal-ai/whisper', falInput);
+      const result = await runFal('fal-ai/whisper', falInput, { type: 'text', dir: '', prefix: '' });
 
       const data = result.data || result;
 

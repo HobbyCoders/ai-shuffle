@@ -6,8 +6,10 @@
  */
 
 import { fal } from '@fal-ai/client';
-import { writeFileSync, mkdirSync, existsSync } from 'fs';
+import { createWriteStream, mkdirSync, renameSync, rmSync } from 'fs';
 import { join } from 'path';
+import { Readable } from 'stream';
+import { pipeline } from 'stream/promises';
 
 // ============================================================================
 // Client Configuration
@@ -34,9 +36,13 @@ export function configureFal(): void {
 // File Download
 // ============================================================================
 
-export interface DownloadLimits {
+const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
+
+export interface DownloadOptions {
   maxBytes?: number;
   signal?: AbortSignal;
+  /** File name without its extension; made up when absent. */
+  name?: string;
 }
 
 /**
@@ -44,79 +50,49 @@ export interface DownloadLimits {
  *
  * fal.ai returns temporary URLs for generated content. This downloads
  * the file immediately and saves it locally so it can be served by our API.
- * A file past the given limits is an error and is not saved.
+ * Models can be hundreds of megabytes, so the file is streamed, and it gets
+ * its name only once complete. A file past the given limits is an error.
  */
 export async function downloadToFile(
   url: string,
   outputDir: string,
   prefix: string,
   extension: string,
-  { maxBytes = Infinity, signal }: DownloadLimits = {}
+  { maxBytes = Infinity, signal, name }: DownloadOptions = {}
 ): Promise<{ file_path: string; filename: string } | { error: string }> {
+  let part = '';
   try {
-    const response = await fetch(url, signal ? { signal } : undefined);
-    if (!response.ok) {
+    const response = await fetch(url, { signal: signal ?? AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+    if (!response.ok || !response.body) {
       return { error: `Failed to download from fal.ai: HTTP ${response.status}` };
     }
-
-    const tooLarge = { error: `The file is larger than ${maxBytes} bytes` };
+    const tooLarge = `The file is larger than ${maxBytes} bytes`;
     if (Number(response.headers.get('content-length')) > maxBytes) {
-      await response.body?.cancel();
-      return tooLarge;
-    }
-    const buffer = Buffer.from(await response.arrayBuffer());
-    if (buffer.length > maxBytes) return tooLarge;
-
-    if (!existsSync(outputDir)) {
-      mkdirSync(outputDir, { recursive: true });
+      await response.body.cancel();
+      return { error: tooLarge };
     }
 
-    const timestamp = Date.now();
-    const randomSuffix = Math.random().toString(36).substring(2, 8);
-    const filename = `${prefix}-${timestamp}-${randomSuffix}.${extension}`;
+    mkdirSync(outputDir, { recursive: true });
+    const filename = `${name ?? `${prefix}-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`}.${extension}`;
     const filePath = join(outputDir, filename);
-
-    writeFileSync(filePath, buffer);
+    part = `${filePath}.part`;
+    let size = 0;
+    await pipeline(Readable.fromWeb(response.body as any), async function* (chunks) {
+      for await (const chunk of chunks) {
+        size += chunk.length;
+        if (size > maxBytes) throw new Error(tooLarge);
+        yield chunk;
+      }
+    }, createWriteStream(part));
+    renameSync(part, filePath);
 
     return { file_path: filePath, filename };
   } catch (error) {
+    if (part) rmSync(part, { force: true });
     // A disk error names the local path, which a result must not carry to another worker.
     const { code, path } = error as NodeJS.ErrnoException;
     if (path) return { error: `The file could not be written to disk (${code})` };
     return { error: error instanceof Error ? error.message : 'Failed to download file from fal.ai' };
-  }
-}
-
-// ============================================================================
-// Running a model
-// ============================================================================
-
-/**
- * A run that may still finish and be billed. Its text is all our own: what
- * fal or the network said could invite a second paid run.
- */
-class UnknownOutcome extends Error {
-  constructor(status: number, requestId: string) {
-    super(`The outcome of this run is unknown: fal.ai did not confirm it${status >= 100 && status < 600 ? ` (HTTP ${status})` : ''}. `
-      + 'It may still finish and be billed; its result is then in the request history at fal.ai'
-      + `${/^[\w-]{1,100}$/.test(requestId) ? ` (request ${requestId})` : ''}.`);
-  }
-}
-
-/**
- * `fal.subscribe`, where a request without an answer, or one that fails after
- * fal queued it, throws `UnknownOutcome`. fal's own error means it made nothing.
- */
-export async function runFal(endpoint: string, input: Record<string, any>): Promise<any> {
-  let requestId = '';
-  try {
-    return await fal.subscribe(endpoint, { input, onEnqueue: (id: string) => { requestId = id; } });
-  } catch (error) {
-    const status = Number((error as any)?.status ?? 0);
-    const refused = !requestId && status >= 400 && status < 500 && status !== 408;
-    // fal reports with these why a run it took made nothing.
-    const finished = status === 400 || status === 422;
-    throw refused || finished ? error : new UnknownOutcome(status, requestId);
   }
 }
 
@@ -165,7 +141,6 @@ function extractFalDetail(body: unknown): string {
  * block) instead of a bare HTTP phrase, which previously forced blind retries.
  */
 export function handleFalError(error: unknown): string {
-  if (error instanceof UnknownOutcome) return error.message;
   if (error && typeof error === 'object') {
     const err = error as any;
     const status: number | undefined = err.status ?? err.statusCode ?? err.response?.status;

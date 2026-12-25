@@ -9,11 +9,12 @@ Credentials remain on the holding worker. Paid submissions are never replayed.
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import asdict, replace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from app.core.generation_resolver import (
-    DAILY_CAP_MESSAGE, PEER_RUN_SECONDS, UNKNOWN_PRICE, Candidate, RunContext, price_total, same_price,
+    DAILY_CAP_MESSAGE, UNKNOWN_PRICE, Candidate, RunContext, price_total, same_price,
 )
 from app.db.async_database import run_sync
 from app.network import control, engine, runners
@@ -24,6 +25,22 @@ WIRE_VERSION = GENERATION_VERSION
 ACTION = "generation"
 # Discovery must not hold a tool call on a slow peer; submissions keep theirs.
 CATALOG_TIMEOUT = 15
+
+
+# A fal job answered to this worker's older version, which cannot collect it,
+# must come back before that version's 300 s wait for "execute" ends.
+EXECUTE_ANSWER_SECONDS = 240
+
+
+class Unconfirmed(ValueError):
+    """The request may have reached that worker; no answer came back."""
+
+
+async def keeps_jobs(worker) -> bool:
+    """Whether that worker stores its fal jobs and answers "collect"
+    (capability ``generation_jobs``); an older one only waits."""
+    peer = await run_sync(runners.find, worker)
+    return bool(((peer or {}).get("capabilities") or {}).get("generation_jobs"))
 
 
 def require_version(peer):
@@ -54,10 +71,10 @@ async def request(worker, operation, **body):
         raise ValueError("The account-holding worker is unavailable. No other worker was used.")
     require_version(peer)
     try:
-        timeout = {"execute": PEER_RUN_SECONDS, "catalog": CATALOG_TIMEOUT}.get(operation, 60)
+        timeout = {"execute": 300, "catalog": CATALOG_TIMEOUT}.get(operation, 60)
         response = await control.call(worker, ACTION, {"version": WIRE_VERSION, "operation": operation, **body}, timeout=timeout)
     except control.RunnerUnreachable:  # maybe-applied: "did not confirm"; never retried
-        raise ValueError("The account-holding worker did not confirm the outcome. Do not automatically retry a generation submission.") from None
+        raise Unconfirmed("The account-holding worker did not confirm the outcome. Do not automatically retry a generation submission.") from None
     except control.ControlRefused:
         raise ValueError("The account-holding worker refused unified generation. Check its account or update that worker; no fallback was used.") from None
     if type(response.get("version")) is not int or response["version"] != WIRE_VERSION:
@@ -180,13 +197,25 @@ async def catalog_page(kind, *, operation, worker, query=None, offset=0, limit=2
 
 async def prepare(candidate, options, prompt, context):
     await _require_fal_estimates(candidate)
+    if candidate.source == "fal" and candidate.kind in ("video", "3d"):
+        # Refused before a price, an approval or a reservation: a worker that
+        # does not store its jobs loses one that outlasts its 5 minute wait.
+        peer = await run_sync(runners.find, candidate.worker) or {}
+        if peer.get("online") and not await keeps_jobs(candidate.worker):
+            raise ValueError(f"Not started: update AI Shuffle on {peer.get('device_name') or candidate.worker} first. It holds the "
+                             "fal.ai account, and its version can lose a video or 3D job that takes more than 5 minutes. "
+                             "Nothing was submitted.")
     response = await request(candidate.worker, "prepare", kind=candidate.kind, source=candidate.account,
                              model=candidate.model, options=options, prompt=prompt, session_id=context.session_id, chat_mode=context.chat_mode)
-    if isinstance(response.get("invalid"), str):
-        raise ValueError(response["invalid"][:1000])
-    prepared = Candidate.from_wire(response.get("candidate"))
-    if any(getattr(prepared, key) != getattr(candidate, key) for key in ("worker", "account", "source", "kind", "model")):
+    prepared = Candidate.from_wire(response["candidate"]) if response.get("candidate") is not None else None
+    if prepared and any(getattr(prepared, key) != getattr(candidate, key) for key in ("worker", "account", "source", "kind", "model")):
         raise ValueError("The account-holding worker changed the selected source.")
+    if isinstance(response.get("invalid"), str):
+        refusal = ValueError(response["invalid"][:1000])
+        refusal.candidate = prepared
+        raise refusal
+    if prepared is None:
+        raise ValueError("The account-holding worker sent no prepared generation.")
     return prepared
 
 
@@ -227,19 +256,30 @@ async def record_overrun(amount):
     await run_sync(generation_budget.record_overrun, amount)
 
 
-async def execute(candidate, prompt, context):
+async def execute(candidate, prompt, context, *, job_id=None):
+    """``job_id``: that worker answers once fal has the job, stored under this
+    ID; ``generation_jobs`` here then follows it with :func:`collect`."""
     await _require_fal_estimates(candidate)
+    job = {"detach": True} if job_id else {}
     response = await request(candidate.worker, "execute", kind=candidate.kind, source=candidate.account,
                              model=candidate.model, options=candidate.options, prompt=prompt,
-                             price=candidate.price, session_id=context.session_id, chat_mode=context.chat_mode, command_id=str(uuid4()))
+                             price=candidate.price, session_id=context.session_id, chat_mode=context.chat_mode,
+                             command_id=job_id or str(uuid4()), **job)
     return response["result"]
+
+
+async def collect(worker, job_id, session_id):
+    """How the job ``worker`` runs for this one stands (``generation_jobs.collected``)."""
+    response = await request(worker, "collect", job_id=job_id, session_id=session_id)
+    if not isinstance(response.get("job"), dict):
+        raise ValueError("That worker gave no answer about the job.")
+    return response["job"]
 
 
 def claim(command_id):
     # Durable at-most-once claim before provider submission. A crash or dropped
     # response leaves it claimed, not eligible to submit the paid request again.
     from app.db.base import get_db
-    from uuid import UUID
     try:
         command_id = str(UUID(command_id))
     except (ValueError, TypeError, AttributeError):
@@ -252,11 +292,13 @@ def claim(command_id):
 
 
 async def handle(body, from_device):
+    from app.core import generation_jobs
     from app.core.config import settings
     from app.mcp.node_worker import NodeWorker
     from app.services.generation_sources import Sources
     from app.core.generation_resolver import KINDS
 
+    started = time.monotonic()
     if type(body.get("version")) is not int or body["version"] != WIRE_VERSION:
         raise ValueError("Update that worker before using unified generation; generation protocol version 2 is required.")
     operation = body.get("operation")
@@ -270,6 +312,9 @@ async def handle(body, from_device):
         if operation == "cap-refusal":
             return {"version": WIRE_VERSION, "text": await cap_refusal(body.get("estimate"))}
         return {"version": WIRE_VERSION, "reserved": await reserve(body.get("amount"))}
+    if operation == "collect":
+        return {"version": WIRE_VERSION,
+                "job": await generation_jobs.collected(str(body.get("job_id")), body.get("session_id"), from_device)}
     kind = body.get("kind")
     if kind not in KINDS:
         raise ValueError("Unknown generation kind.")
@@ -328,7 +373,8 @@ async def handle(body, from_device):
         if operation != "prepare":
             raise
         # What is wrong with the request (a missing file, an option), for its caller.
-        return {"version": WIRE_VERSION, "invalid": str(exc)}
+        asked = getattr(exc, "candidate", None)
+        return {"version": WIRE_VERSION, "invalid": str(exc), **({"candidate": asdict(asked)} if asked else {})}
     if operation == "prepare":
         return {"version": WIRE_VERSION, "candidate": asdict(candidate)}
     if price_total(candidate.price) is None or not same_price(candidate.price, body.get("price")):
@@ -344,6 +390,15 @@ async def handle(body, from_device):
         worker = NodeWorker(str(settings.effective_tools_dir / "dist" / "worker.js"),
                             env={"FAL_KEY": key, "FAL_API_KEY": key}, cwd=str(settings.effective_workspace_dir))
         backend.node = worker
+        # The job outlives this request, so it closes the Node process itself.
+        backend.peer_job = {"job_id": str(UUID(body["command_id"])), "requested_by": from_device, "close_node": True,
+                            "until": started + (0 if body.get("detach") is True else EXECUTE_ANSWER_SECONDS)}
+        output = await backend.execute_local(candidate, prompt, context)
+        if output.get("status") == "submitted" and body.get("detach") is not True:
+            output["error"] = generation_jobs.message_without_collect(output["job"])
+        elif output.get("success"):  # stored here under that ID: collected by it, however fast it was
+            output["job"] = {"job_id": backend.peer_job["job_id"]}
+        return {"version": WIRE_VERSION, "result": output}
     try:
         output = await backend.execute_local(candidate, prompt, context)
     finally:

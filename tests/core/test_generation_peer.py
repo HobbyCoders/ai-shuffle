@@ -38,14 +38,14 @@ def network(monkeypatch):
 
 async def test_explicit_remote_account_resolves_and_runs_only_on_holding_worker(monkeypatch, network):
     _, calls = network
-    source = Sources(SimpleNamespace(call=AsyncMock()), CONTEXT)
+    source = Sources(SimpleNamespace(submit=AsyncMock()), CONTEXT)
     monkeypatch.setattr(source, "local_catalog", AsyncMock(return_value=[]))
     output = await Resolver(source).generate("image", {"prompt": "tree", "source": ENTRY.account}, CONTEXT)
     assert output["status"] == "completed"
     assert output["choice"]["worker"] == ENTRY.worker
     assert [body["operation"] for _, _, body, _ in calls] == ["catalog", "prepare", "execute"]
     assert all(worker == ENTRY.worker and action == "generation" for worker, action, _, _ in calls)
-    source.node.call.assert_not_awaited()
+    source.node.submit.assert_not_awaited()
     assert calls[-1][2]["session_id"] == CONTEXT.session_id
     assert calls[-1][2]["source"] == ENTRY.account
     assert "command_id" in calls[-1][2]
@@ -62,6 +62,35 @@ async def test_older_peer_is_refused_before_any_dispatch(network, version):
     entries = await peer.catalog("image", source=ENTRY.account)
     assert not entries[0].available
     assert "Update that worker" in entries[0].reason
+
+
+@pytest.mark.parametrize("kind, refused", [("video", True), ("3d", True), ("image", False), ("audio", False)])
+async def test_a_long_fal_job_is_refused_before_a_worker_that_would_lose_it(network, monkeypatch, kind, refused):
+    row, calls = network
+    row["device_name"] = "worker-a"
+    row["capabilities"]["fal_estimates"] = 1
+    fal = replace(ENTRY, source="fal", account="fal-ai", kind=kind, model="fal-ai/x", verified=False)
+    monkeypatch.setattr(peer, "request", AsyncMock(return_value={"version": peer.WIRE_VERSION, "candidate": asdict(fal)}))
+    source = Sources(SimpleNamespace(), CONTEXT)
+    asked = AsyncMock(return_value=None)
+    monkeypatch.setattr(source, "catalog", AsyncMock(return_value=[fal]))
+    monkeypatch.setattr(source, "reserve", AsyncMock(return_value=True))
+    monkeypatch.setattr(source, "execute", AsyncMock(return_value={"success": True}))
+    monkeypatch.setattr("app.core.generation_jobs.cut_off", AsyncMock(return_value=None))
+
+    async def generate():
+        return await Resolver(source).generate(kind, {"prompt": "tree", "source": "fal", "model": fal.model},
+                                               replace(CONTEXT, spend_prompt=asked))
+
+    output = await generate()
+    if refused:
+        assert output["status"] == "refused" and "update AI Shuffle on worker-a" in output["error"]
+        assert "Nothing was submitted" in output["error"]
+        for step in (peer.request, asked, source.reserve, source.execute):
+            step.assert_not_awaited()
+        row["capabilities"]["generation_jobs"] = 1
+        output = await generate()
+    assert output["status"] == "completed"
 
 
 async def test_older_protocol_request_is_refused_on_receiver():
@@ -114,6 +143,41 @@ async def test_peer_receiver_rechecks_options_price_budget_and_claim(monkeypatch
     # The same money written differently ("0.050") is the same price.
     output = await peer.handle({**body, "price": {**PRICE, "amount": "0.050", "total": "0.0500"}}, "origin-worker")
     assert output["result"]["success"] and execute.await_count == 2
+
+
+@pytest.mark.parametrize("detach", [False, True])
+async def test_a_job_still_running_reads_well_on_an_older_worker(monkeypatch, detach):
+    """That worker cannot collect: its chat gets the facts as the error text."""
+    from app.mcp.node_worker import NodeWorker
+    from app.network import runners
+
+    fal = replace(ENTRY, source="fal", account="fal-ai", kind="video", model="fal-ai/x")
+    job = {"job_id": "j", "request_id": "req-1", "model": fal.model, "price": "$0.05"}
+    monkeypatch.setattr(runners, "self_device_id", lambda: ENTRY.worker)
+    monkeypatch.setattr(Sources, "local_catalog", AsyncMock(return_value=[fal]))
+    monkeypatch.setattr(Sources, "prepare", AsyncMock(return_value=fal))
+    monkeypatch.setattr(Sources, "fal_key", AsyncMock(return_value="k"))
+    monkeypatch.setattr(Sources, "execute_local", AsyncMock(
+        return_value={"success": False, "status": "submitted", "job": job, "message": "Call getGeneration"}))
+    monkeypatch.setattr(NodeWorker, "shutdown", AsyncMock())
+    monkeypatch.setattr(peer, "reserve", AsyncMock(return_value=True))
+    monkeypatch.setattr(peer, "claim", lambda command: True)
+    output = (await peer.handle({
+        "version": peer.WIRE_VERSION, "operation": "execute", "source": "fal", "kind": "video", "model": fal.model, "options": {},
+        "prompt": "tree", "price": PRICE, "session_id": "session", "command_id": "00000000-0000-4000-8000-000000000001",
+        **({"detach": True} if detach else {})}, "origin-worker"))["result"]
+    if detach:
+        assert "error" not in output and output["job"] == job
+        # Ended at once, it still names its job: the asking worker collects it by that ID.
+        Sources.execute_local.return_value = {"success": True}
+        ended = await peer.handle({
+            "version": peer.WIRE_VERSION, "operation": "execute", "source": "fal", "kind": "video", "model": fal.model, "options": {},
+            "prompt": "tree", "price": PRICE, "session_id": "session", "command_id": "00000000-0000-4000-8000-000000000001",
+            "detach": True}, "origin-worker")
+        assert ended["result"]["job"] == {"job_id": "00000000-0000-4000-8000-000000000001"}
+    else:
+        assert all(fact in output["error"] for fact in ("req-1", "fal-ai/x", "$0.05", "still working", "Do not submit it again"))
+        assert "getGeneration" not in output["error"]
 
 
 async def test_reported_overrun_goes_to_founder_not_each_account_worker(network, monkeypatch):
@@ -278,7 +342,7 @@ async def test_a_worker_that_prices_fal_by_its_base_rate_runs_no_fal_model(netwo
     assert output["status"] == "refused" and "Update Studio to run fal.ai models there." in output["error"]
     assert "execute" not in asked and "prepare" not in asked
     # Updated, the same worker runs it.
-    row["capabilities"]["fal_estimates"] = 1
+    row["capabilities"] |= {"fal_estimates": 1, "generation_jobs": 1}
     assert (await peer.prepare(GROK_VIDEO, {}, "a fox", CONTEXT)).price["total"] == "0.06"
     assert (await peer.execute(GROK_VIDEO, "a fox", CONTEXT))["success"]
 

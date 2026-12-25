@@ -9,8 +9,10 @@ The worker is started lazily on first tool call and stays alive for the session,
 eliminating the overhead of temp file creation and cold Node.js startup per call.
 """
 
+import asyncio
 import json
 import logging
+from dataclasses import replace
 from typing import Any, Dict, Optional
 
 from app.mcp.inproc import tool, create_tool_server
@@ -37,33 +39,6 @@ def _tool_result(result: dict) -> dict:
     return {"content": [{"type": "text", "text": json.dumps(result, indent=2, default=_json_default)}]}
 
 
-class _FalToolWorker:
-    """Wraps the Node worker for the direct fal tools, naming this worker on each result.
-
-    These tools bill this worker's own FAL_KEY. A generation choice already
-    names its worker (``app.core.generation_choices``); stamping the same id
-    here lets the usage summary tell a charge run here from one a chat ran on
-    another worker before it was handed off. A wrapper rather than a subclass,
-    so the ``NodeWorker`` this module builds stays the one tests replace.
-    """
-
-    def __init__(self, inner: NodeWorker):
-        self._inner = inner
-
-    def __getattr__(self, name: str):
-        return getattr(self._inner, name)
-
-    async def call(self, tool_name: str, args: dict, timeout: Optional[float] = None) -> dict:
-        result = await self._inner.call(tool_name, args, timeout)
-        if isinstance(result, dict) and "worker" not in result:
-            from app.core.generation_choices import _local_worker
-            try:
-                result = {**result, "worker": _local_worker()}
-            except Exception as e:  # noqa: BLE001 — attribution must never fail a paid call
-                logger.debug("fal tool result left unattributed: %s", e)
-        return result
-
-
 class _GuardedEditWorker:
     """What the edit, animate, extend and transform tools call instead of Node.
 
@@ -81,8 +56,10 @@ class _GuardedEditWorker:
         from app.core.generation_resolver import Resolver, RunContext, context_for_turn
         from app.services.generation_sources import EditSource
 
-        edit = EditSource(self._inner, context_for_turn(self._context or RunContext()), tool_name, _model_arg(args),
-                          env=child_env_with_overlay(self._env), cwd=self._cwd)
+        args = _model_arg(args)
+        context = replace(context_for_turn(self._context or RunContext()),
+                          wait_for_result=args.pop("wait_for_completion", None) is not False)
+        edit = EditSource(self._inner, context, tool_name, args, env=child_env_with_overlay(self._env), cwd=self._cwd)
         request, admission = edit.admission()
         output = await Resolver(edit).generate(edit.op.kind, request, admission)
         if output.get("reason") == "no_stored_choice":
@@ -231,6 +208,15 @@ def _subscription_image_tools(
 
     tools = []
 
+    async def run(*args, **kwargs) -> dict:
+        from app.core.generation_resolver import DO_NOT_RETRY
+        from app.services.generation_sources import NATIVE_SECONDS
+
+        try:
+            return await asyncio.wait_for(sub.run(*args, **kwargs), NATIVE_SECONDS)
+        except asyncio.TimeoutError:
+            return sub._failure(f"No image arrived within {NATIVE_SECONDS:g} s; whether one was made is unknown. {DO_NOT_RETRY}")
+
     def _model_property(configured: str) -> dict:
         return {"type": "string", "description": sub.model_argument_description(configured)}
 
@@ -248,7 +234,7 @@ def _subscription_image_tools(
             refused = sub.refusal(args.get("model"), image_model)
             if refused:
                 return sub._failure(refused)
-            return await sub.run(args.get("prompt"), image_model, cwd=tool_cwd, tool_env=tool_env)
+            return await run(args.get("prompt"), image_model, cwd=tool_cwd, tool_env=tool_env)
 
         tools.append(generate_image)
 
@@ -267,8 +253,8 @@ def _subscription_image_tools(
             refused = sub.refusal(args.get("model"), edit_model)
             if refused:
                 return sub._failure(refused)
-            return await sub.run(args.get("prompt"), edit_model, image_paths=[args.get("image_path")],
-                                 cwd=tool_cwd, tool_env=tool_env)
+            return await run(args.get("prompt"), edit_model, image_paths=[args.get("image_path")],
+                             cwd=tool_cwd, tool_env=tool_env)
 
         tools.append(edit_image)
 
@@ -294,8 +280,8 @@ def _subscription_image_tools(
             refs = args.get("reference_images")
             if not isinstance(refs, list) or not refs:
                 return sub._failure("At least one reference image path is required.")
-            return await sub.run(args.get("prompt"), edit_model, image_paths=refs,
-                                 cwd=tool_cwd, tool_env=tool_env)
+            return await run(args.get("prompt"), edit_model, image_paths=refs,
+                             cwd=tool_cwd, tool_env=tool_env)
 
         tools.append(generate_with_reference)
 
@@ -355,6 +341,10 @@ def _create_video_tools(worker: NodeWorker) -> list:
     return tools
 
 
+_WAIT_DESCRIPTION = ("false: return as soon as the job is submitted; its result comes to the chat by itself "
+                     "(getGeneration fetches it). Default true: wait up to 4 minutes for it.")
+
+
 def _create_3d_tools(worker: NodeWorker) -> list:
     """Create 3D model generation tool functions."""
     tools = []
@@ -367,7 +357,7 @@ def _create_3d_tools(worker: NodeWorker) -> list:
             "model": {"type": "string", "description": "fal.ai model ID (e.g., fal-ai/meshy/text-to-3d, fal-ai/hunyuan-3d/v2/turbo)"},
             "topology": {"type": "string", "description": "Mesh topology type"},
             "target_polycount": {"type": "integer", "description": "Target polygon count"},
-            "wait_for_completion": {"type": "boolean", "description": "Wait for completion (true) or return task ID immediately"}
+            "wait_for_completion": {"type": "boolean", "description": _WAIT_DESCRIPTION}
         },
         "required": ["prompt"]
     }, annotations=_LARGE_RESULT_ANNOTATIONS)
@@ -383,9 +373,10 @@ def _create_3d_tools(worker: NodeWorker) -> list:
             "image_path": {"type": "string", "description": "Path to the reference image"},
             "prompt": {"type": "string", "description": "Optional text description to guide generation"},
             "model": {"type": "string", "description": "fal.ai model ID (e.g., fal-ai/meshy/image-to-3d, fal-ai/hunyuan-3d/v2/turbo)"},
-            "topology": {"type": "string", "description": "Mesh topology type"},
-            "enable_pbr": {"type": "boolean", "description": "Enable PBR materials"},
-            "wait_for_completion": {"type": "boolean", "description": "Wait for completion (true) or return task ID immediately"}
+            "topology": {"type": "string", "description": "Mesh topology, e.g. quad or triangle; only for a model that declares it"},
+            "enable_pbr": {"type": "boolean", "description": "PBR materials; only for a model that declares it"},
+            "target_polycount": {"type": "integer", "description": "Target polygon count; only for a model that declares it"},
+            "wait_for_completion": {"type": "boolean", "description": _WAIT_DESCRIPTION}
         },
         "required": ["image_path"]
     }, annotations=_LARGE_RESULT_ANNOTATIONS)
@@ -670,13 +661,15 @@ TOOL_CONFIG_MAP = {
     ]},
     # Model discovery — enabled whenever the generic executor is (same condition)
     "searchModels": {"config_key": "generation_catalog"},
+    # Jobs already submitted — likewise
+    "getGeneration": {"config_key": "generation_jobs"},
 }
 
 
 def _is_tool_enabled(tool_name: str, ai_tools_config: dict) -> bool:
     """Check if a specific tool should be enabled based on config."""
-    if tool_name == "searchModels":
-        return bool(ai_tools_config.get("generation_catalog")) or any(
+    if tool_name in ("searchModels", "getGeneration"):
+        return bool(ai_tools_config.get(TOOL_CONFIG_MAP[tool_name]["config_key"])) or any(
             ai_tools_config.get(key, False) for key in TOOL_CONFIG_MAP["runFalModel"]["config_keys"])
     mapping = TOOL_CONFIG_MAP.get(tool_name)
     if not mapping:
@@ -871,12 +864,13 @@ def _create_unified_tools(worker, context=None, *, lanes=None, tool_env=None):
         legacy = {"video": {"duration": {"type": "integer"}, "aspect_ratio": {"type": "string"}},
                   "audio": {"duration": {"type": "number"}},
                   "3d": {"art_style": {"type": "string"}, "topology": {"type": "string"},
-                         "target_polycount": {"type": "integer"}, "wait_for_completion": {"type": "boolean"}}}.get(kind, {})
+                         "target_polycount": {"type": "integer"}}}.get(kind, {})
+        wait = {"wait_for_completion": {"type": "boolean", "description": _WAIT_DESCRIPTION}} if kind == "3d" else {}
         description = (f"Generate {kind}. No source/model: the user's saved choice, else they pick; never pick for them. "
                        "IDs/schema: searchModels. Unknown prices (price.reason says why) never run unattended; in chat the user asks or approves; "
                        "above-threshold spend needs an approved retry.")
         @tool(name, description, {
-            "type": "object", "properties": {**properties, **legacy}, "required": ["prompt"], "additionalProperties": False,
+            "type": "object", "properties": {**properties, **legacy, **wait}, "required": ["prompt"], "additionalProperties": False,
         }, annotations=_LARGE_RESULT_ANNOTATIONS)
         async def generate(args):
             from app.core.generation_resolver import result
@@ -897,6 +891,8 @@ def _create_unified_tools(worker, context=None, *, lanes=None, tool_env=None):
                     options[key] = request.pop(key)
             request["options"] = options
             current, call_resolver = await for_this_call()
+            if request.pop("wait_for_completion", None) is False:
+                current = replace(current, wait_for_result=False)
             output = await call_resolver.generate(kind, request, current,
                                                   exclude_sources=("fal",) if restricted else ())
             return _tool_result(_bounded_choose(_with_operation(output, operation)))
@@ -968,6 +964,22 @@ def _create_unified_tools(worker, context=None, *, lanes=None, tool_env=None):
         return _tool_result(output)
 
     tools.append(search_models)
+
+    @tool("getGeneration", "Get a fal job this chat already submitted, by its job_id or fal request ID: the media once it is done, "
+          "else its state. Without an ID: this chat's recent jobs. Free; never generates.", {
+        "type": "object", "properties": {
+            "job_id": {"type": "string", "description": "Job ID or fal request ID."},
+        }, "additionalProperties": False,
+    }, annotations=_LARGE_RESULT_ANNOTATIONS)
+    async def get_generation(args):
+        from app.core import generation_jobs
+        from app.core.generation_resolver import context_for_turn
+        current = context_for_turn(context)
+        if not current.active_turn:
+            return _tool_result(no_active_turn_result())
+        return _tool_result(await generation_jobs.fetch(current, args.get("job_id")))
+
+    tools.append(get_generation)
 
     @tool("runFalModel", "Run a fal model by endpoint ID through price, confirmation and daily-cap checks. Unknown prices never run unattended; in chat the user may approve one run if fal's rate applies. Unattended calls need a stored choice or skip and report. Give the prompt only where the model declares one. output_type text: captions, transcripts, JSON. Prefer the kind's tool; get IDs/schema via searchModels.", {
         "type": "object", "properties": {
@@ -1072,7 +1084,8 @@ def create_ai_tools_server(
                     ai_tools_config.get("audio_to_audio", False)
 
     # Generic tool is enabled when any other tool is enabled
-    any_generic = any_image or any_video or any_3d or any_audio_gen or ai_tools_config.get("generation_catalog", False)
+    any_generic = any_image or any_video or any_3d or any_audio_gen \
+        or ai_tools_config.get("generation_catalog", False) or ai_tools_config.get("generation_jobs", False)
 
     if not any_generic:
         return None
@@ -1093,11 +1106,11 @@ def create_ai_tools_server(
 
     # Create persistent Node.js worker (started lazily on first tool call)
     worker_script = f"{tools_dir}/dist/worker.js"
-    worker = _FalToolWorker(NodeWorker(
+    worker = NodeWorker(
         worker_script=worker_script,
         env=tool_env,
         cwd=tool_cwd,
-    ))
+    )
 
     # Create all tool functions with the worker baked in via closure. Of these
     # four groups only the edit tools are kept (UNIFIED_TOOL_NAMES below).

@@ -16,10 +16,11 @@ import {
 } from '../types.js';
 import {
   handleFalError,
-  runFal,
+  getGeneratedModelsDir,
   applyExtraParams,
 } from '../shared/fal-helpers.js';
-import { meshLinks, saveMedia } from '../fal-generic.js';
+import { runFal, type FalTarget } from '../shared/fal-queue.js';
+import { saveFalResult } from '../fal-generic.js';
 
 // ============================================================================
 // Helpers
@@ -39,25 +40,6 @@ function imageToDataUri(imagePath: string): string | null {
   } catch {
     return null;
   }
-}
-
-/** Save the primary model of a finished run; `model_urls` holds fal's links to every format. */
-async function model3DResult(result: any, prefix: string): Promise<Model3DResult> {
-  const outputs = await saveMedia(result, '3d', prefix, 1);
-  if ('error' in outputs) return { success: false, error: outputs.error };
-  const [primary] = outputs;
-  const data = result?.data ?? result;
-  return {
-    success: true,
-    model_url: primary.provider_url ?? primary.url,
-    model_urls: meshLinks(result, primary),
-    file_path: primary.file_path,
-    filename: primary.filename,
-    ...(primary.note ? { note: primary.note } : {}),
-    status: 'SUCCEEDED',
-    progress: 100,
-    thumbnail_url: data.thumbnail_url || data.thumbnail?.url,
-  };
 }
 
 // ============================================================================
@@ -107,10 +89,8 @@ export const fal3DProvider: Model3DProvider = {
         if (input.target_polycount) falInput.target_polycount = input.target_polycount;
       }
 
-      const result = await runFal(model, applyExtraParams(falInput, input.extra_params));
-
-      return model3DResult(result, 'fal-3d');
-
+      const target: FalTarget = { type: '3d', dir: getGeneratedModelsDir(), prefix: 'fal-3d', only: true };
+      return await saveFalResult(await runFal(model, applyExtraParams(falInput, input.extra_params), target), target, model) as Model3DResult;
     } catch (error) {
       return { success: false, error: handleFalError(error) };
     }
@@ -143,11 +123,12 @@ export const fal3DProvider: Model3DProvider = {
       };
 
       if (input.prompt) falInput.prompt = input.prompt.trim();
+      if (input.topology) falInput.topology = input.topology;
+      if (input.target_polycount) falInput.target_polycount = input.target_polycount;
+      if (input.enable_pbr !== undefined) falInput.enable_pbr = input.enable_pbr;
 
-      const result = await runFal(i3dModel, applyExtraParams(falInput, input.extra_params));
-
-      return model3DResult(result, 'fal-i2-3d');
-
+      const target: FalTarget = { type: '3d', dir: getGeneratedModelsDir(), prefix: 'fal-i2-3d', only: true };
+      return await saveFalResult(await runFal(i3dModel, applyExtraParams(falInput, input.extra_params), target), target, i3dModel) as Model3DResult;
     } catch (error) {
       return { success: false, error: handleFalError(error) };
     }
@@ -158,8 +139,8 @@ export const fal3DProvider: Model3DProvider = {
     taskType: 'text-to-3d' | 'image-to-3d' | 'retexture' | 'rigging' | 'animation',
     credentials: ProviderCredentials
   ): Promise<Model3DResult> {
-    // fal.ai handles async internally via subscribe() — tasks complete before returning.
-    // This method is here to satisfy the interface but isn't typically needed.
+    // Satisfies the interface: the app collects a submitted job by its request
+    // ID (tools/worker.ts), and library callers wait for theirs.
     return {
       success: false,
       task_id: taskId,

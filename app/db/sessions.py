@@ -2090,6 +2090,8 @@ def _delete_session_rows(session_id: str, matches: Optional[Callable[[dict], boo
             cursor.execute(
                 f"DELETE FROM {table} WHERE session_id = %s", (session_id,)
             )
+        from app.db.generation_jobs import session_deleted
+        session_deleted(cursor, session_id)
         cursor.execute("DELETE FROM sessions WHERE id = %s", (session_id,))
         if cursor.rowcount <= 0:
             return None, False

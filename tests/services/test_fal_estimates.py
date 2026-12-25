@@ -4,13 +4,13 @@ import json
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 
 from app.core.generation_confirmations import spend_request, unpriced_question
-from app.core.generation_resolver import FAL_RUN_SECONDS, PEER_RUN_SECONDS, RUN_TOOL_SECONDS, Resolver, same_price
+from app.core.generation_resolver import Resolver, same_price
 from app.mcp import ai_tools_sdk as sdk  # before a test swaps httpx.AsyncClient, which mcp reads on import
 from app.services import fal_pricing
 from app.services.fal_catalog import CatalogModel, catalog_service
@@ -146,7 +146,7 @@ async def test_an_input_fal_refuses_is_named_before_anything_is_paid(fal):
     output = await Resolver(source).generate("video", {"prompt": "a fox", "source": "fal", "model": MODEL}, CONTEXT)
     assert output["status"] == "refused" and output["error"] == (
         "fal.ai refuses start_image_url: start_image_url or end_image_url is required.")
-    source.node.call.assert_not_awaited()
+    source.node.submit.assert_not_awaited()
     # fal looks at the input only of models it estimates.
     assert catalog_service.supports_estimate(MODEL)
 
@@ -205,11 +205,11 @@ async def test_the_usual_cost_informs_the_approval_but_is_never_a_price(fal, mon
     assert "usually about $0.0034 per run, can be more" in unpriced_question("video", candidate)
     assert "typical" not in spend_request("video", candidate, "a fox")  # shown, not approved
     reserve.assert_awaited_once_with(Decimal("0.003333"))
-    source.node.call.reset_mock()
+    source.node.submit.reset_mock()
     refused_run = await Resolver(source).generate("video", args, replace(CONTEXT, unattended=True, job_choice={
         "source": "fal", "model": MODEL}))
     assert refused_run["status"] == "refused" and refused_run["reason"] == "price_unavailable", refused_run
-    source.node.call.assert_not_awaited()
+    source.node.submit.assert_not_awaited()
 
 
 async def test_an_unread_unit_without_a_usual_cost_stays_refused(fal):
@@ -230,7 +230,9 @@ def test_a_failed_look_up_of_the_usual_cost_is_no_price_change():
 
 async def run_fal(source, monkeypatch, **args):
     from app.services import generation_sources
-    monkeypatch.setattr(generation_sources, "Sources", lambda *a, **kw: source)
+    made = Mock(return_value=source)
+    made._artifact_result = Sources._artifact_result
+    monkeypatch.setattr(generation_sources, "Sources", made)
     tools = {t.name: t for t in sdk._create_unified_tools(None, CONTEXT)}
     reply = await tools["runFalModel"].handler({"endpoint_id": MODEL, **args})
     return json.loads(reply["content"][0]["text"])
@@ -242,7 +244,8 @@ async def test_a_model_without_a_text_input_runs_without_a_made_up_prompt(fal, m
     monkeypatch.setattr(source, "reserve", AsyncMock(return_value=True))
     output = await run_fal(source, monkeypatch, input={"image_url": "https://example.com/a.png"})
     assert output["status"] == "completed", output
-    source.node.call.assert_awaited_once_with("runFalModel", {
+    source.node.submit.assert_awaited_once()
+    assert source.node.submit.await_args.args[:2] == ("runFalModel", {
         "endpoint_id": MODEL, "output_type": "image", "input": {"image_url": "https://example.com/a.png"}})
 
 
@@ -254,17 +257,17 @@ async def test_a_missing_required_prompt_is_named_and_a_model_kept_out_of_the_fo
     for args in ({"source": "fal", "model": MODEL}, {"source": "plan-a"}):
         plain = await Resolver(source).generate("image", {"prompt": "", **args}, CONTEXT)
         assert plain["status"] == "refused" and "nonempty prompt" in plain["error"]
-    source.node.call.assert_not_awaited()
+    source.node.submit.assert_not_awaited()
 
 
 async def test_a_text_model_returns_its_reply_data(fal, monkeypatch):
     source = fal([complete("0.001")], ParamField("audio_url", type="file", is_file=True, required=True), prompt=False,
                  category="speech-to-text")
     monkeypatch.setattr(source, "reserve", AsyncMock(return_value=True))
-    source.node.call.return_value = {"success": True, "data": {"text": "hello"}, "model_used": MODEL}
+    source.node.submit.return_value = {"result": {"success": True, "data": {"text": "hello"}, "model_used": MODEL}}
     output = await run_fal(source, monkeypatch, input={"audio_url": "https://example.com/a.wav"}, output_type="text")
     assert output["status"] == "completed" and output["result"]["data"] == {"text": "hello"}
-    assert source.node.call.await_args.args[1]["output_type"] == "text"
+    assert source.node.submit.await_args.args[1]["output_type"] == "text"
 
 
 async def test_an_unavailable_model_says_why(fal, monkeypatch):
@@ -387,7 +390,11 @@ def test_every_file_of_a_paid_run_is_returned_whatever_fails_here(monkeypatch, t
         if item.get("file_path") and state != "copy_missing":
             Path(item["file_path"]).write_bytes(b"made")
     output = Sources._artifact_result(result, kind, "s", with_paths)
-    assert output["success"] and len(output["outputs"]) == len(items)
+    assert output["success"]
+    if not any(name in result for name in ("outputs", "file_path", "provider_url")):  # the reply itself is the result
+        assert output["data"] == result["data"] and "outputs" not in output
+        return
+    assert len(output["outputs"]) == len(items)
     for item, shown in zip(items, output["outputs"]):
         if item.get("file_path") and state == "kept":
             assert shown["url"].startswith("/api/v1/artifacts/abc")
@@ -399,37 +406,6 @@ def test_every_file_of_a_paid_run_is_returned_whatever_fails_here(monkeypatch, t
         assert tmp_path.as_posix() not in json.dumps(output) and "by-path" not in json.dumps(output)
     if kind == "3d":  # a thumbnail is never offered as the product
         assert output["output_url"].endswith("m.glb") and output["files"] == [{"key": "thumbnail", "url": items[0]["provider_url"].replace("m.glb", "t.png")}]
-
-
-async def test_a_run_past_its_limit_may_still_bill_and_is_not_retried(monkeypatch):
-    import asyncio
-    from types import SimpleNamespace
-
-    from app.mcp.node_worker import NodeWorker
-    worker = NodeWorker.__new__(NodeWorker)
-    worker.__dict__.update(_lock=asyncio.Lock(), _started=True, _pending={}, _process=SimpleNamespace(
-        returncode=None, stdin=SimpleNamespace(write=lambda data: None, drain=AsyncMock())))
-    late = await worker.call("runFalModel", {}, timeout=0.01)
-    assert "may still finish this run and bill it" in late["error"] and "Do not call again" in late["error"]
-    assert "bill" not in (await worker.call("other", {}, timeout=0.01))["error"]
-    # Nor does a worker process that dies during the run say what became of it.
-    lost = asyncio.create_task(worker.call("runFalModel", {}))
-    while not worker._pending:
-        await asyncio.sleep(0)
-    worker._process.stdout = SimpleNamespace(readline=AsyncMock(return_value=b""))
-    await worker._read_responses()
-    assert "may still finish this run and bill it" in (await lost)["error"]
-
-
-def test_every_limit_above_a_run_is_longer_than_the_run():
-    from app.core.provider.fluid_tool_bridge import generation_call_timeouts
-    from app.core.provider.harness_adapter import _codemode_kernel_config
-
-    assert FAL_RUN_SECONDS == 1800 < PEER_RUN_SECONDS < RUN_TOOL_SECONDS
-    bounds = generation_call_timeouts(300)
-    assert bounds["runFalModel"] == bounds["generateVideo"] == RUN_TOOL_SECONDS and "searchModels" not in bounds
-    assert set(generation_call_timeouts(None).values()) == {None}
-    assert _codemode_kernel_config().host_call_timeouts["mcp__ai-tools__runFalModel"] == RUN_TOOL_SECONDS
 
 
 async def test_an_estimate_is_one_figure_for_the_run_and_a_rate_is_per_item(fal):

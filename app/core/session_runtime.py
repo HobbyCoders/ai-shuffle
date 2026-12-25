@@ -37,8 +37,6 @@ import asyncio
 import json
 import logging
 import time
-from collections import Counter
-from contextlib import contextmanager
 from weakref import WeakValueDictionary
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Coroutine, Dict, List, Optional, Set
@@ -689,22 +687,6 @@ async def _broadcast_work_time(session_id: str) -> None:
 # ---------------------------------------------------------------------------
 # Durable surface for a turn that died on a provider error
 # ---------------------------------------------------------------------------
-
-# Sessions waiting on a call with its own, longer deadline (a paid generation run).
-_bounded_waits: Counter = Counter()
-
-
-@contextmanager
-def bounded_wait(session_id: Optional[str]):
-    """Tell the progress watchdog this silence is expected and ends by itself."""
-    _bounded_waits[session_id] += 1
-    try:
-        yield
-    finally:
-        _bounded_waits[session_id] -= 1
-        if _bounded_waits[session_id] <= 0:
-            del _bounded_waits[session_id]
-
 
 def _awaiting_user_input(session_id: str) -> bool:
     """True while this session blocks on a durable interaction round-trip.
@@ -2033,8 +2015,8 @@ class SessionRuntime:
             silent_for = time.perf_counter() - self._last_progress_at
             if silent_for < timeout:
                 continue
-            if _awaiting_user_input(self.session_id) or self.session_id in _bounded_waits:
-                # Blocked on a person or a bounded run, not wedged. Restamp so the budget starts
+            if _awaiting_user_input(self.session_id):
+                # Blocked on a person, not wedged. Restamp so the budget starts
                 # again from the moment the answer lands.
                 self._last_progress_at = time.perf_counter()
                 continue

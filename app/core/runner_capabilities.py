@@ -276,4 +276,5 @@ def detect_capabilities() -> Dict[str, Any]:
         "terminal": _detect_terminal(),
         "generation": GENERATION_VERSION,
         "fal_estimates": FAL_ESTIMATES_VERSION,
+        "generation_jobs": 1,  # answers "collect" for a job it submitted
     }

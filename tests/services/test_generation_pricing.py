@@ -84,11 +84,11 @@ async def test_real_fal_unit_rate_prices_choose_and_confirmed_execution(backend,
     args = {"prompt": "tree", "source": "fal", "model": "fake/model"}
     confirmation = await resolver.generate("video", args, backend.context)
     assert confirmation["status"] == "needs-confirmation"
-    backend.node.call.assert_not_awaited()
+    backend.node.submit.assert_not_awaited()
     monkeypatch.setattr(backend, "reserve", AsyncMock(return_value=True))
     done = await resolver.generate("video", {**args, **confirmation["retry"]}, backend.context)
     assert done["status"] == "completed"
-    backend.node.call.assert_awaited_once()
+    backend.node.submit.assert_awaited_once()
 
 
 async def test_fal_preset_defaults_are_normalized_and_priced_like_saved_options(backend, monkeypatch):
@@ -157,7 +157,7 @@ async def test_named_model_is_not_ambiguous_with_unavailable_api_accounts(backen
     result = await Resolver(backend).generate("image", {"prompt": "tree", "model": "fake/model"}, replace(CONTEXT, session_id=None))
     assert result["status"] == "completed"
     assert result["choice"]["source"] == "fal"
-    backend.node.call.assert_awaited_once()
+    backend.node.submit.assert_awaited_once()
 
 
 async def test_unverified_openai_and_xai_api_images_refuse_truthfully(backend, monkeypatch):
@@ -171,4 +171,4 @@ async def test_unverified_openai_and_xai_api_images_refuse_truthfully(backend, m
         result = await Resolver(backend).generate("image", {"prompt": "tree", "source": source, "confirmed": True}, CONTEXT)
         assert result["status"] == "refused"
         assert result["price"] == UNKNOWN_PRICE
-    backend.node.call.assert_not_awaited()
+    backend.node.submit.assert_not_awaited()

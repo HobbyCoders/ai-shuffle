@@ -147,7 +147,7 @@ async def test_search_card_and_generate_use_price_endpoint_defaults(backend, mon
     # Default resolution is shared even when the quote caller omits options.
     assert await backend.fal_price(model, {}) == searched_price
     assert requests and all(r.url.path == "/v1/models/pricing" for r in requests)
-    backend.node.call.assert_not_awaited()
+    backend.node.submit.assert_not_awaited()
 
 
 async def test_search_schema_is_bounded_and_full_schema_is_opt_in(backend, monkeypatch):

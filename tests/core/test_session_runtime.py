@@ -2221,31 +2221,6 @@ async def test_watchdog_leaves_a_turn_blocked_on_a_user_question_alone(mock_db):
     assert _system_rows("wd2") == []
 
 
-async def test_watchdog_leaves_a_turn_in_a_bounded_run_alone(mock_db):
-    """A 30-minute generation is silent and has its own limit; cutting the turn
-    would lose a run fal still bills."""
-    _seed_message_session("wd3")
-    turn = turns_db.enqueue_turn("wd3", "user", prompt="make a long video")
-    made = asyncio.Event()
-
-    async def _generating_pump(**kwargs):
-        yield {"type": "tool_use", "name": "runFalModel"}
-        with session_runtime.bounded_wait("wd3"):
-            await made.wait()
-        yield {"type": "done", "metadata": {}}
-
-    with _runtime_env(pump=_generating_pump), _progress_timeout(0.25):
-        task = asyncio.create_task(session_runtime.SessionRuntime(turn).execute())
-        await asyncio.sleep(1.5)
-        assert not task.done()
-        made.set()
-        outcome = await asyncio.wait_for(task, 5.0)
-
-    assert outcome == "completed"
-    assert _system_rows("wd3") == []
-    assert "wd3" not in session_runtime._bounded_waits
-
-
 # ---------------------------------------------------------------------------
 # Lost run lease — the turn stops itself and the sweep never starts it twice
 # (#1444)

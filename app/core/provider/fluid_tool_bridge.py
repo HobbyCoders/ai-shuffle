@@ -251,7 +251,7 @@ AI_TOOLS_RISK_MAP: Mapping[str, str] = {
     "generateVideo": "write", "imageToVideo": "write", "extendVideo": "write",
     "generateAudio": "write", "audioToAudio": "write",
     "imageTo3D": "write", "textTo3D": "write", "runFalModel": "write",
-    "searchModels": "safe",
+    "searchModels": "safe", "getGeneration": "safe",
 }
 
 COMPUTER_USE_RISK_MAP: Mapping[str, str] = {
@@ -502,17 +502,6 @@ def _builtins_call_timeouts(registry: ToolRegistry) -> dict[str, Optional[float]
     return {"Task": max(cap + 2 * queue + 60.0, float(general))}
 
 
-def generation_call_timeouts(general: Optional[float]) -> dict[str, Optional[float]]:
-    """Per-tool call bounds for the ``ai-tools`` server: a tool that waits for
-    a paid run gets longer than the run's own limit, or a cancel here would
-    lose a result that is still billed. The others keep the general bound."""
-    from app.core.generation_resolver import RUN_TOOL_SECONDS
-    from app.mcp.node_worker import FAL_RUN_TOOLS
-
-    bound = max(float(RUN_TOOL_SECONDS), float(general)) if general and general > 0 else None
-    return {name: bound for name in FAL_RUN_TOOLS}
-
-
 # ─── computer-use: never cancel a desktop action from a timer ────────────────
 #
 # Desktop actions run on a worker thread, and a timer cancel in the middle of
@@ -645,7 +634,10 @@ def register_recorded_sdk_servers(
         if name == "builtins":
             call_timeouts = _builtins_call_timeouts(registry)
         elif name == "ai-tools":
-            call_timeouts = generation_call_timeouts(getattr(registry, "external_call_timeout", None))
+            # A paid tool may wait hours for its owner's approval, so only its
+            # own steps are bounded (generation_resolver.bounded, generation_jobs,
+            # generation_sources.NATIVE_SECONDS): a cut here would lose a paid result.
+            call_timeouts = {tool: None for tool, risk in AI_TOOLS_RISK_MAP.items() if risk != "safe"}
         elif name == COMPUTER_USE_SERVER:
             tools = _detached_tools(registry, tools)
             call_timeouts = {getattr(t, "name", ""): None for t in tools}

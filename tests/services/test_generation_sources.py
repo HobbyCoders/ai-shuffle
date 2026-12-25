@@ -113,7 +113,7 @@ def backend(monkeypatch):
     from app.network import runners
     from app.core import fal_credential
 
-    node = SimpleNamespace(call=AsyncMock(return_value={"success": True, "output_url": "/fake-image"}))
+    node = SimpleNamespace(submit=AsyncMock(return_value={"result": {"success": True, "output_url": "/fake-image"}}))
     source = Sources(node, CONTEXT, local_only=True)
     monkeypatch.setattr(runners, "self_device_id", lambda: "worker-a")
     monkeypatch.setattr(fal_credential, "api_key", lambda user=None: "test-fal-key")
@@ -168,22 +168,23 @@ async def test_fal_declared_options_reach_price_and_execution_identically(backen
     media = tmp_path / "generated.png"
     from tests.core.test_native_image_tool import png
     media.write_bytes(png())
-    backend.node.call.return_value = {"success": True, "file_path": str(media), "mime_type": "image/png"}
+    backend.node.submit.return_value = {"result": {"success": True, "file_path": str(media), "mime_type": "image/png"}}
     from app.core import artifact_store
     monkeypatch.setattr(artifact_store, "ARTIFACTS_DIR", tmp_path / "artifacts")
     output = await Resolver(backend).generate("image", {"prompt": "tree", "source": "fal", "model": entry.model,
         "options": {"num_images": 2, "size": "wide"}}, CONTEXT)
     assert output["status"] == "completed"
     backend.fal_price.assert_awaited_with("fake/model", {"num_images": 2, "size": "wide"}, prompt="tree", fresh=True)
-    backend.node.call.assert_awaited_once_with("runFalModel", {"endpoint_id": "fake/model", "output_type": "image",
-        "input": {"prompt": "tree", "num_images": 2, "size": "wide"}})
+    backend.node.submit.assert_awaited_once()
+    assert backend.node.submit.await_args.args[:2] == ("runFalModel", {
+        "endpoint_id": "fake/model", "output_type": "image", "input": {"prompt": "tree", "num_images": 2, "size": "wide"}})
 
 
 @pytest.mark.parametrize("options", [{"size": "bad"}, {"num_images": True}, {"num_images": 5}, {"unknown": 1}, {"prompt": "injected"}])
 async def test_declared_options_are_enforced_before_submit(backend, options):
     output = await Resolver(backend).generate("image", {"prompt": "tree", "source": "fal", "model": "fake/model", "options": options}, CONTEXT)
     assert output["status"] == "refused"
-    backend.node.call.assert_not_awaited()
+    backend.node.submit.assert_not_awaited()
 
 
 @pytest.mark.parametrize("source,kind,options", [
@@ -196,7 +197,7 @@ async def test_only_exact_verified_subscription_combinations(backend, source, ki
     output = await Resolver(backend).generate(kind, {"prompt": "tree", "source": source, "options": options}, CONTEXT)
     assert output["status"] == "refused"
     assert "verified" in output["error"] or "separately" in output["error"]
-    backend.node.call.assert_not_awaited()
+    backend.node.submit.assert_not_awaited()
 
 
 async def test_api_user_cannot_discover_owner_plans_or_peers(backend, monkeypatch):
@@ -354,7 +355,7 @@ async def test_selected_chatgpt_account_produces_session_artifact(backend, monke
     digest = url.split("/artifacts/")[1].split("?")[0]
     assert artifacts.get_artifact(digest)["created_by_session"] == CONTEXT.session_id
     assert artifact_store.artifact_path(digest).read_bytes() == png()
-    backend.node.call.assert_not_awaited()
+    backend.node.submit.assert_not_awaited()
 
 
 async def test_chat_generation_cannot_upload_arbitrary_local_file(backend, monkeypatch):
@@ -366,7 +367,7 @@ async def test_chat_generation_cannot_upload_arbitrary_local_file(backend, monke
         "options": {"image_url": "/outside-uploads/private.png"}}, backend.context)
     assert output["status"] == "refused"
     assert "chat uploads" in output["error"]
-    backend.node.call.assert_not_awaited()
+    backend.node.submit.assert_not_awaited()
 
 
 @pytest.fixture

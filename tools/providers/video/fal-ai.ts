@@ -17,10 +17,11 @@ import {
 } from '../types.js';
 import {
   handleFalError,
-  runFal,
+  getGeneratedVideosDir,
   applyExtraParams,
 } from '../shared/fal-helpers.js';
-import { saveMedia } from '../fal-generic.js';
+import { runFal, type FalTarget } from '../shared/fal-queue.js';
+import { saveFalResult } from '../fal-generic.js';
 
 // ============================================================================
 // Helpers
@@ -198,13 +199,8 @@ export const falVideoProvider: VideoProvider = {
         falInput.negative_prompt = input.negative_prompt;
       }
 
-      const result = await runFal(model, applyExtraParams(falInput, input.extra_params));
-
-      const outputs = await saveMedia(result, 'video', 'fal-video', 1);
-      if ('error' in outputs) return { success: false, error: outputs.error };
-      const [{ url, ...video }] = outputs;
-      return { success: true, video_url: url, ...video, duration_seconds: duration };
-
+      const target: FalTarget = { type: 'video', dir: getGeneratedVideosDir(), prefix: 'fal-video', only: true, extra: { duration_seconds: duration } };
+      return await saveFalResult(await runFal(model, applyExtraParams(falInput, input.extra_params), target), target, model);
     } catch (error) {
       return { success: false, error: handleFalError(error) };
     }
@@ -251,13 +247,8 @@ export const falVideoProvider: VideoProvider = {
         falInput.negative_prompt = input.negative_prompt;
       }
 
-      const result = await runFal(i2vModel, applyExtraParams(falInput, input.extra_params));
-
-      const outputs = await saveMedia(result, 'video', 'fal-i2v', 1);
-      if ('error' in outputs) return { success: false, error: outputs.error };
-      const [{ url, ...video }] = outputs;
-      return { success: true, video_url: url, ...video, duration_seconds: duration };
-
+      const target: FalTarget = { type: 'video', dir: getGeneratedVideosDir(), prefix: 'fal-i2v', only: true, extra: { duration_seconds: duration } };
+      return await saveFalResult(await runFal(i2vModel, applyExtraParams(falInput, input.extra_params), target), target, i2vModel);
     } catch (error) {
       return { success: false, error: handleFalError(error) };
     }
@@ -286,13 +277,8 @@ export const falVideoProvider: VideoProvider = {
         falInput.negative_prompt = input.negative_prompt;
       }
 
-      const result = await runFal(model, applyExtraParams(falInput, input.extra_params));
-
-      const outputs = await saveMedia(result, 'video', 'fal-extend', 1);
-      if ('error' in outputs) return { success: false, error: outputs.error };
-      const [{ url, ...video }] = outputs;
-      return { success: true, video_url: url, ...video };
-
+      const target: FalTarget = { type: 'video', dir: getGeneratedVideosDir(), prefix: 'fal-extend', only: true };
+      return await saveFalResult(await runFal(model, applyExtraParams(falInput, input.extra_params), target), target, model);
     } catch (error) {
       return { success: false, error: handleFalError(error) };
     }

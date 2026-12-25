@@ -1,0 +1,68 @@
+{
+  "description": "fal.ai generations (up --fake-fal) as the user meets them. Asks for a 3D model without choosing one, so the chat shows the choice card (the default script answers the pick). With \"four pictures\" in the message: four images from a model priced by fal's estimate. With \"describe\": a text model that takes no prompt.",
+  "variants": [
+    {
+      "when": "four pictures",
+      "steps": [
+        {
+          "text": "I'll make four.",
+          "tool_calls": [
+            {
+              "name": "runFalModel",
+              "input": {
+                "endpoint_id": "fal-ai/flux/schnell",
+                "output_type": "image",
+                "input": {
+                  "prompt": "a small red robot",
+                  "num_images": 4
+                }
+              }
+            }
+          ]
+        },
+        {
+          "text": "The run has ended."
+        }
+      ]
+    },
+    {
+      "when": "describe",
+      "steps": [
+        {
+          "text": "I'll look at it.",
+          "tool_calls": [
+            {
+              "name": "runFalModel",
+              "input": {
+                "endpoint_id": "fal-ai/florence-2-large/caption",
+                "output_type": "text",
+                "input": {
+                  "image_url": "https://example.com/robot.png"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "text": "The run has ended."
+        }
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "text": "I'll make a 3D model.",
+      "tool_calls": [
+        {
+          "name": "textTo3D",
+          "input": {
+            "prompt": "a small red robot"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Pick a model above."
+    }
+  ]
+}

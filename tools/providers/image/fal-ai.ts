@@ -16,12 +16,12 @@ import {
   GeneratedImage,
 } from '../types.js';
 import {
-  configureFal,
+  getGeneratedImagesDir,
   handleFalError,
-  runFal,
   applyExtraParams,
 } from '../shared/fal-helpers.js';
-import { saveMedia, type SavedOutput } from '../fal-generic.js';
+import { runFal, type FalTarget } from '../shared/fal-queue.js';
+import { saveFalResult } from '../fal-generic.js';
 
 // ============================================================================
 // Helpers
@@ -53,9 +53,11 @@ function mapImageSize(aspectRatio?: string, imageSize?: string): string | { widt
   }
 }
 
-function imageResult(outputs: SavedOutput[]): ImageResult {
-  const images: GeneratedImage[] = outputs.map(({ url, ...image }) => ({ image_url: url, ...image }));
-  return { success: true, ...images[0], ...(images.length > 1 && { images }) };
+/** Save an image job, listing every image when there is more than one. */
+async function finishImages(result: any, target: FalTarget, model: string): Promise<ImageResult> {
+  const saved = await saveFalResult(result, target, model);
+  const images: GeneratedImage[] | undefined = saved.outputs?.map(({ url, ...file }) => ({ image_url: url, ...file }));
+  return { ...saved, ...(images && { images }) };
 }
 
 import { readFileSync, existsSync } from 'fs';
@@ -124,6 +126,7 @@ export function buildEditInput(field: EditImageField, prompt: string, dataUri: s
 }
 
 const FAL_MODELS_API = 'https://api.fal.ai/v1/models';
+const SCHEMA_TIMEOUT_MS = 30_000;
 
 function configuredEditModelNote(): string {
   const configured = process.env.IMAGE_EDIT_MODEL || process.env.IMAGE_MODEL;
@@ -147,7 +150,7 @@ function configuredImageModelNote(): string {
 async function catalogOpenapi(model: string, note: string, action: string): Promise<{ openapi: any } | { error: string }> {
   try {
     const url = `${FAL_MODELS_API}?endpoint_id=${encodeURIComponent(model)}&expand=openapi-3.0`;
-    const response = await fetch(url);
+    const response = await fetch(url, { signal: AbortSignal.timeout(SCHEMA_TIMEOUT_MS) });
     if (!response.ok) {
       return { error: `Could not read the fal.ai input schema for '${model}' (HTTP ${response.status}). No ${action} was attempted.` };
     }
@@ -342,10 +345,8 @@ export const falImageProvider: ImageProvider = {
         falInput.seed = input.seed;
       }
 
-      const result = await runFal(model, applyExtraParams(falInput, input.extra_params));
-
-      const outputs = await saveMedia(result, 'image', 'fal-image');
-      return 'error' in outputs ? { success: false, error: outputs.error } : imageResult(outputs);
+      const target: FalTarget = { type: 'image', dir: getGeneratedImagesDir(), prefix: 'fal-image', only: true };
+      return await finishImages(await runFal(model, applyExtraParams(falInput, input.extra_params), target), target, model);
     } catch (error) {
       return { success: false, error: handleFalError(error) };
     }
@@ -382,10 +383,8 @@ export const falImageProvider: ImageProvider = {
         falInput.seed = input.seed;
       }
 
-      const result = await runFal(editModel, applyExtraParams(falInput, input.extra_params));
-
-      const outputs = await saveMedia(result, 'image', 'fal-edit');
-      return 'error' in outputs ? { success: false, error: outputs.error } : imageResult(outputs);
+      const target: FalTarget = { type: 'image', dir: getGeneratedImagesDir(), prefix: 'fal-edit', only: true };
+      return await finishImages(await runFal(editModel, applyExtraParams(falInput, input.extra_params), target), target, editModel);
     } catch (error) {
       return { success: false, error: handleFalError(error) };
     }
@@ -426,10 +425,8 @@ export const falImageProvider: ImageProvider = {
         falInput.seed = input.seed;
       }
 
-      const result = await runFal(referenceModel, applyExtraParams(falInput, input.extra_params));
-
-      const outputs = await saveMedia(result, 'image', 'fal-ref');
-      return 'error' in outputs ? { success: false, error: outputs.error } : imageResult(outputs);
+      const target: FalTarget = { type: 'image', dir: getGeneratedImagesDir(), prefix: 'fal-ref', only: true };
+      return await finishImages(await runFal(referenceModel, applyExtraParams(falInput, input.extra_params), target), target, referenceModel);
     } catch (error) {
       return { success: false, error: handleFalError(error) };
     }

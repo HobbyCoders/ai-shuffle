@@ -4037,7 +4037,8 @@ class HarnessAdapter:
         hooks on them: this adapter builds DelegatedLoop without a permission
         engine, so a saved Deny on a bridged app tool is not enforced when the
         CLI runs that tool without a prompt (a safe tool on --allowed-tools,
-        an Auto classifier approval). Order here: ``inner``'s denial
+        an Auto classifier approval), except for the tools
+        ``_guard_assistant_dispatch`` looks up. Order here: ``inner``'s denial
         (``_delegated_tool_policy``) wins, then unless the live mode is
         Bypass a saved Deny denies with "Denied by saved rule". A failed
         lookup denies too. A saved Allow grants nothing here; asks stay with
@@ -7036,33 +7037,40 @@ class HarnessAdapter:
         dispatch = registry.dispatch
         assistant = _assistant_scope(options) is not None
 
+        async def saved_denial(name: str, input: Dict[str, Any]) -> Optional[str]:
+            """A saved Deny's refusal; it wins over every mode short of Bypass."""
+            if self.permission_mode == "bypassPermissions":
+                return None
+            try:
+                return SAVED_RULE_DENIAL if await self._saved_rule_decision(name, input) == "deny" else None
+            except Exception:  # noqa: BLE001 — fail closed: the call may be one the owner saved as Deny
+                logger.warning("[HarnessAdapter] saved-rule lookup failed for %s; denying it",
+                               name, exc_info=True)
+                return HOST_DENIES_UNREAD
+
         async def guarded_dispatch(
             name: str, input: Dict[str, Any], ctx: Optional[ToolCtx] = None, **kwargs: Any,
         ) -> ToolOutcome:
-            from app.core.background_permissions import has_own_consent
+            from app.core.background_permissions import canonical, has_own_consent
+            from app.core.tool_access import JOB_LOOKUP
 
-            denial = None
+            # A generation tool brought the lookup along (tool_access.with_job_lookup),
+            # so a saved Deny on it is read before anything below asks for the call.
+            denial = await saved_denial(name, input) if canonical(name) == JOB_LOOKUP else None
             agent_id = ctx.extra.get("agent_id") if ctx is not None else None
             spec = registry.get(name)
             source = getattr(spec, "source", None) if spec is not None else None
-            if self._is_delegated and await self._fence_asks(name, input, source=source):
+            if denial:
+                pass
+            elif self._is_delegated and await self._fence_asks(name, input, source=source):
                 # The Google fence for a bridged tool, whatever the mode.
                 denial = await self._ask_fence(name, input, agent_id=agent_id, source=source)
-            elif not assistant:
-                pass
-            elif not native and self._owner_needed(name, input):
+            elif assistant and not native and self._owner_needed(name, input):
                 denial = await self._ask_owner(name, input, agent_id=agent_id)
-            elif has_own_consent(name) and self.permission_mode != "bypassPermissions":
+            elif assistant and has_own_consent(name):
                 # The tool's own card or grant is the owner's consent
-                # (background_permissions.OWN_CONSENT_TOOLS); a saved Deny still
-                # wins, as it does over every mode short of Bypass.
-                try:
-                    if await self._saved_rule_decision(name, input) == "deny":
-                        denial = SAVED_RULE_DENIAL
-                except Exception:  # noqa: BLE001 — fail closed: the call may be one the owner saved as Deny
-                    logger.warning("[HarnessAdapter] saved-rule lookup failed for %s; denying it",
-                                   name, exc_info=True)
-                    denial = HOST_DENIES_UNREAD
+                # (background_permissions.OWN_CONSENT_TOOLS).
+                denial = await saved_denial(name, input)
             if denial:
                 return ToolOutcome(text=denial, is_error=True)
             return await dispatch(name, input, ctx, **kwargs)
@@ -8209,17 +8217,12 @@ def _compaction_config() -> CompactionConfig:
 
 
 def _codemode_kernel_config() -> KernelConfig:
-    """Kernel limits for this app's sessions: fluid's defaults, plus the
-    longer ceiling a paid generation run needs when a cell starts it.
+    """Kernel limits for this app's sessions: fluid's defaults, unchanged.
 
     Do not raise ``stdout_cap`` to fit subagent reports: sync Task results
     already carry a bounded head plus ``report_path`` (``app.core.task_dispatch``).
     """
-    from app.core.provider.fluid_tool_bridge import generation_call_timeouts
-
-    ceiling = KernelConfig.host_call_timeout
-    return KernelConfig(host_call_timeouts={
-        f"mcp__ai-tools__{name}": bound for name, bound in generation_call_timeouts(ceiling).items()})
+    return KernelConfig()
 
 
 def _delegated_bridge_deferral(options: SessionOptions):

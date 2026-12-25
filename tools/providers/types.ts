@@ -593,9 +593,11 @@ export interface Model3DResult {
   success: boolean;
   /** Task ID for tracking async operations */
   task_id?: string;
-  /** The primary model, in whatever format it was made */
+  /** fal's link to the model, a plain string, in whatever format it was made */
   model_url?: string;
-  /** URLs to download the 3D model, by format ("glb", "obj", ...) */
+  /** The saved model, served by this app; fal's link when it could not be saved */
+  output_url?: string;
+  /** fal's links to the 3D model, by format ("glb", "obj", ...) */
   model_urls?: Record<string, string>;
   /** URLs to download texture maps */
   texture_urls?: {

@@ -28,7 +28,7 @@ MAX_DISPLAY_OUTPUT_SIZE = settings.max_display_output_chars
 # app/mcp/ai_tools_sdk.py); this cap matches the event log's 64 KiB.
 CARD_RESULT_TOOLS = frozenset({
     *MEDIA_TOOLS,
-    "runFalModel",
+    "runFalModel", "getGeneration",
     "GenerateNativeImage", "GenerateNativeVideo",  # guarded native aliases, registered bare
 })
 CARD_RESULT_DISPLAY_SIZE = 65_536

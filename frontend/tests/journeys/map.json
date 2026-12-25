@@ -878,6 +878,30 @@
 			]
 		},
 		{
+			"why": "a fal.ai job's way back to its chat: stored, collected, woken for and shown",
+			"journeys": ["generation-wake"],
+			"globs": [
+				"app/core/generation_jobs.py",
+				"app/db/generation_jobs.py",
+				"tools/providers/shared/fal-queue.ts",
+				"scripts/devloop/fake_fal*",
+				"scripts/devloop/scenarios/generation-wake.json"
+			]
+		},
+		{
+			"why": "a fal.ai run as the user meets it: catalog, price, choice card, approval, and its files or text",
+			"journeys": ["generation-files"],
+			"globs": [
+				"app/core/generation_jobs.py",
+				"app/core/generation_resolver.py",
+				"app/services/fal_*.py",
+				"app/services/generation_sources.py",
+				"tools/providers/**",
+				"scripts/devloop/fake_fal*",
+				"scripts/devloop/scenarios/generation-files.json"
+			]
+		},
+		{
 			"why": "in-app documentation text: no journey reads it, so it needs none (and is not an uncovered UI source file)",
 			"journeys": [],
 			"globs": ["frontend/src/lib/docs/content/**"]

@@ -577,7 +577,7 @@
 		// What the owner had in the composer before anything is recovered: a
 		// rewind's words stay apart from words typed since its confirm (#1083).
 		const draftBeforeRecovery = getDraftJSON();
-		// Not-sent rows by their id; sent prompts by text and occurrence (#1083).
+		// Not-sent rows by their id; sent prompts by their durable id (#1083).
 		const onScreen = new Set([
 			...messages.map((m) => m.metadata?.not_sent_id).filter((id): id is string => typeof id === 'string'),
 			...sentRowIdsOnScreen(messages),

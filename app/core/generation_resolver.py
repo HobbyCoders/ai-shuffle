@@ -6,6 +6,7 @@ supply their own price. Choice storage is deliberately outside this module.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import secrets
@@ -31,12 +32,6 @@ SOURCE_ALIASES = {"fal.ai": "fal", "fal-ai": "fal", "grok": "supergrok", "chatgp
 # Every failed or unknown-outcome submission carries this, so an unconfirmed
 # outcome is never resubmitted (and possibly paid twice) on the agent's own.
 DO_NOT_RETRY = "Do not call again without the user's go-ahead."
-# How long one paid run may take. fal keeps running and billing a run nobody
-# waits for, so every limit above this one is longer: the request to a peer,
-# then the tool call (which also prices the run and may wait for approval).
-FAL_RUN_SECONDS = 30 * 60
-PEER_RUN_SECONDS = FAL_RUN_SECONDS + 120
-RUN_TOOL_SECONDS = PEER_RUN_SECONDS + 10 * 60
 REMEMBERED_MESSAGE = ("Used the user's remembered choice. They can change it from this result in the chat, "
                       "in Settings > Default models, or by naming another source or model.")
 JOB_CHOICE_MESSAGE = ("Used this job's stored choice. Unattended runs ignore any source, account, model or worker "
@@ -84,7 +79,7 @@ ADMISSION_GATED_TOOLS = frozenset({
         "generateImage", "generateVideo", "generateAudio", "textTo3D", "runFalModel")),
     "GenerateNativeImage", "GenerateNativeVideo",
 })
-READ_ONLY_GENERATION_TOOLS = frozenset({"mcp__ai-tools__searchModels"})
+READ_ONLY_GENERATION_TOOLS = frozenset({"mcp__ai-tools__searchModels", "mcp__ai-tools__getGeneration"})
 NO_ACTIVE_TURN_MESSAGE = ("Generation skipped: no active turn is available to authorize this call. "
                           "Nothing was submitted; start a new turn to request generation.")
 
@@ -165,6 +160,8 @@ class RunContext:
     not_the_approved_call: Callable | None = field(default=None, compare=False, repr=False)
     # False only for the fail-closed context of an idle pooled tool server.
     active_turn: bool = True
+    # This call's own wait_for_completion: False answers once fal has the job.
+    wait_for_result: bool = True
 
     def remembered_for(self, kind):
         return self.remembered_choice or (self.remembered_choices or {}).get(kind)
@@ -385,7 +382,35 @@ def no_retry(output):
 
 
 def result(status, *, price=None, **values):
-    return {"status": status, "success": status in ("completed", "catalog"), "price": dict(price or UNKNOWN_PRICE), **values}
+    # "submitted" is neither: the job is paid for and its result is still to come.
+    success = None if status == "submitted" else status in ("completed", "catalog")
+    return {"status": status, "success": success, "price": dict(price or UNKNOWN_PRICE), **values}
+
+
+def outcome(output, *, price, choice, message="", **values):
+    """The envelope of one run: completed, submitted (``generation_jobs`` still
+    collects it) or failed. ``message`` says which saved choice was used."""
+    if isinstance(output, dict) and output.get("status") == "submitted":
+        return result("submitted", price=price, choice=choice, job=output["job"],
+                      message=" ".join(filter(None, (output["message"], message))), **values)
+    if not isinstance(output, dict) or not output.get("success"):
+        output = no_retry(output)
+    return result("completed" if output.get("success") else "failed", price=price, choice=choice, result=output,
+                  **({"message": message} if message else {}), **values)
+
+
+#: Each step before a submission: looking up models, prices and the daily cap.
+STEP_SECONDS = 90.0
+
+
+async def bounded(step):
+    """The host puts no limit on a paid tool (its owner may take hours to
+    approve), so each step that waits on a network has its own."""
+    try:
+        return await asyncio.wait_for(step, STEP_SECONDS)
+    except asyncio.TimeoutError:
+        raise ValueError(f"Not started: looking up the model, its price or the daily cap took longer than {STEP_SECONDS:g} s. "
+                         "Nothing was submitted.") from None
 
 
 class DailyCapReached(ValueError):
@@ -435,6 +460,15 @@ class Resolver:
         return result("catalog", price=entries[0].price if len(entries) == 1 else None,
                       options=[entry.view() for entry in entries])
 
+    @staticmethod
+    async def _cut_off(candidate, prompt, context) -> dict | None:
+        """``generation_jobs.cut_off``, asked before any price, approval or cap."""
+        if candidate.source != "fal":
+            return None
+        from app.core import generation_jobs
+
+        return await generation_jobs.cut_off(candidate, prompt, context)
+
     async def _saved_options_valid(self, candidate, choice) -> bool:
         try:
             if candidate.source == "fal" and candidate.schema:
@@ -459,7 +493,7 @@ class Resolver:
         if candidate.source != "fal":
             return None
         try:
-            again = await self.backend.prepare(candidate, candidate.options, prompt)
+            again = await bounded(self.backend.prepare(candidate, candidate.options, prompt))
         except ValueError as exc:
             return result("refused", price=candidate.price, reason="invalid_request", error=str(exc))
         if same_price(again.price, candidate.price):
@@ -498,9 +532,9 @@ class Resolver:
         if (changed := await self._price_changed(kind, candidate, prompt)) is not None:
             return changed
         try:
-            reserved = await self.backend.reserve_amount(max(
+            reserved = await bounded(self.backend.reserve_amount(max(
                 Decimal(str(candidate.price["rate"]["amount"])),
-                *(typical_total(candidate.price, field) or Decimal(0) for field in ("typical", "at_least"))))
+                *(typical_total(candidate.price, field) or Decimal(0) for field in ("typical", "at_least")))))
         except DailyCapReached as exc:
             return result("refused", price=candidate.price, reason="daily_cap", error=str(exc))
         except (ValueError, InvalidOperation, KeyError) as exc:
@@ -508,10 +542,7 @@ class Resolver:
         if not reserved:
             return result("refused", price=candidate.price, reason="daily_cap", error=DAILY_CAP_MESSAGE)
         output = await self.backend.execute(candidate, prompt, context)
-        if not isinstance(output, dict) or not output.get("success"):
-            output = no_retry(output)
-        return result("completed" if output.get("success") else "failed", price=candidate.price,
-                      choice=candidate.choice(), result=output, unpriced_approved=True)
+        return outcome(output, price=candidate.price, choice=candidate.choice(), unpriced_approved=True)
 
     async def _generate_on_approved_wake(self, kind, args, context, exclude_sources, prompt_optional) -> dict:
         """A call on a wake carrying the owner's Approve of one spend (#523).
@@ -619,8 +650,8 @@ class Resolver:
         source = normalize_source(choice.get("source") or choice.get("account"))
 
         async def find(listing_prices):
-            found = await self.backend.catalog(kind, source=source, model=choice.get("model"), limit=4, prompt=prompt,
-                                               worker=choice.get("worker"), listing_prices=listing_prices)
+            found = await bounded(self.backend.catalog(kind, source=source, model=choice.get("model"), limit=4, prompt=prompt,
+                                                       worker=choice.get("worker"), listing_prices=listing_prices))
             return [c for c in found if matches(c, {k: v for k, v in choice.items() if k != "source"})
                     and (not source or source in (c.source, c.account)) and c.source not in exclude_sources]
 
@@ -652,12 +683,12 @@ class Resolver:
                     last = await follow_account(last)
                 if last:
                     if not explicit and not any(matches(c, last) for c in candidates):
-                        prior = await self.backend.catalog(kind, source=last.get("account") or last.get("source"), model=last.get("model"), limit=1, prompt=prompt)
+                        prior = await bounded(self.backend.catalog(kind, source=last.get("account") or last.get("source"), model=last.get("model"), limit=1, prompt=prompt))
                         candidates.extend(c for c in prior if matches(c, last) and c.source not in exclude_sources)
                     for index, candidate in enumerate(candidates):
                         if matches(candidate, last) and candidate.available and last.get("options") != candidate.options:
                             try:
-                                candidates[index] = await self.backend.prepare(candidate, {**candidate.options, **(last.get("options") or {})}, prompt)
+                                candidates[index] = await bounded(self.backend.prepare(candidate, {**candidate.options, **(last.get("options") or {})}, prompt))
                             except ValueError:
                                 # An invalid old option is not a usable last choice.
                                 last = None
@@ -700,14 +731,20 @@ class Resolver:
                 return result("refused", error="options must be an object.")
             options = {**candidate.options, **(choice.get("options") or {}), **supplied}
             try:
-                candidate = await self.backend.prepare(candidate, options, prompt)
-            except ValueError:
+                candidate = await bounded(self.backend.prepare(candidate, options, prompt))
+            except ValueError as exc:
+                # A job already paid for is found even when it could not run now:
+                # its file is gone, or fal would refuse or cannot price it today.
+                if (asked := getattr(exc, "candidate", None)) is not None and (earlier := await self._cut_off(asked, prompt, context)):
+                    return earlier
                 # Re-offer only when the SAVED options themselves no longer fit the
                 # model. A failure caused by this call's options or prompt is a
                 # refusal with its real message, as for any request.
                 if unasked and not context.unattended and not await self._saved_options_valid(candidate, choice):
                     return await reoffer("remembered_unavailable")
                 raise
+            if (earlier := await self._cut_off(candidate, prompt, context)) is not None:
+                return earlier
             total = price_total(candidate.price)
             unpriced = "" if total is not None else unpriced_text(
                 kind, candidate, self.backend, unattended=context.unattended, job=bool(job) and choice is stored)
@@ -769,7 +806,7 @@ class Resolver:
                                   retry={"source": candidate.account, "model": candidate.model, "worker": candidate.worker,
                                          "options": candidate.options, "confirmed": True, "confirmation_token": token})
             try:
-                reserved = await self.backend.reserve(candidate, context)
+                reserved = await bounded(self.backend.reserve(candidate, context))
             except DailyCapReached as exc:
                 return result("refused", price=candidate.price, reason="daily_cap", error=str(exc))
             except ValueError as exc:
@@ -778,18 +815,16 @@ class Resolver:
             if not reserved:
                 return result("refused", price=candidate.price, reason="daily_cap", error=DAILY_CAP_MESSAGE)
             output = await self.backend.execute(candidate, prompt, context)
-            if not isinstance(output, dict) or not output.get("success"):
-                output = no_retry(output)
-            reported = output.get("price")
+            reported = output.get("price") if isinstance(output, dict) else None
             price = candidate.price
             if (candidate.source == "supergrok" and kind == "video" and isinstance(reported, dict)
                     and reported.get("status") == "reported"
                     and price_total({**reported, "status": "estimated"}) is not None):
                 price = reported
-            return result("completed" if output.get("success") else "failed", price=price,
-                          choice=candidate.choice(), result=output,
-                          **({"job_choice": True, "message": JOB_CHOICE_MESSAGE} if job_bound else {}),
-                          **({"remembered": True, "message": REMEMBERED_MESSAGE} if from_memory and not explicit else {}))
+            remembered = from_memory and not explicit
+            return outcome(output, price=price, choice=candidate.choice(),
+                           message=REMEMBERED_MESSAGE if remembered else JOB_CHOICE_MESSAGE if job_bound else "",
+                           **({"job_choice": True} if job_bound else {}), **({"remembered": True} if remembered else {}))
         except ValueError as exc:
             # Backends raise only safe validation messages, not upstream bodies.
             return result("refused", reason="invalid_request", error=str(exc))
