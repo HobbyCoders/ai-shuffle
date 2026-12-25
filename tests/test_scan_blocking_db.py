@@ -249,3 +249,22 @@ def test_actual_budget_pause_check_is_pure(row, expected, monkeypatch):
     monkeypatch.setattr(base, "get_db", no_db)
     monkeypatch.setattr(watches, "get_db", no_db)
     assert watches.budget_paused(row) is expected
+
+
+@pytest.mark.parametrize(("payload", "expected"), [
+    ({"question_answer_human_input": False}, {"automatic": True}),
+    ('{"question_answer_human_input": false}', {"automatic": True}),
+    ({"question_answer_human_input": True}, {}),
+    (None, {}),
+])
+def test_the_steer_origin_check_is_pure(payload, expected, monkeypatch):
+    """It runs on the event loop inside a sync helper, which the scan cannot see."""
+    from app.core.session_runtime import _steer_automatic
+    from app.db import base, turns
+
+    def no_db(*args, **kwargs):
+        pytest.fail("the steer origin check must not access the database")
+    monkeypatch.setattr(base, "get_db", no_db)
+    monkeypatch.setattr(turns, "get_db", no_db)
+    monkeypatch.setattr(turns, "get_lease_db", no_db)
+    assert _steer_automatic({"payload": payload}) == expected

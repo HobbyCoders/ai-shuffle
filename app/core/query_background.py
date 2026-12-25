@@ -75,6 +75,9 @@ async def apply_turn_context(adapter, options) -> None:
     set_person_entered = getattr(adapter, "set_turn_person_entered", None)
     if callable(set_person_entered):
         set_person_entered(getattr(options, "aih_turn_person_entered", None))
+    set_automatic = getattr(adapter, "set_turn_answered_automatically", None)
+    if callable(set_automatic) and getattr(options, "aih_turn_answered_automatically", False) is True:
+        set_automatic()
     set_rules_profile = getattr(adapter, "set_rules_profile", None)
     if callable(set_rules_profile):
         set_rules_profile(getattr(options, "aih_profile_id", None))

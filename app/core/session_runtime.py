@@ -517,6 +517,11 @@ _REDELIVERY_NOTE = (
 )
 
 
+def _steer_automatic(row: Dict[str, Any]) -> Dict[str, bool]:
+    """What a steer says of an answer Away mode gave. Reads only the row in hand."""
+    return {"automatic": True} if turns_db.automatic_answer(row) else {}
+
+
 def _with_voice_note(prompt: str, payload: Optional[Dict[str, Any]]) -> str:
     """The engine-facing text of a turn the caller started in a voice call, or
     of the owner's yes or no to an approval whose call was answered "not run
@@ -1609,13 +1614,15 @@ class SessionRuntime:
         # still counts as a wake.
         from app.core.generation_resolver import continues_approved_generation
         from app.core.provider.harness_adapter import fluid_turn_source
-        from app.core.turn_scheduler import turn_provenance
+        from app.core.turn_scheduler import turn_answered_automatically, turn_provenance
 
         app_source, person_entered = await asyncio.to_thread(turn_provenance, self.turn)
         turn_overrides["turn_source"] = app_source
         # Host-set from this row's own admission (never a client value): the
         # Antigravity guard passes only a turn a person entered in the app.
         turn_overrides["turn_person_entered"] = person_entered
+        turn_overrides["turn_answered_automatically"] = await asyncio.to_thread(
+            turn_answered_automatically, self.turn)
         from app.core.time_awareness import owner_message_receipt
 
         owner_receipt = owner_message_receipt(self.turn)
@@ -2226,7 +2233,8 @@ class SessionRuntime:
                     from app.core.time_awareness import owner_message_receipt
 
                     await adapter.steer(_with_voice_note(prompt, row.get("payload")), id=steer_id,
-                                        accepted_at=owner_message_receipt(row)["owner_message_at"])
+                                        accepted_at=owner_message_receipt(row)["owner_message_at"],
+                                        **_steer_automatic(row))
                     if (row.get("payload") or {}).get("forwarded_voice"):
                         self.forwarded_voice = True
                     # Armed only once the engine took the message: a steer that

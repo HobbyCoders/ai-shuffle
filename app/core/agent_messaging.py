@@ -724,7 +724,8 @@ async def finish_message_resume(session_id, settled, outcome):
             return  # The result wake, not this interim note, owes the report.
         # Read only this turn's report: an interrupted continuation must never
         # report the previous successful turn as its new result.
-        events = await asyncio.to_thread(provider_agent._load_session_events, session_id)
+        events = await asyncio.to_thread(
+            provider_agent._load_session_events, session_id, settled["id"])
         status, report, summary = _turn_report(session_id, settled, outcome, events)
         from app.core.provider_agent_feed import record_continuation_report
 
