@@ -218,11 +218,14 @@ test('a run fal took has an unknown outcome when the answer is lost, and no erro
     };
     return (await executeFalModel({ endpoint_id: 'x', input: {}, output_type: 'image' })).error;
   };
-  for (const [error, enqueued] of [[{ status: 429, message: 'Too many requests' }, true], [{ status: 504, message: 'Gateway timeout' }, true],
+  const retry = { detail: 'Too many requests. Please try again in 60 seconds.' };
+  for (const [error, enqueued] of [[{ status: 429, message: 'Retry in a minute', body: retry }, true], [{ status: 504, message: 'Gateway timeout' }, true],
     [{ message: 'fetch failed: timeout' }, true], [{ message: 'fetch failed: timeout' }, false], [{ status: 504, message: 'Gateway timeout' }, false]]) {
     const text = await run(error, enqueued);
     assert.match(text, /outcome of this run is unknown.*may still finish and be billed/);
-    assert.doesNotMatch(text, /try again|asked again/i);
+    // Our own words, the status and the request ID; nothing fal or the network said.
+    assert.equal(text, `The outcome of this run is unknown: fal.ai did not confirm it${error.status ? ` (HTTP ${error.status})` : ''}. `
+      + `It may still finish and be billed; its result is then in the request history at fal.ai${enqueued ? ' (request req-1)' : ''}.`);
     assert.equal(text.includes('req-1'), enqueued);
   }
   assert.match(await run({ status: 429, message: 'Too many requests' }, false), /nothing was run.*asked again in a moment/);

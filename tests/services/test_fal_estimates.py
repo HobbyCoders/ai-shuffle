@@ -48,8 +48,9 @@ def fal(backend, monkeypatch):  # noqa: F811
         text = [ParamField("prompt", is_primary_text=True, required=prompt == "required")] if prompt else []
         declared = ModelSchema(MODEL, [*text, *fields], "prompt" if prompt else None)
         monkeypatch.setattr(schema_service, "get_schema", AsyncMock(return_value=declared))
-        model = CatalogModel(MODEL, "Fake", category, "", output_type=category.rsplit("-", 1)[-1], estimator=supported,
-                             details_for="", estimator_at=9e9)
+        model = CatalogModel(MODEL, "Fake", category, "", output_type=category.rsplit("-", 1)[-1],
+                             details_for="", no_estimate_at=9e9 if supported is False else 0)
+        monkeypatch.setattr(catalog_service, "_estimated", {MODEL} if supported else set())
         monkeypatch.setattr(catalog_service, "_cache", [model])
         monkeypatch.setattr(catalog_service, "find", AsyncMock(return_value=model))
         left = list(replies)
@@ -80,7 +81,7 @@ async def test_fals_estimate_of_the_exact_request_is_the_price(fal):
     price = await priced(source)
     assert price["status"] == "estimated" and price["total"] == "0.84"  # the listed rate alone says 0.06
     assert source.asked == [{"resolution": "720p", "prompt": "a fox"}]
-    assert catalog_service.get(MODEL).supports_estimate
+    assert catalog_service.supports_estimate(MODEL)
 
 
 async def test_an_approximate_estimate_keeps_the_token_margin_and_says_so(fal):
@@ -121,14 +122,14 @@ async def test_the_least_a_run_costs_is_the_most_either_estimate_could_price(fal
 
 async def test_a_model_once_estimated_never_falls_back_to_its_base_rate(fal):
     price = await priced(fal([NOT_SUPPORTED], DURATION, supported=True), {"duration": "5"})
-    assert price["total"] is None and catalog_service.get(MODEL).supports_estimate
+    assert price["total"] is None and catalog_service.supports_estimate(MODEL)
     price = await priced(fal([NO_QUANTITY, NOT_SUPPORTED], DURATION), {"duration": "auto"})
     assert price["total"] is None and price["reason"] == "billed_by_usage"
 
 
 async def test_a_model_fal_cannot_estimate_is_priced_by_its_rate(fal):
     price = await priced(fal([NOT_SUPPORTED], DURATION), {"duration": "5"})
-    assert price["total"] == "0.30" and catalog_service.get(MODEL).supports_estimate is False
+    assert price["total"] == "0.30" and catalog_service.supports_estimate(MODEL) is False
 
 
 @pytest.mark.parametrize("reply", [
@@ -146,6 +147,25 @@ async def test_an_input_fal_refuses_is_named_before_anything_is_paid(fal):
     assert output["status"] == "refused" and output["error"] == (
         "fal.ai refuses start_image_url: start_image_url or end_image_url is required.")
     source.node.call.assert_not_awaited()
+    # fal looks at the input only of models it estimates.
+    assert catalog_service.supports_estimate(MODEL)
+
+
+@pytest.mark.parametrize("header", ["audio/wav;name=take%201.wav;base64", 'audio/wav;name="my take.wav";base64',
+                                    "audio/wav; name=take 1.wav; base64", ";charset=utf-8", ""])
+@pytest.mark.parametrize("lead", ["data:", " \nDATA:"])
+async def test_inline_data_never_reaches_the_estimate_whatever_its_header_holds(fal, header, lead):
+    value = f"{lead}{header},QUJD"
+    source = fal([complete("0.1")], ParamField("tracks", type="array"), ParamField("image_urls", type="array"),
+                 ParamField("inputs", type="array"))
+    await priced(source, {"tracks": [{"url": value}], "image_urls": [value],
+                          "inputs": [{"text": value + "x" * 90}, {"text": "Data: a fox, running"}]}, prompt=value)
+    [sent] = source.asked
+    assert "QUJD" not in json.dumps(sent)
+    assert sent["tracks"] == [{"url": SAMPLE_MEDIA}] and sent["image_urls"] == [SAMPLE_MEDIA]
+    # Text can be billed by its length, so a stand-in for it is as long.
+    assert [len(sent["prompt"]), len(sent["inputs"][0]["text"])] == [len(value), len(value) + 90]
+    assert sent["inputs"][1] == {"text": "Data: a fox, running"}
 
 
 async def test_fal_is_sent_no_path_or_file_bytes_and_a_refused_sample_is_not_the_callers_fault(fal):
@@ -161,7 +181,7 @@ async def test_fal_is_sent_no_path_or_file_bytes_and_a_refused_sample_is_not_the
         "loras": [{"path": "owner/style", "scale": 1}, {"path": SAMPLE_MEDIA}], "voice": "alloy"}
 
 
-@pytest.mark.parametrize("prompt", ["data:text/plain;base64,QUJD", "C:/clips/take.wav", "Data: a fox"])
+@pytest.mark.parametrize("prompt", ["data:text/plain;base64,QUJD", "C:/clips/take.wav", "Data: a fox, running"])
 async def test_the_main_input_is_held_to_the_same_file_rule(fal, prompt):
     source = fal([complete("0.1")])
     declared = schema_service.get_schema.return_value
@@ -392,6 +412,13 @@ async def test_a_run_past_its_limit_may_still_bill_and_is_not_retried(monkeypatc
     late = await worker.call("runFalModel", {}, timeout=0.01)
     assert "may still finish this run and bill it" in late["error"] and "Do not call again" in late["error"]
     assert "bill" not in (await worker.call("other", {}, timeout=0.01))["error"]
+    # Nor does a worker process that dies during the run say what became of it.
+    lost = asyncio.create_task(worker.call("runFalModel", {}))
+    while not worker._pending:
+        await asyncio.sleep(0)
+    worker._process.stdout = SimpleNamespace(readline=AsyncMock(return_value=b""))
+    await worker._read_responses()
+    assert "may still finish this run and bill it" in (await lost)["error"]
 
 
 def test_every_limit_above_a_run_is_longer_than_the_run():

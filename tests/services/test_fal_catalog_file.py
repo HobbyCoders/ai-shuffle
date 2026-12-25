@@ -2,6 +2,7 @@
 a failure. fal is a fake server with its real reply shapes; nothing leaves the process."""
 import asyncio
 import json
+import time
 
 import httpx
 import pytest
@@ -143,8 +144,8 @@ async def test_the_first_build_waits_for_the_listing_only_then_reads_each_model_
     # one unknown endpoint would answer 404 for the whole batch.
     assert fal.asked("rates") == sorted([IMAGE, VIDEO])
     video, image, dead = (catalog.get(e) for e in (VIDEO, IMAGE, DEAD))
-    assert video.price["total"] == "0.84" and video.supports_estimate  # not the 0.06 base rate
-    assert image.price["total"] == "0.05" and image.supports_estimate is False
+    assert video.price["total"] == "0.84" and catalog.supports_estimate(VIDEO)  # not the 0.06 base rate
+    assert image.price["total"] == "0.05" and catalog.supports_estimate(IMAGE) is False
     assert dead.unavailable == fal_catalog.NO_INPUTS
     assert set(json.loads(video.output_schema)["components"]["schemas"]) == {"File"}
 
@@ -249,8 +250,6 @@ async def test_another_key_never_sees_or_keeps_the_first_ones_prices(fal, catalo
 
     await built(catalog)
     assert catalog.knows(KEY) and not catalog.knows("other-key") and not catalog.knows(None)
-    catalog.note_quote(catalog.asked_of(catalog.get(IMAGE)), "other-key", False, {"status": "estimated", "total": "9"})
-    assert catalog.get(IMAGE).price["total"] == "0.05"
     # The owner changed the key: rates and prices are read again, inputs are not.
     monkeypatch.setattr(fal_credential, "api_key", lambda *a: "other-key")
     fal.rates[IMAGE] = ("0.02", "images")
@@ -306,15 +305,142 @@ async def test_only_fals_own_answer_renews_what_is_known_about_estimates(fal, ca
 
     await built(catalog)
     image, sources = catalog.get(IMAGE), Sources(None, RunContext(session_id="s", unattended=False, owner=True), local_only=True)
-    almost = image.estimator_at = image.estimator_at - fal_catalog.ESTIMATOR_TTL + 60
+    almost = image.no_estimate_at = image.no_estimate_at - fal_catalog.ESTIMATOR_TTL + 60
     fal.calls.clear()
     assert (await sources.fal_price(IMAGE, {}, prompt="a fox", fresh=True))["total"] == "0.05"
-    assert fal.asked("estimate") == [] and image.estimator_at == almost
+    assert fal.asked("estimate") == [] and image.no_estimate_at == almost
     # So a model in daily use is still asked about again after a week.
-    image.estimator_at -= 120
+    image.no_estimate_at -= 120
     fal.estimates[IMAGE] = "0.70"
     assert (await sources.fal_price(IMAGE, {}, prompt="a fox", fresh=True))["total"] == "0.7"
-    assert fal.asked("estimate") == [IMAGE] and image.supports_estimate
+    assert fal.asked("estimate") == [IMAGE] and catalog.supports_estimate(IMAGE)
+    # The price stored so far came from the base rate, so it is read again.
+    assert image.price is None
+    await built(catalog)
+    assert image.price["total"] == "0.7"
+
+
+@pytest.mark.parametrize("event", ["forced schema", "new revision", "restart", "retired and listed again", "another key"])
+async def test_a_model_fal_estimated_once_never_gets_its_base_rate_back(fal, catalog, monkeypatch, event):
+    from app.core import fal_credential
+    from app.core.generation_resolver import RunContext
+    from app.services.generation_sources import Sources
+
+    async def relist():
+        catalog._last_refresh = 0
+        await built(catalog)
+
+    fal.rates[VIDEO] = ("0.06", "videos")
+    await built(catalog)
+    assert catalog.get(VIDEO).price["total"] == "0.84"
+    del fal.estimates[VIDEO]  # from now on fal answers not_supported
+    if event == "forced schema":
+        await fal_schema.schema_service.get_schema(VIDEO, KEY, force=True)
+    elif event == "new revision":
+        fal.models[VIDEO][1] = "2026-12-24"
+        await relist()
+    elif event == "retired and listed again":
+        entry = fal.models.pop(VIDEO)
+        await relist()
+        assert catalog.get(VIDEO) is None
+        fal.models[VIDEO] = entry
+        await relist()
+    elif event == "another key":
+        monkeypatch.setattr(fal_credential, "api_key", lambda *a: "other-key")
+    await settle(catalog)
+    if event == "restart":
+        restart(catalog)
+    sources = Sources(None, RunContext(session_id="s", unattended=False, owner=True), local_only=True)
+    price = await sources.fal_price(VIDEO, {}, prompt="a fox", fresh=True)
+    assert price["total"] is None and price["rate"]["amount"] == "0.06"
+    await settle(catalog)
+    [row] = (await sources.fal_page("video"))[0]
+    assert row.price["total"] != "0.06"
+
+
+async def test_support_is_kept_from_any_key_and_from_an_answer_that_came_too_late(fal, catalog):
+    from app.core.generation_resolver import RunContext
+    from app.services.generation_sources import Sources
+
+    fal.estimates = {}
+    await built(catalog)
+    assert catalog.supports_estimate(VIDEO) is False
+    catalog.get(VIDEO).no_estimate_at = 0
+    sources = Sources(None, RunContext(session_id="s", unattended=False, owner=False), local_only=True)
+
+    async def another_key():
+        return "other-key"
+    sources.fal_key = another_key
+    fal.estimates[VIDEO], fal.hold["estimate"] = "0.84", asyncio.Event()
+    fal.calls.clear()
+    asking = asyncio.create_task(sources.fal_price(VIDEO, {}, prompt="a fox", fresh=True))
+    while not fal.asked("estimate"):
+        await asyncio.sleep(0)
+    fal.models[VIDEO][1] = "2026-12-24"
+    await catalog.refresh()
+    fal.hold["estimate"].set()
+    assert (await asking)["total"] == "0.84"
+    assert catalog.supports_estimate(VIDEO) and catalog.get(VIDEO).price is None
+
+
+async def test_a_new_key_never_shows_the_old_ones_prices_while_the_listing_cannot_be_read(fal, catalog, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.api.catalog import list_models
+    from app.core import fal_credential
+
+    async def shown():
+        request = SimpleNamespace(state=SimpleNamespace())
+        reply = await list_models(request, q=None, category=None, tool_type=None, output_type=None)
+        return {m["endpoint_id"]: (m.get("price") or {}).get("total") for m in reply["models"]}
+
+    await built(catalog)
+    assert (await shown())[VIDEO] == "0.84"
+    catalog._last_refresh = 0
+    await catalog._save()
+    restart(catalog)
+    monkeypatch.setattr(fal_credential, "api_key", lambda *a: "other-key")
+    fal.fail = dict.fromkeys(("listing", "rates", "estimate"), httpx.Response(503))
+    for _ in range(3):  # the refresh starts, fails, and is not repeated yet
+        assert set((await shown()).values()) == {None}
+        await asyncio.wait([catalog._refresh_task])
+    await catalog.stop()
+    restart(catalog)
+    assert catalog.get(VIDEO).price is None and set((await shown()).values()) == {None}
+    # With no key at all there is no account to show prices for.
+    catalog.get(VIDEO).price = {"status": "estimated", "total": "0.84"}
+    monkeypatch.setattr(fal_credential, "api_key", lambda *a: None)
+    assert set((await shown()).values()) == {None}
+
+
+async def test_a_quote_never_becomes_the_default_price_and_a_failed_one_is_read_again_soon(fal, catalog, monkeypatch):
+    from app.core.generation_resolver import RunContext
+    from app.services.generation_sources import Sources
+
+    down = True
+
+    async def by_length(items, api_key, *, retry=False):
+        if down and not retry:
+            return [{"status": "unavailable", "error": {"type": "estimate_unavailable"}, "cost_total": None}] * len(items)
+        return [{"status": "complete", "error": None, "cost_total": str(len(body["prompt"]) / 100), "per_request": {
+            "confidence": "exact", "components": [{"metric": "characters"}]}} for _, body in items]
+    monkeypatch.setattr(fal_pricing, "estimate", by_length)
+    await built(catalog)
+    image = catalog.get(IMAGE)
+    assert image.price["reason"] == "pricing_request_failed"
+    sources = Sources(None, RunContext(session_id="s", unattended=False, owner=True), local_only=True)
+    assert (await sources.fal_price(IMAGE, {}, prompt="x" * 50, fresh=True))["total"] == "0.5"
+    assert (image.price or {}).get("total") is None
+    down = False
+    [row] = await sources.local_catalog("image", source="fal", prompt="x" * 250)
+    assert row.price["total"] == "2.5" and image.price["reason"] == "needs_prompt"
+    # Without a suggestion asking, the next look at the catalog reads it again.
+    image.price, image.price_at = fal_pricing.unknown("pricing_request_failed"), time.time()
+    await built(catalog)
+    assert image.price["reason"] == "pricing_request_failed"
+    image.price_at -= fal_catalog.FAILED_PRICE_TTL + 1
+    await built(catalog)
+    assert image.price["reason"] == "needs_prompt"
 
 
 async def test_a_stored_price_keeps_the_least_either_estimate_named(fal, catalog):
@@ -326,9 +452,10 @@ async def test_a_stored_price_keeps_the_least_either_estimate_named(fal, catalog
         fal.scripted = {VIDEO: [part, {**none, "error": {"type": second, "errors": []}}]}
         await built(catalog)
         price = catalog.get(VIDEO).price
-        assert price["total"] is None and price["at_least"] == "4.23" and catalog.get(VIDEO).supports_estimate
+        assert price["total"] is None and price["at_least"] == "4.23" and catalog.supports_estimate(VIDEO)
         assert price["rate"] == {"amount": "0.06", "unit": "seconds"}
         catalog.get(VIDEO).price_at = 0
+        await catalog._save()
         restart(catalog)
 
 

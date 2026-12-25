@@ -1607,7 +1607,7 @@ curl "http://localhost:8000/api/v1/catalog/models?output_type=video&q=kling" \
   -H "Authorization: Bearer aih_your_key"
 ```
 
-Returns `models`, `total` (matches) and `catalog_size`. Each model has `endpoint_id`, `display_name`, `category`, `description`, `status`, `thumbnail_url`, `tags`, `group_key`, `group_label`, `updated_at`, `tool_type`, `output_type` and `unavailable` (why the model cannot be run, or `null`). The owner also gets `price`, the price of a run with default options, or `null` until it was read.
+Returns `models`, `total` (matches) and `catalog_size`. Each model has `endpoint_id`, `display_name`, `category`, `description`, `status`, `thumbnail_url`, `tags`, `group_key`, `group_label`, `updated_at`, `tool_type`, `output_type` and `unavailable` (why the model cannot be run, or `null`). With the fal.ai key the prices were read with still in place, the owner also gets `price`, the price of a run with default options, or `null` until it was read.
 
 `tool_type` is the media tool the model can be chosen for: `image_generation`, `image_editing`, `video_generation`, `image_to_video`, `text_to_3d`, `image_to_3d`, `tts`, `stt`, `audio_generation` or `audio_to_audio`. A model whose fal.ai category maps to none of them has `tool_type` `generic`; no media tool setting uses it, so the model browser in settings shows it greyed out with "No tool uses this model". `output_type` is `null` when the category does not say what the model produces.
 

@@ -111,8 +111,8 @@ def price_from_row(row: dict | None, schema, options: dict | None, prompt: str |
     return price
 
 
-# A data: URI ("data:," with a media type or parameters), not text that starts with "Data: ".
-_INLINE = re.compile(r"data:(?:[\w.+-]+/[\w.+-]+)?(?:;[\w.+=-]+)*,", re.I)
+# Inline data, whatever its header holds; not text that starts with "Data: ".
+_INLINE = re.compile(r"\s*data:(?!\s)[^,]*,", re.I)
 
 
 def _public(value, name: str, is_file: bool = False):
@@ -125,7 +125,10 @@ def _public(value, name: str, is_file: bool = False):
         return [_public(item, name, is_file) for item in value]
     if not isinstance(value, str) or not value or value.lower().startswith(("https://", "http://")):
         return value
-    return SAMPLE_MEDIA if is_file or names_local_file(name, value) or _INLINE.match(value) else value
+    if is_file or names_local_file(name, value) or _INLINE.match(value) and names_local_file(name, "/file"):
+        return SAMPLE_MEDIA
+    # In any other field it may be text billed by its length, so its stand-in is as long.
+    return SAMPLE_MEDIA.ljust(len(value), "x") if _INLINE.match(value) else value
 
 
 def estimate_input(schema, options: dict, prompt: str | None) -> tuple[dict, set]:
@@ -192,6 +195,18 @@ async def typical_cost(endpoint_id: str, api_key: str | None) -> str | None:
 
 NOT_SUPPORTED = "not_supported"
 QUANTITY_UNAVAILABLE = "quantity_unavailable"
+
+
+def shows_support(item: dict) -> bool | None:
+    """Whether fal estimates requests to the model this reply is about. None
+    when the reply does not say, like an outage. fal says "not supported"
+    before it looks at the input, so a complaint about the input is a yes."""
+    error = item.get("error") if isinstance(item.get("error"), dict) else {}
+    if error.get("type") == "not_supported":
+        return False
+    if item.get("status") in ("complete", "partial") or error.get("type") in ("quantity_unavailable", "invalid_input"):
+        return True
+    return None
 
 
 def read_estimate(item: dict, sampled: set, notes: list | None = None, *, strict: bool = True):
@@ -264,44 +279,45 @@ def settle(price: dict | str, body: dict, *replies: dict) -> dict:
 
 
 async def quote(schema, options: dict, prompt: str | None, api_key: str | None, read_row, *,
-                supported: bool | None = None) -> tuple[dict, bool | None]:
-    """The price of running exactly these ``options``, and whether fal just
-    said it estimates requests to this model (None: it was not asked, or did
-    not answer). ``supported`` is what is known already.
+                supported: bool | None = None, learn=lambda supported: None) -> dict:
+    """The price of running exactly these ``options``. ``supported`` is
+    whether fal is known to estimate this model; ``learn`` hears its answer at
+    once, so it is kept whatever becomes of this quote.
 
     ``read_row`` reads fal's current rate row. It prices a run only where fal
     says it cannot estimate the model; otherwise it is only shown.
     """
-    price, learned = None, None
+    price = None
     if supported is not False:
         try:
             async with asyncio.timeout(FRESH_READ_SECONDS):
                 notes: list[str] = []
                 body, sampled = estimate_input(schema, options, prompt)
                 replies = await estimate([(schema.endpoint_id, body)], api_key, retry=True)
+                if (said := shows_support(replies[0])) is not None:
+                    learn(said)
+                    # Shown once is enough: its base rate is then known to be too low.
+                    supported = supported or said
                 price = read_estimate(replies[0], sampled)
-                learned = price != NOT_SUPPORTED
                 if price == QUANTITY_UNAVAILABLE and (largest := schema.largest_options(body, notes)):
                     replies += await estimate([(schema.endpoint_id, largest)], api_key, retry=True)
                     price = read_estimate(replies[1], sampled, notes, strict=False)
         except (PricingRequestFailed, TimeoutError) as exc:
-            return unknown("pricing_request_failed", str(exc) or f"fal pricing did not answer within {FRESH_READ_SECONDS} s."), learned
-        # Shown once is enough: its base rate is then known to be too low.
-        supported = supported or learned
-        if supported:
+            return unknown("pricing_request_failed", str(exc) or f"fal pricing did not answer within {FRESH_READ_SECONDS} s.")
+        if supported is not False:
             price = settle(price, body, *replies)
             if price["status"] != "unknown" or price["reason"] in ("pricing_request_failed", "no_pricing_row"):
-                return price, learned
+                return price
     try:
         row = await read_row()
     except PricingRequestFailed as exc:
         # Without the rate the owner cannot be asked about an unpriced run.
-        return (price if supported else unknown("pricing_request_failed", str(exc))), learned
-    if not supported:
-        return price_from_row(row, schema, options, prompt), learned
+        return unknown("pricing_request_failed", str(exc)) if supported is False else price
+    if supported is False:
+        return price_from_row(row, schema, options, prompt)
     if rate := rate_of(row):
         price["rate"] = rate
-    return price, learned
+    return price
 
 
 class FalRates:

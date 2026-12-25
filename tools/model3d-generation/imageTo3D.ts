@@ -19,7 +19,7 @@
  *   });
  *
  *   if (result.success) {
- *     // result.model_url contains the URL to the GLB file
+ *     // result.model_url is the URL of the model file
  *     // result.file_path contains the local file path
  *   }
  */
@@ -196,7 +196,7 @@ export async function imageTo3D(input: ImageTo3DInput): Promise<ImageTo3DRespons
     return {
       success: result.success,
       task_id: result.task_id,
-      model_url: result.model_urls?.glb,
+      model_url: result.model_url,
       model_urls: result.model_urls,
       file_path: result.file_path,
       filename: result.filename,

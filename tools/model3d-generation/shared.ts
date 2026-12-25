@@ -19,12 +19,7 @@ export interface Model3DResponse {
   note?: string;
   progress?: number;
   status?: 'PENDING' | 'IN_PROGRESS' | 'SUCCEEDED' | 'FAILED' | 'CANCELED';
-  model_urls?: {
-    glb?: string;
-    fbx?: string;
-    obj?: string;
-    usdz?: string;
-  };
+  model_urls?: Record<string, string>;
   texture_urls?: {
     base_color?: string;
     metallic?: string;

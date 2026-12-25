@@ -587,6 +587,26 @@ async function saveProducts(
   return { outputs: [...saved, ...linked], failure };
 }
 
+/**
+ * fal's links to the 3D model of a reply in every format it names. `primary`,
+ * the output handed back as the model, is in it under its own format.
+ */
+export function meshLinks(result: any, primary: SavedOutput): Record<string, string> {
+  const links: Record<string, string> = {};
+  const add = (format: string, url: string) => { if (MESH_FORMATS.includes(format)) links[format] ??= url; };
+  const formatOf = (file: FoundFile) => expectedType(file, UNKNOWN_TYPE).extension;
+  const files = findFiles(result?.data ?? result).filter((file) => !file.url.startsWith('data:'))
+    .map((file) => ({ file, ...rankFile(file, '3d') }))
+    .sort((a, b) => compareNumbers(a.group, b.group) || compareNumbers(a.order, b.order));
+  const source = files.find(({ file }) => file.url === primary.provider_url)?.file;
+  // The bytes of a saved copy say more than its link.
+  add(primary.filename?.split('.').pop() ?? (source ? formatOf(source) : ''), primary.provider_url ?? primary.url);
+  for (const { file, group } of files) {
+    if (file.url !== primary.provider_url && compareNumbers(group, files[0].group) === 0) add(formatOf(file), file.url);
+  }
+  return links;
+}
+
 /** The products of a run whose reply must hold one kind of media, for the tools that expect it. */
 export async function saveMedia(
   result: any, outputType: OutputKind, prefix: string, most = Infinity,

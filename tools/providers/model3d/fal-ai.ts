@@ -19,7 +19,7 @@ import {
   runFal,
   applyExtraParams,
 } from '../shared/fal-helpers.js';
-import { saveMedia } from '../fal-generic.js';
+import { meshLinks, saveMedia } from '../fal-generic.js';
 
 // ============================================================================
 // Helpers
@@ -41,42 +41,19 @@ function imageToDataUri(imagePath: string): string | null {
   }
 }
 
-/**
- * Extract model URLs from fal.ai 3D generation result.
- * Different models return results in different shapes.
- */
-function extractModelUrls(result: any): Record<string, string> {
-  const urls: Record<string, string> = {};
-
-  // Meshy via fal returns model_urls or similar
-  for (const format of ['glb', 'fbx', 'obj', 'usdz']) {
-    const file = result.model_urls?.[format];
-    if (file) urls[format] = file.url ?? file;
-  }
-
-  // Hunyuan-3D returns a glb field directly
-  if (result.glb?.url) urls.glb = result.glb.url;
-  if (result.model_mesh?.url) urls.glb = result.model_mesh.url;
-
-  // Generic model_url fallback
-  if (result.model_url) urls.glb = result.model_url;
-
-  return urls;
-}
-
-/** Save the primary model of a finished run; fal's links to every format are in `model_urls`. */
+/** Save the primary model of a finished run; `model_urls` holds fal's links to every format. */
 async function model3DResult(result: any, prefix: string): Promise<Model3DResult> {
   const outputs = await saveMedia(result, '3d', prefix, 1);
   if ('error' in outputs) return { success: false, error: outputs.error };
-  const [{ url, provider_url, file_path, filename, note }] = outputs;
+  const [primary] = outputs;
   const data = result?.data ?? result;
-  const urls = extractModelUrls(data);
   return {
     success: true,
-    model_urls: Object.keys(urls).length > 0 ? urls : { glb: provider_url ?? url },
-    file_path,
-    filename,
-    ...(note ? { note } : {}),
+    model_url: primary.provider_url ?? primary.url,
+    model_urls: meshLinks(result, primary),
+    file_path: primary.file_path,
+    filename: primary.filename,
+    ...(primary.note ? { note: primary.note } : {}),
     status: 'SUCCEEDED',
     progress: 100,
     thumbnail_url: data.thumbnail_url || data.thumbnail?.url,

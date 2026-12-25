@@ -13,6 +13,7 @@ import logging
 import re
 from dataclasses import replace
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -208,7 +209,7 @@ class Sources:
             elif m.endpoint_id not in rows:
                 price = fal_pricing.unknown("pricing_request_failed")
             else:
-                price = self._rate_price(m, rows[m.endpoint_id], schema, options)
+                price = self._rate_price(m.endpoint_id, rows[m.endpoint_id], schema, options)
             entries.append(Candidate("fal", "fal-ai", worker, m.endpoint_id, kind, False, options=options,
                                      price=price, schema=schema.to_dict() if schema else None))
             details[m.endpoint_id] = {"name": m.display_name, "category": m.category,
@@ -259,7 +260,7 @@ class Sources:
                 if schema and stored and catalog_service.knows(key):
                     # Never the bare base rate: it is too low for many models.
                     price = m.price_view() or fal_pricing.unknown("pricing_request_failed", row=m.rate)
-                    if prompt and price.get("reason") == "needs_prompt" and m.supports_estimate is False:
+                    if prompt and price.get("reason") == "needs_prompt" and catalog_service.supports_estimate(m.endpoint_id) is False:
                         price = fal_pricing.price_from_row(m.rate, schema, options, prompt)
                 elif listing_prices:
                     price = await self.fal_price(m.endpoint_id, options, prompt=prompt, rows=rows)
@@ -333,7 +334,8 @@ class Sources:
         estimate the model. Any other's base rate can be far too low, so it is
         shown as a rate until the model is quoted."""
         from app.services import fal_pricing
-        if row is not None and (schema is None or model is None or model.supports_estimate is not False):
+        from app.services.fal_catalog import catalog_service
+        if row is not None and (schema is None or catalog_service.supports_estimate(model) is not False):
             return fal_pricing.unknown("not_quoted", row=row)
         return fal_pricing.price_from_row(row, schema, options, prompt)
 
@@ -344,7 +346,6 @@ class Sources:
         rate cache.
         """
         from app.services import fal_pricing
-        from app.services.fal_catalog import catalog_service
         from app.services.fal_schema import schema_service
         key = await self.fal_key()
         try:
@@ -355,7 +356,7 @@ class Sources:
                 rows = await fal_pricing.rates.rows([model], key)
             if schema is None:
                 return fal_pricing.unknown("schema_unavailable", row=rows.get(model))
-            return self._rate_price(catalog_service.get(model), rows.get(model), schema, options, prompt)
+            return self._rate_price(model, rows.get(model), schema, options, prompt)
         except fal_pricing.PricingRequestFailed as exc:
             return fal_pricing.unknown("pricing_request_failed", str(exc))
 
@@ -371,14 +372,9 @@ class Sources:
             return (await fal_pricing.rates.rows([model], key, fresh=True)).get(model)
 
         known = catalog_service.get(model)
-        asked = catalog_service.asked_of(known) if known else None
-        price, learned = await fal_pricing.quote(schema, options, prompt, key, read_row,
-                                                   supported=known.supports_estimate if known else None)
-        # A price that follows the prompt's length is not the model's default one.
-        default = (known is not None and known.price_at and known.price.get("reason") != "needs_prompt"
-                   and options == schema.defaults())
-        if asked:
-            catalog_service.note_quote(asked, key, learned, price if default else None)
+        price = await fal_pricing.quote(
+            schema, options, prompt, key, read_row, supported=catalog_service.supports_estimate(model),
+            learn=partial(catalog_service.learn, model, known.updated_at if known else None))
         if price["status"] == "unknown" and price.get("rate"):
             # What a run usually costs, for the owner deciding on one unpriced run.
             if usual := await catalog_service.typical(model, key):

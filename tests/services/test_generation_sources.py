@@ -214,7 +214,7 @@ def not_estimated_by_fal(monkeypatch, model="fake/model", output_type="image"):
     """fal has said it cannot estimate ``model``: only then is its listed rate a price."""
     from app.services.fal_catalog import CatalogModel, catalog_service
     row = CatalogModel(model, "Fake", f"text-to-{output_type}", "", output_type=output_type, details_for="",
-                       estimator=False, estimator_at=9e9)
+                       no_estimate_at=9e9)
     monkeypatch.setattr(catalog_service, "_cache", [row])
     return row
 

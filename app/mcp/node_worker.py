@@ -126,7 +126,7 @@ class NodeWorker:
         # Worker died — fail all pending requests
         for req_id, future in list(self._pending.items()):
             if not future.done():
-                future.set_result({"error": "Worker process exited unexpectedly"})
+                future.set_result(None)
         self._pending.clear()
         self._started = False
 
@@ -191,15 +191,17 @@ class NodeWorker:
         # Wait for response
         try:
             result = await asyncio.wait_for(future, timeout=timeout)
-            return result
+            if result is not None:
+                return result
+            error = "Worker process exited unexpectedly"
         except asyncio.TimeoutError:
             self._pending.pop(req_id, None)
             logger.error("Tool %s timed out after %ss", tool_name, timeout)
             error = f"Tool {tool_name} timed out after {int(timeout)} seconds"
-            if fal_run:
-                error += (". fal may still finish this run and bill it; the result is then in the request history at fal.ai. "
-                          + DO_NOT_RETRY)
-            return {"error": error}
+        if fal_run:
+            error += (". fal may still finish this run and bill it; the result is then in the request history at fal.ai. "
+                      + DO_NOT_RETRY)
+        return {"error": error}
 
     async def shutdown(self) -> None:
         """Shut down the worker process gracefully."""

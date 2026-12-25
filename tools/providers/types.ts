@@ -593,15 +593,10 @@ export interface Model3DResult {
   success: boolean;
   /** Task ID for tracking async operations */
   task_id?: string;
-  /** URLs to download the 3D model in various formats */
-  model_urls?: {
-    glb?: string;
-    fbx?: string;
-    obj?: string;
-    usdz?: string;
-    stl?: string;
-    blend?: string;
-  };
+  /** The primary model, in whatever format it was made */
+  model_url?: string;
+  /** URLs to download the 3D model, by format ("glb", "obj", ...) */
+  model_urls?: Record<string, string>;
   /** URLs to download texture maps */
   texture_urls?: {
     base_color?: string;

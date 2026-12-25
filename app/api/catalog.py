@@ -15,6 +15,7 @@ from app.api.auth import require_auth
 from app.services.fal_catalog import catalog_service
 from app.services.fal_schema import schema_service
 from app.core import fal_credential
+from app.db.async_database import run_sync
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +41,8 @@ async def list_models(
         await catalog_service.ensure()
     except Exception as e:
         logger.warning(f"Background catalog refresh failed: {e}")
-    prices = getattr(request.state, "api_user", None) is None
+    prices = (getattr(request.state, "api_user", None) is None
+              and catalog_service.knows(await run_sync(fal_credential.api_key)))
 
     models = catalog_service.search(
         q=q,

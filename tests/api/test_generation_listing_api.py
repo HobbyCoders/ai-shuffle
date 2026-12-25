@@ -139,7 +139,7 @@ def test_cached_schema_rows_carry_a_real_price(client):
     row = client.get(url).json()["models"][0]
     assert row["status"] == "unpriced" and row["price"]["total"] is None and row["price"]["rate"]["amount"] == "0.1"
     model = catalog_service.get("fal-ai/t2v-a")
-    model.estimator, model.estimator_at, model.details_for = False, time.time(), ""
+    model.no_estimate_at, model.details_for = time.time(), ""
     row = client.get(url).json()["models"][0]
     assert row["status"] == "available" and row["price"]["total"] == "0.5"
     assert row["options"] == {"duration": 5} and row["schema"]["fields"]

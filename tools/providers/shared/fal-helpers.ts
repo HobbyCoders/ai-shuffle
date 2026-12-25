@@ -91,13 +91,21 @@ export async function downloadToFile(
 // Running a model
 // ============================================================================
 
-/** What is known about a failed run: fal refused it, or it may still finish and be billed. */
-type RunStage = 'refused' | 'unknown';
+/**
+ * A run that may still finish and be billed. Its text is all our own: what
+ * fal or the network said could invite a second paid run.
+ */
+class UnknownOutcome extends Error {
+  constructor(status: number, requestId: string) {
+    super(`The outcome of this run is unknown: fal.ai did not confirm it${status >= 100 && status < 600 ? ` (HTTP ${status})` : ''}. `
+      + 'It may still finish and be billed; its result is then in the request history at fal.ai'
+      + `${/^[\w-]{1,100}$/.test(requestId) ? ` (request ${requestId})` : ''}.`);
+  }
+}
 
 /**
- * `fal.subscribe`, with a failure marked by whether fal took the run. A
- * request without an answer, or one that fails after fal queued it, has an
- * unknown outcome.
+ * `fal.subscribe`, where a request without an answer, or one that fails after
+ * fal queued it, throws `UnknownOutcome`. fal's own error means it made nothing.
  */
 export async function runFal(endpoint: string, input: Record<string, any>): Promise<any> {
   let requestId = '';
@@ -108,10 +116,7 @@ export async function runFal(endpoint: string, input: Record<string, any>): Prom
     const refused = !requestId && status >= 400 && status < 500 && status !== 408;
     // fal reports with these why a run it took made nothing.
     const finished = status === 400 || status === 422;
-    if (error && typeof error === 'object') {
-      Object.assign(error, { runStage: (refused || finished ? 'refused' : 'unknown') satisfies RunStage, falRequestId: requestId });
-    }
-    throw error;
+    throw refused || finished ? error : new UnknownOutcome(status, requestId);
   }
 }
 
@@ -160,6 +165,7 @@ function extractFalDetail(body: unknown): string {
  * block) instead of a bare HTTP phrase, which previously forced blind retries.
  */
 export function handleFalError(error: unknown): string {
+  if (error instanceof UnknownOutcome) return error.message;
   if (error && typeof error === 'object') {
     const err = error as any;
     const status: number | undefined = err.status ?? err.statusCode ?? err.response?.status;
@@ -169,11 +175,6 @@ export function handleFalError(error: unknown): string {
     const lower = rawMsg.toLowerCase();
     const suffix = detail ? ` Detail: ${detail}` : '';
 
-    if (err.runStage === 'unknown') {
-      return `The outcome of this run is unknown: ${rawMsg.slice(0, 300) || 'fal.ai stopped answering'}${status ? ` (HTTP ${status})` : ''}. `
-        + 'It may still finish and be billed; its result is then in the request history at fal.ai'
-        + `${err.falRequestId ? ` (request ${err.falRequestId})` : ''}.${suffix}`;
-    }
     if (status === 404 || lower.includes('not found')) {
       return `fal.ai endpoint not found (404). The endpoint_id is likely wrong — use the searchModels tool to look up the exact ID instead of guessing.${suffix}`;
     }

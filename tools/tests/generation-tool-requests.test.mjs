@@ -148,6 +148,34 @@ test('imageToVideo sends Kling the length that was priced', async () => {
   assert.deepEqual(calls.map(({ input }) => input.duration), ['5', '10']);
 });
 
+test('a 3D result hands back the model it was paid for, whatever its format, and never mislabels one', async () => {
+  current = { declared: ['prompt', 'image_url'], required: ['image_url'] };
+  const link = (name) => `https://fal.test/${name}`;
+  const cases = [
+    // The model comes from one key, the other formats from another.
+    [{ model_glb: { url: link('m.glb') }, model_urls: { fbx: { url: link('m.fbx') }, obj: link('m.obj') }, thumbnail: { url: link('t.png') } },
+      'm.glb', { glb: 'm.glb', fbx: 'm.fbx', obj: 'm.obj' }],
+    [{ model_obj: { url: link('m.obj') } }, 'm.obj', { obj: 'm.obj' }],
+    [{ model_mesh: { url: link('out'), file_name: 'white.obj', content_type: 'application/octet-stream' } }, 'out', { obj: 'out' }],
+    [{ model_url: link('m.usdz') }, 'm.usdz', { usdz: 'm.usdz' }],
+    [{ model_stl: { url: link('m.stl') }, rigged_character_glb: { url: link('r.glb') } }, 'm.stl', { stl: 'm.stl' }],
+    // fal says nothing about the format: the link is still the result.
+    [{ model_mesh: { url: link('blob') } }, 'blob', null],
+  ];
+  const schemaFetch = globalThis.fetch;
+  for (const status of [500, 200]) {
+    globalThis.fetch = async (url) => (String(url).startsWith('https://fal.test/') ? new Response('mesh bytes', { status }) : schemaFetch(url));
+    for (const [data, primary, urls] of cases) {
+      fal.subscribe = async () => ({ data });
+      const result = await FULL.imageTo3D({});
+      assert.equal(result.success, true, result.error);
+      assert.equal(result.model_url, link(primary));
+      if (urls) assert.deepEqual(result.model_urls, Object.fromEntries(Object.entries(urls).map(([format, name]) => [format, link(name)])));
+      assert.equal(Boolean(result.file_path), status === 200);
+    }
+  }
+});
+
 test("a finished run whose file cannot be saved is a success with fal's link, for every handler", async () => {
   current = { declared: ['prompt', 'image_url'], required: ['image_url'] };
   const link = 'https://fal.test/out';

@@ -29,7 +29,7 @@ Default options are resolved by the same pricing code used for generation. Where
 fal can estimate a model, a run's price is fal's own estimate of that exact
 request, after any account discount; an approximate one gets a 15% margin, named
 in `price.basis`. fal's listed rate for such a model is only its base rate, so it
-never stands in for a missing estimate. Other models are priced from fal's
+never stands in for a missing estimate, also when fal stops estimating the model. Other models are priced from fal's
 per-endpoint rate and unit (image, megapixel, second,
 minute, second blocks such as "5 seconds", characters, video tokens). fal is
 never sent local paths or file contents for a price; a sample address takes
@@ -55,7 +55,8 @@ fal's models, their inputs, rates and default prices are kept in one file,
 `fal-catalog.json` in the data folder. It is served at once, also after a
 restart. An hour-old list is refreshed behind the reply, and only new or changed
 models are read again. Prices in it are read with the owner's key, shown only to
-the owner and dropped when the key changes. A model missing from the list is
+the owner and dropped when the key changes, even while fal cannot be reached. A
+price fal could not give is asked for again after five minutes. A model missing from the list is
 looked up by its exact ID. Admitting a run (the quote behind the cap, the
 confirmation and a peer's submit check) always asks fal for the current price; if
 that read fails the price is `pricing_request_failed` and nothing is submitted. An
