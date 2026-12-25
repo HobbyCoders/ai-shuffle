@@ -44,6 +44,23 @@ class BackgroundWindow {
             base.WndProc(ref msg);
         }
     }
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint relation);
+    [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr dialog, int id);
+    [DllImport("user32.dll")] static extern IntPtr GetActiveWindow();
+    sealed class MessageWatch : F.NativeWindow {
+        string kind;
+        public MessageWatch(string name, IntPtr handle) {
+            kind=name; AssignHandle(handle); Mark(name+":watch:"+handle+":active:"+GetActiveWindow());
+        }
+        protected override void WndProc(ref F.Message msg) {
+            switch(msg.Msg) {
+                case 6: case 0x111: case 0x201: case 0x202: case 0xF5: case 0x82:
+                    Mark(kind+":"+msg.Msg.ToString("X")+":"+msg.WParam+":active:"+GetActiveWindow());
+                    break;
+            }
+            base.WndProc(ref msg);
+        }
+    }
     sealed class Shortcuts : F.IMessageFilter {
         public F.Form Owner;
         private F.Form palette;
@@ -133,7 +150,17 @@ class BackgroundWindow {
             var watch=new Watch(e);
             form.Activated += (sender,ev)=>Mark("active");
             form.Deactivate += (sender,ev)=>Mark("inactive");
-            tick.Tick += delegate { Flush(); GC.KeepAlive(watch); };
+            MessageWatch box=null, button=null;
+            tick.Tick += delegate {
+                if (outcome==":question" && (box==null || box.Handle==IntPtr.Zero)) {
+                    IntPtr popup=GetWindow(form.Handle,6); // GW_ENABLEDPOPUP
+                    if (popup!=IntPtr.Zero && popup!=form.Handle && GetDlgItem(popup,1)!=IntPtr.Zero) {
+                        box=new MessageWatch("dialog",popup);
+                        button=new MessageWatch("button",GetDlgItem(popup,1));
+                    }
+                }
+                Flush(); GC.KeepAlive(watch); GC.KeepAlive(button);
+            };
             for (int i=0;i<100;i++) SendMessage(s,0x180,0,"Row "+i);
             tick.Tick += delegate {
                 var t=new System.Text.StringBuilder(64); GetWindowText(e,t,64);

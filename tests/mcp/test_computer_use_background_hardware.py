@@ -498,6 +498,8 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             assert tree["window_id"] == dialog
             ok = next(line.split()[0] for line in tree["elements"] if ' Button "OK"' in line)
             clicked = await run("click_element", element_id=ok, view=False)
+            with capsys.disabled():
+                print("BACKGROUND evidence", kind, "MessageBox", dialog, clicked, "front", windows.foreground_window())
             assert clicked["route"] == "uia", clicked
             wait(lambda: not win32gui.IsWindow(dialog) and ":answered" in win32gui.GetWindowText(win.id))
             assert not changes
