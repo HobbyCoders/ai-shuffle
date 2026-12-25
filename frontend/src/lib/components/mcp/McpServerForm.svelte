@@ -61,6 +61,8 @@
 	// Validation
 	let errors = $state<string[]>([]);
 	let remoteChange = $state('');
+	/** Android Back over unsaved changes asks first. */
+	let askDiscard = $state(false);
 	let baseline = '';
 	function snapshot() { return JSON.stringify([name, type, command, argsText, url, description, selectedScope, envPairs, headerPairs]); }
 	export function canRefreshRemote(deleted = false): boolean {
@@ -103,6 +105,7 @@
 			errors = [];
 			baseline = untrack(snapshot);
 			remoteChange = '';
+			askDiscard = false;
 		}
 	});
 
@@ -151,10 +154,8 @@
 		onSave(config);
 	}
 
-	/** Android Back over unsaved changes asks first. */
-	let askDiscard = $state(false);
 	closeOnPhoneBack('mcpServer', () => show, () => {
-		if (!loading && snapshot() !== baseline) askDiscard = true;
+		if (snapshot() !== baseline) askDiscard = true;
 		else onClose();
 	});
 

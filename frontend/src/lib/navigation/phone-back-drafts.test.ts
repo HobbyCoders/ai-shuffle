@@ -100,4 +100,22 @@ describe('Back and typed work', () => {
 		await view.rerender({ ...props, show: true, server: { name: 'other', type: 'stdio', scope: 'project' } as never });
 		expect(name().value).toBe('other');
 	});
+
+	it('asks while the server list is loading too, and a finished save takes the question with it', async () => {
+		const props = { show: true, server: null, scope: 'local' as const, loading: false, onSave: vi.fn(), onClose: vi.fn() };
+		const view = render(McpServerForm, { props });
+		const name = () => screen.getAllByRole('textbox')[0] as HTMLInputElement;
+		await fireEvent.input(name(), { target: { value: 'files' } });
+		await view.rerender({ ...props, loading: true });
+		back.get('mcpServer')!();
+		await tick();
+		expect(props.onClose).not.toHaveBeenCalled();
+		expect(screen.getByRole('button', { name: 'Discard' })).toBeTruthy();
+		await view.rerender({ ...props, loading: false });
+		expect(name().value).toBe('files');
+		// Saved behind the question: the next open does not start with it.
+		await view.rerender({ ...props, show: false });
+		await view.rerender({ ...props, show: true });
+		expect(screen.queryByRole('button', { name: 'Discard' })).toBeNull();
+	});
 });
