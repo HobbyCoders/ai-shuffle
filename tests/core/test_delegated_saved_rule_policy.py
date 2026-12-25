@@ -228,3 +228,44 @@ async def test_a_saved_deny_on_the_job_lookup_holds_at_the_bundled_dispatch(save
     finally:
         loop._socket_server.close()
         await loop._socket_server.wait_closed()
+
+
+@pytest.mark.parametrize("mode, rules, answer, asked", [
+    ("default", "deny", ha.SAVED_RULE_DENIAL, 0),
+    ("default", "unreadable", ha.HOST_DENIES_UNREAD, 0),
+    ("default", None, "ran", 1),
+    ("bypassPermissions", "deny", "ran", 1),
+])
+async def test_a_saved_deny_on_the_job_lookup_comes_before_the_google_prompt(saved_rules, monkeypatch, mode, rules, answer, asked):
+    """A chat that has held Google data asks for the call; approving that is no answer to a saved Deny."""
+    from fluid.tools.registry import ToolOutcome, ToolRegistry, ToolSpec
+
+    prompts = []
+
+    async def approve(name, tool_input, context):
+        prompts.append(name)
+        return type("PermissionResultAllow", (), {})()
+
+    async def fenced(*args, **kwargs):
+        return True
+
+    async def run(args, ctx):
+        return ToolOutcome(text="ran")
+
+    adapter = _adapter(mode)
+    adapter._is_delegated = True
+    adapter._can_use_tool = approve
+    monkeypatch.setattr("app.core.background_permissions.google_fence_asks", fenced)
+    if rules == "deny":
+        saved_rules(LOOKUP, "deny")
+    if rules == "unreadable":
+        def broken(*args, **kwargs):
+            raise RuntimeError("db down")
+        monkeypatch.setattr("app.core.provider.delegated_saved_rules.saved_rule_decision", broken)
+    registry = ToolRegistry()
+    registry.register_builtin(ToolSpec(name=LOOKUP, description="test", input_schema={"type": "object"}), run)
+    adapter._guard_assistant_dispatch(registry, adapter._options)
+
+    outcome = await registry.dispatch(LOOKUP, {}, None)
+
+    assert (outcome.text, len(prompts)) == (answer, asked)
