@@ -446,6 +446,9 @@
 			<button class="tb-hamburger" onclick={newChat} aria-label="New chat">
 				<SquarePen size={20} strokeWidth={1.8} />
 			</button>
+		{:else if currentType === 'session' && waiting.length}
+			<!-- Holds New chat's place, so the pill never slides under the thumb that just tapped it. -->
+			<span class="tb-slot" aria-hidden="true"></span>
 		{/if}
 	</div>
 </header>
@@ -551,7 +554,8 @@
 	/* Nor does the "Saved" tick's reserved width until it has something to say. */
 	.tb-actions :global(.st-saved:not(:has(*))) { min-width: 0; }
 	/* The pill alone at the bar's edge lines up with the page's 16px margin. */
-	.tb-actions:not(:has(.tb-waiting ~ :global(button), .tb-waiting ~ :global(* button))) .tb-waiting { margin-right: 10px; }
+	.tb-actions:not(:has(.tb-waiting ~ :global(button), .tb-waiting ~ :global(* button), .tb-slot)) .tb-waiting { margin-right: 10px; }
+	.tb-slot { flex: none; width: 44px; }
 	.tb-actions .tb-hamburger { color: var(--muted-foreground); }
 	.tb-actions .tb-hamburger:hover { color: var(--foreground); }
 
