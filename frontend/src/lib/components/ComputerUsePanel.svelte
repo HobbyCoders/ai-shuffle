@@ -23,14 +23,18 @@
 		middle_click: 'Middle-clicked', double_click: 'Double-clicked', triple_click: 'Triple-clicked',
 		click_element: 'Clicked a control', left_click_drag: 'Dragged', scroll: 'Scrolled',
 		left_mouse_down: 'Held the mouse button', mouse_down: 'Held the mouse button',
-		type: 'Typed', set_value: 'Filled a field', key: 'Pressed keys', key_down: 'Held a key',
+		type: 'Typed text', set_value: 'Filled a field', key: 'Pressed keys', key_down: 'Held a key',
 		hold_key: 'Held keys', open_application: 'Opened an app', focus_window: 'Selected a window',
 		window_control: 'Changed a window'
 	};
-	const routes: Record<string, string> = {
-		uia: 'App control', message: 'Window message', background: 'Background',
-		borrowed: 'Borrowed mouse', foreground: 'Foreground'
-	};
+	function routeLabel(action: string, route: string) {
+		if (['uia', 'message', 'background'].includes(route)) return 'In background';
+		if (route === 'borrowed' || route === 'foreground') {
+			return ['type', 'key', 'key_down', 'key_up', 'hold_key'].includes(action)
+				? 'Used your keyboard' : 'Used your mouse';
+		}
+		return 'Desktop';
+	}
 </script>
 
 <section aria-label="Computer use">
@@ -41,20 +45,32 @@
 	</header>
 	<div class="body">
 		<p role="status">{desktop.modeText}</p>
-		{#if status?.active && status.control_id && !status.voice_control}
+		{#if desktop.controlError}<p role="alert">{desktop.controlError}</p>{/if}
+		{#if status?.active}
 			<div class="controls">
-				<button class="primary" disabled={busy} onclick={() => desktop.control(paused ? 'resume' : 'pause')}>
-					{#if paused}<Play size={15} aria-hidden="true" />Hand back
-					{:else}<Hand size={15} aria-hidden="true" />Take over{/if}
-				</button>
+				{#if !status.voice_control}
+					{#if paused}
+						<button class="primary" disabled={busy || !status.can_authorize} onclick={() => desktop.control('resume')}>
+							<Play size={15} aria-hidden="true" />Hand back
+						</button>
+					{:else}
+						<button class="primary" disabled={desktop.pending === 'pause' || desktop.pending === 'stop'} onclick={() => desktop.control('pause')}>
+							<Hand size={15} aria-hidden="true" />Take over
+						</button>
+					{/if}
+				{/if}
 				<button class="stop" disabled={desktop.pending === 'stop'} onclick={() => desktop.control('stop')}>
 					<Square size={12} fill="currentColor" aria-hidden="true" />Stop
 				</button>
-				{#if status.mode === 'waiting'}
-					<button disabled={busy} onclick={() => desktop.control('borrow')}>Use the mouse now</button>
+				{#if !status.voice_control && status.mode === 'waiting' && status.can_authorize}
+					<button disabled={busy} title="Allow one use now or on the next wait within 3 seconds." onclick={() => desktop.control('borrow')}>Use the mouse now</button>
 				{/if}
 			</div>
-			{#if desktop.controlError}<p role="alert">{desktop.controlError}</p>{/if}
+			{#if !status.voice_control && !status.can_authorize && (paused || status.mode === 'waiting')}
+				<small>Only the owner can hand back control or allow the agent to use the mouse now.</small>
+			{/if}
+		{/if}
+		{#if status?.active && !status.voice_control}
 			{#if status.image && !paused && !desktop.connectionLost}
 				<figure>
 					<img alt="Last window view seen by the agent" src={`data:image/png;base64,${status.image}`} />
@@ -63,22 +79,26 @@
 							<MousePointer2 size={22} fill="var(--primary)" aria-hidden="true" />
 						</span>
 					{/if}
-					<figcaption>{status.possibly_stale ? 'Covered window. This view may be out of date.' : 'Last view, not live video'}</figcaption>
+					<figcaption>
+						{status.possibly_stale ? 'Covered window. This view may be out of date.' : 'Last view, not live video'}
+						{#if status.frame_age != null} · {status.frame_age} {status.frame_age === 1 ? 'second' : 'seconds'} ago{/if}
+					</figcaption>
 				</figure>
 			{:else if !desktop.connectionLost}
 				<p class="empty">{paused ? 'The agent can’t see your screen while paused.' : 'No window view yet.'}</p>
 			{/if}
-			{#if status.can_front}
-				<button disabled={busy} onclick={() => desktop.control('front')}>
-					<PanelTop size={15} aria-hidden="true" />Bring window to front
-				</button>
+			<button disabled={busy || !status.can_front} onclick={() => desktop.control('front')}>
+				<PanelTop size={15} aria-hidden="true" />Bring window to front
+			</button>
+			{#if !status.can_front}
+				<small>{status.busy ? 'Available between actions or after you take over.' : 'No granted window is selected.'}</small>
 			{/if}
 			{#if status.recent?.length}
 				<h3>Recent actions</h3>
 				<ol>
 					{#each status.recent as step}
 						<li><span>{labels[step.action] ?? 'Used the app'}</span>
-							<small>{routes[step.route] ?? 'Desktop'}</small><small>{step.duration_ms} ms</small></li>
+							<small>{routeLabel(step.action, step.route)}</small><small>{step.duration_ms} ms</small></li>
 					{/each}
 				</ol>
 			{/if}

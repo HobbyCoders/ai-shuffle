@@ -18,7 +18,11 @@ from tests.mcp.test_computer_use_background import call, desktop  # noqa: F401
 def client(monkeypatch):
     app = FastAPI()
     app.include_router(api.router)
-    app.dependency_overrides[require_auth] = lambda: 'owner'
+    def owner(request: Request):
+        request.state.is_admin = True
+        return 'owner'
+
+    app.dependency_overrides[require_auth] = owner
     monkeypatch.setattr(sessions_helpers.database, 'get_session', lambda sid: {'id': sid})
     monkeypatch.setattr(api.control, 'owner_of', lambda session: None)
     monkeypatch.setattr(api, 'computer_use_available', lambda: (True, 'ok'))
@@ -62,6 +66,9 @@ async def test_panel_frames_and_scope(desktop, client, monkeypatch):
     assert command(client, 'pause', opened['control_id']).status_code == 403
     monkeypatch.setattr(artifact_access, 'session_provenance', lambda row: {'owner': 'paired:viewer'})
     assert status(client, panel=True)['image'] == opened['image']
+    assert not status(client)['can_authorize']
+    for action in ('resume', 'borrow'):
+        assert command(client, action, opened['control_id']).status_code == 403
     for token in ('preview:test', 'api_key:restricted'):
         client.app.dependency_overrides[require_auth] = lambda: token
         assert client.get('status?session_id=test&panel=true').status_code == 403
@@ -99,7 +106,15 @@ async def test_end(desktop, client, monkeypatch, end):
         assert command(client, 'pause').is_success
     old = status(client)['control_id']
     if end == 'release':
-        await call(desktop, 'release_control')
+        from app.mcp.computer_use import access, overlay
+        released = await desktop.tools['release_control']({})
+        assert not released.get('isError') and access.is_granted('test')
+        for name in ('request_access', 'screenshot', 'type'):
+            assert (await call(desktop, name))['code'] == 'USER_IN_CONTROL'
+        paused = status(client, panel=True)
+        assert paused['control_id'] == old and paused['mode'] == 'paused' and not paused['image']
+        assert overlay.chat_label(paused['mode'], 'Notes') == 'Paused. You have control'
+        abort.complete_turn('test', None)
     elif end == 'stop':
         assert command(client, 'stop').is_success
     elif end == 'complete':
@@ -135,9 +150,20 @@ async def test_one_borrow(desktop, client, monkeypatch):
             await asyncio.sleep(.01)
         assert (await asyncio.to_thread(command, client, 'borrow')).is_success
         assert (await task)['route'] == 'borrowed'
+    monkeypatch.setattr(background, 'WAIT', .5)
+    second = asyncio.create_task(call(desktop, 'key', text='b', view=False))
+    async with asyncio.timeout(2):
+        while activity.snapshot()['mode'] != 'waiting':
+            await asyncio.sleep(.01)
+        old = status(client)['control_id']
+        assert (await second)['code'] == 'USER_BUSY'
+    # The old wait already ended. A delayed click authorizes just the next one.
     monkeypatch.setattr(background, 'WAIT', 0)
-    assert (await call(desktop, 'key', text='b', view=False))['code'] == 'USER_BUSY'
-    assert command(client, 'borrow').status_code == 409
+    assert command(client, 'borrow', old).is_success
+    assert (await call(desktop, 'key', text='c', view=False))['route'] == 'borrowed'
+    assert (await call(desktop, 'key', text='d', view=False))['code'] == 'USER_BUSY'
+    assert command(client, 'borrow', old).status_code == 409
+    assert command(client, 'borrow', 'other-target').status_code == 409
 
 
 def test_borrow_expires_and_real_input_cancels(monkeypatch):
@@ -150,7 +176,8 @@ def test_borrow_expires_and_real_input_cancels(monkeypatch):
         assert activity.allow_borrow('wait', key, 1)
         now += 4
         assert not activity.consume_borrow('wait', 1)
-        assert activity.allow_borrow('wait', key, 1)
+        assert not activity.allow_borrow('wait', key, 1)
+        assert activity.allow_borrow('wait', activity.snapshot('wait')['control_id'], 1)
         assert not activity.consume_borrow('wait', 2)
         assert not activity.consume_borrow('wait', 1)
     finally:
@@ -194,6 +221,81 @@ async def test_pause_during_input(desktop, client, monkeypatch, action):
     else:
         assert packets == ['x'*64] and not desktop.keyboard.press.called
     assert 'xxxx' not in json.dumps(status(client, panel=True))
+
+
+@pytest.mark.parametrize('action', ['pause', 'stop'])
+async def test_safety_buttons_survive_target_change_and_two_viewers(desktop, client, action):
+    await call(desktop, 'screenshot', window_id=101)
+    old = status(client, panel=True)['control_id']
+    activity.record(1, session_id='test', mode='waiting')
+    assert status(client)['control_id'] != old
+    assert command(client, action, old).is_success
+    current = status(client)
+    assert client.post('control', json={'session_id': 'test', 'command': action}).is_success
+    assert status(client)['control_id'] == current['control_id']
+    if action == 'pause':
+        assert current['mode'] == 'paused'
+        assert command(client, 'resume', old).status_code == 409
+    else:
+        assert not current['active'] and abort.is_stopped('test')
+
+
+@pytest.mark.parametrize('action', ['pause', 'stop'])
+async def test_safety_click_after_release(desktop, client, action):
+    await call(desktop, 'screenshot', window_id=101)
+    old = status(client)['control_id']
+    await call(desktop, 'release_control')
+    assert command(client, action, old).is_success
+    assert activity.paused('test') if action == 'pause' else abort.is_stopped('test')
+
+
+async def test_zoom_keeps_window_frame(desktop, client):
+    shot = await call(desktop, 'screenshot', window_id=101)
+    frame = status(client, panel=True)
+    result = await desktop.tools['zoom']({'screenshot_id': shot['screenshot_id'], 'region': [0, 0, 35, 30]})
+    assert not result.get('isError'), result['content'][0]
+    assert status(client, panel=True)['image'] == frame['image']
+
+
+async def test_local_indicator_only_names_readable_chats(desktop, client, monkeypatch):
+    await call(desktop, 'screenshot', window_id=101)
+    monkeypatch.setattr(sessions_helpers.database, 'get_session', lambda sid: {'id': sid, 'title': 'Invoices'})
+    assert not status(client, session_id='other')['active']
+    local = status(client, session_id=None)
+    assert local['active'] and local['chat_title'] == 'Invoices' and not local['image']
+    from fastapi import HTTPException
+    monkeypatch.setattr(sessions_helpers, 'require_transcript_session', AsyncMock(side_effect=HTTPException(403)))
+    hidden = status(client, session_id=None)
+    assert hidden['active'] and not hidden['chat_title'] and not hidden['app'] and not hidden['apps']
+    assert client.post('stop').is_success and abort.is_stopped('test')
+
+
+async def test_approved_task_stop(desktop, client, monkeypatch, tmp_path):
+    from tests.mcp import test_chat_control as control
+    for chat in control.chat.__wrapped__(desktop, monkeypatch):
+        await control.approve(chat, tmp_path, monkeypatch, voice=False)
+        assert (await call(desktop, 'request_access', **control.ARGS))['granted_apps'] == ['Notepad']
+        active = status(client, panel=True)
+        assert active['voice_control'] and active['approved_task']
+        assert not active['control_id'] and not active['can_front']
+        assert client.post('control', json={'session_id': 'test', 'command': 'stop'}).is_success
+        assert abort.is_stopped('test') and not api.talk_control.voice_activity('test')
+        assert not status(client)['active']
+
+
+@pytest.mark.parametrize('mode', ['working', 'waiting', 'borrowing', 'foreground', 'paused'])
+async def test_front_when_idle_or_paused_only(desktop, client, mode):
+    await call(desktop, 'screenshot', window_id=101)
+    window = activity.snapshot('test')['window']
+    if mode == 'paused':
+        assert command(client, 'pause').is_success
+    else:
+        activity.record(1, session_id='test', window=window, mode=mode)
+    state = status(client, panel=True)
+    assert state['can_front'] == (mode == 'paused')
+    assert command(client, 'front', state['control_id']).is_success == state['can_front']
+    activity.idle('test')
+    assert status(client)['can_front'] and command(client, 'front', state['control_id']).is_success
 
 
 async def test_only_granted_window(desktop, client):

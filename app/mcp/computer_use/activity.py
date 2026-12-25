@@ -31,16 +31,14 @@ def record(display: int | None, *, session_id: str | None = None,
     with _LOCK:
         previous = _sessions.get(key, {})
         same_display = previous.get("display") == display
-        same_target = (previous.get("window") or {}).get("id") == (window or {}).get("id")
+        same_target = all((previous.get("window") or {}).get(k) == (window or {}).get(k)
+                          for k in ("id", "pid"))
         # A frame belongs to a specific target. Never expose it through the
         # overlay snapshot or carry it over to a different window.
-        if not same_display or not same_target:
+        # One-borrow approval spans the gap between waits on this target only.
+        if not previous or not same_display or not same_target:
             previous.pop("_frame", None)
-        if mode != "waiting":
             previous.pop("_borrow", None)
-        # A delayed one-use permission must not authorize a later wait.
-        new_wait = mode == "waiting" and previous.get("mode") != "waiting"
-        if not same_target or new_wait or not previous:
             previous["control_id"] = uuid4().hex
         _sessions[key] = {
             **previous,
@@ -62,7 +60,6 @@ def idle(session_id: str | None) -> None:
         state = _sessions.get(session_id or "_global")
         if state:
             state["busy"] = False
-            state.pop("_borrow", None)
             if state["mode"] in ("waiting", "borrowing"):
                 state.update(mode="working", waiting_reason=None)
 
@@ -97,7 +94,11 @@ def handover(session_id, control_id, pause):
     hand back a second pause, even in the same turn."""
     with _LOCK:
         state = _sessions.get(session_id)
-        if not state or state["control_id"] != control_id or paused(session_id) == pause:
+        if not state or state.get("action") == "live":
+            return False
+        if pause and state.get("_paused"):
+            return True
+        if not pause and (not state.get("_paused") or state["control_id"] != control_id):
             return False
         state.update(_paused=pause, _needs_view=True, control_id=uuid4().hex,
                      waiting_reason=None, cursor=None, mode="paused" if pause else "working")
@@ -109,9 +110,10 @@ def handover(session_id, control_id, pause):
 def allow_borrow(session_id, control_id, stamp):
     with _LOCK:
         state = _sessions.get(session_id)
-        if not state or state["control_id"] != control_id or state["mode"] != "waiting":
+        if not state or state["control_id"] != control_id or state.get("_paused"):
             return False
         state["_borrow"] = (stamp, time.monotonic() + 3)
+        state["control_id"] = uuid4().hex
         return True
 
 

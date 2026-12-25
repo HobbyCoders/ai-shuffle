@@ -61,8 +61,8 @@ chat receives a busy error and can continue other work. There is no queue that
 silently takes over the desktop after the user presses Esc. Concurrent tool
 calls are also rejected; use `computer_batch` for an ordered sequence.
 
-Ownership ends on `release_control`, turn completion/failure, chat Stop, physical
-Esc, or disabling computer use. Release invalidates screenshot mappings; a new
+Ownership ends on turn completion/failure, chat Stop, physical Esc, or disabling
+computer use. `release_control` ends it unless the user has taken over. Release invalidates screenshot mappings; a new
 owner/turn must capture a fresh image before clicking. Use one native backend
 process per desktop: these ownership and status controls are process-local.
 
@@ -350,8 +350,16 @@ a step. **Use the mouse now** skips only the idle delay for one borrow within
 three seconds. New physical input still interrupts it. **Stop** ends desktop
 control for this chat. Physical Esc remains the host stop.
 
-Release, Stop, turn end and disabling computer use discard the panel state.
-A Control computer call keeps its own controls and video path.
+A pause belongs to the user. While paused, `release_control` still releases
+input and clears observations, but leaves the pause and grants in place.
+`request_access` cannot lift it. Only the owner's **Hand back**, Stop, turn
+end or restart clears it. Disabling computer use stops active sessions.
+
+The host banner keeps Stop available even in another chat. The viewer must
+be able to read the controlling chat to see its name. A Control computer call
+or approved Live task keeps Stop but uses its own controls and video path.
+An active open panel refreshes every half second. An idle remote chat with
+the panel closed polls every ten seconds, independently of the host banner.
 
 - `list_windows` lists the windows a user could Alt+Tab to, front to back, with
   id, title, app, process, state, foreground, display, physical `bounds`, the

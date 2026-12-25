@@ -1070,7 +1070,7 @@ def create_computer_use_server(
                 # PNG output is deterministic for the same dimensions and RGB pixels.
                 import hashlib
                 digest = hashlib.sha256(result[1]["data"].encode("ascii")).digest()
-                if action_lease is None:
+                if action == "screenshot" and action_lease is None:
                     info = json.loads(result[0]["text"])
                     if overlay.capture_unreliable:
                         info["possibly_stale"] = True
@@ -2590,6 +2590,8 @@ def create_computer_use_server(
         },
     )
     async def request_access(args: dict) -> dict:
+        if activity.paused(session_id):
+            return _fail(_paused())
         lease = talk_control.current(session_id)
         if lease is not None:
             return await _grant_live(lease, args)
@@ -2614,6 +2616,8 @@ def create_computer_use_server(
                             "do not control the screen without it.")
             if is_stopped(session_id):
                 return _fail(_halt_payload(session_id))
+        if activity.paused(session_id):
+            return _fail(_paused())
         if talk_control.current(session_id) is not None:
             return _err("The desktop session changed. Request access again.")
         from app.core import chat_control
@@ -2984,7 +2988,10 @@ def create_computer_use_server(
             try:
                 inputs.release_all()
                 nonlocal last_image
-                activity.finish(session_id)
+                # Releasing the agent's resources is not user consent to resume.
+                with abort._LOCK:
+                    if not activity.paused(session_id):
+                        activity.finish(session_id)
                 if step := current_step_view.get():
                     step.capture = None
                 last_image = None

@@ -61,6 +61,7 @@ class StatusResponse(BaseModel):
     enabled: bool
     active: bool = False               # desktop control is owned by a chat
     voice_control: bool = False
+    approved_task: bool = False
     display: Optional[int] = None      # which monitor it's acting on (when active)
     display_label: Optional[str] = None  # human label, e.g. "Display 1 · 3440×1440 (primary)"
     action: Optional[str] = None
@@ -71,6 +72,10 @@ class StatusResponse(BaseModel):
     waiting_reason: Optional[str] = None
     control_id: str | None = None
     can_front: bool = False
+    can_authorize: bool = False
+    remote: bool = False
+    host_session_id: str | None = None
+    chat_title: str | None = None
     recent: list[dict] = []
     frame_id: str | None = None
     frame_age: int | None = None
@@ -136,7 +141,7 @@ class PanelQuery(BaseModel):
 
 class PanelCommand(BaseModel):
     session_id: str = Field(min_length=1, max_length=128)
-    control_id: str
+    control_id: str | None = None
     command: Literal["pause", "resume", "stop", "borrow", "front"]
 
 
@@ -153,13 +158,17 @@ async def get_status(request: Request, response: Response, token: str = Depends(
     if session_id:
         if _restricted(request, token):
             raise HTTPException(403, "Desktop access requires a signed-in viewer.")
-        return await _dispatch(request, PanelQuery(session_id=session_id, panel=panel, known=known))
+        result = await _dispatch(request, PanelQuery(session_id=session_id, panel=panel, known=known))
+        # require_auth validates owner cookies, local ingress and managed-owner
+        # devices just like Live consent. Ordinary paired viewers may only stop
+        # or pause input, not authorize it.
+        result["can_authorize"] = getattr(request.state, "is_admin", False)
+        return result
     # Settings still needs capability and toggle state for restricted viewers.
-    host = not _restricted(request, token) and not getattr(request.state, "paired_client", None)
-    return await _status(host=host)
+    return await _status(host_request=None if _restricted(request, token) else request)
 
 
-async def _status(query: PanelQuery | None = None, *, host=False) -> StatusResponse:
+async def _status(query: PanelQuery | None = None, *, host_request=None) -> StatusResponse:
     """Report capability, toggle state, and live control activity.
 
     ``available`` drives the toggle (greyed out + reason on unsupported hosts).
@@ -172,14 +181,24 @@ async def _status(query: PanelQuery | None = None, *, host=False) -> StatusRespo
     input_mode = await run_sync(get_computer_use_input_mode)
     if query and enabled:
         snap = activity.snapshot(query.session_id, panel=query.panel, known=query.known)
-    elif host:
+    elif host_request is not None:
         snap = activity.snapshot()
     else:
         snap = activity.inactive()
+    title = None
+    if host_request is not None and snap["active"]:
+        from app.api.sessions_helpers import require_transcript_session
+        try:
+            row = await require_transcript_session(host_request, snap["session_id"])
+            title = row.get("title")
+        except HTTPException:
+            # The local safety switch is independent of transcript access.
+            # No chat identifiers, app names, coordinates or images here.
+            snap = {**activity.inactive(), "active": True}
     voice = talk_control.voice_activity(snap["session_id"]) or snap["action"] == "live"
     panel = query and not voice
     label = None
-    apps = list(access.info(snap["session_id"])["apps"]) if snap["active"] else []
+    apps = list(access.info(snap["session_id"])["apps"]) if snap["session_id"] else []
     if snap["active"] and snap["display"] is not None:
         geo = snap.get("geometry")
         label = (f"Display {snap['display']} · {geo['width']}×{geo['height']}"
@@ -192,8 +211,12 @@ async def _status(query: PanelQuery | None = None, *, host=False) -> StatusRespo
         enabled=enabled,
         active=bool(snap["active"]),
         voice_control=voice,
+        approved_task=voice and talk_control.approved_task_active(snap["session_id"]),
+        chat_title=title,
+        host_session_id=snap["session_id"] if host_request is not None else None,
         control_id=snap.get("control_id") if panel else None,
-        can_front=bool(panel and (snap.get("window") or {}).get("pid")),
+        can_front=bool(panel and not snap["busy"] and (snap.get("window") or {}).get("pid")
+                       and access.is_granted(snap["session_id"])),
         recent=snap.get("recent", []) if panel else [],
         frame_id=snap.get("frame_id") if panel else None,
         frame_age=snap.get("frame_age") if panel else None,
@@ -222,7 +245,8 @@ def _front(sid, control_id):
         with abort._LOCK:
             state = activity.snapshot(sid)
             target = state.get("window") or {}
-            if (state.get("control_id") != control_id or not target.get("pid") or not access.is_granted(sid)
+            if (state["busy"] or state.get("control_id") != control_id
+                    or not target.get("pid") or not access.is_granted(sid)
                     or talk_control.current(sid) is not None or windows.input_desktop_locked()):
                 return False
             win = windows.find_surface(target["id"], enumerate_displays())
@@ -238,20 +262,27 @@ def _front(sid, control_id):
 
 def _change(body: PanelCommand):
     sid, key = body.session_id, body.control_id
+    if body.command == "stop":
+        with abort._LOCK:
+            voice = talk_control.voice_activity(sid)
+            if voice or activity.snapshot(sid)["active"] or access.is_granted(sid):
+                abort.request_stop(sid, reason="user")
+                access.revoke(sid)
+                if voice:
+                    talk_control.stop("user", session_id=sid)
+            return True
     if talk_control.voice_activity(sid) or activity.snapshot(sid).get("action") == "live":
+        return False
+    if body.command == "pause":
+        return abort.handover(sid, None, pause=True)
+    if not key:
         return False
     if body.command == "front":
         return _front(sid, key)
-    if body.command in ("pause", "resume"):
-        return abort.handover(sid, key, pause=body.command == "pause")
+    if body.command == "resume":
+        return abort.handover(sid, key, pause=False)
     with abort._LOCK:
-        if activity.snapshot(sid).get("control_id") != key or talk_control.current(sid) is not None:
-            return False
-        if body.command == "borrow":
-            return activity.allow_borrow(sid, key, safety._physical)
-        abort.request_stop(sid, reason="user")
-        access.revoke(sid)
-        return True
+        return talk_control.current(sid) is None and activity.allow_borrow(sid, key, safety._physical)
 
 
 async def _local(body):
@@ -284,7 +315,10 @@ async def _dispatch(request, body):
         raise HTTPException(503, "The chat's worker is unavailable.")
     try:
         async with asyncio.timeout(8):
-            return await control.call(owner, "computer-panel", body.model_dump(), secure=True, timeout=6)
+            result = await control.call(owner, "computer-panel", body.model_dump(), secure=True, timeout=6)
+            if isinstance(body, PanelQuery):
+                result["remote"] = True
+            return result
     except (control.ControlRefused, control.RunnerUnreachable, TimeoutError):
         # maybe-applied: never repeat a control command or fall back to this device.
         raise HTTPException(503, "Could not confirm desktop status on the chat's worker.") from None
@@ -294,6 +328,8 @@ async def _dispatch(request, body):
 async def panel_action(body: PanelCommand, request: Request, token: str = Depends(require_auth)):
     if _restricted(request, token):
         raise HTTPException(403, "Desktop access requires a signed-in viewer.")
+    if body.command in ("resume", "borrow") and not getattr(request.state, "is_admin", False):
+        raise HTTPException(403, "Only the owner can hand back control or allow use of the mouse.")
     result = await _dispatch(request, body)
     if not result.get("ok"):
         raise HTTPException(409, "Desktop control changed or ended. Check the current status.")

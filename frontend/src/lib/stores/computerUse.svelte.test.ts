@@ -138,6 +138,27 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
+it('reschedules the unavailable timer on worker switches, and slows idle peers only', async () => {
+	getStatus.mockResolvedValue(status(false));
+	computerUse.start();
+	await tick();
+	expect(computerUse.pollIntervalMs).toBe(60_000);
+	getStatus.mockResolvedValue({ ...status(true, true), active: true, remote: true });
+	computerUse.selectSession('worker-chat');
+	await tick();
+	await vi.advanceTimersByTimeAsync(2000);
+	expect(getStatus).toHaveBeenCalledTimes(3);
+	computerUse.showPanel(true);
+	await tick();
+	expect(computerUse.pollIntervalMs).toBeLessThan(2000);
+	getStatus.mockResolvedValue({ ...status(true), remote: true });
+	computerUse.showPanel(false);
+	await tick();
+	expect(computerUse.pollIntervalMs).toBeGreaterThan(2000);
+	computerUse.selectSession(null);
+	await tick();
+});
+
 describe('computerUse toggle', () => {
 	it('flips optimistically, confirms from the server, and refreshes', async () => {
 		getStatus.mockResolvedValue(status(true, false));

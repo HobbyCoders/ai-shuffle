@@ -2,16 +2,16 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/sv
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computerUse as store } from '$lib/stores/computerUse.svelte';
 import { sidePanel, sessionPanelKey } from '$lib/stores/side-panel.svelte';
-import { getComputerUseStatus, controlComputerUse, type ComputerUseStatus } from '$lib/api/computerUse';
+import { getComputerUseStatus, stopComputerUse, controlComputerUse, type ComputerUseStatus } from '$lib/api/computerUse';
 import ComputerUsePanel from './ComputerUsePanel.svelte';
 import ComputerUseBanner from './ComputerUseBanner.svelte';
 
-vi.mock('$lib/api/computerUse', () => ({ getComputerUseStatus: vi.fn(), controlComputerUse: vi.fn() }));
+vi.mock('$lib/api/computerUse', () => ({ getComputerUseStatus: vi.fn(), stopComputerUse: vi.fn(), controlComputerUse: vi.fn() }));
 vi.mock('$lib/stores/notifications', () => ({ notify: vi.fn() }));
 const getStatus = vi.mocked(getComputerUseStatus);
 const command = vi.mocked(controlComputerUse);
-const base: ComputerUseStatus = { active: true, mode: 'working', control_id: 'id', app: 'Notes',
-	available: true, enabled: true, display: 1, reason: 'ok', display_label: 'Display 1', can_front: true };
+const base: ComputerUseStatus = { active: true, mode: 'working', control_id: 'id', app: 'Notes', host_session_id: 'chat',
+	available: true, enabled: true, display: 1, reason: 'ok', display_label: 'Display 1', can_front: true, can_authorize: true };
 function open(status: Partial<ComputerUseStatus>) {
 	getStatus.mockResolvedValue({ ...base, ...status });
 	store.selectSession('chat');
@@ -39,7 +39,9 @@ describe('desktop panel', () => {
 	it('does not offer conflicting controls during a call or after turn end', async () => {
 		open({ voice_control: true, control_id: null });
 		expect(await screen.findByText(/call/i)).toBeTruthy();
-		expect(screen.queryByRole('button')).toBeNull();
+		expect(screen.getAllByRole('button')).toHaveLength(1);
+		await fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+		expect(command).toHaveBeenCalledWith('chat', null, 'stop');
 		getStatus.mockResolvedValue({ ...base, active: false });
 		await store.refresh();
 		expect(await screen.findByText(/stopped/i)).toBeTruthy();
@@ -80,9 +82,32 @@ describe('desktop panel', () => {
 	});
 	it.each([['Take over', 'pause'], ['Stop', 'stop'], ['Use the mouse now', 'borrow'],
 		['Bring window to front', 'front']])('sends %s only to this chat', async (label, action) => {
-		open({ mode: 'waiting' });
+		open({ mode: action === 'borrow' ? 'waiting' : 'working' });
 		await fireEvent.click(await screen.findByRole('button', { name: label }));
-		expect(command).toHaveBeenCalledWith('chat', 'id', action);
+		expect(command).toHaveBeenCalledWith('chat', ['pause', 'stop'].includes(action) ? null : 'id', action);
+	});
+	it('keeps Stop and unavailable safety notices in another chat', async () => {
+		getStatus.mockImplementation(async id => id ? { ...base, active: false } : { ...base, chat_title: 'Invoices' });
+		store.selectSession('another');
+		render(ComputerUseBanner);
+		expect(await screen.findByText(/Invoices/)).toBeTruthy();
+		expect(screen.getByText(/Esc unavailable/i).textContent).toMatch(/overlay unavailable/i);
+		expect(screen.queryByText('Show desktop')).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Stop computer use' }));
+		expect(stopComputerUse).toHaveBeenCalledOnce();
+	});
+	it('offers Stop for an approved live task from the summary too', async () => {
+		getStatus.mockResolvedValue({ ...base, voice_control: true, control_id: null });
+		store.selectSession('chat');
+		render(ComputerUseBanner);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Stop computer use' }));
+		expect(command).toHaveBeenCalledWith('chat', null, 'stop');
+	});
+	it('explains disabled front and shows the age of the last view', async () => {
+		open({ mode: 'waiting', busy: true, can_front: false, frame_age: 7, image: 'YWJj', frame_id: 'one' });
+		expect((await screen.findByText('Bring window to front')).hasAttribute('disabled')).toBe(true);
+		expect(screen.getByText(/between actions/i)).toBeTruthy();
+		expect(screen.getByText(/7 seconds ago/i)).toBeTruthy();
 	});
 	it('does not change mode on a slow or failed request', async () => {
 		open({ mode: 'paused' });
@@ -96,5 +121,8 @@ describe('desktop panel', () => {
 		await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false));
 		expect(screen.getByRole('alert')).toBeTruthy();
 		expect(screen.getByText(/you have control/i)).toBeTruthy();
+		getStatus.mockResolvedValue({ ...base, active: false, control_id: null });
+		await store.refresh();
+		expect(screen.getByRole('alert')).toBeTruthy();
 	});
 });

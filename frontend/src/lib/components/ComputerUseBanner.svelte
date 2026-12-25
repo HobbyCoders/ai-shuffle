@@ -6,10 +6,10 @@
 	 * desktop app's window controls or over the composer. Hiding it shrinks it
 	 * in place to a chip that keeps Stop within reach; it does not move.
 	 */
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { ChevronDown, ChevronUp, Monitor, Square, X } from 'lucide-svelte';
 	import { sidePanel, sessionPanelKey } from '$lib/stores/side-panel.svelte';
-	import { computerUse, stopNotice } from '$lib/stores/computerUse.svelte';
+	import { computerUse, localComputer, stopNotice } from '$lib/stores/computerUse.svelte';
 	import { voiceCallState } from '$lib/services/voiceCall';
 	import PcSoundButton from './voice/PcSoundButton.svelte';
 	import NotificationSlot from './NotificationSlot.svelte';
@@ -19,6 +19,14 @@
 		computerUse.start();
 		return () => computerUse.stop();
 	});
+	$effect(() => {
+		if (!computerUse.sessionId) return;
+		untrack(() => localComputer.start());
+		return () => localComputer.stop();
+	});
+	function safety(esc: boolean, overlay: boolean) {
+		return `${esc ? 'Esc on host to stop' : 'Esc unavailable. Use Stop'}${overlay ? '' : ' · Screen overlay unavailable'}`;
+	}
 	let dismissed = $state(false);
 	let collapsed = $state(false);
 	$effect(() => {
@@ -38,11 +46,28 @@
 		read_clipboard: 'Reading clipboard', write_clipboard: 'Writing clipboard'
 	};
 	const detail = $derived(computerUse.connectionLost ? 'Connection lost — status may be out of date'
+		: computerUse.status?.mode === 'paused' || computerUse.status?.voice_control ? computerUse.modeText
 		: !computerUse.busy && (computerUse.secondsSince ?? 0) > 2 ? 'Thinking · computer control is still active'
 		: actions[computerUse.action ?? ''] ?? 'Using computer');
-	const hint = $derived(`${computerUse.apps.length ? `Apps: ${computerUse.apps.join(', ')} · ` : ''}Shared mouse & keyboard · ${computerUse.escapeAvailable ? 'Esc on host to stop' : 'Use Stop computer use to take control'}${!computerUse.overlayAvailable ? ' · Screen overlay unavailable' : ''}`);
+	const hint = $derived(safety(computerUse.escapeAvailable, computerUse.overlayAvailable));
 </script>
 
+{#if computerUse.sessionId && localComputer.showControls}
+	<NotificationSlot order={DOCK_ORDER.computerUse}>
+	<aside class="cu-bar" aria-label="Computer use on this host">
+		<div class="cu-copy" role="status">
+			<div class="cu-line"><strong class="cu-title">Computer use</strong>
+				<span class="cu-target">{localComputer.status?.chat_title || 'Another chat'}</span>
+			</div>
+			<small class="cu-hint">{localComputer.modeText}</small>
+			<small class="cu-hint">{safety(localComputer.escapeAvailable, localComputer.overlayAvailable)}</small>
+		</div>
+		<button class="cu-stop" onclick={() => localComputer.halt()} disabled={localComputer.stopping}>
+			{localComputer.stopping ? 'Stopping…' : 'Stop computer use'}
+		</button>
+	</aside>
+	</NotificationSlot>
+{/if}
 {#if computerUse.showControls && !computerUse.panelOpen}
 	<NotificationSlot order={DOCK_ORDER.computerUse}>
 	<aside class="cu-bar" class:collapsed aria-label="Computer use controls" data-testid="computer-use-banner">
@@ -53,13 +78,14 @@
 			<div class="cu-copy" role="status">
 				<div class="cu-line">
 					<strong class="cu-title">Computer use</strong>
-					<span class="cu-target">{computerUse.status?.app ?? computerUse.displayLabel ?? 'Host desktop'}</span>
+					<span class="cu-target">{computerUse.status?.chat_title || computerUse.status?.app || computerUse.displayLabel || 'Host desktop'}</span>
 					{#if !computerUse.sessionId}
 						<span class="cu-sep" aria-hidden="true">·</span>
 						<span class="cu-action">{detail}</span>
 					{/if}
 				</div>
-				<small class="cu-hint">{computerUse.sessionId ? computerUse.controlError || computerUse.modeText : hint}</small>
+				{#if computerUse.sessionId}<small class="cu-hint">{computerUse.modeText}</small>{/if}
+				<small class="cu-hint">{hint}</small>
 			</div>
 		{/if}
 		{#if $voiceCallState.status === 'live' && $voiceCallState.pcAudioTask}
@@ -70,11 +96,9 @@
 				<Monitor size={15} aria-hidden="true" /> Show desktop
 			</button>
 		{/if}
-		{#if !computerUse.sessionId || computerUse.status?.control_id}
-			<button class="cu-stop" onclick={() => computerUse.halt()} disabled={computerUse.stopping || computerUse.pending === 'stop'}>
-				<Square size={10} fill="currentColor" aria-hidden="true" />{computerUse.stopping || computerUse.pending === 'stop' ? 'Stopping…' : 'Stop computer use'}
-			</button>
-		{/if}
+		<button class="cu-stop" onclick={() => computerUse.halt()} disabled={computerUse.stopping || computerUse.pending === 'stop'}>
+			<Square size={10} fill="currentColor" aria-hidden="true" />{computerUse.stopping || computerUse.pending === 'stop' ? 'Stopping…' : 'Stop computer use'}
+		</button>
 		<button class="cu-icon" aria-label={collapsed ? 'Show computer use details' : 'Hide computer use message'} title={collapsed ? 'Show details' : 'Hide details (computer use continues)'} aria-expanded={!collapsed} onclick={() => collapsed = !collapsed}>
 			{#if collapsed}<ChevronDown size={15} aria-hidden="true" />{:else}<ChevronUp size={15} aria-hidden="true" />{/if}
 		</button>
@@ -90,6 +114,15 @@
 		</div>
 		<button class="cu-icon" aria-label="Dismiss computer use status" onclick={() => dismissed = true}><X size={15} aria-hidden="true" /></button>
 	</aside>
+	</NotificationSlot>
+{/if}
+
+{#if (computerUse.controlError && !computerUse.panelOpen) || (computerUse.sessionId && localComputer.controlError)}
+	<NotificationSlot order={DOCK_ORDER.computerUse}>
+		<div class="cu-bar" role="alert">
+			{(!computerUse.panelOpen && computerUse.controlError) || localComputer.controlError}
+			<button class="cu-icon" aria-label="Dismiss error" onclick={() => { computerUse.controlError = ''; localComputer.controlError = ''; }}><X size={15} /></button>
+		</div>
 	</NotificationSlot>
 {/if}
 
@@ -127,7 +160,7 @@
 	.cu-target { color: var(--muted-foreground, #a1a1aa); overflow: hidden; text-overflow: ellipsis; }
 	.cu-sep { color: var(--muted-foreground, #a1a1aa); }
 	.cu-action { overflow: hidden; text-overflow: ellipsis; }
-	.cu-hint { color: var(--muted-foreground, #a1a1aa); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.cu-hint { color: var(--muted-foreground, #a1a1aa); font-size: 11px; overflow-wrap: anywhere; }
 
 	button { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; cursor: pointer; border-radius: 8px; }
 	button:focus-visible { outline: 2px solid var(--cu-accent, #8b6cff); outline-offset: 2px; }

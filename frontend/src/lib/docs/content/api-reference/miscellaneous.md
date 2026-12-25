@@ -1649,11 +1649,17 @@ On Windows, `mode` shows whether the agent is `working`, `waiting` for an idle m
 
 Add `session_id` to read the desktop status for a chat on the worker running it. The viewer must be signed in and able to read that chat. API keys and agent previews cannot read this view or use its controls. `mode` can also be `paused`. An active chat returns a `control_id` unless a call has control.
 
-While the panel is open, pass `panel=true` for up to five recent actions and the last window view. `image` is a base64 PNG, not a video feed. Pass `known=<frame_id>` to omit unchanged pixels. `region` gives the image’s left, top, width and height in desktop pixels. `possibly_stale` warns that a covered window may have stopped updating. Discard the image when `frame_id` disappears or the panel closes.
+Without `session_id`, the host reports local activity. It includes `host_session_id` and `chat_title` only for viewers who can read that chat. Other signed-in viewers still see a safety indicator and can stop local input.
+
+While the panel is open, pass `panel=true` for up to five recent actions and the last window view. `image` is a base64 PNG, not a video feed. `frame_age` is the age of the view in seconds. Pass `known=<frame_id>` to omit unchanged pixels. `region` gives the image’s left, top, width and height in desktop pixels. `possibly_stale` warns that a covered window may have stopped updating. Discard the image when `frame_id` disappears or the panel closes.
 
 ### POST /api/v1/computer-use/control
 
-Send `session_id`, the latest `control_id` and one `command`: `pause`, `resume`, `stop`, `front` (bring the granted window forward), or `borrow` (allow one use of the mouse while the agent waits). A successful request returns `{"ok": true}`. If control changed or ended, refresh status rather than replaying the command.
+Send `session_id` and a `command`. A successful request returns `{"ok": true}`.
+
+- `pause` and `stop` need no `control_id`. Repeating either is safe. When a call or approved Live task has control, only `stop` is available.
+- `front` brings the granted window forward between actions or while paused. Check `can_front` and send the current `control_id`.
+- `resume` hands control back. `borrow` skips the idle delay once, now or on the next wait within three seconds. Both require `can_authorize` (owner access) and the current `control_id`. If control changed or ended, refresh status rather than replaying the command.
 
 ### GET /api/v1/computer-use/enabled
 

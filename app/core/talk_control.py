@@ -458,6 +458,11 @@ def voice_activity(session_id: str | None) -> bool:
         return bool(_call and _call.session_id == session_id and _call.owns_desktop)
 
 
+def approved_task_active(session_id: str | None) -> bool:
+    with _lock:
+        return bool(_call and _call.session_id == session_id and _call.task and _call.owns_desktop)
+
+
 def overlay_state() -> dict | None:
     """The native indicator belongs to the call, not a short-lived tool or turn."""
     with _lock:
@@ -483,11 +488,11 @@ def overlay_state() -> dict | None:
                 "response": response, "response_at": call.response_at, "pc_audio": call.pc_audio}
 
 
-def stop(reason: str) -> None:
+def stop(reason: str, *, session_id: str | None = None) -> None:
     """Stop this job, not the conversation. A new ask needs a new runtime."""
     with _lock:
         call = _call
-        if not call:
+        if not call or (session_id is not None and call.session_id != session_id):
             return
         call.revision += 1
         call.last_stop = call.revision

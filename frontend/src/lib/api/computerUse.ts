@@ -25,12 +25,18 @@ export interface ComputerUseStatus {
 	active: boolean;
 	/** Activity belongs to the host's PC control call, not an ordinary agent. */
 	voice_control?: boolean;
+	approved_task?: boolean;
 	control_id?: string | null;
 	mode?: string | null;
 	app?: string | null;
 	can_front?: boolean;
+	can_authorize?: boolean;
+	remote?: boolean;
+	host_session_id?: string | null;
+	chat_title?: string | null;
 	recent?: { action: string; route: string; duration_ms: number }[];
 	frame_id?: string | null;
+	frame_age?: number | null;
 	region?: [number, number, number, number] | null;
 	possibly_stale?: boolean;
 	image?: string | null;
@@ -60,8 +66,8 @@ export async function stopComputerUse(): Promise<{ stopped: number }> {
 
 export type ComputerCommand = 'pause' | 'resume' | 'stop' | 'borrow' | 'front';
 
-export function controlComputerUse(session_id: string, control_id: string, command: ComputerCommand) {
-	return api.post<{ ok: boolean }>('/computer-use/control', { session_id, control_id, command });
+export function controlComputerUse(session_id: string, control_id: string | null, command: ComputerCommand) {
+	return api.post<{ ok: boolean }>('/computer-use/control', { session_id, control_id: control_id ?? undefined, command });
 }
 
 export function getComputerUseStatus(sessionId?: string | null, panel = false, known?: string) {

@@ -366,8 +366,8 @@ class Borrow:
             if not safety.hooks_ready():
                 raise ActionError("USER_BUSY", "Input hooks stopped. No real input sent.")
             if (not safety.physical_held() and not safety.presentation_busy()
-                    and (time.monotonic() - stamp >= QUIET
-                         or activity.consume_borrow(inputs.session_id, stamp))):
+                    and (activity.consume_borrow(inputs.session_id, stamp)
+                         or time.monotonic() - stamp >= QUIET)):
                 if not safety.hooks_current(QUIET):
                     raise ActionError("USER_BUSY", "Recent input outside the hooks. No real input sent.")
                 break

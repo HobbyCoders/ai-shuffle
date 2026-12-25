@@ -167,15 +167,20 @@ def request_stop(session_id: str | None = None, *, reason: str = "stopped",
                        describe(reason), f"; evidence: {detail}" if detail else "")
 
 
-def handover(session_id: str, control_id: str, *, pause: bool) -> bool:
+def handover(session_id: str, control_id: str | None, *, pause: bool) -> bool:
     """Invalidate queued and held input, without stopping or rearming the turn."""
     from app.core import talk_control
-    from app.mcp.computer_use import activity, safety
+    from app.mcp.computer_use import access, activity, safety
 
     with _LOCK:
         if (is_stopped(session_id) or talk_control.current(session_id) is not None
                 or talk_control.voice_activity(session_id)):
             return False
+        # A release can race the user's click between the poll and this
+        # request. A grant still exists for the turn, so fence the next call.
+        if pause and not activity.active_sessions() and access.is_granted(session_id):
+            activity.record(None, session_id=session_id)
+            activity.idle(session_id)
         if not activity.handover(session_id, control_id, pause):
             return False
         _GENERATIONS[session_id] = generation(session_id) + 1
