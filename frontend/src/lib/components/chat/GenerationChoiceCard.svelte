@@ -28,7 +28,6 @@
 	import {
 		KIND_LABEL,
 		choiceOf,
-		choiceLabel,
 		choiceValue,
 		formatValue,
 		modelLabel,
@@ -43,10 +42,9 @@
 		type GenerationKind,
 		type GenerationOption,
 		type ModelRow,
-		type NativeValue,
 		type SaveOutcome,
-		type SchemaField
 	} from '$lib/utils/generation-choice';
+	import { coerceField, fieldsFor, unmetInputs, unmetText, type GenerationField } from '$lib/utils/generation-fields';
 	import { PickerQuotes, type Quoted } from '$lib/utils/generation-quotes.svelte';
 
 	interface Props {
@@ -149,8 +147,7 @@
 	const current = $derived(list[selected]);
 	const currentQuote = $derived(quoteAt(selected));
 	const currentPrice = $derived(priceView(currentQuote.price, kind));
-	/** Inputs this model needs that are still empty; it is quoted once they are filled in. */
-	const unmet = $derived((current?.needs ?? []).filter((name) => values[selected]?.[name] === undefined));
+	const unmet = $derived(unmetInputs(current, values[selected]));
 	const quoting = $derived(currentQuote.pending && !unmet.length);
 	const quoteError = $derived(currentQuote.error);
 	const label = $derived(KIND_LABEL[kind]);
@@ -181,119 +178,17 @@
 
 	// ── Advanced: exactly the selected model's declared options ─────────
 
-	interface Field {
-		name: string;
-		title: string;
-		help: string;
-		control: 'toggle' | 'select' | 'range' | 'number' | 'text' | 'json';
-		choices: { value: string; label: string; disabled?: boolean; note?: string }[];
-		min?: number;
-		max?: number;
-		step?: number;
-		fallback: unknown;
-		locked: boolean;
-		needed?: boolean;
-	}
-
-	function titleCase(name: string): string {
-		return name.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
-	}
-
-	/** Integers step by 1; decimals finely enough that a 3.5 default does not snap to 4. */
-	function stepFor(f: SchemaField, hasRange: boolean): number {
-		if (f.type === 'integer') return 1;
-		const span = hasRange ? f.maximum! - f.minimum! : Infinity;
-		return span <= 2 ? 0.05 : span <= 50 ? 0.1 : 1;
-	}
-
-	function fieldsFor(option: GenerationOption | undefined): Field[] {
-		const fields = option?.schema?.fields;
-		if (!fields) return [];
-		if (Array.isArray(fields)) {
-			return (fields as SchemaField[])
-				.filter((f) => !f.is_primary_text)
-				.map((f) => {
-					const needed = option?.needs?.includes(f.name) ?? false;
-					const hasRange = typeof f.minimum === 'number' && typeof f.maximum === 'number';
-					const numeric = f.type === 'number' || f.type === 'integer';
-					let control: Field['control'] = 'text';
-					if (f.type === 'boolean') control = 'toggle';
-					else if (f.enum && f.enum.length) control = 'select';
-					else if (numeric) control = hasRange && !needed ? 'range' : 'number'; // a slider would show a value nobody chose
-					else if (f.type === 'array' || f.type === 'object') control = 'json';
-					return {
-						name: f.name,
-						title: f.title || titleCase(f.name),
-						help: f.description || '',
-						control,
-						choices: (f.enum ?? []).map((v) => ({ value: choiceValue(v), label: choiceLabel(v) })),
-						min: f.minimum ?? undefined,
-						max: f.maximum ?? undefined,
-						step: stepFor(f, hasRange),
-						fallback: f.default,
-						locked: false,
-						needed
-					};
-				})
-				.sort((a, b) => Number(b.needed) - Number(a.needed));
-		}
-		// Native plan routes: only the verified combination is selectable.
-		return Object.entries(fields as Record<string, NativeValue[]>)
-			.filter(([name, list]) => name !== 'model' && Array.isArray(list) && list.length)
-			.map(([name, list]) => ({
-				name,
-				title: titleCase(name),
-				help: 'Plan routes allow only the verified combination.',
-				control: 'select' as const,
-				choices: list.map((v) => ({
-					value: String(v.value),
-					label: formatValue(v.value),
-					disabled: !v.selectable,
-					note: v.selectable ? undefined : v.reason || 'not yet verified'
-				})),
-				fallback: list.find((v) => v.selectable)?.value,
-				locked: list.filter((v) => v.selectable).length <= 1
-			}));
-	}
-
 	const fields = $derived(fieldsFor(current));
 	const editedCount = $derived(
 		Object.keys(values[selected] ?? {}).filter((k) => JSON.stringify(values[selected][k]) !== JSON.stringify(current?.options?.[k])).length
 	);
 
-	function valueOf(field: Field): unknown {
+	function valueOf(field: GenerationField): unknown {
 		const v = values[selected]?.[field.name];
 		return v === undefined ? field.fallback : v;
 	}
 
-	function coerce(field: Field, raw: string): unknown {
-		const original = current?.schema?.fields;
-		if (field.control === 'select' && !Array.isArray(original)) {
-			// Native values keep their type (booleans, integers).
-			const list = (original as Record<string, NativeValue[]>)[field.name] ?? [];
-			return list.find((v) => String(v.value) === raw)?.value ?? raw;
-		}
-		if (field.control === 'select' && Array.isArray(original)) {
-			const def = (original as SchemaField[]).find((f) => f.name === field.name);
-			const match = def?.enum?.find((v) => choiceValue(v) === raw);
-			return match === undefined ? raw : match;
-		}
-		if (field.control === 'range' || field.control === 'number') {
-			if (raw.trim() === '') return undefined;
-			const n = Number(raw);
-			return Number.isFinite(n) ? n : raw;
-		}
-		if (field.control === 'json') {
-			try {
-				return JSON.parse(raw);
-			} catch {
-				return raw;
-			}
-		}
-		return raw;
-	}
-
-	function setValue(field: Field, value: unknown) {
+	function setValue(field: GenerationField, value: unknown) {
 		const next = { ...values[selected] };
 		if (value === undefined || value === '') delete next[field.name];
 		else next[field.name] = value;
@@ -658,7 +553,7 @@
 											class="card-form-input"
 											value={choiceValue(value)}
 											disabled={field.locked}
-											onchange={(e) => setValue(field, coerce(field, (e.currentTarget as HTMLSelectElement).value))}
+											onchange={(e) => setValue(field, coerceField(current, field, (e.currentTarget as HTMLSelectElement).value))}
 										>
 											{#if value === undefined || value === null}<option value="">{field.needed ? 'Choose one' : 'Default'}</option>{/if}
 											{#each field.choices as choice (choice.value)}
@@ -675,7 +570,7 @@
 											max={field.max}
 											step={field.step}
 											value={Number(value ?? field.min)}
-											oninput={(e) => setValue(field, coerce(field, (e.currentTarget as HTMLInputElement).value))}
+											oninput={(e) => setValue(field, coerceField(current, field, (e.currentTarget as HTMLInputElement).value))}
 										/>
 										<output for={inputId} class="gcc-range-value">{formatValue(value ?? field.min)}</output>
 									{:else if field.control === 'number'}
@@ -686,7 +581,7 @@
 											inputmode="decimal"
 											placeholder={field.needed ? '' : 'Default'}
 											value={value === undefined || value === null ? '' : String(value)}
-											oninput={(e) => setValue(field, coerce(field, (e.currentTarget as HTMLInputElement).value))}
+											oninput={(e) => setValue(field, coerceField(current, field, (e.currentTarget as HTMLInputElement).value))}
 										/>
 									{:else}
 										<input
@@ -696,7 +591,7 @@
 											placeholder={field.needed ? '' : field.control === 'json' ? 'JSON' : 'Default'}
 											value={value === undefined || value === null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value)}
 											oninput={(e) => field.needed && setValue(field, (e.currentTarget as HTMLInputElement).value)}
-											onchange={(e) => setValue(field, coerce(field, (e.currentTarget as HTMLInputElement).value))}
+											onchange={(e) => setValue(field, coerceField(current, field, (e.currentTarget as HTMLInputElement).value))}
 										/>
 									{/if}
 								</div>
@@ -711,7 +606,7 @@
 		{/if}
 
 		{#if unmet.length}
-			<p class="gcc-note" role="status">Fill in {unmet.map((name) => fields.find((f) => f.name === name)?.title ?? titleCase(name)).join(', ')} under Advanced to see the price and use this model.</p>
+			<p class="gcc-note" role="status">{unmetText(fields, unmet)}</p>
 		{:else if quoteError}
 			<p class="gcc-note warn" role="alert">
 				<TriangleAlert aria-hidden="true" />{quoteError}
@@ -724,6 +619,8 @@
 			<p class="gcc-note warn" role="note" data-testid="gcc-unbounded">
 				<TriangleAlert aria-hidden="true" />{currentPrice.detail ? `${currentPrice.detail} ` : ''}fal charges {currentPrice.rate}{currentPrice.usual ? `, usually ${currentPrice.usual}` : ''}, so the total is not bounded. You'll be asked to approve this one run.
 			</p>
+		{:else if current && quoting && !currentPrice.priced}
+			<p class="gcc-note" role="status">Checking the price…</p>
 		{:else if current && !currentPrice.priced}
 			<p class="gcc-note warn" role="note"><TriangleAlert aria-hidden="true" />{currentPrice.detail ? `${currentPrice.detail} ` : 'This price is unknown. '}It cannot run{variant === 'chat' ? '' : ' unattended'}. Pick another option.</p>
 		{:else if currentPrice.detail}
@@ -776,7 +673,7 @@
 			<div class="gcc-receipt" aria-live="polite" aria-busy={quoting}>
 				<span class="gcc-receipt-label">{variant === 'settings' ? 'Price' : 'Total'}</span>
 				{#key tick}
-					<span class="gcc-total" class:busy={quoting}>{current && !unmet.length ? currentPrice.figure : '–'}</span>
+					<span class="gcc-total" class:busy={quoting}>{current && !unmet.length && (currentPrice.priced || !quoting) ? currentPrice.figure : '–'}</span>
 				{/key}
 			</div>
 			<button type="button" class="gcc-use" disabled={!canUse} onclick={use}>

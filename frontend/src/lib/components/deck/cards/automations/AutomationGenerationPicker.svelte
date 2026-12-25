@@ -5,9 +5,10 @@
  import { workerInstalls } from '$lib/stores/worker-presence';
  import { getErrorMessage } from '$lib/api/client';
  import { getProviders, getModelLabel, decodeProviderModel } from '$lib/constants/models';
- import { choiceLabel, choiceOf, choiceValue, formatValue, modelLabel, priceView, saveOutcome, sourceLabel,
+ import { choiceOf, choiceValue, modelLabel, priceView, saveOutcome, sourceLabel,
   type GenerationChoice, type GenerationKind, type GenerationOption,
-  type ModelRow, type NativeValue, type SaveOutcome, type SaveQuote, type SchemaField } from '$lib/utils/generation-choice';
+  type ModelRow, type SaveOutcome, type SaveQuote } from '$lib/utils/generation-choice';
+ import { coerceField, fieldsFor, unmetInputs, unmetText, type GenerationField } from '$lib/utils/generation-fields';
  import { PickerQuotes } from '$lib/utils/generation-quotes.svelte';
  import ModelPicker from '$lib/components/settings/ModelPicker.svelte';
  import { groupModelChoices } from '$lib/constants/model-picker';
@@ -36,7 +37,8 @@
  const current = $derived(list[selected]);
  const currentQuote = $derived(quoteAt(selected));
  const currentPrice = $derived(priceView(currentQuote.price,kind));
- const quoting = $derived(currentQuote.pending);
+ const unmet = $derived(unmetInputs(current, values[selected]));
+ const quoting = $derived(currentQuote.pending && !unmet.length);
  const quoteError = $derived(currentQuote.error);
  const here = $derived(generationChoices.worker);
  function displayModel(model: string): string {
@@ -51,120 +53,23 @@
   const worker = ($workerInstalls ?? []).find(i => i.id === option.worker || i.device_id === option.worker)?.device_name || (option.worker === here ? 'This worker' : 'Saved worker');
   return `${sourceLabel(option.source)} · ${option.label || displayModel(option.model)} · ${account} · ${worker}`;
  }
-	interface Field {
-		name: string;
-		title: string;
-		help: string;
-		control: 'toggle' | 'select' | 'range' | 'number' | 'text' | 'json';
-		choices: { value: string; label: string; disabled?: boolean; note?: string }[];
-		min?: number;
-		max?: number;
-		step?: number;
-		fallback: unknown;
-		locked: boolean;
-	}
-
-	function titleCase(name: string): string {
-		return name.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
-	}
-
-	/** Integers step by 1; decimals finely enough that a 3.5 default does not snap to 4. */
-	function stepFor(f: SchemaField, hasRange: boolean): number {
-		if (f.type === 'integer') return 1;
-		const span = hasRange ? f.maximum! - f.minimum! : Infinity;
-		return span <= 2 ? 0.05 : span <= 50 ? 0.1 : 1;
-	}
-
-	function fieldsFor(option: GenerationOption | undefined): Field[] {
-		const fields = option?.schema?.fields;
-		if (!fields) return [];
-		if (Array.isArray(fields)) {
-			return (fields as SchemaField[])
-				.filter((f) => !f.is_primary_text)
-				.map((f) => {
-					const hasRange = typeof f.minimum === 'number' && typeof f.maximum === 'number';
-					const numeric = f.type === 'number' || f.type === 'integer';
-					let control: Field['control'] = 'text';
-					if (f.type === 'boolean') control = 'toggle';
-					else if (f.enum && f.enum.length) control = 'select';
-					else if (numeric) control = hasRange ? 'range' : 'number';
-					else if (f.type === 'array' || f.type === 'object') control = 'json';
-					return {
-						name: f.name,
-						title: f.title || titleCase(f.name),
-						help: f.description || '',
-						control,
-						choices: (f.enum ?? []).map((v) => ({ value: choiceValue(v), label: choiceLabel(v) })),
-						min: f.minimum ?? undefined,
-						max: f.maximum ?? undefined,
-						step: stepFor(f, hasRange),
-						fallback: f.default,
-						locked: false
-					};
-				});
-		}
-		// Native plan routes: only the verified combination is selectable.
-		return Object.entries(fields as Record<string, NativeValue[]>)
-			.filter(([name, list]) => name !== 'model' && Array.isArray(list) && list.length)
-			.map(([name, list]) => ({
-				name,
-				title: titleCase(name),
-				help: 'Plan routes allow only the verified combination.',
-				control: 'select' as const,
-				choices: list.map((v) => ({
-					value: String(v.value),
-					label: formatValue(v.value),
-					disabled: !v.selectable,
-					note: v.selectable ? undefined : v.reason || 'not yet verified'
-				})),
-				fallback: list.find((v) => v.selectable)?.value,
-				locked: list.filter((v) => v.selectable).length <= 1
-			}));
-	}
-
 	const fields = $derived(fieldsFor(current));
 	const editedCount = $derived(
 		Object.keys(values[selected] ?? {}).filter((k) => JSON.stringify(values[selected][k]) !== JSON.stringify(current?.options?.[k])).length
 	);
 
-	function valueOf(field: Field): unknown {
+	function valueOf(field: GenerationField): unknown {
 		const v = values[selected]?.[field.name];
 		return v === undefined ? field.fallback : v;
 	}
 
-	function coerce(field: Field, raw: string): unknown {
-		const original = current?.schema?.fields;
-		if (field.control === 'select' && !Array.isArray(original)) {
-			// Native values keep their type (booleans, integers).
-			const list = (original as Record<string, NativeValue[]>)[field.name] ?? [];
-			return list.find((v) => String(v.value) === raw)?.value ?? raw;
-		}
-		if (field.control === 'select' && Array.isArray(original)) {
-			const def = (original as SchemaField[]).find((f) => f.name === field.name);
-			const match = def?.enum?.find((v) => choiceValue(v) === raw);
-			return match === undefined ? raw : match;
-		}
-		if (field.control === 'range' || field.control === 'number') {
-			if (raw.trim() === '') return undefined;
-			const n = Number(raw);
-			return Number.isFinite(n) ? n : raw;
-		}
-		if (field.control === 'json') {
-			try {
-				return JSON.parse(raw);
-			} catch {
-				return raw;
-			}
-		}
-		return raw;
-	}
-
-	function setValue(field: Field, value: unknown) {
+	function setValue(field: GenerationField, value: unknown) {
 		const next = { ...values[selected] };
 		if (value === undefined || value === '') delete next[field.name];
 		else next[field.name] = value;
 		values = values.map((v, i) => (i === selected ? next : v));
-		if (current) quotes.schedule(current, next);
+		if (unmet.length) quotes.cancel();
+		else if (current) quotes.schedule(current, next);
 	}
 
 	function resetAdvanced() {
@@ -185,14 +90,14 @@
 	$effect(() => {
 		const option = current;
 		// Not while a browsed model loads: the user has moved on from this one.
-		if (!option?.available || saving || browseLoading) return;
+		if (!option?.available || saving || browseLoading || unmet.length) return;
 		const chosen = values[selected];
 		if (quoteAt(selected).pending && !quotes.asking(option, chosen)) untrack(() => quotes.schedule(option, chosen));
 	});
 
  onDestroy(() => { destroyed = true; quotes.void(); });
  // A browsed model still loading means the user moved on from the current one.
- const canUse = $derived(!!current?.available && currentPrice.priced && !quoting && !quoteError && !saving && !browseLoading);
+ const canUse = $derived(!!current?.available && currentPrice.priced && !quoting && !quoteError && !saving && !browseLoading && !unmet.length);
  let browseSeq = 0;
  /** Select an option; a model still loading and the left row's unsent quote are dropped. */
  function select(index: number) {
@@ -216,6 +121,7 @@
    browsed = option;
    values = [...values.slice(0, slot), { ...option.options }];
    selected = slot; saveError = null;
+   if (option.needs?.length) advancedOpen = true;
   } catch (error) {
    // Nothing stays selected: saving must never pin the model picked before this one.
    if (mine === browseSeq) { browseError = `${row.name || modelLabel(row.model)}: ${getErrorMessage(error, 'Could not load this model.')}`; selected = -1; }
@@ -253,20 +159,21 @@
  {#if browseError}<div role="alert"><InlineBanner>{browseError}</InlineBanner></div>{/if}
  {#if current}
   <p class="st-note">{current.reason || `${sourceLabel(current.source)} · ${displayModel(current.model)}`}</p>
-  <p class="st-note">{currentPrice.figure} {currentPrice.note}</p>
+  <p class="st-note" role="status">{unmet.length ? unmetText(fields, unmet) : quoting && !currentPrice.priced ? 'Checking the price…' : `${currentPrice.figure} ${currentPrice.note}`}</p>
   <button class="st-btn" aria-expanded={advancedOpen} onclick={() => advancedOpen = !advancedOpen}>Advanced{editedCount ? ` · ${editedCount} changed` : ''}</button>
   {#if advancedOpen}
    {#if !fields.length}<p class="st-note">This model has no declared options.</p>{/if}
    {#each fields as field (field.name)}
-    <SettingRow label={field.title} hint={field.help}>
+    {@const label = `${field.title}${field.needed ? ' (needed)' : ''}`}
+    <SettingRow {label} hint={field.help}>
      {#if field.control === 'toggle'}
-      <Switch controlled label={field.title} checked={!!valueOf(field)} disabled={field.locked} onchange={() => setValue(field,!valueOf(field))} />
+      <Switch controlled {label} checked={!!valueOf(field)} disabled={field.locked} onchange={() => setValue(field,!valueOf(field))} />
      {:else if field.control === 'select'}
-      <SelectField label={field.title} options={field.choices} value={choiceValue(valueOf(field))} disabled={field.locked} onchange={(value) => setValue(field,coerce(field,value))} />
+      <SelectField {label} options={valueOf(field) === undefined || valueOf(field) === null ? [{ value: '', label: field.needed ? 'Choose one' : 'Default' }, ...field.choices] : field.choices} value={choiceValue(valueOf(field))} disabled={field.locked} onchange={(value) => setValue(field,coerceField(current,field,value))} />
      {:else if field.control === 'json'}
-      {#snippet expanded()}<TextAreaField label={field.title} value={typeof valueOf(field) === 'string' ? String(valueOf(field)) : JSON.stringify(valueOf(field) ?? {},null,2)} oninput={(value) => setValue(field,coerce(field,value))} />{/snippet}
+      {#snippet expanded()}<TextAreaField {label} value={typeof valueOf(field) === 'string' ? String(valueOf(field)) : JSON.stringify(valueOf(field) ?? {},null,2)} oninput={(value) => setValue(field,coerceField(current,field,value))} />{/snippet}
      {:else}
-      <TextField label={field.title} value={String(valueOf(field) ?? '')} inputmode={field.control === 'number' || field.control === 'range' ? 'decimal' : 'text'} disabled={field.locked} oninput={(value) => setValue(field,coerce(field,value))} />
+      <TextField {label} value={String(valueOf(field) ?? '')} inputmode={field.control === 'number' || field.control === 'range' ? 'decimal' : 'text'} disabled={field.locked} oninput={(value) => setValue(field,coerceField(current,field,value))} />
      {/if}
     </SettingRow>
    {/each}

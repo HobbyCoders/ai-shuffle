@@ -468,8 +468,8 @@ describe('GenerationChoiceCard: provider, then any model, then its options', () 
 		expect(screen.getByText('2 of 3')).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
 		const sdxl = await screen.findByRole<HTMLButtonElement>('button', { name: /SDXL/ });
-		expect(sdxl.disabled).toBe(true);
-		expect(within(sdxl).getByText('fal.ai · fal is down.')).toBeTruthy();
+		expect(sdxl.getAttribute('aria-disabled')).toBe('true');
+		expect(within(sdxl).getByText('fal is down.')).toBeTruthy();
 		expect(mocks.get).toHaveBeenCalledWith(expect.stringMatching(/\/generation\/models\/image\?source=fal&offset=2&limit=20/));
 		await fireEvent.input(screen.getByPlaceholderText('Search 3 models'), { target: { value: 'nothing' } });
 		expect(await screen.findByText('No model matches “nothing”.')).toBeTruthy();
@@ -492,6 +492,21 @@ describe('GenerationChoiceCard: provider, then any model, then its options', () 
 		const recraft = screen.getByRole('button', { name: /Recraft V3/ });
 		expect(recraft.textContent).not.toContain('Unknown');
 		expect(recraft.textContent).toContain('$0.04 per image');
+	});
+
+	it('says in full why a listed model cannot be used, on a row the keyboard reaches', async () => {
+		const reason = 'This model needs image_url and mask_url, which generateImage does not send. It can be run with runFalModel.';
+		withModels([row('fal-ai/inpaint', 'Inpaint', { available: false, reason, status: 'unavailable' })], () => RECRAFT);
+		card();
+		await fireEvent.click(screen.getByRole('button', { name: /All models/ }));
+		const refused = await screen.findByRole('button', { name: new RegExp(`Inpaint.*${reason}`) }) as HTMLButtonElement;
+		expect(refused.getAttribute('aria-disabled')).toBe('true');
+		refused.focus();
+		expect(document.activeElement).toBe(refused);
+		const asked = mocks.get.mock.calls.length;
+		await fireEvent.click(refused);
+		expect(mocks.get.mock.calls.length).toBe(asked);
+		expect(screen.queryByRole('radio', { name: /Picked/ })).toBeNull();
 	});
 
 	it('checks a model browsed in Settings against the operation it was listed for, and keeps an unfit one out', async () => {
@@ -618,7 +633,7 @@ describe('GenerationChoiceCard: provider, then any model, then its options', () 
 
 	it('asks for the inputs a model needs before it prices or runs it', async () => {
 		withModels([row('fal-ai/recraft/v3', 'Recraft V3')], () => ({
-			...RECRAFT, status: 'available', needs: ['voice', 'strength', 'speaker'],
+			...RECRAFT, status: 'available', needs: ['voice', 'strength', 'speaker'], price: UNKNOWN_PRICE_FIXTURE,
 			schema: { fields: [...(RECRAFT.schema!.fields as object[]), { name: 'voice', type: 'string', title: 'Voice' },
 				{ name: 'strength', type: 'number', title: 'Strength', minimum: 0, maximum: 2 },
 				{ name: 'speaker', type: 'object', title: 'Speaker', enum: [{ name: 'Max' }, { name: 'Cleo' }] }] }
@@ -634,7 +649,15 @@ describe('GenerationChoiceCard: provider, then any model, then its options', () 
 		expect(screen.getByText(/Fill in Strength/)).toBeTruthy();
 		expect(useButton().disabled).toBe(true);
 		expect(mocks.post).not.toHaveBeenCalled();
+		let release: (v: unknown) => void = () => {};
+		mocks.post.mockImplementationOnce(() => new Promise((resolve) => (release = resolve)));
 		await fireEvent.input(screen.getByLabelText(/Strength/), { target: { value: '0' } });
+		// Not "cannot run": its price is only on its way.
+		expect(screen.getByText('Checking the price…')).toBeTruthy();
+		expect(screen.queryByText(/cannot run/)).toBeNull();
+		await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(1));
+		expect(screen.queryByText(/cannot run/)).toBeNull();
+		release({ ok: true, priced: true, price: PRICE });
 		await waitFor(() => expect(useButton().disabled).toBe(false));
 		await fireEvent.click(useButton());
 		await waitFor(() => expect(mocks.put).toHaveBeenCalled());

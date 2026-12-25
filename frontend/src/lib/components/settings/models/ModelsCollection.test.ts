@@ -20,6 +20,7 @@ vi.mock('$lib/services/sttStream', () => ({ invalidateSttCapability: mocks.inval
 vi.mock('$lib/api/voice', async (importOriginal) => ({ ...await importOriginal<typeof import('$lib/api/voice')>(), loadVoiceSettings: mocks.loadVoice, saveVoiceSettings: mocks.saveVoice }));
 
 import { catalogStore } from '$lib/stores/catalog';
+import { resourceSync } from '$lib/services/resource-sync';
 import { generationChoices } from '$lib/stores/generation-choices.svelte';
 import { settingsNav } from '$lib/settings/navigation.svelte';
 import ModelsCollection from './ModelsCollection.svelte';
@@ -306,6 +307,25 @@ describe('CatalogDetail, fal.ai models', () => {
 		await waitFor(() => expect(document.querySelector('[data-model-id]')!.textContent).toContain('$0.84'));
 		expect(page.textContent).toContain('Some prices missing');
 		vi.useRealTimers();
+	});
+
+	it('says that fal.ai is off, and reads the prices once it is turned on', async () => {
+		integrations = { ...integrations, fal_enabled: false, fal_api_key_masked: 'fal…1234' };
+		mocks.post.mockImplementation(async (url: string, body: { endpoint_ids: string[] }) => {
+			if (url !== '/catalog/prices') return {};
+			if (!integrations.fal_enabled) return { models: {}, reading: false, missing: 0 };
+			return { models: Object.fromEntries(body.endpoint_ids.map((id) => [id, { price: USD('0.84'), unavailable: null }])), reading: true, missing: 3 };
+		});
+		await openFal();
+		const page = screen.getByRole('region', { name: 'Details' });
+		await waitFor(() => expect(page.textContent).toContain('fal.ai is off'));
+		expect(page.textContent).not.toContain('Synced');
+		await waitFor(() => expect(mocks.post).toHaveBeenCalledWith('/catalog/prices', expect.anything()));
+		integrations = { ...integrations, fal_enabled: true };
+		resourceSync.invalidate(['settings']);
+		await waitFor(() => expect(document.querySelector('[data-model-id]')!.textContent).toContain('$0.84'));
+		expect(page.textContent).toContain('Reading prices');
+		expect(page.textContent).not.toContain('fal.ai is off');
 	});
 
 	it('refreshes from fal.ai and says how many models were new or changed', async () => {

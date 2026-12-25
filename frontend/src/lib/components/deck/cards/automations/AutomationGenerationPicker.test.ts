@@ -65,6 +65,34 @@ describe('automation generation picker',() => {
   expect(await screen.findByText(/Kling v3: This model needs voice\./)).toBeTruthy();
   expect(pin().disabled).toBe(true);
  });
+ it('opens a model that needs an input on that field, and has no total before it is filled',async () => {
+  const onpick=vi.fn(async () => {});
+  const voice={...option,model:'fal-ai/kokoro',options:{},needs:['voice'],price:{...option.price,total:null,status:'unknown' as const},schema:{fields:[{name:'speed',type:'number',default:1},{name:'voice',type:'string',enum:['alice','bob'],required:true}]}};
+  let release: (v: unknown) => void = () => {};
+  mocks.quote.mockImplementation(() => new Promise((resolve) => (release = resolve)));
+  mocks.providers.mockResolvedValue({kind:'audio',operation:'text-to-audio',operation_label:'Text to audio',providers:[{source:'fal',account:'test-account',workers:['worker-a'],available:true,reason:null,native:false,model_count:1}]});
+  mocks.models.mockResolvedValue({models:[{...voice,status:'available',name:'Kokoro'}],total:1,offset:0,limit:20,has_more:false});
+  mocks.optionFor.mockResolvedValue(voice);
+  render(AutomationGenerationPicker,{kind:'audio',options:[option],onpick});
+  const pin = () => document.querySelector('.picker-actions button') as HTMLButtonElement;
+  await fireEvent.click(screen.getByRole('button',{name:'All models'}));
+  await fireEvent.click(await screen.findByRole('button',{name:/Kokoro/}));
+  const field = await screen.findByRole('combobox',{name:'Voice (needed)'}) as HTMLSelectElement;
+  expect(field.selectedOptions[0].textContent).toBe('Choose one');
+  expect(screen.getByText('Fill in Voice under Advanced to see the price and use this model.')).toBeTruthy();
+  await new Promise((r) => setTimeout(r,450));
+  expect(mocks.quote).not.toHaveBeenCalled();
+  expect([...document.querySelectorAll('.picker > .st-note')].map((n) => n.textContent).join(' ')).not.toMatch(/Unknown|\$/);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(pin().disabled).toBe(true);
+  await fireEvent.change(field,{target:{value:'bob'}});
+  await waitFor(() => expect(mocks.quote).toHaveBeenCalledTimes(1));
+  expect(screen.getByText('Checking the price…')).toBeTruthy();
+  release({ok:true,price:option.price});
+  await waitFor(() => expect(pin().disabled).toBe(false));
+  await fireEvent.click(pin());
+  expect(onpick).toHaveBeenCalledWith(expect.objectContaining({model:'fal-ai/kokoro',options:{voice:'bob'}}));
+ });
  it.each([
   ['a price',(q: Held) => q.resolve({ok:true,price:option.price}),true],
   ['a refusal',(q: Held) => q.resolve({ok:false,error:'These options cannot be priced.'}),false],

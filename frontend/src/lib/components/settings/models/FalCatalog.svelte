@@ -87,6 +87,7 @@
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let asking = false;
 	let left = false;
+	let account = untrack(() => tools.falAccount);
 
 	async function askPrices() {
 		clearTimeout(timer);
@@ -95,6 +96,7 @@
 			.map((m) => m.endpoint_id).slice(0, ASK_AT_ONCE);
 		if (!ids.length && !pricing.missing) return;
 		asking = true;
+		const key = account;
 		let wait = RETRY_MS;
 		try {
 			await catalogStore.readPrices(ids);
@@ -105,11 +107,23 @@
 			// The list stays as it is; asked again later.
 		}
 		asking = false;
+		if (key !== account) {
+			asked.clear();
+			wait = 1;
+		}
 		if (wait && !left) timer = setTimeout(askPrices, wait);
 	}
 	const pageIds = $derived(page.map((m) => m.endpoint_id).join(' '));
 	$effect(() => {
 		if (pageIds) untrack(() => void askPrices());
+	});
+	// Prices belong to the key in use: a new one, or fal.ai turned on or off, asks for every row again.
+	$effect(() => {
+		const now = tools.falAccount;
+		if (now === account) return;
+		account = now;
+		asked.clear();
+		untrack(() => void askPrices());
 	});
 	onMount(() => () => {
 		left = true;

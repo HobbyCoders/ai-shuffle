@@ -739,6 +739,8 @@ LISTED = {
         # Only the type decides whether the card can take it, never whether some sample value fits.
         ("vendor/dub", {"prompt": TEXT, "language_code": {"type": "string", "minLength": 2, "maxLength": 2}}, ("prompt", "language_code"),
          ["language_code"]),
+        ("fal-ai/minimax-music/v2", {"prompt": {**TEXT, "minLength": 10, "maxLength": 300}, "lyrics_prompt": {**TEXT, "minLength": 10, "maxLength": 3000}},
+         ("prompt", "lyrics_prompt"), ["lyrics_prompt"]),
         ("vendor/speech", {"text": TEXT, "voice": {"type": "object", "properties": {"id": {"type": "string", "default": "a"}}}}, ("text", "voice"), [])]}
 
 
@@ -772,7 +774,8 @@ async def test_only_models_the_tool_can_run_are_suggested_in_fals_order(fal, cat
         assert (row.available, row.reason) == ((True, None) if isinstance(asks, list) else (False, asks)), endpoint
         assert not row.available or ops.card_asks(op, row.schema) == asks
         # What the picker offers, the run accepts, with what the card asked for.
-        given = {name: {"avatar_id": "emily", "duration": 30, "voice": {"name": "Cleo"}, "language_code": "en"}[name] for name in asks} if row.available else {}
+        given = {name: {"avatar_id": "emily", "duration": 30, "voice": {"name": "Cleo"}, "language_code": "en",
+                        "lyrics_prompt": "[verse] a fox runs home"}[name] for name in asks} if row.available else {}
         attempt = sources.prepare(Candidate("fal", "fal-ai", row.worker, endpoint, kind, False), {**row.options, **given}, "a small red fox")
         if row.available:
             assert (await attempt).price["total"] == "0.01"

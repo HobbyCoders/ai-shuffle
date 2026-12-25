@@ -59,7 +59,9 @@ restart. An hour-old list is refreshed behind the reply, and only new or changed
 models are read again. Prices in it are read with the owner's key, shown only to
 the owner and dropped when the key changes, even while fal cannot be reached. Removing the
 key or turning fal.ai off counts as such a change: reading stops, and starts again with
-the next key. Estimates
+the next key. A run is paid with the key that priced it, read anew for each call: if that key
+was changed or fal.ai turned off before the run is submitted, also while its approval waits, it
+is refused and nothing is sent. A job that a new key cannot see says so. Estimates
 are read first, models on screen before all others, and rates only where fal cannot
 estimate or a run is approved by its rate. A
 price fal could not give is asked for again after five minutes. A model missing from the list is
@@ -524,7 +526,8 @@ fal first, and an upload that has not finished when the job must be submitted is
 stopped. A named file that does not exist is refused before anything is
 submitted. A run returns the model's product first and its other files after
 it: a 3D run returns the GLB before other formats, never a thumbnail in its
-place. A finished run is always a success. A file that cannot be downloaded, is over
+place. A tool that makes one kind also saves the extras, such as a video's last
+frame or an edit's mask; the 3D tools link their model's other formats. A finished run is always a success. A file that cannot be downloaded, is over
 100 MB or cannot be stored is returned by its saved path or by fal's own link, with a
 `note` saying so. fal's links stop working after a while, so download the file soon. A reply of text or data alone is
 shown whole, up to about 60,000 characters; beside files only its first 2,000 are shown.

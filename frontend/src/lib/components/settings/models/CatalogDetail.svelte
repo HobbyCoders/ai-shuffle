@@ -95,6 +95,7 @@
 	);
 
 	const busy = $derived(tab === 'fal' ? falLoading : accounts.loading);
+	const falOff = $derived(tab === 'fal' && tools.falEnabled === false);
 	const failed = $derived(tab === 'fal' ? !!falError : !!accounts.error);
 
 	function refresh() {
@@ -110,7 +111,7 @@
 {/snippet}
 
 {#snippet banner()}
-	{#if tab === 'fal' && tools.falEnabled === false}
+	{#if falOff}
 		<InlineBanner tone="warn">
 			fal.ai is off, so these models cannot run.
 			{#snippet actions()}
@@ -127,8 +128,8 @@
 <DetailPane
 	name="Generation catalog"
 	icon={CATALOG_ICON}
-	status={busy ? 'busy' : failed ? 'err' : falWaiting ? 'busy' : 'ok'}
-	statusText={busy ? 'Refreshing' : failed ? 'Could not load' : falWaiting || 'Synced'}
+	status={busy ? 'busy' : failed ? 'err' : falOff ? 'warn' : falWaiting ? 'busy' : 'ok'}
+	statusText={busy ? 'Refreshing' : failed ? 'Could not load' : falOff ? 'fal.ai is off' : falWaiting || 'Synced'}
 	badge="Catalog"
 	subtitle={tab === 'fal' ? 'Pick to remember or pin a model' : 'Every account, on every worker'}
 	tabs={TABS}
