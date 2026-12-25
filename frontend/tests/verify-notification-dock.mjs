@@ -184,17 +184,56 @@ for (const s of scenarios) {
 }
 
 // The mouse may already be resting on Stop when the next poll arrives.
+// Browser zoom changes the CSS viewport and device pixel ratio together.
+// Use the same physical window at 100% and 200%, including a 206 CSS px phone.
+for (const [width, height] of [[412, 915], [860, 840], [1440, 900]]) {
+	for (const zoom of [1, 2]) {
+		const page = await browser.newPage({
+			viewport: { width: width / zoom, height: Math.floor(height / zoom) }, deviceScaleFactor: zoom
+		});
+		const status = { available: true, enabled: true, active: true, remote: true, mode: 'paused' };
+		await page.route(url => url.pathname === '/api/v1/computer-use/status', route => {
+			const scoped = new URL(route.request().url()).searchParams.has('session_id');
+			return route.fulfill({ json: scoped ? status : { ...status, remote: false, active: false } });
+		});
+		await page.route('**/api/v1/computer-use/control', route => route.fulfill({ json: { ok: true } }));
+		const worker = 'Long display name '.repeat(5).trim();
+		await page.goto(`${base}?sidebar=0&computer=1&worker=${encodeURIComponent(worker)}`);
+		const banner = page.getByLabel('Computer use controls', { exact: true });
+		const stop = banner.getByRole('button', { name: `Stop on ${worker}`, exact: true });
+		await stop.waitFor();
+		await page.evaluate(() => document.fonts.ready);
+		const box = await stop.boundingBox();
+		const initial = await banner.boundingBox();
+		for (const mode of ['waiting', 'borrowing', 'working', 'call', 'paused', 'working']) {
+			Object.assign(status, { mode, voice_control: mode === 'call', app: 'Long app name '.repeat(8) });
+			await page.evaluate(() => window.__dock.refresh());
+			assert.deepEqual(await stop.boundingBox(), box, `${mode}: Stop moved at ${width}px, ${zoom}x`);
+			assert.deepEqual(await banner.boundingBox(), initial);
+			const open = await banner.getByText('Show desktop').boundingBox();
+			assert.ok(open.x >= box.x + box.width || open.y >= box.y + box.height);
+			assert.ok(open.x + open.width <= initial.x + initial.width);
+		}
+		const response = page.waitForResponse('**/api/v1/computer-use/control', { timeout: 3000 });
+		await page.mouse.click(box.x + 5, box.y + box.height / 2);
+		assert.equal((await response).request().postDataJSON().command, 'stop');
+		await page.close();
+		console.log(`ok  computer use: banner Stop at ${width}px, ${zoom}x`);
+	}
+}
+
 // Check actual hit targets (not just screenshots), including both banner slots.
 for (const [width, height] of [[412, 915], [860, 840], [1440, 900]]) {
 	const page = await browser.newPage({ viewport: { width, height }, reducedMotion: 'reduce' });
 	const status = { available: true, enabled: true, active: true, mode: 'working', app: 'Notes',
 		can_authorize: true, control_id: 'current', can_front: true };
 	let other = false;
+	let hostMode = 'working';
 	const commands = [];
 	let delay = 0;
 	await page.route(url => url.pathname === '/api/v1/computer-use/status', route => {
 		const scoped = new URL(route.request().url()).searchParams.has('session_id');
-		return route.fulfill({ json: scoped ? status : { ...status, host_session_id: other ? 'other' : 'example' } });
+		return route.fulfill({ json: scoped ? status : { ...status, remote: false, mode: hostMode, host_session_id: other ? 'other' : 'example' } });
 	});
 	await page.route('**/api/v1/computer-use/control', async route => {
 		const command = route.request().postDataJSON().command;
@@ -211,7 +250,7 @@ for (const [width, height] of [[412, 915], [860, 840], [1440, 900]]) {
 		await page.evaluate(() => window.__dock.refresh());
 	};
 	const banner = page.getByLabel('Computer use controls', { exact: true });
-	const bannerStop = banner.getByRole('button', { name: 'Stop computer use' });
+	const bannerStop = banner.getByRole('button', { name: /^Stop/ });
 	await bannerStop.waitFor();
 	await page.evaluate(() => document.fonts.ready);
 	const first = await bannerStop.boundingBox();
@@ -291,7 +330,43 @@ for (const [width, height] of [[412, 915], [860, 840], [1440, 900]]) {
 			await ready();
 		}
 	}
-	await refresh({ voice_control: true });
+	other = true;
+	const host = panel.getByLabel('Computer use on this host');
+	const peerStop = panel.getByRole('button', { name: 'Stop on Desk' });
+	const hostStop = host.getByRole('button', { name: 'Stop on Laptop' });
+	const stops = [];
+	await page.route('**/api/v1/computer-use/stop', route => {
+		stops.push('local');
+		return route.fulfill({ json: { stopped: 1 } });
+	});
+	let previous;
+	for (hostMode of ['working', 'paused']) {
+		const mode = hostMode === 'working' ? 'paused' : 'working';
+		await refresh({ mode, remote: true, app: 'Notes' });
+		await hostStop.waitFor({ timeout: 3000 });
+		assert.deepEqual(await peerStop.boundingBox(), target);
+		assert.deepEqual(await primary.boundingBox(), takeover);
+		const box = await hostStop.boundingBox();
+		if (previous) assert.deepEqual(box, previous);
+		previous = box;
+		const local = await host.boundingBox();
+		const remote = await panel.locator('.mode').boundingBox();
+		assert.ok(local.y >= remote.y + remote.height && remote.y >= target.y + target.height);
+		assert.match(await host.innerText(), hostMode === 'paused' ? /paused/ : /Working/);
+		assert.match(await panel.locator('.mode').innerText(), mode === 'paused' ? /paused/ : /Working/);
+		const peerRequest = page.waitForRequest('**/api/v1/computer-use/control');
+		await peerStop.click();
+		const body = (await peerRequest).postDataJSON();
+		assert.equal(body.command, 'stop');
+		assert.equal(body.session_id, 'example');
+		const hostRequest = page.waitForResponse('**/api/v1/computer-use/stop');
+		await hostStop.click();
+		await hostRequest;
+		await hostStop.waitFor({ state: 'detached' });
+	}
+	assert.deepEqual(stops, ['local', 'local']);
+	other = false;
+	await refresh({ voice_control: true, remote: false });
 	assert.deepEqual(await stop.boundingBox(), target);
 	await page.close();
 	console.log(`ok  computer use: fixed controls at ${width}px`);

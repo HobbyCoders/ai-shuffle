@@ -115,10 +115,11 @@ describe('desktop panel', () => {
 	});
 	it('shows both local and remote safety switches without sharing the stop target', async () => {
 		getStatus.mockImplementation(async id => id ? { ...base, remote: true } : { ...base, chat_title: 'Invoices' });
-		store.selectSession('remote');
+		store.selectSession('remote', 'Desk', 'Laptop');
 		render(ComputerUseBanner);
 		await screen.findByText('Invoices');
-		expect(screen.getAllByText('Stop computer use')).toHaveLength(2);
+		expect(screen.getByRole('button', { name: 'Stop on Desk' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Stop on Laptop' })).toBeTruthy();
 		expect(screen.getAllByText('Show desktop')).toHaveLength(1);
 	});
 	it('keeps Stop and unavailable safety notices in another chat', async () => {

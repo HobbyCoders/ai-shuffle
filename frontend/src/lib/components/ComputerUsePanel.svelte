@@ -52,7 +52,7 @@
 <section aria-label="Computer use">
 	<header>
 		<Monitor size={17} aria-hidden="true" />
-		<strong>{status?.app || status?.display_label || 'Computer use'}</strong>
+		<strong>{status?.app || status?.display_label || 'Computer use'}{desktop.workerName ? ` on ${desktop.workerName}` : ''}</strong>
 		{@render panelActions?.()}
 	</header>
 	<div class="controls">
@@ -68,12 +68,16 @@
 				</button>
 			{/if}
 			<button class="stop" disabled={desktop.pending === 'stop'} onclick={() => desktop.control('stop')}>
-				<Square size={12} fill="currentColor" aria-hidden="true" />Stop
+				{#if desktop.workerName}<span>Stop on<br />{desktop.workerName}</span>
+				{:else}<Square size={12} fill="currentColor" aria-hidden="true" />Stop{/if}
 			</button>
 		{/if}
 	</div>
+	<div class="summary">
+		<p class="mode" role="status">{desktop.workerName ? `${desktop.workerName}: ` : ''}{desktop.modeText}</p>
+		{@render desktop.hostBanner?.()}
+	</div>
 	<div class="body">
-		<p role="status">{desktop.modeText}</p>
 		{#if desktop.controlError}<p role="alert">{desktop.controlError}</p>{/if}
 		{#if status?.active}
 			{#if !status.voice_control && status.mode === 'waiting' && status.can_authorize}
@@ -130,7 +134,11 @@
 	header { flex: none; }
 	.controls { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) 90px; grid-template-rows: 42px; padding: 16px 16px 0; }
 	.controls button { height: 100%; min-width: 0; }
-	.stop { grid-column: 2; }
+	.stop { grid-column: 2; padding: 0 4px; }
+	.stop span { line-height: 16px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+	.summary { flex: none; max-height: 50%; padding: 16px 16px 0; overflow: auto; }
+	.mode { overflow-wrap: anywhere; }
+	.summary:has(:global(aside)) .mode { height: 3lh; overflow: auto; margin-bottom: 10px; }
 	li { flex-wrap: wrap; }
 	button { justify-content: center; min-height: 38px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; font-size: 13px; font-weight: 500; }
 	button:hover { background: var(--muted); }

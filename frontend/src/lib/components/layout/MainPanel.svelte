@@ -52,6 +52,8 @@
 	import SessionSidePanel from './SessionSidePanel.svelte';
 	import ComputerUsePanel from '../ComputerUsePanel.svelte';
 	import { computerUse } from '$lib/stores/computerUse.svelte';
+	import { workerInstalls } from '$lib/stores/worker-presence';
+	import { selfWorkerName, workerDisplayName } from '$lib/components/ui/worker-name';
 	import { gitActionPreferences } from '$lib/stores/gitActionPreferences.svelte';
 	import { gitOperations, gitOperationRunning, type GitOperationAction } from '$lib/stores/gitOperations.svelte';
 	import ChatView from './ChatView.svelte';
@@ -343,7 +345,10 @@
 	const activeSessionId = $derived(activeTab?.sessionId ?? null);
 	$effect(() => {
 		const id = activeSessionId;
-		untrack(() => computerUse.selectSession(id));
+		const owner = activeSessionRow?.device_name ?? (id === $activeSession.sessionId ? $activeSession.ownerDeviceName : null);
+		const peer = workerDisplayName(owner, 'Remote worker');
+		const host = selfWorkerName($workerInstalls);
+		untrack(() => computerUse.selectSession(id, peer, host));
 	});
 	onDestroy(() => computerUse.selectSession(null));
 	// Review line comments go only to the chat that owns the Changes panel.

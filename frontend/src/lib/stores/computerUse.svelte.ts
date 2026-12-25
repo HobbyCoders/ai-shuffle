@@ -17,6 +17,7 @@
  * this endpoint was hit 78 times in ten minutes from a single device while the
  * backend was already struggling, every call slow.
  */
+import type { Snippet } from 'svelte';
 import {
 	controlComputerUse,
 	type ComputerCommand,
@@ -135,7 +136,27 @@ class ComputerUseStore {
 		}
 	}
 
-	selectSession(id: string | null) {
+	get bannerMode(): string {
+		if (!this.workerName) return this.modeText;
+		if (!this.connectionLost && !this.status?.voice_control && !this.status?.approved_task && this.status?.mode === 'working' && this.status.app) {
+			return `Working in ${this.status.app} on ${this.workerName}`;
+		}
+		return `${this.workerName}: ${this.modeText}`;
+	}
+
+	// The floating dock can overlap a narrow or expanded panel. While open,
+	// the panel renders the same local safety switch below its own controls.
+	hostBanner = $state.raw<Snippet | null>(null);
+	peerName = $state('Remote worker');
+	hostName = $state('Local');
+	get workerName(): string {
+		if (this.status?.remote) return this.peerName;
+		return localComputer.showControls && computerUse.active ? computerUse.hostName : '';
+	}
+
+	selectSession(id: string | null, peerName = 'Remote worker', hostName = 'Local') {
+		this.peerName = peerName;
+		this.hostName = hostName;
 		if (id === this.sessionId) return;
 		this.sessionId = id;
 		this.#commandId++;

@@ -17,7 +17,11 @@
 
 	onMount(() => {
 		computerUse.start();
-		return () => computerUse.stop();
+		computerUse.hostBanner = hostBanner;
+		return () => {
+			computerUse.hostBanner = null;
+			computerUse.stop();
+		};
 	});
 	const hasChat = $derived(!!computerUse.sessionId);
 	$effect(() => {
@@ -64,21 +68,31 @@
 	const hint = $derived(safety(computerUse.escapeAvailable, computerUse.overlayAvailable));
 </script>
 
+{#snippet hostBanner()}
 {#if hasChat && localComputer.showControls}
-	<NotificationSlot order={DOCK_ORDER.computerUse}>
 	<aside class="cu-bar" aria-label="Computer use on this host" data-testid="computer-use-banner">
 		<div class="cu-copy" role="status">
 			<div class="cu-line"><strong class="cu-title">Computer use</strong>
 				<span class="cu-target">{localComputer.status?.chat_title || 'Another chat'}</span>
 			</div>
-			<small class="cu-hint">{localComputer.modeText}</small>
+			<small class="cu-hint">{localComputer.bannerMode}</small>
 			<small class="cu-hint">{safety(localComputer.escapeAvailable, localComputer.overlayAvailable)}</small>
 		</div>
 		<button class="cu-stop" onclick={() => localComputer.halt()} disabled={localComputer.stopping}>
-			{localComputer.stopping ? 'Stopping…' : 'Stop computer use'}
+			{#if localComputer.workerName}<span>Stop on {localComputer.workerName}</span>
+			{:else}{localComputer.stopping ? 'Stopping…' : 'Stop computer use'}{/if}
 		</button>
 	</aside>
-	</NotificationSlot>
+{/if}
+{#if otherNotice}
+	{@render stopped(otherNotice, () => otherNotice = null)}
+{/if}
+{#if hasChat && localComputer.controlError}
+	{@render error(localComputer.controlError, () => localComputer.controlError = '')}
+{/if}
+{/snippet}
+{#if !computerUse.panelOpen && ((hasChat && (localComputer.showControls || localComputer.controlError)) || otherNotice)}
+	<NotificationSlot order={DOCK_ORDER.computerUse}>{@render hostBanner()}</NotificationSlot>
 {/if}
 {#if computerUse.showControls && !computerUse.panelOpen}
 	<NotificationSlot order={DOCK_ORDER.computerUse}>
@@ -96,7 +110,7 @@
 						<span class="cu-action">{detail}</span>
 					{/if}
 				</div>
-				{#if computerUse.sessionId}<small class="cu-hint">{computerUse.modeText}</small>{/if}
+				{#if computerUse.sessionId}<small class="cu-hint">{computerUse.bannerMode}</small>{/if}
 				<small class="cu-hint">{hint}</small>
 			</div>
 		{/if}
@@ -109,7 +123,8 @@
 			</button>
 		{/if}
 		<button class="cu-stop" onclick={() => computerUse.halt()} disabled={computerUse.stopping || computerUse.pending === 'stop'}>
-			<Square size={10} fill="currentColor" aria-hidden="true" />{computerUse.stopping || computerUse.pending === 'stop' ? 'Stopping…' : 'Stop computer use'}
+			<Square size={10} fill="currentColor" aria-hidden="true" />{#if computerUse.workerName}<span>Stop on {computerUse.workerName}</span>
+			{:else}{computerUse.stopping || computerUse.pending === 'stop' ? 'Stopping…' : 'Stop computer use'}{/if}
 		</button>
 		<button class="cu-icon" aria-label={collapsed ? 'Show computer use details' : 'Hide computer use message'} title={collapsed ? 'Show details' : 'Hide details (computer use continues)'} aria-expanded={!collapsed} onclick={() => collapsed = !collapsed}>
 			{#if collapsed}<ChevronDown size={15} aria-hidden="true" />{:else}<ChevronUp size={15} aria-hidden="true" />{/if}
@@ -117,14 +132,10 @@
 	</aside>
 	</NotificationSlot>
 {:else if !computerUse.active && !computerUse.panelOpen && notice && !dismissed && !otherNotice}
-	{@render stopped(notice, () => dismissed = true)}
-{/if}
-{#if otherNotice}
-	{@render stopped(otherNotice, () => otherNotice = null)}
+	<NotificationSlot order={DOCK_ORDER.computerUse}>{@render stopped(notice, () => dismissed = true)}</NotificationSlot>
 {/if}
 
 {#snippet stopped(message: NonNullable<ReturnType<typeof stopNotice>>, dismiss: () => void)}
-	<NotificationSlot order={DOCK_ORDER.computerUse}>
 	<aside class="cu-bar stopped" aria-label={message.title}>
 		<span class="cu-dot idle" aria-hidden="true"></span>
 		<div class="cu-copy" role="status">
@@ -133,17 +144,21 @@
 		</div>
 		<button class="cu-icon" aria-label="Dismiss computer use status" onclick={dismiss}><X size={15} aria-hidden="true" /></button>
 	</aside>
-	</NotificationSlot>
 {/snippet}
 
-{#if (computerUse.controlError && !computerUse.panelOpen) || (computerUse.sessionId && localComputer.controlError)}
+{#if computerUse.controlError && !computerUse.panelOpen}
 	<NotificationSlot order={DOCK_ORDER.computerUse}>
-		<div class="cu-bar" role="alert">
-			{(!computerUse.panelOpen && computerUse.controlError) || localComputer.controlError}
-			<button class="cu-icon" aria-label="Dismiss error" onclick={() => { computerUse.controlError = ''; localComputer.controlError = ''; }}><X size={15} /></button>
-		</div>
+		{@render error(computerUse.controlError, () => computerUse.controlError = '')}
 	</NotificationSlot>
 {/if}
+
+{#snippet error(message: string, dismiss: () => void)}
+	<div class="cu-bar" role="alert">
+		{message}
+		<button class="cu-icon" aria-label="Dismiss error" onclick={dismiss}><X size={15} /></button>
+	</div>
+{/snippet}
+
 
 <style>
 	/* Agent-control accent, shared with the on-screen overlay and agent cursor. */
@@ -203,6 +218,7 @@
 	.cu-bar:has(.cu-stop) .cu-icon { grid-area: 1 / 4; }
 	.cu-bar:has(.cu-stop) .cu-copy { grid-area: 2 / 1 / 3 / -1; }
 	.cu-bar:has(.cu-stop) .cu-hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.cu-stop span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 	.cu-stop:disabled { opacity: 0.65; cursor: wait; }
 	.collapsed .cu-stop { border-radius: 999px; }
 	.cu-icon { width: 28px; height: 28px; color: var(--muted-foreground, #a1a1aa); }
@@ -213,5 +229,14 @@
 		.cu-open { font-size: 11px; padding-inline: 3px; }
 		.cu-bar:has(.cu-stop) { grid-template-columns: 135px minmax(0, 1fr) auto auto; }
 		.cu-stop { padding-inline: 4px; font-size: 11px; }
+	}
+	/* At high zoom keep Show desktop on its own row, outside Stop's hit box. */
+	@media (max-width: 340px) {
+		.cu-bar:has(.cu-stop) { grid-template-columns: minmax(0, 1fr) 28px; padding-inline: 6px; }
+		.cu-bar:has(.cu-open) { grid-template-rows: 40px 36px 48px; }
+		.cu-bar.collapsed:has(.cu-open) { grid-template-rows: 40px 36px; }
+		.cu-bar:has(.cu-stop) .cu-icon { grid-area: 1 / 2; }
+		.cu-open { grid-area: 2 / 1; }
+		.cu-bar:has(.cu-open) .cu-copy { grid-area: 3 / 1 / 4 / -1; }
 	}
 </style>
