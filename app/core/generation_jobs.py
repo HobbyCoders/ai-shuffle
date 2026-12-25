@@ -65,8 +65,8 @@ SUBMIT_SECONDS = 170.0
 #: worker without a usable key, and a finished job that will not come over.
 GIVE_UP_SECONDS = 48 * 3600.0
 RESULT_GIVE_UP_SECONDS = 3600.0
-#: A worker that was off for days may start before its network is up: until then
-#: an old job is not given up because it could not be looked at.
+#: After a start or a deliberate lookup, an old job too is followed at least this
+#: long: the network, or the worker that runs it, may need a while to come back.
 NETWORK_SECONDS = 600.0
 #: Another worker with no record of a job by then never got it.
 NOT_THERE_SECONDS = 600.0
@@ -85,7 +85,6 @@ _buying: set[str] = set()  # jobs whose own paid call still waits; ``_waiting`` 
 _look_now: dict[str, asyncio.Event] = {}
 _showing: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 _node = None
-_started = float("-inf")
 
 
 def _spawn(coro, name: str) -> asyncio.Task:
@@ -460,10 +459,10 @@ def _pause(row: dict, failures: int) -> float:
 
 
 class _Trouble:
-    """The failed looks in a row of one follower."""
+    """When one follower started, and its failed looks in a row."""
 
     def __init__(self):
-        self.failures, self.since = 0, 0.0
+        self.started, self.failures, self.since = time.monotonic(), 0, 0.0
 
 
 async def _follow(job_id: str) -> None:
@@ -513,7 +512,7 @@ async def _follow_once(job_id: str, trouble: _Trouble) -> Optional[float]:
         await run_sync(store.update, job_id, only_from=("running",), error=problem)
     # By the job's own age: a restart must not start the count again, or the job could hold its chat for good.
     too_old = (time.time() - (row.get("submitted_at") or row["created_at"]) > GIVE_UP_SECONDS
-               and not (problem and time.monotonic() - _started < NETWORK_SECONDS))
+               and time.monotonic() - trouble.started >= NETWORK_SECONDS)
     if too_old or limit and time.time() - trouble.since > limit:
         await _settle(job_id, "gave_up", error=problem or "fal.ai has not finished it", keep_result=True)
         return None
@@ -666,7 +665,7 @@ def _wake_prompt(row: dict) -> str:
         return (f"[Automatic message: a generation finished] The {kind} job you submitted earlier ({row['endpoint']}) is done "
                 f"and saved. Call getGeneration with job_id \"{row['id']}\" to show it here, then tell the user. That is free; "
                 "do not generate it again." + (f" Without that tool, show this link: {link}" if link else ""))
-    return f"[Automatic message: a generation ended without a result] {message(row)} Tell the user."
+    return f"[Automatic message: a generation ended without a result] {message(row)} Tell the user, and look again only if they ask."
 
 
 async def _deliver(job_id: str) -> None:
@@ -708,7 +707,7 @@ async def _deliver_once(job_id: str) -> None:
             reason="generation finished after Stop", source=wakeups.GENERATION_SOURCE + job_id), sid)
         note[0]["id"] = f"generation-note:{job_id}:{row['finished_at']}"  # one for each end of a job, whatever is stopped later
         if await run_sync(store.claim_delivery, job_id, None, (sid, note)):
-            session_events.notify_session_write(sid, "session_events")
+            await run_sync(session_events.notify_session_write, sid, "session_events")
         return
     turn = await run_sync(turns.get_latest_started_turn, sid)
     wake = {
@@ -791,8 +790,6 @@ def _listen() -> None:
 
 async def resume() -> None:
     """After a restart: follow this worker's open jobs again and hand over ended ones."""
-    global _started
-    _started = time.monotonic()
     _listen()
     try:
         rows = await run_sync(store.unsettled, _instance())

@@ -157,7 +157,8 @@ def wake_stopped(conn: Any, wake_id: Any, *, started: bool = False) -> None:
     """In the transaction that drops a wake a Stop cancelled, before its turn or
     (``started``) during it: nothing else would tell the chat of the job, so it is
     undelivered again, unless its result was shown. A job without a result is
-    told by the prompt of a turn that started."""
+    told by the prompt of a turn that started. The Stop still stands, so the chat
+    gets a note and not another wake, unless the person has written since."""
     if not str(wake_id).startswith(WAKE):
         return
     job_id = str(wake_id).removeprefix(WAKE).rpartition(":")[0]

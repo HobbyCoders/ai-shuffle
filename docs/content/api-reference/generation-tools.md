@@ -592,7 +592,8 @@ is never submitted twice.
   `failed`. A finished job whose result holds no file the app recognises also
   stays `submitted`, with its request ID, fal's links and the names of the
   result's fields. 48 hours after the job was submitted, or after an hour of failed
-  downloads, the app stops looking on its own; `getGeneration` looks again.
+  downloads, the app stops looking on its own; `getGeneration` makes it look again for at
+  least 10 minutes.
 - If no confirmation came back while submitting, the result says it is not known
   whether the job runs. Look at your requests on fal.ai before trying again.
 - A submitted job counts once toward the daily limit and the chat's API usage.

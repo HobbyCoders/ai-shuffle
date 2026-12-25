@@ -182,3 +182,49 @@ async def test_the_inner_policy_runs_off_the_event_loop_with_the_cli_cwd(monkeyp
     policy = _adapter("auto")._delegated_policy_with_saved_rules(inner)
     assert await policy("Bash", {"command": "git switch main"}, cwd="/elsewhere") == "refused"
     assert seen["thread"] is not threading.main_thread() and seen["cwd"] == "/elsewhere"
+
+
+# ---- App tools the claude CLI runs over the bridge, without asking ----
+
+LOOKUP = "mcp__ai-tools__getGeneration"
+
+
+@pytest.mark.parametrize("mode, rules, answer", [
+    ("default", "deny", ha.SAVED_RULE_DENIAL),
+    ("auto", "deny", ha.SAVED_RULE_DENIAL),
+    ("default", "unreadable", ha.HOST_DENIES_UNREAD),
+    ("default", None, "ran"),
+    ("bypassPermissions", "deny", "ran"),
+])
+async def test_a_saved_deny_on_the_job_lookup_holds_at_the_bundled_dispatch(saved_rules, monkeypatch, tmp_path, mode, rules, answer):
+    from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
+    from tests.core.test_bundled_owner_identity import _rpc
+
+    adapter = _adapter(mode)
+    adapter._is_delegated = True
+    registry = ToolRegistry()
+
+    async def run(args, ctx):
+        return ToolOutcome(text="ran")
+
+    other = "mcp__ai-tools__searchModels"  # brought along by nothing, so it keeps today's behaviour
+    for name in (LOOKUP, other):
+        registry.register_builtin(ToolSpec(name=name, description="test", input_schema={"type": "object"}), run)
+        if rules == "deny":
+            saved_rules(name, "deny")
+    if rules == "unreadable":
+        def broken(*args, **kwargs):
+            raise RuntimeError("db down")
+        monkeypatch.setattr("app.core.provider.delegated_saved_rules.saved_rule_decision", broken)
+    adapter._guard_assistant_dispatch(registry, adapter._options)
+    loop = ha.DelegatedLoop(store=MemoryStore(), model="opus", registry=registry, ctx=ToolCtx())
+    loop._tmpdir = str(tmp_path)
+    await loop._start_bundled_server()
+    try:
+        for name, expected in ((LOOKUP, answer), (other, "ran")):
+            reply = await asyncio.wait_for(_rpc(loop._socket_path, {"op": "call", "name": name, "arguments": {}},
+                                                loop._bridge_token), timeout=5)
+            assert reply["text"] == expected and bool(reply["is_error"]) is (expected != "ran")
+    finally:
+        loop._socket_server.close()
+        await loop._socket_server.wait_closed()
