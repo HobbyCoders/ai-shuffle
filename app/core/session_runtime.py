@@ -515,6 +515,11 @@ _REDELIVERY_NOTE = (
 )
 
 
+def _steer_automatic(row: Dict[str, Any]) -> Dict[str, bool]:
+    """What a steer says of an answer Away mode gave. Reads only the row in hand."""
+    return {"automatic": True} if turns_db.automatic_answer(row) else {}
+
+
 def _with_voice_note(prompt: str, payload: Optional[Dict[str, Any]]) -> str:
     """The engine-facing text of a turn the caller started in a voice call, or
     of the owner's yes or no to an approval whose call was answered "not run
@@ -2211,7 +2216,7 @@ class SessionRuntime:
 
                     await adapter.steer(_with_voice_note(prompt, row.get("payload")), id=steer_id,
                                         accepted_at=owner_message_receipt(row)["owner_message_at"],
-                                        **({"automatic": True} if turns_db.automatic_answer(row) else {}))
+                                        **_steer_automatic(row))
                     if (row.get("payload") or {}).get("forwarded_voice"):
                         self.forwarded_voice = True
                     # Armed only once the engine took the message: a steer that
