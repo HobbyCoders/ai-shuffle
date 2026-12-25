@@ -1,6 +1,6 @@
 /**
- * Android Back closes a dialog without losing what was typed in it: the next
- * open still has it. Cancel and the X discard it, as they always did.
+ * Android Back never loses what was typed in a dialog: the next open still has
+ * it, or Back asks first. Cancel and the X discard it, as they always did.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
@@ -28,8 +28,8 @@ afterEach(() => {
 	document.body.innerHTML = '';
 });
 
-describe('Back keeps what was typed', () => {
-	it('in Message all active chats, but not after Cancel', () => {
+describe('Back and typed work', () => {
+	it('keeps it in Message all active chats, but not after Cancel', () => {
 		openBroadcastDialog();
 		broadcastDialog.draft.message = 'Please pause';
 		broadcastDialog.draft.picked = { a: false };
@@ -43,7 +43,7 @@ describe('Back keeps what was typed', () => {
 		closeBroadcastDialog();
 	});
 
-	it('in the agent description, and from the questions it returns to it', async () => {
+	it('returns from the questions to the agent description, then asks before discarding it', async () => {
 		vi.mocked(generateProfile).mockResolvedValue({ status: 'needs_clarification', questions: [{ id: 'q', question: 'Which language?', options: [] }] } as never);
 		const props = { type: 'profile' as const, isOpen: true, onClose: vi.fn(), onGenerated: vi.fn() };
 		const view = render(AIGenerateDialog, { props });
@@ -56,16 +56,19 @@ describe('Back keeps what was typed', () => {
 		expect(props.onClose).not.toHaveBeenCalled();
 		expect(field().value).toBe('A release helper');
 		back.get('aiGenerate')!();
+		await tick();
+		await fireEvent.click(screen.getAllByRole('button', { name: 'Keep editing' })[1]);
+		expect(props.onClose).not.toHaveBeenCalled();
+		expect(field().value).toBe('A release helper');
+		back.get('aiGenerate')!();
+		await tick();
+		await fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
 		expect(props.onClose).toHaveBeenCalledOnce();
 		await view.rerender({ ...props, isOpen: false });
-		await view.rerender({ ...props, isOpen: true });
-		expect(field().value).toBe('A release helper');
-		await view.rerender({ ...props, isOpen: false });
-		await view.rerender({ ...props, isOpen: true });
-		expect(field().value).toBe('');
+		expect(screen.queryByRole('dialog')).toBeNull();
 	});
 
-	it('in New agent', async () => {
+	it('keeps it in New agent', async () => {
 		const props = { open: true, builtins: [], onClose: vi.fn(), onBlank: vi.fn(), onFromBuiltin: vi.fn(), onDescribe: vi.fn(), onImport: vi.fn() };
 		const view = render(NewAgentDialog, { props });
 		await fireEvent.click(screen.getByRole('radio', { name: /Describe it/ }));
@@ -76,18 +79,25 @@ describe('Back keeps what was typed', () => {
 		expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Reviews docs');
 	});
 
-	it('in the MCP server form, for the same server only', async () => {
+	it('asks before discarding an edited MCP server form, and closes an untouched one', async () => {
 		const props = { show: true, server: null, scope: 'local' as const, onSave: vi.fn(), onClose: vi.fn() };
 		const view = render(McpServerForm, { props });
 		const name = () => screen.getAllByRole('textbox')[0] as HTMLInputElement;
+		back.get('mcpServer')!();
+		expect(props.onClose).toHaveBeenCalledOnce();
 		await fireEvent.input(name(), { target: { value: 'files' } });
 		back.get('mcpServer')!();
-		await view.rerender({ ...props, show: false });
-		await view.rerender({ ...props, show: true });
+		await tick();
+		expect(props.onClose).toHaveBeenCalledOnce();
+		await fireEvent.click(screen.getAllByRole('button', { name: 'Keep editing' })[1]);
 		expect(name().value).toBe('files');
 		back.get('mcpServer')!();
+		await tick();
+		await fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+		expect(props.onClose).toHaveBeenCalledTimes(2);
+		// The next server opened gets its own fields.
 		await view.rerender({ ...props, show: false });
-		await view.rerender({ ...props, show: true, server: { name: 'other', type: 'stdio', scope: 'local' } as never });
+		await view.rerender({ ...props, show: true, server: { name: 'other', type: 'stdio', scope: 'project' } as never });
 		expect(name().value).toBe('other');
 	});
 });

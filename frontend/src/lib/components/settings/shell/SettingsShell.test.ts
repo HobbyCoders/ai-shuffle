@@ -285,3 +285,26 @@ describe('SettingsShell stacked mode', () => {
 		expect(settingsNav.view).toBe('page');
 	});
 });
+
+describe('SettingsShell reloaded under a phone cover', () => {
+	it('starts its pages only once the closed drawer\'s entry is left', async () => {
+		platform.set('mobile');
+		vi.spyOn(performance, 'getEntriesByType').mockReturnValue([{ type: 'reload' } as unknown as PerformanceEntry]);
+		const stand = (id: number) => window.history.replaceState({ 'sveltekit:metadata': { historyIndex: id } }, '', window.location.href);
+		sessionStorage.setItem('app-history.covers', JSON.stringify([7]));
+		stand(7);
+		const start = vi.spyOn(settingsNav, 'startStack').mockImplementation(() => {});
+		const below = { settingsOpen: true, settingsView: 'page', settingsDepth: 1 };
+		let leave = () => {};
+		vi.spyOn(history, 'back').mockImplementation(() => {
+			leave = () => { stand(6); page.state = below as App.PageState; };
+		});
+		vi.stubGlobal('innerWidth', 390);
+		render(SettingsShell);
+		await tick();
+		await waitFor(() => expect(history.back).toHaveBeenCalledOnce());
+		expect(start).not.toHaveBeenCalled();
+		leave();
+		await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith(below));
+	});
+});

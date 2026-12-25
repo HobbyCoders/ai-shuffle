@@ -11,6 +11,7 @@
 		type SubagentExport
 	} from '$lib/api/client';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 	import GenerationModelSelect from '$lib/components/settings/GenerationModelSelect.svelte';
 	type GenerationType = 'profile' | 'subagent';
@@ -55,15 +56,9 @@
 
 	const isLoading = $derived(dialogState === 'generating' || dialogState === 'continuing');
 
-	/** Set when Android Back closed the dialog over typed text: the next open for the same start keeps it. */
-	let keptFor: string | null = null;
-
 	// Reset state when dialog opens
 	$effect(() => {
 		if (isOpen) {
-			const kept = keptFor;
-			keptFor = null;
-			if (kept !== null && kept === untrack(() => initialDescription)) return;
 			description = untrack(() => initialDescription);
 			generationModel = '';
 			referenceMaterial = '';
@@ -172,10 +167,12 @@
 		}
 	}
 
+	/** Android Back over typed text asks first. */
+	let askDiscard = $state(false);
 	closeOnPhoneBack('aiGenerate', () => isOpen, () => {
-		if (dialogState === 'clarifying') return handleBackToDescription();
-		if (!isLoading && (description.trim() || referenceMaterial.trim())) keptFor = initialDescription;
-		handleClose();
+		if (dialogState === 'clarifying') handleBackToDescription();
+		else if (!isLoading && (description.trim() || referenceMaterial.trim())) askDiscard = true;
+		else handleClose();
 	});
 
 	function handleBackdropClick(e: MouseEvent) {
@@ -189,7 +186,7 @@
 	}
 
 	function handleWindowKeydown(e: KeyboardEvent) {
-		if (isOpen && e.key === 'Escape') {
+		if (isOpen && !askDiscard && e.key === 'Escape') {
 			e.preventDefault();
 			handleClose();
 		}
@@ -394,6 +391,17 @@
 		</div>
 	</div>
 {/if}
+
+<ConfirmDialog
+	open={isOpen && askDiscard}
+	title="Discard description?"
+	message="What you typed here is not saved."
+	confirmLabel="Discard"
+	cancelLabel="Keep editing"
+	danger
+	onConfirm={() => { askDiscard = false; onClose(); }}
+	onCancel={() => (askDiscard = false)}
+/>
 
 <style>
 	.dialog-overlay {
