@@ -495,6 +495,10 @@ export function formatValue(value: unknown): string {
 	return String(value);
 }
 
+/** One of a field's declared choices as a select's value and label; a choice wrapped in an object (`{name: "Max"}`) reads as "Max". */
+export const choiceValue = (choice: unknown): string => (choice && typeof choice === 'object' ? JSON.stringify(choice) : String(choice ?? ''));
+export const choiceLabel = (choice: unknown): string => (choice && typeof choice === 'object' ? Object.values(choice).join(' ') : String(choice));
+
 /** Up to `max` short `name value` chips for the quick settings line. */
 export function quickChips(option: Pick<GenerationOption, 'quick_settings' | 'options'>, max = 3): string[] {
 	const source = option.quick_settings && Object.keys(option.quick_settings).length ? option.quick_settings : option.options;

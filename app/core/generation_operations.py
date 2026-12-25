@@ -189,7 +189,7 @@ def _card_takes(schema, name: str) -> bool:
     field = next((f for f in schema.fields if f.name == name), None)
     if field is None or field.is_file or _file_input(name):
         return False
-    return field.type in ("enum", "integer", "number") or (field.type == "string" and _media_fits(schema, name, "text"))
+    return bool(field.enum) or field.type in ("integer", "number") or (field.type == "string" and _media_fits(schema, name, "text"))
 
 
 def input_problem(op: Operation, schema, options: dict | None = None, *, on_card: bool = False) -> str | None:
@@ -221,6 +221,8 @@ def input_problem(op: Operation, schema, options: dict | None = None, *, on_card
         from app.services.fal_schema import SAMPLE_MEDIA as sample
         if not _media_fits(schema, route.media, [sample] if route.media.endswith("_urls") else sample):
             return f"This model's {route.media} does not accept the one input {tool} sends."
+    if op.native and not schema.primary_text_field:
+        return f"This model takes no text, and {tool} always sends the prompt."
     saved = {k for k in (options or {}) if not _file_input(k)}
     missing = sorted(name for name in _required(schema)
                      if name not in route.sends and name != schema.primary_text_field

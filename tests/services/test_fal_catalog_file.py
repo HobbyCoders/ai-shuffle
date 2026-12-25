@@ -726,11 +726,15 @@ LISTED = {
         ("veed/fabric-1.0/text", {"text": TEXT, "image_url": URL, "resolution": {"type": "string", "enum": ["720p", "480p"]}},
          ("image_url", "text", "resolution"), "This model needs image_url, which generateVideo does not send."),
         ("veed/avatars/text-to-video", {"text": TEXT, "avatar_id": {"type": "string", "enum": ["emily", "marcus"]}}, ("avatar_id", "text"), ["avatar_id"]),
+        ("fal-ai/kling-video/v1/standard/effects", {"effect_scene": {"type": "string", "enum": ["hug", "kiss"]}}, ("effect_scene",),
+         "This model takes no text, and generateVideo always sends the prompt."),
         ("vendor/zebra", {"prompt": TEXT, "duration": {"type": "string", "default": "5"}}, ("prompt",), []),
         ("vendor/apple", {"prompt": TEXT}, ("prompt",), [])],
     "audio": [
         ("async/tts-pro/v1.0", {"transcript": TEXT, "voice": {"type": "object", "properties": {"name": {"type": "string", "enum": ["Max", "Cleo"]}}}},
-         ("transcript", "voice"), "This model needs voice, which generateAudio does not send."),
+         ("transcript", "voice"), ["voice"]),
+        ("fal-ai/heygen/tts", {"prompt": TEXT, "voice": {"type": "object", "properties": {"id": TEXT, "speed": {"type": "number"}}}},
+         ("prompt", "voice"), "This model needs voice, which generateAudio does not send."),
         ("cassetteai/music-generator", {"prompt": TEXT, "duration": {"type": "integer", "minimum": 10, "maximum": 180}}, ("prompt", "duration"), ["duration"]),
         ("vendor/speech", {"text": TEXT, "voice": {"type": "object", "properties": {"id": {"type": "string", "default": "a"}}}}, ("text", "voice"), [])]}
 
@@ -765,10 +769,10 @@ async def test_only_models_the_tool_can_run_are_suggested_in_fals_order(fal, cat
         assert (row.available, row.reason) == ((True, None) if isinstance(asks, list) else (False, asks)), endpoint
         assert not row.available or ops.card_asks(op, row.schema) == asks
         # What the picker offers, the run accepts, with what the card asked for.
-        given = {name: {"avatar_id": "emily", "duration": 30}[name] for name in asks} if row.available else {}
+        given = {name: {"avatar_id": "emily", "duration": 30, "voice": {"name": "Cleo"}}[name] for name in asks} if row.available else {}
         attempt = sources.prepare(Candidate("fal", "fal-ai", row.worker, endpoint, kind, False), {**row.options, **given}, "a small red fox")
         if row.available:
             assert (await attempt).price["total"] == "0.01"
         else:
-            with pytest.raises(ValueError, match="voice|image_url"):
+            with pytest.raises(ValueError, match="voice|image_url|text"):
                 await attempt

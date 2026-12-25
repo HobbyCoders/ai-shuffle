@@ -825,11 +825,13 @@ def _normalize_field(name: str, prop: dict, required: bool, root: dict) -> Param
         ptype = "string"
 
     default = prop.get("default")
-    if ptype == "object" and required and default is None:
-        # A group of settings that all have a default has one too.
-        inner = {key: _deref(value, root).get("default") for key, value in (prop.get("properties") or {}).items()}
-        if inner and None not in inner.values():
-            default = inner
+    if ptype == "object" and required:
+        group = {key: _deref(value, root) for key, value in (prop.get("properties") or {}).items()}
+        inner = {key: value.get("default") for key, value in group.items()}
+        if default is None and inner and None not in inner.values():
+            default = inner  # a group of settings that all have a default has one too
+        if len(group) == 1 and (choices := next(iter(group.values())).get("enum")):
+            enum = [{next(iter(group)): item} for item in choices]  # one choice, only wrapped
 
     return ParamField(
         name=name,

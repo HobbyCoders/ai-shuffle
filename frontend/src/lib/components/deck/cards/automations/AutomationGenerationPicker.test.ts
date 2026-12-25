@@ -51,6 +51,19 @@ describe('automation generation picker',() => {
   await fireEvent.click(screen.getByRole('button',{name:'Pin to this job'}));
   expect(onpick).toHaveBeenCalledWith(expect.objectContaining({model:'fal-ai/kling/v3',options:{shape:'wide'}}));
  });
+ it('never pins the earlier model after the picked one was refused',async () => {
+  const onpick=vi.fn(async () => {});
+  mocks.providers.mockResolvedValue({kind:'image',operation:'text-to-image',operation_label:'Text to image',providers:[{source:'fal',account:'test-account',workers:['worker-a'],available:true,reason:null,native:false,model_count:1}]});
+  mocks.models.mockResolvedValue({models:[{...option,model:'fal-ai/kling/v3',status:'available',name:'Kling v3'}],total:1,offset:0,limit:20,has_more:false});
+  mocks.optionFor.mockRejectedValue(new Error('This model needs voice.'));
+  render(AutomationGenerationPicker,{kind:'image',options:[option],onpick});
+  const pin = () => screen.getByRole('button',{name:'Pin to this job'}) as HTMLButtonElement;
+  expect(pin().disabled).toBe(false);
+  await fireEvent.click(screen.getByRole('button',{name:'All models'}));
+  await fireEvent.click(await screen.findByRole('button',{name:/Kling v3/}));
+  expect(await screen.findByText(/Kling v3: This model needs voice\./)).toBeTruthy();
+  expect(pin().disabled).toBe(true);
+ });
  it('lets only the newest quote for the same options settle them (edit X, Y, back to X)',async () => {
   const held: Record<string, ((v: unknown) => void)[]> = {};
   mocks.quote.mockImplementation((_k: string, choice: {options: Record<string, unknown>}) =>

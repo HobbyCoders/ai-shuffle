@@ -585,14 +585,18 @@ describe('GenerationChoiceCard: provider, then any model, then its options', () 
 
 	it('asks for the inputs a model needs before it prices or runs it', async () => {
 		withModels([row('fal-ai/recraft/v3', 'Recraft V3')], () => ({
-			...RECRAFT, status: 'available', needs: ['voice', 'strength'],
+			...RECRAFT, status: 'available', needs: ['voice', 'strength', 'speaker'],
 			schema: { fields: [...(RECRAFT.schema!.fields as object[]), { name: 'voice', type: 'string', title: 'Voice' },
-				{ name: 'strength', type: 'number', title: 'Strength', minimum: 0, maximum: 2 }] }
+				{ name: 'strength', type: 'number', title: 'Strength', minimum: 0, maximum: 2 },
+				{ name: 'speaker', type: 'object', title: 'Speaker', enum: [{ name: 'Max' }, { name: 'Cleo' }] }] }
 		}));
 		card();
 		await fireEvent.click(screen.getByRole('button', { name: /All models/ }));
 		await fireEvent.click(await screen.findByRole('button', { name: /Recraft V3/ }));
-		expect(await screen.findByText(/Fill in Voice and Strength/)).toBeTruthy();
+		expect(await screen.findByText(/Fill in Voice, Strength, Speaker/)).toBeTruthy();
+		const speaker = screen.getByLabelText(/Speaker/) as HTMLSelectElement;
+		expect([...speaker.options].map((o) => o.text.trim())).toEqual(['Choose one', 'Max', 'Cleo']);
+		await fireEvent.change(speaker, { target: { value: speaker.options[2].value } });
 		await fireEvent.input(screen.getByLabelText(/Voice/), { target: { value: 'Alice' } });
 		expect(screen.getByText(/Fill in Strength/)).toBeTruthy();
 		expect(useButton().disabled).toBe(true);
@@ -601,7 +605,7 @@ describe('GenerationChoiceCard: provider, then any model, then its options', () 
 		await waitFor(() => expect(useButton().disabled).toBe(false));
 		await fireEvent.click(useButton());
 		await waitFor(() => expect(mocks.put).toHaveBeenCalled());
-		expect(mocks.put.mock.calls[0][1].choice).toMatchObject({ model: 'fal-ai/recraft/v3', options: { voice: 'Alice', strength: 0 } });
+		expect(mocks.put.mock.calls[0][1].choice).toMatchObject({ model: 'fal-ai/recraft/v3', options: { voice: 'Alice', strength: 0, speaker: { name: 'Cleo' } } });
 	});
 
 	it('quotes a browsed model with this prompt before it can be used, even with no options to edit', async () => {

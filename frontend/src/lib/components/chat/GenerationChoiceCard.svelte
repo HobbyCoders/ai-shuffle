@@ -29,6 +29,8 @@
 		KIND_LABEL,
 		LatestRequests,
 		choiceOf,
+		choiceLabel,
+		choiceValue,
 		formatValue,
 		modelIdentity,
 		modelLabel,
@@ -241,7 +243,7 @@
 						title: f.title || titleCase(f.name),
 						help: f.description || '',
 						control,
-						choices: (f.enum ?? []).map((v) => ({ value: String(v), label: String(v) })),
+						choices: (f.enum ?? []).map((v) => ({ value: choiceValue(v), label: choiceLabel(v) })),
 						min: f.minimum ?? undefined,
 						max: f.maximum ?? undefined,
 						step: stepFor(f, hasRange),
@@ -290,7 +292,7 @@
 		}
 		if (field.control === 'select' && Array.isArray(original)) {
 			const def = (original as SchemaField[]).find((f) => f.name === field.name);
-			const match = def?.enum?.find((v) => String(v) === raw);
+			const match = def?.enum?.find((v) => choiceValue(v) === raw);
 			return match === undefined ? raw : match;
 		}
 		if (field.control === 'range' || field.control === 'number') {
@@ -729,7 +731,7 @@
 							{@const inputId = `${uid}-f-${field.name}`}
 							<div class="gcc-field">
 								<label for={inputId} title={field.help || undefined}>
-									{field.title}{#if field.needed}<span class="gcc-needed">Needed</span>{/if}
+									{field.title}{field.needed ? ' (needed)' : ''}
 									{#if field.help}<span class="gcc-help">{field.help}</span>{/if}
 								</label>
 								<div class="gcc-control">
@@ -746,7 +748,7 @@
 										<select
 											id={inputId}
 											class="card-form-input"
-											value={value === undefined || value === null ? '' : String(value)}
+											value={choiceValue(value)}
 											disabled={field.locked}
 											onchange={(e) => setValue(field, coerce(field, (e.currentTarget as HTMLSelectElement).value))}
 										>
@@ -801,7 +803,7 @@
 		{/if}
 
 		{#if unmet.length}
-			<p class="gcc-note" role="status">Fill in {unmet.map((name) => fields.find((f) => f.name === name)?.title ?? titleCase(name)).join(' and ')} under Advanced to see the price and use this model.</p>
+			<p class="gcc-note" role="status">Fill in {unmet.map((name) => fields.find((f) => f.name === name)?.title ?? titleCase(name)).join(', ')} under Advanced to see the price and use this model.</p>
 		{:else if quoteError}
 			<p class="gcc-note warn" role="alert">
 				<TriangleAlert aria-hidden="true" />{quoteError}
@@ -866,7 +868,7 @@
 			<div class="gcc-receipt" aria-live="polite" aria-busy={quoting}>
 				<span class="gcc-receipt-label">{variant === 'settings' ? 'Price' : 'Total'}</span>
 				{#key tick}
-					<span class="gcc-total" class:busy={quoting}>{current ? currentPrice.figure : '–'}</span>
+					<span class="gcc-total" class:busy={quoting}>{current && !unmet.length ? currentPrice.figure : '–'}</span>
 				{/key}
 			</div>
 			<button type="button" class="gcc-use" disabled={!canUse} onclick={use}>
@@ -1166,12 +1168,6 @@
 		min-width: 0;
 		font-size: 0.75rem;
 		font-weight: 500;
-	}
-	.gcc-needed {
-		margin-left: 0.375rem;
-		font-size: 0.6875rem;
-		font-weight: 500;
-		color: var(--muted-foreground);
 	}
 	.gcc-help {
 		font-size: 0.6875rem;

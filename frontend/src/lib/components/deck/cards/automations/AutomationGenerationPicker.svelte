@@ -5,7 +5,7 @@
  import { workerInstalls } from '$lib/stores/worker-presence';
  import { getErrorMessage } from '$lib/api/client';
  import { getProviders, getModelLabel, decodeProviderModel } from '$lib/constants/models';
- import { LatestRequests, choiceOf, formatValue, modelIdentity, modelLabel, optionsKey, priceView, quoteKey, saveOutcome, sourceLabel,
+ import { LatestRequests, choiceLabel, choiceOf, choiceValue, formatValue, modelIdentity, modelLabel, optionsKey, priceView, quoteKey, saveOutcome, sourceLabel,
   type GenerationChoice, type GenerationKind, type GenerationOption, type GenerationPrice,
   type ModelRow, type NativeValue, type SaveOutcome, type SaveQuote, type SchemaField } from '$lib/utils/generation-choice';
  import ModelPicker from '$lib/components/settings/ModelPicker.svelte';
@@ -103,7 +103,7 @@
 						title: f.title || titleCase(f.name),
 						help: f.description || '',
 						control,
-						choices: (f.enum ?? []).map((v) => ({ value: String(v), label: String(v) })),
+						choices: (f.enum ?? []).map((v) => ({ value: choiceValue(v), label: choiceLabel(v) })),
 						min: f.minimum ?? undefined,
 						max: f.maximum ?? undefined,
 						step: stepFor(f, hasRange),
@@ -150,7 +150,7 @@
 		}
 		if (field.control === 'select' && Array.isArray(original)) {
 			const def = (original as SchemaField[]).find((f) => f.name === field.name);
-			const match = def?.enum?.find((v) => String(v) === raw);
+			const match = def?.enum?.find((v) => choiceValue(v) === raw);
 			return match === undefined ? raw : match;
 		}
 		if (field.control === 'range' || field.control === 'number') {
@@ -260,7 +260,7 @@
  let browseSeq = 0;
  /** Select an option; a model still loading and the left row's unsent quote are dropped. */
  function select(index: number) {
-  browseSeq++; browseLoading = false;
+  browseSeq++; browseLoading = false; browseError = null;
   if (index !== selected) cancelQuote();
   selected = index; saveError = null;
  }
@@ -280,7 +280,10 @@
    browsed = option;
    values = [...values.slice(0, slot), { ...option.options }];
    selected = slot; saveError = null;
-  } catch (error) { if (mine === browseSeq) browseError = getErrorMessage(error, 'Could not load this model.'); }
+  } catch (error) {
+   // Nothing stays selected: saving must never pin the model picked before this one.
+   if (mine === browseSeq) { browseError = `${row.name || modelLabel(row.model)}: ${getErrorMessage(error, 'Could not load this model.')}`; selected = -1; }
+  }
   finally { if (mine === browseSeq) browseLoading = false; }
  }
  async function use() {
@@ -304,14 +307,14 @@
     onSelect={(value) => select(Number(value))} />
   {/snippet}
  </SettingRow>
- <button class="st-btn" aria-expanded={browseOpen} onclick={() => { browseOpen = !browseOpen; if (!browseOpen) { browseSeq++; browseLoading = false; } }}>All models</button>
+ <button class="st-btn" aria-expanded={browseOpen} onclick={() => (browseOpen = !browseOpen)}>All models</button>
  {#if browseOpen}
   <div class="picker-browse">
    <GenerationModelBrowser {kind} selected={current} onpick={pickBrowsed} />
-   {#if browseLoading}<p class="st-note" role="status">Loading the model's options…</p>{/if}
-   {#if browseError}<div role="alert"><InlineBanner>{browseError}</InlineBanner></div>{/if}
   </div>
  {/if}
+ {#if browseLoading}<p class="st-note" role="status">Loading the model's options…</p>{/if}
+ {#if browseError}<div role="alert"><InlineBanner>{browseError}</InlineBanner></div>{/if}
  {#if current}
   <p class="st-note">{current.reason || `${sourceLabel(current.source)} · ${displayModel(current.model)}`}</p>
   <p class="st-note">{currentPrice.figure} {currentPrice.note}</p>
@@ -323,7 +326,7 @@
      {#if field.control === 'toggle'}
       <Switch controlled label={field.title} checked={!!valueOf(field)} disabled={field.locked} onchange={() => setValue(field,!valueOf(field))} />
      {:else if field.control === 'select'}
-      <SelectField label={field.title} options={field.choices} value={String(valueOf(field) ?? '')} disabled={field.locked} onchange={(value) => setValue(field,coerce(field,value))} />
+      <SelectField label={field.title} options={field.choices} value={choiceValue(valueOf(field))} disabled={field.locked} onchange={(value) => setValue(field,coerce(field,value))} />
      {:else if field.control === 'json'}
       {#snippet expanded()}<TextAreaField label={field.title} value={typeof valueOf(field) === 'string' ? String(valueOf(field)) : JSON.stringify(valueOf(field) ?? {},null,2)} oninput={(value) => setValue(field,coerce(field,value))} />{/snippet}
      {:else}
