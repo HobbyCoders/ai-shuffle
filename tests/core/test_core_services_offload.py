@@ -233,7 +233,7 @@ def worker_dispatch_env(monkeypatch):
     monkeypatch.setattr(
         project_resolver, "resolve_existing_cwd", lambda row: "/repo/feat-x"
     )
-    monkeypatch.setattr(pa, "final_assistant_text", lambda sid: "the worker's report")
+    monkeypatch.setattr(pa, "final_report_blocks", lambda sid: ["the worker's report"])
 
     class _Env:
         get_session = get_session_spy
