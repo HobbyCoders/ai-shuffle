@@ -65,7 +65,7 @@ function take(row: HTMLElement, text: string | null) {
 	ghost.removeAttribute('title');
 	Object.assign(ghost.style, {
 		position: 'absolute', left: '0', top: '0', width: `${size.width}px`, zIndex: '45',
-		pointerEvents: 'none', transform: `translate(${start.x}px, ${start.y}px)`
+		pointerEvents: 'none', backgroundColor: 'var(--composer-bg)', borderColor: 'transparent', transform: `translate(${start.x}px, ${start.y}px)`
 	});
 	view.append(ghost);
 	show(bubble, false);
@@ -77,7 +77,8 @@ function take(row: HTMLElement, text: string | null) {
 		const target = mine.bubble.isConnected ? mine.bubble.getBoundingClientRect() : null;
 		const at = view.getBoundingClientRect();
 		if (target?.width) {
-			play(ghost, [{ backgroundColor: 'transparent', borderColor: 'transparent' }, {}], { spring: springs.quick });
+			ghost.style.backgroundColor = ghost.style.borderColor = '';
+			play(ghost, [{ backgroundColor: 'var(--composer-bg)', borderColor: 'transparent' }, {}], { spring: springs.quick });
 			await settled(play(ghost, [
 				{ transform: `translate(${start.x}px, ${start.y}px)` },
 				{ transform: `translate(${target.left - at.left}px, ${target.top - at.top}px)` }

@@ -38,6 +38,8 @@
 	import WaitingStrip from '$lib/components/chat/WaitingStrip.svelte';
 	import { subagentChats } from '$lib/stores/subagent-chats';
 	import NewSessionHero from './NewSessionHero.svelte';
+	import StateLine from '$lib/components/ui/StateLine.svelte';
+	import { movePrompt, promptSpot } from './prompt-motion';
 	import AgentGreeting from './AgentGreeting.svelte';
 	import { ownerAgent } from '$lib/stores/agent.svelte';
 	import ChatUnavailableNotice from './ChatUnavailableNotice.svelte';
@@ -399,6 +401,7 @@
 			$activeSession.pendingPermissions.find(req => req.request_id === request_id)?.session_id ??
 			$activeSession.sessionId ??
 			undefined;
+		approved = decision === 'allow';
 		activeSession.sendPermissionResponse(request_id, decision, remember, pattern, sessionId, shown_scope);
 	}
 
@@ -428,6 +431,28 @@
 	const openQuestions = $derived(
 		($activeSession.pendingQuestions ?? []).filter((q) => !$sentQuestions.has(q.request_id))
 	);
+
+	// An approval or a question opens out of the composer and goes back into it.
+	// Only in the chat on screen: switching chats shows its prompt at once.
+	let viewEl = $state<HTMLDivElement>();
+	const promptShown = $derived(showEmptyHero || PromptDock ? '' : showPermissionModal ? `approval:${dialogPermissions[0]?.request_id}`
+		: openQuestions.length ? 'question' : '');
+	let promptWas: { shown: string; session: string | null | undefined } | null = null;
+	let approved = false;
+	$effect.pre(() => {
+		const now = { shown: promptShown, session: $activeSession.sessionId };
+		untrack(() => {
+			const was = promptWas;
+			promptWas = now;
+			if (!was || !viewEl || (was.shown === now.shown && was.session === now.session)) return;
+			const spot = was.session === now.session && !chatOpening ? promptSpot(viewEl) : null;
+			const yes = approved;
+			approved = false;
+			void tick().then(() => { if (viewEl) movePrompt(viewEl, spot, yes); });
+		});
+	});
+	/** History still loading: what it brings is not news, so nothing moves. */
+	const chatOpening = $derived($activeSession.isLoadingSession || $activeSession.isRestoringSession);
 
 	// Manually re-establish the WebSocket (the Reconnect button on the
 	// disconnection banner). Replace a suspect socket and reset retry backoff.
@@ -493,7 +518,7 @@
 		$activeSession.project === $recoveringOpening.note.project && $activeSession.projectV2Id === $recoveringOpening.note.shared))) ? $recoveringOpening : null);
 </script>
 
-<div class="chat-view" bind:clientHeight={surfaceHeight} style:--chat-surface-height={surfaceHeight ? `${surfaceHeight}px` : undefined}
+<div class="chat-view" bind:this={viewEl} bind:clientHeight={surfaceHeight} style:--chat-surface-height={surfaceHeight ? `${surfaceHeight}px` : undefined}
 	style:--call-dock-room={callRoom.room ? `${callRoom.room}px` : undefined} style:--call-dock-height={voiceCallActive && callDockHeight ? `${callDockHeight}px` : undefined} class:transitioning-from-empty={transitioningFromEmpty} class:glide={!platform.isMobile} class:is-empty={showEmptyHero}
 	data-ui-state={UI_STATE_CHAT}
 	data-ui-mount={UI_MOUNT.chatView}
@@ -613,7 +638,7 @@
 	     conditional strips below are siblings of ChatInput, not ancestors, so they
 	     never remount it. All three lanes keep this same editor. -->
 	{#if showComposer}
-		<div class="input-slot" inert={!!recovery?.adopt} class:checking-opening={!!recovery?.adopt} bind:this={inputSlot} bind:clientHeight={composerHeight} class:composer-overflow={surfaceHeight > 0 && composerHeight > surfaceHeight} class:input-wrapper={!showEmptyHero} class:empty-input-layout={showEmptyHero}>
+		<div class="input-slot" inert={!!recovery?.adopt} class:checking-opening={!!recovery?.adopt} bind:this={inputSlot} bind:clientHeight={composerHeight} class:composer-overflow={surfaceHeight > 0 && composerHeight > surfaceHeight} class:input-wrapper={!showEmptyHero} class:empty-input-layout={showEmptyHero} class:answering={!PromptDock && !showEmptyHero && showPermissionModal}>
 			{#if voiceCallActive && $activeSession.sessionId}
 				<div class="call-dock-slot" bind:clientHeight={callDockHeight}><VoiceCallPanel sessionId={$activeSession.sessionId} compact working={$activeSession.isStreaming} /></div>
 			{/if}
@@ -643,6 +668,18 @@
 					{/if}
 					<!-- What the owner's agent is waiting on (#2261), in its conversation only. -->
 					{#if ownerAgent.isConversation($activeSession.sessionId)}<WaitingStrip />{/if}
+					<!-- An approval stands where the composer is until it is answered. The
+					     composer stays mounted under it with its draft (and takes the focus
+					     back), and the transcript stays readable. A shell prompt dock
+					     answers approvals itself. -->
+					{#if !PromptDock && !showEmptyHero && showPermissionModal}
+						<div class="approval-dock">
+							<StateLine state="needs" width="100%" height={10} gap={2.5} />
+							<div class="approval-card">
+								<PermissionQueue requests={dialogPermissions} onRespond={handlePermissionResponse} />
+							</div>
+						</div>
+					{/if}
 					<ChatInput compact={!showEmptyHero} newSession={showNewSessionHero} {onBrowserToggle} {onBrowserPreload} {browserOpen} {terminal} />
 				{/key}
 		</div>
@@ -659,20 +696,6 @@
 		<div class="empty-bottom-spacer" aria-hidden="true"></div>
 	{/if}
 
-	<!-- Permission gates still block their tool. Questions live above the composer.
-	     A shell prompt dock answers them above the composer instead. -->
-	{#if !PromptDock}
-	{#if !showEmptyHero && showPermissionModal}
-		<div class="modal-overlay">
-			<div class="modal-backdrop"></div>
-			<div class="modal-content">
-				<div class="modal-card-wrapper">
-					<PermissionQueue requests={dialogPermissions} onRespond={handlePermissionResponse} />
-				</div>
-			</div>
-		</div>
-	{/if}
-	{/if}
 	{/if}
 </div>
 
@@ -959,63 +982,24 @@
 	}
 
 	/* ========================================
-	   Modal Overlay for Permission/Question
+	   An approval in the composer's place
 	   ======================================== */
-
-	.modal-overlay {
-		position: absolute;
-		inset: 0;
-		z-index: 50;
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		padding: 1rem;
-		overflow: hidden;
-		animation: modalFadeIn 0.2s ease-out;
-	}
-
-	.modal-backdrop {
-		position: absolute;
-		inset: 0;
-		background: var(--modal-overlay);
-		backdrop-filter: blur(var(--modal-blur, 2px));
-		-webkit-backdrop-filter: blur(var(--modal-blur, 2px));
-	}
-
-	.modal-content {
-		position: relative;
-		z-index: 1;
-		width: 100%;
-		max-width: 40rem;
-		max-height: 100%;
+	.input-slot.answering { position: relative; }
+	/* Under the card, not hidden: focus must be able to return to it. */
+	.input-slot.answering > :global(.chat-input-wrapper) { position: absolute; inset: auto 0 0; opacity: 0; pointer-events: none; }
+	.approval-dock { position: relative; z-index: 1; display: flex; flex-direction: column; padding: 0 1.5rem 1.25rem; }
+	.approval-dock > :global(*) { width: 100%; max-width: var(--column-width); margin-inline: auto; }
+	.approval-dock > :global(.state-line) { max-width: calc(var(--column-width) - 2 * var(--radius-composer)); margin-bottom: 6px; }
+	.approval-card {
+		max-height: calc(var(--chat-surface-height, 100dvh) - 5rem);
 		overflow-y: auto;
-		display: flex;
-		flex-direction: column;
-		gap: 0.75rem;
 		overscroll-behavior: contain;
+		border: 1px solid var(--composer-border, var(--border));
+		border-radius: var(--radius-composer);
+		background: var(--composer-bg, var(--card));
+		box-shadow: var(--composer-shadow, var(--shadow-s));
 	}
-
-	.modal-card-wrapper {
-		flex-shrink: 0;
-		background: var(--card);
-		border: 1px solid var(--border);
-		border-radius: 0.75rem;
-		box-shadow: var(--shadow-dialog);
-		max-height: calc(100vh - 8rem);
-		overflow-y: auto;
-	}
-
-	@keyframes modalFadeIn {
-		from { opacity: 0; }
-		to { opacity: 1; }
-	}
-
-	@media (prefers-reduced-motion: reduce) {
-		.modal-overlay {
-			animation: none;
-		}
-	}
+	@media (max-width: 639px) { .approval-dock { padding: 0 0.75rem 0.75rem; } }
 
 	/* ========================================
 	   MESSAGE STYLING (inherited from ChatCard)

@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import './deck/cards/card-design-system.css';
 	import type { PermissionWorkerTag } from '$lib/api/client';
 	import {
 		availableScopes,
@@ -64,73 +63,6 @@
 	let descriptionExpanded = $state(false);
 	let enrichmentDetailsExpanded = $state(false);
 	const DESCRIPTION_TRUNCATE_LEN = 120;
-
-	// Tool display configuration - uses theme CSS variables for colors
-	// Maps tools to semantic theme colors: success, warning, info, primary, destructive
-	const toolConfig: Record<string, {
-		icon: string;
-		themeColor: 'success' | 'warning' | 'info' | 'primary' | 'destructive' | 'muted';
-		label: string;
-	}> = {
-		Bash: {
-			icon: 'M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z',
-			themeColor: 'success',
-			label: 'Run Command'
-		},
-		Read: {
-			icon: 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z',
-			themeColor: 'info',
-			label: 'Read File'
-		},
-		Write: {
-			icon: 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z',
-			themeColor: 'warning',
-			label: 'Write File'
-		},
-		Edit: {
-			icon: 'M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z',
-			themeColor: 'warning',
-			label: 'Edit File'
-		},
-		Glob: {
-			icon: 'M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z',
-			themeColor: 'primary',
-			label: 'Find Files'
-		},
-		Grep: {
-			icon: 'M10 21h7a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v11m0 5l4.879-4.879m0 0a3 3 0 104.243-4.242 3 3 0 00-4.243 4.242z',
-			themeColor: 'primary',
-			label: 'Search Content'
-		},
-		WebFetch: {
-			icon: 'M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 019-9',
-			themeColor: 'info',
-			label: 'Fetch URL'
-		},
-		WebSearch: {
-			icon: 'M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z',
-			themeColor: 'info',
-			label: 'Web Search'
-		},
-		Task: {
-			icon: 'M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z',
-			themeColor: 'primary',
-			label: 'Run Agent'
-		},
-		NotebookEdit: {
-			icon: 'M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253',
-			themeColor: 'destructive',
-			label: 'Edit Notebook'
-		}
-	};
-
-	function getToolConfig(name: string) {
-		return toolConfig[name] || {
-			icon: 'M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065zM15 12a3 3 0 11-6 0 3 3 0 016 0z',
-			themeColor: 'muted' as const,
-			label: name
-		};
-	}
 
 	// Every input field, whole: what is approved must be readable in full
 	// before approving, so long values scroll instead of being cut.
@@ -337,7 +269,6 @@
 		else handleDeny();
 	}
 
-	const config = $derived(getToolConfig(request.tool_name));
 	const formattedInput = $derived(formatToolInput(request.tool_input));
 
 	// What will happen, in one plain line, with the exact input underneath
@@ -368,11 +299,7 @@
 <!-- Permission Request Panel -->
 <div
 	bind:this={panelEl}
-	class="card-system permission-panel rounded-2xl border shadow-lg overflow-hidden backdrop-blur-xs"
-	style="
-		border-color: var(--border);
-		background: var(--card);
-	"
+	class="permission-panel"
 	role="dialog"
 	aria-labelledby="permission-title"
 	tabindex="-1"
@@ -393,7 +320,7 @@
 			<span class="guardrail-queue" aria-label="{queueCount} requests waiting">{queueCount}</span>
 		{/if}
 	</div>
-	<div class="px-4 pt-3 pb-3 space-y-2.5">
+	<div class="ask-body space-y-2.5">
 		{#if guardrail.explanation}
 			<p class="guardrail-explanation">{guardrail.explanation}</p>
 		{/if}
@@ -414,66 +341,23 @@
 			<p class="guardrail-aside">The partial reply was discarded; the retry starts this turn over.</p>
 		{/if}
 	</div>
-	<div class="px-4 py-2.5 border-t border-border/40 bg-card/30">
-		<p class="guardrail-hint">{guardrail.hint}</p>
-	</div>
+	<p class="guardrail-hint ask-note">{guardrail.hint}</p>
 	{:else}
-	<!-- Compact Header -->
-	<div class="flex items-center gap-3 px-4 py-3 border-b border-border/40">
-		<!-- Tool Icon -->
-		<div
-			class="shrink-0 w-9 h-9 rounded-xl border flex items-center justify-center shadow-xs"
-			style="
-				background: color-mix(in oklch, var(--muted) 50%, var(--card));
-				border-color: var(--border);
-			"
-		>
-			<svg class="w-4.5 h-4.5 text-foreground" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-				<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d={config.icon} />
-			</svg>
+	<!-- What it wants, large. Whose tool, which worker and how many wait: one quiet line. -->
+	<div class="ask-head">
+		<h3 id="permission-title"><span class="permission-headline">{plain.headline}</span><span class="sr-only"> Permission</span></h3>
+		<div class="ask-meta">
+			<p title={plain.toolId}>{plain.toolLabel}</p>
+			{#if relayedFrom}<span>{relayedFrom} subagent</span>{/if}
+			{#if queueCount > 1}<span class="ask-count" aria-label="{queueCount} requests waiting">1 of {queueCount}</span>{/if}
 		</div>
-
-		<!-- Title -->
-		<div class="flex-1 min-w-0">
-			<h3 id="permission-title" class="text-sm font-semibold text-foreground flex items-start gap-2">
-				<span class="permission-headline">{plain.headline}</span>
-				<span
-					class="inline-flex items-center px-1.5 py-0.5 text-[10px] font-medium rounded-md border shrink-0"
-					style="
-						background: color-mix(in oklch, var(--muted-foreground) 15%, transparent);
-						color: var(--muted-foreground);
-						border-color: color-mix(in oklch, var(--muted-foreground) 20%, transparent);
-					"
-				>
-					{relayedFrom ? `${relayedFrom} subagent` : 'Permission'}
-				</span>
-			</h3>
-			<p class="text-xs text-muted-foreground truncate" title={plain.toolId}>{plain.toolLabel}</p>
-			{#if context}
-				<p class="permission-context">{context}</p>
-			{/if}
-		</div>
-
-		<!-- Queue Badge -->
-		{#if queueCount > 1}
-			<div
-				class="shrink-0 flex items-center gap-1.5 px-2 py-1 rounded-lg border"
-				style="
-					background: color-mix(in oklch, var(--muted-foreground) 10%, transparent);
-					border-color: color-mix(in oklch, var(--muted-foreground) 20%, transparent);
-				"
-			>
-				<span class="relative flex h-2 w-2">
-					<span class="animate-ping absolute inline-flex h-full w-full rounded-full opacity-75" style="background: color-mix(in oklch, var(--muted-foreground) 60%, transparent);"></span>
-					<span class="relative inline-flex rounded-full h-2 w-2" style="background: var(--muted-foreground);"></span>
-				</span>
-				<span class="text-xs font-medium" style="color: var(--muted-foreground);">{queueCount}</span>
-			</div>
+		{#if context}
+			<p class="permission-context">{context}</p>
 		{/if}
 	</div>
 
 	<!-- Command/Action Summary -->
-	<div class="px-4 py-3">
+	<div class="ask-body">
 		<!-- Slice D: SDK-provided description, rendered as supporting subhead. -->
 		{#if descriptionTruncatedView}
 			<p class="enrichment-description text-xs text-muted-foreground leading-relaxed mb-2">
@@ -583,20 +467,22 @@
 	{#if guardrail}
 		<!-- Single use: the hint above says what Continue covers. -->
 	{:else if request.tool_name === 'ModelSwitch'}
-		<div class="px-4 py-3 border-t border-border/40 bg-card/30">
-			<p>A yes covers this model for this chat, including after app restarts.</p>
-		</div>
+		<p class="ask-note">A yes covers this model for this chat, including after app restarts.</p>
 	{:else if relayedFrom}
-		<div class="px-4 py-3 border-t border-border/40 bg-card/30">
-			<p class="relayed-note" data-testid="relayed-note">
-				Asked by a subagent running on <strong>{relayedFrom}</strong>. Your answer applies
-				to this request only; the subagent asks again for each one.
-			</p>
-		</div>
-	{:else if scopes.length > 1}
-		<fieldset class="scope-picker px-4 pt-3 pb-3 border-t border-border/40 bg-card/30" data-scope={effectiveScope}>
-			<legend class="scope-legend">Remember this answer</legend>
-			<div class="scope-options" style="--scope-count: {scopes.length}">
+		<p class="ask-note" data-testid="relayed-note">
+			Asked by a subagent running on <strong>{relayedFrom}</strong>. Your answer applies
+			to this request only; the subagent asks again for each one.
+		</p>
+	{/if}
+
+	{#if request.answer_error && !answered}
+		<p class="answer-error" role="alert">{request.answer_error}</p>
+	{/if}
+	<div class="ask-foot">
+	{#if !guardrail && scopes.length > 1}
+		<fieldset class="scope-picker" data-scope={effectiveScope}>
+			<legend class="sr-only">Remember this answer</legend>
+			<div class="scope-options">
 				{#each scopes as option (option)}
 					<label class="scope-option" data-option={option}>
 						<input
@@ -604,24 +490,20 @@
 							name="scope-{request.request_id}"
 							value={option}
 							bind:group={scope}
+							aria-label={scopeLabel(option)}
 							aria-describedby="scope-hint-{request.request_id}"
 						/>
-						<span>{scopeLabel(option)}</span>
+						<span>{scopeLabel(option, option !== 'none')}</span>
 					</label>
 				{/each}
 			</div>
-			<p id="scope-hint-{request.request_id}" class="scope-hint" aria-live="polite">
+			<p id="scope-hint-{request.request_id}" class="scope-hint" class:sr-only={effectiveScope === 'none'} aria-live="polite">
 				{scopeHint(effectiveScope, request.tool_name)}
 			</p>
 		</fieldset>
 	{/if}
 
-	<!-- Action Buttons -->
-	<div class="px-4 py-3 border-t border-border/40 bg-card/20">
-		{#if request.answer_error && !answered}
-			<p class="answer-error" role="alert">{request.answer_error}</p>
-		{/if}
-		<div class="flex gap-2 flex-wrap sm:flex-nowrap">
+		<div class="ask-buttons">
 			<!-- Deny Button -->
 			<button
 				type="button"
@@ -630,7 +512,7 @@
 				class="deny-btn"
 				data-testid={guardrail ? 'guardrail-stop' : undefined}
 			>
-				{labels.deny}
+				<span>{labels.deny}</span><kbd aria-hidden="true">Esc</kbd>
 			</button>
 
 			<!-- Approve Button -->
@@ -642,7 +524,7 @@
 				class:always={effectiveScope === 'profile'}
 				data-testid={guardrail ? 'guardrail-continue' : undefined}
 			>
-				{labels.allow}
+				<span>{labels.allow}</span><kbd aria-hidden="true">Enter</kbd>
 			</button>
 		</div>
 
@@ -651,17 +533,6 @@
 			{shortcutsArmed && !answered ? `Press Enter to ${labels.allow.toLowerCase()}, Escape to ${labels.deny.toLowerCase()}` : ''}
 		</p>
 
-		<!-- Keyboard Hints -->
-		<div class="mt-2 flex flex-wrap items-center justify-center gap-3 text-[10px] text-muted-foreground">
-			<span class="flex items-center gap-1">
-				<kbd class="px-1.5 py-0.5 bg-muted/50 rounded-sm text-[9px] font-mono">Enter</kbd>
-				<span>{labels.allow}</span>
-			</span>
-			<span class="flex items-center gap-1">
-				<kbd class="px-1.5 py-0.5 bg-muted/50 rounded-sm text-[9px] font-mono">Esc</kbd>
-				<span>{labels.deny}</span>
-			</span>
-		</div>
 	</div>
 </div>
 
@@ -670,20 +541,17 @@
 		outline: none;
 	}
 
-	.permission-panel {
-		animation: panel-enter 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-	}
-
-	@keyframes panel-enter {
-		from {
-			opacity: 0;
-			transform: translateY(8px) scale(0.98);
-		}
-		to {
-			opacity: 1;
-			transform: translateY(0) scale(1);
-		}
-	}
+	/* The card itself (surface, edge, corners) is the chat's: ChatView. */
+	.permission-panel { color: var(--foreground); }
+	.ask-head { padding: 18px 20px 0; }
+	.ask-head h3 { margin: 0; font-size: 1.3rem; font-weight: 600; line-height: 1.3; letter-spacing: -0.015em; }
+	.ask-meta { display: flex; flex-wrap: wrap; gap: 2px 14px; margin-top: 4px; font-size: 0.8125rem; color: var(--muted-foreground); }
+	.ask-count { margin-left: auto; font-variant-numeric: tabular-nums; }
+	.ask-body { padding: 12px 20px 0; }
+	.ask-note { margin: 0; padding: 12px 20px 0; font-size: 0.8125rem; line-height: 1.5; color: var(--muted-foreground); }
+	.ask-note strong { color: var(--foreground); font-weight: 600; }
+	.ask-foot { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 4px 20px; padding: 10px 14px 14px 20px; }
+	.ask-buttons { display: flex; gap: 6px; margin-left: auto; }
 
 	.animate-expand {
 		animation: expand 0.2s ease-out;
@@ -700,203 +568,74 @@
 		}
 	}
 
-	/* How long the answer lasts: a segmented radio group. Each segment is a
-	   44px tap target; the kept choices tint the track so the press below
-	   reads as a lasting decision. */
-	.scope-picker {
-		margin: 0;
-		min-width: 0;
-		border-left: 0;
-		border-right: 0;
-		border-bottom: 0;
-	}
-
-	.scope-legend {
-		float: left;
-		width: 100%;
-		margin: 0 0 0.5rem;
-		padding: 0;
-		font-size: 0.6875rem;
-		font-weight: 600;
-		letter-spacing: 0.04em;
-		text-transform: uppercase;
-		color: var(--muted-foreground);
-	}
-
-	.scope-options {
-		clear: both;
-		display: grid;
-		grid-template-columns: repeat(var(--scope-count, 3), minmax(0, 1fr));
-		gap: 0.25rem;
-		padding: 0.25rem;
-		border-radius: var(--radius, 0.75rem);
-		border: 1px solid var(--border);
-		background: color-mix(in oklch, var(--muted) 45%, var(--card));
-	}
-
+	/* How long the answer lasts: plain words, the chosen one underlined. Each is
+	   a 44px target. "Always" is amber: the press beside it is a lasting decision. */
+	.scope-picker { flex: 1 1 260px; min-width: 0; margin: 0; padding: 0; border: 0; }
+	.scope-options { display: flex; flex-wrap: wrap; gap: 0 22px; }
 	.scope-option {
 		position: relative;
 		display: flex;
 		align-items: center;
-		justify-content: center;
 		min-height: 44px;
-		padding: 0.375rem 0.5rem;
-		border-radius: calc(var(--radius, 0.75rem) - 0.25rem);
-		border: 1px solid transparent;
-		font-size: 0.8125rem;
-		font-weight: 500;
-		line-height: 1.25;
-		text-align: center;
+		font-size: 0.9375rem;
 		color: var(--muted-foreground);
 		cursor: pointer;
-		transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 		-webkit-tap-highlight-color: transparent;
 	}
-
 	/* The radio stays in the accessibility tree and takes keyboard focus. */
-	.scope-option input {
+	.scope-option input { position: absolute; inset: 0 -8px; margin: 0; opacity: 0; cursor: pointer; }
+	.scope-option span { position: relative; padding: 3px 0; }
+	.scope-option span::after {
+		content: '';
 		position: absolute;
-		inset: 0;
-		margin: 0;
-		opacity: 0;
-		cursor: pointer;
+		inset: auto 0 -2px;
+		height: 2px;
+		border-radius: 1px;
+		background: currentColor;
+		transform: scaleX(0);
+		transition: transform var(--dur-move) var(--spring-move);
 	}
-
-	.scope-option:hover {
-		color: var(--foreground);
-		background: color-mix(in oklch, var(--foreground) 5%, transparent);
-	}
-
-	.scope-option:has(input:checked) {
-		color: var(--foreground);
-		background: var(--card);
-		border-color: var(--border);
-		box-shadow: var(--shadow-s);
-	}
-
-	.scope-option[data-option='profile']:has(input:checked) {
-		color: var(--warning);
-		border-color: color-mix(in oklab, var(--warning) 45%, var(--border));
-		background: color-mix(in oklab, var(--warning) 10%, var(--card));
-	}
-
-	.scope-option:has(input:focus-visible) {
-		outline: 2px solid var(--ring);
-		outline-offset: 1px;
-	}
-
-	.scope-option:active {
-		transform: scale(0.98);
-	}
-
-	.scope-hint {
-		margin: 0.5rem 0.125rem 0;
-		font-size: 0.75rem;
-		line-height: 1.45;
-		color: var(--muted-foreground);
-	}
-
-	.scope-picker[data-scope='profile'] .scope-hint {
-		color: color-mix(in oklab, var(--warning) 80%, var(--foreground));
-	}
-
-	/* "Always allow" keeps the primary look but gains a warning edge. */
-	.allow-btn.always {
-		box-shadow: var(--shadow-s), 0 0 0 1px color-mix(in oklch, var(--warning) 60%, transparent);
-	}
-
-	.relayed-note {
-		margin: 0;
-		padding: 0.625rem 0.75rem;
-		border-radius: var(--radius, 0.75rem);
-		border: 1px solid var(--border);
-		background: var(--card);
-		font-size: 0.75rem;
-		line-height: 1.5;
-		color: var(--muted-foreground);
-	}
-
-	.relayed-note strong {
-		color: var(--foreground);
-		font-weight: 600;
-	}
+	.scope-option:hover, .scope-option:has(input:checked) { color: var(--foreground); }
+	.scope-option:has(input:checked) { font-weight: 550; }
+	.scope-option:has(input:checked) span::after { transform: none; }
+	.scope-option[data-option='profile']:has(input:checked) { color: color-mix(in oklab, var(--warning) 80%, var(--foreground)); }
+	.scope-option:has(input:focus-visible) span { outline: 2px solid var(--ring); outline-offset: 4px; border-radius: 2px; }
+	.scope-hint { margin: 0 0 4px; max-width: 46ch; font-size: 0.8125rem; line-height: 1.45; color: var(--muted-foreground); }
 
 	.answer-error {
-		margin: 0 0 0.625rem;
-		padding: 0.5rem 0.75rem;
-		border-radius: var(--radius, 0.75rem);
-		border: 1px solid color-mix(in oklab, var(--destructive) 40%, var(--border));
-		background: color-mix(in oklab, var(--destructive) 8%, var(--card));
-		color: var(--foreground);
-		font-size: 0.75rem;
+		margin: 12px 20px 0;
+		padding-left: 10px;
+		border-left: 3px solid var(--destructive);
+		font-size: 0.8125rem;
 		line-height: 1.45;
+		color: var(--foreground);
 	}
 
-	/* Action Buttons */
-	.deny-btn {
-		flex: 1 1 0%;
-		padding: 0.625rem 1rem;
-		font-size: 0.875rem;
-		font-weight: 500;
-		border-radius: var(--radius, 0.75rem);
-		background: var(--secondary);
-		color: var(--secondary-foreground);
-		border: 1px solid var(--border);
-		transition: all 0.15s ease;
-	}
-
-	.deny-btn:hover {
-		background: color-mix(in oklch, var(--secondary) 80%, var(--foreground));
-		border-color: color-mix(in oklch, var(--border) 80%, var(--foreground));
-	}
-
-	.deny-btn:active {
-		transform: scale(0.98);
-	}
-
-	.deny-btn:focus-visible {
-		outline: 2px solid var(--ring);
-		outline-offset: 2px;
-	}
-
-	.allow-btn {
-		flex: 1 1 0%;
-		padding: 0.625rem 1.25rem;
-		font-size: 0.875rem;
-		font-weight: 500;
-		border-radius: var(--radius, 0.75rem);
-		background: var(--action);
-		color: var(--action-foreground);
-		border: 1px solid transparent;
-		box-shadow: var(--shadow-s);
-		transition: all 0.15s ease;
-	}
-
-	.allow-btn:hover {
-		background: var(--action-hover);
-	}
-
-	.allow-btn:active {
-		transform: scale(0.98);
-	}
-
-	.allow-btn:focus-visible {
-		outline: 2px solid var(--ring);
-		outline-offset: 2px;
-	}
-
-	/* Ensure both action buttons clear the 44px mobile tap target. */
-	.deny-btn,
-	.allow-btn {
+	.deny-btn, .allow-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
 		min-height: 44px;
+		padding: 0 14px;
+		border: 0;
+		border-radius: calc(var(--radius-composer) * 0.7);
+		font-size: 0.9375rem;
+		font-weight: 600;
+		white-space: nowrap;
+		cursor: pointer;
+		transition: background-color 150ms ease, transform var(--dur-quick) var(--spring-quick);
 	}
-
+	.deny-btn { background: transparent; color: var(--foreground); }
+	.deny-btn:hover { background: var(--hover-overlay); }
+	.allow-btn { background: var(--action); color: var(--action-foreground); }
+	.allow-btn:hover { background: var(--action-hover); }
+	.deny-btn:active, .allow-btn:active { transform: scale(0.97); }
+	.deny-btn:focus-visible, .allow-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+	/* "Always allow" gains a warning edge. */
+	.allow-btn.always { box-shadow: 0 0 0 2px color-mix(in oklch, var(--warning) 60%, transparent); }
+	kbd { font: inherit; font-size: 0.75rem; font-weight: 500; opacity: 0.72; }
 	/* Answered, waiting for the next request. */
-	.deny-btn:disabled,
-	.allow-btn:disabled {
-		opacity: 0.6;
-		cursor: default;
-	}
+	.deny-btn:disabled, .allow-btn:disabled { opacity: 0.6; cursor: default; }
 
 	/* Slice D: SDK enrichment subhead + details disclosure */
 	.enrichment-description {
@@ -962,11 +701,11 @@
 		overflow: auto;
 		padding: 0.625rem 0.75rem;
 		border-radius: var(--radius, 0.75rem);
-		border: 1px solid var(--border);
-		background: color-mix(in oklch, var(--muted) 35%, var(--card));
+		border: 0;
+		background: color-mix(in oklch, var(--muted) 45%, var(--card));
 		color: var(--foreground);
 		font-family: var(--font-mono);
-		font-size: 0.75rem;
+		font-size: 0.8125rem;
 		line-height: 1.5;
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
@@ -1032,7 +771,7 @@
 		display: flex;
 		align-items: flex-start;
 		gap: 0.75rem;
-		padding: 0.875rem 1rem 0.75rem;
+		padding: 0.875rem 1.25rem 0.75rem;
 		border-bottom: 1px solid color-mix(in oklab, var(--warning) 25%, var(--border));
 		background: linear-gradient(
 			180deg,
@@ -1144,36 +883,21 @@
 		color: var(--muted-foreground);
 	}
 
-	.guardrail-aside,
-	.guardrail-hint {
+	.guardrail-aside {
 		margin: 0;
 		font-size: 0.75rem;
 		line-height: 1.45;
 		color: var(--muted-foreground);
 	}
 
-	@media (min-width: 640px) {
-		.deny-btn {
-			flex: 0 0 auto;
-		}
-	}
-
 	@media (prefers-reduced-motion: reduce) {
-		.scope-option {
-			transition: none;
-		}
+		.scope-option span::after, .deny-btn, .allow-btn { transition: none; }
+		.animate-expand { animation: none; }
 	}
 
-	/* Mobile optimizations */
+	/* A phone-width window: the words take the row, the buttons the next. */
 	@media (max-width: 639px) {
-		.scope-option {
-			font-size: 0.75rem;
-			padding: 0.375rem 0.25rem;
-		}
-
-		.permission-panel {
-			border-radius: 1.25rem 1.25rem 0 0;
-			border-bottom: none;
-		}
+		.ask-buttons { width: 100%; }
+		.ask-buttons > button { flex: 1; justify-content: center; }
 	}
 </style>
