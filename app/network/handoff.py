@@ -6,6 +6,7 @@ import contextvars
 import json
 import logging
 import time
+from functools import partial
 from pathlib import Path
 from time import monotonic
 import uuid
@@ -23,6 +24,7 @@ from app.network import control, crypto, engine
 logger = logging.getLogger(__name__)
 
 TTL = 1800  # Covers commit/push, fetch and context sync; abandoned reservations expire.
+RELEASE_RETRY_SECONDS = 10  # Long enough for a database restart.
 # Explicit columns only: no credentials, arbitrary tables, paths or executable jobs.
 TABLES = {
     "session_messages": ("role", "content", "tool_name", "tool_input", "metadata", "jsonl_uuid", "created_at"),
@@ -928,18 +930,57 @@ def _hold_checkout(session, project, path, branch, holder, held):
 
 
 def _release(held):
-    runs.release_runs(held.values())
+    """Give back every run in ``held``; never raises for a database failure.
+
+    One transaction. If it fails, none of them may be released, so each run is
+    ended on its own, by its exact id and fence: a run that took its place is
+    never touched, and one that was released after all stays released.
+    """
+    claimed = list(held.values())
     held.clear()
+    try:
+        runs.release_runs(claimed)
+    except Exception:
+        logger.warning("Releasing the holds of a hand-off together failed; releasing them one by one",
+                       exc_info=True)
+        _retry_releases([partial(runs.release_run, run["id"], run["fence_token"]) for run in claimed])
 
 
 def _release_unconfirmed(holder):
-    try:
+    def release():
         with get_db() as conn:
             cur = conn.cursor()
             lock_handoff_holds(cur, [holder.removeprefix(HOLD)])
             _release_holds(cur, holder)
-    except Exception:  # Unreachable database: the holds end with their lease.
-        logger.warning("Could not release the unconfirmed holds of a hand-off", exc_info=True)
+
+    _retry_releases([release])
+
+
+def _retry_releases(releases):
+    """Run each release in a transaction of its own; repeat the failed ones for a while.
+
+    After a database restart every idle pooled connection fails once, so one
+    more attempt is not enough. What is left at the end expires with its lease.
+    """
+    deadline = time.monotonic() + RELEASE_RETRY_SECONDS
+    while True:
+        failed = []
+        for release in releases:
+            if failed and time.monotonic() >= deadline:
+                failed.append(release)
+                continue
+            try:
+                release()
+            except Exception:
+                logger.debug("A hand-off hold was not released yet", exc_info=True)
+                failed.append(release)
+        if not failed:
+            return
+        if time.monotonic() >= deadline:
+            logger.warning("Could not release %d hold(s) of a hand-off; they end with their lease", len(failed))
+            return
+        releases = failed
+        time.sleep(0.2)
 
 
 def _release_holds(cursor, holder):
@@ -1143,8 +1184,8 @@ def _begin(sid, target, remote, note, wake_barrier, timing, plain: bool = False)
         return reply
     except BaseException:
         timing.waiting("release_failed_export")
-        _release(held)
-        runs.release_run(run["id"], run["fence_token"])
+        # The moving chat's own lease first, should the database fail here too.
+        _release({sid: run, **held})
         raise
 
 

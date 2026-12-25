@@ -4,10 +4,12 @@ A move holds every other chat that uses its folder. These races are settled by
 PostgreSQL's row locks and unique index, which the SQLite shim cannot show.
 """
 from concurrent.futures import ThreadPoolExecutor
+import os
 import threading
 import time
 from uuid import uuid4
 
+import psycopg2
 from psycopg2.extras import RealDictCursor
 import pytest
 
@@ -276,3 +278,71 @@ def test_a_lost_commit_answer_does_not_leave_chats_blocked(folder, monkeypatch):
     with pytest.raises(ConnectionError):
         hold(folder, held)
     assert held == {} and owners(folder) == {}
+
+
+def drop_connections(pid=None):
+    """End one server process, or all of the pool's as a restart does, and wait until they are gone."""
+    admin = psycopg2.connect(os.environ["TEST_POSTGRES_DSN"])
+    try:
+        with admin.cursor() as cur:
+            cur.execute("SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE pid <> pg_backend_pid() "
+                        "AND datname = current_database() AND (%s::int IS NULL OR pid = %s)", (pid, pid))
+            gone = cur.fetchall()
+        assert gone and all(row[0] for row in gone)
+    finally:
+        admin.close()
+
+
+def test_a_connection_lost_between_two_releases_blocks_no_chat(folder, monkeypatch):
+    held, calls, release = {}, [], runs._release
+    hold(folder, held)
+    first, middle, last = folder["others"]
+    with base.get_db() as conn:  # The last hold lapsed, and a turn took its place.
+        conn.cursor().execute("UPDATE runs SET lease_expires_at = NOW() - INTERVAL '1 second' WHERE id = %s",
+                              (held[last]["id"],))
+    turn = runs.claim_run(last, "worker", 60)
+
+    def dropped_after_the_first(cursor, run_id, fence_token):
+        calls.append(run_id)
+        if len(calls) == 2:
+            drop_connections(cursor.connection.get_backend_pid())
+        return release(cursor, run_id, fence_token)
+
+    monkeypatch.setattr(runs, "_release", dropped_after_the_first)
+    ids = [held[sid]["id"] for sid in folder["others"]]
+    handoff._release(held)
+    assert held == {} and owners(folder) == {last: "worker"}
+    assert runs.get_active_run(last)["id"] == turn["id"]
+    assert calls[:2] == ids[:2] and calls[2:] == ids  # Together, then each on its own.
+
+
+def test_a_database_restart_blocks_no_chat(folder):
+    """Every idle pooled connection is dead, and each fails one release first."""
+    held = {}
+    hold(folder, held)
+    idle = min(4, base.pool_stats()["max"])
+    assert idle > 2, "too few connections to need more than one retry"
+    meet = threading.Barrier(idle)
+
+    def use_a_connection(_index):
+        with base.get_db() as conn:
+            conn.cursor().execute("SELECT 1")
+            meet.wait(10)
+
+    with ThreadPoolExecutor(idle) as pool:
+        list(pool.map(use_a_connection, range(idle)))
+    assert base.pool_stats()["idle"] >= idle
+    drop_connections()
+    handoff._release(held)
+    assert owners(folder) == {}
+
+
+def test_holds_that_cannot_be_released_do_not_replace_the_outcome_of_the_move(folder, monkeypatch, caplog):
+    held = {}
+    hold(folder, held)
+    monkeypatch.setattr(handoff, "RELEASE_RETRY_SECONDS", 0.3)
+    with monkeypatch.context() as broken:
+        broken.setattr(runs, "_release", lambda *_args: 1 / 0)
+        handoff._release(held)
+    assert "Could not release 3 hold(s)" in caplog.text
+    assert set(owners(folder)) == set(folder["others"])
