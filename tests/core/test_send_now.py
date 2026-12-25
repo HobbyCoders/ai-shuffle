@@ -5,6 +5,7 @@ cannot be done, the turn is interrupted and the queue runs the message, as every
 client before this did. Nothing here may lose a message or cut a later turn.
 """
 import asyncio
+import contextlib
 import json
 import time
 from types import SimpleNamespace
@@ -226,16 +227,17 @@ class _EngineAtStop(_CuttingAdapter):
         super().__init__()
         self.handed_over, self.then, self.asked = handed_over, then, []
 
-    def close_dispatch(self):
-        self.asked.append("start nothing more")
+    async def interrupt(self):
+        self.asked.append("stop")
 
     async def cancel_steer(self, id):
         raise AssertionError("a Stop outranks Send now: it recalls")
 
     async def recall_steer(self, id):
         self.asked.append("give it back")
-        if self.then is not None:
-            self.receipt = asyncio.create_task(self.then())
+        if self.then is not None:  # once: the chat and the runtime both settle
+            then, self.then = self.then, None
+            self.receipt = asyncio.create_task(then())
         return not self.handed_over
 
 
@@ -260,10 +262,32 @@ def _log_receipt(sid, steer_id, *, ts=None):
                 "steers": [{"id": steer_id, "text": "do B"}]})))
 
 
-async def _stop_right_after_send_now(sid, monkeypatch, *, now=True, handed_over, receipt):
+@contextlib.asynccontextmanager
+async def _stop_pressed(sid, runtime, adapter, *, signal=None):
+    """The chat's Stop as it runs: the row flips, then the runtime drives the
+    Interrupt while the messages that waited are settled."""
     from app.core.query_session_lifecycle import enter_user_stop
+
+    async def interrupt_session(_sid):
+        await adapter.interrupt()
+        return True
+
+    turns_db.interrupt_turn(sid, "stop", stop_background=True, source="user_stop")
+    with patch("app.core.query_session_lifecycle.interrupt_session", new=signal or interrupt_session):
+        driving = asyncio.create_task(runtime.interrupt("stop"))
+        settling = asyncio.create_task(enter_user_stop(sid))
+        try:
+            yield settling
+        finally:
+            for task in (driving, settling):
+                task.cancel()
+            await asyncio.gather(driving, settling, return_exceptions=True)
+
+
+async def _stop_right_after_send_now(sid, monkeypatch, *, now=True, handed_over, receipt):
     from app.core.turn_recorder import TurnRecorder
 
+    monkeypatch.setattr(session_runtime, "INTERRUPT_STEP_WAIT_SECONDS", 30)  # ends with the step
     monkeypatch.setattr(session_runtime, "_STEER_RECEIPT_WAIT_SECONDS", 0.3)
     live, runtime, [row] = _setup(sid, "do B")
     recorder = runtime._recorder = TurnRecorder(sid, None, live["id"], None, "test")
@@ -295,10 +319,10 @@ async def _stop_right_after_send_now(sid, monkeypatch, *, now=True, handed_over,
         await runtime.steer_pending()
         if now:
             assert await session_runtime.try_send_now(sid, row["id"], live["id"]) is True
-        turns_db.interrupt_turn(sid, "stop", stop_background=True, source="user_stop")
-        await enter_user_stop(sid)
+        async with _stop_pressed(sid, runtime, engine) as settling:
+            await asyncio.wait_for(settling, 10)
     # The waiting message holds the next step back; without it one could start.
-    assert engine.asked[:2] == ["start nothing more", "give it back"]
+    assert engine.asked[:2] == ["stop", "give it back"]
     return live, runtime, turns_db.get_turn(row["id"])
 
 
@@ -319,6 +343,270 @@ async def test_a_stop_gives_the_message_one_outcome(
     assert _shown(sid) == [("do B", not sent)]
     # Nothing hands it to the engine again while the turn is ending.
     assert await runtime.steer_pending() == 0
+
+
+class _TwoCalls:
+    """A real native turn: its one reply calls ``a``, which runs, and ``b``."""
+
+    def __init__(self):
+        from fluid.engine.native import NativeLoop
+        from fluid.permissions.engine import PermissionEngine
+        from fluid.store.base import MemoryStore
+        from fluid.tools.registry import ToolOutcome, ToolRegistry, ToolSpec
+
+        self.ran, self.running, self.finish = [], asyncio.Event(), asyncio.Event()
+
+        def work(name):
+            async def run(_input, _ctx):
+                self.ran.append(name)
+                if name == "a":
+                    self.running.set()
+                    await self.finish.wait()
+                return ToolOutcome(text=f"{name} finished")
+            return run
+
+        registry = ToolRegistry()
+        for name in "ab":
+            registry.register_builtin(
+                ToolSpec(name=name, description="work", input_schema={"type": "object"}), work(name))
+        self.loop = NativeLoop(provider=self, store=MemoryStore(), model="m", registry=registry,
+                               permissions=PermissionEngine("never_ask"))
+        self.adapter = _harness(self.loop)
+
+    from fluid.providers.base import ProviderCaps
+
+    name, caps, asked = "anthropic", ProviderCaps(), 0
+
+    async def stream(self, _request):
+        from fluid.providers.base import StreamChunk
+
+        self.asked += 1
+        blocks = [{"block_type": "tool_use", "tool_name": n, "tool_use_id": n} for n in "ab"]
+        if self.asked > 1:
+            blocks = [{"block_type": "text"}]
+        yield StreamChunk("message_start", {"usage": {"input_tokens": 5}})
+        for index, block in enumerate(blocks):
+            yield StreamChunk("block_start", {"index": index, **block})
+            if self.asked == 1:
+                yield StreamChunk("tool_args_delta", {"index": index, "partial_json": "{}"})
+            else:
+                yield StreamChunk("text_delta", {"index": index, "text": "ok"})
+            yield StreamChunk("block_stop", {"index": index})
+        yield StreamChunk("usage", {"usage": {"output_tokens": 2},
+                                    "stop_reason": "tool_use" if self.asked == 1 else "end_turn"})
+        yield StreamChunk("message_stop", {})
+
+    async def started(self):
+        from fluid.events.ops import UserTurn
+
+        await self.loop.submit(UserTurn(content="go"))
+        await asyncio.wait_for(self.running.wait(), 5)
+
+    async def a_finishes(self):
+        self.finish.set()
+        await asyncio.sleep(0.2)
+
+    async def over(self):
+        await asyncio.wait_for(self.loop.wait_turn(), 5)
+        await self.loop.aclose()
+
+
+class _TwoCliCalls:
+    """The same turn in the claude CLI, which asks before it starts each call."""
+
+    def __init__(self):
+        from fluid.engine.delegated import DelegatedLoop
+        from fluid.store.base import MemoryStore
+
+        self.ran = ["a"]
+        self.loop = loop = DelegatedLoop(store=MemoryStore(), model="m", claude_cmd=["claude"])
+        loop._proc, loop._active_turn_id = SimpleNamespace(returncode=None, pid=0), "turn_1"
+        loop._peer_admission_open = True
+        loop._main_tools_open, loop._running_calls = {"a"}, {"a"}
+        loop._write_frame, loop._send_interrupt = self._answer, AsyncMock()
+        self.adapter = _harness(loop)
+        self.adapter.steer = self._steer
+
+    async def _steer(self, text, *, id=None, **_kwargs):
+        from fluid.events.ops import Steer
+
+        self.loop._pending_peers.append(Steer(text=text, id=id))
+
+    async def _answer(self, frame):
+        said = (frame.get("response") or {}).get("response") or {}
+        if (said.get("hookSpecificOutput") or {}).get("permissionDecision") != "deny":
+            self.ran.append("b")
+
+    async def started(self):
+        await self.loop._ensure_session()
+
+    async def a_finishes(self):
+        from fluid.engine.delegated import _HOOK_CALLBACK_PREFIX
+        from fluid.engine.delegated_proto import HookCallbackRequest
+
+        await self.loop._answer_hook_request(HookCallbackRequest(
+            cli_request_id="r", callback_id=f"{_HOOK_CALLBACK_PREFIX}PreToolUse", tool_use_id="b",
+            input={"tool_name": "Bash", "tool_use_id": "b"},
+        ), mapper=SimpleNamespace(turn_id="turn_1", main_tool_message={}, main_tool_use_ids={"a", "b"}))
+
+    async def over(self):
+        self.loop._proc = None
+        await self.loop.aclose()
+
+
+@pytest.mark.parametrize("now", [False, True], ids=["default", "send now"])
+@pytest.mark.parametrize("lane", [_TwoCalls, _TwoCliCalls], ids=["native", "claude"])
+async def test_a_stop_leaves_the_message_to_hold_the_next_call_back(mock_db, monkeypatch, lane, now):
+    """The Interrupt follows the Stop's own bookkeeping. A call that ends in
+    between must not let the next one start, as it would once the message that
+    holds it back is taken away."""
+    from app.core.turn_recorder import TurnRecorder
+
+    sid = f"stop-holds-{lane.__name__}-{now}"
+    live, runtime, [row] = _setup(sid, "do B")
+    runtime._recorder = TurnRecorder(sid, None, live["id"], None, "test")
+    recorded = asyncio.Event()
+    monkeypatch.setattr(session_runtime, "INTERRUPT_STEP_WAIT_SECONDS", 30)
+    monkeypatch.setattr(session_runtime, "record_interrupting", lambda *_: recorded.wait())
+    turn = lane()
+    with _pooled(turn.adapter):
+        await turn.started()
+        assert await runtime.steer_pending() == 1
+        if now:
+            await session_runtime.try_send_now(sid, row["id"], live["id"])
+        async with _stop_pressed(sid, runtime, turn.adapter) as settling:
+            await asyncio.sleep(0.2)
+            await turn.a_finishes()
+            assert turn.ran == ["a"] and not turn.loop._interrupted.is_set()
+            assert not settling.done()  # nothing is called unsent yet
+            delivered = await _receipts_of(turn.loop)
+            if delivered:  # the app's store is this log
+                _log_receipt(sid, row["id"])
+            recorded.set()
+            await asyncio.wait_for(settling, 10)
+            assert turn.ran == ["a"] and turn.loop._interrupted.is_set()
+        await turn.over()
+    row = turns_db.get_turn(row["id"])
+    assert len(delivered) == len(await _receipts_of(turn.loop))  # none after the Interrupt
+    assert (row["state"], [unsent for _text, unsent in _shown(sid)]) == (
+        ("completed", [False]) if delivered else ("aborted", [True]))
+
+
+async def _receipts_of(loop):
+    from fluid.events.model import SteerDelivered
+
+    return [e for e in await loop.store.events_since(loop.session_id, 0)
+            if isinstance(e, SteerDelivered)]
+
+
+# ─── the settlement's wait for the Interrupt always ends ─────────────────────
+
+
+async def _settles(sid, runtime, engine, by, *, first=("give it back",)):
+    """``by`` is all that happens after the Stop flipped the row."""
+    from app.core.query_session_lifecycle import enter_user_stop
+
+    with _pooled(engine):
+        assert await runtime.steer_pending() == 1
+        turns_db.interrupt_turn(sid, "stop", stop_background=True, source="user_stop")
+        settling = asyncio.create_task(enter_user_stop(sid))
+        await asyncio.sleep(0.2)
+        assert engine.asked == [] and not settling.done()
+        await by()
+        await asyncio.wait_for(settling, 5)
+    assert tuple(engine.asked[:len(first)]) == first
+
+
+async def test_the_wait_ends_with_an_interrupt_that_fails(mock_db):
+    sid = "wait-raises"
+    _live, runtime, [row] = _setup(sid, "do B")
+    engine = _EngineAtStop(handed_over=False)
+    with _pooled(engine):
+        await runtime.steer_pending()
+        async with _stop_pressed(sid, runtime, engine, signal=AsyncMock(side_effect=OSError)) as settling:
+            await asyncio.wait_for(settling, 5)
+    assert engine.asked == ["give it back"]
+    assert turns_db.get_turn(row["id"])["state"] == "aborted"
+
+
+async def test_the_wait_ends_when_a_newer_turn_took_over(mock_db):
+    """The interrupt then gives up without a signal: the newer turn is not its own."""
+    sid = "wait-replaced"
+    live, runtime, [row] = _setup(sid, "do B")
+
+    async def replaced():
+        session_runtime._live_runtimes[sid] = session_runtime.SessionRuntime(live)
+        with patch("app.core.query_session_lifecycle.interrupt_session") as signal:
+            assert await runtime.interrupt("stop") == "interrupting"
+        signal.assert_not_called()
+
+    await _settles(sid, runtime, _EngineAtStop(handed_over=False), replaced)
+    assert turns_db.get_turn(row["id"])["state"] == "aborted"
+
+
+async def test_the_wait_ends_with_the_turn(mock_db):
+    """It ended or parked on its own as Stop landed: the engine holds nothing."""
+    sid = "wait-ended"
+    live, runtime, [row] = _setup(sid, "do B")
+
+    async def ended():
+        await runtime._finalize_owned(sid, live["id"])
+
+    await _settles(sid, runtime, _EngineAtStop(handed_over=False), ended, first=())
+    assert turns_db.get_turn(row["id"])["state"] == "aborted"
+
+
+async def test_the_wait_ends_when_nobody_drives_the_interrupt(mock_db, monkeypatch):
+    """A worker that is shutting down, say."""
+    monkeypatch.setattr(session_runtime, "ESCALATION_TIMEOUT_SECONDS", 0.5)
+    sid = "wait-nobody"
+    _live, runtime, [row] = _setup(sid, "do B")
+    await _settles(sid, runtime, _EngineAtStop(handed_over=False), lambda: asyncio.sleep(0))
+    assert turns_db.get_turn(row["id"])["state"] == "aborted"
+
+
+async def test_a_turn_the_stop_does_not_interrupt_is_not_waited_for(mock_db):
+    """An older Stop, whose cleanup is still running when the next turn does."""
+    from app.core.session_runtime import settle_steers_for_stop
+
+    sid = "wait-older"
+    live, runtime, [row] = _setup(sid, "do B")
+    engine = _EngineAtStop(handed_over=False)
+    with _pooled(engine):
+        await runtime.steer_pending()
+        await asyncio.wait_for(settle_steers_for_stop(sid, [row["id"]]), 1)
+    assert engine.asked == ["give it back"]
+    assert turns_db.get_turn(live["id"])["state"] == "running"
+
+
+async def test_a_worker_that_quits_does_not_wait_for_its_own_interrupt(mock_db):
+    """There the queue is cleared first and the turn interrupted after it."""
+    from app.core.desktop_lifecycle import stop_session_work
+
+    sid = "wait-quit"
+    _live, runtime, [row] = _setup(sid, "do B")
+    engine = _EngineAtStop(handed_over=False)
+    with _pooled(engine), patch.object(runtime, "interrupt", new=AsyncMock()) as interrupt:
+        await runtime.steer_pending()
+        await asyncio.wait_for(stop_session_work(sid, shutdown=True), 5)
+    interrupt.assert_awaited_once()
+    assert turns_db.get_turn(row["id"])["state"] == "aborted"
+
+
+async def test_an_antigravity_turn_settles_after_its_interrupt(mock_db):
+    """That engine takes nothing back: its receipts alone say what it read."""
+    sid = "wait-agy"
+    _live, runtime, [row] = _setup(sid, "do B")
+    engine = MagicMock(spec=["submit"])
+    engine.submit = AsyncMock()
+    with _pooled(_harness(engine)), patch.object(session_runtime, "_STEER_RECEIPT_WAIT_SECONDS", 0.1):
+        await runtime.steer_pending()
+        async with _stop_pressed(sid, runtime, _harness(engine)) as settling:
+            await asyncio.wait_for(settling, 5)
+    from fluid.events.ops import Interrupt, Steer
+
+    assert [type(call.args[0]) for call in engine.submit.await_args_list] == [Steer, Interrupt]
+    assert turns_db.get_turn(row["id"])["state"] == "aborted"
 
 
 async def test_a_turn_that_breaks_off_settles_the_receipts_it_never_read(mock_db):

@@ -3632,14 +3632,6 @@ class HarnessAdapter:
             provenance=provenance,
         ))
 
-    def close_dispatch(self) -> None:
-        """A Stop was pressed: the running turn starts nothing more from this
-        moment. The interrupt that ends it follows once the Stop is recorded.
-        An engine that cannot do it (Antigravity) is only interrupted."""
-        close = getattr(self._engine, "close_dispatch", None)
-        if close is not None:
-            close()
-
     async def cancel_steer(self, id: str) -> bool:
         """Ask fluid to drop the pending ``Steer`` submitted under ``id``.
 

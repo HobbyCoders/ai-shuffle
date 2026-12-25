@@ -94,7 +94,7 @@ from fluid.context.compaction import (
     flat_text, merge_told, render_told, still_missing, told_on_path,
 )
 from fluid.context.recall import HistoryRecall
-from fluid.context.steering import STEER_CUT_TEXT, STEER_SKIP_TEXT, STOPPED_CALL_TEXT
+from fluid.context.steering import STEER_CUT_TEXT, STEER_SKIP_TEXT
 from fluid.engine.compact_restore import (
     SEPARATOR, RestorationQueue, RestorationSection, as_sections, utf16_len,
 )
@@ -113,7 +113,7 @@ from fluid.engine.delegated_proto import (
     parse_hook_callback,
 )
 from fluid.engine.recorder import Outcome, SessionRecorder
-from fluid.engine.step_cut import StepCut, live_cut, stop_comes_first
+from fluid.engine.step_cut import StepCut, live_cut
 from fluid.events.bus import EventBus
 from fluid.events.model import (
     AttemptDiscarded,
@@ -1500,7 +1500,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         # Host hook: move the sync subagents this loop waits on to the
         # background instead of losing them to a cut. True when any was asked.
         self.detach_tasks: Callable[[], bool] | None = None
-        # Main-thread calls a cut or a Stop made the CLI give up on. The app's own tools
+        # Main-thread calls a cut made the CLI give up on. The app's own tools
         # run here, not in the CLI, so such a call can still be on its way: the
         # host asks call_dropped before it asks a person about one or runs it,
         # and is told of new ones to take down what it is asking already.
@@ -1651,7 +1651,6 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         self._proc_job: int | None = None
         self._req_counter = 0
         self._interrupted = asyncio.Event()
-        self.stop_pressed = False  # see close_dispatch
         # Set (and replaced by a fresh one) on every Interrupt: a wait that
         # captured it wakes on a Stop that lands during the wait, never on one
         # left over from an earlier turn (``_interrupted`` stays set until the
@@ -1794,20 +1793,6 @@ class DelegatedLoop(BackgroundLifecycleMixin):
     async def wait_turn(self) -> None:
         await self._wait_background_turns()
 
-    def close_dispatch(self) -> None:
-        """A Stop was pressed: from here on every call the CLI asks about is
-        denied, and no message is handed over. What runs goes on until the
-        Interrupt that follows."""
-        self.stop_pressed = True
-        self._peer_admission_open = False
-        self._dropped_calls |= self._main_tools_open
-
-    def _stops_call(self, tool_use_id: str | None, mapper: StreamJsonMapper | None) -> bool:
-        """Whether a Stop keeps this call of the running turn from starting."""
-        return mapper is not None and (
-            self.stop_pressed
-            or (self._interrupted.is_set() and tool_use_id in mapper.main_tool_use_ids))
-
     async def cancel_steer(self, steer_id: str) -> bool:
         """True when the message is still waiting for its tool boundary.
 
@@ -1928,7 +1913,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                 logger.warning("could not withdraw what a cut call asked", exc_info=True)
 
     def call_dropped(self, tool_use_id: str) -> bool:
-        """Whether "Send now" or a Stop ended this call for the CLI."""
+        """Whether "Send now" made the CLI give up on this call."""
         return tool_use_id in self._dropped_calls
 
     async def _cut_after(self, cut: StepCut, delay: float) -> None:
@@ -2004,9 +1989,9 @@ class DelegatedLoop(BackgroundLifecycleMixin):
 
         async def write() -> Exception | None:
             nonlocal taken
-            if node is not None and (self.stop_pressed or self._interrupted.is_set()):
+            if node is not None and self._interrupted.is_set():
                 self._forget_boundary(carried)  # a Stop: the turn does not go on
-                return RuntimeError("the turn is being stopped")
+                return RuntimeError("the turn was interrupted")
             try:
                 await self._write_frame(frame)
                 taken = True
@@ -2049,7 +2034,6 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             if self._turn_task and not self._turn_task.done():
                 raise RuntimeError("a turn is already running; Interrupt it first")
             self._interrupted.clear()
-            self.stop_pressed = False
             self._stdin_lane_closed = False
             if self._stop_carryover_until is not None:
                 # The Stop that cut this turn's switch short is this turn's.
@@ -4385,7 +4369,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         if frame.get("type") == "assistant":
             opened = {str(b["id"]) for b in blocks if b.get("type") == "tool_use" and b.get("id")}
             self._main_tools_open |= opened
-            if self._cut_sent or self.stop_pressed:
+            if self._cut_sent:
                 self._dropped_calls |= opened  # printed before the interrupt reached it
         elif frame.get("type") == "user":
             ended = {str(b.get("tool_use_id")) for b in blocks if b.get("type") == "tool_result"}
@@ -5121,8 +5105,6 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             frame = self._replay_filter.fresh_results(frame)
             cut_steers: list[AgentMessage | Steer] = []
             if frame.get("type") == "result":
-                if self._cut_sent:
-                    await stop_comes_first(self)
                 if (
                     self._cut_sent and not self._interrupted.is_set()
                     and self._hook_stop_reason is None and mapper.refusal is None
@@ -5315,9 +5297,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             if mapped.permission is not None:
                 if auto_allow and not steer_skip:
                     await self._write_control_response(
-                        mapped.permission.cli_request_id,
-                        not self._stops_call(mapped.permission.tool_use_id, mapper),
-                        mapped.permission.input, message=STOPPED_CALL_TEXT,
+                        mapped.permission.cli_request_id, True, mapped.permission.input,
                     )
                 else:
                     await self._handle_permission(mapped.permission, mapper=mapper)
@@ -5339,7 +5319,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                 self._pending_usage_snapshots.clear()
                 self._snapshot_call_index.clear()
                 if cut_steers:
-                    if not await stop_comes_first(self):
+                    if not self._interrupted.is_set():
                         self._proc_results += 1
                         node = await self._continue_after_cut(
                             sid, turn_id, mapper, cut_end, cut_steers, parent,
@@ -5347,7 +5327,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                         if node is not None:
                             parent = node
                             continue
-                        if not await stop_comes_first(self):
+                        if not self._interrupted.is_set():
                             return _STREAM_CLOSED
                         self._proc_results -= 1  # counted below, as any turn's end
                     if cut_end is not None:
@@ -5650,8 +5630,6 @@ class DelegatedLoop(BackgroundLifecycleMixin):
             self._remember_allow(bridge.tool_name, input)
             suggestions = bridge.suggestions
         message = resp.message
-        if allow and self._stops_call(bridge.tool_use_id, mapper):
-            allow, message = False, STOPPED_CALL_TEXT  # allowed as Stop was pressed
         carried: list[AgentMessage | Steer] = []
         if not allow:
             self._running_calls.discard(str(bridge.tool_use_id))
@@ -5999,11 +5977,6 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                     skipped = decided is None or (
                         self._skips_for_steer(call, main) and not _denies(decided))
                     output = decided or {}
-                if not skipped and not _denies(output) and self._stops_call(call, mapper):
-                    output = {"hookSpecificOutput": {
-                        "hookEventName": "PreToolUse", "permissionDecision": "deny",
-                        "permissionDecisionReason": STOPPED_CALL_TEXT,
-                    }}
                 if skipped:
                     output = {"hookSpecificOutput": {
                         "hookEventName": "PreToolUse", "permissionDecision": "deny",

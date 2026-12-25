@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from fluid.context.steering import STEER_SKIP_TEXT, STOPPED_CALL_TEXT
+from fluid.context.steering import STEER_SKIP_TEXT
 from fluid.engine import delegated
 from fluid.engine.delegated import _CompactionTxn
 from fluid.engine.delegated_proto import PermissionBridge
@@ -335,47 +335,7 @@ async def test_a_turn_that_ends_during_the_wait_cuts_nothing_later(monkeypatch) 
     assert loop.interrupts == 0 and loop.step_cut.ended
 
 
-# ─── a Stop closes the turn before it takes the message back ─────────────────
-
-
-@pytest.mark.parametrize("send_now", [False, True], ids=["default", "send now"])
-@pytest.mark.parametrize("policy", [None, "allow"])
-async def test_after_a_stop_every_call_the_cli_asks_about_is_denied(send_now, policy) -> None:
-    """Between the press and the interrupt the CLI may ask to start the next
-    call of the batch, with nothing left waiting that would hold it back."""
-    loop, mapper = await _loop(STEER)
-    if policy:
-        async def approved(_input, _call):
-            return {"hookSpecificOutput": {
-                "hookEventName": "PreToolUse", "permissionDecision": "allow"}}
-        loop._cli_pre_tool_use = approved
-    if send_now:
-        assert await loop.send_steer_now("q1")
-    loop._main_tools_open.add("toolu_main")
-    loop.close_dispatch()
-    assert await loop.recall_steer("q1")
-    loop.answers.clear()
-    await loop._answer_hook_request(_pre_tool_use("toolu_main"), mapper=mapper)
-    assert [_denial(a) for a in loop.answers] == [STOPPED_CALL_TEXT]
-    assert "toolu_main" not in loop._running_calls and _receipts(loop) == []
-    # The app's own tools ask here. A background agent outlives a Stop that
-    # keeps background work (a chat being settled), so its calls are not named.
-    assert loop.call_dropped("toolu_main") and not loop.call_dropped("toolu_sub")
-    loop._end_cut()
-
-
-async def test_a_yes_that_lands_after_the_stop_does_not_start_the_call() -> None:
-    loop, mapper = await _loop()
-    asked = asyncio.create_task(loop._handle_permission(PermissionBridge(
-        cli_request_id="r1", fluid_request_id="p1", tool_name="Bash", input={},
-        tool_use_id="toolu_main"), mapper=mapper))
-    async with asyncio.timeout(5):
-        while "p1" not in loop._pending_permissions:
-            await asyncio.sleep(0)
-    loop.close_dispatch()
-    await loop.submit(RespondPermission(request_id="p1", decision="allow"))
-    await asyncio.wait_for(asked, 5)
-    assert loop.answers[-1] == {"behavior": "deny", "message": STOPPED_CALL_TEXT}
+# ─── a Stop just after it ────────────────────────────────────────────────────
 
 
 def _cut_turn(*steps) -> list[dict]:

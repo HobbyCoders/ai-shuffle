@@ -34,6 +34,7 @@ All turn sources use this runtime through the turn manager and scheduler.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import json
 import logging
@@ -305,24 +306,19 @@ async def try_cancel_steer(session_id: str, turn_id: str, *, withdraw: bool = Fa
         return "not_submitted"
 
 
-async def settle_steers_for_stop(
-    session_id: str, turn_ids: List[str], input_cutoff: Optional[int] = None,
-) -> None:
+async def settle_steers_for_stop(session_id: str, turn_ids: List[str]) -> None:
     """Give each waiting message of a Stop one outcome before it leaves the queue.
 
     Only the engine knows whether the model was handed a message. One it was not
     is taken back here, so the Stop may call it "Not sent". One it was has a
     receipt in the engine's log, and is recorded and taken off the queue as
     delivered before this returns, so the Stop finds nothing to call unsent.
-    ``input_cutoff`` is the Stop's: a turn it reaches starts nothing more before
-    a message that held its next step back is taken away. Never raises.
+    Never raises.
     """
     runtime = _live_runtimes.get(session_id)
     if runtime is None:
         return
     try:
-        if input_cutoff is None or runtime.admission_order <= input_cutoff:
-            runtime.close_dispatch()
         await runtime.settle_steers_for_stop(turn_ids)
     except Exception:  # noqa: BLE001 - the Stop still clears the queue
         logger.warning("SessionRuntime: settling steers for a Stop failed for %s",
@@ -957,6 +953,11 @@ class SessionRuntime:
         # construction — a SessionRuntime instance executes exactly one turn
         # row, and the next turn gets a fresh instance with a fresh guard.
         self._interrupt_driving = False
+        # Set once the engine has this turn's Interrupt, or never will: the turn
+        # is over. A Stop then settles the messages that waited in it, and says
+        # through the second event that it waits for this one.
+        self._engine_stopped = asyncio.Event()
+        self._settling_steers = asyncio.Event()
         # Set once the driven interrupt has returned. A later Stop that finds
         # this runtime still executing (its pump never unwound) must end it,
         # not be swallowed by the idempotency guard above.
@@ -2503,15 +2504,18 @@ class SessionRuntime:
                 folded, self.session_id, self.turn_id,
             )
 
-    def close_dispatch(self) -> None:
-        """Keep this turn from starting anything more, ahead of its interrupt."""
-        close = getattr(self._live_adapter(), "close_dispatch", None)
-        if close is not None:
-            close()
-
     async def settle_steers_for_stop(self, turn_ids: List[str]) -> None:
-        """See the module-level :func:`settle_steers_for_stop`."""
+        """See the module-level :func:`settle_steers_for_stop`.
+
+        A waiting message holds the turn's next call back, so it stays with the
+        engine until the engine has the Interrupt, or the turn is over. A turn
+        this Stop does not interrupt goes on without it at once.
+        """
         submitted = [turn_id for turn_id in turn_ids if turn_id in self._steer_attempted]
+        if submitted and await self._turn_is_dying():
+            self._settling_steers.set()
+            with contextlib.suppress(TimeoutError):  # nobody drives the interrupt
+                await asyncio.wait_for(self._engine_stopped.wait(), ESCALATION_TIMEOUT_SECONDS)
         not_recalled = [
             turn_id for turn_id in turn_ids
             if await self.cancel_steer(turn_id, withdraw=True, stop=True) != "cancelled"
@@ -3428,6 +3432,7 @@ class SessionRuntime:
         # engine at turn end; its row is still ``queued`` and the settle-drain
         # below runs it as an ordinary turn.
         self._steering_closed = True
+        self._engine_stopped.set()
         self._steer_attempted.clear()
         self._steer_ids.clear()
         self._steer_prepared.clear()
@@ -3929,6 +3934,7 @@ class SessionRuntime:
             )
         finally:
             self._interrupt_finished = True
+            self._engine_stopped.set()
 
     async def _end_orphaned_pump(self, why: str, *, grace: float = 0.0) -> None:
         """Cancel this runtime's pump when its turn is already over.
@@ -3980,10 +3986,6 @@ class SessionRuntime:
         # With a newer turn already live, the older work still ends and its own
         # does not. One whose start this cannot place spares everything.
         successor = _live_runtimes.get(sid) if self._replaced_by_newer_runtime() else None
-        if mode == "stop" and successor is None:
-            # The interrupt itself follows the steps below, which record the Stop
-            # and end what it covers. No tool starts in the meantime.
-            self.close_dispatch()
         scope = capture_stop_scope(sid) if successor is None else capture_stop_scope(
             sid, before_turn=int(getattr(successor, "admission_order", 0) or
                                  (getattr(successor, "turn", None) or {}).get("insert_order") or 0),
@@ -4059,7 +4061,10 @@ class SessionRuntime:
                 })
             logger.info("SessionRuntime: background teardown for %s source=%s", sid, stop_source)
 
-        await self._run_interrupt_step(background_stop(), "background-task stop")
+        # Its settlement of waiting messages waits for the signal below in turn.
+        await self._run_interrupt_step(
+            background_stop(), "background-task stop", unless=self._settling_steers,
+        )
         if reading.done() and not reading.cancelled():
             row = reading.result() or {}
             recorded_source = (row.get("payload") or {}).get("interrupt_source")
@@ -4131,6 +4136,7 @@ class SessionRuntime:
             await interrupt_session(sid)
         except Exception:
             logger.warning("SessionRuntime: interrupt_session raised for %s", sid, exc_info=True)
+        self._engine_stopped.set()
 
         timeout = escalation_timeout if escalation_timeout is not None else ESCALATION_TIMEOUT_SECONDS
         loop = asyncio.get_event_loop()
@@ -4210,8 +4216,11 @@ class SessionRuntime:
         live = _live_runtimes.get(self.session_id)
         return live is not None and live is not self
 
-    async def _run_interrupt_step(self, step: Coroutine[Any, Any, Any], what: str) -> None:
-        """Start a step ahead of the provider signal; wait only briefly for it."""
+    async def _run_interrupt_step(
+        self, step: Coroutine[Any, Any, Any], what: str, *, unless: Optional[asyncio.Event] = None,
+    ) -> None:
+        """Start a step ahead of the provider signal; wait only briefly for it,
+        and no longer once ``unless`` says the step itself waits for the signal."""
         async def guarded() -> None:
             try:
                 await step
@@ -4219,7 +4228,10 @@ class SessionRuntime:
                 logger.warning("SessionRuntime: %s failed for %s", what, self.session_id,
                                exc_info=True)
 
-        await asyncio.wait({start_detached(guarded())}, timeout=INTERRUPT_STEP_WAIT_SECONDS)
+        held = asyncio.ensure_future((unless or asyncio.Event()).wait())
+        await asyncio.wait({start_detached(guarded()), held}, timeout=INTERRUPT_STEP_WAIT_SECONDS,
+                           return_when=asyncio.FIRST_COMPLETED)
+        held.cancel()
 
     def _on_recorder_recording_failed(self) -> None:
         """Stop generation without cancelling the task doing recorder cleanup."""

@@ -794,7 +794,7 @@ async def enter_user_stop(session_id: str, *, stop: Optional[_UserStop] = None) 
         if turn_ids:
             from app.core.session_runtime import settle_steers_for_stop
 
-            await settle_steers_for_stop(session_id, turn_ids, receipt.get("input_cutoff"))
+            await settle_steers_for_stop(session_id, turn_ids)
             removed = await asyncio.to_thread(turns_db.stop_queued_turns, session_id, turn_ids)
             queued_aborted = len(removed)
     except Exception:  # noqa: BLE001
@@ -1067,8 +1067,9 @@ async def stop_all_background_tasks(
     if stop is not None:
         from app.core.turn_recorder import start_detached
 
-        # Beside the kills, not ahead of them: it waits for messages the engine
-        # was handed to be written, and work must not outlive a Stop for that.
+        # Beside the kills, not ahead of them: it waits for the turn's Interrupt
+        # and for messages the engine was handed to be written, and work must
+        # not outlive a Stop for that.
         # The latch and the suppressed wakes above already keep the session quiet.
         await stop.bind()
         quiescing = start_detached(enter_user_stop(session_id, stop=stop))

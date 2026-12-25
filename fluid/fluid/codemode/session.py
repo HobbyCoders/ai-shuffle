@@ -624,8 +624,6 @@ class CodeModeSession:
             def hook_payload(**fields: Any) -> dict[str, Any]:
                 return build_payload(sid, turn_id=turn_id, **fields)
 
-        from fluid.engine.step_cut import stop_comes_first
-
         bridge = HostBridge(
             self._registry, permissions,
             hooks=loop.hooks, on_permission=_on_permission,
@@ -634,7 +632,6 @@ class CodeModeSession:
             on_stop=on_stop,
             hook_payload=hook_payload,
             user_waiting=getattr(loop, "_user_steer_waiting", None),
-            stopping=(lambda: stop_comes_first(loop)) if hasattr(loop, "_interrupted") else None,
             # What this surface actually delivers: a result over the ref
             # threshold reaches the cell as a ResultRef stub, not as text the
             # model reads (see ToolCtx.result_budget).

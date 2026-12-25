@@ -140,7 +140,7 @@ from fluid.engine.guardrail import (
 )
 from fluid.engine.recorder import EventNotSaved, Outcome, SessionRecorder
 from fluid.engine.settlement import ReadLedgerMark, ReplySettlement, unfinished_text
-from fluid.engine.step_cut import StepCut, live_cut, stop_comes_first
+from fluid.engine.step_cut import StepCut, live_cut
 from fluid.events.bus import EventBus
 from fluid.events.model import (
     AssistantTextSanitized,
@@ -206,7 +206,7 @@ from fluid.hooks.bus import (
     hook_reminder,
     place_attachments,
 )
-from fluid.context.steering import STEER_SKIP_TEXT, STOPPED_CALL_TEXT, cut_tool_text
+from fluid.context.steering import STEER_SKIP_TEXT, cut_tool_text
 from fluid.messages import (
     Audio,
     Image,
@@ -1460,7 +1460,6 @@ class NativeLoop(BackgroundLifecycleMixin):
         self._session: SessionMeta | None = None
         self._session_id = session_id
         self._interrupted = asyncio.Event()
-        self.stop_pressed = False  # see close_dispatch
         # Model calls the current turn has issued so far. Mirrors the agent
         # loop's local counter so terminal events raised OUTSIDE the loop (the
         # catch-all handler in _start_and_loop) can still report the count.
@@ -2062,7 +2061,6 @@ class NativeLoop(BackgroundLifecycleMixin):
             if self._turn_task and not self._turn_task.done():
                 raise RuntimeError("a turn is already running; Interrupt it first")
             self._interrupted.clear()
-            self.stop_pressed = False
             self._end_cut()
             self._checkpoint_latched = False
             self._peer_delivery_sealed = False
@@ -2123,7 +2121,6 @@ class NativeLoop(BackgroundLifecycleMixin):
                 from fluid.context.peer import format_peer_message
 
                 self._interrupted.clear()
-                self.stop_pressed = False
                 self._peer_delivery_sealed = False
                 self._turn_task = asyncio.create_task(self._run_turn(UserTurn(
                     content=format_peer_message(op.sender, text, op.provenance).strip(),
@@ -2371,12 +2368,6 @@ class NativeLoop(BackgroundLifecycleMixin):
 
     async def wait_turn(self) -> None:
         await self._wait_background_turns()
-
-    def close_dispatch(self) -> None:
-        """A Stop was pressed: from here on the running turn starts no tool and
-        no model call, and delivers no message. What runs goes on until the
-        Interrupt that follows (:func:`stop_comes_first`)."""
-        self.stop_pressed = True
 
     async def cancel_steer(self, steer_id: str) -> bool:
         """Recall a pending ``Steer`` before it reaches the model.
@@ -4611,7 +4602,7 @@ class NativeLoop(BackgroundLifecycleMixin):
                 # still sends the Standard request that follows it.
                 final_stop = "max_calls"
                 break
-            if not await stop_comes_first(self) and self._cut.is_set():
+            if self._cut.is_set() and not self._interrupted.is_set():
                 # "Send now" ended the last step with no tool result to carry
                 # the message: the next model call reads it as its own.
                 parent = await self._deliver_steers_as_message(sid, turn_id, parent)
@@ -7016,7 +7007,7 @@ class NativeLoop(BackgroundLifecycleMixin):
         if published is not None:
             return published
         delivered: list[SteerDelivery] = []
-        if steers and self._pending_steers and not self.stop_pressed:
+        if steers and self._pending_steers:
             carried, delivered = self._take_steers()
             text += carried
         await self._emit_result(ToolResult(
@@ -7042,7 +7033,7 @@ class NativeLoop(BackgroundLifecycleMixin):
         transcript is malformed for the next model call — and the agent loop's
         existing post-dispatch interrupt check then ends the turn.
         """
-        if not await stop_comes_first(self):
+        if not self._interrupted.is_set():
             dispatch = asyncio.create_task(self._dispatch_tool(sid, turn_id, tu))
             interrupt_wait = asyncio.create_task(self._interrupted.wait())
             cut_wait = asyncio.create_task(self._cut.wait())
@@ -7117,7 +7108,7 @@ class NativeLoop(BackgroundLifecycleMixin):
                     steers=True,
                 )
         return await self._skip_tool(
-            sid, turn_id, tu, STOPPED_CALL_TEXT,
+            sid, turn_id, tu, "Tool execution cancelled: the turn was interrupted.",
         )
 
     def _detaches(self) -> bool:
@@ -7575,12 +7566,6 @@ class NativeLoop(BackgroundLifecycleMixin):
                     input=input,
                 )
 
-        if await stop_comes_first(self):
-            # Allowed, but only as the user pressed Stop.
-            return await self._finish_tool(
-                sid, turn_id, name, tool_use_id,
-                ToolOutcome(text=STOPPED_CALL_TEXT, is_error=True), input=input,
-            )
         # Every allow path (a hook's allow, a rule or mode, a remembered
         # allow_always, a prompt answer) arrives here: observers hear of it
         # before the tool runs.
@@ -8006,7 +7991,7 @@ class NativeLoop(BackgroundLifecycleMixin):
                 name, input or {}, outcome.text, outcome.is_error
             )
         delivered: list[SteerDelivery] = []
-        if self._pending_steers and not self.stop_pressed:
+        if self._pending_steers:
             steers, delivered = self._take_steers()
             self._tool_deliveries.extend(delivered)
             # The steer is new information appended to the payload, so the
