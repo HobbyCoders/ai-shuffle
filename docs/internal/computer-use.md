@@ -283,9 +283,12 @@ Windows must report focus on that field before the batch sends keys. When
 inserting text, the host checks the native selection or focused UIA value for
 delivery, reserving time to return input within 500 ms. A missing read-back
 means `confirmed: false`, not permission to resend. Other actions get a short
-delivery interval. The host returns the pointer and foreground before settling. A `wait` ends the borrow. A full-screen app, presentation
-or full-screen game reported by Windows prevents borrowing. Keep menu picks
-and gestures together in one batch. Physical Esc and Stop work in every mode.
+delivery interval. The host returns the pointer and foreground before settling.
+A `wait` ends the borrow. A full-screen app, presentation or full-screen game
+reported by Windows prevents borrowing. Keep menu picks and gestures together
+in one batch. Right-click followed by key navigation shares a 500 ms budget.
+If no popup or focused web menu appears, no navigation key is sent. A slow
+menu may still open. Observe again before deciding what to do. Physical Esc and Stop work in every mode.
 
 A successful send alone doesn't prove an effect. The tool checks the relevant
 control property or waits for a change in the target window. `confirmed: false`

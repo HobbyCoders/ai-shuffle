@@ -98,7 +98,7 @@ def browser(tmp, kind):
         <section id="list" style="height:200px;overflow:auto"><p style="height:1800px">Scroll here</p></section><script>
         </script><canvas id="pad" style="position:fixed;left:310px;top:75px;background:blue" width=100 height=125></canvas>
         <dialog id="box"><form method="dialog"><button>Answer</button></form></dialog>
-        <button hidden id="pick" style="position:fixed;top:150px">Pick</button><script>
+        <button role="menuitem" hidden id="pick" style="position:fixed;top:150px">Pick</button><script>
         let outcome='',start=-1;
         pad.onmousedown=e=>start=e.clientX;
         pad.onmouseup=e=>{if (start>=0 && e.clientX-start>25) outcome=':dragged'};
@@ -159,7 +159,7 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
     def named(prefix):
         return next((w for w in windows.list_windows(displays) if w.title.startswith(prefix)), None)
 
-    async def run(tool, **params):
+    async def run(tool, *, cold_menu=False, **params):
         start = time.perf_counter()
         baseline = windows.foreground_window(), mouse.position
         first = len(samples)
@@ -194,7 +194,7 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             if tool == "left_click_drag":
                 limit += 1000*params["duration"]
             elif tool == "computer_batch":
-                limit = 500 if any(a["action"] == "type" for a in params["actions"]) else 250
+                limit = 500 if any(a["action"] in ("type", "right_click") for a in params["actions"]) else 250
             elif tool == "scroll" and web and full:
                 limit += 300  # Chromium wake budget, in addition to the input budget.
             assert 0 < elapsed <= limit, (kind, tool, elapsed, limit)
@@ -206,6 +206,11 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
                 print("BACKGROUND observed", kind, tool, win32gui.GetWindowText(win.id),
                       "visible ms", round(1000*(visible[-1]-visible[0])) if visible else 0,
                       [s for s in state.get("elements", []) if "CheckBox" in s or " Edit " in s][:5])
+        if cold_menu and response.get("isError"):
+            error = json.loads(response["content"][-1]["text"])
+            assert error["code"] == "NOT_CONFIRMED" and error["confirmed"] is False, error
+            assert error["navigation_sent"] is False and error["completed_actions"] == [0], error
+            return error
         assert not response.get("isError"), response["content"][-1]["text"]
         if tool == "computer_batch":
             info["steps"] = [json.loads(i["text"]) for i in response["content"] if i["type"] == "text"]
@@ -462,11 +467,24 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
         if not web:
             actions.append({"action":"key", "text":"Down"})
         actions.append({"action":"key", "text":"Return"})
-        await run("computer_batch", actions=actions, view=False)
-        wait(lambda: ":picked" in win32gui.GetWindowText(win.id))
-        restored()
-        with capsys.disabled():
-            print("BACKGROUND evidence", kind, "right click and menu pick")
+        count = 0
+        for attempt in (("cold", "warm") if kind == "wpf" else ("cold",)):
+            from app.mcp.computer_use import background as bg
+            existing = bg.popup_handles(win.id)
+            pick = await run("computer_batch", actions=actions, view=False,
+                             cold_menu=kind == "wpf" and attempt == "cold")
+            picked = pick.get("navigation_sent") is not False
+            if picked:
+                count += 1
+                label = ":picked" + (str(count) if kind == "wpf" else "")
+                wait(lambda: label in win32gui.GetWindowText(win.id))
+            else:
+                time.sleep(.5)  # include any late popup, outside the borrow
+                assert ":picked" not in win32gui.GetWindowText(win.id)
+            assert not bg.popup_handles(win.id) - existing
+            restored()
+            with capsys.disabled():
+                print("BACKGROUND evidence", kind, attempt, "picked" if picked else "no navigation, no popup")
         # Injected input from a second process is ignored by design. Simulate
         # physical movement in the hook while the real runner button is held.
         from types import SimpleNamespace

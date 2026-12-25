@@ -83,7 +83,10 @@ class BackgroundWindow {
             layout.Children.Add(pad);
             var menu = new C.ContextMenu();
             var choice = new C.MenuItem { Header="Pick" };
-            choice.Click += delegate { outcome=":picked"; };
+            int picked=0;
+            menu.Opened += delegate { Mark("menu-open"); };
+            menu.Closed += delegate { Mark("menu-closed"); };
+            choice.Click += delegate { Mark("picked"); outcome=":picked"+(++picked); };
             menu.Items.Add(choice); pad.ContextMenu=menu;
             double down=-1;
             pad.MouseLeftButtonDown += (s,e) => down=e.GetPosition(pad).X;

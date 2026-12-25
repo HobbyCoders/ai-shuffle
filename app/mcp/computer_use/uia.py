@@ -572,6 +572,12 @@ class ComProvider:
     def read(self, handle):
         return self._element(handle, cached=False)
 
+    def focused_menu(self, pid):
+        # An HTML menu can share its HWND with the whole page. Check only
+        # the role and process of the focused control, never its contents.
+        el = self.auto.GetFocusedElement()
+        return bool(el and el.CurrentProcessId == pid and el.CurrentControlType in (50009, 50011))
+
     def focused_control(self):
         el = self.auto.GetFocusedElement()
         if not el:

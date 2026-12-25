@@ -186,9 +186,20 @@ def test_menu_navigation_waits_for_popup_and_dismissal(desktop, monkeypatch):
     loan.read_back = False
     frames = iter([{202}, {202, 303}, {202, 303}, {202}])
     monkeypatch.setattr(bg, "popup_handles", lambda hwnd: next(frames))
+    monkeypatch.setattr(bg.windows, "foreground_window", lambda: 101)
+    monkeypatch.setattr(bg.windows, "owner_pid", lambda hwnd: loan.target[1])
+    loan.popup = loan.page_menu = None
     loan.menu_ready()
     loan.wait_for_dismissal()
     assert loan.read_back and not list(frames)
+    loan.deadline = 0
+    with pytest.raises(ActionError) as exc:
+        loan.menu_ready()
+    assert exc.value.payload()["navigation_sent"] is False
+    monkeypatch.setattr(bg, "popup_handles", lambda hwnd: {202, 303})
+    monkeypatch.setattr(bg.windows, "owner_pid", lambda hwnd: 88 if hwnd == 303 else loan.target[1])
+    with pytest.raises(ActionError, match="target changed"):
+        loan.cancel_popup()
 
 
 @pytest.mark.parametrize("state", ["late", "lost", "unchanged"])

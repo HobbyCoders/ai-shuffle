@@ -1216,12 +1216,24 @@ def create_computer_use_server(
                         child = candidate
                 delivery = bg.EditDelivery(target, hit[0].runtime_id, child, _uia_backend())
             popups = None
-            if (action == "right_click" and following == "key"
-                    and cls.startswith(("HwndWrapper", "WindowsForms10."))):
+            menu_backend = None
+            if action == "right_click" and following == "key":
                 popups = bg.popup_handles(target)
+                if bg.chromium(cls):
+                    _check_saved("ui_tree", {"window_id": target})
+                    menu_backend = _uia_backend()
             loan.begin()
             if popups is not None:
                 loan.popups = popups
+                if menu_backend:
+                    def page_menu(remaining):
+                        def focused(provider):
+                            validate()
+                            if windows.foreground_window() != target:
+                                raise bg.changed()
+                            return provider.focused_menu(pid)
+                        return menu_backend.call(focused, validate, budget=remaining)
+                    loan.page_menu = page_menu
             if delivery:
                 loan.edit = delivery
                 loan.deadline = loan.started + .43
@@ -1248,8 +1260,11 @@ def create_computer_use_server(
                     raise bg.changed()
 
             def real_target():
-                loan.check_deadline()
                 validate()
+                if keyboard_action and loan.popups is not None:
+                    if not loan.menu_open():
+                        raise bg.changed()
+                loan.check_deadline()
                 if keyboard_action or win and action != "window_control":
                     front = windows.foreground_window()
                     if front != target and not (win and win.menu and win.owner == front and windows.owner_pid(front) == pid):
@@ -1303,6 +1318,11 @@ def create_computer_use_server(
                 return [_text_item({**out, "confirmed": bool(confirmed), "route": route})]
             if action == "key" and str(p.get("text", "")).casefold() in ("return", "enter", "escape"):
                 loan.wait_for_dismissal()
+                if loan.popups is not None and not loan.read_back:
+                    validate()
+                    loan.cancel_popup()
+                    raise ActionError("NOT_CONFIRMED", "Menu dismissal not confirmed. A menu may remain open. "
+                                      "Observe before continuing.", outcome="unknown", confirmed=False, route=route)
             loan.finish(completed=True)
         _record(action, cursor=end or point)
         # Only a contradictory read-back is an error. A sent shortcut,
@@ -3003,7 +3023,7 @@ def create_computer_use_server(
                         # Record the previous step as completed before waiting
                         # for its delivery. A takeover cancels only what remains.
                         # Allow the menu's own input loop to start before
-                        # the first navigation key, inside the 200 ms cap.
+                        # the first navigation key, inside the handoff budget.
                         prior = actions[i-1].get("action")
                         if prior == "right_click":
                             loan.menu_ready()

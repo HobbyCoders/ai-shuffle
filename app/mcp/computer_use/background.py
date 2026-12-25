@@ -339,7 +339,7 @@ class Borrow:
         self.pid = windows.owner_pid(self.front)
         self.target = self.owner = self.surface = self.deadline = None
         self.sequence = False
-        self.popups = None
+        self.popups = self.page_menu = self.popup = None
         self.edit = None
         self.read_back = False
         self.started = time.perf_counter()
@@ -380,7 +380,7 @@ class Borrow:
                 and following in ("key", "type")):
             self.sequence = True
         if action == "right_click":
-            self.deadline = min(self.started + .215, time.perf_counter() + .2)
+            self.deadline = self.started + .43
         if self.inputs.held:
             if following not in ("mouse_move", "mouse_up", "left_mouse_up", "key_up", "key_down",
                                   "mouse_down", "left_mouse_down", "key", "type", "left_click", "right_click"):
@@ -389,19 +389,39 @@ class Borrow:
             return False
         return True
 
-    def menu_ready(self):
-        if self.popups is None:
-            self.inputs.sleep(.05)  # an in-page menu may not have its own HWND
-            return
+    def menu_open(self):
         hwnd, pid = self.target
-        while True:
-            self.inputs.check()
-            self.check_deadline()
-            if windows.owner_pid(hwnd) != pid:
+        if windows.owner_pid(hwnd) != pid or windows.foreground_window() != hwnd:
+            raise changed()
+        current = popup_handles(hwnd) - self.popups
+        if len(current) > 1:
+            raise changed()
+        if current:
+            popup = current.pop()
+            if (windows.owner_pid(popup) != pid or windows.window_blocks_input(popup) is True
+                    or self.popup is not None and self.popup != popup):
                 raise changed()
-            if popup_handles(hwnd) - self.popups:
+            self.popup = popup
+            return True
+        if self.page_menu and self.popup is None:
+            return self.page_menu(max(0., self.deadline - time.perf_counter()))
+        return False
+
+    def menu_ready(self):
+        while time.perf_counter() < self.deadline:
+            self.inputs.check()
+            if self.menu_open():
                 return
             self.inputs.sleep(.005)
+        raise ActionError("NOT_CONFIRMED", "Right-click sent. No navigation key sent. "
+                          "A menu may open late. Observe before continuing.",
+                          confirmed=False, route="borrowed", navigation_sent=False)
+
+    def cancel_popup(self):
+        # WM_CANCELMODE is addressed to the popup itself. Never inject Esc
+        # into a foreground queue that could already be the user's again.
+        if self.popup and self.menu_open():
+            self.inputs.call(windows._api()[2].PostMessageW, self.popup, 0x1F, 0, 0)
 
     def wait_for_dismissal(self):
         # Enter may still be queued behind the dialog/menu's first paint.
@@ -413,7 +433,7 @@ class Borrow:
         try:
             while time.perf_counter() < self.deadline:
                 if self.popups is not None:
-                    if not (popup_handles(self.target[0]) - self.popups):
+                    if not self.menu_open():
                         self.read_back = True
                         break
                 elif windows.foreground_window() != self.target[0]:
