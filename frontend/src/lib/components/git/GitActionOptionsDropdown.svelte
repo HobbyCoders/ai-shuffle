@@ -204,7 +204,7 @@
 				aria-pressed={prefs.mergeMethod === opt.v}
 				onclick={() => gitActionPreferences.setMergeMethod(opt.v as 'squash' | 'merge' | 'rebase')}
 			>
-				<span class="opt-radio-dot"></span>{opt.l}
+				<span class="ctl-radio opt-radio-dot" class:on={prefs.mergeMethod === opt.v}></span>{opt.l}
 			</button>
 		{/each}
 	</fieldset>
@@ -226,7 +226,7 @@
 		{:else}
 			<span class="opt-toggle-label">Delete branch after merge</span>
 		{/if}
-		<span class="opt-switch" class:on={prefs.cleanupAfterMerge}></span>
+		<span class="ctl-switch opt-switch" class:on={prefs.cleanupAfterMerge}></span>
 	</button>
 {/snippet}
 
@@ -260,7 +260,7 @@
 			onclick={() => gitActionPreferences.setIncludeUnstaged(!prefs.includeUnstaged)}
 		>
 			<span class="opt-toggle-label">Include unstaged changes</span>
-			<span class="opt-switch" class:on={prefs.includeUnstaged}></span>
+			<span class="ctl-switch opt-switch" class:on={prefs.includeUnstaged}></span>
 		</button>
 
 		{#if onDefaultBranch}
@@ -274,10 +274,10 @@
 				<fieldset class="opt-radio-group">
 					<legend class="opt-label">Where to commit</legend>
 					<button type="button" class="opt-radio" class:selected={commitWhere === 'new'} aria-pressed={commitWhere === 'new'} onclick={() => (commitWhere = 'new')}>
-						<span class="opt-radio-dot"></span>New branch
+						<span class="ctl-radio opt-radio-dot" class:on={commitWhere === 'new'}></span>New branch
 					</button>
 					<button type="button" class="opt-radio" class:selected={commitWhere === 'default'} aria-pressed={commitWhere === 'default'} onclick={() => (commitWhere = 'default')}>
-						<span class="opt-radio-dot"></span>{defaultBranch}
+						<span class="ctl-radio opt-radio-dot" class:on={commitWhere === 'default'}></span>{defaultBranch}
 					</button>
 				</fieldset>
 			{/if}
@@ -300,7 +300,7 @@
 						aria-pressed={defaultStep === opt.v}
 						onclick={() => (defaultStep = opt.v as 'commit' | 'push')}
 					>
-						<span class="opt-radio-dot"></span>{opt.l}
+						<span class="ctl-radio opt-radio-dot" class:on={defaultStep === opt.v}></span>{opt.l}
 					</button>
 				{/each}
 			</fieldset>
@@ -315,7 +315,7 @@
 						aria-pressed={prefs.nextStep === opt.v}
 						onclick={() => gitActionPreferences.setNextStep(opt.v as 'commit' | 'push' | 'pr')}
 					>
-						<span class="opt-radio-dot"></span>{opt.l}
+						<span class="ctl-radio opt-radio-dot" class:on={prefs.nextStep === opt.v}></span>{opt.l}
 					</button>
 				{/each}
 			</fieldset>
@@ -340,7 +340,7 @@
 				Force push
 				<span class="opt-hint">Overwrites remote history</span>
 			</span>
-			<span class="opt-switch danger" class:on={forcePush}></span>
+			<span class="ctl-switch opt-switch danger" class:on={forcePush}></span>
 		</button>
 
 		<button type="button" class="opt-submit" class:danger={forcePush} disabled={cannotSubmit} onclick={submitPush}>
@@ -358,7 +358,7 @@
 					aria-pressed={prefs.pullStrategy === opt.v}
 					onclick={() => gitActionPreferences.setPullStrategy(opt.v as 'merge' | 'rebase')}
 				>
-					<span class="opt-radio-dot"></span>{opt.l}
+					<span class="ctl-radio opt-radio-dot" class:on={prefs.pullStrategy === opt.v}></span>{opt.l}
 				</button>
 			{/each}
 		</fieldset>
@@ -371,7 +371,7 @@
 			onclick={() => gitActionPreferences.setAutoStash(!prefs.autoStash)}
 		>
 			<span class="opt-toggle-label">Auto-stash local changes</span>
-			<span class="opt-switch" class:on={prefs.autoStash}></span>
+			<span class="ctl-switch opt-switch" class:on={prefs.autoStash}></span>
 		</button>
 
 		<button type="button" class="opt-submit" disabled={cannotSubmit} onclick={submitPull}>Pull</button>
@@ -402,7 +402,7 @@
 			onclick={() => (prDraft = !prDraft)}
 		>
 			<span class="opt-toggle-label">Open as draft</span>
-			<span class="opt-switch" class:on={prDraft}></span>
+			<span class="ctl-switch opt-switch" class:on={prDraft}></span>
 		</button>
 
 		<button type="button" class="opt-submit" disabled={cannotSubmit} onclick={submitCreatePR}>Create PR</button>
@@ -440,9 +440,7 @@
 	:global(.sheet-layout) .opt-input,
 	:global(.sheet-layout) .opt-textarea { font-size: 16px; }
 	/* In a phone sheet the switch takes the shared Switch's phone measure; the row is its tap area. */
-	:global(.sheet-layout) .opt-switch { width: 36px; height: 22px; }
-	:global(.sheet-layout) .opt-switch::after { width: 18px; height: 18px; }
-	:global(.sheet-layout) .opt-switch.on::after { transform: translateX(14px); }
+	:global(.sheet-layout) .opt-switch { --w: 38px; --h: 22px; }
 
 	.opt-field {
 		display: flex;
@@ -548,33 +546,7 @@
 		color: var(--muted-foreground);
 	}
 
-	.opt-switch {
-		position: relative;
-		flex-shrink: 0;
-		width: 26px;
-		height: 16px;
-		border-radius: 999px;
-		background: var(--switch-off); box-shadow: inset 0 0 0 1px var(--switch-off-edge);
-		transition: background 150ms ease;
-	}
-	.opt-switch::after {
-		content: '';
-		position: absolute;
-		top: 2px;
-		left: 2px;
-		width: 12px;
-		height: 12px;
-		border-radius: 50%;
-		background: var(--switch-thumb);
-		box-shadow: 0 0 0 0.5px var(--switch-thumb-edge), 0 1px 2px var(--switch-thumb-edge);
-		transition: transform 150ms ease;
-	}
-	.opt-switch.on {
-		background: var(--switch-on); box-shadow: none;
-	}
-	.opt-switch.on::after {
-		transform: translateX(10px);
-	}
+	.opt-switch { --w: 28px; --h: 16px; }
 	.opt-switch.danger.on {
 		background: var(--destructive);
 	}
@@ -615,18 +587,7 @@
 		background: color-mix(in oklch, var(--primary) 10%, transparent);
 	}
 
-	.opt-radio-dot {
-		flex-shrink: 0;
-		width: 12px;
-		height: 12px;
-		border-radius: 50%;
-		border: 1.5px solid var(--muted-foreground);
-		transition: border-color 120ms ease, box-shadow 120ms ease;
-	}
-	.opt-radio.selected .opt-radio-dot {
-		border-color: var(--primary);
-		box-shadow: inset 0 0 0 3px var(--primary);
-	}
+	.opt-radio-dot { --box: 14px; }
 
 	/* Ship It step preview */
 	.opt-steps {
@@ -711,7 +672,4 @@
 		outline-offset: 1px;
 	}
 
-	@media (prefers-reduced-motion: reduce) {
-		.opt-switch, .opt-switch::after, .opt-radio-dot { transition: none; }
-	}
 </style>

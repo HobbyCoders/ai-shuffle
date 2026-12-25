@@ -9,6 +9,7 @@
 	 * which controls are folded; the panel holds the changes and talks to the
 	 * page.
 	 */
+	import { segmentThumb } from '$lib/components/ui/segment-thumb';
 	import { Check, ChevronDown, MessageSquare, Pencil, Trash2, Undo2, X } from 'lucide-svelte';
 	import {
 		changeSummary,
@@ -292,7 +293,7 @@
 	{@const weight = current(change, 'font-weight')}
 	<div class="control">
 		<span class="control-label" id="design-weight-{change.id}">{propLabel('font-weight')}</span>
-		<div class="segmented wide" role="group" aria-labelledby="design-weight-{change.id}">
+		<div class="segmented wide" role="group" aria-labelledby="design-weight-{change.id}" use:segmentThumb>
 			{#each WEIGHTS as w (w.value)}
 				<button class:on={weight === w.value} aria-pressed={weight === w.value} onclick={() => onTweak('font-weight', w.value)}>
 					{w.label}
@@ -440,7 +441,7 @@
 								<p class="where" class:code={where.code} title={where.full}>{where.text}</p>
 
 								{#if change.detail.similar > 1}
-									<div class="segmented scope" role="group" aria-label="What this change applies to">
+									<div class="segmented scope" role="group" aria-label="What this change applies to" use:segmentThumb>
 										<button
 											class:on={change.scope === 'one'}
 											aria-pressed={change.scope === 'one'}
@@ -526,7 +527,7 @@
 			{#if hasPreviews}
 				<div class="compare">
 					<span class="compare-label" id="design-compare">Page shows</span>
-					<div class="segmented wide" role="group" aria-labelledby="design-compare">
+					<div class="segmented wide" role="group" aria-labelledby="design-compare" use:segmentThumb>
 						<button class:on={showingOriginal} aria-pressed={showingOriginal} onclick={() => onCompare(true)}>
 							Original
 						</button>
@@ -681,10 +682,10 @@
 
 	.segmented {
 		display: inline-flex;
-		padding: 3px;
-		gap: 2px;
-		background: var(--muted);
-		border-radius: var(--radius);
+		padding: 2px;
+		background: var(--ctl-track);
+		box-shadow: inset 0 0 0 1px var(--ctl-edge-soft);
+		border-radius: 7px;
 		min-width: 0;
 	}
 	.segmented.wide {
@@ -698,7 +699,7 @@
 		padding: 0 10px;
 		background: transparent;
 		border: 0;
-		border-radius: calc(var(--radius) - 3px);
+		border-radius: 5px;
 		color: var(--muted-foreground);
 		font-size: 0.78125rem;
 		font-weight: 500;
@@ -712,9 +713,8 @@
 		color: var(--foreground);
 	}
 	.segmented button.on {
-		background: var(--background);
+		background: var(--segment-selected);
 		color: var(--foreground);
-		box-shadow: var(--shadow-s);
 	}
 
 	/* ── Empty and sent states ──────────────────────────────────────────── */

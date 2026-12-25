@@ -1,5 +1,4 @@
 <script lang="ts">
- import { Check, Minus } from 'lucide-svelte';
  import type { Snippet } from 'svelte';
  import type { HTMLInputAttributes } from 'svelte/elements';
  /** One native checkbox for forms, labelled choices and mixed table selection. */
@@ -16,7 +15,7 @@
    onclick={(event) => { if (isolate) event.stopPropagation(); }}
    onkeydown={(event) => { if (isolate) event.stopPropagation(); }}
    onchange={(event) => { checked = event.currentTarget.checked; onchange?.(checked); }} />
-  <span class="mark" aria-hidden="true">{#if indeterminate}<Minus size={12} />{:else if checked}<Check size={12} />{/if}</span>
+  <span class="mark ctl-box" class:on={checked && !indeterminate} class:mixed={indeterminate} aria-hidden="true"></span>
  </span>
 {/snippet}
 {#if children}
@@ -29,13 +28,12 @@
  .block { width: 100%; }
  .copy { display: block; min-width: 0; flex: 1; }
  .control { position: relative; display: inline-flex; width: 32px; height: 32px; flex: none; }
- input { appearance: none; position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; border: 0; background: transparent; cursor: inherit; }
- .mark { position: absolute; inset: 8px; display: grid; place-items: center; border: 1px solid var(--field-border); border-radius: 4px; background: var(--field-bg); color: var(--action-foreground); pointer-events: none; transition: background 150ms, border-color 150ms; }
- input:checked + .mark, input:indeterminate + .mark { background: var(--action); border-color: var(--action); }
- .ui-checkbox:hover:not(.disabled) .mark { border-color: var(--muted-foreground); }
- input:focus-visible { outline: 2px solid var(--ring); outline-offset: 0; border-radius: var(--radius-control); }
- .ui-checkbox:active:not(.disabled) .mark { transform: scale(.94); }
+ /* The input is the whole tap area; the mark over it is the shared box. */
+ input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: inherit; }
+ .mark { position: absolute; inset: 0; margin: auto; pointer-events: none; }
+ .ui-checkbox:hover:not(.disabled) .mark:not(.on, .mixed) { background: color-mix(in oklab, var(--foreground) 30%, transparent); }
+ input:focus-visible + .mark { outline: 2px solid var(--ring); outline-offset: 2px; }
+ .ui-checkbox:active:not(.disabled) .mark:not(.on, .mixed)::before { transform: scale(.86); }
  .disabled { opacity: .5; cursor: not-allowed; }
- @media (max-width: 600px), (pointer: coarse) { .ui-checkbox { min-height: 44px; } .control { width: 44px; height: 44px; } .mark { inset: 14px; } }
- @media (prefers-reduced-motion: reduce) { .mark { transition: none; } }
+ @media (max-width: 600px), (pointer: coarse) { .ui-checkbox { min-height: 44px; } .control { width: 44px; height: 44px; } }
 </style>

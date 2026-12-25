@@ -1,5 +1,7 @@
 <script lang="ts">
- import { ChevronDown, LoaderCircle, Check, X, CirclePause, Server } from 'lucide-svelte';
+ import StateIcon from '$lib/components/ui/StateIcon.svelte';
+ import { workState } from '$lib/utils/work-state';
+ import { ChevronDown, Server } from 'lucide-svelte';
  import { swarms } from '$lib/stores/swarms';
  import { sessions } from '$lib/stores/app-data.svelte';
  import { isSwarmActive, parseSwarm, resolveSwarm, swarmStages, type SwarmTask } from '$lib/utils/swarm';
@@ -51,13 +53,7 @@
   <span class="heading-right">
    <span class="state" data-state={workflowStatus} role="status">{workflowStatus}</span>
    <ChevronDown size={13} class={expanded ? 'chevron expanded' : 'chevron'} aria-hidden="true" />
-   {#if workflowStatus === 'running' || workflowStatus === 'starting'}
-    <LoaderCircle size={13} class="running-icon" aria-hidden="true" />
-   {:else if workflowStatus === 'completed'}
-    <Check size={13} class="complete-icon" aria-hidden="true" />
-   {:else if workflowStatus === 'failed'}
-    <X size={13} class="error-icon" aria-hidden="true" />
-   {:else}<CirclePause size={13} aria-hidden="true" />{/if}
+   <StateIcon state={workState(workflowStatus)} size={15} />
   </span>
  </button>
  {#if expanded}
@@ -74,7 +70,7 @@
         {@const elsewhere = runsElsewhere(task)}
         <details class="task" data-state={task.status}>
          <summary>
-          <span class="task-dot" aria-hidden="true"></span>
+          <StateIcon state={workState(task.status)} size={14} />
           <strong class="task-title" title={task.title || task.id}>{task.title || task.id}</strong>
           <span class="agent" title={task.agent}>{task.agent}</span>
           {#if elsewhere}
@@ -137,9 +133,6 @@
  .state[data-state='failed'], .state[data-state='blocked'], .error, .danger { color: var(--rose); }
  .swarm :global(.chevron) { transition: transform .16s ease; }
  .swarm :global(.chevron.expanded), .task[open] > summary :global(.task-chevron) { transform: rotate(180deg); }
- .swarm :global(.running-icon) { color: var(--primary); animation: spin .9s linear infinite; }
- .swarm :global(.complete-icon) { color: var(--emerald); }
- .swarm :global(.error-icon) { color: var(--rose); }
  .body { margin: 2px 0 0 15px; padding: 4px 0 4px 10px; border-left: 1px solid var(--border); }
  .stage + .stage { margin-top: 8px; }
  .stage-label { padding: 6px 8px; font-size: 11px; color: var(--muted-foreground); }
@@ -147,10 +140,6 @@
  summary { display: flex; align-items: center; gap: 9px; padding: 6px 8px; border-radius: 8px; cursor: pointer; list-style: none; }
  summary::-webkit-details-marker { display: none; }
  summary :global(.task-chevron) { color: var(--subtle-foreground); flex: none; }
- .task-dot { height: 6px; width: 6px; border: 1px solid var(--muted-foreground); border-radius: 50%; flex: none; }
- .task[data-state='running'] .task-dot { border-color: var(--primary); border-top-color: transparent; animation: spin .9s linear infinite; }
- .task[data-state='completed'] .task-dot { border-color: var(--emerald); background: var(--emerald); }
- .task[data-state='failed'] .task-dot, .task[data-state='blocked'] .task-dot { border-color: var(--rose); }
  .task-title { min-width: 0; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
  .agent { min-width: 0; flex: 1; font-size: 11px; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
  .worker { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 10rem; flex: 0 1 auto; padding: 1px 6px 1px 5px; border: 1px solid var(--border); border-radius: 999px; background: var(--scrim); color: var(--muted-foreground); font-size: 10.5px; line-height: 14px; }
@@ -168,7 +157,6 @@
  .cancel-confirm, .refresh { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: 11px; }
  .notice { padding: 10px 8px; font-size: 12px; line-height: 1.6; margin: 0; }
  .raw-result { margin: 0 8px 8px; }
- @media (prefers-reduced-motion: reduce) { .swarm :global(.running-icon), .task[data-state='running'] .task-dot { animation: none; } }
  @media (max-width: 639px) { .heading, summary { min-height: 44px; } .text-button, .transcript-link { min-height: 44px; } .task-title { flex: 1; } .agent { flex: 0 1 70px; }
   /* A worker chip leaves no room for the agent label: the expanded body names it instead. */
   .task:has(.worker) .agent { display: none; } .runs-on-agent { display: inline; } .worker { max-width: 112px; } }

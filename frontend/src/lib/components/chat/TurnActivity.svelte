@@ -1,4 +1,5 @@
 <script lang="ts" module>
+	import StateIcon from '$lib/components/ui/StateIcon.svelte';
 	import type { LiveCompaction } from '$lib/stores/session/v2/reducer';
 
 	/** How long a thinking estimate counts as live: past this it says Working again. */
@@ -98,7 +99,7 @@
 >
 	{#if shownCompaction?.phase === 'failed'}
 		<!-- A notice, not activity: no pill, and a long reason may wrap. -->
-		<span class="failed-dot" aria-hidden="true"></span>
+		<StateIcon state="failed" size={14} />
 		<span>Compaction failed{shownCompaction.error ? `: ${shownCompaction.error}` : ''}</span>
 	{:else}
 		<LivePill {...pill} />
@@ -117,15 +118,6 @@
 		line-height: 1.5;
 		color: var(--muted-foreground);
 		animation: activity-enter 180ms ease-out both;
-	}
-
-	.failed-dot {
-		flex: none;
-		width: 5px;
-		height: 5px;
-		margin-left: 8px;
-		border-radius: 999px;
-		background: var(--destructive);
 	}
 
 	@keyframes activity-enter {
