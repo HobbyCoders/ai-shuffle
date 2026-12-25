@@ -2190,7 +2190,7 @@ class SessionRuntime:
             )
             return 0
         try:
-            rows = await asyncio.to_thread(turns_db.get_queued_turns, self.session_id, steerable=True)
+            rows = await asyncio.to_thread(turns_db.get_queued_turns, self.session_id, skip_stopped=True)
         except Exception:
             logger.warning(
                 "SessionRuntime: could not read the queue for %s", self.session_id,

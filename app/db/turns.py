@@ -2894,9 +2894,10 @@ def get_latest_started_turn(session_id: str) -> Optional[Dict[str, Any]]:
     return _row(row)
 
 
-def get_queued_turns(session_id: str, *, steerable: bool = False) -> List[Dict[str, Any]]:
+def get_queued_turns(session_id: str, *, skip_stopped: bool = False) -> List[Dict[str, Any]]:
     """Return all ``queued`` turns for a session, ordered front-to-back by
-    ``position``. ``steerable`` leaves out what a Stop is still settling."""
+    ``position``. ``skip_stopped`` leaves out what a Stop is still settling: it
+    never runs, so nothing may be handed to it, merged into it or wait for it."""
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute(
@@ -2905,7 +2906,7 @@ def get_queued_turns(session_id: str, *, steerable: bool = False) -> List[Dict[s
             (session_id,),
         )
         rows = cursor.fetchall()
-        if steerable and rows:
+        if skip_stopped and rows:
             stopped = stopped_turns(cursor, session_id)
             rows = [row for row in rows if row["id"] not in stopped]
     return _rows(rows)

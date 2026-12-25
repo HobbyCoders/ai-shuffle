@@ -217,7 +217,7 @@ def _owner_turn_queued(session_id: str, behind: Dict[str, Any]) -> bool:
     """Whether something the owner sent is queued in ``behind``'s session."""
     return any(
         turn.get("id") != behind.get("id") and turn.get("source") in turns_db.CWD_OWNER_SOURCES
-        for turn in turns_db.get_queued_turns(session_id)
+        for turn in turns_db.get_queued_turns(session_id, skip_stopped=True)
     )
 
 
@@ -446,7 +446,7 @@ def _held_by_usage_limit(session_id: str, front: Dict[str, Any]) -> Optional[flo
         until = limit_resume.hold_until(session_id)
         if until is None:
             return None
-        queued = turns_db.get_queued_turns(session_id)
+        queued = turns_db.get_queued_turns(session_id, skip_stopped=True)
     except Exception:  # noqa: BLE001 — a failed check never strands a turn
         logger.warning("turn_scheduler: usage-limit hold check failed for %s",
                        session_id, exc_info=True)
@@ -1219,8 +1219,9 @@ def _queued_unpark_turn(session_id: str) -> Optional[Dict[str, Any]]:
     """The session's front-most still-``queued`` ``source=unpark`` wake, if any
     (there is at most one by construction — near-simultaneous completions batch
     into it). PUMP wakes (``source=unpark_pump``) are deliberately excluded — the
-    own lane never merges into a pump turn and vice-versa."""
-    for turn in turns_db.get_queued_turns(session_id):
+    own lane never merges into a pump turn and vice-versa. So is one a Stop is
+    still settling: it is removed with everything merged into it."""
+    for turn in turns_db.get_queued_turns(session_id, skip_stopped=True):
         if turn.get("source") == "unpark":
             return turn
     return None
@@ -1879,6 +1880,7 @@ def _move_progress_rows(session_id: str, rows: List[Dict[str, Any]]) -> List[str
     from app.db import session_events
     from app.db import wakeups as wakeups_db
     from app.db.base import transaction
+    from app.db.stop_receipts import stopped_turns
 
     context = _latest_context_turn(session_id) or {}
     moved: List[str] = []
@@ -1902,6 +1904,11 @@ def _move_progress_rows(session_id: str, rows: List[Dict[str, Any]]) -> List[str
                 ),
                 _conn=conn,
             )
+            # Read after the merge took its Stop sequence: a Stop before this read
+            # keeps the note queued for its cleanup, a later one cancels the wake.
+            if row["id"] in stopped_turns(conn.cursor(), session_id):
+                conn.rollback()
+                continue
         wakeup_service.after_hold_merge(merged, replaced)
         moved.append(row["id"])
     if moved:
@@ -1918,7 +1925,7 @@ async def hold_queued_progress(session_id: str) -> List[str]:
     """
 
     try:
-        rows = [row for row in await asyncio.to_thread(turns_db.get_queued_turns, session_id)
+        rows = [row for row in await asyncio.to_thread(turns_db.get_queued_turns, session_id, skip_stopped=True)
                 if _is_progress_row(row)]
         if not rows or await _user_stopped(session_id):
             return []

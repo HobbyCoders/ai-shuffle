@@ -86,3 +86,35 @@ def test_a_stop_that_a_message_can_overtake_holds_nothing_back_in_an_idle_chat(s
     row = _enqueue(session_id, "sent as Stop was pressed")
     assert turns.read_stop_receipt(session_id)["cleanup_receipts"] == []
     assert turns.start_turn(row["id"], None, ME)["state"] == "running"
+
+
+@pytest.mark.parametrize("moment", ["before", "after"])
+def test_a_stop_during_the_move_of_a_progress_note_reaches_it(session_id, monkeypatch, moment):  # noqa: F811
+    """A Stop waits for no lock, so it can commit on either side of the merge's read of the Stop sequence."""
+    from app.core import turn_scheduler, wakeup_service
+    from app.db import stop_receipts, turns, wakeups
+
+    parked = turns.start_turn(_enqueue(session_id, "old")["id"], None, ME)
+    turns.park_turn(parked["id"])
+    note = turns.enqueue_turn(session_id, "agent_message", prompt="tests 40/80", profile_id="default",
+                              payload={turn_scheduler.AGENT_MESSAGE_KIND_KEY: turn_scheduler.PROGRESS_KIND})
+    merge, stops = wakeups.merge_session_wakeup, []
+
+    def stop():
+        with ThreadPoolExecutor(1) as other:
+            stops.append(other.submit(turns.read_stop_receipt, session_id).result(10))
+
+    def merging(**kwargs):
+        if moment == "before":
+            stop()
+        merged = merge(**kwargs)
+        if moment == "after":
+            stop()
+        return merged
+
+    monkeypatch.setattr(wakeups, "merge_session_wakeup", merging)
+    monkeypatch.setattr(wakeup_service, "after_hold_merge", lambda *a: None)
+    turn_scheduler._move_progress_rows(session_id, [note])
+    assert note["id"] in stops[0]["queued"] and stop_receipts.get(stops[0]["cleanup_receipts"][0])
+    assert turns.get_turn(note["id"])["state"] == "queued"
+    assert wakeups.get_session_wakeups(session_id) == []
