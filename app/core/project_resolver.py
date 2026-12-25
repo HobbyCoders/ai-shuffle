@@ -20,7 +20,8 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from typing import Any, Dict, Optional, Tuple
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from app.core import checkout_manager
 from app.core.config import settings
@@ -354,6 +355,66 @@ def existing_checkout_path(session_row: Dict[str, Any]) -> Optional[str]:
         return None
     path = checkout_manager._resolve_checkout_path(row["path"]) if row.get("path") else None
     return path if path and os.path.isdir(path) else None
+
+
+# Every session column that decides its project folder here and in the legacy
+# worktree lookup. Two sessions equal in all of them use the same folder.
+CWD_COLUMNS = ("project_id", "project_v2_id", "branch", "worktree_branch", "worktree_id")
+
+
+def sessions_possibly_at(session_rows: Iterable[Dict[str, Any]], folder: Path) -> List[Dict[str, Any]]:
+    """Rule out, in a few reads, the sessions that cannot be using ``folder``.
+
+    Not an answer, only a filter: :func:`existing_checkout_path` returns the
+    path of one of this worker's (or an ownerless) checkout rows for the
+    session's project and branch, so a session with no such row at ``folder``
+    cannot resolve to it. Which row wins, and whether Git confirms it, stays
+    with :func:`resolve_existing_cwd`, which the caller runs on what is left.
+    A session bound to a legacy worktree uses that worktree's folder instead.
+
+    ``folder`` is a resolved path. Rows need ``id`` and :data:`CWD_COLUMNS`.
+    The folders are read after the caller read the sessions, as they are when
+    each session is resolved on its own.
+    """
+    from app.core.project_utils import get_worktree_working_dir
+
+    rows = list(session_rows)
+    worktree_ids = sorted({row["worktree_id"] for row in rows if row.get("worktree_id")})
+    worktrees = {}
+    if worktree_ids:
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM worktrees WHERE id IN "
+                           f"({', '.join(['%s'] * len(worktree_ids))})", tuple(worktree_ids))
+            worktrees = {row["id"]: dict(row) for row in cursor.fetchall()}
+    worktrees_here = {
+        worktree_id for worktree_id, worktree in worktrees.items()
+        if Path(get_worktree_working_dir(worktree)).resolve() == folder
+    }
+
+    projects: Dict[tuple, Optional[str]] = {}
+    bindings = []  # (session id, (project, branch)), as resolve_local_checkout reads them
+    for row in rows:
+        if row.get("worktree_id"):
+            continue
+        # A session not bound to its project yet is resolved on its own, which
+        # binds it. Bound ones that name the same project share one read.
+        key = (row["project_v2_id"], row.get("project_id")) if row.get("project_v2_id") else (None, row["id"])
+        if key not in projects:
+            project = resolve_project_v2(row)
+            projects[key] = project["id"] if project else None
+        if projects[key]:
+            bindings.append((row["id"], (projects[key], _effective_branch(row))))
+
+    checkouts_here = set()
+    for checkout in checkouts_db.list_possible_checkouts(
+            {project for _, (project, _) in bindings}, settings.effective_instance_id):
+        path = checkout_manager._resolve_checkout_path(checkout["path"]) if checkout["path"] else None
+        if path and os.path.isdir(path) and Path(path).resolve() == folder:
+            checkouts_here.add((checkout["project_id"], checkout["branch"] or None))
+    here = {session_id for session_id, binding in bindings if binding in checkouts_here}
+    return [row for row in rows
+            if (row["worktree_id"] in worktrees_here if row.get("worktree_id") else row["id"] in here)]
 
 
 def resolve_session_cwd(session_row: Dict[str, Any], *, caller: Optional[str] = None) -> Optional[str]:

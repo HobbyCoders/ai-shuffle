@@ -796,36 +796,49 @@ def _session_cwd(row):
     return project_resolver.resolve_existing_cwd(row)
 
 
+# All a checkout scan reads of a session: whose it is and which folder it uses.
+_OWNER_COLUMNS = ("owner_device_id", "instance_id")
+_USER_COLUMNS = ("id", *_OWNER_COLUMNS, *project_resolver.CWD_COLUMNS)
+
+
 def _checkout_users(session, project, path, branch):
     """This worker's other sessions that work in ``path`` or on ``branch``.
 
     Hidden sessions and legacy project aliases are included. Sessions another
     worker executes run in that worker's checkout, not this one.
 
-    A long-used project has a thousand or more sessions, nearly all bound to
-    other branch folders. Validating each one's checkout runs Git, and a move
-    scans at least twice on each worker, so compare the registered folder
-    first and validate only a session whose folder is this one (#2305).
+    A long-used project has thousands of sessions, nearly all bound to other
+    branch folders, and a move scans at least twice on each worker. So the
+    sessions and the registered folders are each read once, sessions that
+    cannot be here are ruled out, and the full lookup (which runs Git, #2305)
+    decides once per distinct binding among the rest.
     """
     from app.db.sessions import list_sessions_for_cleanup
     target = Path(path).resolve() if path else None
-    users = []
-    for row in list_sessions_for_cleanup(session.get("project_id") or project["id"], project["id"]):
+    users, others, owners = [], [], {}
+    for row in list_sessions_for_cleanup(session.get("project_id") or project["id"], project["id"],
+                                         columns=_USER_COLUMNS):
         sid = row.get("id")
-        if not sid or sid == session["id"] or control.owner_of(row) is not None:
+        if not sid or sid == session["id"]:
+            continue
+        # owner_of may read the network's aliases: ask once per distinct owner.
+        owner = tuple(row[column] for column in _OWNER_COLUMNS)
+        if owner not in owners:
+            owners[owner] = control.owner_of(row)
+        if owners[owner] is not None:
             continue
         if branch and _bound_branch(row) == branch:
             users.append(sid)
-            continue
-        if target is None:
-            continue
-        if not row.get("worktree_id"):
-            folder = project_resolver.existing_checkout_path(row)
-            if not folder or Path(folder).resolve() != target:
-                continue
-        cwd = _session_cwd(row)
-        if cwd and Path(cwd).resolve() == target:
-            users.append(sid)
+        elif target is not None:
+            others.append(row)
+    here = {}
+    for row in project_resolver.sessions_possibly_at(others, target):
+        binding = tuple(row[column] for column in project_resolver.CWD_COLUMNS)
+        if binding not in here:
+            cwd = _session_cwd(row)
+            here[binding] = bool(cwd) and Path(cwd).resolve() == target
+        if here[binding]:
+            users.append(row["id"])
     return users
 
 
