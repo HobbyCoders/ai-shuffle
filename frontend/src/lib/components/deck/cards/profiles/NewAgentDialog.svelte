@@ -13,6 +13,7 @@
 	import { tick, untrack } from 'svelte';
 	import { Copy, FileText, Sparkles, Upload, X } from 'lucide-svelte';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 	import { portal } from '$lib/components/ui/portal';
 	import SelectField from '$lib/components/settings/rows/SelectField.svelte';
 
@@ -86,6 +87,8 @@
 		const step = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1;
 		void pick(options[(i + step + options.length) % options.length].id);
 	}
+
+	closeOnPhoneBack('newAgent', () => open, () => { if (!busy) onClose(); });
 
 	function onWindowKey(event: KeyboardEvent) {
 		if (open && event.key === 'Escape' && !busy) {

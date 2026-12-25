@@ -2,6 +2,7 @@
 	import '$lib/components/ui/surfaces.css';
 	import { apiBase, withAuth } from '$lib/api/runtime';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 	import CliHistoryImport from '$lib/components/setup/CliHistoryImport.svelte';
 	import { isAdmin } from '$lib/stores/auth.svelte';
 	import { appData } from '$lib/stores/app-data.svelte';
@@ -29,6 +30,8 @@
 		resetState();
 		onclose?.();
 	}
+
+	closeOnPhoneBack('importChat', () => show, close);
 
 	function resetState() {
 		selectedFile = null;

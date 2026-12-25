@@ -9,7 +9,6 @@
 	import type { Session } from '$lib/api/client';
 	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import PhoneSheet from '$lib/components/ui/PhoneSheet.svelte';
-	import { closeOnBack } from '$lib/navigation/close-on-back.svelte';
 	import { copySessionId, deleteSessionById, forkSessionTo, renameSessionTo } from '../session-actions';
 
 	interface Props {
@@ -37,9 +36,8 @@
 		if (open) renaming = confirmDelete = false;
 	});
 
-	// Android Back answers the question with Cancel and leaves the sheet up.
+	// Android Back answers the question with Cancel (ConfirmDialog) and leaves the sheet up.
 	const asking = $derived(open && confirmDelete);
-	closeOnBack('drawerChatDelete', { key: () => null, isOpen: () => asking, close: () => (confirmDelete = false), reopen: () => false });
 
 	const title = $derived(chat?.title?.trim() || 'Untitled');
 

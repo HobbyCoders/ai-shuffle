@@ -26,7 +26,6 @@
 	import ConfirmDialog from '$lib/components/ui/ConfirmDialog.svelte';
 	import PhoneSheet from '$lib/components/ui/PhoneSheet.svelte';
 	import { sessions } from '$lib/stores/app-data.svelte';
-	import { closeOnBack } from '$lib/navigation/close-on-back.svelte';
 	import { workerInstalls, refreshWorkerPresence } from '$lib/stores/worker-presence';
 	import { forkTargets, type ForkTarget } from './fork-targets';
 	import { activeSession } from '$lib/stores/active-session';
@@ -327,16 +326,13 @@
 		}
 	}
 
-	// Sheet: Android Back answers Delete and Retire with Cancel, a step of their
-	// own. The question also goes when another chat opens under it: it named the
-	// chat it was asked about.
+	// Sheet: Android Back answers Delete and Retire with Cancel (ConfirmDialog).
+	// The question also goes when another chat opens under it: it named the chat
+	// it was asked about.
 	let askedAbout: string | null = null;
 	const asking = $derived(sheet && (pendingDelete || pendingRetire));
 	function cancelAsking() {
 		pendingDelete = pendingRetire = false;
-	}
-	if (untrack(() => sheet)) {
-		closeOnBack('chatActionsConfirm', { key: () => null, isOpen: () => asking, close: cancelAsking, reopen: () => false });
 	}
 	$effect.pre(() => {
 		if (asking && sessionId !== askedAbout) untrack(cancelAsking);

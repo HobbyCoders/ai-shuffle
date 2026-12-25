@@ -8,6 +8,7 @@
 	import { GitBranch, X } from 'lucide-svelte';
 	import { git } from '$lib/stores/git.svelte';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 	import { portal } from '$lib/components/ui/portal';
 
 	interface Props {
@@ -100,6 +101,8 @@
 			loading = false;
 		}
 	}
+
+	closeOnPhoneBack('createBranch', () => open, () => onClose());
 
 	function handleKeydown(e: KeyboardEvent) {
 		if (!open) return;

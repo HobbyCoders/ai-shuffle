@@ -1,6 +1,6 @@
 /**
- * The phone's title sheet and Android Back: the Delete question is a step of
- * its own, so Back answers it with Cancel and never leaves it over another chat.
+ * The phone's title sheet and Android Back: the Delete question and the rename
+ * field are steps of their own, so Back leaves them and keeps what is under them.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
@@ -33,6 +33,7 @@ vi.mock('$lib/api/client', () => ({ forkSession: mocks.forkSession, getErrorMess
 
 import SessionTitleMenu from './SessionTitleMenu.svelte';
 import { appHistory, followOverlays, resetAppHistoryForTests } from '$lib/navigation/app-history.svelte';
+import { platform } from '$lib/stores/platform.svelte';
 import { openHeaderDropdown } from '$lib/stores/header-dropdowns';
 
 const land = (index: number) => {
@@ -60,6 +61,7 @@ async function askToDelete() {
 beforeEach(() => {
 	vi.clearAllMocks();
 	resetAppHistoryForTests();
+	platform.set('mobile');
 	h.stack = [{ chatSession: 'chat-a' }, { chatSession: 'chat-b' }];
 	land(1);
 	openHeaderDropdown.set(null);
@@ -72,8 +74,11 @@ beforeEach(() => {
 	vi.spyOn(history, 'back').mockImplementation(() => void setTimeout(() => land(h.index - 1), 0));
 	vi.spyOn(history, 'go').mockImplementation((by = 0) => void setTimeout(() => land(h.index + by), 0));
 });
-afterEach(() => {
+afterEach(async () => {
 	cleanup();
+	// A sheet that goes away open pops its entry a little later: here, not in the next test.
+	await settled();
+	platform.set('desktop');
 	openHeaderDropdown.set(null);
 	vi.restoreAllMocks();
 });

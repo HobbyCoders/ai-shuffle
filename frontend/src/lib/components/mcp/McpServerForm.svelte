@@ -12,6 +12,7 @@
 	import type { McpServerInfo, McpServerType, McpScope } from '$lib/api/mcp';
 	import { validateMcpServerConfig } from '$lib/api/mcp';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 
 	interface Props {
 		show: boolean;
@@ -148,6 +149,8 @@
 		errors = [];
 		onSave(config);
 	}
+
+	closeOnPhoneBack('mcpServer', () => show, () => onClose());
 
 	function handleKeydown(event: KeyboardEvent) {
 		if (event.key === 'Escape') {

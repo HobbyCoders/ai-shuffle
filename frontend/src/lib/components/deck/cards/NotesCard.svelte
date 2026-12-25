@@ -37,6 +37,7 @@
 	import { registerReloadBlocker } from '$lib/services/app-update';
 	import { sanitizeHtml } from '$lib/utils/sanitize';
 	import { escapeHtml } from '$lib/utils/escape-html';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 
 	interface Props {
 		initialItemId?: string | null;
@@ -86,6 +87,7 @@
 		moreOpen = false;
 		if (returnFocus) moreButton?.focus();
 	}
+	closeOnPhoneBack('noteActions', () => moreOpen, () => closeMore(true));
 	function noteExcerpt(content: string): string {
 		// A document heading is already represented by the note title. Keep it
 		// only when it is the entire document, rather than running it into prose.

@@ -11,6 +11,7 @@
 		type SubagentExport
 	} from '$lib/api/client';
 	import { focusTrap } from '$lib/components/ui/focus-trap';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 	import GenerationModelSelect from '$lib/components/settings/GenerationModelSelect.svelte';
 	type GenerationType = 'profile' | 'subagent';
 	type DialogState = 'initial' | 'generating' | 'clarifying' | 'continuing';
@@ -164,6 +165,8 @@
 			onClose();
 		}
 	}
+
+	closeOnPhoneBack('aiGenerate', () => isOpen, handleClose);
 
 	function handleBackdropClick(e: MouseEvent) {
 		if (e.target === e.currentTarget && !isLoading) {

@@ -26,6 +26,7 @@
 	import { workerChip } from './project-workers-view';
 	import type { ProjectKind } from '$lib/api/project-workers';
 	import './project-tabs.css';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 
 	interface Props {
 		/** null: no worker overview (only this worker is known). */
@@ -78,6 +79,8 @@
 			?? menu?.querySelector<HTMLElement>('[role="menuitem"]') ?? menu;
 		target?.focus();
 	}
+
+	closeOnPhoneBack('projectWorkers', () => open, () => { open = false; });
 
 	function onWindowPointer(e: PointerEvent) {
 		if (!open) return;

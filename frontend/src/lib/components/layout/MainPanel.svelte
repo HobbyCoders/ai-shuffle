@@ -1135,6 +1135,8 @@
 		{/if}
 		</div>
 		{#if activeSidePanel.active && !(activeSidePanel.active === 'changes' && !activeWorktreeId && !activeWorktreeBranch && !$git.error && $git.hydrated && ($gitStatus?.is_git_repo === false || !!$gitStatus?.enclosing_repository_root))}
+			<!-- On the phone the panel is a Back step of the chat it covers: one per chat. -->
+			{#key platform.isMobile ? panelScope : null}
 			<SessionSidePanel active={activeSidePanel.active} expanded={activeSidePanel.expanded}
 				width={browserPanel.current.width} mobile={panelOverlay}
 				onClose={closeSidePanel}
@@ -1158,6 +1160,7 @@
 				{/key}
 				{/snippet}
 			</SessionSidePanel>
+			{/key}
 		{/if}
 		<!-- Every notification draws here (#1823): under the header, centred on
 		     the chat column (not the side panel), outside the inert surface. -->

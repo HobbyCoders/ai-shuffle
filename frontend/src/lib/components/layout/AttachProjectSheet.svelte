@@ -34,6 +34,7 @@
 	import { groups, organizeByGroups } from '$lib/stores/groups.svelte';
 	import { tick } from 'svelte';
 	import { ATTACH_GAINS, attachChoice, attachWarning, type AttachOwner } from '$lib/components/chat/session-scope';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 
 	interface Props {
 		open: boolean;
@@ -253,6 +254,13 @@
 		picked = pickable[next].id;
 		rowRefs[picked]?.focus();
 	}
+
+	// Android Back leaves an opened group first.
+	closeOnPhoneBack('attachProject', () => open, () => {
+		if (attaching) return;
+		if (openGroup) void enterGroup(null);
+		else onClose();
+	});
 
 	function onKeydown(e: KeyboardEvent) {
 		if (open && e.key === 'Escape' && !attaching) {

@@ -4,6 +4,7 @@
 	import type { SidePanelView } from '$lib/stores/side-panel.svelte';
 	import { whenEscapeUnclaimed } from '$lib/utils/escape-layers';
 	import { UI_MOUNT } from '$lib/utils/ui-signature';
+	import { closeOnPhoneBack } from '$lib/navigation/close-on-back.svelte';
 	let { active, expanded, width, mobile = false,
 		onClose, onResize, onExpand, children }: {
 		active: SidePanelView; expanded: boolean; width: number; mobile?: boolean;
@@ -15,6 +16,8 @@
 	let cleanupResize = () => {};
 	let cancelEscape = () => {};
 	onDestroy(() => { cleanupResize(); cancelEscape(); });
+	// The browser, files and terminal cover the chat on the phone.
+	closeOnPhoneBack('sidePanel', () => true, () => onClose());
 	function startResize(event: PointerEvent) {
 		if (event.button !== 0) return;
 		event.preventDefault();
