@@ -281,7 +281,7 @@ describe('SessionCard actions', () => {
 
 		await fireEvent.click(screen.getByTitle('Settle chat'));
 
-		expect(mocks.setSessionActive).toHaveBeenCalledWith('session-a', false);
+		expect(mocks.setSessionActive).toHaveBeenCalledWith('session-a', false, null);
 		// The mobile shell's onSettled callback creates a new chat AND closes
 		// the drawer. Neither navigation callback should run for this action.
 		expect(onSettled).not.toHaveBeenCalled();
@@ -492,6 +492,28 @@ describe('SessionCard swipe gestures', () => {
 	afterEach(() => {
 		vi.useRealTimers();
 		vi.restoreAllMocks();
+	});
+
+	it('says a swiped chat was settled, with an Undo that brings it back', async () => {
+		const { container } = renderCard({ is_active: true });
+		const { frame, card } = parts(container);
+		await down(card, { x: 280 });
+		await move(frame, { x: 100 });
+		await up(frame, { x: 100 });
+		await vi.advanceTimersByTimeAsync(450);
+		expect(mocks.setSessionActive).toHaveBeenCalledExactlyOnceWith('session-a', false, null);
+		expect(mocks.banner).toHaveBeenCalledExactlyOnceWith('Chat settled', expect.objectContaining({ action: { label: 'Undo', onClick: expect.any(Function) } }));
+		const [, options] = mocks.banner.mock.calls[0] as [string, { action: { onClick: () => void } }];
+		options.action.onClick();
+		expect(mocks.setSessionActive).toHaveBeenLastCalledWith('session-a', true, null);
+	});
+
+	it('says nothing when the web settles a row', async () => {
+		platform.set('desktop');
+		renderCard({ is_active: true });
+		await fireEvent.click(screen.getByTitle('Settle chat'));
+		expect(mocks.setSessionActive).toHaveBeenCalledExactlyOnceWith('session-a', false);
+		expect(mocks.banner).not.toHaveBeenCalled();
 	});
 
 	it('never swipes with a mouse; the hover actions cover it', async () => {

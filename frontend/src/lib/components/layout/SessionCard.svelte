@@ -121,6 +121,7 @@
 		type SessionGitFacts
 	} from './session-card-data';
 	import SessionPrList from './SessionPrList.svelte';
+	import { moveChat } from './session-actions';
 
 	interface Props {
 		session: Session;
@@ -493,14 +494,19 @@
 		try {
 			switch (action) {
 				case 'settle': {
+					// The phone's swipe says so and offers Undo, like the title sheet's Settle.
+					// The chat and the drawer stay as they are: settling never navigates there.
+					if (platform.isMobile) {
+						await moveChat(session, false, null);
+						break;
+					}
 					// Read before the wait: the row leaves Active at once and this card
 					// unmounts, so `active` read afterwards is its last value, not the
 					// chat the user may have opened in the meantime.
 					const wasOpen = active;
 					await appData.setSessionActive(id, false);
-					// Desktop moves to a fresh composer. On mobile, keep the current
-					// session and drawer open so settling does not navigate the user away.
-					if (wasOpen && !platform.isMobile) onSettled?.(id);
+					// Move on to a fresh composer.
+					if (wasOpen) onSettled?.(id);
 					break;
 				}
 				case 'activate':
