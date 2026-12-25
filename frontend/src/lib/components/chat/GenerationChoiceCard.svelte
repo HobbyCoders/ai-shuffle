@@ -27,14 +27,11 @@
 	import { getErrorMessage } from '$lib/api/client';
 	import {
 		KIND_LABEL,
-		LatestRequests,
 		choiceOf,
+		choiceValue,
 		formatValue,
-		modelIdentity,
 		modelLabel,
-		optionsKey,
 		pickMessage,
-		quoteKey,
 		priceView,
 		saveOutcome,
 		repliedFigure,
@@ -44,12 +41,11 @@
 		workerLabel,
 		type GenerationKind,
 		type GenerationOption,
-		type GenerationPrice,
 		type ModelRow,
-		type NativeValue,
 		type SaveOutcome,
-		type SchemaField
 	} from '$lib/utils/generation-choice';
+	import { coerceField, fieldsFor, unmetInputs, unmetText, type GenerationField } from '$lib/utils/generation-fields';
+	import { PickerQuotes, type Quoted } from '$lib/utils/generation-quotes.svelte';
 
 	interface Props {
 		kind: GenerationKind;
@@ -91,12 +87,10 @@
 	let destroyed = false;
 	onDestroy(() => {
 		destroyed = true;
-		requests.reset();
-		cancelQuote();
+		quotes.void();
 	});
 
 	const KIND_ICON = { image: ImageIcon, video: Film, audio: AudioLines, '3d': Box } as const;
-	const QUOTE_DEBOUNCE_MS = 350;
 	const uid = `gcc-${Math.random().toString(36).slice(2, 9)}`;
 
 	const presentation = getContext<TranscriptPresentation>(TRANSCRIPT_PRESENTATION) ?? activeSession;
@@ -116,25 +110,17 @@
 	const reply = $derived(answeredBy !== undefined ? answeredBy : variant === 'chat' ? $laterReply : null);
 
 	const firstUsable = untrack(() => Math.max(0, options.findIndex((o) => o.available)));
+	// -1 while the model picked last cannot be used: nothing else takes its place.
 	let selected = $state(firstUsable);
 	let values = $state<Record<string, unknown>[]>(untrack(() => options.map((o) => ({ ...o.options }))));
-	/**
-	 * Quotes are kept by what they priced: the model (source, account, worker,
-	 * model, operation) and its exact options. A late answer for another model
-	 * or for options since changed never prices what is on screen.
-	 */
-	interface Quoted {
-		price: GenerationPrice | null;
-		error: string | null;
-	}
-	let quoted = $state<Record<string, Quoted>>({});
-	// Keys whose quote is waiting for the debounce or on its way.
-	let asking = $state<Record<string, true>>({});
-	// Only the newest request for a key settles it (an older one for the same
-	// key, e.g. edit X, Y, back to X, is ignored when it lands).
-	const requests = new LatestRequests();
-	// The last price quoted for each model, shown (marked busy) while it re-quotes.
-	let shown = $state<Record<string, GenerationPrice>>({});
+	// "Use this" waits for the price of exactly what is on screen.
+	const quotes = new PickerQuotes(
+		(option, chosen) => generationChoices.quote(kind, choiceOf(option, chosen), prompt, operation),
+		() => operation,
+		(key) => {
+			if (current && key === quotes.key(current, values[selected])) tick++;
+		}
+	);
 	let advancedOpen = $state(false);
 	// "Use this every time" starts ticked only when the selected option costs
 	// nothing (free or included in a plan). Until the box is touched, changing
@@ -147,8 +133,6 @@
 	/** What the last save reported: the fresh price, or why unattended runs will skip it. */
 	let outcome = $state<{ index: number; verb: string; view: SaveOutcome } | null>(null);
 	let tick = $state(0);
-	let quoteTimer: ReturnType<typeof setTimeout> | null = null;
-	let timerKey: string | null = null;
 
 	/**
 	 * A model picked from the browser joins the suggested options as one extra
@@ -163,7 +147,8 @@
 	const current = $derived(list[selected]);
 	const currentQuote = $derived(quoteAt(selected));
 	const currentPrice = $derived(priceView(currentQuote.price, kind));
-	const quoting = $derived(currentQuote.pending);
+	const unmet = $derived(unmetInputs(current, values[selected]));
+	const quoting = $derived(currentQuote.pending && !unmet.length);
 	const quoteError = $derived(currentQuote.error);
 	const label = $derived(KIND_LABEL[kind]);
 	const Icon = $derived(KIND_ICON[kind]);
@@ -193,209 +178,38 @@
 
 	// ── Advanced: exactly the selected model's declared options ─────────
 
-	interface Field {
-		name: string;
-		title: string;
-		help: string;
-		control: 'toggle' | 'select' | 'range' | 'number' | 'text' | 'json';
-		choices: { value: string; label: string; disabled?: boolean; note?: string }[];
-		min?: number;
-		max?: number;
-		step?: number;
-		fallback: unknown;
-		locked: boolean;
-	}
-
-	function titleCase(name: string): string {
-		return name.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
-	}
-
-	/** Integers step by 1; decimals finely enough that a 3.5 default does not snap to 4. */
-	function stepFor(f: SchemaField, hasRange: boolean): number {
-		if (f.type === 'integer') return 1;
-		const span = hasRange ? f.maximum! - f.minimum! : Infinity;
-		return span <= 2 ? 0.05 : span <= 50 ? 0.1 : 1;
-	}
-
-	function fieldsFor(option: GenerationOption | undefined): Field[] {
-		const fields = option?.schema?.fields;
-		if (!fields) return [];
-		if (Array.isArray(fields)) {
-			return (fields as SchemaField[])
-				.filter((f) => !f.is_primary_text)
-				.map((f) => {
-					const hasRange = typeof f.minimum === 'number' && typeof f.maximum === 'number';
-					const numeric = f.type === 'number' || f.type === 'integer';
-					let control: Field['control'] = 'text';
-					if (f.type === 'boolean') control = 'toggle';
-					else if (f.enum && f.enum.length) control = 'select';
-					else if (numeric) control = hasRange ? 'range' : 'number';
-					else if (f.type === 'array' || f.type === 'object') control = 'json';
-					return {
-						name: f.name,
-						title: f.title || titleCase(f.name),
-						help: f.description || '',
-						control,
-						choices: (f.enum ?? []).map((v) => ({ value: String(v), label: String(v) })),
-						min: f.minimum ?? undefined,
-						max: f.maximum ?? undefined,
-						step: stepFor(f, hasRange),
-						fallback: f.default,
-						locked: false
-					};
-				});
-		}
-		// Native plan routes: only the verified combination is selectable.
-		return Object.entries(fields as Record<string, NativeValue[]>)
-			.filter(([name, list]) => name !== 'model' && Array.isArray(list) && list.length)
-			.map(([name, list]) => ({
-				name,
-				title: titleCase(name),
-				help: 'Plan routes allow only the verified combination.',
-				control: 'select' as const,
-				choices: list.map((v) => ({
-					value: String(v.value),
-					label: formatValue(v.value),
-					disabled: !v.selectable,
-					note: v.selectable ? undefined : v.reason || 'not yet verified'
-				})),
-				fallback: list.find((v) => v.selectable)?.value,
-				locked: list.filter((v) => v.selectable).length <= 1
-			}));
-	}
-
 	const fields = $derived(fieldsFor(current));
 	const editedCount = $derived(
 		Object.keys(values[selected] ?? {}).filter((k) => JSON.stringify(values[selected][k]) !== JSON.stringify(current?.options?.[k])).length
 	);
 
-	function valueOf(field: Field): unknown {
+	function valueOf(field: GenerationField): unknown {
 		const v = values[selected]?.[field.name];
 		return v === undefined ? field.fallback : v;
 	}
 
-	function coerce(field: Field, raw: string): unknown {
-		const original = current?.schema?.fields;
-		if (field.control === 'select' && !Array.isArray(original)) {
-			// Native values keep their type (booleans, integers).
-			const list = (original as Record<string, NativeValue[]>)[field.name] ?? [];
-			return list.find((v) => String(v.value) === raw)?.value ?? raw;
-		}
-		if (field.control === 'select' && Array.isArray(original)) {
-			const def = (original as SchemaField[]).find((f) => f.name === field.name);
-			const match = def?.enum?.find((v) => String(v) === raw);
-			return match === undefined ? raw : match;
-		}
-		if (field.control === 'range' || field.control === 'number') {
-			if (raw.trim() === '') return undefined;
-			const n = Number(raw);
-			return Number.isFinite(n) ? n : raw;
-		}
-		if (field.control === 'json') {
-			try {
-				return JSON.parse(raw);
-			} catch {
-				return raw;
-			}
-		}
-		return raw;
-	}
-
-	function setValue(field: Field, value: unknown) {
+	function setValue(field: GenerationField, value: unknown) {
 		const next = { ...values[selected] };
 		if (value === undefined || value === '') delete next[field.name];
 		else next[field.name] = value;
 		values = values.map((v, i) => (i === selected ? next : v));
-		scheduleQuote();
+		if (unmet.length) quotes.cancel();
+		else if (current) quotes.schedule(current, values[selected]);
 	}
 
 	function resetAdvanced() {
-		cancelQuote();
+		quotes.cancel();
 		values = values.map((v, i) => (i === selected ? { ...list[i].options } : v));
 	}
 
-	const identityOf = (o: GenerationOption) => modelIdentity(o, operation);
-	const keyOf = (o: GenerationOption, v: Record<string, unknown> | undefined) => quoteKey(o, v, operation);
-
-	/**
-	 * The price for one option as it stands. A suggested option with its own
-	 * options carries the resolver's price for this call; anything else (a
-	 * browsed model, edited options) is fresh only once /quote priced exactly
-	 * it with this prompt. Until then `pending` holds "Use this".
-	 */
+	/** The price for one option as it stands; until it is known, `pending` holds "Use this". */
 	function quoteAt(index: number): Quoted & { pending: boolean } {
-		const option = list[index];
-		if (!option) return { price: null, error: null, pending: false };
-		const key = keyOf(option, values[index]);
-		const stale = shown[identityOf(option)] ?? option.price;
-		const done = quoted[key]
-			?? (index < options.length && optionsKey(values[index]) === optionsKey(option.options) ? { price: option.price, error: null } : null);
-		if (!done) return { price: stale, error: null, pending: true };
-		return { price: done.error ? stale : done.price, error: done.error, pending: !!asking[key] };
-	}
-
-	function unask(key: string) {
-		const { [key]: _drop, ...rest } = asking;
-		void _drop;
-		asking = rest;
-	}
-
-	/** Drop the quote still waiting on its debounce (one on its way still lands, if it is the newest for its key). */
-	function cancelQuote() {
-		if (quoteTimer) clearTimeout(quoteTimer);
-		quoteTimer = null;
-		if (timerKey) {
-			requests.drop(timerKey);
-			unask(timerKey);
-		}
-		timerKey = null;
-	}
-
-	/** Void every outstanding quote (a save starts): none of them may settle anything. */
-	function voidQuotes() {
-		cancelQuote();
-		requests.reset();
-		asking = {};
-	}
-
-	function scheduleQuote(index = selected, delay = QUOTE_DEBOUNCE_MS) {
-		const option = list[index];
-		if (!option) return;
-		const chosen = { ...values[index] };
-		const key = keyOf(option, chosen);
-		cancelQuote();
-		const token = requests.begin(key);
-		asking = { ...asking, [key]: true };
-		timerKey = key;
-		quoteTimer = setTimeout(async () => {
-			quoteTimer = null;
-			timerKey = null;
-			let result: Quoted;
-			try {
-				const quote = await generationChoices.quote(kind, choiceOf(option, chosen), prompt);
-				result = quote.ok && quote.price
-					? { price: quote.price, error: null }
-					: { price: null, error: quote.error || 'These options cannot be priced.' };
-			} catch (e) {
-				result = { price: null, error: getErrorMessage(e, 'Could not update the price.') };
-			}
-			// A newer request for this key, a save, or unmount voids this answer.
-			if (destroyed || !requests.settle(key, token)) return;
-			quoted = { ...quoted, [key]: result };
-			if (result.price) {
-				shown = { ...shown, [identityOf(option)]: result.price };
-				if (key === keyOf(list[selected], values[selected])) tick++;
-			}
-			unask(key);
-		}, delay);
+		return quotes.at(list[index], values[index], index < options.length);
 	}
 
 	/** Ask again after a failed quote (a dropped connection, a busy provider). */
 	function retryQuote() {
-		if (!current) return;
-		const { [keyOf(current, values[selected])]: _drop, ...rest } = quoted;
-		void _drop;
-		quoted = rest;
+		if (current) quotes.retry(current, values[selected]);
 	}
 
 	// Whatever is selected and not yet priced as it stands is quoted once,
@@ -407,10 +221,9 @@
 	$effect(() => {
 		const option = current;
 		// Not while a browsed model loads: the user has moved on from this one.
-		if (!option?.available || collapsed || saving || browseLoading) return;
-		const state = quoteAt(selected);
-		const key = keyOf(option, values[selected]);
-		if (state.pending && !asking[key]) untrack(() => scheduleQuote(selected));
+		if (!option?.available || collapsed || saving || browseLoading || unmet.length) return;
+		const chosen = values[selected];
+		if (quoteAt(selected).pending && !quotes.asking(option, chosen)) untrack(() => quotes.schedule(option, chosen));
 	});
 
 	function select(index: number) {
@@ -418,13 +231,18 @@
 		// A model still loading from the browser no longer takes the selection.
 		browseSeq++;
 		browseLoading = '';
+		browseError = null;
 		// The quote still waiting for the row the user leaves is never sent.
-		if (index !== selected) cancelQuote();
+		if (index !== selected) quotes.cancel();
 		selected = index;
 		saveError = null;
 	}
 
-	/** A browsed model becomes the extra slot, with its declared options; it is quoted for this call before it can be used. */
+	/**
+	 * A browsed model becomes the extra slot, with its declared options; it is
+	 * quoted for this call before it can be used. One that cannot be used
+	 * leaves nothing selected, so "Use this" never runs the model before it.
+	 */
 	async function pickBrowsed(row: ModelRow, listed?: string) {
 		if (settled || saving) return;
 		browseError = null;
@@ -435,14 +253,17 @@
 		}
 		const mine = ++browseSeq;
 		// Moving to another row: the previous model's unsent quote is dropped.
-		cancelQuote();
+		quotes.cancel();
 		browseLoading = row.model;
 		let option: GenerationOption;
 		try {
 			// Settings has no call operation: check the model against the one it was listed for.
 			option = await generationChoices.optionFor(kind, row, operation ?? listed);
 		} catch (e) {
-			if (mine === browseSeq && !destroyed) browseError = getErrorMessage(e, 'Could not load this model.');
+			if (mine === browseSeq && !destroyed) {
+				browseError = `${row.name || modelLabel(row.model)}: ${getErrorMessage(e, 'Could not load this model.')}`;
+				selected = -1;
+			}
 			return;
 		} finally {
 			if (mine === browseSeq) browseLoading = '';
@@ -453,15 +274,6 @@
 		values = [...values.slice(0, slot), { ...option.options }];
 		select(slot);
 		advancedOpen = true;
-	}
-
-	/** Closing the browser drops a model detail still loading from it. */
-	function toggleBrowser() {
-		browsing = !browsing;
-		if (!browsing) {
-			browseSeq++;
-			browseLoading = '';
-		}
 	}
 
 	function onRadioKey(event: KeyboardEvent, index: number) {
@@ -488,7 +300,7 @@
 	// While a browsed model's detail loads, the user has moved on from the
 	// current selection, so it cannot be used either.
 	const canUse = $derived(
-		!!current?.available && (currentPrice.priced || approvable) && !quoting && !quoteError && !saving && !collapsed && !browseLoading
+		!!current?.available && (currentPrice.priced || approvable) && !quoting && !quoteError && !saving && !collapsed && !browseLoading && !unmet.length
 	);
 
 	async function use() {
@@ -496,7 +308,7 @@
 		if (!canUse || !current || (variant === 'chat' && !canAct(sourceSessionId))) return;
 		saving = true;
 		saveError = null;
-		voidQuotes();
+		quotes.void();
 		const index = selected;
 		const option = list[index];
 		const chosen = values[index];
@@ -630,7 +442,7 @@
 					class:selected={index === selected}
 					aria-checked={index === selected}
 					aria-disabled={!option.available || settled}
-					tabindex={index === selected ? 0 : -1}
+					tabindex={index === (selected < 0 ? firstUsable : selected) ? 0 : -1}
 					disabled={!option.available}
 					onclick={() => select(index)}
 					onkeydown={(event) => onRadioKey(event, index)}
@@ -674,7 +486,7 @@
 				aria-expanded={browsing}
 				aria-controls="{uid}-browse"
 				disabled={settled}
-				onclick={toggleBrowser}
+				onclick={() => (browsing = !browsing)}
 			>
 				<ChevronDown class="gcc-chev" aria-hidden="true" />
 				All models
@@ -688,14 +500,14 @@
 						selected={current}
 						onpick={pickBrowsed}
 					/>
-					{#if browseLoading}
-						<p class="gcc-note" role="status">Loading the options for {modelLabel(browseLoading)}…</p>
-					{:else if browseError}
-						<p class="gcc-note warn" role="alert"><TriangleAlert aria-hidden="true" />{browseError}</p>
-					{/if}
 				</div>
 			{/if}
 		</div>
+		{#if browseLoading}
+			<p class="gcc-note" role="status">Loading the options for {modelLabel(browseLoading)}…</p>
+		{:else if browseError}
+			<p class="gcc-note warn" role="alert"><TriangleAlert aria-hidden="true" />{browseError} Pick another model.</p>
+		{/if}
 
 		{#if current?.available}
 			<div class="gcc-advanced">
@@ -722,7 +534,7 @@
 							{@const inputId = `${uid}-f-${field.name}`}
 							<div class="gcc-field">
 								<label for={inputId} title={field.help || undefined}>
-									{field.title}
+									{field.title}{field.needed ? ' (needed)' : ''}
 									{#if field.help}<span class="gcc-help">{field.help}</span>{/if}
 								</label>
 								<div class="gcc-control">
@@ -739,11 +551,11 @@
 										<select
 											id={inputId}
 											class="card-form-input"
-											value={value === undefined || value === null ? '' : String(value)}
+											value={choiceValue(value)}
 											disabled={field.locked}
-											onchange={(e) => setValue(field, coerce(field, (e.currentTarget as HTMLSelectElement).value))}
+											onchange={(e) => setValue(field, coerceField(current, field, (e.currentTarget as HTMLSelectElement).value))}
 										>
-											{#if value === undefined || value === null}<option value="">Default</option>{/if}
+											{#if value === undefined || value === null}<option value="">{field.needed ? 'Choose one' : 'Default'}</option>{/if}
 											{#each field.choices as choice (choice.value)}
 												<option value={choice.value} disabled={choice.disabled}>
 													{choice.label}{choice.note ? ` (${choice.note})` : ''}
@@ -758,7 +570,7 @@
 											max={field.max}
 											step={field.step}
 											value={Number(value ?? field.min)}
-											oninput={(e) => setValue(field, coerce(field, (e.currentTarget as HTMLInputElement).value))}
+											oninput={(e) => setValue(field, coerceField(current, field, (e.currentTarget as HTMLInputElement).value))}
 										/>
 										<output for={inputId} class="gcc-range-value">{formatValue(value ?? field.min)}</output>
 									{:else if field.control === 'number'}
@@ -767,18 +579,19 @@
 											type="number"
 											class="card-form-input card-form-input--mono"
 											inputmode="decimal"
-											placeholder="Default"
+											placeholder={field.needed ? '' : 'Default'}
 											value={value === undefined || value === null ? '' : String(value)}
-											oninput={(e) => setValue(field, coerce(field, (e.currentTarget as HTMLInputElement).value))}
+											oninput={(e) => setValue(field, coerceField(current, field, (e.currentTarget as HTMLInputElement).value))}
 										/>
 									{:else}
 										<input
 											id={inputId}
 											type="text"
 											class="card-form-input"
-											placeholder={field.control === 'json' ? 'JSON' : 'Default'}
+											placeholder={field.needed ? '' : field.control === 'json' ? 'JSON' : 'Default'}
 											value={value === undefined || value === null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value)}
-											onchange={(e) => setValue(field, coerce(field, (e.currentTarget as HTMLInputElement).value))}
+											oninput={(e) => field.needed && setValue(field, (e.currentTarget as HTMLInputElement).value)}
+											onchange={(e) => setValue(field, coerceField(current, field, (e.currentTarget as HTMLInputElement).value))}
 										/>
 									{/if}
 								</div>
@@ -792,7 +605,9 @@
 			</div>
 		{/if}
 
-		{#if quoteError}
+		{#if unmet.length}
+			<p class="gcc-note" role="status">{unmetText(fields, unmet)}</p>
+		{:else if quoteError}
 			<p class="gcc-note warn" role="alert">
 				<TriangleAlert aria-hidden="true" />{quoteError}
 				<button type="button" class="gcc-link gcc-retry" onclick={retryQuote}>Try again</button>
@@ -802,8 +617,10 @@
 			{#if currentPrice.detail}<p class="gcc-note gcc-basis" role="note">{currentPrice.detail}</p>{/if}
 		{:else if current && approvable}
 			<p class="gcc-note warn" role="note" data-testid="gcc-unbounded">
-				<TriangleAlert aria-hidden="true" />{currentPrice.detail ? `${currentPrice.detail} ` : ''}fal charges {currentPrice.rate}, so the total is not bounded. You'll be asked to approve this one run.
+				<TriangleAlert aria-hidden="true" />{currentPrice.detail ? `${currentPrice.detail} ` : ''}fal charges {currentPrice.rate}{currentPrice.usual ? `, usually ${currentPrice.usual}` : ''}, so the total is not bounded. You'll be asked to approve this one run.
 			</p>
+		{:else if current && quoting && !currentPrice.priced}
+			<p class="gcc-note" role="status">Checking the price…</p>
 		{:else if current && !currentPrice.priced}
 			<p class="gcc-note warn" role="note"><TriangleAlert aria-hidden="true" />{currentPrice.detail ? `${currentPrice.detail} ` : 'This price is unknown. '}It cannot run{variant === 'chat' ? '' : ' unattended'}. Pick another option.</p>
 		{:else if currentPrice.detail}
@@ -856,7 +673,7 @@
 			<div class="gcc-receipt" aria-live="polite" aria-busy={quoting}>
 				<span class="gcc-receipt-label">{variant === 'settings' ? 'Price' : 'Total'}</span>
 				{#key tick}
-					<span class="gcc-total" class:busy={quoting}>{currentPrice.figure}</span>
+					<span class="gcc-total" class:busy={quoting}>{current && !unmet.length && (currentPrice.priced || !quoting) ? currentPrice.figure : '–'}</span>
 				{/key}
 			</div>
 			<button type="button" class="gcc-use" disabled={!canUse} onclick={use}>

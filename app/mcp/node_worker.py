@@ -18,6 +18,8 @@ from typing import Dict, Optional
 
 logger = logging.getLogger(__name__)
 
+#: A reply is one line: a transcript with word timings passes asyncio's 64 KB.
+MAX_REPLY_BYTES = 64 * 1024 * 1024
 #: A submission may start only this long before its caller stops listening,
 #: so its request ID, or word that it is unknown, still arrives.
 ANSWER_SECONDS = 10.0
@@ -46,6 +48,11 @@ class NodeWorker:
         self._stderr_task: Optional[asyncio.Task] = None
         self._started = False
 
+    @property
+    def cwd(self) -> Optional[str]:
+        """The folder a tool call's relative paths are read from."""
+        return self._cwd
+
     async def _start(self) -> None:
         """Start the worker subprocess and wait for ready signal."""
         from fluid.tools.child_env import child_env_with_overlay
@@ -59,6 +66,7 @@ class NodeWorker:
             stderr=asyncio.subprocess.PIPE,
             env=node_env,
             cwd=self._cwd,
+            limit=MAX_REPLY_BYTES,
         )
 
         # Start response reader and stderr forwarder
@@ -167,7 +175,7 @@ class NodeWorker:
         except WorkerLost as exc:
             return {"error": str(exc)}
 
-    async def submit(self, tool_name: str, args: dict, timeout: float = 170) -> dict:
+    async def submit(self, tool_name: str, args: dict, timeout: float = 170, *, credential: str) -> dict:
         """Run a fal.ai tool only as far as fal accepting its job.
 
         Returns ``{"submitted": {endpoint, request_id, target}}``,
@@ -177,11 +185,13 @@ class NodeWorker:
 
         ``deadline`` (epoch ms, the same clock in both processes) is the one
         limit of the whole submission: Node sends nothing after it, whatever
-        came first (a slow start, a schema lookup, a retry).
+        came first (a slow start, a schema lookup, a retry). ``credential``: the
+        fal key that pays for this job; the process itself holds none.
         """
         try:
             deadline = (time.time() + timeout - ANSWER_SECONDS) * 1000
-            answer = await self._request({"tool": tool_name, "args": args, "mode": "submit", "deadline": deadline}, timeout)
+            answer = await self._request({"tool": tool_name, "args": args, "mode": "submit", "deadline": deadline,
+                                          "credential": credential}, timeout)
         except WorkerLost as exc:
             return {"submit_unknown": True, "error": str(exc)}
         # The worker's own error means the tool raised before it submitted.

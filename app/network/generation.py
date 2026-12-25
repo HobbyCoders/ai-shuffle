@@ -1,21 +1,25 @@
 """Versioned unified-generation actions over authenticated worker controls.
 
 Version 2 adds reported-cost overrun accounting to catalog/prepare/reserve/execute.
-Older peers must be updated; requests never fall back to an old lane.
+Older peers must be updated; requests never fall back to an old lane. A peer
+that prices fal from its base rate alone (no ``fal_estimates`` capability) runs
+no fal model for this worker, and its fal prices are never shown.
 Credentials remain on the holding worker. Paid submissions are never replayed.
 """
 from __future__ import annotations
 
 import asyncio
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from uuid import UUID, uuid4
 
-from app.core.generation_resolver import DAILY_CAP_MESSAGE, Candidate, RunContext, price_total, same_price
+from app.core.generation_resolver import (
+    DAILY_CAP_MESSAGE, OTHER_ACCOUNT_MESSAGE, UNKNOWN_PRICE, Candidate, RunContext, price_total, same_price,
+)
 from app.db.async_database import run_sync
 from app.network import control, engine, runners
 
-from app.core.runner_capabilities import GENERATION_VERSION
+from app.core.runner_capabilities import FAL_ESTIMATES_VERSION, GENERATION_VERSION
 
 WIRE_VERSION = GENERATION_VERSION
 ACTION = "generation"
@@ -43,6 +47,22 @@ def require_version(peer):
     version = (peer.get("capabilities") or {}).get("generation", 0)
     if type(version) is not int or version < WIRE_VERSION:
         raise ValueError("Update that worker before using unified generation; it uses an older generation protocol.")
+
+
+def _estimates_fal(peer) -> bool:
+    version = ((peer or {}).get("capabilities") or {}).get("fal_estimates", 0)
+    return type(version) is int and version >= FAL_ESTIMATES_VERSION
+
+
+def update_notice(name: str) -> str:
+    return f"Update {name} to run fal.ai models there."
+
+
+async def _require_fal_estimates(candidate) -> None:
+    if candidate.source == "fal":
+        peer = await run_sync(runners.find, candidate.worker)
+        if peer and peer.get("online") and not _estimates_fal(peer):
+            raise ValueError(update_notice(peer.get("device_name") or candidate.worker))
 
 
 async def request(worker, operation, **body):
@@ -90,6 +110,9 @@ async def catalog(kind, *, source=None, model=None, query=None, limit=15, prompt
                 candidate = Candidate.from_wire(item)
                 if candidate.worker != peer["device_id"] or candidate.kind != kind:
                     raise ValueError("Invalid generation catalog from the account-holding worker.")
+                if candidate.source == "fal" and not _estimates_fal(peer):
+                    candidate = replace(candidate, available=False, price=dict(UNKNOWN_PRICE),
+                                        reason=update_notice(peer.get("device_name") or peer["device_id"]))
                 found.append(candidate)
         except (ValueError, TypeError, AttributeError):
             # One malformed reply makes that worker unavailable, not the search.
@@ -113,8 +136,8 @@ async def fal_pages(kind, *, operation, query=None, offset=0, limit=20, worker=N
     details, worker, name)`` from each peer that serves fal for ``kind``; its
     total may be 0 (nothing matches there). A peer without fal is left out.
     ``stale`` holds ``(worker, name)`` for peers whose older code lists fal but
-    cannot page or filter by operation (or echoes another operation): they
-    need an update before their fal models can be browsed.
+    cannot page or filter by operation (or echoes another operation), or
+    prices it from the base rate alone: they need an update first.
     """
     peers = [p for p in await run_sync(runners.other_workers)
              if p.get("online") and (worker is None or p.get("device_id") == worker)]
@@ -139,6 +162,8 @@ async def fal_pages(kind, *, operation, query=None, offset=0, limit=20, worker=N
             return None
         if any(c.source != "fal" or c.kind != kind or c.worker != device for c in found):
             return None
+        if not _estimates_fal(peer):
+            return "stale"
         details = page.get("details") if isinstance(page.get("details"), dict) else {}
         return found, page["total"], details, device, peer.get("device_name") or device
 
@@ -149,10 +174,6 @@ async def fal_pages(kind, *, operation, query=None, offset=0, limit=20, worker=N
         elif answer is not None:
             served.append(answer)
     return served, stale
-
-
-def stale_notice(name: str) -> str:
-    return f"Update {name} to browse its fal.ai models here."
 
 
 async def catalog_page(kind, *, operation, worker, query=None, offset=0, limit=20):
@@ -168,13 +189,14 @@ async def catalog_page(kind, *, operation, worker, query=None, offset=0, limit=2
         found, total, details, _, _ = served[0]
         return found, total, details, None
     if stale:
-        return [], None, {}, stale_notice(stale[0][1])
+        return [], None, {}, update_notice(stale[0][1])
     peer = await run_sync(runners.find, worker)
     name = (peer or {}).get("device_name") or "That worker"
     return [], None, {}, f"{name} is not serving fal.ai models right now. Reload to try again."
 
 
 async def prepare(candidate, options, prompt, context):
+    await _require_fal_estimates(candidate)
     if candidate.source == "fal" and candidate.kind in ("video", "3d"):
         # Refused before a price, an approval or a reservation: a worker that
         # does not store its jobs loses one that outlasts its 5 minute wait.
@@ -185,9 +207,19 @@ async def prepare(candidate, options, prompt, context):
                              "Nothing was submitted.")
     response = await request(candidate.worker, "prepare", kind=candidate.kind, source=candidate.account,
                              model=candidate.model, options=options, prompt=prompt, session_id=context.session_id, chat_mode=context.chat_mode)
-    prepared = Candidate.from_wire(response.get("candidate"))
-    if any(getattr(prepared, key) != getattr(candidate, key) for key in ("worker", "account", "source", "kind", "model")):
+    prepared = Candidate.from_wire(response["candidate"]) if response.get("candidate") is not None else None
+    if prepared and any(getattr(prepared, key) != getattr(candidate, key) for key in ("worker", "account", "source", "kind", "model")):
         raise ValueError("The account-holding worker changed the selected source.")
+    if isinstance(response.get("invalid"), str):
+        refusal = ValueError(response["invalid"][:1000])
+        refusal.candidate = prepared
+        raise refusal
+    if prepared is None:
+        raise ValueError("The account-holding worker sent no prepared generation.")
+    if prepared.source == "fal":
+        if not isinstance(response.get("priced_by"), str) or not response["priced_by"]:
+            raise ValueError(update_notice(candidate.worker))
+        prepared.priced_by = response["priced_by"][:64]
     return prepared
 
 
@@ -231,10 +263,11 @@ async def record_overrun(amount):
 async def execute(candidate, prompt, context, *, job_id=None):
     """``job_id``: that worker answers once fal has the job, stored under this
     ID; ``generation_jobs`` here then follows it with :func:`collect`."""
+    await _require_fal_estimates(candidate)
     job = {"detach": True} if job_id else {}
     response = await request(candidate.worker, "execute", kind=candidate.kind, source=candidate.account,
                              model=candidate.model, options=candidate.options, prompt=prompt,
-                             price=candidate.price, session_id=context.session_id, chat_mode=context.chat_mode,
+                             price=candidate.price, priced_by=candidate.priced_by, session_id=context.session_id, chat_mode=context.chat_mode,
                              command_id=job_id or str(uuid4()), **job)
     return response["result"]
 
@@ -263,7 +296,7 @@ def claim(command_id):
 
 
 async def handle(body, from_device):
-    from app.core import generation_jobs
+    from app.core import fal_credential, generation_jobs
     from app.core.config import settings
     from app.mcp.node_worker import NodeWorker
     from app.services.generation_sources import Sources
@@ -290,7 +323,7 @@ async def handle(body, from_device):
     if kind not in KINDS:
         raise ValueError("Unknown generation kind.")
     context = RunContext(session_id=body.get("session_id"), owner=True, chat_mode=body.get("chat_mode") is True)
-    worker = NodeWorker(str(settings.effective_tools_dir / "dist" / "worker.js"),
+    worker = NodeWorker(str(settings.effective_tools_dir / "dist" / "worker.js"), env=dict.fromkeys(fal_credential.ENV_KEYS, ""),
                         cwd=str(settings.effective_workspace_dir))
     backend = Sources(worker, context, local_only=True, serve_peer=True)
     limit = body.get("limit", 15)
@@ -334,11 +367,34 @@ async def handle(body, from_device):
     if not candidate.available or candidate.source in ("chatgpt", "supergrok") and not candidate.verified:
         raise ValueError(candidate.reason or "Subscription combination is not verified.")
     options, prompt = body.get("options"), body.get("prompt")
-    if not isinstance(options, dict) or not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 32000:
+    # Only a fal model may need no prompt; its schema decides in ``prepare``.
+    if (not isinstance(options, dict) or not isinstance(prompt, str) or len(prompt) > 32000
+            or not prompt.strip() and candidate.source != "fal"):
         raise ValueError("Invalid generation prompt or options.")
-    candidate = await backend.prepare(candidate, options, prompt)
+    try:
+        candidate = await backend.prepare(candidate, options, prompt)
+    except ValueError as exc:
+        if operation != "prepare":
+            raise
+        # What is wrong with the request (a missing file, an option), for its caller.
+        asked = getattr(exc, "candidate", None)
+        return {"version": WIRE_VERSION, "invalid": str(exc), **({"candidate": asdict(asked)} if asked else {})}
     if operation == "prepare":
-        return {"version": WIRE_VERSION, "candidate": asdict(candidate)}
+        return {"version": WIRE_VERSION, "candidate": asdict(candidate), "priced_by": candidate.priced_by}
+    if candidate.source == "fal":
+        # Before anything is claimed or reserved, in words that reach the chat.
+        refusal = None
+        if not body.get("priced_by"):
+            refusal = "Update AI Shuffle on the worker this chat runs on to run fal.ai models here. Nothing was submitted."
+        elif body["priced_by"] != candidate.priced_by:
+            refusal = OTHER_ACCOUNT_MESSAGE
+        else:
+            try:
+                await backend.submission_key(candidate)  # the account that just priced it, still in use
+            except ValueError as exc:
+                refusal = str(exc)
+        if refusal:
+            return {"version": WIRE_VERSION, "result": {"success": False, "error": refusal}}
     if price_total(candidate.price) is None or not same_price(candidate.price, body.get("price")):
         raise ValueError("The generation price changed or is unavailable. Request a new quote before submitting.")
     if not await run_sync(claim, body.get("command_id")):
@@ -346,12 +402,6 @@ async def handle(body, from_device):
     if not await reserve(price_total(candidate.price)):
         return {"version": WIRE_VERSION, "result": {"success": False, "error": await cap_refusal(price_total(candidate.price))}}
     if candidate.source == "fal":
-        key = await backend.fal_key()
-        if not key:
-            raise ValueError("fal.ai is disabled or its account is unavailable.")
-        worker = NodeWorker(str(settings.effective_tools_dir / "dist" / "worker.js"),
-                            env={"FAL_KEY": key, "FAL_API_KEY": key}, cwd=str(settings.effective_workspace_dir))
-        backend.node = worker
         # The job outlives this request, so it closes the Node process itself.
         backend.peer_job = {"job_id": str(UUID(body["command_id"])), "requested_by": from_device, "close_node": True,
                             "until": started + (0 if body.get("detach") is True else EXECUTE_ANSWER_SECONDS)}

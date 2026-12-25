@@ -13,6 +13,7 @@
  * Every step after an `await` checks the session owner and that the store is
  * still alive, so nothing follows an account switch or an unmount.
  */
+import { resourceSync } from '$lib/services/resource-sync';
 import { api, getErrorMessage } from '$lib/api/client';
 import { loadState } from '$lib/settings/access.svelte';
 import { flashSaved } from '$lib/settings/save-status.svelte';
@@ -110,6 +111,8 @@ export class MediaTools {
 	status = $state<'loading' | 'ok' | 'forbidden' | 'error'>('loading');
 	/** `fal_enabled` from GET /settings/integrations; null when the server does not send it. */
 	falEnabled = $state<boolean | null>(null);
+	/** Changes with the fal.ai key in use, and with fal.ai being turned on or off: prices belong to a key. */
+	falAccount = $state('');
 	/** Claude Code mode from the same response: `subscription`, `api_key` or `off`. */
 	claudeMode = $state<string | null>(null);
 	/** Tool id whose model change is in flight. */
@@ -123,6 +126,7 @@ export class MediaTools {
 	#saved: Record<string, unknown> = {};
 	#sliderTimer: ReturnType<typeof setTimeout> | null = null;
 	#unsubCatalog: (() => void) | null = null;
+	#unsubSettings: (() => void) | null = null;
 
 	isCurrent = (): boolean => !this.#disposed && this.#owner === sessionOwnerEpoch();
 
@@ -131,6 +135,7 @@ export class MediaTools {
 		void this.load();
 		void catalogStore.load().then(() => this.catalogVersion++);
 		this.#unsubCatalog = catalogStore.subscribe(() => this.catalogVersion++);
+		this.#unsubSettings = resourceSync.subscribe(['settings'], () => this.load());
 		return () => this.dispose();
 	}
 
@@ -140,6 +145,8 @@ export class MediaTools {
 		this.#sliderTimer = null;
 		this.#unsubCatalog?.();
 		this.#unsubCatalog = null;
+		this.#unsubSettings?.();
+		this.#unsubSettings = null;
 	}
 
 	/**
@@ -170,6 +177,7 @@ export class MediaTools {
 		}
 		this.values = values;
 		this.falEnabled = typeof settings.fal_enabled === 'boolean' ? settings.fal_enabled : null;
+		this.falAccount = this.falEnabled === false ? 'off' : String(settings.fal_api_key_masked ?? '');
 		this.claudeMode = typeof settings.claude_auth_mode === 'string' ? settings.claude_auth_mode : null;
 		this.#loaded = true;
 		this.status = 'ok';

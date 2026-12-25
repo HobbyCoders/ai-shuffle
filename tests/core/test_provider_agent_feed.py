@@ -440,6 +440,21 @@ class TestWorkerLogIsUntouched:
 
 class TestProgressBounding:
 
+    def test_a_generation_result_keeps_the_json_its_files_are_read_from(self, db):
+        f = _feed()
+        result = '{"status": "completed", "result": {"files": ["' + "x" * 5000 + '"]}}'
+
+        async def run():
+            await f.started()
+            _seed_worker(_tool_use("t1", "mcp__ai-tools__runFalModel"), _tool_result("t1", result),
+                         _tool_use("t2", "Bash"), _tool_result("t2", result))
+            await f.drain()
+
+        asyncio.run(run())
+        shown = [r["payload"]["payload"]["output"] for r in _parent_rows()
+                 if r["event_type"] == "subagent.progress" and "output" in r["payload"]["payload"]]
+        assert shown[0] == result and len(shown[1]) == 2000
+
     def test_consecutive_text_is_coalesced_into_one_frame(self, db):
         f = _feed()
 

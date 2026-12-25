@@ -25,6 +25,7 @@
 import { registry } from '../providers/registry.js';
 import { VideoResult, ProviderCredentials } from '../providers/types.js';
 import { parseModelParamsEnv } from '../providers/shared/fal-helpers.js';
+import { falKey } from '../providers/shared/fal-queue.js';
 
 export interface ImageToVideoInput {
   /** Model options the caller priced. Set, they replace the ones saved in the environment. */
@@ -121,8 +122,8 @@ export type ImageToVideoResponse = VideoResult;
  * ```
  */
 export async function imageToVideo(input: ImageToVideoInput): Promise<ImageToVideoResponse> {
-  // Get API key from environment
-  const apiKey = process.env.FAL_KEY;
+  // The fal.ai key of this call
+  const apiKey = falKey();
   if (!apiKey) {
     return {
       success: false,

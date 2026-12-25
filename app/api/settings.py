@@ -22,6 +22,7 @@ from app.api.settings_workers import router as worker_settings_router
 from app.api.settings_native_generation import router as native_generation_router
 from app.core import encryption
 from app.core.query_engine import DEFAULT_SECURITY_INSTRUCTIONS
+from app.services.fal_catalog import catalog_service
 
 # Import from sub-modules
 from app.api.settings_crypto import (  # noqa: F401
@@ -324,6 +325,7 @@ async def set_fal_api_key(
     # is a real network await, so this cannot share a closure with it.
     await run_sync(_store_api_key, "fal_api_key", api_key)
     await _resume_fal_balance_polling(api_key)
+    await catalog_service.key_changed()
 
     return FalAIKeyResponse(
         success=True,
@@ -339,6 +341,7 @@ async def remove_fal_api_key(token: str = Depends(require_admin)):
     Remove the fal.ai API key (admin only).
     """
     await run_sync(database.delete_system_setting, "fal_api_key")
+    await catalog_service.key_changed()
     return {"success": True}
 
 
@@ -369,7 +372,9 @@ async def set_fal_enabled(request: FalEnabledRequest, token: str = Depends(requi
         enabled = fal_credential.set_enabled(request.enabled)
         return FalEnabledResponse(fal_enabled=enabled, fal_api_key_set=fal_credential.key_stored())
 
-    return await run_sync(_apply)
+    answer = await run_sync(_apply)
+    await catalog_service.key_changed()
+    return answer
 
 
 async def validate_anthropic_key(api_key: str) -> None:

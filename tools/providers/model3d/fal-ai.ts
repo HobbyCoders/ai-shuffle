@@ -89,7 +89,7 @@ export const fal3DProvider: Model3DProvider = {
         if (input.target_polycount) falInput.target_polycount = input.target_polycount;
       }
 
-      const target: FalTarget = { type: '3d', dir: getGeneratedModelsDir(), prefix: 'fal-3d' };
+      const target: FalTarget = { type: '3d', dir: getGeneratedModelsDir(), prefix: 'fal-3d', only: true };
       return await saveFalResult(await runFal(model, applyExtraParams(falInput, input.extra_params), target), target, model) as Model3DResult;
     } catch (error) {
       return { success: false, error: handleFalError(error) };
@@ -127,7 +127,7 @@ export const fal3DProvider: Model3DProvider = {
       if (input.target_polycount) falInput.target_polycount = input.target_polycount;
       if (input.enable_pbr !== undefined) falInput.enable_pbr = input.enable_pbr;
 
-      const target: FalTarget = { type: '3d', dir: getGeneratedModelsDir(), prefix: 'fal-i2-3d' };
+      const target: FalTarget = { type: '3d', dir: getGeneratedModelsDir(), prefix: 'fal-i2-3d', only: true };
       return await saveFalResult(await runFal(i3dModel, applyExtraParams(falInput, input.extra_params), target), target, i3dModel) as Model3DResult;
     } catch (error) {
       return { success: false, error: handleFalError(error) };

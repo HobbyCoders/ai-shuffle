@@ -25,14 +25,21 @@ The same source/account/model/options on several workers is one option: a usable
 local holder is preferred, otherwise the holder is chosen by worker ID. Different
 accounts or options remain separate. A single quoted match exposes its price both
 on the option and at the top level; with several matches, read each option's price.
-Default options are resolved by the same pricing code used for generation. fal
-prices come from fal's per-endpoint rate and unit (image, megapixel, second,
-minute, second blocks such as "5 seconds", characters, video tokens). A
-quantity set to `auto` or left unset is priced at the largest value the
+Default options are resolved by the same pricing code used for generation. Where
+fal can estimate a model, a run's price is fal's own estimate of that exact
+request, after any account discount; an approximate one gets a 15% margin, named
+in `price.basis`. fal's listed rate for such a model is only its base rate, so it
+never stands in for a missing estimate, also when fal stops estimating the model. Other models are priced from fal's
+per-endpoint rate and unit (image, megapixel, second,
+minute, second blocks such as "5 seconds", characters, video tokens). fal is
+never sent local paths or file contents for a price; a sample address takes
+their place. A quantity set to `auto` or left unset is priced at the largest value the
 model declares (for example the longest duration), so the estimate never
 under-reserves the daily cap. An estimate built on such an assumption carries
 `price.basis`, for example `length up to 30 s (the model picks it)`. Picking
-the options lowers the quote to what they cost.
+the options lowers the quote to what they cost. fal's estimate is one figure for
+the whole run, so its `price.unit` is `run` and `amount` equals `total`, also for a
+run that makes several files; `item` is the price of each file.
 
 A price that still cannot be computed has `status: "unknown"`, null
 `amount`/`total` (never zero), a machine-readable `price.reason`, a sentence
@@ -41,12 +48,32 @@ in `price.detail` and, when fal lists one, its raw `price.rate`
 `no_pricing_row`, `pricing_request_failed`, `schema_unavailable`,
 `unsupported_unit`, `billed_by_usage`, `depends_on_input` (for example input
 video length), `needs_option` (pick a size or length), `length_not_declared`,
-`needs_prompt`, `rate_not_listed` and `invalid_options`.
+`needs_prompt`, `rate_not_listed` and `invalid_options`. An unknown price can
+also carry `price.typical`, what one run cost on average according to fal, and
+`price.at_least`, the part of the run fal could price. Both are USD per run and
+only inform: the status stays `unknown`.
 
-Catalog and search listings may reuse fal rates read in the last few hours.
-Admitting a run (the quote behind the cap, the confirmation and a peer's
-submit check) reads fal's current rate; if that read fails the price is
-`pricing_request_failed` and nothing is submitted.
+fal's models, their inputs, rates and default prices are kept in one file,
+`fal-catalog.json` in the data folder. It is served at once, also after a
+restart. An hour-old list is refreshed behind the reply, and only new or changed
+models are read again. Prices in it are read with the owner's key, shown only to
+the owner and dropped when the key changes, even while fal cannot be reached. Removing the
+key or turning fal.ai off counts as such a change: reading stops, and starts again with
+the next key. A run is paid with the key that priced it, read anew for each call: if that key
+was changed or fal.ai turned off before the run is submitted, also while its approval waits, it
+is refused and nothing is sent. An approval or receipt covers only the fal account it was
+given for, at any price: after a key change the owner is asked again. The owner's key is the
+one stored in Settings or, while none is stored, `FAL_KEY` in the app's own environment; API
+users never get that one. A job that a new key cannot see says so. Estimates
+are read first, models on screen before all others, and rates only where fal cannot
+estimate or a run is approved by its rate. A
+price fal could not give is asked for again after five minutes. A model missing from the list is
+looked up by its exact ID. Admitting a run (the quote behind the cap, the
+confirmation and a peer's submit check) always asks fal for the current price; if
+that read fails the price is `pricing_request_failed` and nothing is submitted. An
+input fal refuses is reported with the field and the reason before anything is paid.
+A local file named in the input has to exist on the worker that would run the model;
+one that does not is refused before the price is read or you are asked to approve it.
 
 `searchModels` returns compact schemas by default: declared field names, types,
 required flags, enums, defaults and numeric bounds, without descriptions or the
@@ -65,10 +92,13 @@ submitted unattended. One interactive exception: in a chat turn with a
 permission prompt, a local fal model whose listed rate applies but whose
 quantity is unknown (`billed_by_usage`, `depends_on_input`, `needs_option`,
 `length_not_declared`) may run once if the user approves it on that prompt.
-A missing, failed or inapplicable rate (`rate_not_listed`, for example
-Seedance at 4k) never qualifies. The prompt shows fal's rate and says the
-total is not bounded; one billing unit is reserved against the daily cap
-first, and a full cap refuses it. Remote workers, unattended runs and clients
+`unsupported_unit` qualifies only with a `typical` cost. A missing, failed or
+inapplicable rate (`rate_not_listed`, for example
+Seedance at 4k) never qualifies. The prompt shows fal's rate, what a run usually
+costs when fal knows it, and says the total is not bounded. The largest of one
+billing unit, `typical` and `at_least` is reserved against the daily cap
+first, and a full cap refuses it. A rate of $0 never qualifies. An approval covers
+the rate and `at_least`: if either changes, you are asked again. Remote workers, unattended runs and clients
 without a prompt keep refusing. If fal's price differs after any approval,
 the call returns `reason: "price_changed"` with the new price and submits
 nothing. The choice card never remembers an unpriced pick.
@@ -119,14 +149,17 @@ nothing. The choice card never remembers an unpriced pick.
   from the card or Catalog and remember it to run unasked. A worker that holds
   a fal key applies its own setting too: if its Image generation is the
   ChatGPT plan, it lists no fal image models for peers and refuses to run one.
-- **`runFalModel`** runs fal endpoints with a declared text prompt, including
-  image-to-video, through the same guard. `output_type` is optional when the
-  kind can be inferred. An unattended call needs a remembered or job-stored
+- **`runFalModel`** runs any fal endpoint with published inputs, including
+  image-to-video, upscalers and other models that take no prompt, through the
+  same guard. A prompt is needed only where the model requires one, and none is
+  ever made up. `output_type` is optional when the kind can be inferred; `text`
+  runs models that answer with data (captions, transcripts, JSON), returned as
+  `data`. Text models have no choice card and run on this worker only. An unattended call needs a remembered or job-stored
   choice and must pass pricing, confirmation and daily-cap checks; otherwise
   it skips and reports why. Interactive calls the guard cannot price or resolve
-  are refused, never sent to the previous handler. Missing schemas, unknown
-  output types and prompt-less models (such as audio-to-audio) are refused
-  interactively or skipped unattended. While images are set to the ChatGPT
+  are refused, never sent to the previous handler. Models without published
+  inputs, live streaming endpoints and unknown output types are refused
+  interactively or skipped unattended, with the reason. While images are set to the ChatGPT
   plan it still refuses fal image models.
 - **Old or unreachable peers** are listed as unavailable but never make a
   named request ambiguous when a usable candidate matches.
@@ -169,7 +202,9 @@ models the request the tool really builds: the endpoint it calls (a base
 `image_url`, so `kontext/max/multi`, which needs `image_urls`, is refused) and
 the fields it never sends (such as `mask_url`). Every picker sends an operation: the chat card sends
 the tool call's, and Settings and the automation picker send the one the browsed
-list was for (the kind's text operation).
+list was for (the kind's text operation). When only a plain choice, number or text
+without a default is missing, the model stays available and `needs` names those
+inputs: the card asks for them before it prices or runs the model.
 
 ### Provider and model listing
 
@@ -186,8 +221,8 @@ or one of another kind, is a `422`.
 workers. fal is listed once per worker that holds a fal key, each row with that
 `worker`, its `worker_name` and its `model_count`, because each worker lists its
 own catalog: the user picks the worker. A worker running older code that cannot
-page or filter by operation is its own unavailable row with the reason "Update
-<worker> to browse its fal.ai models here." With no keyed worker there is one
+page or filter by operation, or that prices fal models from their base rate, is its
+own unavailable row with the reason "Update <worker> to run fal.ai models there." With no keyed worker there is one
 unavailable fal row saying so; while images use the ChatGPT plan, fal rows are
 unavailable with that reason. Plan accounts only generate from a prompt, so they
 are not offered for edit, reference, extend or image-to operations. A fal row is
@@ -200,15 +235,18 @@ Parameters are `source` (default `fal`, or an account), `operation`, `query`
 (1–50, default 20), and `worker` for fal (a fal provider row's `worker`; omitted
 means this worker). The response has `models`, `total`, `offset`, `limit`,
 `has_more`, `worker`, `notice` and `available`. Rows are catalog entries plus fal's `name`, `category` and
-`description`, and a `status`. A page reads fal's rates in one batch and no
-schemas, so a fal row is `unpriced` with `price.reason: "not_quoted"` and the raw
-`price.rate` until its schema is cached; then it carries a real price. A model fal
+`description`, and a `status`. fal rows keep fal's own order, most used first, and
+one the operation's tool cannot run is `unavailable` with what it needs. A page comes from the catalog file with each
+model's price at default options, and prices older than a day are read again behind
+it. A model not priced yet is `unpriced` with `price.reason: "not_quoted"` and, when
+known, the raw `price.rate`. With a key other than the owner's, a page reads fal's
+rates in one batch instead and shows a total only for models fal cannot estimate. A model fal
 has no rate for keeps its own reason (for example `no_pricing_row`). When fal's
 pricing service is rate limited, the page keeps rates it already knows and marks
 the rest `pricing_request_failed`. Unknown totals are null, never zero. fal pages
 come only from the named worker, never another, so pages never mix two catalogs; a
 search with no match there is simply empty. When that worker cannot answer
-(offline, no longer keyed, or running older code that cannot page), the page is
+(offline, no longer keyed, or running older code), the page is
 empty with `available: false` and a `notice` saying why; the picker keeps the rows
 it already shows and offers a reload.
 
@@ -402,11 +440,15 @@ in view. A collapsed chat card still says unattended runs will skip the pick.
 `DELETE /api/v1/generation/choices/{kind}` asks again next time.
 `GET /api/v1/generation/options/{kind}` lists priced options across accounts
 and `POST /api/v1/generation/quote` validates options against the model's
-declared schema and prices them, with nothing reserved or submitted. Settings,
+declared schema and prices them, with nothing reserved or submitted. Its optional
+`operation` says what the pick is for: the file that operation's tool supplies is
+priced with a stand-in. Settings,
 Default models shows and changes the remembered choice per kind.
 
 The chat choice card opens on the agent's recommended options and your saved or
-last pick, so the common case is one click. **All models** opens the same
+last pick, so the common case is one click. It suggests only models the tool can
+run as shown, checked by the rule that refuses a run. "Use this" works only for the
+model you picked last: while that one is loading or cannot be used, nothing runs. **All models** opens the same
 provider, then model, then options picker that Settings, Default models and the
 automation job picker use. Pick a provider, search or page its models for the
 operation the tool call needs, then set the model's declared options. The price
@@ -436,7 +478,7 @@ this result instead, with no budget reserved and no provider called:
 
 Retry the same tool with the original prompt and the `retry` fields only after
 the user approves. The receipt is one-use, expires after 15 minutes and is bound
-to the session, prompt, kind, account, worker, model, options and quote. It
+to the session, prompt, kind, account (for fal, the one the key is for), worker, model, options and quote. It
 survives rebuilding the tool server on the next turn. Changing any bound value
 requires a new confirmation. A bare `confirmed: true` does not authorize spend.
 An unattended run cannot approve its own spend: above the threshold it returns
@@ -468,13 +510,34 @@ workers cannot independently spend the same generation budget. Spending by
 coordination chats and the work they start is included using the existing
 accounting rules.
 
-Worker presence advertises `generation: 2`. Versioned catalog, prepare,
+Worker presence advertises `generation: 2` and `fal_estimates: 2`. A worker without
+that `fal_estimates` knows only fal's base rates, or does not say which fal account gave a
+price, so it runs no fal model for another
+worker: the call is refused with "Update <worker> to run fal.ai models there." A worker that
+holds the account runs a fal model only for a request that names the account it was approved for. Its
+subscription accounts still work. Versioned catalog, prepare,
 reservation, overrun accounting and execution use authenticated worker controls. An old
 worker refuses with an update message; there is no fallback provider or replay
 of an uncertain paid submission. A fal job can outlast the call that started it: see
 [Long-running fal jobs](#long-running-fal-jobs). Native media and fal outputs are returned as
 session-owned artifacts, not peer-local paths. Chat generation cannot read
 local media outside chat uploads.
+
+A fal option that takes a file or URL (`image_url`, `image_urls`, `mask_url`,
+`mesh_url`, ...) also takes a local path or `file://` URL, at any depth in the
+options. Chat calls name the plain path of an upload, not a `file://` URL. Up
+to 10 MB of files per run travel inside the request; the rest are uploaded to
+fal first, and an upload that has not finished when the job must be submitted is
+stopped. A named file that does not exist is refused before anything is
+submitted. A run returns the model's product first and its other files after
+it: a 3D run returns the GLB before other formats, never a thumbnail in its
+place. A tool that makes one kind also saves the extras, such as a video's last
+frame or an edit's mask; the 3D tools link their model's other formats. A finished run is always a success. A file that cannot be downloaded, is over
+100 MB or cannot be stored is returned by its saved path or by fal's own link, with a
+`note` saying so. fal's links stop working after a while, so download the file soon. A reply of text or data alone is
+shown whole, up to about 60,000 characters; beside files only its first 2,000 are shown.
+A reply over 2,000 characters is also kept whole at `data_url` (under `reply`), and the chat links to it
+(**Full reply**) wherever `data_truncated` says that it was cut.
 
 ## Current limits of this backend draft
 
@@ -487,7 +550,7 @@ Reported overruns increase the founder's accounting, even beyond the daily cap;
 they never authorize another submission. Lower costs do not release the
 conservative reservation. A provider-reported cost is not a verified invoice.
 
-fal rates come from the account's pricing API. The shared model-schema service
+fal prices come from the account's pricing API. For models priced by rate, the shared model-schema service
 normalizes capitalization, plurals and `per` unit labels. It resolves
 item/request/generation counts, seconds or minutes (including multi-second billing
 blocks) with declared duration units, characters or 1K-character/UTF-8-byte blocks
@@ -588,17 +651,21 @@ is never submitted twice.
   generation tool can use it too, unless it is denied.
 - Trouble reaching fal, a missing key or a failed download is retried. If a
   finished file cannot be saved, the job stays `submitted` and `message` gives
-  fal's own link to it. Only fal's own answer that the job failed makes it
-  `failed`. A finished job whose result holds no file the app recognises also
-  stays `submitted`, with its request ID, fal's links and the names of the
-  result's fields. 48 hours after the job was submitted, or after an hour of failed
+  fal's own link to it; after an hour of retries it is `completed` with that link.
+  Only fal's own answer that the job failed makes it `failed`, and only then does the
+  result repeat fal's words; any other trouble is told as an HTTP status and the request ID. A reply of text or
+  data alone is a result like any file. A finished job whose reply names the
+  expected media but holds no file of it stays `submitted`, with its request ID,
+  fal's links and the names of the result's fields. 48 hours after the job was submitted, or after an hour of failed
   downloads, the app stops looking on its own; `getGeneration` makes it look again for at
   least 10 minutes.
 - If no confirmation came back while submitting, the result says it is not known
   whether the job runs. Look at your requests on fal.ai before trying again.
 - A submitted job counts once toward the daily limit and the chat's API usage.
 - A 3D result has the saved file in `file_path` and `output_url`, preferring GLB,
-  and fal's own links, which expire, in `model_url`, `model_urls` and
+  the finished model before a copy from before its remesh, and fal's own links,
+  which expire, in `model_url`, `model_urls` (every 3D format in the reply; one that only a
+  rigged copy or a part has stands under that file's own name) and
   `thumbnail_url`.
 - A file over 100 MB is saved but not copied into the chat: `note` says so and
   the result points to the saved file.

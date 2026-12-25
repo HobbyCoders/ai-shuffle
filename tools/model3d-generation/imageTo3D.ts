@@ -18,7 +18,7 @@
  *   });
  *
  *   if (result.success) {
- *     // result.model_url contains the URL to the GLB file
+ *     // result.model_url is the URL of the model file
  *     // result.file_path contains the local file path
  *   }
  */
@@ -26,6 +26,7 @@
 import { Model3DResponse } from './shared.js';
 import { registry } from '../providers/registry.js';
 import { parseModelParamsEnv } from '../providers/shared/fal-helpers.js';
+import { falKey } from '../providers/shared/fal-queue.js';
 
 export interface ImageTo3DInput {
   /** Model options the caller priced. Set, they replace the ones saved in the environment. */
@@ -122,9 +123,9 @@ export type ImageTo3DResponse = Model3DResponse;
  * ```
  */
 export async function imageTo3D(input: ImageTo3DInput): Promise<ImageTo3DResponse> {
-  // Get API key from environment
-  const falKey = process.env.FAL_KEY || '';
-  if (!falKey) {
+  // The fal.ai key of this call
+  const apiKey = falKey();
+  if (!apiKey) {
     return {
       success: false,
       error: 'FAL_KEY environment variable not set. 3D generation is not configured.'
@@ -178,7 +179,7 @@ export async function imageTo3D(input: ImageTo3DInput): Promise<ImageTo3DRespons
         enable_pbr: input.enable_pbr,
         extra_params: input.extra_params ?? parseModelParamsEnv('IMAGE_TO_3D_MODEL_PARAMS')
       },
-      { apiKey: falKey },
+      { apiKey },
       falModel
     );
 

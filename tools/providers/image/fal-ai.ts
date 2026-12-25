@@ -16,8 +16,8 @@ import {
   GeneratedImage,
 } from '../types.js';
 import {
-  handleFalError,
   getGeneratedImagesDir,
+  handleFalError,
   applyExtraParams,
 } from '../shared/fal-helpers.js';
 import { runFal, type FalTarget } from '../shared/fal-queue.js';
@@ -345,7 +345,7 @@ export const falImageProvider: ImageProvider = {
         falInput.seed = input.seed;
       }
 
-      const target: FalTarget = { type: 'image', dir: getGeneratedImagesDir(), prefix: 'fal-image' };
+      const target: FalTarget = { type: 'image', dir: getGeneratedImagesDir(), prefix: 'fal-image', only: true };
       return await finishImages(await runFal(model, applyExtraParams(falInput, input.extra_params), target), target, model);
     } catch (error) {
       return { success: false, error: handleFalError(error) };
@@ -383,7 +383,7 @@ export const falImageProvider: ImageProvider = {
         falInput.seed = input.seed;
       }
 
-      const target: FalTarget = { type: 'image', dir: getGeneratedImagesDir(), prefix: 'fal-edit' };
+      const target: FalTarget = { type: 'image', dir: getGeneratedImagesDir(), prefix: 'fal-edit', only: true };
       return await finishImages(await runFal(editModel, applyExtraParams(falInput, input.extra_params), target), target, editModel);
     } catch (error) {
       return { success: false, error: handleFalError(error) };
@@ -425,7 +425,7 @@ export const falImageProvider: ImageProvider = {
         falInput.seed = input.seed;
       }
 
-      const target: FalTarget = { type: 'image', dir: getGeneratedImagesDir(), prefix: 'fal-ref' };
+      const target: FalTarget = { type: 'image', dir: getGeneratedImagesDir(), prefix: 'fal-ref', only: true };
       return await finishImages(await runFal(referenceModel, applyExtraParams(falInput, input.extra_params), target), target, referenceModel);
     } catch (error) {
       return { success: false, error: handleFalError(error) };

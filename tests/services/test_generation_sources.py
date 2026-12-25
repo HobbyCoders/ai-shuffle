@@ -107,7 +107,7 @@ PRICE = {"currency": "USD", "unit": "item", "amount": "0.05", "total": "0.05", "
 
 @pytest.fixture
 def backend(monkeypatch):
-    from app.services.fal_catalog import catalog_service
+    from app.services.fal_catalog import CatalogModel, catalog_service
     from app.services.fal_schema import schema_service
     from app.db import model_providers
     from app.network import runners
@@ -117,10 +117,12 @@ def backend(monkeypatch):
     source = Sources(node, CONTEXT, local_only=True)
     monkeypatch.setattr(runners, "self_device_id", lambda: "worker-a")
     monkeypatch.setattr(fal_credential, "api_key", lambda user=None: "test-fal-key")
-    monkeypatch.setattr(catalog_service, "refresh", AsyncMock())
+    monkeypatch.setattr(catalog_service, "ensure", AsyncMock())
     # One text model of whichever kind is searched (discovery filters by operation).
-    monkeypatch.setattr(catalog_service, "search", lambda **kw: [SimpleNamespace(
-        endpoint_id="fake/model", category=f"text-to-{kw.get('output_type') or 'image'}")])
+    monkeypatch.setattr(catalog_service, "search", lambda **kw: [CatalogModel(
+        "fake/model", "Fake", f"text-to-{kw.get('output_type') or 'image'}", "")])
+    monkeypatch.setattr(catalog_service, "find", AsyncMock(side_effect=lambda model, key: (
+        CatalogModel(model, "Fake", "", "") if model == "fake/model" else None)))
     schema = ModelSchema("fake/model", [ParamField("prompt", is_primary_text=True, required=True),
         ParamField("num_images", type="integer", default=1, minimum=1, maximum=4),
         ParamField("size", type="enum", default="square", enum=["square", "wide"])], "prompt")
@@ -172,8 +174,9 @@ async def test_fal_declared_options_reach_price_and_execution_identically(backen
     output = await Resolver(backend).generate("image", {"prompt": "tree", "source": "fal", "model": entry.model,
         "options": {"num_images": 2, "size": "wide"}}, CONTEXT)
     assert output["status"] == "completed"
-    backend.fal_price.assert_awaited_with("fake/model", {"num_images": 2, "size": "wide"}, prompt="tree", fresh=True)
+    backend.fal_price.assert_awaited_with("fake/model", {"num_images": 2, "size": "wide"}, prompt="tree", fresh=True, key="test-fal-key")
     backend.node.submit.assert_awaited_once()
+    assert backend.node.submit.await_args.kwargs == {"credential": "test-fal-key"}, "the key that priced it pays for it"
     assert backend.node.submit.await_args.args[:2] == ("runFalModel", {
         "endpoint_id": "fake/model", "output_type": "image", "input": {"prompt": "tree", "num_images": 2, "size": "wide"}})
 
@@ -209,8 +212,18 @@ async def test_api_user_cannot_discover_owner_plans_or_peers(backend, monkeypatc
     assert await backend.catalog("image", source="plan-a") == []
 
 
+def not_estimated_by_fal(monkeypatch, model="fake/model", output_type="image"):
+    """fal has said it cannot estimate ``model``: only then is its listed rate a price."""
+    from app.services.fal_catalog import CatalogModel, catalog_service
+    row = CatalogModel(model, "Fake", f"text-to-{output_type}", "", output_type=output_type, details_for="",
+                       no_estimate_at=9e9)
+    monkeypatch.setattr(catalog_service, "_cache", [row])
+    return row
+
+
 async def test_flat_fal_prices_count_canonical_options_and_unknown_is_not_zero(backend, monkeypatch):
     # Exercise the real pricing adapter, not the fixture's priced catalog.
+    not_estimated_by_fal(monkeypatch)
     monkeypatch.delattr(backend, "fal_price")
     response = {"prices": [{"endpoint_id": "fake/model", "unit_price": "0.05", "unit": "image", "currency": "USD"}]}
     requests = []
@@ -234,6 +247,7 @@ async def test_admission_prices_from_a_fresh_rate_never_the_discovery_cache(back
     # Discovery cached $0.05; fal then raised the rate to $0.50. Preparing a run
     # (cap, confirmation, the peer's equality check) must see $0.50, and a
     # failed read at admission is unknown, never the cached figure.
+    not_estimated_by_fal(monkeypatch)
     monkeypatch.delattr(backend, "fal_price")
     reply = {"status": 200, "unit_price": "0.05"}
     def transport(request):
@@ -258,6 +272,7 @@ async def test_a_named_run_or_quote_never_waits_on_the_listing_rate_lock(backend
     import asyncio
     from app.api import generation_choices
     from app.services import fal_pricing
+    not_estimated_by_fal(monkeypatch)
     monkeypatch.delattr(backend, "fal_price")
     def transport(request):
         return httpx.Response(200, json={"prices": [
@@ -354,6 +369,98 @@ async def test_chat_generation_cannot_upload_arbitrary_local_file(backend, monke
     assert output["status"] == "refused"
     assert "chat uploads" in output["error"]
     backend.node.submit.assert_not_awaited()
+
+
+@pytest.fixture
+def chat_uploads(monkeypatch, tmp_path):
+    from app.core.config import settings
+    monkeypatch.setattr(type(settings), "effective_workspace_dir", property(lambda self: tmp_path))
+    uploads = tmp_path / "chat-uploads"
+    uploads.mkdir()
+    (uploads / "a.png").write_bytes(b"x")
+    (tmp_path / "secret.png").write_bytes(b"x")
+    (uploads / "link.png").symlink_to(tmp_path / "secret.png")
+    return uploads
+
+
+async def prepared_in_chat(backend, monkeypatch, options):
+    from app.services.fal_schema import schema_service
+    schema = ModelSchema("fake/model", [ParamField("prompt", is_primary_text=True),
+                                        *(ParamField(name, type="json") for name in options)], "prompt")
+    monkeypatch.setattr(schema_service, "get_schema", AsyncMock(return_value=schema))
+    monkeypatch.setattr(backend, "fal_price", AsyncMock(return_value=dict(UNKNOWN_PRICE)))
+    backend.context = replace(CONTEXT, chat_mode=True)
+    candidate = Candidate("fal", "fal-ai", backend.local_worker(), "fake/model", "image", False)
+    return (await backend.prepare(candidate, options, "/etc/passwd")).options
+
+
+@pytest.mark.parametrize("wrap", [
+    lambda path: {"image_url": path},
+    lambda path: {"image_urls": ["https://example.invalid/a.png", path]},
+    lambda path: {"elements": [{"frontal_image_url": path}]},
+    lambda path: {"history": [{"parts": [{"file_urls": [[path]]}]}]},
+    lambda path: {"mask_url": path}, lambda path: {"mesh_url": path}, lambda path: {"model_url": path},
+    lambda path: {"start_frame_url": path}, lambda path: {"keyframes": [path]}, lambda path: {"tracks": [{"url": path}]},
+])
+async def test_chat_reads_no_local_file_outside_uploads_at_any_depth(backend, monkeypatch, chat_uploads, wrap):
+    outside = chat_uploads.parent / "secret.png"
+    for path in (str(outside), "secret.png", "../secret.png", "chat-uploads/../secret.png", "chat-uploads/link.png",
+                 outside.as_uri(), "FILE:" + str(outside), f"file:///../chat-uploads/%2e%2e{outside}", " " + str(outside)):
+        with pytest.raises(ValueError, match="chat uploads"):
+            await prepared_in_chat(backend, monkeypatch, wrap(path))
+
+
+async def test_chat_uploads_reach_the_worker_as_the_checked_path(backend, monkeypatch, chat_uploads):
+    upload = str(chat_uploads / "a.png")
+    options = {"image_urls": ["chat-uploads/a.png", upload, "https://example.invalid/a.png"], "image_size": "square_hd",
+               "loras": [{"path": "owner/repo", "scale": 1}], "elements": [{"mask_url": "chat-uploads/a.png"}]}
+    assert await prepared_in_chat(backend, monkeypatch, options) == {
+        **options, "image_urls": [upload, upload, "https://example.invalid/a.png"], "elements": [{"mask_url": upload}]}
+    with pytest.raises(ValueError, match="chat uploads"):
+        await prepared_in_chat(backend, monkeypatch, {"loras": [{"path": str(chat_uploads.parent / "secret.png")}]})
+
+
+async def test_a_missing_local_file_is_refused_before_it_is_priced(backend, monkeypatch, chat_uploads):
+    async def prepare(options, chat_mode=False):
+        await prepared_in_chat(backend, monkeypatch, {name: "https://example.invalid/a.png" for name in options})
+        backend.context, backend.fal_price = replace(CONTEXT, chat_mode=chat_mode), AsyncMock(return_value=dict(UNKNOWN_PRICE))
+        return await backend.prepare(Candidate("fal", "fal-ai", backend.local_worker(), "fake/model", "image", False), options, "x")
+
+    backend.node.cwd = str(chat_uploads.parent)
+    here = {"image_url": "secret.png", "mask_url": (chat_uploads / "a.png").as_uri(), "audio_url": "QUJD" * 100,
+            "loras": [{"path": "owner/repo"}]}
+    assert (await prepare(here)).options == here
+    for gone in ("gone.png", str(chat_uploads), "file://elsewhere/a.png", "~/a.png"):
+        with pytest.raises(ValueError, match=r"Local file not found \(image_urls: .*\)\. Nothing was submitted"):
+            await prepare({"elements": [{"image_urls": [gone]}]})
+        backend.fal_price.assert_not_awaited()
+    # A chat learns that its own upload is missing, never whether a file outside them exists.
+    with pytest.raises(ValueError, match=r"^Local file not found \(image_url\)\. Nothing was submitted\.$"):
+        await prepare({"image_url": "chat-uploads/gone.png"}, chat_mode=True)
+    outside = []
+    for path in ("secret.png", "no-such-secret.png"):
+        with pytest.raises(ValueError) as refused:
+            await prepare({"image_url": path}, chat_mode=True)
+        outside.append(str(refused.value))
+    assert outside[0] == outside[1]
+
+
+def test_chat_guard_and_price_requests_name_the_same_local_files_as_the_node_worker(chat_uploads):
+    import json
+    from app.services.fal_pricing import estimate_input
+    from app.services.fal_schema import SAMPLE_MEDIA
+    from app.services.generation_sources import _chat_media
+    plain = ModelSchema("fake/model", [], None)
+    fixture = Path(__file__).parents[2] / "tools/tests/fixtures/local-file-rule.json"
+    for key, value, local in json.loads(fixture.read_text(encoding="utf-8")):
+        # A price request carries neither a path nor a file's bytes.
+        kept = not local and not value.startswith("data:")
+        assert estimate_input(plain, {"nested": [{key: value}]}, None)[0]["nested"] == [{key: value if kept else SAMPLE_MEDIA}]
+        if local:
+            with pytest.raises(ValueError, match="chat uploads"):
+                _chat_media({key: value})
+        else:
+            assert _chat_media({key: value}) == {key: value}
 
 
 # ---- Stored Native generation settings decide eligibility (#377 recovery) ----

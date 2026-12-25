@@ -14,10 +14,12 @@ endpoint's request-body schema, flatten it into a list of normalized
 parameter fields, and tag the "primary" text/prompt field plus any
 file/url inputs (reference image, source audio, etc.).
 
-Schemas are cached in memory with a TTL — they change rarely and a network
-round-trip per model selection would make the picker feel sluggish.
+Schemas come from the fal catalog file (``fal_catalog``): only a model whose
+details are not in it yet, or changed at fal, is read over the network, and is
+then saved there. Parsed schemas are kept in memory.
 """
 
+import json
 import logging
 import re
 import time
@@ -70,6 +72,22 @@ _FILE_NAME_HINTS = (
     "source_url",
     "mask_url",
 )
+
+
+class FalRequestFailed(Exception):
+    """fal could not be read. The message is short and holds no key;
+    ``retry_after`` is how long fal asked callers to wait, in seconds."""
+
+    def __init__(self, message: str, retry_after: float = 0.0):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+def retry_after(response) -> float:
+    try:
+        return min(max(float(response.headers.get("retry-after", "")), 0.0), 120.0)
+    except (AttributeError, ValueError):
+        return 0.0
 
 
 class PricingUnknown(ValueError):
@@ -136,12 +154,100 @@ _TOKEN_MARGIN = Decimal("1.15")
 _TOKEN_MAX_LINES = 1080
 
 
+_LENGTH_FIELDS = ("duration", "duration_seconds", "duration_sec", "duration_minutes", "seconds", "music_duration",
+                  "duration_ms", "music_length_ms")
+# Stands in for a file in a request that is only priced, never run.
+SAMPLE_MEDIA = "https://example.invalid/input"
+
+
+def is_media_name(name: str, is_file: bool = False) -> bool:
+    """Whether a field takes a file (or a list of files) by URL."""
+    return is_file or name.lower().endswith(("_url", "_urls"))
+
+
+# Which option values name a local file, at any depth. tools/providers/fal-generic.ts
+# reads local files by this same rule: change both together, or a chat could read
+# files outside its uploads and a price request could carry a path.
+# tools/tests/fixtures/local-file-rule.json holds both to the same answers.
+_FILE_KEY = re.compile(r"(?:.*_)?(?:ur[li]s?|images?|audios?|videos?|files?|masks?|mesh|meshes|frames?|keyframes?"
+                       r"|image_source)", re.I | re.S)
+# These also take a name ("owner/repo", "v2", "canny"): only an explicit path is a file.
+_NAME_OR_PATH_KEY = re.compile(r"(?:.*_)?(?:paths?|checkpoint|control_method_url)", re.I | re.S)
+_EXPLICIT_PATH = re.compile(r"file:|[/\\~]|\.\.?[/\\]|[a-z]:[/\\]", re.I)
+_REMOTE_VALUE = re.compile(r"data:|(?!file:)[a-z][a-z0-9+.-]+://", re.I | re.A)
+
+
+def names_local_file(key: str, value: str) -> bool:
+    if not value or _REMOTE_VALUE.match(value):
+        return False
+    return bool(_EXPLICIT_PATH.match(value) if _NAME_OR_PATH_KEY.fullmatch(key) else _FILE_KEY.fullmatch(key))
+
+
+def _size_of(value) -> Decimal | None:
+    """A declared length or resolution as a comparable number ("10s", "1080p", "4K")."""
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(s|sec|seconds?|p|k)?", str(value).strip().casefold())
+    if not match:
+        return None
+    # "4K" is 2160 lines, beside labels such as "1080p".
+    return Decimal(match[1]) * (540 if match[2] == "k" else 1)
+
+
+def _nested_text(value, inside: bool = False) -> str:
+    """Every string within the lists and objects of ``value``."""
+    if isinstance(value, str):
+        return value if inside else ""
+    if isinstance(value, dict):
+        return "".join(_nested_text(v, inside or isinstance(v, (dict, list))) for v in value.values())
+    return "".join(_nested_text(v, True) for v in value) if isinstance(value, list) else ""
+
+
+def _file_as_text(error) -> bool:
+    """fal takes a file object's URL alone where the schema declares the object."""
+    return (error.validator == "type" and isinstance(error.instance, str) and bool(error.instance)
+            and isinstance(error.schema, dict) and "url" in (error.schema.get("properties") or {}))
+
+
+def _rule(errors: list) -> str:
+    """The first thing to fix: the field and its rule, never a value given."""
+    from jsonschema.exceptions import best_match
+
+    def missing(error):
+        return [n for n in error.validator_value if n not in error.instance]
+
+    error = min(errors, key=lambda e: (e.validator != "required", len(e.absolute_path)))
+    while error.validator in ("anyOf", "oneOf", "allOf") and error.context:
+        branches = [e for e in error.context if not (e.validator == "type" and e.validator_value == "null")]
+        if len(branches) > 1 and all(e.validator == "required" and not e.path for e in branches):
+            names = dict.fromkeys(n for e in branches for n in missing(e))
+            return f"it needs one of {', '.join(names)}"
+        if len({e.schema_path[0] for e in branches}) != 1:
+            break
+        error = best_match(branches)
+    where = ".".join(str(part) for part in error.absolute_path)
+    rule, bound = error.validator, error.validator_value
+    if rule == "required":
+        return f"missing {', '.join(f'{where}.{n}' if where else n for n in missing(error))}"
+    text = {
+        "enum": lambda: "must be one of " + ", ".join(map(str, bound[:20])) + (", ..." if len(bound) > 20 else ""),
+        "const": lambda: f"must be {bound}",
+        "type": lambda: "must be " + " or ".join(bound if isinstance(bound, list) else [bound]),
+        "minimum": lambda: f"must be at least {bound}", "maximum": lambda: f"must be at most {bound}",
+        "exclusiveMinimum": lambda: f"must be more than {bound}", "exclusiveMaximum": lambda: f"must be less than {bound}",
+        "multipleOf": lambda: f"must be a multiple of {bound}",
+        "minLength": lambda: f"needs at least {bound} characters", "maxLength": lambda: f"takes at most {bound} characters",
+        "minItems": lambda: f"needs at least {bound} item(s)", "maxItems": lambda: f"takes at most {bound} item(s)",
+        "pattern": lambda: f"must match the pattern {bound}",
+        "additionalProperties": lambda: "has a setting that is not declared",
+    }.get(rule, lambda: "is not in a form the model accepts")()
+    return f"{where or 'the request'} {text}"[:400]
+
+
 @dataclass
 class ParamField:
     """A single normalized input parameter for a model."""
 
     name: str
-    type: str = "string"  # string | integer | number | boolean | enum | array | file
+    type: str = "string"  # string | integer | number | boolean | enum | array | object | file
     title: str = ""
     description: str = ""
     required: bool = False
@@ -176,17 +282,22 @@ class ModelSchema:
         import math
 
         fields = {f.name: f for f in self.fields}
-        if unknown := set(options) - fields.keys():
-            raise ValueError(f"Unknown model option {', '.join(sorted(map(str, unknown)))}; use the model's declared parameters.")
+        # A pass-through model declares no fields and takes any.
+        if fields and (undeclared := sorted(map(str, set(options) - fields.keys()))):
+            raise ValueError(f"Unknown model option: {', '.join(undeclared[:5])[:200]}. Use the model's declared parameters.")
         values = {} if partial else {f.name: f.default for f in self.fields if f.default is not None}
         values.update(options)
-        # Saved settings and quotes need no prompt; a request does.
-        if not self.primary_text_field and not partial:
-            raise ValueError("This model has no declared text input.")
         if self.primary_text_field in options:
             raise ValueError("Pass the prompt separately, not in options.")
-        if not partial:
+        if not partial and prompt:
+            if not self.primary_text_field:
+                raise ValueError("This model has no declared text input.")
             values[self.primary_text_field] = prompt
+        elif not partial and self.primary_text_field:
+            # Never a made-up prompt: left out where the model does not need one.
+            values.pop(self.primary_text_field, None)
+            if self.needs_prompt:
+                raise ValueError(f"This model needs a text prompt ({self.primary_text_field}).")
         if self.input_schema is not None:
             # Keep nested object/array constraints and local references from
             # the provider's OpenAPI document. Never resolve external URLs.
@@ -209,11 +320,13 @@ class ModelSchema:
                 schema = {key: schema[key] for key in ("properties", "definitions", "$defs", "components")
                           if key in schema}
             try:
-                Draft7Validator(schema).validate(values)
-            except Exception:
-                # Validation errors include the user's values and schema. Do
-                # not return those in a provider/tool error or application log.
+                errors = [e for e in Draft7Validator(schema).iter_errors(values) if not _file_as_text(e)]
+            except Exception:  # a schema the validator cannot read
                 raise ValueError("Model options do not match the declared input schema.") from None
+            if errors:
+                # jsonschema's own text includes the user's values: name only
+                # the field and its rule in a tool error or application log.
+                raise ValueError(f"Model options do not match the declared input schema: {_rule(errors)}.") from None
             return values
         for name, f in fields.items():
             if name not in values:
@@ -240,6 +353,60 @@ class ModelSchema:
             if not valid:
                 raise ValueError(f"Invalid model option: {name}.")
         return values
+
+    @property
+    def needs_prompt(self) -> bool:
+        """Whether a request must carry text in the primary field."""
+        return any(f.is_primary_text and f.required for f in self.fields)
+
+    def defaults(self) -> dict:
+        """The declared defaults of everything but the prompt."""
+        return {f.name: f.default for f in self.fields if not f.is_primary_text and f.default is not None}
+
+    def sample_options(self, media: str = "") -> dict:
+        """The defaults plus a stand-in for each file the model must be given
+        (a price needs a complete request; the files themselves come with the
+        real call). ``media``: also fill the main input of that kind when it
+        is optional, as fal still refuses an edit without its image."""
+        values = self.defaults()
+        main = next((n for n in (f"{media}_urls", f"{media}_url") if any(f.name == n for f in self.fields)), None) if media else None
+        for f in self.fields:
+            if f.is_primary_text or f.name in values and f.name != main:
+                continue
+            if f.name == main or (f.required and is_media_name(f.name, f.is_file)):
+                values[f.name] = [SAMPLE_MEDIA] if f.type == "array" else SAMPLE_MEDIA
+            elif f.required:
+                declared = ((self.input_schema or {}).get("properties") or {}).get(f.name) or {}
+                examples = declared.get("examples")
+                if isinstance(examples, list) and examples:
+                    values[f.name] = examples[0]
+                elif f.enum:
+                    values[f.name] = f.enum[0]
+        return values
+
+    def largest_options(self, options: dict, notes: list) -> dict | None:
+        """``options`` with every length or resolution the model would pick
+        itself (unset or "auto") set to the largest it declares; None when
+        there is none to set. A length that follows the input stays unset."""
+        values = dict(options)
+        for f in self.fields:
+            if f.name not in (*_LENGTH_FIELDS, "num_frames", "resolution"):
+                continue
+            if values.get(f.name) not in (None, "", "auto", "adaptive", "default", 0, "0"):
+                continue
+            if _FOLLOWS_INPUT.search(" ".join((f.name, f.title, f.description)).lower()):
+                continue
+            sized = [(size, item) for item in f.enum or [] if (size := _size_of(item))]
+            if sized:
+                top = max(sized, key=lambda pair: pair[0])[1]
+            elif f.name == "resolution" or (bound := self._bound(f, None)[0]) is None:
+                continue
+            else:
+                top = int(bound) if bound == bound.to_integral_value() else float(bound)
+                top = str(top) if f.type == "string" else top
+            values[f.name] = top
+            notes.append(f"{f.name.replace('_', ' ')} up to {top} (the model picks it)")
+        return values if values != options else None
 
     def pricing_quantity(self, unit: str, options: dict, prompt: str | None = None, notes: list | None = None):
         """Conservative billable units from this model's declared parameters.
@@ -290,7 +457,12 @@ class ModelSchema:
         if _INPUT_UNITS.fullmatch(unit):
             raise PricingUnknown("depends_on_input", "The cost depends on the length of the input media.")
         if unit in ("character", "characters", "1k chars", "1000 characters", "1000 utf-8 bytes"):
-            if prompt is None or not prompt:
+            if not prompt:
+                # The text may be in a list (dialogue turns): count all of it.
+                prompt = _nested_text(options)
+                if not prompt and not self.primary_text_field and not any(f.type in ("array", "object") for f in self.fields):
+                    raise PricingUnknown("billed_by_usage", "Priced by the length of the text the model writes.")
+            if not prompt:
                 raise PricingUnknown("needs_prompt", "Priced by text length; the prompt is needed for a price.")
             divisor = 1 if unit == "character" else 1000
             length = len(prompt.encode("utf-8")) if unit == "1000 utf-8 bytes" else len(prompt)
@@ -413,8 +585,7 @@ class ModelSchema:
     def _seconds(self, options: dict, notes: list) -> Decimal:
         fields = {f.name: f for f in self.fields}
         durations = []
-        for name in ("duration", "duration_seconds", "duration_sec", "duration_minutes", "seconds", "music_duration",
-                     "duration_ms", "music_length_ms"):
+        for name in _LENGTH_FIELDS:
             if name not in fields:
                 continue
             field = fields[name]
@@ -489,7 +660,8 @@ class ModelSchema:
         """fal's documented ByteDance formula: width * height * seconds * 24 / 1024."""
         fields = {f.name: f for f in self.fields}
         if "resolution" not in fields or not any(n in fields for n in ("duration", "duration_seconds")):
-            raise PricingUnknown("unsupported_unit", "Token pricing is only understood for video with a declared resolution and length.")
+            # The rate is plain; only how many tokens the run uses is unknown.
+            raise PricingUnknown("billed_by_usage", "fal bills this model by the tokens each run uses, which are not known in advance.")
         resolution = options.get("resolution") or fields["resolution"].default
         label = str(resolution or "").strip().casefold()
         lines = _RESOLUTION_LINES.fullmatch(label)
@@ -583,8 +755,8 @@ def _find_input_schema(openapi: dict) -> Optional[dict]:
             if not raw:
                 continue
             resolved = _deref(raw, root)
-            if resolved.get("properties"):
-                return resolved
+            # No declared properties: a pass-through body that takes anything.
+            return resolved if resolved.get("properties") else {**resolved, "properties": {}}
 
     # 2) Fall back to a components schema named "...Input".
     schemas = openapi.get("components", {}).get("schemas", {})
@@ -593,8 +765,8 @@ def _find_input_schema(openapi: dict) -> Optional[dict]:
             if name.endswith("Input") and isinstance(schema, dict) and schema.get("properties"):
                 return _deref(schema, root)
         # Last resort: the first object schema with properties.
-        for schema in schemas.values():
-            if isinstance(schema, dict) and schema.get("properties"):
+        for name, schema in schemas.items():
+            if name != "QueueStatus" and isinstance(schema, dict) and schema.get("properties"):
                 return _deref(schema, root)
 
     return None
@@ -603,7 +775,10 @@ def _find_input_schema(openapi: dict) -> Optional[dict]:
 def _is_file_field(name: str, prop: dict) -> bool:
     """Heuristic: does this property expect an uploaded file / URL?"""
     # Media-related names also occur on switches (generate_audio), counts
-    # and arrays. Only strings can be a single file/URL input.
+    # and arrays. Only strings can be a single file/URL input, or a file
+    # object, which fal takes as its URL alone too.
+    if prop.get("type") == "object" and "url" in (prop.get("properties") or {}):
+        return any(hint in name.lower() for hint in _FILE_NAME_HINTS)
     if prop.get("type") not in (None, "string"):
         return False
     variants = [v for v in (prop.get("anyOf") or prop.get("oneOf") or []) if isinstance(v, dict)]
@@ -619,9 +794,7 @@ def _is_file_field(name: str, prop: dict) -> bool:
         if prop.get("enum"):
             return False
         return True
-    if fmt == "uri":
-        return True
-    return False
+    return fmt == "uri" or (is_media_name(name) and not prop.get("enum"))
 
 
 def _normalize_field(name: str, prop: dict, required: bool, root: dict) -> ParamField:
@@ -646,8 +819,19 @@ def _normalize_field(name: str, prop: dict, required: bool, root: dict) -> Param
         ptype = "number"
     elif json_type == "array":
         ptype = "array"
+    elif json_type == "object":
+        ptype = "object"
     else:
         ptype = "string"
+
+    default = prop.get("default")
+    if ptype == "object" and required:
+        group = {key: _deref(value, root) for key, value in (prop.get("properties") or {}).items()}
+        inner = {key: value.get("default") for key, value in group.items()}
+        if default is None and inner and None not in inner.values():
+            default = inner  # a group of settings that all have a default has one too
+        if len(group) == 1 and (choices := next(iter(group.values())).get("enum")):
+            enum = [{next(iter(group)): item} for item in choices]  # one choice, only wrapped
 
     return ParamField(
         name=name,
@@ -655,7 +839,7 @@ def _normalize_field(name: str, prop: dict, required: bool, root: dict) -> Param
         title=prop.get("title") or name.replace("_", " ").title(),
         description=prop.get("description", "") or "",
         required=required,
-        default=prop.get("default"),
+        default=default,
         enum=list(enum) if isinstance(enum, list) else None,
         minimum=prop.get("minimum"),
         maximum=prop.get("maximum"),
@@ -667,10 +851,11 @@ def _normalize_field(name: str, prop: dict, required: bool, root: dict) -> Param
 def _pick_primary_text(fields: list[ParamField]) -> Optional[str]:
     """Choose the field the user's main prompt text should populate."""
     by_name = {f.name: f for f in fields}
-    for candidate in _PRIMARY_TEXT_FIELDS:
-        f = by_name.get(candidate)
-        if f and f.type in ("string",) and not f.is_file:
-            return f.name
+    named = [f for n in _PRIMARY_TEXT_FIELDS if (f := by_name.get(n)) and f.type == "string" and not f.is_file]
+    if named:
+        # A speech model's required "text" is what it says; its optional
+        # "prompt" beside it is only a style hint.
+        return next((f for f in named if f.required), named[0]).name
     # Otherwise: first required free-text string with no enum/format.
     for f in fields:
         if f.required and f.type == "string" and not f.enum and not f.is_file:
@@ -678,32 +863,61 @@ def _pick_primary_text(fields: list[ParamField]) -> Optional[str]:
     return None
 
 
+def _with_components(schema: dict, root: dict) -> dict:
+    """``schema`` plus only the components it reaches, so it stands alone."""
+    found: dict[str, dict] = {}
+    queue: list[Any] = [schema]
+    while queue:
+        node = queue.pop()
+        if isinstance(node, dict):
+            ref = node.get("$ref")
+            if isinstance(ref, str) and ref.startswith("#/components/schemas/"):
+                name = ref.rsplit("/", 1)[-1]
+                if name not in found:
+                    found[name] = _resolve_ref(ref, root)
+                    queue.append(found[name])
+            queue.extend(node.values())
+        elif isinstance(node, list):
+            queue.extend(node)
+    return {**schema, "components": {"schemas": found} if found else {}}
+
+
+def input_schema_of(openapi: dict) -> Optional[dict]:
+    """The model's input schema, pruned to what it uses. None when it has none."""
+    schema = _find_input_schema(openapi)
+    if not schema or not isinstance(schema.get("properties", {}), dict):
+        return None
+    return _with_components(schema, openapi)
+
+
+def output_schema_of(openapi: dict) -> Optional[dict]:
+    """The schema of the finished request's reply, pruned the same way."""
+    paths = openapi.get("paths")
+    for path, methods in (paths.items() if isinstance(paths, dict) else ()):
+        if path.endswith("/requests/{request_id}") and isinstance(methods, dict):
+            node: Any = methods
+            for key in ("get", "responses", "200", "content", "application/json", "schema"):
+                node = node.get(key) if isinstance(node, dict) else None
+            if isinstance(node, dict) and (schema := _deref(node, openapi)):
+                return _with_components(schema, openapi)
+    return None
+
+
+def schema_from_input(endpoint_id: str, input_schema: dict) -> ModelSchema:
+    """A ``ModelSchema`` from a stand-alone input schema (``input_schema_of``)."""
+    required_names = set(input_schema.get("required", []) or [])
+    fields = [_normalize_field(name, prop, name in required_names, input_schema)
+              for name, prop in (input_schema.get("properties") or {}).items() if isinstance(prop, dict)]
+    primary = _pick_primary_text(fields)
+    for f in fields:
+        f.is_primary_text = f.name == primary
+    return ModelSchema(endpoint_id=endpoint_id, fields=fields, primary_text_field=primary, input_schema=input_schema)
+
+
 def normalize_openapi(endpoint_id: str, openapi: dict) -> Optional[ModelSchema]:
     """Convert a fal OpenAPI document into a normalized ModelSchema."""
-    input_schema = _find_input_schema(openapi)
-    if not input_schema:
-        return None
-
-    properties = input_schema.get("properties", {})
-    required_names = set(input_schema.get("required", []) or [])
-    if not isinstance(properties, dict):
-        return None
-
-    fields: list[ParamField] = []
-    for name, prop in properties.items():
-        if not isinstance(prop, dict):
-            continue
-        fields.append(_normalize_field(name, prop, name in required_names, openapi))
-
-    primary = _pick_primary_text(fields)
-    if primary:
-        for f in fields:
-            if f.name == primary:
-                f.is_primary_text = True
-                break
-
-    return ModelSchema(endpoint_id=endpoint_id, fields=fields, primary_text_field=primary,
-                       input_schema={**input_schema, "components": openapi.get("components", {})})
+    input_schema = input_schema_of(openapi)
+    return schema_from_input(endpoint_id, input_schema) if input_schema else None
 
 
 def _extract_openapi(model_data: dict) -> Optional[dict]:
@@ -721,8 +935,34 @@ def _extract_openapi(model_data: dict) -> Optional[dict]:
     return None
 
 
+async def fetch_entries(endpoint_ids: list[str], api_key: Optional[str]) -> list[dict]:
+    """The named models' catalog entries with their OpenAPI documents (at most
+    10 a call). An endpoint fal does not know is left out. Raises
+    :class:`FalRequestFailed` when fal could not be read."""
+    params = [("endpoint_id", e) for e in endpoint_ids] + [("expand", "openapi-3.0")]
+    headers = {"Authorization": f"Key {api_key}"} if api_key else {}
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.get(FAL_MODELS_API, params=params, headers=headers)
+            if resp.status_code == 404:
+                if len(endpoint_ids) == 1:
+                    return []
+                # One unknown id can fail the whole call.
+                half = len(endpoint_ids) // 2
+                return (await fetch_entries(endpoint_ids[:half], api_key)
+                        + await fetch_entries(endpoint_ids[half:], api_key))
+            if resp.status_code != 200:
+                raise FalRequestFailed(f"fal.ai answered HTTP {resp.status_code}.", retry_after(resp))
+            models = resp.json().get("models") or []
+    except (httpx.HTTPError, ValueError, AttributeError) as e:
+        raise FalRequestFailed(f"fal.ai could not be read ({type(e).__name__}).") from None
+    return [m for m in models if isinstance(m, dict) and m.get("endpoint_id")]
+
+
 class FalSchemaService:
-    """Fetches and caches normalized input schemas for fal.ai models."""
+    """Normalized input schemas for fal.ai models, parsed once each."""
+
+    MAX_PARSED = 256
 
     def __init__(self, cache_ttl: int = DEFAULT_SCHEMA_TTL):
         self._cache: dict[str, tuple[float, Optional[ModelSchema]]] = {}
@@ -737,62 +977,71 @@ class FalSchemaService:
             return None
         return entry
 
+    def _keep(self, endpoint_id: str, schema: Optional[ModelSchema]) -> Optional[ModelSchema]:
+        while len(self._cache) >= self.MAX_PARSED:
+            self._cache.pop(next(iter(self._cache)))
+        self._cache[endpoint_id] = (time.time(), schema)
+        return schema
+
+    def forget(self, endpoint_id: str) -> None:
+        """The catalog file has other details for this model now."""
+        self._cache.pop(endpoint_id, None)
+
+    def _saved(self, endpoint_id: str) -> Optional[ModelSchema]:
+        from app.services.fal_catalog import catalog_service
+
+        model = catalog_service.get(endpoint_id)
+        if model is None or not model.schema:
+            return None
+        return self._keep(endpoint_id, schema_from_input(endpoint_id, json.loads(model.schema)))
+
     def peek(self, endpoint_id: str) -> Optional[ModelSchema]:
-        """The cached schema, without any network read (None if not cached)."""
-        cached = self._cached((endpoint_id or "").strip())
-        return cached[1] if cached else None
+        """The known schema, without any network read (None if not known)."""
+        endpoint_id = (endpoint_id or "").strip()
+        cached = self._cached(endpoint_id)
+        return cached[1] if cached else self._saved(endpoint_id)
 
     async def get_schema(
         self, endpoint_id: str, api_key: Optional[str] = None, force: bool = False
     ) -> Optional[ModelSchema]:
         """Return the normalized input schema for a model, or None if unavailable.
 
-        Results (including a None "no schema" result) are cached so repeated
-        selections don't re-hit the network.
+        Read from fal only when the catalog file lacks this model's current
+        details, and saved there. A failed read answers with the schema
+        already known, if any, and is never remembered as "no schema".
         """
+        from app.services.fal_catalog import catalog_service
+
         endpoint_id = (endpoint_id or "").strip()
         if not endpoint_id:
             return None
-
-        if not force:
+        model = catalog_service.get(endpoint_id)
+        if not force and (model is None or model.has_details):
             cached = self._cached(endpoint_id)
             if cached is not None:
                 return cached[1]
-
-        schema = await self._fetch(endpoint_id, api_key)
-        self._cache[endpoint_id] = (time.time(), schema)
-        return schema
-
-    async def _fetch(self, endpoint_id: str, api_key: Optional[str]) -> Optional[ModelSchema]:
-        headers = {}
-        if api_key:
-            headers["Authorization"] = f"Key {api_key}"
-        params = {"endpoint_id": endpoint_id, "expand": "openapi-3.0"}
+            if model is not None:
+                return self._saved(endpoint_id)
 
         try:
-            async with httpx.AsyncClient(timeout=20.0) as client:
-                resp = await client.get(FAL_MODELS_API, params=params, headers=headers)
-                resp.raise_for_status()
-                data = resp.json()
-        except Exception as e:
+            entries = await fetch_entries([endpoint_id], api_key)
+        except FalRequestFailed as e:
             logger.warning(f"Failed to fetch schema for {endpoint_id}: {e}")
-            return None
-
-        models = data.get("models") or []
-        if not models:
-            logger.info(f"No model entry returned for schema of {endpoint_id}")
-            return None
-
-        openapi = _extract_openapi(models[0])
-        if not openapi:
-            logger.info(f"No OpenAPI document in fal response for {endpoint_id}")
-            return None
-
+            return self.peek(endpoint_id)
+        self.forget(endpoint_id)
+        entry = next((m for m in entries if m["endpoint_id"] == endpoint_id), None)
+        openapi = _extract_openapi(entry) if entry else None
+        if model is not None:
+            # Nothing read without the owner's key empties the catalog: it may not see all.
+            if "paths" in (openapi or {}) or catalog_service.knows(api_key):
+                catalog_service.store_details(endpoint_id, entry)
+            return self._saved(endpoint_id)
         try:
-            return normalize_openapi(endpoint_id, openapi)
+            schema = normalize_openapi(endpoint_id, openapi) if openapi else None
         except Exception as e:
             logger.warning(f"Failed to normalize schema for {endpoint_id}: {e}")
-            return None
+            schema = None
+        return self._keep(endpoint_id, schema)
 
 
 # Singleton instance

@@ -17,7 +17,7 @@
  *   });
  *
  *   if (result.success) {
- *     // result.model_url contains the URL to the GLB file
+ *     // result.model_url is the URL of the model file
  *     // result.file_path contains the local file path
  *   }
  */
@@ -25,6 +25,7 @@
 import { Model3DResponse } from './shared.js';
 import { registry } from '../providers/registry.js';
 import { parseModelParamsEnv } from '../providers/shared/fal-helpers.js';
+import { falKey } from '../providers/shared/fal-queue.js';
 
 export interface TextTo3DInput {
   /**
@@ -119,9 +120,9 @@ export type TextTo3DResponse = Model3DResponse;
  * ```
  */
 export async function textTo3D(input: TextTo3DInput): Promise<TextTo3DResponse> {
-  // Get API key from environment
-  const falKey = process.env.FAL_KEY || '';
-  if (!falKey) {
+  // The fal.ai key of this call
+  const apiKey = falKey();
+  if (!apiKey) {
     return {
       success: false,
       error: 'FAL_KEY environment variable not set. 3D generation is not configured.'
@@ -170,7 +171,7 @@ export async function textTo3D(input: TextTo3DInput): Promise<TextTo3DResponse> 
         target_polycount: input.target_polycount,
         extra_params: parseModelParamsEnv('MODEL3D_MODEL_PARAMS')
       },
-      { apiKey: falKey },
+      { apiKey },
       falModel
     );
 

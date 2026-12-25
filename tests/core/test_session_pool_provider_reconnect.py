@@ -150,6 +150,7 @@ def test_build_options_propagates_fal_credential_and_reconnects_pooled_worker(
             ),
             patch.object(query_options, "_ai_tools_available", return_value=True),
             patch.object(environment, "_get_decrypted_api_key", side_effect=get_key),
+            patch("app.core.fal_credential.key_stored", return_value=bool(fal_key)),
         ):
             options, _ = query_options.build_options_from_profile(profile=profile)
         return options
@@ -392,6 +393,7 @@ def test_catch_all_fal_tools_alone_still_carry_the_key(tmp_path):
             environment, "_get_decrypted_api_key",
             side_effect=lambda name: "fal-a" if name == "fal_api_key" else None,
         ),
+        patch("app.core.fal_credential.key_stored", return_value=True),
     ):
         query_options.build_options_from_profile(profile=profile)
 

@@ -692,7 +692,7 @@ Claude Code as installed, and nothing in the instance can come before the fake.
 ## fal.ai: the fake queue (`--fake-fal`)
 
 `up --fake-fal` runs a fake fal.ai (`scripts/devloop/fake_fal.py`): catalog,
-prices, the job queue and finished files. The app's real Node worker and the
+prices, estimates, the job queue, finished files and text replies. The app's real Node worker and the
 real fal client use it through a `node` shim on the instance's own PATH, which
 sends every fal address to the fake and refuses any other host. A dummy fal key
 is stored if there is none, so nothing can reach or pay the real fal.ai. With

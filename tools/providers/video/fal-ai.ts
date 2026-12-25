@@ -199,7 +199,7 @@ export const falVideoProvider: VideoProvider = {
         falInput.negative_prompt = input.negative_prompt;
       }
 
-      const target: FalTarget = { type: 'video', dir: getGeneratedVideosDir(), prefix: 'fal-video', extra: { duration_seconds: duration } };
+      const target: FalTarget = { type: 'video', dir: getGeneratedVideosDir(), prefix: 'fal-video', only: true, extra: { duration_seconds: duration } };
       return await saveFalResult(await runFal(model, applyExtraParams(falInput, input.extra_params), target), target, model);
     } catch (error) {
       return { success: false, error: handleFalError(error) };
@@ -247,7 +247,7 @@ export const falVideoProvider: VideoProvider = {
         falInput.negative_prompt = input.negative_prompt;
       }
 
-      const target: FalTarget = { type: 'video', dir: getGeneratedVideosDir(), prefix: 'fal-i2v', extra: { duration_seconds: duration } };
+      const target: FalTarget = { type: 'video', dir: getGeneratedVideosDir(), prefix: 'fal-i2v', only: true, extra: { duration_seconds: duration } };
       return await saveFalResult(await runFal(i2vModel, applyExtraParams(falInput, input.extra_params), target), target, i2vModel);
     } catch (error) {
       return { success: false, error: handleFalError(error) };
@@ -277,7 +277,7 @@ export const falVideoProvider: VideoProvider = {
         falInput.negative_prompt = input.negative_prompt;
       }
 
-      const target: FalTarget = { type: 'video', dir: getGeneratedVideosDir(), prefix: 'fal-extend' };
+      const target: FalTarget = { type: 'video', dir: getGeneratedVideosDir(), prefix: 'fal-extend', only: true };
       return await saveFalResult(await runFal(model, applyExtraParams(falInput, input.extra_params), target), target, model);
     } catch (error) {
       return { success: false, error: handleFalError(error) };

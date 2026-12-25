@@ -20,6 +20,7 @@ vi.mock('$lib/services/sttStream', () => ({ invalidateSttCapability: mocks.inval
 vi.mock('$lib/api/voice', async (importOriginal) => ({ ...await importOriginal<typeof import('$lib/api/voice')>(), loadVoiceSettings: mocks.loadVoice, saveVoiceSettings: mocks.saveVoice }));
 
 import { catalogStore } from '$lib/stores/catalog';
+import { resourceSync } from '$lib/services/resource-sync';
 import { generationChoices } from '$lib/stores/generation-choices.svelte';
 import { settingsNav } from '$lib/settings/navigation.svelte';
 import ModelsCollection from './ModelsCollection.svelte';
@@ -261,12 +262,79 @@ describe('CatalogDetail, fal.ai models', () => {
 		expect(mocks.patch).not.toHaveBeenCalledWith('/settings/integrations/image/model', expect.anything());
 	});
 
-	it('refreshes from fal.ai', async () => {
-		mocks.post.mockResolvedValue({ success: true, models_fetched: 9, categories });
+	it('shows each stored or usual price, and why a model cannot run', async () => {
+		const reason = "This is a live streaming endpoint, which fal's job queue cannot run.";
+		mocks.get.mockImplementation(async (url: string) => {
+			if (url === '/catalog/categories') return { categories, total_models: 3 };
+			if (url.startsWith('/catalog/models')) return { models: [
+				model('fal-ai/priced', { price: USD('0.84') }),
+				model('fal-ai/usual', { price: { ...USD(null, 'unknown'), typical: '0.0033' } }),
+				model('fal-ai/live', { unavailable: reason }),
+				model('fal-ai/transcribe', { category: 'speech-to-text', output_type: 'text', price: USD('0.02') })
+			], total: 4, catalog_size: 4 };
+			return {};
+		});
+		await catalogStore.load(true);
+		settingsNav.selectItem('catalog', 'models');
+		render(ModelsCollection);
+		await fireEvent.click(await screen.findByRole('tab', { name: 'fal.ai models' }));
+		const row = (id: string) => document.querySelector<HTMLElement>(`[data-model-id="${id}"]`)!;
+		await waitFor(() => expect(row('fal-ai/priced').textContent).toContain('$0.84'));
+		expect(row('fal-ai/usual').textContent).toContain('usually ~$0.0033');
+		expect(row('fal-ai/transcribe').textContent).toContain('$0.02'); // no media kind
+		expect(row('fal-ai/live').textContent).toContain(reason);
+		expect(row('fal-ai/live').getAttribute('aria-disabled')).toBe('true');
+	});
+
+	it('asks for the prices of the rows on screen, says they are being read and fills them in', async () => {
+		let shown = 0;
+		mocks.post.mockImplementation(async (url: string, body: { endpoint_ids: string[] }) => {
+			if (url !== '/catalog/prices') return {};
+			shown += 1;
+			return shown === 1
+				? { models: Object.fromEntries(body.endpoint_ids.map((id) => [id, { price: null, unavailable: null }])), reading: true, missing: 5 }
+				: { models: Object.fromEntries(body.endpoint_ids.map((id) => [id, { price: USD('0.84'), unavailable: null }])), reading: false, missing: 3 };
+		});
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		await openFal();
+		await waitFor(() => expect(screen.getByText('Reading prices from fal.ai: 5 to go.')).toBeTruthy());
+		const page = screen.getByRole('region', { name: 'Details' });
+		expect(page.textContent).toContain('Reading prices');
+		expect(page.textContent).not.toContain('Synced');
+		const row = document.querySelector<HTMLElement>('[data-model-id]')!;
+		expect(mocks.post.mock.calls.find(([url]) => url === '/catalog/prices')![1].endpoint_ids).toContain(row.dataset.modelId);
+		await vi.advanceTimersByTimeAsync(2600);
+		await waitFor(() => expect(document.querySelector('[data-model-id]')!.textContent).toContain('$0.84'));
+		expect(page.textContent).toContain('Some prices missing');
+		vi.useRealTimers();
+	});
+
+	it('says that fal.ai is off, and reads the prices once it is turned on', async () => {
+		integrations = { ...integrations, fal_enabled: false, fal_api_key_masked: 'fal…1234' };
+		mocks.post.mockImplementation(async (url: string, body: { endpoint_ids: string[] }) => {
+			if (url !== '/catalog/prices') return {};
+			if (!integrations.fal_enabled) return { models: {}, reading: false, missing: 0 };
+			return { models: Object.fromEntries(body.endpoint_ids.map((id) => [id, { price: USD('0.84'), unavailable: null }])), reading: true, missing: 3 };
+		});
+		await openFal();
+		const page = screen.getByRole('region', { name: 'Details' });
+		await waitFor(() => expect(page.textContent).toContain('fal.ai is off'));
+		expect(page.textContent).not.toContain('Synced');
+		await waitFor(() => expect(mocks.post).toHaveBeenCalledWith('/catalog/prices', expect.anything()));
+		integrations = { ...integrations, fal_enabled: true };
+		resourceSync.invalidate(['settings']);
+		await waitFor(() => expect(document.querySelector('[data-model-id]')!.textContent).toContain('$0.84'));
+		expect(page.textContent).toContain('Reading prices');
+		expect(page.textContent).not.toContain('fal.ai is off');
+	});
+
+	it('refreshes from fal.ai and says how many models were new or changed', async () => {
+		mocks.post.mockResolvedValue({ success: true, models_fetched: 9, categories, changes: { new: 2, changed: 1, removed: 0 } });
 		await openFal();
 		await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
 		expect(mocks.post).toHaveBeenCalledWith('/catalog/refresh', {});
 		await waitFor(() => expect(screen.getByPlaceholderText('Search 9 models')).toBeTruthy());
+		expect(await screen.findByText(/2 new/)).toBeTruthy();
 	});
 });
 

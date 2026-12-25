@@ -25,7 +25,7 @@ def test_shape_has_all_keys_and_types() -> None:
         "desktop", "always_on", "os", "has_display", "computer_use", "has_chrome", "docker",
         "claude_cli_signed_in", "provider_kinds", "remote_task", "move_wakes",
         "start_session_permissions", "terminal", "handoff_poll", "move_questions",
-        "handoff_target_resume", "handoff_receipt", "handoff_plain_folder", "generation", "generation_jobs", "scoped_task_stop", "session_plan",
+        "handoff_target_resume", "handoff_receipt", "handoff_plain_folder", "generation", "generation_jobs", "fal_estimates", "scoped_task_stop", "session_plan",
     }
     assert isinstance(caps["desktop"], bool)
     assert isinstance(caps["always_on"], bool)
@@ -48,6 +48,7 @@ def test_shape_has_all_keys_and_types() -> None:
     assert caps["handoff_plain_folder"] == 1
     from app.network.generation import WIRE_VERSION
     assert type(caps["generation"]) is int and caps["generation"] == WIRE_VERSION == 2
+    assert caps["fal_estimates"] == rc.FAL_ESTIMATES_VERSION == 2
     assert type(caps["generation_jobs"]) is int and caps["generation_jobs"] == 1
     assert caps["terminal"] in (0, 1)
 

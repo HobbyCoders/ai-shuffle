@@ -125,3 +125,31 @@ def test_permission_prompt_states_the_rate_and_no_bound():
     assert request["price"] == "not bounded" and request["rate"] == "$0.30 per second"
     question = unpriced_question("video", entry)
     assert "$0.30 per second" in question and "not bounded" in question
+
+
+@pytest.mark.parametrize("amount", ["0", "0.00", "-1", "NaN"])
+async def test_a_rate_of_zero_is_never_approvable(amount):
+    """It would reserve nothing, which even a day at its cap allows."""
+    from app.core import generation_budget, spending_limits
+    price = {**UNPRICED, "typical": "0.02", "rate": {"amount": amount, "unit": "seconds"}}
+    backend, asked = Backend(price), AsyncMock(return_value=None)
+    assert generation_budget.reserve("20") and spending_limits.status()["limit_reached"]
+
+    async def reserve(value):
+        return generation_budget.reserve(value)
+    backend.reserve_amount = reserve
+    output = await Resolver(backend).generate("video", ARGS, chat(asked))
+    assert output["status"] == "refused" and ("execute", "vendor/model") not in backend.calls
+    asked.assert_not_awaited()
+    # A real rate is asked about, then stopped by the cap.
+    backend.entry.price = dict(UNPRICED)
+    output = await Resolver(backend).generate("video", ARGS, chat(asked))
+    assert output["reason"] == "daily_cap" and ("execute", "vendor/model") not in backend.calls
+    assert fal_pricing.rate_of({"unit_price": amount, "unit": "seconds", "currency": "USD"}) is None
+
+
+async def test_the_reserve_is_the_largest_known_cost():
+    for more, reserved in (({"at_least": "4.23"}, "4.23"), ({"at_least": "0.1", "typical": "0.9"}, "0.9"), ({"at_least": "0.1"}, "0.30")):
+        backend = Backend({**UNPRICED, **more})
+        await Resolver(backend).generate("video", ARGS, chat(AsyncMock(return_value=None)))
+        assert ("reserve", Decimal(reserved)) in backend.calls

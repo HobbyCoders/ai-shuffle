@@ -16,6 +16,10 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - An agent can have one model of its own as a subagent, whichever provider calls it: open its **Models** tab and pick **Use one model for this agent**. Other agents keep the subagent default.
 - Editing, animating, extending and transforming media now asks before a run above USD 0.10 and counts toward the daily spending limit, like generating it.
 - A media run refused at the daily spending limit, or because its price is not known, now says why and which setting changes it.
+- fal.ai models open at once: the whole catalog is kept on the worker with inputs and prices, and only new or changed models are read again.
+- fal.ai prices follow fal's own estimate of the exact run, so resolution, sound and length are counted. Where fal cannot say in advance, you see what a run usually costs.
+- fal.ai models that need no prompt (upscalers, background removal, lip sync) and models that answer with text now run. A refused option names the field and the rule.
+- A finished fal.ai run is never lost: a file that cannot be saved is given as fal's own link. A paired worker must be updated before it runs fal.ai models for another one.
 
 ### Search
 

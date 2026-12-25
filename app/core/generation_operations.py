@@ -156,6 +156,12 @@ def tool_request(op: Operation, model: str, declared: set[str] | None, sources: 
     return ToolRequest(model, ())
 
 
+def _required(schema) -> set:
+    if schema.input_schema is not None:
+        return set(schema.input_schema.get("required") or ())
+    return {f.name for f in schema.fields if f.required}
+
+
 def _file_input(name: str) -> bool:
     """A field that takes a file (an image, video or audio URL)."""
     return name.endswith("_url") or name.endswith("_urls")
@@ -177,8 +183,19 @@ def _media_fits(schema, name: str, value) -> bool:
     return field is None or (field.type == "array") == isinstance(value, list)
 
 
-def input_problem(op: Operation, schema, options: dict | None = None) -> str | None:
+def _card_takes(schema, name: str) -> bool:
+    """Whether the choice card has a proper field for this input: a choice, a
+    number or a text. A file, a list or an object takes a tool of its own. Only
+    the type decides: the value typed is checked when it is quoted."""
+    field = next((f for f in schema.fields if f.name == name), None)
+    if field is None or field.is_file or _file_input(name):
+        return False
+    return bool(field.enum) or field.type in ("integer", "number", "string")
+
+
+def input_problem(op: Operation, schema, options: dict | None = None, *, on_card: bool = False) -> str | None:
     """Why a fal model's declared inputs do not fit ``op``'s tool, or None.
+    ``on_card``: before a pick, so an input the card asks for is no problem.
 
     ``schema`` is the model's ``ModelSchema``; ``options`` the pick's saved
     options, if any. The request is the one the Node tool really builds
@@ -202,21 +219,33 @@ def input_problem(op: Operation, schema, options: dict | None = None) -> str | N
             where = f" (it takes {other})" if other else ""
             noun = _MEDIA_NOUN[route.media].split(" ", 1)[1]
             return f"{tool} sends its {noun} in {route.media}, which this model does not take{where}."
-        sample = "https://example.invalid/input"
+        from app.services.fal_schema import SAMPLE_MEDIA as sample
         if not _media_fits(schema, route.media, [sample] if route.media.endswith("_urls") else sample):
             return f"This model's {route.media} does not accept the one input {tool} sends."
-    if schema.input_schema is not None:
-        required = set(schema.input_schema.get("required") or ())
-    else:
-        required = {f.name for f in schema.fields if f.required}
+    if op.native and not schema.primary_text_field:
+        return f"This model takes no text, and {tool} always sends the prompt."
     saved = {k for k in (options or {}) if not _file_input(k)}
-    missing = sorted(name for name in required
+    missing = sorted(name for name in _required(schema)
                      if name not in route.sends and name != schema.primary_text_field
                      and (_file_input(name) or (name not in saved
-                                                and (name not in names or names[name].default is None))))
+                                                and (name not in names or names[name].default is None)))
+                     and not (on_card and _card_takes(schema, name)))
     if missing:
         return f"This model needs {', '.join(missing)}, which {tool} does not send."
     return None
+
+
+def sample_input(op: Operation, model: str, schema: dict | None) -> dict:
+    """A stand-in for the file ``op``'s tool supplies to ``model``, to price a
+    pick before there is a call. Empty when the tool sends no file."""
+    from app.services.fal_schema import SAMPLE_MEDIA
+
+    names = {f.get("name") for f in (schema or {}).get("fields") or [] if isinstance(f, dict)}
+    route = tool_request(op, model, names)
+    media = getattr(route, "media", None)
+    if not media or media not in names:
+        return {}
+    return {media: [SAMPLE_MEDIA] if media.endswith("_urls") else SAMPLE_MEDIA}
 
 
 def _parsed(schema: dict | None):
@@ -232,10 +261,18 @@ def _parsed(schema: dict | None):
         return None
 
 
-def schema_problem(op: Operation, schema: dict | None, options: dict | None = None) -> str | None:
+def schema_problem(op: Operation, schema: dict | None, options: dict | None = None, *, on_card: bool = False) -> str | None:
     """``input_problem`` for a candidate's serialised schema (None: no schema to check)."""
     parsed = _parsed(schema)
-    return None if parsed is None else input_problem(op, parsed, options)
+    return None if parsed is None else input_problem(op, parsed, options, on_card=on_card)
+
+
+def card_asks(op: Operation, schema: dict | None) -> list[str]:
+    """The inputs the card must ask for before ``op``'s tool can run this model."""
+    parsed = _parsed(schema)
+    if parsed is None or input_problem(op, parsed) is None:
+        return []
+    return [name for name in missing_inputs(schema, {}) if name not in getattr(tool_request(op, parsed.endpoint_id, {f.name for f in parsed.fields}), "sends", ())]
 
 
 def missing_inputs(schema: dict | None, options: dict | None) -> list[str]:
@@ -245,8 +282,6 @@ def missing_inputs(schema: dict | None, options: dict | None) -> list[str]:
     if parsed is None:
         return []
     names = {f.name: f for f in parsed.fields}
-    required = (set(parsed.input_schema.get("required") or ()) if parsed.input_schema is not None
-                else {f.name for f in parsed.fields if f.required})
-    return sorted(name for name in required
+    return sorted(name for name in _required(parsed)
                   if name != parsed.primary_text_field and name not in (options or {})
                   and (name not in names or names[name].default is None))

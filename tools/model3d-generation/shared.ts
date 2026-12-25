@@ -16,14 +16,11 @@ export interface Model3DResponse {
   output_url?: string;
   file_path?: string;
   filename?: string;
+  /** Why the model is at fal's URL and not saved here */
+  note?: string;
   progress?: number;
   status?: 'PENDING' | 'IN_PROGRESS' | 'SUCCEEDED' | 'FAILED' | 'CANCELED';
-  model_urls?: {
-    glb?: string;
-    fbx?: string;
-    obj?: string;
-    usdz?: string;
-  };
+  model_urls?: Record<string, string>;
   texture_urls?: {
     base_color?: string;
     metallic?: string;

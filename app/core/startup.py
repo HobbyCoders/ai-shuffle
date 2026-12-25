@@ -507,11 +507,11 @@ async def start_services() -> None:
     # Registers the mail.send / mail.reply executors through Google's servers.
     from app.core.google_workspace import send as _google_send  # noqa: F401
 
-    from app.services.fal_catalog import catalog_service
-    # Reads the whole model catalog; keep it off the loop so boot does not stall
-    # the first requests. (Not visible to scan_blocking_db.py — it goes through
-    # get_db() inside the service rather than a database.* call.)
-    await run_sync(catalog_service.load_from_db)
+    from app.services.fal_catalog import FILE_NAME, catalog_service
+    # Reads the whole catalog file; keep it off the loop so boot does not stall
+    # the first requests.
+    await run_sync(catalog_service.start, settings.effective_data_dir / FILE_NAME)
+    catalog_service.warm()
 
     # Guaranteed terminal notification (lifecycle batch, item 4b): register the
     # chat layer's callback ONCE so every error/killed transition of a parent's
@@ -931,6 +931,8 @@ async def shutdown_services() -> bool:
     await global_events.shutdown()
     from app.core import composer_suggestions
     await composer_suggestions.stop()
+    from app.services.fal_catalog import catalog_service
+    await catalog_service.stop()
     from app.core import lifecycle_events
     await lifecycle_events.stop()
 

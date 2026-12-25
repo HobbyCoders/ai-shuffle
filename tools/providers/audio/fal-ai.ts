@@ -15,19 +15,11 @@ import {
   ProviderCredentials,
 } from '../types.js';
 import {
-  downloadToFile,
   handleFalError,
 } from '../shared/fal-helpers.js';
+import { runFal, type FalTarget } from '../shared/fal-queue.js';
+import { getAudioDir, saveFalResult } from '../fal-generic.js';
 import { existsSync, readFileSync } from 'fs';
-import { join } from 'path';
-
-// ============================================================================
-// Helpers
-// ============================================================================
-
-function getGeneratedAudioDir(): string {
-  return process.env.GENERATED_AUDIO_DIR || join(process.cwd(), 'generated-audio');
-}
 
 // ============================================================================
 // Provider Implementation
@@ -107,35 +99,8 @@ export const falAudioProvider: AudioProvider = {
         }
       }
 
-      const result = await fal.subscribe(model, {
-        input: falInput,
-      }) as any;
-
-      // Extract audio URL from result
-      const audioData = result.data?.audio || result.audio;
-      const audioUrl = audioData?.url || result.data?.audio_url || result.audio_url;
-
-      if (!audioUrl) {
-        return { success: false, error: 'No audio was generated.' };
-      }
-
-      // Download audio file
-      const outputDir = getGeneratedAudioDir();
-      const downloaded = await downloadToFile(audioUrl, outputDir, 'fal-tts', 'wav');
-
-      if ('error' in downloaded) {
-        return { success: false, error: downloaded.error };
-      }
-
-      const encodedPath = encodeURIComponent(downloaded.file_path);
-      return {
-        success: true,
-        audio_url: `/api/generated-audio/by-path?path=${encodedPath}`,
-        file_path: downloaded.file_path,
-        filename: downloaded.filename,
-        mime_type: 'audio/wav',
-      };
-
+      const target: FalTarget = { type: 'audio', dir: getAudioDir(), prefix: 'fal-tts', only: true };
+      return await saveFalResult(await runFal(model, falInput, target), target, model);
     } catch (error) {
       return { success: false, error: handleFalError(error) };
     }
@@ -183,9 +148,7 @@ export const falAudioProvider: AudioProvider = {
         falInput.chunk_level = 'word';
       }
 
-      const result = await fal.subscribe('fal-ai/whisper', {
-        input: falInput as any,
-      }) as any;
+      const result = await runFal('fal-ai/whisper', falInput, { type: 'text', dir: '', prefix: '' });
 
       const data = result.data || result;
 

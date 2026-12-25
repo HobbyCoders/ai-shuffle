@@ -12,6 +12,7 @@
 import { readFileSync, existsSync } from 'fs';
 import { registry } from '../providers/registry.js';
 import { VideoResult, ProviderCredentials } from '../providers/types.js';
+import { falKey } from '../providers/shared/fal-queue.js';
 
 export interface ExtendVideoInput {
   /**
@@ -82,7 +83,7 @@ function videoToDataUri(videoPath: string): string | null {
  */
 export async function extendVideo(input: ExtendVideoInput): Promise<ExtendVideoResponse> {
   // Get API key
-  const apiKey = process.env.FAL_KEY;
+  const apiKey = falKey();
   if (!apiKey) {
     return {
       success: false,

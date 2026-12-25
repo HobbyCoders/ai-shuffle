@@ -321,6 +321,18 @@ def test_a_pick_whose_inputs_do_not_fit_its_operation_is_refused_and_not_saved(c
     assert ok.status_code == 200 and ok.json()["remembered"] is True
 
 
+def test_a_detail_lookup_names_what_the_card_must_ask_for(client, fal_backend, monkeypatch):
+    entries = [_fal_entry("fal-ai/text-only"), _fal_entry("fal-ai/speech", "voice", required=["voice"]),
+               _fal_entry("fal-ai/needs-image", "image_url", required=["image_url"])]
+
+    async def catalog(*args, **kwargs):
+        return entries
+    monkeypatch.setattr(fal_backend, "catalog", catalog)
+    found = {e["model"]: (e["available"], e.get("needs")) for e in
+             client.get("/api/v1/generation/catalog?kind=image&source=fal&model=x&operation=text-to-image").json()["entries"]}
+    assert found == {"fal-ai/text-only": (True, None), "fal-ai/speech": (True, ["voice"]), "fal-ai/needs-image": (False, None)}
+
+
 def test_remembering_needs_the_text_operation_that_reuses_the_pick(client, fal_backend):
     # Fits editImage for this one pick, but generateImage (which reads
     # remembered picks) never sends the image it requires.

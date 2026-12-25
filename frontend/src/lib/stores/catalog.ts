@@ -12,6 +12,13 @@
 import { api, getErrorMessage } from '$lib/api/client';
 import type { CatalogModel, CatalogCategory } from '$lib/types/ai-models';
 
+/** What a refresh found, in models. */
+export interface CatalogChanges {
+	new: number;
+	changed: number;
+	removed: number;
+}
+
 // ─── State ───
 
 let _models: CatalogModel[] = [];
@@ -20,6 +27,8 @@ let _loaded = false;
 let _loading = false;
 let _error = '';
 let _catalogSize = 0;
+let _changes: CatalogChanges | null = null;
+let _pricing = { reading: false, missing: 0 };
 let _subscribers = new Set<() => void>();
 
 // ─── Public API ───
@@ -36,6 +45,12 @@ export const catalogStore = {
 
 	/** Total number of models in the catalog */
 	get catalogSize() { return _catalogSize; },
+
+	/** What the last refresh asked for here found; null before one */
+	get changes() { return _changes; },
+
+	/** Whether prices are still being read from fal.ai, and how many models have none yet */
+	get pricing() { return _pricing; },
 
 	/** All categories with model counts */
 	get categories() { return _categories; },
@@ -112,12 +127,14 @@ export const catalogStore = {
 	async refresh(): Promise<void> {
 		_loading = true;
 		_error = '';
+		_changes = null;
 		_notify();
 
 		try {
 			const result = await api.post<{
 				success: boolean;
 				models_fetched: number;
+				changes?: CatalogChanges;
 				categories: CatalogCategory[];
 			}>('/catalog/refresh', {});
 
@@ -128,12 +145,30 @@ export const catalogStore = {
 			const modelsRes = await api.get<{ models: CatalogModel[]; total: number }>('/catalog/models');
 			_models = modelsRes.models;
 			_loaded = true;
+			_changes = result.changes ?? null;
 		} catch (e: unknown) {
 			_error = getErrorMessage(e, 'Failed to refresh catalog');
 		} finally {
 			_loading = false;
 			_notify();
 		}
+	},
+
+	/**
+	 * Take in the current prices of the models on screen. The server reads the
+	 * ones it lacks before all others, so ask again while `pricing.reading`.
+	 */
+	async readPrices(ids: string[]): Promise<void> {
+		const answer = await api.post<{
+			models: Record<string, Pick<CatalogModel, 'price' | 'unavailable'>>;
+			reading: boolean;
+			missing: number;
+		}>('/catalog/prices', { endpoint_ids: ids });
+		const asked = new Set(ids);
+		_models = _models.map((m) => (asked.has(m.endpoint_id)
+			? { ...m, price: null, ...answer.models[m.endpoint_id] } : m));
+		_pricing = { reading: answer.reading, missing: answer.missing };
+		_notify();
 	},
 
 	/**

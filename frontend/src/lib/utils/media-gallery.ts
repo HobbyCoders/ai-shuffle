@@ -151,7 +151,8 @@ export function galleryMediaForTurn(messages: ChatMessage[], sessionId?: string 
 		}
 		// Generated media joins the gallery exactly as a screenshot does (#784).
 		for (const item of completedToolMedia(message)) {
-			add(item.kind, item.src, item.filename ?? `Generated ${item.kind}`);
+			// One not saved with the chat stays with its note, on the tool row.
+			if (!item.note) add(item.kind, item.src, item.filename ?? `Generated ${item.kind}`);
 		}
 		if (isProse(message)) {
 			for (const [kind, src, label] of embedsOf(message.content)) add(kind, src, label);

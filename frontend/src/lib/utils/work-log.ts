@@ -111,9 +111,11 @@ function generatedMediaPlacement(
 		}
 	}
 	for (const entry of makers) {
-		const sources = completedToolMedia(entry.message).map((item) => resolveMediaUrl(item.src, sessionId));
+		const media = completedToolMedia(entry.message);
+		const sources = media.map((item) => resolveMediaUrl(item.src, sessionId));
 		const inGallery = gallery?.entries.has(entry) ?? false;
-		const shown = sources.every((src) => collapsed.has(src) || (inGallery && gallery!.sources.has(src)));
+		// Only the row says that a file was not saved, and why.
+		const shown = !media.some((item) => item.note) && sources.every((src) => collapsed.has(src) || (inGallery && gallery!.sources.has(src)));
 		const inCollapsed = sources.filter((src) => collapsed.has(src));
 		const inOpen = sources.filter((src) => open.has(src));
 		const runs: Record<number, string[]> = {};

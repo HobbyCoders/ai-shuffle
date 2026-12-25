@@ -9,6 +9,7 @@ and the owner's permission prompt are fakes; nothing leaves the process.
 import asyncio
 import base64
 import json
+import time
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -18,7 +19,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from app.core import generation_budget, spending_limits
+from app.core import fal_credential, generation_budget, spending_limits
 from app.core.generation_operations import OPERATIONS
 from app.core.generation_resolver import RunContext, bind_turn_context, clear_turn_context
 from app.core.provider.fluid_tool_bridge import acp_bridge_deferred, register_recorded_sdk_servers
@@ -42,6 +43,9 @@ EDITS = {
     "audioToAudio": ({"audio_path": "in.wav"}, "AUDIO_TO_AUDIO_MODEL", "vendor/remix", "audio_url"),
     "imageTo3D": ({"image_path": "in.png"}, "IMAGE_TO_3D_MODEL", "vendor/mesh", "image_url"),
 }
+
+
+REAL_API_KEY = fal_credential.api_key  # the rig replaces it
 
 
 def model_schema(endpoint, *extra):
@@ -71,14 +75,18 @@ class Rig:
         for name in ("in.png", "two.png", "in.mp4", "in.wav"):
             (tmp_path / name).write_bytes(b"x")
 
-        async def submit(name, args, timeout):
+        async def submit(name, args, timeout, *, credential):
             self.sent.append((name, args))
+            self.paid_with.append(credential)
             if self.held:
                 await self.held.wait()
             return self.reply if "submit_unknown" in self.reply else {"result": dict(self.reply)}
 
         async def rows(endpoints, key, *, fresh=False):
             assert fresh, "an admitted price is fal's current rate"
+            self.priced_with.append(key)
+            if self.after_price:
+                self.after_price()
             return {e: self.rate and {**self.rate, "endpoint_id": e} for e in endpoints}
 
         async def get_schema(endpoint, key=None, force=False):
@@ -87,7 +95,10 @@ class Rig:
         monkeypatch.setattr(sdk, "NodeWorker", lambda **kw: SimpleNamespace(submit=submit))
         monkeypatch.setattr(fal_pricing.rates, "rows", rows)
         monkeypatch.setattr(schema_service, "get_schema", get_schema)
+        self.key = "fake"        # the fal key in Settings now; None is off
+        self.paid_with, self.priced_with, self.after_price = [], [], None
         monkeypatch.setattr("app.core.fal_credential.is_enabled", lambda: True)
+        monkeypatch.setattr("app.core.fal_credential.api_key", lambda user=None: self.key)
 
     def context(self, **kw):
         return replace(RunContext(session_id=SID, unattended=False, owner=True, requires_active_turn=True,
@@ -102,13 +113,13 @@ class Rig:
         register_recorded_sdk_servers(registry, {"ai-tools": server})
         return registry
 
-    async def call(self, tool, args=None, *, env=None, engine="native", context=None, bind=True):
+    async def call(self, tool, args=None, *, env=None, engine="native", context=None, bind=True, registry=None):
         from fluid.tools.mcp.bundled_server import _answer
         from fluid.tools.registry import ToolCtx
 
         given, setting, model, _ = EDITS[tool]
         context = context or self.context()
-        registry = self.registry(context, {setting: model} if env is None else env)
+        registry = registry or self.registry(context, {setting: model} if env is None else env)
         if bind:
             bind_turn_context(SimpleNamespace(aih_generation_context=context), session_id=SID)
         name, args = f"mcp__ai-tools__{tool}", {**given, **(args or {})}
@@ -162,6 +173,46 @@ async def test_an_edit_that_would_pass_the_daily_cap_does_not_run(rig, tool, eng
     output = await rig.call(tool, engine=engine)
     assert rig.sent == [], "the edit ran past the daily cap"
     assert output["status"] == "refused" and output["reason"] == "daily_cap"
+
+
+# ---- A paid edit whose call was cut off ----
+
+@pytest.mark.parametrize("tool", EDITS)
+async def test_a_paid_edit_is_found_though_fal_refuses_its_price_now(rig, monkeypatch, tool):
+    seed_session(SID)
+    rig.held = asyncio.Event()
+    call = asyncio.create_task(rig.call(tool))
+    while not rig.sent:
+        await asyncio.sleep(0)
+    call.cancel()
+    await asyncio.gather(call, return_exceptions=True)
+    rig.held.set()
+    await asyncio.gather(*own_generation_tasks())
+
+    async def refuses(items, key, **kw):
+        return [{"endpoint_id": e, "status": "unavailable", "error": {"type": "invalid_input", "errors": [
+            {"loc": ["body", "style"], "msg": "is required"}]}} for e, _ in items]
+    monkeypatch.setattr(fal_pricing, "estimate", refuses)
+    paid = spent()
+    again = await rig.call(tool)
+    assert again["status"] == "completed" and "Nothing new was submitted" in again["message"], again
+    assert len(rig.sent) == 1 and spent() == paid
+
+
+async def test_an_edit_of_a_changed_file_is_another_request_though_fal_refuses_it(rig, monkeypatch):
+    seed_session(SID)
+    rig.held = asyncio.Event()
+    call = asyncio.create_task(rig.call("editImage"))
+    while not rig.sent:
+        await asyncio.sleep(0)
+    call.cancel()
+    await asyncio.gather(call, return_exceptions=True)
+    rig.held.set()
+    await asyncio.gather(*own_generation_tasks())
+    (rig.cwd / "in.png").write_bytes(b"another picture")
+    monkeypatch.setattr(fal_pricing, "quote", AsyncMock(side_effect=ValueError("fal.ai refuses style.")))
+    again = await rig.call("editImage")
+    assert again["status"] == "refused" and "refuses style" in again["error"] and "job" not in again
 
 
 # ---- The rest of the guard, unchanged from generating ----
@@ -536,13 +587,12 @@ async def test_inline_audio_stays_out_of_the_approval_and_the_retry(rig):
 
 @pytest.fixture
 def generating(rig, monkeypatch):
-    from app.services.fal_catalog import FalCatalogService
-    from app.services.generation_sources import Sources
+    from app.services.fal_catalog import CatalogModel, catalog_service
 
-    rows = [SimpleNamespace(endpoint_id="vendor/picture", category="text-to-image", display_name="Picture", description="")]
-    monkeypatch.setattr(FalCatalogService, "is_stale", property(lambda self: False))
-    monkeypatch.setattr(FalCatalogService, "search", lambda self, **kw: rows)
-    monkeypatch.setattr(Sources, "fal_key", AsyncMock(return_value="fake"))
+    monkeypatch.setattr(catalog_service, "_cache", [
+        CatalogModel(f"vendor/{name}", name, f"text-to-{kind}", "", output_type=kind)
+        for name, kind in (("picture", "image"), ("clip", "video"), ("sound", "audio"), ("figure", "3d"))])
+    monkeypatch.setattr(catalog_service, "_last_refresh", time.time())
     monkeypatch.setattr(spending_limits, "owner_timezone", lambda: (ZoneInfo("America/New_York"), "America/New_York"))
     monkeypatch.setitem(EDITS, "generateImage", ({"prompt": "a hat", "source": "fal", "model": "vendor/picture"}, "IMAGE_MODEL",
                                                 "vendor/picture", "image_url"))
@@ -677,3 +727,143 @@ async def test_an_unreadable_source_file_is_refused(rig, monkeypatch, step, late
     assert output["status"] == "refused" and output["reason"] == "invalid_request"
     assert output["error"] == "Source file cannot be read: in.png"
     assert rig.sent == [] and spent() == 0
+
+
+# ---- One fal account prices a run and pays for it ----
+
+GENERATES = {"generateImage": "vendor/picture", "generateVideo": "vendor/clip", "generateAudio": "vendor/sound", "textTo3D": "vendor/figure"}
+PAID = [*EDITS, *GENERATES, "runFalModel"]
+
+
+@pytest.fixture
+def paid(generating, monkeypatch):
+    """Every tool that spends fal money, on a tool server built once for the whole turn."""
+    for tool, model in GENERATES.items():
+        monkeypatch.setitem(EDITS, tool, ({"prompt": "a hat", "source": "fal", "model": model}, "IMAGE_MODEL", model, "image_url"))
+    monkeypatch.setitem(EDITS, "runFalModel", ({"endpoint_id": "vendor/picture", "input": {"prompt": "a hat"}}, "IMAGE_MODEL", "vendor/picture",
+                                                "image_url"))
+    return generating
+
+
+def served(rig, tool, context=None):
+    return rig.registry(context or rig.context(), {EDITS[tool][1]: EDITS[tool][2]})
+
+
+@pytest.mark.parametrize("tool", PAID)
+async def test_a_key_changed_after_the_tools_were_built_both_prices_and_pays(paid, tool):
+    registry = served(paid, tool)
+    assert (await paid.call(tool, registry=registry))["status"] == "completed"
+    paid.key = "rotated"
+    assert (await paid.call(tool, registry=registry))["status"] == "completed"
+    assert paid.priced_with == paid.paid_with == ["fake", "rotated"]
+    before, paid.key = spent(), None  # turned off in the same turn
+    output = await paid.call(tool, registry=registry)
+    assert output["status"] == "refused" and len(paid.sent) == 2 and spent() == before, output
+
+
+@pytest.mark.parametrize("now", ["rotated", None], ids=["rotated", "turned off"])
+@pytest.mark.parametrize("tool", PAID)
+async def test_a_key_changed_between_the_price_and_the_submission_reserves_and_sends_nothing(paid, tool, now):
+    paid.after_price = lambda: setattr(paid, "key", now)
+    output = await paid.call(tool)
+    assert output["status"] == "refused" and output["reason"] == "account_changed", output
+    assert ("key was changed" if now else "turned off") in output["error"] and "Nothing was submitted" in output["error"]
+    assert paid.sent == [] and spent() == 0 and "rotated" not in json.dumps(output)
+
+
+@pytest.mark.parametrize("rate", [{"unit_price": "0.25", "unit": "image", "currency": "USD"},
+                                  {"unit_price": "0.001", "unit": "compute seconds", "currency": "USD"}], ids=["above the threshold", "unbounded"])
+async def test_an_approval_given_for_one_account_never_spends_anothers(paid, rate):
+    async def approve_after_the_key_changed(*_):
+        paid.key = "rotated"
+
+    paid.rate = rate
+    paid.asked.side_effect = approve_after_the_key_changed
+    output = await paid.call("imageTo3D")
+    assert output["reason"] == "account_changed" and paid.sent == [] and spent() == 0
+
+
+@pytest.mark.parametrize("now", ["rotated", None], ids=["rotated", "turned off"])
+async def test_an_unattended_run_is_held_to_the_account_that_priced_it(paid, now):
+    context = paid.context(unattended=True, turn_source="automation", spend_prompt=None)
+    registry = served(paid, "editImage", context)
+    paid.key = "newer"
+    assert (await paid.call("editImage", context=context, registry=registry))["status"] == "completed"
+    assert paid.paid_with == ["newer"]
+    paid.after_price = lambda: setattr(paid, "key", now)
+    assert (await paid.call("editImage", context=context, registry=registry))["reason"] == "account_changed" and len(paid.sent) == 1
+
+
+async def test_a_key_changed_as_the_run_leaves_still_sends_nothing(paid, monkeypatch):
+    from app.services.generation_sources import Sources
+
+    async def then_changed(amount, **_):
+        paid.key = "rotated"
+        return True
+
+    monkeypatch.setattr(Sources, "_reserve", staticmethod(then_changed))
+    output = await paid.call("generateImage")
+    assert output["success"] is False and "key was changed" in json.dumps(output) and paid.sent == []
+
+
+async def test_a_receipt_given_for_one_account_never_spends_anothers(paid):
+    paid.rate = {"unit_price": "0.25", "unit": "image", "currency": "USD"}
+    context = paid.context(spend_prompt=None)
+    registry = served(paid, "generateImage", context)
+    first = await paid.call("generateImage", context=context, registry=registry)
+    paid.key = "rotated"
+    again = await paid.call("generateImage", first["retry"], context=context, registry=registry)
+    assert first["status"] == again["status"] == "needs-confirmation" and "paying account changed" in again["message"]
+    assert paid.sent == [] and spent() == 0
+    done = await paid.call("generateImage", again["retry"], context=context, registry=registry)
+    assert done["status"] == "completed" and paid.paid_with == ["rotated"]
+
+
+@pytest.mark.parametrize("tool", ["generateImage", "editImage"])
+async def test_a_receipt_is_for_its_account_even_when_the_run_got_cheap(paid, tool):
+    dear, cheap = ({"unit_price": price, "unit": "image", "currency": "USD"} for price in ("0.12", "0.10"))
+    context = paid.context(spend_prompt=None)
+    registry = served(paid, tool, context)
+
+    async def receipt():
+        paid.rate = dear
+        asked = await paid.call(tool, context=context, registry=registry)
+        paid.rate = cheap
+        return asked["retry"]
+
+    retry, paid.key = await receipt(), "rotated"
+    refused = await paid.call(tool, retry, context=context, registry=registry)
+    assert refused["reason"] == "account_changed" and "another account would pay" in refused["error"]
+    assert paid.sent == [] and spent() == 0
+    # Only cheaper, for another request, or not known: a run at this price needs no receipt.
+    for change in ({}, {"prompt": "a scarf"}, {"confirmation_token": "x" * 32}):
+        if change:
+            paid.key = "rotated"
+        retry = await receipt()
+        if change:
+            paid.key = "third"
+        assert (await paid.call(tool, {**retry, **change}, context=context, registry=registry))["status"] == "completed"
+    assert paid.paid_with == ["rotated", "third", "third"]
+
+
+async def test_the_apps_own_environment_key_prices_pays_and_collects_for_the_owner_only(paid, monkeypatch):
+    from app.api.auth import hash_api_key
+    from app.core import generation_jobs
+    from app.db import database
+
+    monkeypatch.setattr("app.core.fal_credential.api_key", REAL_API_KEY)
+    monkeypatch.setenv("FAL_KEY", "from-the-environment")
+    for tool in ("generateImage", "editImage", "runFalModel"):
+        assert (await paid.call(tool))["status"] == "completed"
+    assert paid.priced_with == paid.paid_with == ["from-the-environment"] * 3
+    assert generation_jobs._credential(None) == "from-the-environment"
+
+    database.create_api_user("fal-user", "Fal User", hash_api_key("aih_fal_user"))
+    database.set_user_credential_policy("fal-user", "fal_api_key", "user_provided")
+    context = paid.context(owner=False, api_user_id="fal-user")
+    refused = await paid.call("editImage", context=context)
+    assert refused["status"] == "refused" and generation_jobs._credential("fal-user") is None
+
+    monkeypatch.setattr("app.core.fal_credential.is_enabled", lambda: False)
+    assert (await paid.call("editImage"))["status"] == "refused" and generation_jobs._credential(None) is None
+    assert len(paid.sent) == 3

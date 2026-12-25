@@ -23,6 +23,7 @@
 	import InlineBanner from '../rows/InlineBanner.svelte';
 	import RangeField from '../rows/RangeField.svelte';
 	import { onDestroy } from 'svelte';
+	import { choiceLabel, choiceValue } from '$lib/utils/generation-choice';
 	import { sessionOwnerEpoch } from '$lib/stores/session-owner';
 	import { modelSchemaStore, type ModelSchema, type ParamField } from '$lib/stores/modelSchema';
 
@@ -129,7 +130,7 @@
 	}
 
 	function enumOptions(field: ParamField): { value: string; label: string }[] {
-		const opts = (field.enum ?? []).map((o) => ({ value: String(o), label: String(o) }));
+		const opts = (field.enum ?? []).map((o) => ({ value: choiceValue(o), label: choiceLabel(o) }));
 		return field.required ? opts : [{ value: '', label: 'Default' }, ...opts];
 	}
 
@@ -169,11 +170,11 @@
 			<SettingRow label={field.title} help={field.description || undefined}>
 				{#if field.type === 'boolean'}
 					<Switch checked={Boolean(currentValue(field))} onchange={(v) => onchange(field.name, v)} />
-				{:else if field.type === 'enum' && field.enum}
+				{:else if (field.type === 'enum' || field.type === 'object') && field.enum}
 					<SelectField
-						value={String(currentValue(field) ?? '')}
+						value={choiceValue(currentValue(field))}
 						options={enumOptions(field)}
-						onchange={(v) => onchange(field.name, v)}
+						onchange={(v) => onchange(field.name, field.type === 'object' && v ? JSON.parse(v) : v)}
 					/>
 				{:else if (field.type === 'number' || field.type === 'integer') && hasRange(field)}
 					{@const min = field.minimum ?? 0}

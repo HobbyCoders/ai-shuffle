@@ -22,6 +22,7 @@
 import { registry } from '../providers/registry.js';
 import { ImageResult, ProviderCredentials } from '../providers/types.js';
 import { parseModelParamsEnv } from '../providers/shared/fal-helpers.js';
+import { falKey } from '../providers/shared/fal-queue.js';
 
 export interface ReferenceImage {
   /**
@@ -97,9 +98,13 @@ export interface GenerateWithReferenceInput {
 /** Single generated image result */
 export interface GeneratedImage {
   image_url: string;
-  file_path: string;
-  filename: string;
+  file_path?: string;
+  filename?: string;
   mime_type: string;
+  /** fal's own URL of the image */
+  provider_url?: string;
+  /** Why the image is at fal's URL and not saved here */
+  note?: string;
 }
 
 export interface GenerateWithReferenceResponse {
@@ -108,6 +113,10 @@ export interface GenerateWithReferenceResponse {
   file_path?: string;
   filename?: string;
   mime_type?: string;
+  /** fal's own URL of the image */
+  provider_url?: string;
+  /** Why the image is at fal's URL and not saved here */
+  note?: string;
   images?: GeneratedImage[];
   provider_used?: string;
   model_used?: string;
@@ -153,8 +162,8 @@ export interface GenerateWithReferenceResponse {
  * ```
  */
 export async function generateWithReference(input: GenerateWithReferenceInput): Promise<GenerateWithReferenceResponse> {
-  // Get API key from environment
-  const apiKey = process.env.FAL_KEY;
+  // The fal.ai key of this call
+  const apiKey = falKey();
   if (!apiKey) {
     return {
       success: false,
@@ -252,6 +261,8 @@ export async function generateWithReference(input: GenerateWithReferenceInput): 
       file_path: result.file_path,
       filename: result.filename,
       mime_type: result.mime_type,
+      provider_url: result.provider_url,
+      ...(result.note && { note: result.note }),
       ...(result.images && { images: result.images as GeneratedImage[] }),
       provider_used: 'fal-ai',
       model_used: modelId
