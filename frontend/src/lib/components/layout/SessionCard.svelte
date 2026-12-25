@@ -447,7 +447,8 @@
 	// A row whose checkout was never read has an empty column, not a clean tree:
 	// "no data" must not hover as "No changes".
 	const leadTip = $derived(runtimeMark ? (said?.word ?? statusWord) : stage === 'clean' && !gitFacts ? null : stageTip);
-	const line = $derived<LineState>(attention ? 'needs' : failed ? 'failed' : running ? 'working' : 'done');
+	// Queued, stopped and offline are all at rest, so all flat; line two says which.
+	const line = $derived<LineState>(attention ? 'needs' : failed ? 'failed' : running && !queued ? 'working' : 'done');
 	// A running chat always has a clock. One at rest has an age once the row
 	// carries a time at all.
 	const showTimer = $derived(clockRuns || lastActivity > 0);
@@ -957,9 +958,7 @@
 		<!-- The state column. Every row has one, the same width in every lane, so
 		     the eye runs straight down it. `.details` says all of this in words. -->
 		{#if selecting}
-			<span class="check" aria-hidden="true">
-				{#if selected}<Check size={12} strokeWidth={3} />{/if}
-			</span>
+			<span class="check ctl-box" class:on={selected} aria-hidden="true"></span>
 		{:else}
 			{@render stateMark()}
 		{/if}
@@ -1170,16 +1169,8 @@
 
 	/* Selection checkmark, in the state column, so titles never move. */
 	.check {
-		display: grid;
-		place-items: center;
-		width: 16px;
-		height: 16px;
 		margin-top: calc((var(--line-1) - 16px) / 2);
-		border: 1.5px solid var(--border-strong);
-		border-radius: 50%;
-		color: var(--primary-foreground);
 	}
-	.scard-frame.selected .check { background: var(--primary); border-color: var(--primary); }
 
 	/* ── State column ─────────────────────────────────────────────────── */
 	.lead {

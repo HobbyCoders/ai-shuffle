@@ -186,8 +186,12 @@ describe('the sheets', () => {
 
 	it('applies an effort pick from Model and closes', async () => {
 		const { given } = await openFromBar(/^Model/);
-		const efforts = within(panel()).getByRole('radiogroup', { name: 'Reasoning effort' });
-		await fireEvent.click(within(efforts).getByRole('radio', { name: /Low/ }));
+		const effort = within(panel()).getByRole<HTMLInputElement>('slider', { name: 'Reasoning effort' });
+		// Moving only shows the level: the sheet must not close under the thumb.
+		await fireEvent.input(effort, { target: { value: '0' } });
+		expect(effort.getAttribute('aria-valuetext')).toBe('Low');
+		expect(given.onEffortSelect).not.toHaveBeenCalled();
+		await fireEvent.keyDown(effort, { key: 'Enter' });
 		expect(given.onEffortSelect).toHaveBeenCalledExactlyOnceWith('low');
 		expect(given.onOpenChange).toHaveBeenLastCalledWith(false);
 	});
@@ -261,7 +265,7 @@ describe('the sheets', () => {
 		await openFromBar(/^Model/, { modelLocked: true });
 		expect(within(panel()).getByTestId('model-locked-note').textContent).toBe('The model is locked for this chat.');
 		expect(within(panel()).queryByRole('textbox', { name: /Search models/i })).toBeNull();
-		expect(within(panel()).queryByRole('radiogroup', { name: 'Reasoning effort' })).toBeNull();
+		expect(within(panel()).queryByRole('slider', { name: 'Reasoning effort' })).toBeNull();
 		expect(cell(/^Model/).getAttribute('aria-label')).toBe('Model: Opus, locked');
 	});
 
@@ -327,15 +331,12 @@ describe('the sheets', () => {
 	// #1526: the marked default is the level that runs: checked, and named on the chip.
 	it('checks the model-default effort level and names it while nothing is pinned', async () => {
 		await openFromBar(/^Model/, { effortValue: null, effortDefaultValue: 'high' });
-		const effort = within(panel()).getByRole('radiogroup', { name: 'Reasoning effort' });
-		const checked = within(effort).getAllByRole('radio', { checked: true });
-		expect(checked.map((r) => r.textContent?.trim())).toEqual(['High']);
-		expect(document.getElementById(checked[0].getAttribute('aria-describedby')!)?.textContent).toBe('Model default');
-		// The chip shows the level too, marked as Auto's choice.
+		const effort = within(panel()).getByRole('slider', { name: 'Reasoning effort' });
+		expect(effort.getAttribute('aria-valuetext')).toBe('High');
+		// The chip shows the level too.
 		const level = bar().querySelector<HTMLElement>('[data-effort-level]')!;
 		expect(level.textContent).toContain('High');
-		expect(level.classList.contains('auto')).toBe(true);
-		expect(within(panel()).getByRole('button', { name: 'Auto' }).getAttribute('aria-pressed')).toBe('true');
+		expect(within(panel()).queryByRole('button', { name: 'Auto' })).toBeNull();
 	});
 
 	it('pops its one history entry when it closes (#705)', async () => {

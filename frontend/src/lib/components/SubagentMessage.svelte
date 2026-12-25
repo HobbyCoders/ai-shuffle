@@ -1,4 +1,5 @@
 <script lang="ts">
+	import StateIcon from '$lib/components/ui/StateIcon.svelte';
 	import type { ChatMessage } from '$lib/stores/types';
 	import { isSubagentRunning, latestWorkerTool, reportParts } from '$lib/utils/subagent-status';
 	import { liveToolLabel } from '$lib/utils/tool-preview';
@@ -26,6 +27,7 @@
 	// Who stopped it, as the task registry recorded it ("Stopped by user").
 	// The model the worker runs on, named as the model pickers name it (#1827).
 	const model = $derived(taskModel(message.agentModel));
+	const glyph = $derived(statusInfo.isRunning ? (message.agentQueued ? 'idle' : 'active') : statusInfo.isError ? 'failed' : statusInfo.isStopped ? 'cancelled' : message.agentStatus === 'pending' ? 'idle' : 'done');
 	const stopNote = $derived(statusInfo.isStopped && !statusInfo.isRunning ? message.agentStopNote?.trim() || '' : '');
 
 	// The worker's report (spec §4): its first paragraph on the card, the rest
@@ -116,25 +118,7 @@
 				<path d="m6 9 6 6 6-6" />
 			</svg>
 
-			{#if statusInfo.isRunning}
-				<svg class="sa-glyph is-running" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
-					<path d="M12 3a9 9 0 1 0 9 9" />
-				</svg>
-			{:else if statusInfo.isError}
-				<svg class="sa-glyph is-error" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
-					<path d="M18 6 6 18M6 6l12 12" />
-				</svg>
-			{:else if statusInfo.isStopped}
-				<svg class="sa-glyph is-stopped" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
-					<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
-				</svg>
-			{:else if message.agentStatus === 'pending'}
-				<svg class="sa-glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9" /></svg>
-			{:else}
-				<svg class="sa-glyph is-ok" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-					<path d="M20 6 9 17l-5-5" />
-				</svg>
-			{/if}
+			<StateIcon state={glyph} size={15} />
 		</span>
 	</summary>
 
@@ -302,21 +286,5 @@
 		transform: rotate(180deg);
 	}
 
-	.sa-glyph.is-ok { color: var(--emerald); }
-	.sa-glyph.is-error { color: var(--rose); }
-	.sa-glyph.is-stopped { color: var(--warning); }
 	.stop-note { margin: 0; padding: 6px 0 0; color: var(--muted-foreground); font-size: 12px; }
-	.sa-glyph.is-running {
-		color: var(--primary);
-		animation: sa-spin 0.9s linear infinite;
-	}
-
-	@keyframes sa-spin {
-		to { transform: rotate(360deg); }
-	}
-
-	@media (prefers-reduced-motion: reduce) {
-		.sa-glyph.is-running { animation-duration: 2.4s; }
-	}
-
 </style>

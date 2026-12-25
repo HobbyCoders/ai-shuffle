@@ -28,7 +28,7 @@
 	import { SPEED_NAMES, SPEED_OPTIONS, type ComposerSpeed } from '$lib/components/chat/speed-tier';
 
 	import {
-		AUTO,
+		DEFAULT_EFFORT,
 		contextChoices,
 		contextControl,
 		effortLabel,
@@ -83,10 +83,7 @@
 
 	const effortOptions = $derived(
 		effort.kind === 'adjustable'
-			? [
-					{ value: AUTO, label: effortText(effort, null) },
-					...effort.options
-				]
+			? effort.vendorDefault ? effort.options : [{ value: DEFAULT_EFFORT, label: effortLabel(null) }, ...effort.options]
 			: []
 	);
 	const effortHint = $derived.by(() => {
@@ -98,21 +95,21 @@
 	});
 	const effortHelp = $derived.by(() => {
 		if (effort.kind !== 'adjustable') return effort.reason;
-		const auto = effort.vendorDefault
-			? `Auto sends no effort, so the provider uses its own default (${effortLabel(effort.vendorDefault)}).`
-			: 'Auto sends no effort, so the provider uses its own default.';
+		const start = effort.vendorDefault
+			? `The provider's own default is ${effortLabel(effort.vendorDefault)}.`
+			: 'Default sends no effort, so the provider uses its own.';
 		const measured = effort.initial
 			? ` Until you pick one, a new chat starts at ${effortLabel(effort.initial)}: a benchmarked choice for this route, kept only because it measured better.`
 			: '';
 		// Unpicked, routes can start differently: say which one the shown start is.
 		const starts = new Set(perRoute.filter(({ route }) => route.effort.known && route.effort.options.length).map((p) => p.effort));
-		const start = effortStartRoute(model);
-		const startName = start.groupSubtext ? `${start.group} (${start.groupSubtext})` : start.group;
+		const route = effortStartRoute(model);
+		const startName = route.groupSubtext ? `${route.group} (${route.groupSubtext})` : route.group;
 		const startNote = effort.initial && !saved.effortSaved && starts.size > 1
 			? ` That measured start is on ${startName}; Routes shows where each route starts.`
 			: '';
 		const fitted = multi ? ' A level a route does not offer runs at its nearest level there; see Routes.' : '';
-		return `${auto}${measured}${startNote} Changing effort in a chat on this model saves the same choice.${fitted}`;
+		return `${start}${measured}${startNote} Changing effort in a chat on this model saves the same choice.${fitted}`;
 	});
 
 	const speedHelp = $derived(
@@ -152,7 +149,7 @@
 
 	function pickEffort(next: string) {
 		if (preview) return;
-		composerPreferences.rememberEffort(value, next === AUTO ? null : next);
+		composerPreferences.rememberEffort(value, next === DEFAULT_EFFORT ? null : next);
 		done();
 	}
 	function resetEffort() {
@@ -209,7 +206,7 @@
 				defaultValue={effort.initial}
 				onReset={preview ? undefined : resetEffort}
 			>
-				<SelectField value={saved.effort ?? AUTO} options={effortOptions} width={200} disabled={preview} onchange={pickEffort} />
+				<SelectField value={saved.effort ?? effort.vendorDefault ?? DEFAULT_EFFORT} options={effortOptions} width={200} disabled={preview} onchange={pickEffort} />
 			</SettingRow>
 		{:else}
 			<SettingRow

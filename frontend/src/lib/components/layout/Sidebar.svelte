@@ -1139,7 +1139,7 @@
 		};
 	}
 	// The phone reads top to bottom: who waits, what failed, what works, the rest.
-	const WORKING: ReadonlySet<string> = new Set(['working', 'queued', 'parked']);
+	const WORKING: ReadonlySet<string> = new Set(['working', 'parked']);
 	const run = (key: string, groupRows: CardRow[]): ProjectGroup[] => (groupRows.length ? [{ key: `\u0000${key}`, label: null, rows: groupRows }] : []);
 	/** A run of the phone's list holds several projects' chats: nothing in it can be moved. */
 	const mixed = (group: ProjectGroup) => group.key.startsWith('\u0000');

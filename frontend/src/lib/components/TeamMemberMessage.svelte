@@ -5,6 +5,8 @@
 	 * teammate status. Team cards only come from the history of old sessions
 	 * (nothing records new ones), so the card is read-only.
 	 */
+	import StateIcon from '$lib/components/ui/StateIcon.svelte';
+	import { workState } from '$lib/utils/work-state';
 	import type { ChatMessage, TeammateStatus } from '$lib/stores/types';
 	import { sanitizeHtml } from '$lib/utils/sanitize';
 	import ToolUseMessage from '$lib/components/chat/ToolUseMessage.svelte';
@@ -123,23 +125,7 @@
 <details class="w-full team-card group">
 	<summary class="team-summary w-full min-w-0 px-4 py-2 flex items-center gap-2 cursor-pointer list-none transition-colors">
 		<!-- Status icon -->
-		{#if status === 'running'}
-			<svg class="w-4 h-4 text-primary animate-spin shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-				<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-			</svg>
-		{:else if status === 'completed'}
-			<svg class="w-4 h-4 text-green-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-				<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
-			</svg>
-		{:else if status === 'error'}
-			<svg class="w-4 h-4 text-red-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-				<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
-			</svg>
-		{:else if status === 'killed'}
-			<svg class="w-4 h-4 text-amber-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-				<rect x="6" y="6" width="12" height="12" rx="1" stroke-width="2" />
-			</svg>
-		{/if}
+		<StateIcon state={workState(status)} size={16} />
 
 		<!-- Team icon (people) -->
 		<svg class="w-4 h-4 text-primary shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
