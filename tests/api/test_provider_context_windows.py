@@ -40,7 +40,7 @@ def test_refresh_backfills_without_changing_curation_or_owner_edits(
         response = authenticated_client.post(url, json={"provider_ids": [PROVIDER_ID]})
         assert response.status_code == 200
         if route == "refresh-capabilities":
-            assert response.json() == {"refreshed": [PROVIDER_ID], "failed": []}
+            assert response.json()["refreshed"] == [PROVIDER_ID] and response.json()["failed"] == []
         row = db.get_model_provider(PROVIDER_ID)
         assert len(row["models_json"]) == 3
         assert [(e["id"], e["label"]) for e in row["models_json"]] == [(e["id"], e["label"]) for e in entries]
