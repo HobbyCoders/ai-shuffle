@@ -55,6 +55,20 @@ const cutFirstOlderLoad = (page) => page.evaluate(() => {
 		}), { status: response.status, headers: response.headers });
 	};
 });
+/** Refuse every whole-history load until `__refuseLoads` is cleared. In the page:
+ *  the web UI's service worker answers its requests, where `page.route` is blind. */
+const refuseOlderLoads = (page) => page.evaluate(() => {
+	const real = window.fetch;
+	window.__refuseLoads = true;
+	window.__refusedLoads = 0;
+	window.fetch = (input, init) => {
+		const url = new URL(String(input?.url ?? input), location.href);
+		const older = url.pathname.endsWith('/events') && !url.searchParams.has('tail') && url.searchParams.get('from_seq') === '0';
+		if (!older || !window.__refuseLoads) return real(input, init);
+		window.__refusedLoads++;
+		return Promise.reject(new TypeError('refused by the journey'));
+	};
+});
 const olderLoads = (page) => page.evaluate(() => window.__olderLoads.length);
 
 const messages = (page) => page.locator('[data-ui-state="chat"]').getAttribute('data-ui-messages').then(Number);
@@ -151,26 +165,25 @@ const cases = [
 		throttles: ['fast'],
 		setup: openLongChat,
 		async act({ page, mark }) {
-			const older = (url) => url.pathname.endsWith('/events') && !url.searchParams.has('tail') && url.searchParams.get('from_seq') === '0';
-			let refused = 0;
-			await page.route(older, (route) => { refused++; return route.abort(); });
+			await refuseOlderLoads(page);
+			const refused = () => page.evaluate(() => window.__refusedLoads);
 			const shown = await messages(page);
 			await mark('scroll up while the older turns cannot be loaded');
 			await page.locator(LOG).hover();
-			for (let i = 0; i < 40 && !refused; i++) {
+			for (let i = 0; i < 40 && !(await refused()); i++) {
 				await page.mouse.wheel(0, -2500);
 				await page.waitForTimeout(80);
 			}
 			const retry = page.getByRole('button', { name: 'Could not load earlier messages. Try again' });
 			await retry.waitFor({ timeout: 40_000 });
 			expect((await messages(page)) === shown, 'the newest turns stay as they were');
-			const asked = refused;
+			const asked = await refused();
 			await page.mouse.wheel(0, -200);
 			await page.waitForTimeout(1500);
-			expect(refused === asked, 'scrolling alone does not ask again');
+			expect((await refused()) === asked, 'scrolling alone does not ask again');
 
 			await mark('try again');
-			await page.unroute(older);
+			await page.evaluate(() => { window.__refuseLoads = false; });
 			await retry.click();
 			await allLoaded(page);
 			await expectNoRowTwice(page);
