@@ -1,0 +1,472 @@
+"""The owner's chat search against the full scan it replaced, on disposable PostgreSQL.
+
+``search_sessions_paginated`` finds candidates in the search table and tests them
+chat by chat until the page is full. ``_search_page_unindexed`` reads every
+transcript: it is the search as it was before, and still the way when the search
+table cannot be used. Both must return the same page for any query.
+
+The random histories cut messages into pieces of some fifty characters and take most
+queries out of the texts themselves, so that matches cross the borders of pieces,
+of text blocks and of the harness notes that search does not show.
+"""
+# ruff: noqa: F811 - the imported fixtures are used by name
+import random
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from psycopg2.extras import Json, execute_values
+
+from app.core.harness_reminders import HARNESS_REMINDER_OPENERS, search_visible_text
+from tests.db.postgres_harness import pg_schema, requires_real_pg  # noqa: F401
+from tests.db.test_session_recall_postgres import PREFIX, _backfill_all, clean  # noqa: F401
+from tests.db.test_session_search_oracle_postgres import cut  # noqa: F401
+
+pytestmark = requires_real_pg
+
+START = datetime(2026, 1, 1, tzinfo=timezone.utc)
+WORDS = ["deploy", "deploys", "cache", "ca", "a", "the", "of", "v2", "résumé", "RÉSUMÉ", "привет", "東京", "İx", "ß",
+         "50%", "100%_done", "snake_case", "back\\slash", "it's", "\"quoted\"", "e-mail", "foo.py", "()", "running", "\t"]
+GAPS = [" "] * 12 + ["  ", "\n", "\n", "\n\n", " \n", "", "", "\u00a0", " " * 25, " " * 47]
+
+
+def _text(rng, most=9):
+    text = "".join(rng.choice(WORDS) + rng.choice(GAPS) for _ in range(rng.randint(1, most)))
+    return text.strip() if rng.random() < 0.7 else text
+
+
+def _note(rng):
+    opener = rng.choice([*HARNESS_REMINDER_OPENERS[:4], "Something a person typed"])
+    return f"<system-reminder>\n{opener}{_text(rng)}\n</system-reminder>"
+
+
+def _user_text(rng):
+    """Typed text with notes in front of it, in it, behind it, or in an open code fence."""
+    parts = [_text(rng)]
+    for _ in range(rng.choice((0, 0, 1, 1, 2))):
+        parts += [_note(rng), rng.choice(("", _text(rng, 3)))]
+    if rng.random() < 0.15:
+        parts.insert(0, "```")
+    if rng.random() < 0.15:
+        parts.pop(0)
+    return rng.choice(("\n", "\n", "\n\n")).join(parts)
+
+
+def _blocks(rng, role):
+    make = _user_text if role == "user" else _text
+    return [rng.choice((make(rng), make(rng), make(rng), "", _note(rng))) for _ in range(rng.choice((1, 1, 2, 3)))]
+
+
+class History:
+    """Random chats, and what a person can see of them."""
+
+    def __init__(self, rng):
+        self.rng, self.seen = rng, []
+        self.sessions, self.messages, self.entries, self.nodes = [], [], [], []
+        for i in range(rng.choice((8, 12, 30))):
+            self.chat(f"{PREFIX}chat{i:02}")
+
+    def chat(self, sid):
+        rng = self.rng
+        # Few different times: many chats and messages share one.
+        self.sessions.append((
+            sid, rng.choice((None, "Untitled", "Untitled", _text(rng, 3))),
+            rng.choice((sid + "-sdk", sid + "-sdk", PREFIX + "shared-sdk", None)),
+            START + timedelta(days=rng.randint(0, 6)),
+            rng.choice(("active", "active", "active", "active", None, "failed")),
+            rng.random() < 0.1 or None, rng.random() < 0.1 or None,
+            rng.choice((None, None, PREFIX + "user")), rng.choice((None, None, "this-install", "other-install"))))
+        sdk = self.sessions[-1][2] or sid + "-orphan"
+        kinds = rng.choice(("m", "s", "n", "n", "mn", "msn"))
+        for i in range(rng.randint(1, 5)):
+            for kind in kinds:
+                at = START + timedelta(hours=rng.randint(0, 50))
+                {"m": self.message, "s": self.entry, "n": self.node}[kind](sid if kind == "m" else sdk, i, at)
+
+    def message(self, sid, _i, at):
+        text = _text(self.rng)
+        self.seen.append(text)
+        self.messages.append((sid, self.rng.choice(("user", "assistant", "assistant", "system", "tool_use")), text, at))
+
+    def entry(self, sdk, _i, at):
+        rng = self.rng
+        role = rng.choice(("user", "user", "assistant", "assistant", "summary"))
+        texts = _blocks(rng, role)
+        self.seen.append(" ".join(map(search_visible_text, texts)))
+        content = texts[0] if len(texts) == 1 and rng.random() < 0.5 else [
+            {"type": "text", "text": t} for t in texts] + [{"type": "tool_use", "input": {"x": _text(rng)}}]
+        entry = {"type": role, "message": {"content": content}}
+        if rng.random() < 0.15:
+            entry[rng.choice(("isMeta", "isSidechain"))] = rng.choice((True, False, "true"))
+        self.entries.append(("p", sdk, rng.choice((None,) * 9 + ("agent.jsonl",)), Json(entry), at))
+
+    def node(self, sdk, i, at):
+        rng = self.rng
+        role = rng.choice(("user", "user", "assistant", "assistant", "system"))
+        texts = _blocks(rng, role)
+        self.seen.append(" ".join(map(search_visible_text, texts)))
+        message = {"role": role, "content": [{"kind": "text", "text": t} for t in texts]}
+        if role == "user" and rng.random() < 0.3:
+            # The end of the typed prompt; the engine puts that whole into the first block.
+            message["submitted_prompt"] = rng.choice((rng.randint(0, len(texts[0])), _text(rng), 9_999))
+        if rng.random() < 0.3:
+            message["content"].insert(rng.randint(0, 1), {
+                "kind": "toolresultblock", "content": [{"kind": "text", "text": _text(rng)}]})
+        self.nodes.append((sdk, f"n{len(self.nodes)}-{i}", at.timestamp(), Json(message)))
+
+    def store(self):
+        from app.db import base
+
+        with base.get_db() as conn:
+            cur = conn.cursor()
+            cur.execute("INSERT INTO api_users(id, name, api_key_hash) VALUES (%s, 'u', %s)", (PREFIX + "user",) * 2)
+            for table, columns, rows in (
+                ("sessions", "id, title, sdk_session_id, updated_at, status, hidden, is_worker, api_user_id, instance_id",
+                 self.sessions),
+                ("session_messages", "session_id, role, content, created_at", self.messages),
+                ("session_store_entries", "project_key, session_id, subpath, entry, created_at", self.entries),
+                ("fluid_session_nodes", "session_id, node_id, ts, message", self.nodes),
+            ):
+                if rows:
+                    execute_values(cur, f"INSERT INTO {table}({columns}) VALUES %s", rows)
+        _backfill_all()
+
+    def query(self):
+        """Mostly a piece of a text, as someone remembers it; sometimes words from anywhere."""
+        rng = self.rng
+        text = rng.choice(self.seen)
+        if not text.strip() or rng.random() < 0.3:
+            text = rng.choice((" ", " ", "  ", "_", "%")).join(rng.sample(WORDS, rng.choice((1, 1, 2, 3))))
+        elif rng.random() < 0.5:  # over a border, where blocks or notes may have been
+            at = rng.choice([i for i, char in enumerate(text) if char.isspace()] or [0])
+            text = text[max(0, at - rng.randint(1, 12)):at + rng.randint(2, 12)]
+        else:
+            start = rng.randrange(len(text))
+            text = text[start:start + rng.choice((1, 2, 3, 6, 10, 20, 40, 90))]
+        return rng.choice((text, text, text.upper(), text.lower(), text + rng.choice(WORDS)))
+
+
+def _full_scan(query, limit, offset, **filters):
+    from app.db import base, compat, sessions
+
+    query = query.strip()
+    if not query:
+        return []
+    scope, params = sessions._search_scope(
+        lambda _name: compat.ph(), filters.get("project_id"), filters.get("profile_id"),
+        filters.get("api_user_id"), filters.get("admin_only", False))
+    with base.get_db() as conn:
+        return sessions._search_page_unindexed(
+            base.get_cursor(conn), query, sessions._search_literal_pattern(query), scope, list(params.values()),
+            limit, offset)
+
+
+def _check(query, limit, offset, exact_quotes=(), **filters):
+    from app.db import sessions
+
+    want = _full_scan(query, limit + 1, offset, **filters)
+    rows, total = sessions.search_sessions_paginated(query, limit=limit, offset=offset, **filters)
+    said = (query, limit, offset, filters)
+    assert [(r["id"], r["match_type"]) for r in rows] == [(r["id"], r["match_type"]) for r in want[:limit]], said
+    assert total == (offset + len(want) if query.strip() else 0), said
+    for row, old in zip(rows, want):
+        # A chat with matches at one time, or of two sources, had no defined quote.
+        if row["match_type"] == "title" or row["id"] in exact_quotes:
+            assert (row["match_snippet"], row["match_time"]) == (old["match_snippet"], old["match_time"]), said
+    return len(want)
+
+
+@pytest.fixture(autouse=True)
+def tail_index(clean):
+    """The last thing a start builds before the search table is used."""
+    from app.db import recall_index_retirement
+
+    _backfill_all()
+    assert recall_index_retirement.run_pass(seconds=10)
+
+
+@pytest.fixture
+def small(cut, monkeypatch):
+    """Pieces of 48 characters that overlap by 20, and as much less of a query to look up."""
+    from app.db import sessions
+
+    cut(48, 20)
+    monkeypatch.setattr(sessions, "_SEARCH_HEAD_CHARS", 15)
+
+
+def _disturb(rng, cur):
+    """States in which the search table holds less than the text of a message."""
+    from app.db import session_recall
+
+    cur.execute("SELECT source, session_id, row_key FROM session_recall_text WHERE part = 0 AND source <> 'e' "
+                "AND session_id LIKE %s ORDER BY 1, 2, 3", (PREFIX + "%",))
+    for row in cur.fetchall():
+        key = (row["source"], row["session_id"], row["row_key"])
+        chance = rng.random()
+        if chance < 0.2:  # too long for the writer: only a marker so far
+            cur.execute("UPDATE session_recall_text SET part = %s, body = '' WHERE (source, session_id, row_key, part) "
+                        "= (%s, %s, %s, 0)", (session_recall.PENDING, *key))
+            cur.execute("DELETE FROM session_recall_text WHERE (source, session_id, row_key) = (%s, %s, %s) AND part > 0", key)
+        elif chance < 0.4 and key[0] == "n":  # too long for the index: cut off at its last piece
+            cur.execute("UPDATE session_recall_text SET part = %s, body = 'x' WHERE (source, session_id, row_key, part) "
+                        "= (%s, %s, %s, 0)", (session_recall.NATIVE_CAPPED_PART, *key))
+            cur.execute("DELETE FROM session_recall_text WHERE (source, session_id, row_key) = (%s, %s, %s) "
+                        "AND part <> %s", (*key, session_recall.NATIVE_CAPPED_PART))
+
+
+@pytest.mark.parametrize("seed", range(24))
+def test_every_page_is_the_page_of_the_full_scan(small, monkeypatch, seed):
+    from app.db import base, sessions
+
+    rng = random.Random(seed)
+    history = History(rng)
+    history.store()
+    if seed % 2:
+        with base.get_db() as conn:
+            _disturb(rng, conn.cursor())
+    monkeypatch.setattr("app.core.config.settings.instance_id", "this-install", raising=False)
+    monkeypatch.setattr(sessions, "_share_sessions_across_installs", lambda: seed % 3 > 0)
+    unindexed = sessions._search_page_unindexed
+    monkeypatch.setattr(sessions, "_search_page_unindexed",
+                        lambda *args: pytest.fail("the search table was not used"))
+    monkeypatch.setitem(globals(), "_full_scan", _scan_with(unindexed))
+    quotable = _one_quote(history)
+    found = 0
+    for _ in range(60):
+        monkeypatch.setattr(sessions, "_SEARCH_LIST_ROWS", rng.choice((1, 3, 10, 20_000, 20_000, 20_000)))
+        monkeypatch.setattr(sessions, "_SEARCH_NEAR_CHATS", rng.choice((0, 0, 0, 2, 150)))
+        filters = rng.choice(({}, {}, {"admin_only": True}, {"api_user_id": PREFIX + "user"}))
+        found += _check(history.query(), rng.choice((1, 2, 5, 20)), rng.choice((0, 0, 1, 3, 10)), quotable, **filters)
+    assert found
+
+
+def _scan_with(unindexed):
+    """``_full_scan`` while the product's own name for it is out of use."""
+    def scan(query, limit, offset, **filters):
+        from app.db import sessions
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(sessions, "_search_page_unindexed", unindexed)
+            return _FULL_SCAN(query, limit, offset, **filters)
+    return scan
+
+
+_FULL_SCAN = _full_scan
+
+
+def _one_quote(history):
+    """Chats whose messages come from one source, each at its own time."""
+    shared = {s[0] for s in history.sessions if s[2] == PREFIX + "shared-sdk"}
+    sdk = {s[2]: s[0] for s in history.sessions if s[2]}
+    times = {}
+    for source, rows, key, at in (("m", history.messages, 0, 3), ("s", history.entries, 1, 4), ("n", history.nodes, 0, 2)):
+        for row in rows:
+            times.setdefault(sdk.get(row[key], row[key]), []).append((source, row[at]))
+    return {sid for sid, seen in times.items()
+            if sid not in shared and len({source for source, _ in seen}) == 1 and len(set(seen)) == len(seen)}
+
+
+NOTE = "<system-reminder>\n# Memory\nremembered\n</system-reminder>"
+# A message as its text blocks, and what someone looks for in it.
+SEAMS = {
+    "two blocks": (["zebra crossing", "ahead of us"], "crossing ahead"),
+    "an empty block between": (["zebra crossing", "", "ahead of us"], "crossing  ahead"),
+    "a note as a block between": (["zebra crossing", NOTE, "ahead of us"], "crossing  ahead"),
+    "a note at the end of a block": (["zebra crossing\n" + NOTE, "ahead of us"], "crossing ahead"),
+    "a note in the middle": (["zebra crossing\n" + NOTE + "\nahead of us"], "zebra crossing\nahead"),
+    "a note at the very start": ([NOTE + "\nzebra crossing"], "zebra crossing"),
+    "words of a note": (["zebra crossing\n" + NOTE], "remembered"),
+    "a note in a code fence": (["```\n" + NOTE + "\n```\nzebra"], "remembered"),
+    "longer than what is looked up": (["zebra crossing far ahead of us, and then left"], "zebra crossing far ahead of us, and then left"),
+    "longer than what is looked up, and other": (["zebra crossing far ahead of us, and then left"], "zebra crossing far ahead of us, and then right"),
+    "over the border of a piece": (["x" * 24 + " zebra crossing"], "zebra crossing"),
+    "over the border of a piece, and longer than its overlap": (
+        ["x" * 24 + " zebra crossing far ahead of us"], "zebra crossing far ahead of us"),
+    "capital letters": (["Zebra CROSSING É"], "zEBRA crossing É"),
+    "a letter this database does not fold": (["zebra É"], "zebra é"),
+    "wildcards": (["zebra 100% snake_case"], "100% snake_c"),
+    "no wildcards": (["zebra 1000 snakescase"], "100% snake_c"),
+    "too short to look up": (["zebra ab"], "ab"),
+}
+
+
+@pytest.mark.parametrize("state", ["whole", "marker", "cut off"])
+@pytest.mark.parametrize("case", SEAMS)
+def test_each_border_a_match_can_cross(small, monkeypatch, case, state):
+    from app.db import base, session_recall, sessions
+
+    texts, query = SEAMS[case]
+    history = History.__new__(History)
+    history.sessions, history.messages, history.entries, history.nodes = [], [], [], []
+    for i, role in enumerate(("user", "assistant")):
+        for source in "sn":
+            sid = f"{PREFIX}{source}{i}"
+            history.sessions.append((sid, None, sid, START, "active", None, None, None, None))
+            if source == "s":
+                content = [{"type": "text", "text": text} for text in texts]
+                history.entries.append(("p", sid, None, Json({"type": role, "message": {"content": content}}), START))
+            else:
+                content = [{"kind": "text", "text": text} for text in texts]
+                history.nodes.append((sid, "n", 1.0, Json({"role": role, "content": content})))
+    history.store()
+    if state != "whole":
+        part = session_recall.PENDING if state == "marker" else session_recall.NATIVE_CAPPED_PART
+        with base.get_db() as conn:
+            cur = conn.cursor()
+            cur.execute("DELETE FROM session_recall_text WHERE session_id LIKE %s AND part > 0", (PREFIX + "%",))
+            cur.execute("UPDATE session_recall_text SET part = %s, body = '' WHERE session_id LIKE %s", (part, PREFIX + "%"))
+    for listed in (1, 20_000):
+        for near in (0, 150):
+            monkeypatch.setattr(sessions, "_SEARCH_LIST_ROWS", listed)
+            monkeypatch.setattr(sessions, "_SEARCH_NEAR_CHATS", near)
+            found = _check(query, 20, 0)
+            assert (found == 0) == (case.startswith("no ") or case.endswith(("and other", "not fold"))), found
+
+
+@pytest.mark.parametrize("query", ["zebra", "ebra", "eb"])
+@pytest.mark.parametrize("source", ["messages", "entries", "nodes"])
+def test_a_list_that_is_cut_off_is_not_the_answer(monkeypatch, source, query):
+    from app.db import sessions
+
+    history = History.__new__(History)
+    history.sessions, history.messages, history.entries, history.nodes = [], [], [], []
+    for i in range(6):
+        sid = f"{PREFIX}only{i}"
+        history.sessions.append((sid, "Untitled", sid, START + timedelta(days=i), "active", None, None, None, None))
+        row = {"messages": (sid, "assistant", "the zebra", START),
+               "entries": ("p", sid, None, Json({"type": "assistant", "message": {"content": "the zebra"}}), START),
+               "nodes": (sid, "n", 1.0, Json({"role": "assistant", "content": [{"kind": "text", "text": "the zebra"}]}))}
+        getattr(history, source).append(row[source])
+    history.store()
+    monkeypatch.setattr(sessions, "_SEARCH_NEAR_CHATS", 0)
+    for listed in (1, 5, 6, 7):
+        monkeypatch.setattr(sessions, "_SEARCH_LIST_ROWS", listed)
+        assert _check(query, 20, 0) == 6
+        assert _check(query, 2, 3) == 3
+
+
+def test_messages_imported_but_not_indexed_yet(small, monkeypatch):
+    """Rows of a hand-off wait outside the word indexes: the full scan leaves them out."""
+    from app.db import base, history_indexing, sessions
+    from tests.db.test_history_indexing_postgres import finish_migration, hold_autovacuum
+
+    # Without it an update makes every row an ordinary, indexed one.
+    keep_state = f"SELECT set_config('{history_indexing.SETTING}', '1', true)"
+    hold_autovacuum()
+    try:
+        finish_migration()
+        rng = random.Random(7)
+        history = History(rng)
+        while len(history.sessions) < 12:
+            history = History(rng)
+        history.store()
+        with base.get_db() as conn:
+            conn.cursor().execute(keep_state)
+            for table in history_indexing.TABLES:
+                conn.cursor().execute(f"UPDATE {table} SET {history_indexing.COLUMN} = (ARRAY[0, 1, 2])[1 + (random() * 2)::int] "
+                                      "WHERE session_id LIKE %s", (PREFIX + "%",))
+            cur = conn.cursor()
+            cur.execute(f"SELECT count(DISTINCT {history_indexing.COLUMN}) AS states FROM session_recall_text")
+            assert cur.fetchone()["states"] == 3
+        for _ in range(80):
+            monkeypatch.setattr(sessions, "_SEARCH_LIST_ROWS", rng.choice((1, 10, 20_000)))
+            monkeypatch.setattr(sessions, "_SEARCH_NEAR_CHATS", rng.choice((0, 150)))
+            _check(history.query(), rng.choice((2, 20)), rng.choice((0, 2)))
+        # An older build promoted a message before its pieces: the pieces still count.
+        with base.get_db() as conn:
+            cur = conn.cursor()
+            sid = PREFIX + "promoted"
+            cur.execute("INSERT INTO sessions(id, sdk_session_id) VALUES (%s, %s)", (sid, sid))
+            cur.execute("INSERT INTO session_store_entries(project_key, session_id, entry) VALUES ('p', %s, %s)",
+                        (sid, Json({"type": "assistant", "message": {"content": "the zebra"}})))
+            cur.execute(keep_state)
+            cur.execute(f"UPDATE session_recall_text SET {history_indexing.COLUMN} = 1 WHERE session_id = %s", (sid,))
+        for near in (0, 150):
+            monkeypatch.setattr(sessions, "_SEARCH_LIST_ROWS", 20_000)
+            monkeypatch.setattr(sessions, "_SEARCH_NEAR_CHATS", near)
+            assert _check("ebra", 20, 0) == 1
+    finally:
+        hold_autovacuum(enabled=True)
+
+
+@pytest.mark.parametrize("missing", ["backfill", "trigger", "tail index"])
+def test_an_unfinished_search_table_is_not_used(monkeypatch, missing):
+    from app.db import base, session_recall, sessions
+
+    history = History(random.Random(3))
+    history.store()
+    with base.get_db() as conn:
+        cur = conn.cursor()
+        assert session_recall.native_search_ready(cur)
+        cur.execute("DELETE FROM session_recall_text WHERE session_id LIKE %s", (PREFIX + "%",))
+        cur.execute({"backfill": "UPDATE session_recall_backfill SET done = FALSE WHERE source = 's'",
+                     "trigger": "DROP TRIGGER trg_session_recall_v3_entries ON session_store_entries",
+                     "tail index": f"DROP INDEX {session_recall.NATIVE_TAIL_INDEX}"}[missing])
+    used, unindexed = [], sessions._search_page_unindexed
+    monkeypatch.setattr(sessions, "_search_page_unindexed", lambda *args: used.append(args) or unindexed(*args))
+    try:
+        assert sum(_check(history.query(), 20, 0) for _ in range(20))
+        assert used
+    finally:
+        with base.get_db() as conn:
+            session_recall.install_objects(conn.cursor())
+        session_recall.install_triggers()
+
+
+def test_a_phrase_across_two_real_pieces(monkeypatch):
+    """With the sizes the product uses: a border every 900 characters, 100 of overlap."""
+    from app.db import sessions
+
+    history = History(random.Random(5))
+    phrase = "please look at the deploy cache of the second machine before you restart it again"
+    for i, start in enumerate((880, 900, 940, 999, 1790)):
+        sid = f"{PREFIX}long{i}"
+        history.sessions.append((sid, "Untitled", sid, START, "active", None, None, None, None))
+        text = "x" * (start - 1) + " " + phrase + " " + "y" * 1500
+        history.nodes.append((sid, "n", float(i), Json({"role": "assistant", "content": [{"kind": "text", "text": text}]})))
+        history.entries.append(("p", sid + "-s", None, Json({"type": "user", "message": {"content": text}}), START))
+        history.sessions.append((sid + "-s", "Untitled", sid + "-s", START, "active", None, None, None, None))
+    history.store()
+    for near in (0, 150):
+        monkeypatch.setattr(sessions, "_SEARCH_NEAR_CHATS", near)
+        for query in (phrase, phrase[:79], phrase[:30], phrase[20:], phrase + " " + "y" * 100):
+            assert _check(query, 20, 0) == 10
+
+
+def test_a_stopped_search_ends_its_query_in_the_database(monkeypatch):
+    import threading
+    import time
+
+    from psycopg2.errors import QueryCanceled
+
+    from app.db import base, sessions
+
+    def running():
+        with base.get_db() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() "
+                        "AND state = 'active' AND query LIKE 'SELECT pg_sleep%'")
+            return cur.fetchone()["n"]
+
+    def until(count):
+        deadline = time.monotonic() + 10
+        while running() != count:
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+
+    def search():
+        try:
+            sessions.search_sessions_paginated("zebra", stop=stop)
+        except Exception as exc:
+            ended.append(exc)
+
+    monkeypatch.setattr(sessions, "_search_content_page", lambda cursor, *_: cursor.execute("SELECT pg_sleep(60)"))
+    stop, ended = sessions.SearchStop(), []
+    thread = threading.Thread(target=search)
+    thread.start()
+    until(1)
+    stop.stop()
+    until(0)
+    thread.join(10)
+    assert [type(exc) for exc in ended] == [QueryCanceled]
+    search()  # one that still waited for a connection
+    assert isinstance(ended[1], InterruptedError) and not running()

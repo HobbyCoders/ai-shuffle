@@ -102,7 +102,7 @@
    failures = settled.flatMap((result, index) => result.status === 'rejected' ? [currentSources[index].label] : []);
    searching = false;
   }, 250);
-  return () => { cancelled = true; clearTimeout(timer); };
+  return () => { cancelled = true; clearTimeout(timer); for (const source of currentSources) source.cancel?.(); };
  });
 
  async function moreChats(group: SearchGroup) {
@@ -169,7 +169,7 @@
     {#if !trimmed}<p class="px-4 py-3 text-sm text-muted-foreground">Find settings, session messages, agents, MCP servers, plugins, notes and docs.</p>{/if}
     {#each groups as group, groupIndex (group.id)}
      <section aria-label={group.label}>
-      <h3 class="px-4 py-2 text-xs font-medium text-muted-foreground border-t border-border">{group.label} <span class="opacity-60">{group.total ?? group.items.length}</span></h3>
+      <h3 class="px-4 py-2 text-xs font-medium text-muted-foreground border-t border-border">{group.label} <span class="opacity-60">{group.total ?? group.items.length}{group.hasMore ? '+' : ''}</span></h3>
       {#each group.items as item, index (item.id)}
        {@const globalIndex = indexOf(groupIndex, index)}
        <button type="button" data-index={globalIndex} class="spotlight-item w-full px-4 py-2.5 flex items-start gap-3 text-left transition-colors {selectedIndex === globalIndex ? 'selected' : ''}" onmouseenter={() => selectedIndex = globalIndex} onclick={() => select(item)}>
