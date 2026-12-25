@@ -580,7 +580,7 @@
 	/* Nothing says how large a picture is before it has loaded, so its tile
 	   keeps its place, or the reply below jumps as each one arrives. */
 	.tool-media.is-many :global(.generated-media-container:has(> img)) {
-		width: min(220px, calc(50% - 4px));
+		width: min(160px, calc(50% - 4px));
 	}
 
 	.tool-media.is-many :global(.generated-media-container > img) {
