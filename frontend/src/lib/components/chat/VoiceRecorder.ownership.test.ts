@@ -88,14 +88,13 @@ describe('rendered recorder with live editor ownership', () => {
 		editor.commands.insertContentAt(1, 'My ');
 		expect(screen.queryByRole('button', { name: 'Discard voice input' })).toBeNull();
 		const stopButton = screen.getByRole('button', { name: 'Stop voice input' });
-		expect(stopButton.classList.contains('expanded')).toBe(true);
-		expect(stopButton.querySelectorAll('.waveform-bar')).toHaveLength(20);
+		expect(stopButton.classList.contains('recording')).toBe(true);
 		await fireEvent.keyDown(window, { key: 'Escape' });
 		expect(editor.getText()).toBe('My Draft A');
 		handlers.onTranscript?.('late words');
 		expect(editor.getText()).toBe('My Draft A');
 	});
-	it('clicking the waveform finishes dictation and restores the idle button', async () => {
+	it('clicking the button again finishes dictation and restores the idle button', async () => {
 		let finish!: (text: string) => void;
 		mocks.start.mockImplementationOnce(async (callbacks: SttStreamHandlers) => {
 			handlers = callbacks;
@@ -115,8 +114,8 @@ describe('rendered recorder with live editor ownership', () => {
 		finish('private words');
 		await vi.advanceTimersByTimeAsync(0);
 		const startButton = screen.getByRole('button', { name: 'Start voice input' });
-		expect(startButton.classList.contains('expanded')).toBe(false);
-		expect(startButton.querySelector('.voice-waveform')).toBeNull();
+		expect(startButton.classList.contains('recording')).toBe(false);
+		expect(startButton.classList.contains('transcribing')).toBe(false);
 		expect(screen.queryByRole('button', { name: 'Discard voice input' })).toBeNull();
 		expect(editor.getText()).toBe('Draft A private words');
 	});

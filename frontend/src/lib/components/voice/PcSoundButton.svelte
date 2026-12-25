@@ -23,7 +23,7 @@
 		color: var(--foreground); background: var(--background);
 	}
 	.source { display: flex; align-items: center; gap: 1px; }
-	.dock { position: absolute; right: 1px; bottom: 19px; border-radius: 50%; width: 44px; height: 44px; }
+	.dock { border-radius: 50%; width: 44px; height: 44px; }
 	button:hover { border-color: var(--primary); }
 	button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 	button[aria-pressed='true'] { color: var(--primary-foreground); background: var(--primary); }

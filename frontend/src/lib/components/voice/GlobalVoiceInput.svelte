@@ -1,5 +1,8 @@
 <script lang="ts">
 	import { Mic, LoaderCircle, Square, X } from 'lucide-svelte';
+	import { get } from 'svelte/store';
+	import VoiceAura from './VoiceAura.svelte';
+	import { levelFromBands } from './voice-aura';
 	import { composerDictation } from '$lib/services/composerDictation';
 	import { sessions } from '$lib/stores/app-data.svelte';
 	import {
@@ -17,6 +20,7 @@
 	const ownerTitle = $derived($sessions.find(s => s.id === $composerDictation?.sessionId)?.title || 'Chat draft');
 	const visible = $derived((state.source === 'global' || backgroundComposer) && (busy || !!state.error));
 	const transcript = $derived([...state.segments, state.partial].join(' ').trim());
+	const auraMode = $derived(state.isRecording ? 'listening' : state.isTranscribing ? 'thinking' : 'off');
 	const label = $derived(state.isPreparing ? 'Getting microphone ready…'
 		: state.isRecording ? 'Listening…'
 		: state.isTranscribing ? 'Transcribing…' : 'Voice input');
@@ -63,11 +67,6 @@
 			<p class="error" role="alert">{state.error}</p>
 		{/if}
 		{#if state.isRecording}
-			<div class="waveform" aria-hidden="true">
-				{#each $globalSttAudio.bands as band, index (index)}
-					<span style:height="{Math.max(3, Math.min(1, band) * 28)}px"></span>
-				{/each}
-			</div>
 			<p class="hint">Speak naturally. Use Finish to end dictation.</p>
 		{:else if state.isPreparing}
 			<p class="hint">You can start speaking when “Listening” appears.</p>
@@ -79,6 +78,9 @@
 		{/if}
 		{#if transcript}
 			<p class="transcript">{transcript}</p>
+		{/if}
+		{#if busy}
+			<div class="aura-slot"><VoiceAura mode={auraMode} level={() => levelFromBands(get(globalSttAudio).bands)} /></div>
 		{/if}
 	</aside>
 {/if}
@@ -109,13 +111,12 @@
 	.hint, .error { margin: 8px 0 0; font-size: 12px; line-height: 1.5; }
 	.hint { color: var(--muted-foreground); }
 	.error { color: var(--destructive); }
-	.waveform { display: flex; align-items: center; justify-content: center; gap: 4px; height: 32px; margin-top: 8px; }
-	.waveform span { flex: 1; max-width: 5px; border-radius: 999px; background: var(--primary); transition: height 80ms ease; }
+	/* The panel's bottom edge, out to its border. */
+	.aura-slot { position: relative; height: 72px; margin: -20px -16px -14px; pointer-events: none; }
 	.transcript { max-height: 150px; overflow-y: auto; overflow-wrap: anywhere; margin: 12px 0 0; padding-top: 12px; border-top: 1px solid var(--border); font-size: 14px; line-height: 1.5; }
 	progress { width: 100%; height: 4px; margin-top: 8px; accent-color: var(--primary); }
 	.status :global(.spinner) { animation: spin 1s linear infinite; }
 	@media (prefers-reduced-motion: reduce) {
 		.status :global(.spinner) { animation: none; }
-		.waveform span { transition: none; }
 	}
 </style>
