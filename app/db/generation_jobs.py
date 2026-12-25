@@ -18,12 +18,17 @@ was run for. A turn that is run again takes it back (:func:`turn_runs_again`).
 
 ``result`` keeps fal's own links (``source_urls``) for a move to another worker;
 a finished job's answer never shows them.
+
+A move takes along the ended jobs its chat may still ask for (:func:`movable`).
+The copy left behind names the new worker in ``requested_by`` and is ``told``:
+what the chat knows of the job is that worker's to say.
 """
 
 from __future__ import annotations
 
 import json
 import time
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -84,13 +89,15 @@ def _value(key: str, value: Any) -> Any:
     return json.dumps(value) if key in _JSON and value is not None else value
 
 
-def create(row: dict[str, Any]) -> dict[str, Any]:
+def _insert(cursor: Any, row: dict[str, Any]) -> None:
     keys = list(row)
+    cursor.execute(f"INSERT INTO generation_jobs ({', '.join(keys)}) VALUES ({', '.join(['%s'] * len(keys))})",
+                   tuple(_value(key, row[key]) for key in keys))
+
+
+def create(row: dict[str, Any]) -> dict[str, Any]:
     with get_db() as conn:
-        conn.cursor().execute(
-            f"INSERT INTO generation_jobs ({', '.join(keys)}) VALUES ({', '.join(['%s'] * len(keys))})",
-            tuple(_value(key, row[key]) for key in keys),
-        )
+        _insert(conn.cursor(), row)
     return get(row["id"])
 
 
@@ -117,15 +124,61 @@ def update(job_id: str, *, only_from: Optional[tuple[str, ...]] = None, **values
         return bool(cursor.rowcount and cursor.rowcount > 0)
 
 
-def take_over(job_id: str, requested_by: str, **values: Any) -> bool:
+def take_over(job_id: str, requested_by: str) -> bool:
     """Make a job run for ``requested_by`` this worker's own to tell, because its
     chat is here now. True for one caller only."""
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute(f"UPDATE generation_jobs SET {', '.join(f'{key} = %s' for key in ('requested_by', *values))} "
-                       "WHERE id = %s AND requested_by = %s",
-                       (None, *(_value(key, value) for key, value in values.items()), job_id, requested_by))
+        cursor.execute("UPDATE generation_jobs SET requested_by = NULL WHERE id = %s AND requested_by = %s",
+                       (job_id, requested_by))
         return bool(cursor.rowcount and cursor.rowcount > 0)
+
+
+def adopt(job: dict[str, Any], source: str, *, delivered: bool, cursor: Any = None) -> bool:
+    """Store an ended job that came with its chat from ``source``: a new row, or
+    this worker's own to tell again if it kept one for ``source``. False when
+    the ID is another chat's or worker's."""
+    with nullcontext() if cursor else get_db() as conn:
+        cursor = cursor or conn.cursor()
+        cursor.execute("SELECT * FROM generation_jobs WHERE id = %s FOR UPDATE", (job["id"],))
+        row = parse(cursor.fetchone())
+        if row is None:
+            _insert(cursor, {**job, "delivered": delivered})
+        elif row["session_id"] != job["session_id"] or row["requested_by"] not in (None, source):
+            return False
+        elif row["requested_by"]:
+            values = {"requested_by": None, "delivered": delivered, "told": job["told"]}
+            if job["status"] == "completed" != row["status"]:
+                values |= {"status": "completed", "result": job["result"], "error": None, "finished_at": job["finished_at"]}
+            cursor.execute(f"UPDATE generation_jobs SET {', '.join(f'{key} = %s' for key in values)} WHERE id = %s",
+                           (*(_value(key, value) for key, value in values.items()), job["id"]))
+        return True
+
+
+def movable(cursor: Any, session_id: str) -> list[dict[str, Any]]:
+    """The ended, delivered jobs a chat takes along when it moves: those it never
+    heard of, and those a wake or a note that moves with it tells it to ask for."""
+    from app.db.wakeups import GENERATION_SOURCE
+
+    cursor.execute(
+        "SELECT * FROM generation_jobs j WHERE session_id = %s AND requested_by IS NULL AND delivered = TRUE "
+        "AND status NOT IN ('submitting', 'running') AND (told = FALSE "
+        "OR EXISTS (SELECT 1 FROM pending_wakeups w WHERE w.session_id = j.session_id AND w.source = %s || j.id) "
+        "OR EXISTS (SELECT 1 FROM session_events e WHERE e.session_id = j.session_id AND e.event_type = 'system.note' "
+        "AND e.payload -> 'data' ->> 'source' = %s || j.id)) ORDER BY created_at",
+        (session_id, GENERATION_SOURCE, GENERATION_SOURCE))
+    return [parse(row) for row in cursor.fetchall() or []]
+
+
+def hand_over(cursor: Any, session_id: str, job_ids: list[str], target: str) -> bool:
+    """In the transaction that gives a chat to ``target``: the jobs it took along
+    are that worker's to tell. False when another job ended since they were read."""
+    if {row["id"] for row in movable(cursor, session_id)} - set(job_ids):
+        return False
+    for job_id in job_ids:
+        cursor.execute("UPDATE generation_jobs SET requested_by = %s, told = TRUE WHERE id = %s AND session_id = %s "
+                       "AND delivered = TRUE", (target, job_id, session_id))
+    return True
 
 
 def turn_runs_again(cursor: Any, session_id: str, turn_created_at: float) -> None:

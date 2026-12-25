@@ -485,6 +485,8 @@ def _moving_wakes(data):
     receipts = {"report_receipts": sorted(
         str(row.get("id")) for row in (data.get("history") or {}).get("pending_interactions") or []
         if row.get("kind") == REPORT_RECEIPT_KIND and row.get("state") == "answered" and row.get("id"))}
+    if "generation_jobs" in data:
+        receipts["generation_job_ids"] = [str(job["id"]) for job in data["generation_jobs"]]
     if "wakes" not in data:
         return receipts
     return {**receipts, "wake_ids": [str(w.get("id")) for w in data.get("wakes") or []
@@ -1037,9 +1039,13 @@ def _begin(sid, target, remote, note, wake_barrier, timing, plain: bool = False)
         if note is not None:
             timing.waiting("wake_note")
             note()
-        from app.db import generation_jobs, session_moves
+        from app.core import generation_jobs
+        from app.db import session_moves
+        from app.db.generation_jobs import stopped_at
 
         timing.waiting("history")
+        # Before the history: a job that ends after this is refused at commit, with its note.
+        ended_jobs = generation_jobs.travelling(sid)
         wakes = _session_wakes(sid)
         queued = session_moves.get(sid)
         resume_wake = _resume_wake(sid, queued, target) if wake_barrier else None
@@ -1056,7 +1062,9 @@ def _begin(sid, target, remote, note, wake_barrier, timing, plain: bool = False)
                     # Settled turns stay behind, so their outcome travels on its own.
                     last_turn_failed=sid in turns_db.sessions_with_failed_latest_turn([sid]),
                     # So is a Stop nobody has answered: a generation that ends there stays quiet too.
-                    stopped_at=generation_jobs.stopped_at(sid),
+                    stopped_at=stopped_at(sid),
+                    # And the finished generations its note or wake speaks of, or that it never heard of.
+                    generation_jobs=ended_jobs,
                     resume_wake_id=resume_wake["id"] if resume_wake else None,
                     **({"plain_folder": True} if plain else {}))
         raw = json.dumps(data, default=str).encode()
@@ -1214,6 +1222,12 @@ def _commit(sid, target, payload, token):
                              "update that worker, then try again. Ownership was not moved.")
         if left:
             raise ValueError("A report reached this chat during the move; ownership was not moved. Try again.")
+        jobs = payload.get("generation_job_ids")  # an older receiver takes none
+        if jobs is not None:
+            from app.db import generation_jobs
+
+            if not generation_jobs.hand_over(cur, sid, jobs, target):
+                raise ValueError("A generation of this chat ended during the move; ownership was not moved. Try again.")
         if session_branch is None:
             cur.execute("UPDATE sessions SET worktree_id=NULL, worktree_branch=NULL, worktree_path=NULL WHERE id=%s", (sid,))
         cur.execute("SELECT * FROM sessions WHERE id=%s", (sid,))
@@ -1643,7 +1657,8 @@ def _mark_commit_sent(sid, token, source, receipt_required=True, last_turn_faile
                     "AND table_name='' AND batch_no=0",
                     (json.dumps({"commit_sent": True, "source_id": source,
                                  "receipt_required": receipt_required,
-                                 "last_turn_failed": last_turn_failed}), token, sid))
+                                 "last_turn_failed": last_turn_failed,
+                                 "generation_jobs": (carried or {}).get("generation_jobs")}), token, sid))
         if not cur.rowcount:
             raise ValueError("The staged hand-off expired before commit; ownership was not moved.")
         if "stopped_at" in (carried or {}):  # an older worker does not say
@@ -2062,6 +2077,10 @@ def _accept_owner(sid, device_id, branch=None, token=None, held_messages=None, *
         _accept_owner_row(conn, cur, sid, device_id, branch, token, locked)
         if metadata is not None:
             _adopt_outcome(cur, sid, metadata.get("last_turn_failed"))
+            if metadata.get("generation_jobs"):
+                from app.core import generation_jobs
+
+                generation_jobs.arrive(cur, sid, metadata["generation_jobs"], metadata["source_id"])
         for staged in staged_rows:
             wakes = parse_jsonb(staged["wakes"]) or []
             kept = [w for w in wakes if w.get("source") != "handoff_resume"]

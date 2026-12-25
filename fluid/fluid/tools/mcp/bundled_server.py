@@ -64,6 +64,7 @@ import sys
 import time
 from collections.abc import Awaitable, Callable, Iterator, MutableMapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -169,11 +170,38 @@ _HTTP_REASONS = {
 }
 
 
-# A stopped CLI only closes its connection. Most calls run on: they have their
-# effect either way. A media generation must learn of it, as it does on the
-# native loop: it would hand a paid result to nobody and count it as shown.
-_ENDS_WITH_CLIENT = "mcp__ai-tools__"
+# Whether the client of the bridge call now being answered has left (a stopped
+# CLI only closes its connection). Calls run on without it, unless they ask.
+_client_gone: ContextVar[Callable[[], bool] | None] = ContextVar("bridge_client_gone", default=None)
 _GONE_POLL_SECONDS = 0.25
+
+
+def client_gone() -> bool:
+    """True inside a bridge call whose client has left; False anywhere else."""
+    gone = _client_gone.get()
+    return gone is not None and gone()
+
+
+@contextmanager
+def ends_with_client() -> Iterator[None]:
+    """Cancel the current task if this bridge call's client leaves in this block,
+    as a Stop does on the native loop. For work that must know nobody is left to
+    read its answer."""
+    task = asyncio.current_task()
+    if _client_gone.get() is None or task is None:
+        yield
+        return
+
+    async def watch() -> None:
+        while not client_gone():
+            await asyncio.sleep(_GONE_POLL_SECONDS)
+        task.cancel()
+
+    watcher = asyncio.create_task(watch())
+    try:
+        yield
+    finally:
+        watcher.cancel()
 
 
 # ─── Address scheme ──────────────────────────────────────────────────────────
@@ -286,14 +314,13 @@ async def serve_registry_socket(
                         await _serve_http(line, reader, writer, http_token, routes)
                         return
                     first = False
-                    if not await _serve_line(line, reader, writer):
+                    _client_gone.set(lambda: reader.at_eof() or writer.is_closing())
+                    if not await _serve_line(line, writer):
                         return
         finally:
             writer.close()
 
-    async def _serve_line(
-        line: bytes, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
-    ) -> bool:
+    async def _serve_line(line: bytes, writer: asyncio.StreamWriter) -> bool:
         """Answer one request line; False when the connection is done."""
         try:
             req = json.loads(line)
@@ -318,7 +345,6 @@ async def serve_registry_socket(
             tool_filter=tool_filter, permissions=permissions, hooks=hooks,
             on_stop=on_stop, deferred=deferred, call_through=call_through,
             on_input_required=on_input_required,
-            gone=lambda: reader.at_eof() or writer.is_closing(),
         )
         if not await _send(writer, (json.dumps(resp) + "\n").encode()):
             # The CLI (or its tool server) went while the call ran, e.g.
@@ -754,20 +780,6 @@ def served_specs(
     ]
 
 
-async def _until_gone(call: Awaitable[ToolOutcome], gone: Callable[[], bool]) -> ToolOutcome:
-    """``call``'s outcome, or its cancellation once nobody is left to answer."""
-    task = asyncio.ensure_future(call)
-    try:
-        while not (await asyncio.wait({task}, timeout=_GONE_POLL_SECONDS))[0]:
-            if gone():
-                task.cancel()
-                await asyncio.wait({task})
-                return ToolOutcome(text="The client left before the answer.", is_error=True)
-        return task.result()
-    finally:
-        task.cancel()
-
-
 async def _answer(
     registry: ToolRegistry, ctx: ToolCtx, req: dict[str, Any],
     *,
@@ -778,9 +790,8 @@ async def _answer(
     deferred: Callable[[str], bool] | None = None,
     call_through: Callable[[str], bool] | None = None,
     on_input_required: OnInputRequired | None = None,
-    gone: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
-    """One socket request. ``gone`` tells whether its client has left.
+    """One socket request.
 
     ``call_through`` (for a client with no deferral of its own, see
     ``fluid.tools.mcp.call_through``) names the served tools to keep off the
@@ -823,14 +834,12 @@ async def _answer(
         if not _permitted(tool_filter, name):
             return _refusal(f"tool not available in this session: {name}")
         tool_use_id = req.get("tool_use_id")
-        call = _gate_call(
+        outcome = await _gate_call(
             registry, ctx, name, args,
             permissions=permissions, hooks=hooks, on_stop=on_stop,
             tool_use_id=tool_use_id if isinstance(tool_use_id, str) and tool_use_id else None,
             on_input_required=on_input_required,
         )
-        outcome = await (_until_gone(call, gone) if gone is not None and name.startswith(_ENDS_WITH_CLIENT)
-                         else call)
         # MRTR: the tool paused on input_required (an MCP server or a
         # builtin/in-proc tool) and no ``on_input_required`` resolved it. This
         # bridge is a request/response socket with no event bus and no user on
