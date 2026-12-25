@@ -201,6 +201,21 @@ describe('effort', () => {
 		expect(within(list).queryByText('Changed')).toBeNull();
 	});
 
+	it('offers no way back to an unpicked level where the provider names no default', async () => {
+		registry.providers[1].models.push({ id: 'gpt-6-astra', label: 'GPT-6 Astra', effort_levels: FIVE, effort_metadata_version: 1 } as never);
+		try {
+			await open('gpt-6-astra');
+			const empty = combo('Effort').options[0];
+			expect([empty.textContent, empty.disabled, empty.selected]).toEqual(['Not picked', true, true]);
+			await fireEvent.change(combo('Effort'), { target: { value: 'high' } });
+			await flush();
+			expect(lastSave()).toEqual(['composer.modelEffort.gpt-6-astra', 'high']);
+			expect([...combo('Effort').options].map((o) => o.value)).toEqual(FIVE);
+		} finally {
+			registry.providers[1].models.pop();
+		}
+	});
+
 	it('shows an older no-level record at the provider default, and reset goes back to the measured start', async () => {
 		composerPreferences.rememberEffort('prov:codex:gpt-6.1-sol', null);
 		await open('gpt-6.1-sol');

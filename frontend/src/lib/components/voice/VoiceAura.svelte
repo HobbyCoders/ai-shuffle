@@ -5,7 +5,7 @@
 	 * in voice-aura.ts. Frames run only while there is something to show.
 	 */
 	import { onDestroy, untrack } from 'svelte';
-	import { createVoiceAura, type AuraPoint, type VoiceAuraMode } from './voice-aura';
+	import { createVoiceAura, type AuraPoint, type AuraTheme, type Rgb, type VoiceAuraMode } from './voice-aura';
 
 	interface Props {
 		mode: VoiceAuraMode;
@@ -18,7 +18,6 @@
 	}
 
 	let { mode, level = () => 0, origin, surface }: Props = $props();
-	const behind = () => surface?.() ?? host?.parentElement;
 
 	const FRAME_MS = 15;
 	const CALM_FRAME_MS = 32;
@@ -30,7 +29,7 @@
 	let frame: number | null = null;
 	let last = 0;
 	let size = { width: 0, height: 0 };
-	let dark = true;
+	let theme: AuraTheme;
 	let mouse: AuraPoint | null = null;
 	let release: (() => void) | null = null;
 	let still = false;
@@ -44,21 +43,25 @@
 		ctx.setTransform(scale, 0, 0, scale, 0, 0);
 	}
 
-	/** Whether the surface behind the dots is dark: read from the page, so every theme works. */
-	function readSurface() {
-		const panel = behind();
-		if (!panel) return;
+	/** The dots' colours come from the theme's own tokens, so every theme and preset fits. */
+	function readTheme() {
+		if (!host) return;
+		const style = getComputedStyle(host);
 		const probe = document.createElement('canvas');
 		probe.width = probe.height = 1;
 		const pixel = probe.getContext('2d', { willReadFrequently: true });
 		if (!pixel) return;
-		// The page colour first: a surface's own colour may be see-through.
-		for (const element of [document.body, panel]) {
-			pixel.fillStyle = getComputedStyle(element).backgroundColor;
+		// Painted, because tokens come in any notation: hex, hsl or oklch.
+		const read = (token: string): Rgb => {
+			pixel.fillStyle = style.getPropertyValue(token);
 			pixel.fillRect(0, 0, 1, 1);
-		}
-		const [red, green, blue] = pixel.getImageData(0, 0, 1, 1).data;
-		dark = 0.2126 * red + 0.7152 * green + 0.0722 * blue < 128;
+			const [red, green, blue] = pixel.getImageData(0, 0, 1, 1).data;
+			return [red, green, blue];
+		};
+		theme = {
+			primary: read('--primary'), foreground: read('--foreground'),
+			card: read('--card'), muted: read('--muted-foreground')
+		};
 	}
 
 	function toLocal(clientX: number, clientY: number): AuraPoint | null {
@@ -77,8 +80,8 @@
 		if (!ctx) return;
 		still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 		measure();
-		readSurface();
-		const panel = behind();
+		readTheme();
+		const panel = surface?.() ?? host.parentElement;
 		const move = (event: PointerEvent) => {
 			// Not over a control: there the mouse is pressing something, not playing.
 			const free = event.pointerType === 'mouse' && !(event.target as Element).closest('button, a, input');
@@ -90,13 +93,13 @@
 		const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
 		resize?.observe(host);
 		// The theme can change under a long call.
-		const theme = new MutationObserver(readSurface);
-		theme.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
+		const themeChange = new MutationObserver(readTheme);
+		themeChange.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style'] });
 		release = () => {
 			panel?.removeEventListener('pointermove', move);
 			panel?.removeEventListener('pointerleave', leave);
 			resize?.disconnect();
-			theme.disconnect();
+			themeChange.disconnect();
 			mouse = null;
 		};
 		last = performance.now();
@@ -120,7 +123,7 @@
 			origin: turning ? originPoint() : null, still
 		});
 		if (alive) {
-			aura.draw(ctx, dark);
+			aura.draw(ctx, theme);
 			frame = requestAnimationFrame(tick);
 		} else {
 			ctx.clearRect(0, 0, size.width, size.height);

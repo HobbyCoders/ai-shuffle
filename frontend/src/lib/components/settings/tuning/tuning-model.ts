@@ -114,7 +114,7 @@ export interface EffortChoice {
 	label: string;
 }
 
-/** Stands for `null` in a select: no effort sent, at a provider that does not name its default. */
+/** Stands for `null` in the select: nothing picked, at a provider that does not name its default. Shown, never offered. */
 export const DEFAULT_EFFORT = '';
 
 export type EffortState =

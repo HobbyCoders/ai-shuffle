@@ -32,9 +32,11 @@
 /* ── Checkbox and radio ─────────────────────────────────────────────────────
    Native inputs get the look in the base layer, so any component rule still
    wins. `.ctl-box` and `.ctl-radio` draw the same mark for a control whose
-   button or row carries the semantics; `.on` and `.mixed` are their states. */
+   button or row carries the semantics; `.on` and `.mixed` are their states.
+   `:is()` weighs as much as its heaviest entry, so each entry here weighs one
+   class or attribute: a later rule then wins over an earlier one. */
 @layer base {
-	:is(input[type='checkbox']:not([role='switch']), input[type='radio'], .ctl-box, .ctl-radio) {
+	:is([type='checkbox']:where(:not([role='switch'])), [type='radio'], .ctl-box, .ctl-radio) {
 		--box: 16px;
 		appearance: none;
 		-webkit-appearance: none;
@@ -51,12 +53,12 @@
 		vertical-align: -0.2em;
 		transition: background-color 140ms ease, box-shadow 140ms ease;
 	}
-	:is(input[type='radio'], .ctl-radio) { border-radius: 50%; }
-	:is(input[type='checkbox']:not([role='switch']), input[type='radio']):not(:disabled) { cursor: pointer; }
-	:is(input[type='checkbox']:not([role='switch']), input[type='radio']):disabled { opacity: 0.5; }
+	:is([type='radio'], .ctl-radio) { border-radius: 50%; }
+	:is([type='checkbox']:where(:not([role='switch'])), [type='radio']):not(:disabled) { cursor: pointer; }
+	:is([type='checkbox']:where(:not([role='switch'])), [type='radio']):disabled { opacity: 0.5; }
 
 	/* The well: it shrinks away under a tick, or down to a radio's dot. */
-	:is(input[type='checkbox']:not([role='switch']), input[type='radio'], .ctl-box, .ctl-radio)::before {
+	:is([type='checkbox']:where(:not([role='switch'])), [type='radio'], .ctl-box, .ctl-radio)::before {
 		content: '';
 		position: absolute;
 		inset: 1.5px;
@@ -64,8 +66,8 @@
 		background: var(--ctl-well);
 		transition: transform var(--ctl-dur) var(--ease-snap), opacity 120ms ease, background-color 120ms ease;
 	}
-	:is(input[type='radio'], .ctl-radio)::before { border-radius: 50%; }
-	:is(input[type='checkbox']:not([role='switch']), .ctl-box)::after {
+	:is([type='radio'], .ctl-radio)::before { border-radius: 50%; }
+	:is([type='checkbox']:where(:not([role='switch'])), .ctl-box)::after {
 		content: '';
 		position: absolute;
 		inset: 1px;
@@ -77,34 +79,34 @@
 		transition: transform var(--ctl-dur) var(--ease-snap), opacity 100ms ease;
 	}
 
-	:is(input[type='checkbox']:not([role='switch']), input[type='radio']):is(:checked, :indeterminate:not([type='radio'])),
+	:is([type='checkbox']:where(:not([role='switch'])), [type='radio']):is(:checked, :indeterminate:not([type='radio'])),
 	:is(.ctl-box, .ctl-radio):is(.on, .mixed) {
 		background: var(--ctl-accent);
 		box-shadow: none;
 	}
-	:is(input[type='checkbox']:not([role='switch']):is(:checked, :indeterminate), .ctl-box:is(.on, .mixed))::before {
+	:is([type='checkbox']:where(:not([role='switch'])):is(:checked, :indeterminate), .ctl-box:is(.on, .mixed))::before {
 		opacity: 0;
 		transform: scale(0.4);
 	}
-	:is(input[type='checkbox']:not([role='switch']):is(:checked, :indeterminate), .ctl-box:is(.on, .mixed))::after {
+	:is([type='checkbox']:where(:not([role='switch'])):is(:checked, :indeterminate), .ctl-box:is(.on, .mixed))::after {
 		opacity: 1;
 		transform: none;
 	}
-	:is(input[type='checkbox']:not([role='switch']):indeterminate, .ctl-box.mixed)::after {
+	:is([type='checkbox']:where(:not([role='switch'])):indeterminate, .ctl-box.mixed)::after {
 		-webkit-mask-image: var(--ctl-dash);
 		mask-image: var(--ctl-dash);
 	}
-	:is(input[type='radio']:checked, .ctl-radio.on)::before {
+	:is([type='radio']:checked, .ctl-radio.on)::before {
 		background: var(--ctl-on-accent);
 		transform: scale(0.5);
 	}
-	:is(input[type='checkbox'], input[type='radio']):active:not(:disabled)::before { transform: scale(0.88); }
-	input[type='radio']:checked:active:not(:disabled)::before { transform: scale(0.42); }
+	:is([type='checkbox']:where(:not([role='switch'])), [type='radio']):active:not(:disabled)::before { transform: scale(0.88); }
+	[type='radio']:checked:active:not(:disabled)::before { transform: scale(0.42); }
 
 	@media (forced-colors: active) {
-		:is(input[type='checkbox']:not([role='switch']), input[type='radio']) { appearance: auto; -webkit-appearance: auto; }
-		:is(input[type='checkbox']:not([role='switch']), input[type='radio'])::before,
-		input[type='checkbox']:not([role='switch'])::after { content: none; }
+		:is([type='checkbox']:where(:not([role='switch'])), [type='radio']) { appearance: auto; -webkit-appearance: auto; }
+		:is([type='checkbox']:where(:not([role='switch'])), [type='radio'])::before,
+		[type='checkbox']:where(:not([role='switch']))::after { content: none; }
 	}
 }
 
@@ -199,24 +201,20 @@
 	box-shadow: none !important;
 }
 
-/* ── Chip that can be ticked ────────────────────────────────────────────────
-   A tick grows in ahead of the label. `.on` is the state. */
-.ctl-tick {
-	flex: none;
-	display: inline-block;
-	width: 0;
-	height: 13px;
-	background: currentColor;
-	-webkit-mask: var(--ctl-check) left center / 13px 13px no-repeat;
-	mask: var(--ctl-check) left center / 13px 13px no-repeat;
-	opacity: 0;
-	transition: width var(--ctl-dur) var(--ease-snap), opacity 100ms ease;
-}
-.ctl-tick.on { width: 13px; opacity: 1; }
-
+/* High contrast: fills, inset lines and mask ink are all dropped there, and they
+   are all these marks have. They keep them, in the system's own colours. */
 @media (forced-colors: active) {
-	.ctl-switch { border: 1px solid ButtonText; }
-	.ctl-switch::after { background: ButtonText; }
+	.ctl-box, .ctl-radio, .ctl-switch {
+		forced-color-adjust: none;
+		--ctl-track: Canvas;
+		--ctl-edge: ButtonText;
+		--ctl-well: Canvas;
+		--ctl-accent: Highlight;
+		--ctl-on-accent: HighlightText;
+		--switch-thumb: ButtonText;
+		--switch-thumb-edge: transparent;
+	}
+	:is(.ctl-switch:is(.on, .checked, :checked), [role='switch'][aria-checked='true'] .ctl-switch) { --switch-thumb: HighlightText; }
 	[data-seg-thumb]::before { border: 1px solid Highlight; }
 }
 

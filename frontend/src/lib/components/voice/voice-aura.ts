@@ -1,12 +1,12 @@
 /**
- * The voice aura: a mound of coloured dots along the bottom edge of the
+ * The voice aura: a mound of dots in the theme's accent colour along the bottom edge of the
  * composer (dictation) and the call card (Talk).
  *
  * It answers one question at a glance: what is the voice doing?
  *   listening  a mound that rises with the microphone level
  *   speaking   the same mound on its own speech-like rhythm (the agent talks)
  *   thinking   a band that sweeps from side to side and leaves sparks behind
- *   muted      a thin, dim line: nothing you say arrives
+ *   muted      a thin, grey line: nothing you say arrives
  *   off        the dots fly back into the button they came from, then nothing
  *
  * This file holds the motion and the drawing, free of the DOM, so it can be
@@ -43,7 +43,7 @@ interface Flight {
 	delay: number;
 	duration: number;
 	age: number;
-	turn: number;
+	tone: number;
 	arriving: boolean;
 }
 
@@ -65,16 +65,27 @@ const BAYER = (() => {
 	return matrix.map((row) => row.map((value) => (value + 0.5) / 64));
 })();
 
+export type Rgb = readonly [number, number, number];
+/** The theme colours the dots are made of. */
+export interface AuraTheme { primary: Rgb; foreground: Rgb; card: Rgb; muted: Rgb }
+const mix = (a: Rgb, b: Rgb, share: number): Rgb =>
+	[0, 1, 2].map((i) => Math.round(a[i] + (b[i] - a[i]) * share)) as unknown as Rgb;
+
+/** Steps in the run of shades from the deepest to the brightest. */
+const SHADES = 16;
 /**
- * The colours dots run through, as hues round the wheel: long in magenta,
- * violet, blue and teal, short in the greens and yellows between teal and
- * orange, which turn muddy on a grey surface.
+ * Every colour is a shade of the theme's accent: sunk into the surface at 0,
+ * the accent itself at 0.5, lifted towards the text colour at 1. `grey` turns
+ * them all to the theme's muted text colour.
  */
-const HUES = [325, 285, 250, 222, 200, 182, 162, 48, 24, 2, -18, -35];
-function toHue(turn: number): number {
-	const place = (turn - Math.floor(turn)) * (HUES.length - 1);
-	const stop = Math.floor(place);
-	return HUES[stop] + (HUES[stop + 1] - HUES[stop]) * (place - stop);
+export function auraShades(theme: AuraTheme, grey = 0): Rgb[] {
+	const deep = mix(theme.primary, theme.card, 0.45);
+	const hot = mix(theme.primary, theme.foreground, 0.42);
+	return Array.from({ length: SHADES + 1 }, (_, i) => {
+		const tone = (i / SHADES) * 2;
+		const shade = tone < 1 ? mix(deep, theme.primary, tone) : mix(theme.primary, hot, tone - 1);
+		return mix(shade, theme.muted, grey);
+	});
 }
 
 const clamp = (value: number, low = 0, high = 1) => Math.min(high, Math.max(low, value));
@@ -120,7 +131,7 @@ export function callAuraMode(call: {
 }
 
 export function createVoiceAura(random: () => number = Math.random) {
-	const baseTurn = random();
+	const phase = random() * Math.PI * 2;
 	let time = 0;
 	let mode: VoiceAuraMode = 'off';
 	let width = 0;
@@ -141,9 +152,11 @@ export function createVoiceAura(random: () => number = Math.random) {
 	let envelope = new Float32Array(0);
 	let heat = new Float32Array(0);
 
-	/** Where a column is in the run of colours, in turns; it drifts with time. */
-	const turnAt = (x: number) =>
-		baseTurn + time * 0.05 + 0.36 * Math.sin((x / Math.max(1, width)) * 3.4 + time * 0.32);
+	/** A column's shade, 0 deep to 1 bright: slow waves of light run along the mound. */
+	const toneAt = (x: number) => {
+		const along = x / Math.max(1, width);
+		return 0.5 + 0.13 * Math.sin(along * 9 - time * 0.9 + phase) + 0.09 * Math.sin(along * 17 + time * 0.6);
+	};
 
 	function moundAt(x: number, peak: number): number {
 		const centre = width * (0.5 + 0.045 * Math.sin(time * 0.45));
@@ -193,7 +206,7 @@ export function createVoiceAura(random: () => number = Math.random) {
 				delay: random() * (arriving ? 0.28 : 0.16),
 				duration: 0.4 + random() * 0.28,
 				age: 0,
-				turn: turnAt(spot.x) + random() * 0.15,
+				tone: toneAt(spot.x) + random() * 0.3,
 				arriving
 			});
 		}
@@ -245,12 +258,11 @@ export function createVoiceAura(random: () => number = Math.random) {
 		return mode !== 'off' || presence > 0.02 || flights.length > 0;
 	}
 
-	/** `dark`: the surface behind the dots is dark, so they are drawn lighter. */
-	function draw(ctx: AuraContext, dark: boolean) {
+	function draw(ctx: AuraContext, theme: AuraTheme) {
 		ctx.clearRect(0, 0, width, height);
-		const saturation = Math.round(92 - 55 * dim);
-		const paint = (turn: number, shine: number, alpha = 1) =>
-			`hsla(${Math.round((toHue(turn) + 360) % 360 / 6) * 6}, ${Math.round(saturation - (dark ? 12 : 0) * shine)}%, ${Math.round(dark ? 60 + 28 * shine : 52 - 8 * shine)}%, ${alpha})`;
+		const shades = auraShades(theme, dim).map((shade) => shade.join(', '));
+		const paint = (tone: number, alpha = 1) =>
+			`rgba(${shades[Math.round(clamp(tone) * SHADES)]}, ${alpha})`;
 
 		// A soft light behind the dots: wide, overlapping lamps, so none shows on its own.
 		if (presence > 0.05) {
@@ -261,10 +273,10 @@ export function createVoiceAura(random: () => number = Math.random) {
 				if (tall < 3) continue;
 				const radius = 46 + tall * 0.7;
 				const light = ctx.createRadialGradient(x, height, 0, x, height, radius);
-				const glow = (dark ? 0.1 : 0.06) * presence * clamp(tall / 26);
-				light.addColorStop(0, paint(turnAt(x), 0, glow));
-				light.addColorStop(0.5, paint(turnAt(x), 0, glow * 0.4));
-				light.addColorStop(1, paint(turnAt(x), 0, 0));
+				const glow = 0.09 * presence * clamp(tall / 26);
+				light.addColorStop(0, paint(0.5, glow));
+				light.addColorStop(0.5, paint(0.5, glow * 0.4));
+				light.addColorStop(1, paint(0.5, 0));
 				ctx.fillStyle = light;
 				ctx.fillRect(x - radius, height - radius, radius * 2, radius);
 			}
@@ -275,7 +287,7 @@ export function createVoiceAura(random: () => number = Math.random) {
 		for (let column = 0; column < envelope.length; column++) {
 			const tall = envelope[column];
 			const x = (column + 0.5) * PITCH;
-			const turn = turnAt(x);
+			const tone = toneAt(x);
 			const rows = Math.min(Math.ceil(height / PITCH), Math.max(Math.ceil(tall / PITCH), heat[column] > 0.04 ? 4 : 0));
 			for (let row = 0; row < rows; row++) {
 				const y = (row + 0.5) * PITCH;
@@ -288,14 +300,14 @@ export function createVoiceAura(random: () => number = Math.random) {
 					lit = flicker < heat[column] * 0.3 * (1 - row / 5) * presence;
 				}
 				if (lit) {
-					// The rim turns to another hue and a bright seam runs between rim and core.
+					// The rim sinks into the surface and a bright seam runs between rim and core.
 					const seam = depth > 0 ? bump(depth - 0.5, 0.14) : 0.4;
 					ctx.globalAlpha = visible * (mode === 'off' ? presence : 1);
-					ctx.fillStyle = paint(turn + 0.34 * clamp(1 - depth * 1.7), seam);
+					ctx.fillStyle = paint(tone - 0.35 * clamp(1 - depth * 1.7) + 0.45 * seam);
 					ctx.fillRect(x - DOT / 2, height - y - DOT / 2, DOT, DOT);
 				} else if (depth > 0) {
 					ctx.globalAlpha = 0.22 * presence * visible;
-					ctx.fillStyle = paint(turn + 0.34, 0);
+					ctx.fillStyle = paint(tone - 0.2);
 					ctx.fillRect(x - 0.5, height - y - 0.5, 1, 1);
 				}
 			}
@@ -306,7 +318,7 @@ export function createVoiceAura(random: () => number = Math.random) {
 		ctx.globalAlpha = 1;
 	}
 
-	type Paint = (turn: number, shine: number, alpha?: number) => string;
+	type Paint = (tone: number, alpha?: number) => string;
 
 	/** Dots lifted out of the mound towards the mouse, thinning to a tip under it. */
 	function drawReach(ctx: AuraContext, paint: Paint) {
@@ -319,7 +331,7 @@ export function createVoiceAura(random: () => number = Math.random) {
 			const x = pointer.x + (hash(i, 3) * 2 - 1) * spread + Math.sin(time * 4 + i) * 1.2;
 			const y = height - base * 0.5 - lift * climb * reach;
 			ctx.globalAlpha = reach * presence * (1 - climb ** 3) * (0.55 + 0.45 * hash(i, 4));
-			ctx.fillStyle = paint(turnAt(x) + 0.34 + 0.12 * climb, hash(i, 5) * 0.8);
+			ctx.fillStyle = paint(0.4 + 0.3 * climb + 0.3 * hash(i, 5));
 			ctx.fillRect(x - DOT / 2, y - DOT / 2, DOT, DOT);
 		}
 	}
@@ -338,12 +350,12 @@ export function createVoiceAura(random: () => number = Math.random) {
 			const now = at(progress);
 			const tail = at(progress - 0.12);
 			ctx.globalAlpha = flight.arriving ? clamp(progress * 5) : clamp((1 - progress) * 5);
-			ctx.strokeStyle = paint(flight.turn, 0, 0.55);
+			ctx.strokeStyle = paint(flight.tone, 0.55);
 			ctx.beginPath();
 			ctx.moveTo(tail.x, tail.y);
 			ctx.lineTo(now.x, now.y);
 			ctx.stroke();
-			ctx.fillStyle = paint(flight.turn, 0.6);
+			ctx.fillStyle = paint(flight.tone + 0.25);
 			ctx.fillRect(now.x - DOT / 2, now.y - DOT / 2, DOT, DOT);
 		}
 	}

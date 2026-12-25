@@ -113,7 +113,7 @@
 				<ul class="plan-tasks">
 					{#each view.tasks as task (task.id)}
 						<li class="plan-task" class:is-current={task.status === 'in_progress'} data-plan-task={task.id}>
-							<span class="task-mark"><StateIcon state={workState(task.status)} size={14} /></span>
+							<span class="task-mark"><StateIcon state={workState(task.status)} size={14} still /></span>
 							<div class="task-body">
 								<span class="sr-only">{statusLabels[task.status]}</span>
 								<span class="task-title" class:is-terminal={task.status === 'completed' || task.status === 'cancelled'}>{task.title}</span>
