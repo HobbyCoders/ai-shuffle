@@ -540,6 +540,7 @@ function readerEdgeProbe(kind: 'scroll' | 'wheel' | 'touch' | 'explicit', top: n
 	const env = { top, gap, up: true, shifting: false, held: false, older: 0, follows: true, preserveReading: false, start: 10, leftOut: false, loads: 0, ...overrides };
 	new Function('env', 'kind', 'isUserScrollUpGesture', `
 		let leadingGap = env.gap, windowShifting = env.shifting, mountedStart = env.start, mountedEnd = 100;
+		const $activeSession = { olderHistory: env.failed ? 'failed' : env.leftOut ? 'available' : null };
 		const earlierShown = mountedStart > 0 || env.leftOut, pageOlderOnceLoaded = () => { env.loads++; };
 		const containerRef = { scrollTop: env.top, scrollHeight: 10000, clientHeight: 634 };
 		const currentScrollTop = env.top, lastScrollMetrics = { scrollTop: env.top + (env.up ? 120 : -120) };
@@ -586,6 +587,8 @@ describe('older paging uses the retained mounted origin', () => {
 	it.each(['scroll', 'wheel', 'touch', 'explicit'] as const)('%s at the top of a chat opened on its newest turns loads the rest', kind => {
 		expect(readerEdgeProbe(kind, 0, 0, { start: 0, leftOut: true })).toMatchObject({ loads: 1, older: 0, follows: false });
 		if (kind !== 'explicit') expect(readerEdgeProbe(kind, 0, 0, { start: 0 }).loads).toBe(0);
+		// After a load that failed only the button asks again, not every scroll.
+		expect(readerEdgeProbe(kind, 0, 0, { start: 0, leftOut: true, failed: true }).loads).toBe(kind === 'explicit' ? 1 : 0);
 	});
 	it('ordinary scroll still respects an explicit navigation hold', () => {
 		expect(readerEdgeProbe('scroll', 1500, 3285.7, { held: true }).older).toBe(0);

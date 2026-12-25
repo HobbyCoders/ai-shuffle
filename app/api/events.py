@@ -651,7 +651,9 @@ async def event_stream(
     ``tail_only`` lets a fresh load of a long chat start at its newest turns.
     The stream then opens with ``event: window_start``. Everything after that
     is the ordinary feed from there to the end of the log, so the client's
-    fold of it is one fold; a resume ignores the option.
+    fold of it is one fold. When no turn is a safe start, every event is sent:
+    a compaction never leaves out what the window decided to include. A resume
+    ignores the option.
 
     ``full`` asks a fresh load for every stored event: no window, and no
     compacted prefix left out either.

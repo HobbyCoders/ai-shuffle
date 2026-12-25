@@ -55,6 +55,7 @@ vi.mock('./v2/feed-controller', () => ({
 		start: vi.fn(),
 		stop: vi.fn(),
 		isFeeding: vi.fn(() => false),
+		isWindowed: vi.fn(() => false),
 		// Transcript cache (S2): switchSession primes its single update from
 		// whatever the controller has cached for the target. Default = cache miss,
 		// i.e. the full-replay behaviour these isolation tests assert; the cache
@@ -1217,6 +1218,32 @@ describe('the running strip follows the task registry (#320)', () => {
 		await switcher.refreshRunningTasks('session-B');
 		expect(api.get).not.toHaveBeenCalled();
 		vi.mocked(feedController.isFeeding).mockImplementation(() => false);
+		switcher.destroy();
+	});
+
+	it('takes the token total from the server while part of the chat is missing, the newest answer only', async () => {
+		vi.mocked(feedController.isWindowed!).mockReturnValue(true);
+		const { switcher, getState } = makeSwitcher(fullState({ sessionId: 'session-A', totalTokensOut: 10 }));
+		let late!: (snap: unknown) => void;
+		vi.mocked(api.get)
+			.mockReturnValueOnce(new Promise((resolve) => { late = resolve; }))
+			.mockResolvedValueOnce({ usage: { output_tokens: 900 } });
+		const first = switcher.refreshOutputTotal('session-A');
+		await switcher.refreshOutputTotal('session-A');
+		expect(getState().totalTokensOut).toBe(900);
+		late({ usage: { output_tokens: 400 } });
+		await first;
+		expect(getState().totalTokensOut).toBe(900);
+
+		// The whole chat arrived meanwhile, or another one is open: leave it alone.
+		vi.mocked(feedController.isWindowed!).mockReturnValue(false);
+		vi.mocked(api.get).mockResolvedValueOnce({ usage: { output_tokens: 1 } });
+		await switcher.refreshOutputTotal('session-A');
+		vi.mocked(feedController.isWindowed!).mockReturnValue(true);
+		vi.mocked(api.get).mockResolvedValueOnce({ usage: { output_tokens: 2 } });
+		await switcher.refreshOutputTotal('session-B');
+		expect(getState().totalTokensOut).toBe(900);
+		vi.mocked(feedController.isWindowed!).mockReturnValue(false);
 		switcher.destroy();
 	});
 });

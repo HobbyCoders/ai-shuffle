@@ -1,7 +1,8 @@
 // Journey: a long chat opens on its newest turns (`/events?tail=1`), and the
 // turns before them arrive when the reader needs them: scrolling up to them,
-// going to one on the rail, or rewinding a prompt that the chat repeats. What
-// is on screen must not move, repeat or point at another prompt when they do.
+// or going to one on the rail. What is on screen must not move or repeat when
+// they do. A load that fails says so and can be tried again, and a rewind names
+// its message, so a prompt the chat repeats needs no older turns.
 //
 // `--mobile-shell` opens the phone variants in the separately built production
 // /mobile/ shell (npm run build, app.preview stamp, devloop up --no-vite).
@@ -12,38 +13,6 @@ import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 const LOG = '[role="log"][aria-label="Conversation messages"]';
 const PROMPTS = 90;
 const mobileShell = process.argv.includes('--mobile-shell');
-
-/** Send the chat as the server sends one compacted at the turn it opens with:
- *  the same rows, after the marker for a skipped prefix instead of `window_start`. */
-const compactTheChat = (page, id) => page.addInitScript((chat) => {
-	const real = window.fetch;
-	window.fetch = async (input, init) => {
-		const url = new URL(String(input?.url ?? input), location.href);
-		const response = await real(input, init);
-		if (!url.pathname.includes(`/sessions/${chat}/events`) || !url.searchParams.has('tail') || url.searchParams.get('from_seq') !== '0') return response;
-		const reader = response.body.getReader(), decoder = new TextDecoder(), encoder = new TextEncoder();
-		let head = '', sent = false;
-		return new Response(new ReadableStream({
-			async pull(controller) {
-				for (;;) {
-					const { done, value } = await reader.read();
-					if (done) return controller.close();
-					if (sent) return controller.enqueue(value);
-					head += decoder.decode(value, { stream: true });
-					const start = /event: window_start\r?\ndata: (.*)\r?\n\r?\n/.exec(head);
-					if (!start) continue;
-					sent = true;
-					const seq = JSON.parse(start[1]).seq;
-					const marker = { id: `elided-${chat}-${seq}`, session_id: chat, type: 'system.compaction_boundary', subtype: 'compact_boundary',
-						data: { trigger: 'compacted', tier: 2, elidedEvents: seq - 1 }, seq: seq - 1, created_at: null };
-					window.__compacted = true;
-					return controller.enqueue(encoder.encode(head.replace(start[0], () => `event: ${marker.type}\ndata: ${JSON.stringify(marker)}\n\n`)));
-				}
-			},
-			cancel: () => reader.cancel()
-		}), { status: response.status, headers: response.headers });
-	};
-}, id);
 
 async function openLongChat(ctx) {
 	const { page, status, variant } = ctx;
@@ -116,34 +85,6 @@ async function expectNoRowTwice(page) {
 	expect(twice.length === 0, `no row is there twice (${twice})`);
 }
 
-/** Rewind to the last of the chat's identical prompts and judge what is asked
- *  for; the seeded chat has no checkpoint to cut. */
-const rewindLastContinue = {
-	throttles: ['fast'],
-	async setup(ctx) {
-		await openLongChat(ctx);
-		await ctx.page.route('**/rewind/execute/**', (route) => {
-			ctx.state.asked = route.request().postDataJSON();
-			return route.fulfill({ json: { success: false, message: '', error: 'Refused by the journey.' } });
-		});
-	},
-	async act({ page, mark, state }) {
-		const prompts = page.locator('[data-user-turn-id]').filter({ hasText: /^\s*continue/ });
-		await prompts.last().waitFor();
-		await mark('rewind to the last "continue"');
-		const trigger = page.getByTitle('Rewind to before this message', { exact: true }).last();
-		await trigger.focus();
-		await trigger.press('Enter');
-		await page.locator('[data-rewind-confirm]').click();
-		await page.getByText('Refused by the journey.').waitFor();
-		// Turns 5, 10 … 90 say "continue": the last is the 18th in the chat,
-		// and only the 6th of the turns it opened with.
-		expect(state.asked.target_occurrence === 17 && state.asked.target_content.trim() === 'continue', `the last of 18 identical prompts is asked for (${JSON.stringify(state.asked)})`);
-		expect((await messages(page)) >= PROMPTS * 2, 'the whole chat was loaded before it was counted');
-		await page.getByRole('dialog').getByText('Cancel', { exact: true }).click();
-	}
-};
-
 const cases = [
 	{
 		name: 'scroll-up-into-older-turns',
@@ -205,15 +146,62 @@ const cases = [
 			expect(await rail.getByRole('button', { name: /^Turn \d+ of 90/ }).count() === PROMPTS, 'one tick per turn');
 		}
 	},
-	{ name: 'rewind-a-repeated-prompt', ...rewindLastContinue },
 	{
-		name: 'rewind-a-repeated-prompt-in-a-compacted-chat',
-		...rewindLastContinue,
+		name: 'a-failed-load-can-be-tried-again',
+		throttles: ['fast'],
+		setup: openLongChat,
+		async act({ page, mark }) {
+			const older = (url) => url.pathname.endsWith('/events') && !url.searchParams.has('tail') && url.searchParams.get('from_seq') === '0';
+			let refused = 0;
+			await page.route(older, (route) => { refused++; return route.abort(); });
+			const shown = await messages(page);
+			await mark('scroll up while the older turns cannot be loaded');
+			await page.locator(LOG).hover();
+			for (let i = 0; i < 40 && !refused; i++) {
+				await page.mouse.wheel(0, -2500);
+				await page.waitForTimeout(80);
+			}
+			const retry = page.getByRole('button', { name: 'Could not load earlier messages. Try again' });
+			await retry.waitFor({ timeout: 40_000 });
+			expect((await messages(page)) === shown, 'the newest turns stay as they were');
+			const asked = refused;
+			await page.mouse.wheel(0, -200);
+			await page.waitForTimeout(1500);
+			expect(refused === asked, 'scrolling alone does not ask again');
+
+			await mark('try again');
+			await page.unroute(older);
+			await retry.click();
+			await allLoaded(page);
+			await expectNoRowTwice(page);
+		}
+	},
+	{
+		name: 'rewind-a-repeated-prompt',
+		throttles: ['fast'],
 		async setup(ctx) {
-			await compactTheChat(ctx.page, seededChatId(ctx.status, 'many_turns'));
-			await rewindLastContinue.setup(ctx);
-			expect(await ctx.page.evaluate(() => window.__compacted === true), 'the chat opened without its compacted part');
-			expect(await ctx.page.getByRole('button', { name: 'Earlier turns' }).count() === 0, 'and says so with its divider, not as turns to load');
+			await openLongChat(ctx);
+			// The seeded chat has no checkpoint to cut: judge what is asked for.
+			await ctx.page.route('**/rewind/execute/**', (route) => {
+				ctx.state.asked = route.request().postDataJSON();
+				return route.fulfill({ json: { success: false, message: '', error: 'Refused by the journey.' } });
+			});
+		},
+		async act({ page, mark, state }) {
+			const prompt = page.locator('[data-user-turn-id]').filter({ hasText: /^\s*continue/ }).last();
+			await prompt.waitFor();
+			const shown = await messages(page);
+			await mark('rewind to the last "continue"');
+			const trigger = page.getByTitle('Rewind to before this message', { exact: true }).last();
+			await trigger.focus();
+			await trigger.press('Enter');
+			await page.locator('[data-rewind-confirm]').click();
+			await page.getByText('Refused by the journey.').waitFor();
+			const { target_event_id: id, target_uuid: uuid, target_content: text } = state.asked;
+			expect((id || uuid) && !('target_occurrence' in state.asked), `the message is named, not counted (${JSON.stringify(state.asked)})`);
+			expect(uuid || text.trim() === 'continue', 'with its text as the second check');
+			expect((await messages(page)) === shown, 'no older turns were needed for it');
+			await page.getByRole('dialog').getByText('Cancel', { exact: true }).click();
 		}
 	}
 ];

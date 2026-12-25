@@ -281,15 +281,72 @@ async def test_a_reset_resume_opens_at_the_newest_turns(session, gw):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("first_kept_turn, windowed", [(5, True), (20, False)])
-async def test_the_later_of_the_window_and_the_compacted_prefix_wins(
-    session, gw, monkeypatch, first_kept_turn, windowed,
-):
+@pytest.mark.parametrize("first_kept_turn", [5, 20, 39])
+@pytest.mark.parametrize("fits", [True, False])
+async def test_compaction_never_moves_or_shortens_what_is_sent(session, gw, monkeypatch, first_kept_turn, fits):
+    """The window is decided once. When none is safe the whole log is sent, with
+    nothing left out for a compaction either."""
     starts = [turn(f"t{i}") for i in range(40)]
+    if not fits:
+        ask()  # an open question the log has no place for
     first_kept = starts[first_kept_turn] + 1
     monkeypatch.setattr(events_api, "_compacted_replay_start", lambda _s: (first_kept, first_kept - 1, 2))
-    first = (await load())[0]["event"]
-    assert first == ("window_start" if windowed else "system.compaction_boundary")
+    frames = await load()
+    assert "system.compaction_boundary" not in [f["event"] for f in frames]
+    sent = [f["id"] for f in frames if "id" in f]
+    assert sent == list(range(starts[10] if fits else 1, starts[39] + 4))
+    assert (frames[0]["event"] == "window_start") is fits
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seed", range(30))
+async def test_any_log_opens_at_a_safe_turn_or_whole(session, gw, monkeypatch, seed):
+    """Background work that ends later or never, open questions, crash re-runs,
+    rewinds and a compaction, in any order and together."""
+    import random
+
+    rng = random.Random(seed)
+    monkeypatch.setattr(se, "TAIL_WINDOW_TURNS", rng.choice([1, 3, 8]))
+    monkeypatch.setattr(se, "TAIL_WINDOW_BYTES", rng.choice([300, 1_500, 10**6]))
+    prompts, running = {}, {}
+    for n in range(rng.randint(12, 30)):
+        name = f"t{n}"
+        first = add(("turn.started", name, {}), ("message.user", name, {"content": "continue"}))
+        prompts[name] = first
+        if rng.random() < 0.15:
+            running[f"task-{n}"] = add(task(f"task-{n}", "running", name))[0]
+        if rng.random() < 0.2:  # crashed and run again, in old logs with the prompt once more
+            again = [("turn.started", name, {}), ("message.user", name, {"content": "continue"})]
+            add(*again[:rng.choice([1, 2])])
+        add(("message.assistant", name, {"content": "x" * rng.choice([1, 80])}), ("turn.completed", name, {}))
+        if running and rng.random() < 0.3:
+            ended = rng.choice(sorted(running))
+            running.pop(ended)
+            add(task(ended, "completed", name))
+        if len(prompts) > 2 and rng.random() < 0.08:
+            cut = rng.choice(sorted(prompts, key=lambda t: prompts[t][1])[-3:])
+            add(("transcript.rewound", None, {"from_seq": prompts[cut][1]}))
+            prompts = {t: at for t, at in prompts.items() if at[1] < prompts[cut][1]}
+    asked = None
+    if rng.random() < 0.3:
+        asked = ask()
+        [asked_at] = [se.append_events(SESSION, [{"id": f"interaction-requested:{asked}",
+                                                  "type": "interaction.requested",
+                                                  "payload": {"interaction_id": asked}}])[0]]
+        running["asked"] = asked_at
+    if prompts:
+        kept = rng.choice(sorted(at[1] for at in prompts.values()))
+        monkeypatch.setattr(events_api, "_compacted_replay_start", lambda _s: (kept, kept - 1, 1))
+
+    whole, opened = await load(full=True), await load()
+    assert "system.compaction_boundary" not in [f["event"] for f in opened]
+    if opened[0]["event"] != "window_start":
+        assert opened == whole
+        return
+    start = opened[0]["data"]["seq"]
+    assert start in {at[0] for at in prompts.values()}, "a turn that is still shown, from where it first ran"
+    assert all(start <= at for at in running.values()), "everything open is inside"
+    assert opened[1:] == [f for f in whole if f.get("id", 0) >= start or f["event"] == "caught_up"]
 
 
 @pytest.mark.asyncio
