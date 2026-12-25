@@ -177,7 +177,6 @@ async function openRow(page, id, { reopen = false } = {}) {
 
 /** The element is drawn in the theme's danger colour, whatever the theme makes that. */
 async function expectDangerColour(locator, what, log = () => {}) {
-	// A status mark is a drawn shape, so its colour is its fill; a word's is its text.
 	const { colour, danger } = await locator.evaluate((el) => {
 		const probe = document.createElement('span');
 		probe.style.color = 'var(--destructive)';
@@ -185,7 +184,7 @@ async function expectDangerColour(locator, what, log = () => {}) {
 		const danger = getComputedStyle(probe).color;
 		probe.remove();
 		const style = getComputedStyle(el);
-		return { colour: el.classList.contains('pip') ? style.backgroundColor : style.color, danger };
+		return { colour: style.color, danger };
 	});
 	log(`${what}: ${colour}`);
 	expect(colour === danger, `${what} is in the danger colour (${colour}, the theme's is ${danger})`);
@@ -205,7 +204,7 @@ async function expectFailedRow({ page, mark, log, variant }, id, { open = false 
 	} else {
 		await waitLane(page, id, 'needs-you');
 	}
-	await expectDangerColour(page.locator(`${CARD(id)} .lead .pip.warn.failed`), 'the row\'s sign', log);
+	await expectDangerColour(page.locator(`${CARD(id)} .lead .glyph.failed`), 'the row\'s sign', log);
 	await mark('reload');
 	await page.reload({ waitUntil: 'domcontentloaded' });
 	// A new step once the recorder has seen the old page go: the reload itself

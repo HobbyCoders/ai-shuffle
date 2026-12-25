@@ -158,9 +158,9 @@ describe('effort', () => {
 		await open('gpt-6.1-sol');
 		expect(combo('Effort').value).toBe('high');
 		expect(screen.getByText('Starts at High, measured')).toBeTruthy();
-		// The union of both routes' levels; Auto names the provider default.
+		// The union of both routes' levels.
 		expect([...combo('Effort').options].map((o) => o.textContent)).toEqual([
-			'Auto (Medium)', 'Low', 'Medium', 'High', 'XHigh', 'Max', 'Ultra'
+			'Low', 'Medium', 'High', 'XHigh', 'Max', 'Ultra'
 		]);
 
 		await fireEvent.change(combo('Effort'), { target: { value: 'low' } });
@@ -183,11 +183,11 @@ describe('effort', () => {
 		const model = collectTuningModels().find((m) => m.key === 'gpt-6.1-sol')!;
 		expect(model.routes.map((r) => r.value)).toEqual(['prov:oai:gpt-6.1-sol', 'prov:codex:gpt-6.1-sol']);
 
-		// What a new chat on ChatGPT starts with, not the key route's Auto.
+		// What a new chat on ChatGPT starts with, not the key route's own default.
 		expect(combo('Effort').value).toBe('high');
 		expect(screen.getByText('Starts at High, measured')).toBeTruthy();
 		const list = screen.getByRole('region', { name: 'Models' });
-		expect(within(list).getByText(/Effort High/)).toBeTruthy();
+		expect(within(list).getAllByText(/Effort High/).length).toBeGreaterThan(0);
 		expect(within(list).queryByText('Changed')).toBeNull();
 		await fireEvent.click(screen.getByRole('button', { name: 'About Effort' }));
 		expect(screen.getByRole('tooltip').textContent).toContain('That measured start is on OpenAI (PRO)');
@@ -201,13 +201,25 @@ describe('effort', () => {
 		expect(within(list).queryByText('Changed')).toBeNull();
 	});
 
-	it('Auto saves an explicit provider-default record, and reset goes back to the measured start', async () => {
+	it('offers no way back to an unpicked level where the provider names no default', async () => {
+		registry.providers[1].models.push({ id: 'gpt-6-astra', label: 'GPT-6 Astra', effort_levels: FIVE, effort_metadata_version: 1 } as never);
+		try {
+			await open('gpt-6-astra');
+			const empty = combo('Effort').options[0];
+			expect([empty.textContent, empty.disabled, empty.selected]).toEqual(['Not picked', true, true]);
+			await fireEvent.change(combo('Effort'), { target: { value: 'high' } });
+			await flush();
+			expect(lastSave()).toEqual(['composer.modelEffort.gpt-6-astra', 'high']);
+			expect([...combo('Effort').options].map((o) => o.value)).toEqual(FIVE);
+		} finally {
+			registry.providers[1].models.pop();
+		}
+	});
+
+	it('shows an older no-level record at the provider default, and reset goes back to the measured start', async () => {
+		composerPreferences.rememberEffort('prov:codex:gpt-6.1-sol', null);
 		await open('gpt-6.1-sol');
-		await fireEvent.change(combo('Effort'), { target: { value: '' } });
-		await flush();
-		expect(lastSave()).toEqual(['composer.modelEffort.gpt-6.1-sol', null]);
-		expect(composerPreferences.effortForModel('prov:codex:gpt-6.1-sol')).toBeNull();
-		expect(combo('Effort').value).toBe('');
+		expect(combo('Effort').value).toBe('medium');
 
 		await fireEvent.click(screen.getByRole('button', { name: /Reset Effort/i }));
 		await flush();

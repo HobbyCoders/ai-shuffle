@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import './lib/styles/controls.css';
 
 /* Tailwind v4 discovers template sources itself (project root, honouring
    .gitignore). The docs markdown is prose, not markup — keep it out of the
@@ -297,7 +298,7 @@
 		--switch-thumb: oklch(1 0 0);
 		--switch-thumb-edge: oklch(0 0 0 / 0.18);
 		/* A selected segment rises above its track, like a selected rail item. */
-		--segment-selected: var(--rail-selected);
+		--segment-selected: color-mix(in oklch, var(--foreground) 30%, var(--card));
 	}
 
 	/* ========================================

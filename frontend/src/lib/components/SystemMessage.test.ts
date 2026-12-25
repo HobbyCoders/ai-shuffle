@@ -111,14 +111,14 @@ describe('SystemMessage — task_updated / task_notification', () => {
 		expect(screen.getByText('Task')).toBeTruthy();
 		expect(screen.getByText('running')).toBeTruthy();
 		expect(screen.getByText('npm run dev')).toBeTruthy();
-		expect(container.querySelector('.animate-spin')).not.toBeNull();
+		expect(container.querySelector('[data-work-state="active"]')).not.toBeNull();
 	});
 
 	// A task somebody stopped on purpose — the user's Stop, or an agent's own
 	// TaskStop of a service it no longer needs — is neither a failure nor a
 	// success. It used to render the green tick (or, as `killed`, the red cross),
 	// so a deliberate stop of a healthy dev server read as a crash.
-	it.each(['cancelled', 'stopped'])('renders a stop square for a %s task', (status) => {
+	it.each(['cancelled', 'stopped'])('renders the stopped mark for a %s task', (status) => {
 		const { container } = render(SystemMessage, {
 			props: {
 				message: makeMessage({
@@ -128,10 +128,10 @@ describe('SystemMessage — task_updated / task_notification', () => {
 			}
 		});
 
-		expect(container.querySelector('.text-amber-500')).not.toBeNull();
-		expect(container.querySelector('.text-red-500')).toBeNull();
-		expect(container.querySelector('.text-green-500')).toBeNull();
-		expect(container.querySelector('.animate-spin')).toBeNull();
+		expect(container.querySelector('[data-work-state="cancelled"]')).not.toBeNull();
+		expect(container.querySelector('[data-work-state="failed"]')).toBeNull();
+		expect(container.querySelector('[data-work-state="done"]')).toBeNull();
+		expect(container.querySelector('[data-work-state="active"]')).toBeNull();
 	});
 });
 
@@ -154,7 +154,7 @@ describe('SystemMessage — provider_retry', () => {
 		expect(screen.getByText('Reconnecting')).toBeTruthy();
 		expect(container.textContent).toContain('attempt 1 of 2');
 		expect(container.textContent).toContain('gpt-6.1-sol');
-		expect(container.querySelector('.animate-spin')).not.toBeNull();
+		expect(container.querySelector('[data-work-state="active"]')).not.toBeNull();
 		expect(container.querySelector('[data-testid="provider-retry-button"]')).toBeNull();
 	});
 
@@ -180,7 +180,7 @@ describe('SystemMessage — provider_retry', () => {
 		expect(details?.open).toBe(false);
 		expect(container.textContent).toContain('Partial answer');
 		expect(container.textContent).toContain('Not run: Bash');
-		expect(container.querySelector('.animate-spin')).toBeNull();
+		expect(container.querySelector('[data-work-state="active"]')).toBeNull();
 	});
 
 	it('hides a reconnect once the reply arrived', () => {
@@ -224,8 +224,8 @@ describe('SystemMessage — provider_retry exhausted', () => {
 		expect(container.textContent).toContain('10 times in a row');
 		expect(container.textContent).toContain('ox-alpha');
 		// Settled, not in flight: the cross replaces the spinner.
-		expect(container.querySelector('.animate-spin')).toBeNull();
-		expect(container.querySelector('.text-red-500')).not.toBeNull();
+		expect(container.querySelector('[data-work-state="active"]')).toBeNull();
+		expect(container.querySelector('[data-work-state="failed"]')).not.toBeNull();
 		expect(container.querySelector('[data-testid="provider-retry-button"]')).not.toBeNull();
 	});
 
@@ -241,7 +241,7 @@ describe('SystemMessage — provider_retry exhausted', () => {
 		expect(button.disabled).toBe(true);
 		expect(button.textContent?.trim()).toBe('Retrying…');
 		// The wait is visible: the row spins instead of showing the settled cross.
-		expect(container.querySelector('.animate-spin')).not.toBeNull();
+		expect(container.querySelector('[data-work-state="active"]')).not.toBeNull();
 	});
 
 	it('drops the button once the session actually recovers', () => {
@@ -251,7 +251,7 @@ describe('SystemMessage — provider_retry exhausted', () => {
 
 		expect(screen.getByText('Retry failed')).toBeTruthy();
 		expect(container.textContent).toContain('· recovered');
-		expect(container.querySelector('.text-green-500')).not.toBeNull();
+		expect(container.querySelector('[data-work-state="done"]')).not.toBeNull();
 		expect(container.querySelector('[data-testid="provider-retry-button"]')).toBeNull();
 	});
 

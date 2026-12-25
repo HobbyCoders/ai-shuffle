@@ -124,10 +124,10 @@ export interface ComposerSheetProps {
 	effortOptions: ComposerControlOption[];
 	effortExplanation?: string;
 	effortKnown?: boolean;
-	/** The level the model runs at when no pick is pinned ("Auto"). */
+	/** The level the model runs at while none is picked. */
 	effortDefaultValue?: string | null;
 	effortValue: string | null;
-	/** A level pins it; `null` returns to Auto (the model's default). */
+	/** `null` is a chat that never picked one: the model's own default. */
 	onEffortSelect: (value: string | null) => void;
 	fastSupported?: boolean;
 	fastEnabled?: boolean;

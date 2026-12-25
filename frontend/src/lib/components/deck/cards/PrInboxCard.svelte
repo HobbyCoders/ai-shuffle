@@ -8,8 +8,9 @@
 	 * Checks and Project filter the loaded list here. Projects the server could
 	 * not read are listed under the results, with why.
 	 */
+	import StateIcon from '$lib/components/ui/StateIcon.svelte';
 	import { onMount } from 'svelte';
-	import { GitPullRequest, GitPullRequestDraft, GitMerge, GitPullRequestClosed, RefreshCw, ListFilter, Check, X, MessageSquare, CircleCheck, CircleX, ExternalLink, Eye } from 'lucide-svelte';
+	import { GitPullRequest, GitPullRequestDraft, GitMerge, GitPullRequestClosed, RefreshCw, ListFilter, Check, X, MessageSquare, ExternalLink, Eye } from 'lucide-svelte';
 	import { prWatches, watchKey, watchSummary } from '$lib/stores/pr-watches.svelte';
 	import { ViewShell, ViewPanel, PanelIconButton, ListItem, Segmented, SettingRow, SelectField, Switch, DetailPane, EmptyDetail, InlineBanner } from '$lib/components/layout/view';
 	import PanelField from '$lib/components/layout/view/PanelField.svelte';
@@ -161,9 +162,7 @@
 									{/if}
 									{#if pr.checks !== 'none' && CHECKS_LABELS[pr.checks]}
 										<span class="pri-checks" data-checks={pr.checks} title={CHECKS_LABELS[pr.checks]} aria-label={CHECKS_LABELS[pr.checks]}>
-											{#if pr.checks === 'passing'}<CircleCheck size={14} />
-											{:else if pr.checks === 'failing'}<CircleX size={14} />
-											{:else}<span class="pri-running" aria-hidden="true"><span></span></span>{/if}<span>{pr.checks === 'passing' ? 'Checks passed' : pr.checks === 'failing' ? 'Checks failed' : 'Checks running'}</span>
+											<StateIcon state={pr.checks === 'passing' ? 'done' : pr.checks === 'failing' ? 'failed' : 'active'} size={15} /><span>{pr.checks === 'passing' ? 'Checks passed' : pr.checks === 'failing' ? 'Checks failed' : 'Checks running'}</span>
 										</span>
 									{/if}
 									<span class="pri-age" title={new Date(pr.updated_at).toLocaleString()}>{activityAge(pr.updated_at, now)}</span>
@@ -248,8 +247,6 @@
  .pri-attribution > span:first-child { flex: 0 10 auto; }
  .pri-attribution > .pri-projects { flex: 0 100 auto; }
  /* Checks running: an amber dot in the 14px icon seat, not a hollow ring that reads as "unchecked". */
- .pri-running { display: inline-grid; place-items: center; width: 14px; height: 14px; flex: none; }
- .pri-running span { width: 8px; height: 8px; border-radius: 50%; background: var(--st-warning); }
  .pri-branch { font-family: var(--st-mono); }
  .pri-badges { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; color: var(--st-mfg); font-size: 12px; }
  .pri-chip, .pri-checks { display: inline-flex; align-items: center; gap: 5px; color: var(--st-mfg); white-space: nowrap; }

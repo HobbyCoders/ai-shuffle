@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { segmentThumb } from '$lib/components/ui/segment-thumb';
 	import '$lib/components/ui/surfaces.css';
 	import SelectField from '$lib/components/settings/rows/SelectField.svelte';
 	// Layout adapted from pingdotgg/t3code's MIT-licensed DiffPanel.
@@ -157,7 +158,7 @@
 <div class="diff-review ui-surface">
 	<header class="toolbar">
 		<div class="scope">
-			<div class="scope-switch" role="group" aria-label="Review scope">
+			<div class="scope-switch" role="group" aria-label="Review scope" use:segmentThumb>
 				<button aria-pressed={reviewScope === 'working'} title="Staged, unstaged and new files in the checkout" onclick={() => setScope('working')}>Uncommitted</button>
 				<button aria-pressed={reviewScope === 'base'} disabled={!!baseUnavailable}
 					title={baseUnavailable ?? 'Everything this task changed since it branched, committed or not'}
@@ -173,7 +174,7 @@
 			<button title={allCollapsed ? 'Expand all files' : 'Collapse all files'} aria-label={allCollapsed ? 'Expand all files' : 'Collapse all files'} disabled={!shown.length} onclick={() => { collapsed = allCollapsed ? new Set() : new Set(shown.map(key)); }}>
 				{#if allCollapsed}<ChevronsUpDown size={14} />{:else}<ChevronsDownUp size={14} />{/if}
 			</button>
-			<div class="segmented" role="group" aria-label="Diff layout">
+			<div class="segmented" role="group" aria-label="Diff layout" use:segmentThumb>
 				<button title="Stacked diff view" aria-label="Stacked diff view" aria-pressed={mode === 'unified'} onclick={() => { mode = 'unified'; }}><Rows3 size={14} /></button>
 				<button title="Split diff view" aria-label="Split diff view" aria-pressed={mode === 'side-by-side'} onclick={() => { mode = 'side-by-side'; }}><Columns2 size={14} /></button>
 			</div>
@@ -256,9 +257,9 @@
 	.scope, .tools, .stats, .segmented { display: flex; align-items: center; gap: 6px; }
 	.scope { min-width: 0; }
 	/* Scope switch: two-state pill; the active half lifts onto the surface. */
-	.scope-switch { display: inline-flex; flex-shrink: 0; gap: 2px; padding: 2px; border-radius: 7px; background: color-mix(in oklch, var(--muted) 70%, transparent); }
+	.scope-switch { display: inline-flex; flex-shrink: 0; padding: 2px; border-radius: 7px; background: var(--ctl-track); box-shadow: inset 0 0 0 1px var(--ctl-edge-soft); }
 	.scope-switch button { height: 24px; min-width: 0; padding: 0 9px; font-size: 11.5px; font-weight: 500; white-space: nowrap; border-radius: 5px; transition: background-color .15s ease-out, color .15s ease-out, box-shadow .15s ease-out; }
-	.scope-switch button[aria-pressed=true] { background: var(--background); color: var(--foreground); box-shadow: var(--shadow-s); }
+	.scope-switch button[aria-pressed=true] { background: var(--segment-selected); color: var(--foreground); }
 	.scope-switch button:hover:not(:disabled):not([aria-pressed=true]) { background: transparent; color: var(--foreground); }
 	.base-strip { display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 3px 12px; flex-shrink: 0; overflow: hidden; white-space: nowrap; font-size: 11px; color: var(--muted-foreground); border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); background: var(--muted); }
 	.ask-note { display: flex; align-items: center; gap: 6px; margin: 0; padding: 4px 12px; flex-shrink: 0; font-size: 11px; color: var(--muted-foreground); border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
@@ -283,7 +284,7 @@
 	button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 	button:disabled { opacity: .4; cursor: default; }
 	button[aria-pressed=true] { background: var(--muted); color: var(--foreground); }
-	.segmented { gap: 1px; padding: 2px; border: 1px solid var(--border); border-radius: 5px; }
+	.segmented { gap: 0; padding: 2px; border-radius: 7px; background: var(--ctl-track); box-shadow: inset 0 0 0 1px var(--ctl-edge-soft); }
 	.segmented button { height: 22px; min-width: 25px; }
 	.stats { font-family: var(--font-sans); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; gap: 7px; padding: 0 4px; }
 	.added { color: var(--success); } .deleted { color: var(--destructive); }

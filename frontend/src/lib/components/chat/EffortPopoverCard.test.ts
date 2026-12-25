@@ -21,7 +21,7 @@ describe('EffortPopoverCard', () => {
 		render(EffortPopoverCard, { props: { options: EFFORT_OPTIONS, value: null, defaultValue: 'max', onSelect } });
 		expect(slider().max).toBe('7');
 		expect(slider().value).toBe('6');
-		expect(document.querySelectorAll('.stops span')).toHaveLength(8);
+		expect(document.querySelectorAll('.tick')).toHaveLength(8);
 		await fireEvent.input(slider(), { target: { value: '0' } });
 		expect(onSelect).toHaveBeenLastCalledWith('none');
 		await fireEvent.input(slider(), { target: { value: '1' } });
@@ -49,6 +49,61 @@ describe('EffortPopoverCard', () => {
 		expect(onSelect).toHaveBeenCalledWith('max');
 	});
 
+	/** jsdom has no PointerEvent and lays nothing out: a bar from 0 to 100px. */
+	async function drag(pointerType: string, places: number[], end: 'pointerup' | 'pointercancel') {
+		const input = slider();
+		input.getBoundingClientRect = () => ({ left: 0, width: 100 }) as DOMRect;
+		const send = (target: Element | Window, type: string, clientX: number) => {
+			const event = new MouseEvent(type, { bubbles: true, clientX, button: 0 });
+			Object.defineProperties(event, { pointerId: { value: 1 }, pointerType: { value: pointerType } });
+			return fireEvent(target as Element, event);
+		};
+		await send(input, 'pointerdown', places[0]);
+		for (const place of places.slice(1)) {
+			await send(window, 'pointermove', place);
+			// The browser moves the input itself for a mouse.
+			if (pointerType === 'mouse') await fireEvent.input(input, { target: { value: String(Math.round(place / 25)) } });
+		}
+		await send(window, end, places[places.length - 1]);
+	}
+
+	it.each([null, 'medium'])('saves nothing when a touch becomes a scroll on an unpicked level (default %s)', async (defaultValue) => {
+		const onSelect = vi.fn();
+		render(EffortPopoverCard, { props: { options, value: null, defaultValue, onSelect } });
+		const before = slider().value;
+		await drag('touch', [2, 60, 98], 'pointercancel');
+		expect(onSelect).not.toHaveBeenCalled();
+		expect(slider().value).toBe(before);
+	});
+
+	it.each(['touch', 'mouse'])('saves a %s drag once, at the level it lets go of', async (pointerType) => {
+		const onSelect = vi.fn();
+		render(EffortPopoverCard, { props: { options, value: 'low', onSelect } });
+		await drag(pointerType, [2, 30, 98, 75], 'pointerup');
+		expect(onSelect.mock.calls).toEqual([['xhigh']]);
+	});
+
+	it('saves nothing for a drag that comes back to where it began', async () => {
+		const onSelect = vi.fn();
+		render(EffortPopoverCard, { props: { options, value: 'low', onSelect } });
+		await drag('touch', [2, 60, 2], 'pointerup');
+		expect(onSelect).not.toHaveBeenCalled();
+	});
+
+	it('asks again for the saved level when a drag comes back before the way out has saved', async () => {
+		const answers: (() => void)[] = [];
+		const onSelect = vi.fn(() => new Promise<void>((resolve) => { answers.push(resolve); }));
+		render(EffortPopoverCard, { props: { options, value: 'high', onSelect } });
+		await fireEvent.input(slider(), { target: { value: '1' } });
+		await fireEvent.input(slider(), { target: { value: '2' } });
+		expect(onSelect.mock.calls).toEqual([['medium'], ['high']]);
+		// The older answer does not move the thumb off the newer pick.
+		answers[0]();
+		await new Promise((resolve) => setTimeout(resolve));
+		expect(slider().value).toBe('2');
+		expect(slider().getAttribute('aria-valuetext')).toBe('High');
+	});
+
 	it('puts the thumb back on the level in force when the chat refuses a pick', async () => {
 		let answer!: () => void;
 		const onSelect = vi.fn(() => new Promise<void>(resolve => { answer = resolve; }));
@@ -66,10 +121,20 @@ describe('EffortPopoverCard', () => {
 	it('names the model default the thumb rests on while no level is pinned', () => {
 		render(EffortPopoverCard, { props: { options, value: null, defaultValue: 'high', onSelect: vi.fn() } });
 
-		expect(slider().getAttribute('aria-valuetext')).toBe('Auto (High)');
+		expect(slider().getAttribute('aria-valuetext')).toBe('High');
 		expect(slider().value).toBe(String(options.findIndex((o) => o.value === 'high')));
-		expect(document.querySelector('[data-effort-value]')?.textContent).toBe('Auto (High)');
+		expect(document.querySelector('[data-effort-value]')?.textContent).toBe('High');
+		expect(document.querySelector('.slider.unpinned')).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Auto' })).toBeNull();
+	});
+
+	it('rests grey where the provider does not name its default, and picks the level it is let go on', async () => {
+		const onSelect = vi.fn();
+		render(EffortPopoverCard, { props: { options, value: null, defaultValue: null, onSelect } });
+		expect(slider().getAttribute('aria-valuetext')).toBe('Default');
 		expect(document.querySelector('.slider.unpinned')).toBeTruthy();
+		await fireEvent.keyDown(slider(), { key: 'Enter' });
+		expect(onSelect).toHaveBeenCalledExactlyOnceWith('low');
 	});
 
 	it('energizes only a supported, enabled fast tier and leaves effort unchanged', async () => {

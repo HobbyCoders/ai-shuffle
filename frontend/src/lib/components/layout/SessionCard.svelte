@@ -54,13 +54,13 @@
 	 * session ID and Delete live on the header session-title menu; on a desktop
 	 * a right-click on the row opens the same menu for that chat.
 	 */
+	import StateIcon, { type WorkState } from '$lib/components/ui/StateIcon.svelte';
 	import { onDestroy, untrack } from 'svelte';
 	import {
 		AlarmClock,
 		AlarmClockOff,
 		ArrowUpFromLine,
 		Check,
-		Clock,
 		Diff,
 		GitCommitHorizontal,
 		GitMerge,
@@ -458,6 +458,16 @@
 	// "no data" must not hover as "No changes".
 	const leadTip = $derived(runtimeMark ? (said?.word ?? statusWord) : stage === 'clean' && !gitFacts ? null : stageTip);
 	// A runtime mark says nothing about the branch, so it takes no git colour.
+	/** The runtime states draw the app's state icon; git stages keep their glyphs. */
+	const work = $derived.by((): WorkState | null => {
+		if (status === 'working') return 'active';
+		if (parked) return 'handoff';
+		if (queued) return 'idle';
+		if (failed) return 'failed';
+		if (attention) return 'attention';
+		if (offline) return null;
+		return stopped ? 'cancelled' : null;
+	});
 	const leadTone = $derived(queued ? 'live' : offline || stopped ? 'muted' : stageTone);
 	// A running chat always has a clock. One at rest has an age once the row
 	// carries a time at all.
@@ -944,25 +954,15 @@
 		<!-- The state column. Every row has one, the same width in every lane, so
 		     the eye runs straight down it. `.details` says all of this in words. -->
 		{#if selecting}
-			<span class="check" aria-hidden="true">
-				{#if selected}<Check size={12} strokeWidth={3} />{/if}
-			</span>
+			<span class="check ctl-box" class:on={selected} aria-hidden="true"></span>
 		{:else}
 			<span class="lead {leadTone}" aria-hidden="true" title={leadTip}>
-				{#if status === 'working'}
-					<span class="pip" class:compacting></span>
-				{:else if parked}
-					<span class="pip held"></span>
-				{:else if queued}
-					<Clock size={MARK_SIZE} strokeWidth={MARK_STROKE} />
-				{:else if failed}
-					<span class="pip warn failed"></span>
-				{:else if attention}
-					<span class="pip warn"></span>
+				{#if compacting && status === 'working'}
+					<span class="pip"></span>
+				{:else if work}
+					<StateIcon state={work} size={MARK_SIZE} />
 				{:else if offline}
 					<Unplug size={MARK_SIZE} strokeWidth={MARK_STROKE} />
-				{:else if stopped}
-					<span class="pip stop"></span>
 				{:else if stage === 'pr'}
 					<GitPullRequest size={MARK_SIZE} strokeWidth={MARK_STROKE} />
 				{:else if stage === 'merged'}
@@ -1179,16 +1179,8 @@
 
 	/* Selection checkmark, in the state column, so titles never move. */
 	.check {
-		display: grid;
-		place-items: center;
-		width: 16px;
-		height: 16px;
 		margin-top: calc((var(--line-1) - 16px) / 2);
-		border: 1.5px solid var(--border-strong);
-		border-radius: 50%;
-		color: var(--primary-foreground);
 	}
-	.scard-frame.selected .check { background: var(--primary); border-color: var(--primary); }
 
 	/* ── State column ─────────────────────────────────────────────────── */
 	.lead {
@@ -1198,7 +1190,7 @@
 		height: var(--line-1);
 		color: var(--subtle-foreground);
 	}
-	.lead :global(svg) { flex: none; }
+	.lead > :global(svg) { flex: none; }
 	.lead.green { color: var(--success); }
 	.lead.purple { color: var(--status-merged); }
 	.lead.amber { color: var(--warning); }
@@ -1206,77 +1198,22 @@
 	.lead.live { color: var(--primary); }
 	/* A settled row's glyph steps back, leaving the colour to the PR word. Runtime
 	   marks do not: a settled row that is somehow running still has to be seen. */
-	.scard.compact .lead :global(svg) { opacity: 0.7; }
-	/* The runtime marks are solid shapes, so they outweigh the thinner git glyphs.
-	   This column is the only place a row says its state, so every mark has its
-	   own shape: with motion reduced, or colour hard to tell, they still differ.
-	   The pulses move by size rather than fading, so a mark stays at 3:1 against
-	   the panel through its whole cycle in both themes.
-	   Working: a dot that pulses. */
-	.pip {
-		width: 8px;
-		height: 8px;
-		border-radius: 50%;
-		background: var(--primary);
-		forced-color-adjust: none;
-		animation: card-ping 1.8s ease-in-out infinite;
-	}
+	.scard.compact .lead > :global(svg) { opacity: 0.7; }
 	/* Compacting is working too, so it keeps the colour, but as a flat bar being
-	   squeezed, at half the pace. */
-	.pip.compacting {
+	   squeezed. Every state has its own shape: with motion reduced, or colour hard
+	   to tell, they still differ. */
+	.pip {
 		width: 12px;
 		height: 5px;
 		border-radius: 3px;
+		background: var(--primary);
+		forced-color-adjust: none;
 		animation: card-squeeze 3.6s ease-in-out infinite;
 	}
-	/* Parked: its background work still runs, but no turn is live. Same colour,
-	   hollow and still. */
-	.pip.held {
-		background: transparent;
-		box-shadow: inset 0 0 0 1.5px var(--primary);
-		animation: none;
-	}
-	/* Needs you: an amber diamond, calling gently. Permission and question share
-	   it; the Needs you lane and the hover title say which. */
-	.pip.warn {
-		border-radius: 1.5px;
-		background: var(--warning);
-		transform: rotate(45deg);
-		animation: card-pulse 2.4s ease-in-out infinite;
-	}
-	/* What happened, not something still calling: a cross in the danger colour,
-	   held still. */
-	.pip.warn.failed {
-		width: 10px;
-		height: 10px;
-		border-radius: 0;
-		background: var(--destructive);
-		transform: none;
-		clip-path: polygon(20% 0, 50% 30%, 80% 0, 100% 20%, 70% 50%, 100% 80%, 80% 100%, 50% 70%, 20% 100%, 0 80%, 30% 50%, 0 20%);
-		animation: none;
-	}
 
-	/* Stopped: how the last turn ended, with nothing running and nothing asked.
-	   A small still square, in the quiet tone. */
-	.pip.stop {
-		width: 7px;
-		height: 7px;
-		border-radius: 1.5px;
-		background: var(--subtle-foreground);
-		animation: none;
-	}
-
-	@keyframes card-ping {
-		0%, 100% { opacity: 1; transform: scale(1); }
-		50% { opacity: 0.8; transform: scale(0.72); }
-	}
 	@keyframes card-squeeze {
 		0%, 100% { opacity: 1; transform: scaleX(1); }
 		50% { opacity: 0.8; transform: scaleX(0.62); }
-	}
-	@keyframes card-pulse {
-		0%, 100% { transform: rotate(45deg) scale(1); }
-		50% { transform: rotate(45deg) scale(0.82); }
 	}
 
 	.body { display: block; min-width: 0; }
@@ -1542,9 +1479,7 @@
 	}
 
 	@media (prefers-reduced-motion: reduce) {
-		.pip,
-		.pip.compacting,
-		.pip.warn { animation: none; }
+		.pip { animation: none; }
 		.scard-frame,
 		.scard-frame.aside,
 		.scard,

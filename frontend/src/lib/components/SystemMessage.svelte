@@ -1,4 +1,5 @@
 <script lang="ts">
+	import StateIcon, { type WorkState } from '$lib/components/ui/StateIcon.svelte';
 	import type { ChatMessage } from '$lib/stores/types';
 	import {
 		isLiveConnectionDropRetry,
@@ -224,6 +225,12 @@
 	// Stop, an agent's own TaskStop of a service it no longer needs. That is not
 	// a failure and must not be dressed as one; 'killed'/'error' still are.
 	const TASK_STOPPED_STATUSES = ['stopped', 'cancelled'];
+	/** A background task's mark. Killed by the system is a failure here, not a stop. */
+	function taskMark(status: string | null | undefined): WorkState {
+		if (status === 'running' || status === 'pending') return 'active';
+		if (status === 'failed' || status === 'error' || status === 'killed') return 'failed';
+		return TASK_STOPPED_STATUSES.includes(status ?? '') ? 'cancelled' : 'done';
+	}
 
 	function taskStatusColor(status: string): string {
 		return status === 'failed' ? 'red'
@@ -1234,19 +1241,7 @@
 	{#if formatted.failure}
 		{@const failure = formatted.failure}
 		{#snippet failureRow()}
-			{#if retryResuming}
-				<svg class="w-4 h-4 mt-0.5 text-primary animate-spin shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-				</svg>
-			{:else if retryRecovered}
-				<svg class="w-4 h-4 mt-0.5 text-green-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
-				</svg>
-			{:else}
-				<svg class="w-4 h-4 mt-0.5 text-red-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
-				</svg>
-			{/if}
+			<StateIcon class="mt-0.5" state={retryResuming ? 'active' : retryRecovered ? 'done' : 'failed'} />
 			<span class="flex-1 min-w-0 flex flex-col">
 				<span class="text-sm font-medium text-foreground wrap-anywhere" data-testid="provider-failure-headline">{failure.headline}</span>
 				<span class="text-sm text-muted-foreground whitespace-normal wrap-anywhere" data-testid="provider-failure-advice">{failure.advice}</span>
@@ -1298,26 +1293,7 @@
 			<details class="group/hook">
 				<summary class="hook-summary sys-row w-full flex items-center gap-2 min-w-0 cursor-pointer list-none">
 					{#if isTaskSubtype}
-						<!-- Status icon — three-way, matching ToolUseMessage's convention -->
-						{#if formatted.taskStatus === 'running' || formatted.taskStatus === 'pending'}
-							<svg class="w-4 h-4 text-primary animate-spin shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-							</svg>
-						{:else if formatted.taskStatus === 'failed' || formatted.taskStatus === 'error' || formatted.taskStatus === 'killed'}
-							<svg class="w-4 h-4 text-red-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
-							</svg>
-						{:else if TASK_STOPPED_STATUSES.includes(formatted.taskStatus ?? '')}
-							<!-- Deliberately stopped: a stop square, not a failure cross and
-							     not a success tick. -->
-							<svg class="w-4 h-4 text-amber-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<rect x="6" y="6" width="12" height="12" rx="2" stroke-width="2" />
-							</svg>
-						{:else}
-							<svg class="w-4 h-4 text-green-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
-							</svg>
-						{/if}
+						<StateIcon state={taskMark(formatted.taskStatus)} />
 						<!-- Task icon (bot) — matches ToolUseMessage's Task entry -->
 						<svg class="w-4 h-4 text-primary shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
 							<rect x="3" y="11" width="18" height="10" rx="2"/>
@@ -1434,28 +1410,11 @@
 		<div class="w-full sys-flat">
 			<div class="compact-summary sys-row w-full flex items-center gap-2 min-w-0">
 				<!-- Status icon matching tool message pattern -->
-				{#if retryResuming || reconnecting}
-					<!-- Still in flight: spinner, not a settled check/cross. A
-					     spent card whose resume is running spins again so the
-					     wait for the provider is visible, and so does a
-					     reconnect after a dropped connection. -->
-					<svg class="w-4 h-4 text-primary animate-spin shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-					</svg>
-				{:else if retryRecovered || formatted.badgeColor === 'green'}
-					<svg class="w-4 h-4 text-green-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
-					</svg>
-				{:else if formatted.badgeColor === 'red'}
-					<svg class="w-4 h-4 text-red-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
-					</svg>
-				{:else}
-					<!-- Static icon for non-terminal states (not spinner) -->
-					<svg class="w-4 h-4 text-muted-foreground shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
-					</svg>
-				{/if}
+				<!-- Still in flight while a spent card's resume runs or a dropped
+				     connection comes back, so the wait for the provider is visible. -->
+				<StateIcon plain={!retryResuming && !reconnecting && !retryRecovered && formatted.badgeColor !== 'green' && formatted.badgeColor !== 'red'}
+					class="text-muted-foreground"
+					state={retryResuming || reconnecting ? 'active' : !retryRecovered && formatted.badgeColor === 'red' ? 'failed' : 'done'} />
 				<!-- Hook icon (lightning bolt) -->
 				<svg class="w-4 h-4 text-primary shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
 					<path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />

@@ -17,7 +17,7 @@ const plan = {
 describe('PlanDisplay', () => {
  it('does not report cancelled work as successful completion', async () => {
   const { getByRole, getByText, queryByText, container } = render(PlanDisplay, { props: { plan: { ...plan, tasks: [plan.tasks[4]] } } });
-  expect(getByText('0/1')).toBeTruthy();
+  expect(container.querySelector('.plan-count')?.textContent).toBe('0/1');
   expect(container.querySelector('[data-testid="plan-status-done"]')).toBeNull();
   await fireEvent.click(getByRole('button', { name: /Expand plan/ }));
   expect(getByText('1 cancelled')).toBeTruthy();

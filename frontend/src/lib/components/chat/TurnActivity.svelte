@@ -34,6 +34,7 @@
 	import { formatTokenCount } from './context-usage';
 	import type { MatrixPattern } from './dot-matrix';
 	import LivePill from './LivePill.svelte';
+	import StateIcon from '$lib/components/ui/StateIcon.svelte';
 
 	interface Props {
 		startedAt?: string | null;
@@ -98,7 +99,7 @@
 >
 	{#if shownCompaction?.phase === 'failed'}
 		<!-- A notice, not activity: no pill, and a long reason may wrap. -->
-		<span class="failed-dot" aria-hidden="true"></span>
+		<span class="failed-mark"><StateIcon state="failed" size={14} /></span>
 		<span>Compaction failed{shownCompaction.error ? `: ${shownCompaction.error}` : ''}</span>
 	{:else}
 		<LivePill {...pill} />
@@ -119,13 +120,10 @@
 		animation: activity-enter 180ms ease-out both;
 	}
 
-	.failed-dot {
+	.failed-mark {
 		flex: none;
-		width: 5px;
-		height: 5px;
+		display: inline-flex;
 		margin-left: 8px;
-		border-radius: 999px;
-		background: var(--destructive);
 	}
 
 	@keyframes activity-enter {

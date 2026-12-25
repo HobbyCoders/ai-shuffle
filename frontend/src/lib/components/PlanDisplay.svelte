@@ -1,5 +1,8 @@
 <script lang="ts">
 	/** Read-only rendering of ONE durable plan.updated snapshot, never a planner. */
+	import RollingText from '$lib/components/ui/RollingText.svelte';
+	import StateIcon from '$lib/components/ui/StateIcon.svelte';
+	import { workState } from '$lib/utils/work-state';
 	import ToolIcon from './chat/ToolIcon.svelte';
 
 	interface PlanTask {
@@ -60,6 +63,10 @@
 		return c;
 	});
 	const allCompleted = $derived(!!view?.tasks.length && counts.completed === view.tasks.length);
+	// The ring gives way to the finished mark, which draws itself only when the
+	// plan finished in front of the reader.
+	let sawProgress = $state(false);
+	$effect(() => { if (view && !allCompleted) sawProgress = true; });
 
 	function toggle(event: MouseEvent) {
 		if (onBeforeToggle?.(event) === false) return;
@@ -83,16 +90,16 @@
 			<span class="plan-goal" title={view.goal}>{view.goal}</span>
 			<span class="plan-right">
 				{#if counts.blocked}<span class="plan-blocked">{counts.blocked} blocked</span>{/if}
-				<span class="plan-count">{counts.completed}/{view.tasks.length}</span>
+				<span class="plan-count"><RollingText text={counts.completed} />/{view.tasks.length}</span>
 				<svg class="plan-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
 				{#if allCompleted}
-					<svg class="plan-glyph is-done" data-testid="plan-status-done" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>
+					<StateIcon state="done" size={15} draw={sawProgress} data-testid="plan-status-done" />
 				{:else}
 					<!-- Progress ring: completed share of all steps (cancelled never counts). -->
-					<svg class="plan-glyph" class:is-blocked={counts.blocked > 0} data-testid="plan-status-progress" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke-width="2.6" aria-hidden="true">
-						<circle class="ring-track" cx="12" cy="12" r="9" />
+					<svg class="plan-glyph" class:is-blocked={counts.blocked > 0} data-testid="plan-status-progress" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke-width="2.6" aria-hidden="true">
+						<circle class="ring-track" cx="12" cy="12" r="9.6" />
 						<!-- A zero-length dash with a round cap still paints a dot, so 0% draws no fill. -->
-						{#if counts.completed}<circle class="ring-fill" cx="12" cy="12" r="9" pathLength="100" stroke-dasharray={`${(counts.completed / view.tasks.length) * 100} 100`} transform="rotate(-90 12 12)" />{/if}
+						{#if counts.completed}<circle class="ring-fill" cx="12" cy="12" r="9.6" pathLength="100" stroke-dasharray={`${(counts.completed / view.tasks.length) * 100} 100`} transform="rotate(-90 12 12)" />{/if}
 					</svg>
 				{/if}
 			</span>
@@ -106,9 +113,7 @@
 				<ul class="plan-tasks">
 					{#each view.tasks as task (task.id)}
 						<li class="plan-task" class:is-current={task.status === 'in_progress'} data-plan-task={task.id}>
-							<span class={`task-mark ${task.status}`} aria-hidden="true">
-								{#if task.status === 'completed'}✓{:else if task.status === 'cancelled'}×{:else if task.status === 'blocked'}!{:else if task.status === 'in_progress'}●{:else}○{/if}
-							</span>
+							<span class="task-mark"><StateIcon state={workState(task.status)} size={14} still /></span>
 							<div class="task-body">
 								<span class="sr-only">{statusLabels[task.status]}</span>
 								<span class="task-title" class:is-terminal={task.status === 'completed' || task.status === 'cancelled'}>{task.title}</span>
@@ -150,9 +155,8 @@
 	.plan-blocked, .blocker { color: var(--warning); }
 	.plan-chevron { transition: transform 180ms ease-out; }
 	.plan-row.is-open .plan-chevron { transform: rotate(180deg); }
-	.plan-glyph.is-done { color: var(--emerald); }
 	.ring-track { stroke: var(--border-strong); }
-	.ring-fill { stroke: var(--emerald); stroke-linecap: round; }
+	.ring-fill { stroke: var(--success); stroke-linecap: round; transition: stroke-dasharray 420ms var(--ease-draw); }
 	.plan-glyph.is-blocked .ring-track { stroke: var(--warning); opacity: 0.45; }
 	.plan-details { margin: 2px 0 6px 14px; padding-left: 12px; border-left: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
 	.plan-section-label { font-size: 10px; font-weight: 600; letter-spacing: 0.075em; text-transform: uppercase; color: var(--subtle-foreground); margin-bottom: 4px; }
@@ -162,10 +166,7 @@
 	.plan-tasks { list-style: none; margin: 0 0 0 -6px; padding: 0; }
 	.plan-task { display: flex; align-items: flex-start; gap: 9px; padding: 4px 6px; border-radius: 7px; min-width: 0; }
 	.plan-task.is-current { background: var(--scrim); }
-	.task-mark { flex: 0 0 13px; text-align: center; line-height: 1.6; color: var(--muted-foreground); }
-	.task-mark.completed { color: var(--emerald); }
-	.task-mark.in_progress { color: var(--blue); }
-	.task-mark.blocked { color: var(--warning); }
+	.task-mark { flex: none; display: grid; place-items: center; height: 1.6em; }
 	.task-body { min-width: 0; line-height: 1.6; overflow-wrap: anywhere; }
 	.task-title.is-terminal { color: var(--muted-foreground); }
 	.blocker, .dependencies, .evidence p { margin: 3px 0 0; }

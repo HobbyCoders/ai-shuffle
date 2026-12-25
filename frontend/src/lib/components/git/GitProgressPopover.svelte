@@ -4,7 +4,7 @@
 	 *
 	 * Auto-shows while an operation is active (Commit / Push / Pull / Create PR
 	 * chains and the server-polled Finish / Ship It operations). Each step
-	 * carries a spinner / check / warning / error icon. On success the store
+	 * carries the app's state icon. On success the store
 	 * collapses it back to idle after a couple of seconds. On error (or a pinned
 	 * success that needs attention) it stays open until Dismiss, with the files
 	 * the outcome names (a stopped pull's conflicts) and its follow-up buttons
@@ -15,7 +15,9 @@
 	 * position:fixed escape hatch so it isn't clipped by the header's horizontal
 	 * scroll rail.
 	 */
-	import { Loader2, Check, X, AlertTriangle, Minus, Circle, FileWarning } from 'lucide-svelte';
+	import StateIcon from '$lib/components/ui/StateIcon.svelte';
+	import { workState } from '$lib/utils/work-state';
+	import { AlertTriangle, FileWarning } from 'lucide-svelte';
 	import { gitOperationState, gitOperations } from '$lib/stores/gitOperations.svelte';
 
 	const state = $derived($gitOperationState);
@@ -30,13 +32,7 @@
 	<div class="git-progress" class:error={state.status === 'error'} role="status" aria-live="polite">
 		<div class="gp-header">
 			<span class="gp-title">{state.title ?? 'Working…'}</span>
-			{#if state.status === 'running'}
-				<Loader2 size={14} strokeWidth={2} class="spin gp-head-icon running" />
-			{:else if state.status === 'done'}
-				<Check size={14} strokeWidth={2.5} class="gp-head-icon done" />
-			{:else if state.status === 'error'}
-				<X size={14} strokeWidth={2.5} class="gp-head-icon errored" />
-			{/if}
+			{#if state.status !== 'idle'}<StateIcon state={workState(state.status)} size={16} />{/if}
 		</div>
 
 		{#if state.steps.length > 0}
@@ -44,18 +40,10 @@
 				{#each state.steps as step (step.id)}
 					<li class="gp-step" class:is-error={step.status === 'error'}>
 						<span class="gp-icon">
-							{#if step.status === 'running'}
-								<Loader2 size={13} strokeWidth={2} class="spin running" />
-							{:else if step.status === 'done'}
-								<Check size={13} strokeWidth={2.5} class="done" />
-							{:else if step.status === 'error'}
-								<X size={13} strokeWidth={2.5} class="errored" />
-							{:else if step.status === 'warning'}
-								<AlertTriangle size={13} strokeWidth={2} class="warned" />
-							{:else if step.status === 'skipped'}
-								<Minus size={13} strokeWidth={2} class="skipped" />
+							{#if step.status === 'warning'}
+								<AlertTriangle size={14} strokeWidth={2} class="warned" />
 							{:else}
-								<Circle size={9} strokeWidth={2} class="pending" />
+								<StateIcon state={workState(step.status)} size={14} />
 							{/if}
 						</span>
 						<span class="gp-label">
@@ -342,28 +330,13 @@
 	:global(.sheet-layout) .gp-dismiss,
 	:global(.sheet-layout) .gp-action { min-height: 44px; }
 
-	.git-progress :global(.running) { color: var(--primary); }
-	.git-progress :global(.done) { color: var(--success); }
-	.git-progress :global(.errored) { color: var(--destructive); }
 	.git-progress :global(.warned) { color: var(--warning, #e8a735); }
-	.git-progress :global(.skipped) { color: var(--muted-foreground); opacity: 0.6; }
-	.git-progress :global(.pending) { color: var(--muted-foreground); opacity: 0.5; }
 
 	.git-progress :global(svg) {
 		flex-shrink: 0;
 	}
 
-	:global(.spin) {
-		animation: gp-spin 1s linear infinite;
-	}
-
-	@keyframes gp-spin {
-		from { transform: rotate(0deg); }
-		to { transform: rotate(360deg); }
-	}
-
 	@media (prefers-reduced-motion: reduce) {
 		.git-progress { animation: none; }
-		:global(.spin) { animation: none; }
 	}
 </style>
