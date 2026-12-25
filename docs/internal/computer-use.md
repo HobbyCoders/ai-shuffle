@@ -306,8 +306,9 @@ Tab and newline end a packet. For longer text, use `set_value` to replace
 the field, or click and call `type` separately to insert at the caret. A
 separate `type`, long scroll or `hold_key` can take longer than 500 ms.
 Physical input still interrupts immediately. On interruption `characters_sent`
-counts complete characters sent, not confirmed insertions. A missing read-back
-means `confirmed: false`, not permission to resend. Other actions get a short
+counts complete characters sent in the interrupted `type` step only, not earlier
+steps in a batch or confirmed insertions. A missing read-back means
+`confirmed: false`, not permission to resend. Other actions get a short
 delivery interval. The host returns the pointer and foreground before settling.
 A `wait` ends the borrow. A full-screen app, presentation or full-screen game
 reported by Windows prevents borrowing. Keep menu picks and gestures together

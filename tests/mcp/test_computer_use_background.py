@@ -357,22 +357,44 @@ async def test_long_handoff_refused_before_click(desktop, monkeypatch, text, key
     assert not desktop.native.focused and not desktop.mouse.press.called
 
 
-@pytest.mark.parametrize("interrupt", ["key", "stop", "short"])
-async def test_typing_partial_count(desktop, monkeypatch, interrupt):
+@pytest.mark.parametrize("mode,interrupt", [
+    ("background", "key"), ("background", "stop"), ("background", "short"),
+    ("foreground", "esc"), ("foreground", "short"), ("foreground_batch", "esc"),
+    ("foreground_batch", "short"),
+])
+async def test_typing_partial_count(desktop, monkeypatch, mode, interrupt):
+    import json
+
+    if mode != "background":
+        monkeypatch.setattr(safety, "start_idle_watch", lambda sid: False)
     await call(desktop, "focus_window", window_id=101, view=False)
     monkeypatch.setattr(bg.windows, "unicode_available", lambda: True)
+    earlier = "a" * 40
+
     def send(text):
+        if text == earlier:
+            return len(text) * 2
         if interrupt == "short":
             return 5
         if interrupt == "stop":
             safety.abort.request_stop("test", reason="user")
         else:
-            safety._win32_event_filter(256, SimpleNamespace(time=1, flags=0, vkCode=1))
+            key = 0x1B if interrupt == "esc" else 1
+            safety._win32_event_filter(256, SimpleNamespace(time=1, flags=0, vkCode=key))
         return len(text) * 2
+
     monkeypatch.setattr(bg.windows, "send_text", send)
-    error = await call(desktop, "type", text="x" * 300, view=False)
+    if mode == "foreground_batch":
+        result = await desktop.tools["computer_batch"]({"actions": [
+            {"action": "type", "text": earlier}, {"action": "type", "text": "x" * 300}], "view": False})
+        error = json.loads(result["content"][-1]["text"])
+        assert error["action_index"] == 1 and len(error["completed_actions"]) == 1
+    else:
+        if mode == "foreground":
+            assert (await call(desktop, "type", text=earlier, view=False))["success"]
+        error = await call(desktop, "type", text="x" * 300, view=False)
     assert error["outcome"] == "partial" and error["characters_sent"] == (2 if interrupt == "short" else 64)
-    assert desktop.windows[1].foreground
+    assert desktop.windows[1].foreground == (mode == "background")
 
 
 @pytest.mark.parametrize("direct,busy", [(True, True), (False, True), (False, False)])

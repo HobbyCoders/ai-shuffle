@@ -1068,6 +1068,8 @@ def create_computer_use_server(
             mgr.end_action()
 
     def _execute_action(action: str, p: dict, *, automatic=False, following=None) -> list:
+        if action == "type":
+            inputs.typed = 0
         inputs.check()
         if action_lease is not None:
             _grant_info()  # recheck every step, including inspection in a batch
@@ -1091,8 +1093,6 @@ def create_computer_use_server(
     def _route(action, p, following):
         nonlocal route, working_app, indicator
         route = indicator = None
-        if action == "type":
-            inputs.typed = 0
         element = point = end = None
         pin = pinned["window"]
         keyboard_action = action in ("type", "key", "hold_key", "key_up", "key_down")
