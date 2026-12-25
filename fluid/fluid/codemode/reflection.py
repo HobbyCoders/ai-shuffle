@@ -41,6 +41,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import os
 import re
 import time
@@ -637,15 +638,14 @@ def _clip(text: str, cap: int) -> str:
     return text if len(text) <= cap else text[: cap - 1] + "…"
 
 
-def session_entries(store: Any, session: str, after: float,
-                    forgotten_before: float = 0.0) -> list[dict]:
-    """The session's own conversation entries newer than ``after``: no tool
-    stream, no subagent's entries, nothing a Forget purged."""
+def session_entries(store: Any, session: str, after: float) -> list[dict]:
+    """The session's own conversation entries newer than ``after``, in journal
+    order: no tool stream, no subagent's entries."""
     try:
         entries = store.journal_entries()
     except (OSError, ValueError):
         return []
-    floor = max(float(after or 0.0), float(forgotten_before or 0.0))
+    floor = float(after or 0.0)
     return [e for e in entries
             if e.get("session") == session and not e.get("agent")
             and e.get("kind") in CONVERSATION_KINDS and float(e.get("ts") or 0) > floor]
@@ -900,7 +900,23 @@ async def _chat_turn(root: Path, session: str, timeout: float) -> AsyncIterator[
             del locks[key]
 
 
-async def _mark(synth: Any, state: ReflectionState, session: str, through: float) -> None:
+def _reflected_through(store: Any, session: str, entries: list[dict]) -> float:
+    """The watermark after reflecting ``entries``: the newest ``ts`` read, but
+    below any line the chat added after them. The watermark compares
+    timestamps, so a line stamped no later than ``newest`` (a clock set back,
+    a coarse clock) would otherwise count as reflected and never be read;
+    this way the next close reads it, with some of these lines again."""
+    newest = max(_float(e.get("ts")) for e in entries)
+    journal = session_entries(store, session, 0.0)
+    last = next((i for i in range(len(journal) - 1, -1, -1) if journal[i] == entries[-1]), None)
+    if last is None:
+        return newest
+    early = [ts for ts in (_float(e.get("ts")) for e in journal[last + 1:]) if ts <= newest]
+    return math.nextafter(min(early), -math.inf) if early else newest
+
+
+async def _mark(synth: Any, state: ReflectionState, session: str, entries: list[dict]) -> None:
+    through = _reflected_through(synth._store, session, entries)
     try:
         await asyncio.to_thread(state.mark, session, through)
     except OSError as exc:
@@ -918,7 +934,9 @@ async def reflect(synth: Any) -> list[str]:
     the next settle retries it, and so is one whose facts the store could
     not save. Chats reflect concurrently; a second close of the same chat
     waits cooperatively for the first, then reads the session's watermark
-    again before any call is paid for."""
+    again before any call is paid for. What it reflects is fixed before that
+    wait: the chat may be open again by then, on another provider, and its
+    new turns belong to its next close."""
     synth.last_pass_failed = False
     synth.last_pass_skipped = False
     store = synth._store
@@ -926,9 +944,10 @@ async def reflect(synth: Any) -> list[str]:
     if not synth.enabled(refresh=True) or not session:
         synth.last_pass_skipped = True
         return []
+    written = session_entries(store, str(session), 0.0)
     try:
         async with _chat_turn(store.root, str(session), REFLECTION_WAIT_SECONDS):
-            return await _reflect_turn(synth, store, str(session))
+            return await _reflect_turn(synth, store, str(session), written)
     except _TurnBusy:
         synth.last_pass_skipped = True
         synth._log_pass("reflection", [], ran=False, counts_toward_yield=False,
@@ -936,7 +955,9 @@ async def reflect(synth: Any) -> list[str]:
         return []
 
 
-async def _reflect_turn(synth: Any, store: Any, session: str) -> list[str]:
+async def _reflect_turn(synth: Any, store: Any, session: str, written: list[dict]) -> list[str]:
+    """Reflect the lines of ``written`` (the chat's journal when it closed)
+    that no earlier reflection read and no Forget purged."""
     from fluid.codemode.continual import (
         InferenceBudgetExhausted,
         SynthesisIncomplete,
@@ -946,16 +967,16 @@ async def _reflect_turn(synth: Any, store: Any, session: str) -> list[str]:
     state = ReflectionState(store.root)
     forgotten_before = store._facts.snapshot().get("forgotten_before", 0)
     through = state.through(session)
-    entries = session_entries(store, session, through, forgotten_before)
+    floor = max(through, _float(forgotten_before))
+    entries = [e for e in written if _float(e.get("ts")) > floor]
     if not entries:
         advance_cursor(store, state)
         return []
-    newest = max(float(e.get("ts") or 0) for e in entries)
     turns = sum(1 for e in entries if e.get("kind") == "user")
     base = {"session": session, "turns": turns}
     signals = gate(entries, continued=through > 0)
     if not signals:
-        await _mark(synth, state, session, newest)
+        await _mark(synth, state, session, entries)
         synth.last_pass_skipped = True
         synth._log_pass("reflection", [], ran=False, counts_toward_yield=False,
                         extra={**base, "outcome": "skipped", "reason": "no_signal"})
@@ -1002,7 +1023,7 @@ async def _reflect_turn(synth: Any, store: Any, session: str) -> list[str]:
         # again (rules and facts already saved repeat without a copy).
         synth.last_pass_failed = True
     else:
-        await _mark(synth, state, session, newest)
+        await _mark(synth, state, session, entries)
     try:
         store.clear_learner_backoff(synth.backoff_key())
     except Exception:  # noqa: BLE001

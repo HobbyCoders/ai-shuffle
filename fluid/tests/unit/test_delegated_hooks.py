@@ -182,6 +182,26 @@ async def test_pre_tool_use_policy_with_cwd_gets_the_cli_shell_directory(tmp_pat
     }) == {}
 
 
+async def test_the_summarizer_reason_is_logged_without_a_hook_bus(tmp_path, caplog) -> None:
+    """The standalone CLI has no hook bus. PreCompact is registered all the
+    same, and answering it changes nothing for Claude Code."""
+    async def context(_event):
+        return ""
+
+    kinds = {
+        "plain": ({}, ("PreToolUse", "PreCompact")),
+        "policy": ({"tool_policy": lambda _name, _input: None}, ("PreToolUse", "SessionStart", "PreCompact")),
+        "context": ({"compact_context": context}, ("PreToolUse", "SessionStart", "PreCompact")),
+    }
+    for name, (options, events) in kinds.items():
+        loop, written = await _loop(tmp_path / name, **options)
+        assert loop._cli_hook_events() == events, name
+        caplog.clear()
+        with caplog.at_level("INFO", logger="fluid.engine.delegated"):
+            assert await _fire(loop, written, "PreCompact", {"trigger": "auto"}) == {}
+        assert "own summarizer is compacting (auto): " in caplog.text, name
+
+
 async def test_pre_tool_use_falls_back_to_permission_deny_rules(tmp_path) -> None:
     """With no explicit policy, the permission engine's deny rules are the
     policy; its asks stay with the CLI's own permission prompt."""
@@ -189,7 +209,7 @@ async def test_pre_tool_use_falls_back_to_permission_deny_rules(tmp_path) -> Non
         tmp_path,
         permissions=PermissionEngine("on_write", rules=[Rule(tool="Bash", decision="deny")]),
     )
-    assert loop._cli_hook_events() == ("PreToolUse", "SessionStart")
+    assert loop._cli_hook_events() == ("PreToolUse", "SessionStart", "PreCompact")
     denied = await _fire(loop, written, "PreToolUse", {
         "tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_use_id": "t1",
     })

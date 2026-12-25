@@ -135,14 +135,11 @@ async def test_owner_rejects_requests_for_a_mirror(pair):
 
 async def test_access_checked_before_forwarding(pair, monkeypatch):
     owner, mirror, sdk, served = pair
-    def denied(*args):
+
+    async def denied(*args):
         raise HTTPException(403, "not yours")
-    monkeypatch.setattr(commands, "check_session_access", denied)
 
-    async def denied_transcript(*args):  # checkpoints use the transcript rule (#1877)
-        denied()
-
-    monkeypatch.setattr(commands, "check_transcript_access", denied_transcript)
+    monkeypatch.setattr(commands, "check_transcript_access", denied)
     call = AsyncMock()
     monkeypatch.setattr(control, "call", call)
     with mirror.active():
@@ -151,6 +148,35 @@ async def test_access_checked_before_forwarding(pair, monkeypatch):
         with pytest.raises(HTTPException):
             await commands.execute_rewind("s-rewind", commands.RewindRequestV2(), http_request=object())
     call.assert_not_awaited()
+
+
+@pytest.mark.parametrize("on_mirror", [False, True])
+async def test_a_paired_device_rewinds_only_a_chat_it_may_read(pair, monkeypatch, on_mirror):
+    """A real rewind on the owner and through a mirror, by a paired device."""
+    from types import SimpleNamespace
+
+    from app.core import artifact_access
+
+    owner, mirror, sdk, served = pair
+    phone = SimpleNamespace(state=SimpleNamespace(api_user=None, is_admin=False, paired_client={"id": "phone"}))
+    rewind = commands.RewindRequestV2(target_uuid="n6", include_response=False)
+    allowed = []
+    monkeypatch.setattr(artifact_access, "paired_client_may_read", lambda *_: bool(allowed))
+    with owner.active():
+        before = load_fluid_path(sdk), session_events.get_events("s-rewind")
+    with (mirror if on_mirror else owner).active():
+        with pytest.raises(HTTPException) as refused:
+            await commands.execute_rewind("s-rewind", rewind, http_request=phone)
+    assert refused.value.status_code == 403
+    with owner.active():
+        assert (load_fluid_path(sdk), session_events.get_events("s-rewind")) == before
+
+    allowed.append(True)
+    with (mirror if on_mirror else owner).active():
+        result = await commands.execute_rewind("s-rewind", rewind, http_request=phone)
+    assert result.success and result.chat_rewound
+    with owner.active():
+        assert load_fluid_path(sdk)[-1]["node_id"] == "n5"
 
 
 async def test_a_rewind_forwarded_to_its_owner_holds_nothing_here(pair, monkeypatch):

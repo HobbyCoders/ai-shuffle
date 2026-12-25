@@ -448,15 +448,20 @@ def _marked_by(ps: Any, runs: Dict[str, Dict[str, Any]]) -> List[Any]:
     A process inherits the id from that run's server, so it cannot have
     started before the server did; one that claims to is not taken. A process
     whose environment cannot be read is never taken.
+
+    The environment is only a first look, because most processes on a machine
+    end there and Windows answers slowly when asked for the start time of a
+    protected one. A match is then checked: start time first, then the
+    environment again, so both belong to the process that is taken even when
+    its pid was recycled in between.
     """
     starts = {run_id: float(run.get("server_create_time") or 0.0) for run_id, run in runs.items()}
-    earliest = min(starts.values()) - START_TIME_TOLERANCE_S
     out = []
-    for proc in ps.process_iter(["create_time"]):
+    for proc in ps.process_iter():
         try:
-            created = proc.info.get("create_time")
-            if created is None or created < earliest:
+            if proc.environ().get(RUN_MARKER) not in starts:
                 continue
+            created = proc.create_time()
             run_id = proc.environ().get(RUN_MARKER)
         except Exception:  # noqa: BLE001 — gone, or not ours to read
             continue

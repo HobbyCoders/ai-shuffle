@@ -772,7 +772,9 @@ What the child CLI is given, and what it is not:
   rebuild (images, `ToolSearch` results) are kept or left out whole, never
   rebuilt. When nothing more can be reclaimed the route answers a skip: a
   manual compaction is then left as it is (as on any bridge error), and only
-  an automatic one falls back to the CLI's summarizer. Each answer with rows
+  an automatic one falls back to the CLI's summarizer. Each run of that
+  summarizer logs why: Fluid's own refusal text, which holds counts and never
+  content, or the type of any other error. Each answer with rows
   carries a transaction id (`compaction_id`, `cmp_…`). The CLI's boundary
   names the last message before the compaction (`logical_parent_uuid`, CLI
   2.1.312), and the posted rows carry those message uuids as handles, so the
