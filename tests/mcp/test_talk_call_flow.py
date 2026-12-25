@@ -182,7 +182,11 @@ async def test_native_call_keeps_target_across_two_requests(desktop, monkeypatch
                 assert "progress" in batch["parameters"]["properties"]
                 caption = f"Writing {letter}"
                 visible = []
-                desktop.keyboard.type.side_effect = lambda _: visible.append(talk_control.overlay_state()["response"])
+                def typed(char):
+                    visible.append(talk_control.overlay_state()["response"])
+                    desktop.screen.color = (ord(char), 90, 150)  # a visible edit changes the next frame
+
+                desktop.keyboard.type.side_effect = typed
                 args = {"progress": caption, "actions": [{"action": "type", "text": letter}]}
                 if not i:
                     args["app"] = "Notepad"

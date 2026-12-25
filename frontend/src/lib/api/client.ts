@@ -807,12 +807,21 @@ export function isRouteMissing(e: unknown): boolean {
 		&& (body as { detail?: unknown }).detail === 'Not Found';
 }
 
+/** What Chromium, Firefox and Safari say when `fetch` got no answer. */
+const NO_ANSWER = ['Failed to fetch', 'NetworkError when attempting to fetch resource.', 'Load failed'];
+
+/** The browser could not send a request or finish it. The worker may still have received it. */
+export function isUnreachable(e: unknown): boolean {
+	return e instanceof TypeError && NO_ANSWER.includes(e.message);
+}
+
 /**
  * Extract a human-readable message from an unknown caught value.
  * Handles ApiError (from ApiClient), standard Error, and arbitrary values.
  */
 export function getErrorMessage(e: unknown, fallback = 'Unknown error'): string {
 	if (isApiError(e)) return e.detail;
+	if (isUnreachable(e)) return 'Could not reach this worker.';
 	if (e instanceof Error) return e.message;
 	if (typeof e === 'string') return e;
 	return fallback;

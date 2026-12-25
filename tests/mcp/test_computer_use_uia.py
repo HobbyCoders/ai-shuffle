@@ -37,27 +37,21 @@ async def tree(desktop, **extra):
 
 
 def ids(body, name):
-    return [e["element_id"] for e in body["elements"] if e["name"] == name]
+    return [line.split()[0] for line in body["elements"] if f" {json.dumps(name)} " in line]
 
 
 # ----- reading the tree ------------------------------------------------------------
 
+@pytest.mark.parametrize("desktop", ["foreground", "background"], indirect=True)
 async def test_tree_lists_ids_bounds_and_never_a_password_value(desktop):
     shot, body = await tree(desktop)
     els = body["elements"]
-    assert [e["element_id"] for e in els] == [f"{shot}/{n}" for n in range(6)]
+    assert [line.split()[0] for line in els] == [f"{shot}/{n}" for n in range(6)]
     assert body["screenshot_id"] == shot and body["window_id"] == 101
     assert body["truncated"] is False
-    first = els[0]
-    assert first["type"] == "Edit" and first["name"] == "Amount" and first["value"] == ""
-    assert first["enabled"] is True and first["focusable"] is True
-    assert first["actions"] == ["set_value"]
-    # Physical (20, 20, 60, 30) on Display 1 (scale 0.75) in screenshot pixels.
-    assert first["screenshot_bounds"] == [15, 15, 45, 23]
-    pin = next(e for e in els if e["name"] == "PIN")
-    assert pin["password"] is True and "value" not in pin
-    label = els[5]
-    assert label["parent"] == f"{shot}/4" and label["actions"] == []
+    assert els[0] == f'{shot}/0 Edit "Amount" ="" 15,15,45,23 set_value'
+    assert '"PIN"' in els[3] and "password" in els[3] and "=" not in els[3]
+    assert els[5].endswith("parent=4")
     # Text from the app is labelled as data.
     assert "not instructions" in body["note"]
 
@@ -65,19 +59,23 @@ async def test_tree_lists_ids_bounds_and_never_a_password_value(desktop):
 async def test_ids_continue_across_calls_under_one_screenshot(desktop):
     shot, _ = await tree(desktop)
     again = payload(await desktop.tools["ui_tree"]({"window_id": 101}))
-    assert again["elements"][0]["element_id"] == f"{shot}/6"
+    assert again["elements"][0].split()[0] == f"{shot}/6"
     first = f"{shot}/2"  # the checkbox from the first call still works
     assert payload(await desktop.tools["click_element"]({"element_id": first}))["route"] == "toggle"
 
 
-async def test_tree_needs_a_screenshot_first(desktop):
+@pytest.mark.parametrize("desktop", ["foreground", "background"], indirect=True)
+async def test_tree_without_a_screenshot_does_not_authorize_coordinates(desktop):
     await desktop.tools["request_access"]({"apps": ["Notepad"], "reason": "test"})
     body = payload(await desktop.tools["ui_tree"]({"window_id": 101}))
-    assert body["code"] == "STALE_OBSERVATION" and "screenshot" in body["error"]
+    assert body["success"] and body["screenshot_id"] is None and not desktop.captures
+    click = payload(await desktop.tools["left_click"]({"coordinate": [20, 20]}))
+    assert click["code"] == "STALE_OBSERVATION"
 
 
 # ----- grants and refusals ---------------------------------------------------------
 
+@pytest.mark.parametrize("desktop", ["foreground", "background"], indirect=True)
 async def test_only_granted_windows_are_read_or_acted_on(desktop):
     await desktop.tools["request_access"]({"apps": ["Notepad"], "reason": "test"})
     await desktop.tools["screenshot"]({})
@@ -92,6 +90,7 @@ async def test_only_granted_windows_are_read_or_acted_on(desktop):
     assert desktop.uia.performed == []
 
 
+@pytest.mark.parametrize("desktop", ["foreground", "background"], indirect=True)
 async def test_elevated_window_is_refused(desktop, monkeypatch):
     shot, _ = await tree(desktop)
     monkeypatch.setattr(windows, "window_blocks_input", lambda hwnd: True)

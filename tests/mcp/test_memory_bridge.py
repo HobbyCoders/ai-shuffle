@@ -47,13 +47,13 @@ async def test_session_search_timeout_is_a_plain_retry_answer(monkeypatch):
     from app.core.provider import fluid_pg_store
 
     async def times_out(self, terms, *, limit=5, exclude_session_id=None):
-        raise fluid_pg_store.SessionSearchTimedOut("SessionSearch timed out because the database is busy.")
+        raise fluid_pg_store.SessionSearchTimedOut("SessionSearch took too long.")
 
     monkeypatch.setattr(type(settings), "managed_database_available", lambda self: True)
     monkeypatch.setattr(fluid_pg_store.PgFluidStore, "search", times_out)
     result = await _bridge_tools(session_id=None)["SessionSearch"].handler({"query": "zebrafish"})
     assert not result.get("isError")
-    assert result["content"][0]["text"] == "SessionSearch timed out because the database is busy."
+    assert result["content"][0]["text"] == "SessionSearch took too long."
 
 
 def test_inference_and_code_mode_off_keep_explicit_memory(monkeypatch):

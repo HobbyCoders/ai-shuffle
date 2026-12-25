@@ -123,12 +123,21 @@ describe('computerUse emergency stop', () => {
 		expect(computerUse.active).toBe(false);
 	});
 
+	it('does not advertise an old Escape shortcut after losing contact', async () => {
+		getStatus.mockResolvedValueOnce({ ...status(true, true), active: true, escape_available: true });
+		await computerUse.refresh();
+		getStatus.mockRejectedValueOnce(new Error('offline'));
+		await computerUse.refresh();
+		expect(computerUse.escapeAvailable).toBe(false);
+	});
+
 	it('keeps control visible if Stop fails', async () => {
 		computerUse.active = true;
 		stopControl.mockRejectedValue(new Error('offline'));
 		await computerUse.halt();
 		expect(computerUse.active).toBe(true);
 		expect(computerUse.stopping).toBe(false);
+		expect(notify).toHaveBeenLastCalledWith('Could not stop computer use. Use Stop in chat.', expect.anything());
 	});
 });
 

@@ -228,11 +228,11 @@ def is_stopped(session_id: str | None = None) -> bool:
 
 
 def stop_active(reason: str = "escape", detail: str | None = None) -> int:
-    """Physical Escape and the UI stop sessions currently using this host."""
+    """Escape stops real input owners. UI Stop and disable always stop everyone."""
     from app.core import talk_control
     from app.mcp.computer_use import activity, access
     with _LOCK:
-        sessions = activity.active_sessions()
+        sessions = activity.active_sessions(escape_only=reason == "escape")
         for sid in sessions:
             request_stop(sid, reason=reason, detail=detail)
             access.revoke(sid)

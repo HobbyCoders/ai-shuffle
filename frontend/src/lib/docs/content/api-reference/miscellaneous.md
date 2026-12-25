@@ -1645,6 +1645,10 @@ Lets agents see and control this computer's screen. Available only where AI Shuf
 
 `available` and `reason` say whether this host supports it. When it does not, `reason` is one of `docker`, `env-disabled`, `no-display` (no desktop: `DISPLAY` is unset on Linux), `wayland`, `missing-deps` (Python packages), `missing-system-packages` (Linux screen-capture libraries), `x11-unreachable`, `x11-no-xtest`, `no-monitors` or `screenshot-probe-failed`; `detail` then says what to do and `missing` lists the packages to install. Both are `null` and `[]` when it is available. `active` is `true` while an agent is controlling the screen; `display_label` then names the display. The response also has live details (`action`, `busy`, `cursor`, `geometry`, `seconds_since`, `stop_reason`, `escape_available`, `overlay_available`). `input_mode` is `shared_desktop` or `dedicated_desktop`; see the input mode endpoints below.
 
+On Windows, `mode` shows whether the agent is `working`, `waiting` for an idle moment, `borrowing` real input or using `foreground` control. `app` names the target. `route` identifies the last input method (`uia`, `message` or `borrowed`). `waiting_reason` is `user_active` while the agent waits. These fields can be `null`.
+
+`escape_available` means pressing Esc on the host can stop this task at the time of the snapshot. It requires a working keyboard hook. Foreground tasks keep Esc throughout control. In Windows background mode it applies only during a real mouse or keyboard borrow, never between borrows, while waiting or while paused. The Stop controls work regardless of this field.
+
 ### GET /api/v1/computer-use/enabled
 
 Returns `{"enabled": false}`, the global switch.

@@ -112,7 +112,7 @@ async def test_interruption_invalidates_input_until_latest_runtime_receipt(local
         await live._on_steer_delivered(None, {"steers": [{"id": "resize"}]})
         assert not permit.paused and permit.info()["apps"] == ["Blender"]
         assert not lease.pending
-        monkeypatch.setattr("app.mcp.computer_use.activity.active_sessions", list)
+        monkeypatch.setattr("app.mcp.computer_use.activity._sessions", {})
         interrupted = lease.revision
         abort.stop_active("escape")
         assert permit.paused and abort.is_stopped(SID)

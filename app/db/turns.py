@@ -3092,6 +3092,14 @@ def reap_expired(skip_turn_ids: Collection[str] = ()) -> List[Dict[str, Any]]:
         # Serialize with late heartbeats and claims before resolving any turn.
         # A heartbeat that wins keeps its turn; a reaper that wins fences the
         # old owner permanently, so it cannot revive a requeued turn.
+        # Lock in session order first (step R in app/db/session_locks.py): a
+        # bare UPDATE takes rows in any order and can deadlock with a hand-off
+        # that claims several of these sessions in one transaction.
+        cursor.execute(
+            "SELECT id FROM runs WHERE state='active' AND lease_expires_at < NOW() "
+            "ORDER BY session_id, id FOR UPDATE",
+        )
+        cursor.fetchall()
         cursor.execute(
             "UPDATE runs SET state='expired', updated_at=NOW() "
             "WHERE state='active' AND lease_expires_at < NOW()",

@@ -21,7 +21,7 @@ from app.mcp.computer_use.scaling import computer_use_available
 
 logger = logging.getLogger(__name__)
 SHORTCUT = "Ctrl+Alt+Space"
-PICK = "Focus the window, then press Ctrl+Alt+Space to share. Esc stops sharing."
+PICK = "Focus the window, then press Ctrl+Alt+Space to share."
 IDLE_SECONDS = 300
 APPROVAL_SECONDS = 45
 MAX_STEPS = 6

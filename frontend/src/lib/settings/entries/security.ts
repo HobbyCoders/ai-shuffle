@@ -39,7 +39,7 @@ export const entries: SettingEntry[] = [
 		category: 'security',
 		section: 'Agent safety',
 		label: 'Computer use',
-		help: 'Lets agents see and control this computer’s screen, mouse and keyboard, in every chat. Ask by text or during a voice call; starting a call does not share your desktop. On Windows, approving live control shares recent screen images with the chat model for that task. Press Esc or use Stop computer use to take back control. Computer use needs a native install with a desktop: Windows, macOS, or Linux in an X11 session. A worker in Docker or on a headless server cannot control a screen.',
+		help: 'Lets agents see and control this computer’s screen, mouse and keyboard, in every chat. Ask by text or during a voice call; starting a call does not share your desktop. On Windows, approving live control shares recent screen images with the chat model for that task. Use Stop computer use at any time. When shown, Esc stops foreground control or a Windows chat while it borrows your mouse or keyboard. Computer use needs a native install with a desktop: Windows, macOS, or Linux in an X11 session. A worker in Docker or on a headless server cannot control a screen.',
 		keywords: ['control computer', 'live control', 'desktop', 'voice', 'Astra', 'screen', 'mouse', 'keyboard', 'host display', 'linux', 'x11', 'wayland'],
 		default: false
 	},

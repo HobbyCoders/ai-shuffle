@@ -220,6 +220,11 @@
 			"globs": ["frontend/src/lib/navigation/**", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/services/session-navigation.ts", "frontend/src/lib/components/layout/AppPage.svelte", "frontend/src/lib/components/settings/shell/SettingsShell.svelte", "frontend/src/lib/components/settings/shell/SettingsIndex.svelte", "frontend/src/lib/components/layout/view/ViewPanel.svelte", "frontend/src/lib/components/layout/view/ViewShell.svelte", "frontend/src/lib/stores/view-panel.svelte.ts", "frontend/src/lib/stores/layout.svelte.ts"]
 		},
 		{
+			"why": "The search box finds chats: typing on drops the older search, more results come without repeats, a chat found by its words opens",
+			"journeys": ["chat-search"],
+			"globs": ["frontend/src/lib/components/SpotlightSearch.svelte", "frontend/src/lib/api/search.ts"]
+		},
+		{
 			"why": "Docs: \"On this page\" on every open with unique heading anchors, a reload reopens the document, Docs adds no history entry, every search result opened marks its phrase, and a phrase match ranks first in the Docs panel and in Spotlight",
 			"journeys": ["docs-viewer"],
 			"globs": ["app/core/docs_content.py", "frontend/src/lib/components/docs/DocsCard.svelte", "frontend/src/lib/components/docs/DocsContent.svelte", "frontend/src/lib/components/docs/DocsSearch.svelte", "frontend/src/lib/docs/markdown.ts", "frontend/src/lib/docs/search.ts"]
@@ -682,8 +687,8 @@
 			]
 		},
 		{
-			"why": "the service worker and the app-update monitor: a first visit must not reload (#908)",
-			"journeys": ["first-visit"],
+			"why": "the service worker and the app-update monitor: a first visit must not reload (#908), and a dropped search ends with the worker in control",
+			"journeys": ["first-visit", "chat-search"],
 			"globs": [
 				"frontend/static/sw.js",
 				"frontend/src/lib/stores/pwa.svelte.ts",

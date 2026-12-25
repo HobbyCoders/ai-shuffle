@@ -322,7 +322,25 @@ curl "http://localhost:8000/api/v1/sessions/search/query?q=authentication" \
 
 ### GET /api/v1/sessions/search/paginated
 
-Search with pagination metadata.
+Search titles and messages a page at a time. Title matches come first, then the sessions updated last. Takes the parameters of `/search/query`, plus:
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `admin_only` | boolean | Only sessions that belong to no API user (ignored for API users) |
+| `offset` | integer | Matches to skip (default: 0) |
+
+**Response:**
+```json
+{
+  "items": [...],
+  "total": 21,
+  "offset": 0,
+  "limit": 20,
+  "has_more": true
+}
+```
+
+Ask for the next page while `has_more` is `true`. The search stops as soon as the page is full, so `total` is the number of all matches only when `has_more` is `false`. Before that it counts the matches up to the end of this page and one more. Closing the connection also stops the search on the server.
 
 ## Session Details
 

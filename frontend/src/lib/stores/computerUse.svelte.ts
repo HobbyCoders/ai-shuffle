@@ -167,7 +167,10 @@ class ComputerUseStore {
 			}
 			this.#wasActive = this.showControls;
 		} catch {
-			if (revision === this.#revision) this.connectionLost = true;
+			if (revision === this.#revision) {
+				this.connectionLost = true;
+				this.escapeAvailable = false;
+			}
 		} finally {
 			this.#inFlight = false;
 		}
@@ -190,10 +193,11 @@ class ComputerUseStore {
 			this.display = null;
 			this.displayLabel = null;
 		} catch {
-			notify('Could not stop computer use. Press Esc on the host computer or use Stop in chat.', {
+			notify('Could not stop computer use. Use Stop in chat.', {
 				severity: 'error', duration_ms: 8000
 			});
 		} finally {
+			this.escapeAvailable = false;
 			this.stopping = false;
 		}
 	}

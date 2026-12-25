@@ -266,7 +266,7 @@ from fluid.tools.builtins.tool_search import (
 )
 from fluid.tools.images import condition_image
 from fluid.tools.mrtr import resolve_input_required
-from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry
+from fluid.tools.registry import StepView, ToolCtx, ToolOutcome, ToolRegistry, current_step_view
 from fluid.tools.view import commit_delivery, settle_pointers, verbatim_tool_results
 
 log = logging.getLogger(__name__)
@@ -1292,6 +1292,17 @@ def _covers(
     return end in ids and frozen[0] in ids and ids.index(frozen[0]) >= ids.index(end)
 
 
+@dataclass
+class _NativeStep(StepView):
+    # One result and the messages it carries, never multiple calls.
+    pending: tuple[ToolResult, list[SteerDelivery]] | None = None
+    last_run: int = -1  # the block of the last call that ran, which gets the screen
+    shot: asyncio.Future[Any] | None = None  # the settled screen being taken
+
+    def holds(self, steer_id: str) -> bool:
+        return self.pending is not None and any(d.id == steer_id for d in self.pending[1])
+
+
 class NativeLoop(BackgroundLifecycleMixin):
     caps = EngineCaps(
         code_mode=True, inproc_tools=True, subagents=True,
@@ -1546,6 +1557,7 @@ class NativeLoop(BackgroundLifecycleMixin):
         # running step waits on, set exactly while ``step_cut`` is live.
         self.step_cut: StepCut | None = None
         self._cut = asyncio.Event()
+        self._step: _NativeStep | None = None  # the batch that is running
         # A user steer was delivered on this batch's results: the calls of the
         # batch that have not started must not run before the model reads it.
         self._batch_steered = False
@@ -2402,6 +2414,9 @@ class NativeLoop(BackgroundLifecycleMixin):
         """
         if self._take_back(steer_id):
             return True
+        if self._step is not None and self._step.holds(steer_id):
+            # Handed over with a result that still waits for the screen.
+            await self._flush_step_result(self._step)
         await self._settlement.join()
         return False
 
@@ -2428,8 +2443,14 @@ class NativeLoop(BackgroundLifecycleMixin):
 
         Atomic against delivery like :meth:`cancel_steer`: the flag is set only
         while the steer waits, and the delivery that takes the steer clears it,
-        so a press that lands as the step ends cuts nothing else.
+        so a press that lands as the step ends cuts nothing else. A result that
+        already took the steer goes out without waiting for the screen.
         """
+        step = self._step
+        if step is not None and step.holds(steer_id):
+            step.capture = None
+            if step.shot is not None:
+                step.shot.cancel()
         if (
             not self.turn_running or self._interrupted.is_set() or self._background_closed
             or not any(
@@ -2450,6 +2471,12 @@ class NativeLoop(BackgroundLifecycleMixin):
 
     def _user_steer_waiting(self) -> bool:
         return any(_is_user_steer(op) for op in self._pending_steers)
+
+    def _steer_holds_batch(self) -> bool:
+        """Whether the user wrote during this batch, so no further call starts."""
+        return not self._interrupted.is_set() and (
+            self._batch_steered or self._user_steer_waiting()
+        )
 
     async def _wait_backoff(self, delay: float) -> None:
         """Sleep ``delay`` seconds; a Stop or a "Send now" ends it early."""
@@ -5448,31 +5475,47 @@ class NativeLoop(BackgroundLifecycleMixin):
                     ))
             else:
                 self._batch_steered = False
-                for tu in result.tool_uses:
-                    if self._hook_stop_reason is not None:
-                        # A hook ended the turn on an earlier call of this
-                        # batch: nothing after it runs, but every published
-                        # ToolUse still gets its result.
-                        blocks.append(await self._skip_tool(
-                            sid, turn_id, tu, HOOK_STOP_SKIP,
-                        ))
-                        continue
-                    if not self._interrupted.is_set() and (
-                        self._batch_steered or self._user_steer_waiting()
-                    ):
-                        # The user wrote while this batch ran (or streamed):
-                        # nothing else starts before the model has read it.
-                        blocks.append(await self._skip_tool(
-                            sid, turn_id, tu, STEER_SKIP_TEXT, is_error=False, steers=True,
-                        ))
-                        continue
-                    if tu.get("arg_error"):
-                        tu["arg_error"] = _explain_truncation(
-                            tu["arg_error"], result.stop_reason
-                        )
-                    blocks.append(
-                        await self._dispatch_tool_interruptible(sid, turn_id, tu)
-                    )
+                view = self._step = _NativeStep(
+                    permitted=self._tool_wired, interrupted=self._interrupted.is_set,
+                )
+                try:
+                    for tu in result.tool_uses:
+                        if self._steer_holds_batch():
+                            # Nothing else will run, so the screen is as the
+                            # last call left it: it goes on that call's result.
+                            await self._show_step(view, blocks)
+                        # A cell's result closes its inner calls in the replay
+                        # log. Never dispatch another tool before publishing it.
+                        await self._flush_step_result(view)
+                        if self._hook_stop_reason is not None:
+                            # A hook ended the turn on an earlier call of this
+                            # batch: nothing after it runs, but every published
+                            # ToolUse still gets its result.
+                            blocks.append(await self._skip_tool(
+                                sid, turn_id, tu, HOOK_STOP_SKIP,
+                            ))
+                            continue
+                        if self._steer_holds_batch():
+                            # The user wrote while this batch ran (or streamed):
+                            # nothing else starts before the model has read it.
+                            blocks.append(await self._skip_tool(
+                                sid, turn_id, tu, STEER_SKIP_TEXT, is_error=False, steers=True,
+                            ))
+                            continue
+                        if tu.get("arg_error"):
+                            tu["arg_error"] = _explain_truncation(
+                                tu["arg_error"], result.stop_reason
+                            )
+                        token = current_step_view.set(view)
+                        try:
+                            blocks.append(await self._dispatch_tool_interruptible(sid, turn_id, tu))
+                        finally:
+                            current_step_view.reset(token)
+                        view.last_run = len(blocks) - 1
+                    await self._show_step(view, blocks)
+                finally:
+                    self._step = None
+                    await self._flush_step_result(view)
             answers = await self.pending_question_answers()
             if answers and blocks and not self._interrupted.is_set():
                 blocks[-1] = replace(
@@ -6995,6 +7038,53 @@ class NativeLoop(BackgroundLifecycleMixin):
 
     # ─── Tool dispatch ───────────────────────────────────────────────────
 
+    async def _flush_step_result(self, view: _NativeStep) -> None:
+        # Taken, and its write tracked, before the first wait: a cancelled
+        # caller can neither lose it nor write it twice (see _emit_result).
+        pending, view.pending = view.pending, None
+        if pending is not None:
+            await self._emit_result(*pending)
+
+    async def _show_step(self, view: _NativeStep, blocks: list[Any]) -> None:
+        """Add the settled screen to the last call that ran, once per step.
+
+        A Stop or a "Send now" does not wait for it: the result goes out as it is.
+        """
+        capture, view.capture = view.capture, None
+        if capture is None or self._interrupted.is_set() or self._hook_stop_reason is not None:
+            return
+        view.shot = shot = asyncio.ensure_future(self._settled_screen(capture))
+        waits = [asyncio.create_task(flag.wait()) for flag in (self._interrupted, self._cut)]
+        try:
+            await asyncio.wait({shot, *waits}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in (shot, *waits):
+                task.cancel()
+            await asyncio.gather(shot, *waits, return_exceptions=True)
+        if shot.cancelled() or self._interrupted.is_set():
+            return
+        text, images = shot.result()
+        # Deliver the same view to the model, live log and replay.
+        block = blocks[view.last_run]
+        blocks[view.last_run] = replace(block, content=[*block.content, Text(text), *images])
+        if view.pending is not None:
+            event, carried = view.pending
+            view.pending = replace(
+                event, output=event.output + "\n" + text,
+                images=event.images + [{"media_type": img.media_type, "data": img.data} for img in images],
+            ), carried
+
+    @staticmethod
+    async def _settled_screen(
+        capture: Callable[[], Awaitable[ToolOutcome]],
+    ) -> tuple[str, list[Image]]:
+        outcome = await capture()
+        images = []
+        for img in outcome.images:
+            media, data = await asyncio.to_thread(condition_image, img.media_type, img.data)
+            images.append(Image(media_type=media, data=data))
+        return outcome.text, images
+
     async def _skip_tool(
         self, sid: str, turn_id: str, tu: dict[str, Any], text: str,
         *, is_error: bool = True, steers: bool = False,
@@ -7003,6 +7093,10 @@ class NativeLoop(BackgroundLifecycleMixin):
         so the transcript keeps its one-result-per-use invariant (a result
         already written, or still being written, is kept instead). With
         ``steers`` it also carries the waiting messages."""
+        view = current_step_view.get()
+        if isinstance(view, _NativeStep):
+            view.capture = None  # this call was cut or stopped: nobody waits for a screen
+            await self._flush_step_result(view)
         await self._settlement.join(tu["tool_use_id"])
         published = self._settlement.published_block(tu["tool_use_id"])
         if published is not None:
@@ -7144,10 +7238,10 @@ class NativeLoop(BackgroundLifecycleMixin):
             # Arguments that never parsed: fail this call, not the turn. The
             # model reissues the call; the transcript keeps its
             # one-result-per-use invariant either way.
-            await self._emit(ToolResult(
+            await self._publish_tool_result(ToolResult(
                 session_id=sid, turn_id=turn_id, tool_use_id=tool_use_id,
                 name=tu["name"], output=arg_error, is_error=True,
-            ))
+            ), [])
             return ToolResultBlock(
                 tool_use_id=tool_use_id, content=[Text(arg_error)], is_error=True,
             )
@@ -7181,8 +7275,7 @@ class NativeLoop(BackgroundLifecycleMixin):
             self._background_dispatches += 1
         content: list[Any] = [Text(outcome.text)]
         # Image payloads (file reads, MCP screenshots) become Image blocks on
-        # the result; the base64 never rides the event bus — ToolResult events
-        # carry only ``outcome.text``. Each is conditioned to the model-facing
+        # the result. Each is conditioned to the model-facing
         # pixel budget first (providers bill by pixels; oversized originals are
         # transport waste that also poisons the chars/4 context estimate).
         for img in outcome.images:
@@ -8002,12 +8095,19 @@ class NativeLoop(BackgroundLifecycleMixin):
             outcome = replace(
                 outcome, text=outcome.text + steers, content_id=None, window_of=None
             )
-        await self._emit_result(ToolResult(
+        await self._publish_tool_result(ToolResult(
             session_id=sid, turn_id=turn_id, tool_use_id=tool_use_id, name=name,
             output=outcome.text, is_error=outcome.is_error, ui=outcome.ui,
             images=[{"media_type": image.media_type, "data": image.data} for image in outcome.images],
         ), delivered)
         return outcome
+
+    async def _publish_tool_result(self, event: ToolResult, carried: list[SteerDelivery]) -> None:
+        view = current_step_view.get()
+        if isinstance(view, _NativeStep) and view.capture:
+            view.pending = event, carried
+        else:
+            await self._emit_result(event, carried)
 
     @staticmethod
     def _merge_usage(

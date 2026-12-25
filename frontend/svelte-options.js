@@ -1,4 +1,5 @@
 import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+import { fileURLToPath } from 'node:url';
 
 /**
  * Svelte compiler options shared by every build of the shared `$lib`: the web
@@ -9,6 +10,13 @@ import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
  */
 export const svelteOptions = {
 	preprocess: vitePreprocess(),
+
+	compilerOptions: {
+		// CSS scope names and <svelte:head> markers hash a component's path from here.
+		// The default, the folder Vite runs in, put the checkout's absolute path into
+		// the phone UI's names.
+		rootDir: fileURLToPath(new URL('..', import.meta.url))
+	},
 
 	// Suppress non-critical a11y warnings that are overly pedantic for this codebase
 	onwarn: (warning, handler) => {
