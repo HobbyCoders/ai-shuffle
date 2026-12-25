@@ -153,18 +153,27 @@
 
 	// --- The bar's rule -------------------------------------------------------------
 	let ruled = $state(false);
-	let scroller: HTMLElement | null = null;
+	/** What scrolls under the bar. A short transcript can scroll a few pixels: not worth a rule. */
+	let scroller = $state.raw<HTMLElement | null>(null);
+	const underBar = () => !!scroller?.offsetParent && scroller.scrollTop > 8;
 	const place = $derived(`${$activeView?.type}:${$activeView?.itemId ?? ''}:${$activeSession.sessionId}`);
 	$effect(() => {
 		void place;
 		// Another place may have no scrolling of its own; the same one may be scrolled already.
-		void tick().then(() => (ruled = !!scroller?.offsetParent && scroller.scrollTop > 2));
+		void tick().then(() => (ruled = underBar()));
+	});
+	// A transcript that is replaced or hidden sends no scroll event: its size says so.
+	$effect(() => {
+		if (!scroller || typeof ResizeObserver === 'undefined') return;
+		const seen = new ResizeObserver(() => (ruled = underBar()));
+		seen.observe(scroller);
+		return () => seen.disconnect();
 	});
 	function onPageScroll(event: Event) {
 		const el = event.target;
 		if (!(el instanceof HTMLElement) || el.clientHeight < 240) return;
 		scroller = el;
-		ruled = el.scrollTop > 2;
+		ruled = underBar();
 	}
 
 	// --- A page's bar steps aside for the keyboard ------------------------------------
