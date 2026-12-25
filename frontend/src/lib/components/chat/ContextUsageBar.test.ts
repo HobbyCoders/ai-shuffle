@@ -38,6 +38,7 @@ const mocks = vi.hoisted(() => {
 		totalCacheCreationTokens: 0,
 		totalCacheReadTokens: 0,
 		liveContextUsage: null as Record<string, unknown> | null,
+		historyPartial: false,
 	};
 	type State = typeof DEFAULT;
 	function store(initial: State) {
@@ -1093,6 +1094,40 @@ describe('ContextUsageBar — live per-call breakdown', () => {
 		await waitFor(() =>
 			expect(container.querySelector('.ctx-pct')?.textContent).toContain('90%')
 		);
+	});
+
+	// A long chat's short first load can land before the opening read, and its
+	// older turns bring the same snapshot again later.
+	it.each(['the snapshot', 'the opening read'])('ends on the measured number in a long chat when %s lands first', async (first) => {
+		let land!: (value: unknown) => void;
+		mocks.getContextUsage.mockReturnValue(new Promise((resolve) => (land = resolve)));
+		mocks.activeSession.set({ ...mocks.DEFAULT, sessionId: 's1', historyPartial: true });
+		const { container } = render(ContextUsageBar);
+		await openPopover(container);
+		const shown = () => container.querySelector('.ctx-pct')?.textContent;
+		const steps = [
+			() => mocks.activeSession.set({ ...mocks.activeSession.current, liveContextUsage: live(20_000) }),
+			() => land({ available: true, source: 'live', usage: live(24_000) }),
+		];
+		for (const step of first === 'the snapshot' ? steps : steps.reverse()) { step(); await new Promise((r) => setTimeout(r, 5)); }
+		expect(shown()).toBe('(10%)');
+		mocks.activeSession.set({ ...mocks.activeSession.current, historyPartial: false, liveContextUsage: live(20_000) });
+		await tick();
+		expect(shown()).toBe('(10%)');
+	});
+
+	it('keeps the turn-end reading when the older turns bring the last snapshot again', async () => {
+		mocks.activeSession.set({ ...mocks.DEFAULT, sessionId: 's1', isStreaming: true, historyPartial: true, liveContextUsage: live(20_000) });
+		const { container } = render(ContextUsageBar);
+		await openPopover(container);
+		const shown = () => container.querySelector('.ctx-pct')?.textContent;
+		await waitFor(() => expect(shown()).toBe('(10%)'));
+		mocks.getContextUsage.mockResolvedValue({ available: true, source: 'live', usage: live(24_000) });
+		mocks.activeSession.set({ ...mocks.activeSession.current, isStreaming: false });
+		await waitFor(() => expect(shown()).toBe('(12%)'));
+		mocks.activeSession.set({ ...mocks.activeSession.current, historyPartial: false, liveContextUsage: live(20_000) });
+		await tick();
+		expect(shown()).toBe('(12%)');
 	});
 });
 

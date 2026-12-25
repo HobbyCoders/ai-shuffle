@@ -7,7 +7,7 @@
 // `--mobile-shell` opens the phone variants in the separately built production
 // /mobile/ shell (npm run build, app.preview stamp, devloop up --no-vite).
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, seededChatId, waitChat } from './lib/app.mjs';
+import { composer, expect, gotoApp, scriptTag, seededChatId, SLOW_REPLY, typeAndSend, uniq, waitChat } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const LOG = '[role="log"][aria-label="Conversation messages"]';
@@ -243,11 +243,12 @@ const cases = [
 			});
 		},
 		async act({ page, mark, state }) {
-			const prompt = page.locator('[data-user-turn-id]').filter({ hasText: /^\s*continue/ }).last();
-			await prompt.waitFor();
+			const prompts = page.locator('[data-user-turn-id]');
+			await prompts.filter({ hasText: /^\s*continue/ }).last().waitFor();
+			const at = (await prompts.allInnerTexts()).findLastIndex((text) => /^\s*continue/.test(text));
 			const shown = await messages(page);
 			await mark('rewind to the last "continue"');
-			const trigger = page.getByTitle('Rewind to before this message', { exact: true }).last();
+			const trigger = page.getByTitle('Rewind to before this message', { exact: true }).nth(at);
 			await trigger.focus();
 			await trigger.press('Enter');
 			await page.locator('[data-rewind-confirm]').click();
@@ -257,6 +258,43 @@ const cases = [
 			expect(uuid || text.trim() === 'continue', 'with its text as the second check');
 			expect((await messages(page)) === shown, 'no older turns were needed for it');
 			await page.getByRole('dialog').getByText('Cancel', { exact: true }).click();
+		}
+	},
+	{
+		// Last: it adds a turn to the chat. The view is full of older rows here,
+		// but fewer are mounted than would fit, and the next words of the reply
+		// must not mount more of them above the prompt.
+		name: 'older-turns-during-a-short-reply',
+		throttles: ['fast'],
+		async setup(ctx) {
+			await openLongChat(ctx);
+			const word = `short-${uniq()}`;
+			await typeAndSend(ctx.page, `${word} ${scriptTag(ctx.variant, 'slow')}`);
+			await ctx.page.getByText(SLOW_REPLY.start).last().waitFor();
+			ctx.state.word = word;
+		},
+		async act({ page, mark, state }) {
+			await followFirstVisibleRow(page);
+			const followed = await page.locator(`${LOG} [data-transcript-key="${await page.evaluate(() => CSS.escape(window.__followed.key))}"]`).innerText();
+			expect(followed.includes(state.word), `the new prompt is at the top (${followed.slice(0, 60)})`);
+			const room = () => page.evaluate((selector) => {
+				const log = document.querySelector(selector);
+				return { height: log.clientHeight, below: log.scrollHeight - log.scrollTop - log.clientHeight };
+			}, LOG);
+			const before = await room();
+			await mark('recall an earlier prompt, which brings the older turns');
+			await composer(page).press('ArrowUp');
+			await allLoaded(page);
+			await page.getByText(SLOW_REPLY.end).last().waitFor();
+			await waitChat(page, { streaming: 'false' });
+			await page.waitForTimeout(500);
+			const { frames } = await page.evaluate(() => { window.__followed.running = false; return window.__followed; });
+			const tops = frames.map((frame) => frame.top);
+			expect(tops.every((top) => top !== null && Math.abs(top - tops[0]) <= 2), `the prompt stays where it was (${[...new Set(tops)].slice(0, 8)})`);
+			// A recalled prompt of two lines makes the composer that much taller.
+			const after = await room(), taller = before.height - after.height;
+			expect(after.below - taller <= 2, `the view ends at the bottom (${after.below}px below, composer ${taller}px taller)`);
+			await expectNoRowTwice(page);
 		}
 	}
 ];

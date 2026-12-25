@@ -1154,6 +1154,7 @@
 			windowSessionKey = sessionKey;
 			transcriptWindow.onStreamingChange(streaming);
 			let next = transcriptWindow.setItemCount(count, {
+				newSession: isNewSession,
 				followTail: isNewSession || shouldAutoScroll,
 				hidden: typeof document !== 'undefined' && document.hidden
 			});

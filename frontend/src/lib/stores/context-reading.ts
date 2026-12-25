@@ -45,9 +45,11 @@ export function joinContextReading(): { hadPeer: boolean; leave: () => void } {
  * True the first time any mounted copy sees this pushed snapshot. The last
  * snapshot of a turn stays on the session after the turn-end read replaced
  * it, so a copy mounted later must not put it back over that newer reading.
+ * Nor may the same snapshot read again: loading a long chat's older turns
+ * rebuilds it as a new object.
  */
 export function claimSnapshot(snapshot: object): boolean {
-	if (snapshot === claimedSnapshot) return false;
+	if (snapshot === claimedSnapshot || (claimedSnapshot && JSON.stringify(snapshot) === JSON.stringify(claimedSnapshot))) return false;
 	claimedSnapshot = snapshot;
 	return true;
 }
