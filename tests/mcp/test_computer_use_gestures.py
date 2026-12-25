@@ -1,12 +1,13 @@
 """Regression timelines for desktop gestures and guardrails; no real desktop I/O."""
 
+import json
 from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
 from app.mcp import computer_use_sdk as sdk
-from app.mcp.computer_use import abort, safety, uia, windows
+from app.mcp.computer_use import abort, safety, scaling, uia, windows
 from tests.mcp import test_computer_use_tools as _base
 
 desktop = _base.desktop
@@ -127,6 +128,7 @@ async def test_long_single_line_never_overwrites_clipboard(gesture, monkeypatch,
     await t["request_access"]({"apps": [], "reason": "test", "clipboardWrite": True})
     text = "x" * 45
     sent = []
+    monkeypatch.setattr(sdk.sys, "platform", "win32")
     monkeypatch.setattr(windows, "unicode_available", lambda: True)
     monkeypatch.setattr(windows, "send_text", lambda chunk: sent.append(chunk) or 2 * len(chunk))
     result = payload(await t["type"]({"text": text, "paced": paced}))
@@ -134,6 +136,25 @@ async def test_long_single_line_never_overwrites_clipboard(gesture, monkeypatch,
     assert sent == ([] if paced else [text])
     assert gesture.keyboard.type.call_count == (len(text) if paced else 0)
     gesture.write.assert_not_called()
+
+
+@pytest.mark.parametrize("platform, modifier", [("linux", "ctrl"), ("darwin", "cmd")])
+@pytest.mark.parametrize("landed", [True, False])
+async def test_paste_without_duplicate_fallback(gesture, monkeypatch, platform, modifier, landed):
+    t = gesture.tools
+    await t["request_access"]({"apps": [], "reason": "test", "clipboardWrite": True})
+    monkeypatch.setattr(sdk.sys, "platform", platform)
+    # Without Windows UIA the automatic view is the only feedback on a paste.
+    monkeypatch.setattr(scaling, "settle", lambda *args, **kwargs: (landed, landed))
+    text = "x" * 45
+    result = await t["type"]({"text": text})
+    assert payload(result)["method"] == "clipboard"
+    view = json.loads(result["content"][1]["text"])
+    assert view["changed"] is view["settled"] is landed
+    gesture.write.assert_called_once_with(text)
+    assert [e for e in gesture.events if e[0].startswith("key_")] == [
+        ("key_down", modifier), ("key_down", "v"), ("key_up", "v"), ("key_up", modifier)]
+    gesture.keyboard.type.assert_not_called()
 
 
 async def test_window_screenshot_reports_z_order_occlusion(gesture):
