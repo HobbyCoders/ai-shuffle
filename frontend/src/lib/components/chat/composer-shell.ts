@@ -87,6 +87,18 @@ export interface ComposerTasksState {
 	label: string;
 }
 
+/** What Setup in the phone composer's control row says about the chat's run. */
+export interface ComposerSetupState {
+	/** The model that runs, as the desktop control names it. */
+	model: string;
+	/** The permission mode in words, or empty while the chat's own setting loads. */
+	access: string;
+	/** Every tool runs unasked: Setup carries the crossed shield. */
+	bypass: boolean;
+	/** The agent decides alone in this chat: Setup carries the moon. */
+	away: boolean;
+}
+
 /** Props `ControlsDock` hands the mobile controls sheet. */
 export interface ComposerSheetProps {
 	open: boolean;
@@ -205,13 +217,6 @@ export interface PromptDockProps {
 	onQuestion: (detail: QuestionResponse) => void;
 }
 
-// ─── New chat ───────────────────────────────────────────────────────────────
-
-export interface NewChatStartProps {
-	/** A project was picked: its chip is gone, so focus needs a new home. */
-	onProjectPicked: () => void;
-}
-
 // ─── Registry ───────────────────────────────────────────────────────────────
 
 export interface ComposerShellHooks {
@@ -233,11 +238,6 @@ export interface ComposerShellHooks {
 	 * `null` (desktop) keeps those.
 	 */
 	PromptDock: Component<PromptDockProps> | null;
-	/**
-	 * What the new-chat screen offers above its question: recent projects and
-	 * chats. `null` (desktop) leaves the question alone.
-	 */
-	NewChatStart: Component<NewChatStartProps> | null;
 }
 
 const DESKTOP_HOOKS: ComposerShellHooks = {
@@ -245,8 +245,7 @@ const DESKTOP_HOOKS: ComposerShellHooks = {
 	reconcileExpanded: (currentExpanded) => currentExpanded,
 	shouldBlockToolbarPointer: () => false,
 	ControlsSheet: null,
-	PromptDock: null,
-	NewChatStart: null
+	PromptDock: null
 };
 
 let hooks: ComposerShellHooks = DESKTOP_HOOKS;

@@ -17,24 +17,6 @@
    * hand from here on.
    */
 
-/* ── frontend/src/lib/components/CommandAutocomplete.svelte ────────────────── */
-
-/* Mobile shell: break out of textarea-wrapper to span full chat island width */
-html:root[data-platform='mobile'] .command-autocomplete-panel {
-	left: -15px; /* -(island .input-area padding 14px + island border 1px) */
-	right: auto;
-	width: calc(100vw - 1.5rem); /* viewport minus chat-input-wrapper horizontal padding */
-}
-
-/* ── frontend/src/lib/components/FileAutocomplete.svelte ───────────────────── */
-
-/* Mobile shell: break out of textarea-wrapper to span full chat island width */
-html:root[data-platform='mobile'] .file-autocomplete-panel {
-	left: -15px; /* -(island .input-area padding 14px + island border 1px) */
-	right: auto;
-	width: calc(100vw - 1.5rem); /* viewport minus chat-input-wrapper horizontal padding */
-}
-
 /* ── frontend/src/lib/components/NotificationCenter.svelte ─────────────────── */
 
 /* A full tap target; the history itself opens in a PhoneSheet. */
@@ -129,42 +111,6 @@ html:root[data-platform='mobile'] .branch-dropdown {
 	right: 12px;
 	min-width: 0;
 	max-width: none;
-}
-
-/* ── frontend/src/lib/components/chat/ChatInput.svelte ─────────────────────── */
-
-/* The composer's phone layout is shared with a phone-width web window:
-   frontend/src/lib/components/chat/phone/phone-composer.css. What stays here is
-   the phone app's own behaviour: an idle chat shrinks to its input line. */
-html:root[data-platform='mobile'] .mobile-collapsed .chat-island {
-	min-height: 50px;
-	border-radius: 14px;
-}
-
-/* Collapsed: the controls row goes away entirely. The send / stop
-   cluster lives in the input area, so the primary action stays on the
-   single remaining line. */
-html:root[data-platform='mobile'] .mobile-collapsed .controls-dock {
-	display: none;
-	pointer-events: none;
-}
-
-html:root[data-platform='mobile'] .mobile-collapsed .mobile-composer-controls {
-	display: none;
-}
-
-/* Expanding on pointerdown reflows this row under the still-down finger.
-   Keep it un-hittable until that pointer's click has been delivered. */
-html:root[data-platform='mobile'] .mobile-toolbar-blocked .controls-dock {
-	pointer-events: none;
-}
-
-html:root[data-platform='mobile'] .mobile-collapsed .input-area {
-	border-radius: 14px;
-	min-width: 0;
-	min-height: 52px;
-	align-items: center;
-	padding: 6px;
 }
 
 /* ── frontend/src/lib/components/chat/ControlsDock.svelte ──────────────────── */
@@ -287,25 +233,6 @@ html:root[data-platform='mobile'] .turn-nav:not(.is-scrolling, .is-scrubbing, .i
 /* Everything it draws fits the 16px margin, clear of the text. */
 html:root[data-platform='mobile'] .turn-nav .tick .bar { transform: none; }
 html:root[data-platform='mobile'] .turn-nav .tick [data-needs-you] { position: absolute; left: 3px; margin: 0; }
-
-/* ── frontend/src/lib/components/chat/StopButton.svelte, VoiceCallButton.svelte ─ */
-
-/* While a reply runs and nothing is typed, Stop is the composer's one filled
-   button and the call steps back to a plain icon in its own seat. With a
-   draft, Send is the action again. */
-html:root[data-platform='mobile'] .phone-composer .send-cluster.stop-leads .stop-btn {
-	background: var(--action);
-	color: var(--action-foreground);
-}
-html:root[data-platform='mobile'] .phone-composer .send-cluster.stop-leads .call-circle {
-	background: transparent;
-	color: var(--muted-foreground);
-}
-html:root[data-platform='mobile'] .phone-composer .send-cluster.stop-leads :is(.stop-btn, .call-circle):active { opacity: 0.7; }
-/* A small phone with Stop beside the mic and call buttons: room for the whole placeholder. */
-@media (max-width: 340px) {
-	html:root[data-platform='mobile'] .phone-composer .textarea-wrapper { padding-inline: 2px 0; }
-}
 
 /* ── frontend/src/lib/components/chat/ProfileSelector.svelte ───────────────── */
 
@@ -747,64 +674,10 @@ html:root[data-platform='mobile'] .banner-close {
 html:root[data-platform='mobile'] .banner:not(:has(.banner-action.secondary)) .banner-body { flex-basis: 96px; }
 html:root[data-platform='mobile'] .banner:not(:has(.banner-action.secondary, .banner-title)) { align-items: center; }
 
-/* ── The new-session screen: a question over the composer ─────────── */
-
-/* frontend/src/lib/components/layout/NewSessionHero.svelte — the hero is
-   centred in the room above the pinned composer; the sentence may take two
-   balanced lines. */
-html:root[data-platform='mobile'] .ns-hero { padding: 0 12px 20px; }
-
-/* mobile/src/shell/NewChatStart.svelte — fills the hero's spare height and asks
-   for none (basis 0), so it never moves the question or the composer. ROW, LABEL
-   and GAP in the component are the heights below. */
-html:root[data-platform='mobile'] .empty-hero-content:has(> .new-chat-start) { flex: 1 0 auto; }
-html:root[data-platform='mobile'] .new-chat-start { position: relative; display: flex; flex: 1 1 0px; flex-direction: column; justify-content: flex-end; gap: 16px; width: 100%; min-height: 0; margin-bottom: 24px; overflow: hidden; }
-html:root[data-platform='mobile'] .ns-title:focus:not(:focus-visible) { outline: none; }
-html:root[data-platform='mobile'] .new-chat-start section { width: 100%; animation: phone-fade-in 200ms ease-out; }
 @keyframes phone-fade-in { from { opacity: 0; } }
-html:root[data-platform='mobile'] .new-chat-start .no-room { position: absolute; visibility: hidden; }
-html:root[data-platform='mobile'] .new-chat-start h2 { height: 28px; margin: 0; font-size: 13px; font-weight: 500; line-height: 20px; color: var(--muted-foreground); }
-html:root[data-platform='mobile'] .start-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-html:root[data-platform='mobile'] .start-chip {
-	display: inline-flex;
-	align-items: center;
-	gap: 8px;
-	max-width: 100%;
-	height: 44px;
-	padding: 0 14px;
-	border: 1px solid var(--border);
-	border-radius: calc(var(--radius) * 1.15);
-	background: var(--card);
-	color: var(--foreground);
-	font: inherit;
-	font-size: 15px;
-	-webkit-tap-highlight-color: transparent;
-}
-html:root[data-platform='mobile'] .start-chip > svg { flex: none; color: var(--muted-foreground); }
-html:root[data-platform='mobile'] .start-chip > span, html:root[data-platform='mobile'] .start-title, html:root[data-platform='mobile'] .search-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-html:root[data-platform='mobile'] .start-list { overflow: hidden; border: 1px solid var(--border); border-radius: calc(var(--radius) * 1.15); background: var(--card); }
-html:root[data-platform='mobile'] .start-chat + .start-chat { border-top: 1px solid var(--border); }
-html:root[data-platform='mobile'] .start-chat {
-	display: flex;
-	flex-direction: column;
-	justify-content: center;
-	width: 100%;
-	height: 56px;
-	padding: 0 14px;
-	border: 0;
-	background: transparent;
-	color: var(--foreground);
-	font: inherit;
-	font-size: 15px;
-	line-height: 22px;
-	text-align: left;
-	-webkit-tap-highlight-color: transparent;
-}
-html:root[data-platform='mobile'] .start-chat small { font-size: 13px; line-height: 18px; color: var(--muted-foreground); }
-html:root[data-platform='mobile'] :is(.start-chip, .start-chat):active { background: var(--muted); }
-html:root[data-platform='mobile'] :is(.start-chip, .start-chat):focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+html:root[data-platform='mobile'] .search-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* A chat row's second line, here and in search. The amber is mixed toward the
+/* A chat row's second line in search. The amber is mixed toward the
    text colour, so the words stay readable on a light page. */
 html:root[data-platform='mobile'] .chat-place { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 html:root[data-platform='mobile'] .chat-waits { font-weight: 500; color: color-mix(in oklab, var(--warning) 65%, var(--foreground)); }
@@ -829,10 +702,6 @@ html:root[data-platform='mobile'] .chat-waits.failed::before {
 	rotate: none;
 	clip-path: polygon(20% 0, 50% 30%, 80% 0, 100% 20%, 70% 50%, 100% 80%, 80% 100%, 50% 70%, 20% 100%, 0 80%, 30% 50%, 0 20%);
 }
-@media (prefers-reduced-motion: reduce) {
-	html:root[data-platform='mobile'] .new-chat-start section { animation: none; }
-}
-
 /* ── frontend/src/lib/components/SpotlightSearch.svelte ────────────────────── */
 
 /* The phone's search is a screen, as tall as what the keyboard leaves. Its rows

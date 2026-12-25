@@ -1,17 +1,17 @@
 <script lang="ts">
 	/**
-	 * What waits on the owner in the open chat, docked above the composer
-	 * (issue #1816): permission prompts, Vault requests and the
-	 * agent's questions. It replaces the permission modal and the question
-	 * tray on the phone and never renders inside a composer sheet.
+	 * What waits on the owner in the open chat (issue #1816): permission
+	 * prompts, Vault requests and the agent's questions. The composer's card
+	 * grows upwards to hold it and shrinks back once it is answered. It replaces
+	 * the permission modal and the question tray on the phone and never renders
+	 * inside a composer sheet.
 	 *
-	 * Permission and one-shot access approvals are answered by sliding the
-	 * knob right (approve) or left (deny), or by tapping Deny / Approve, with
-	 * a choice of how long the answer lasts above them (Once, This chat,
-	 * Always) when the server offers one. A Vault request that needs private
-	 * inputs opens the Vault panel (a bottom sheet) through Review. A question shows
-	 * its options as large buttons plus "Type an answer" and "Skip this
-	 * question"; a multi-part, multi-select or model-picker question falls back
+	 * Permission and one-shot access approvals are answered by sliding the knob
+	 * to the end (approve) or tapping Deny. How long the answer lasts is one word
+	 * ("Once") that opens the choices the server offers. A Vault request that
+	 * needs private inputs opens the Vault panel (a bottom sheet) through Review.
+	 * A question shows its answers as plain rows plus "Type an answer" and
+	 * "Skip"; a multi-part, multi-select or model-picker question falls back
 	 * to the shared question form. Several waiting items show "1 of N", which
 	 * cycles.
 	 *
@@ -19,10 +19,10 @@
 	 * full in a sheet, and closing that returns to the same request and scope.
 	 * On a phone on its side what is asked and the answer sit side by side.
 	 */
-	import { untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { get } from 'svelte/store';
 	import { SvelteSet } from 'svelte/reactivity';
-	import { ChevronDown, ChevronRight, KeyRound, ShieldAlert, MessageCircleQuestionMark, Pencil, SendHorizontal, SkipForward, Terminal, Check, X } from 'lucide-svelte';
+	import { ArrowUp, Check, ChevronDown, ChevronRight, X } from 'lucide-svelte';
 	import UserQuestion from '$lib/components/UserQuestion.svelte';
 	import type { QuestionDraft, QuestionResponse, UserQuestionData } from '$lib/components/UserQuestion.svelte';
 	import type { PermissionRequestData } from '$lib/components/PermissionRequest.svelte';
@@ -31,7 +31,9 @@
 	import { notify } from '$lib/stores/notifications';
 	import { sentQuestions } from '$lib/stores/session/sent-questions';
 	import type { PromptDockProps } from '$lib/components/chat/composer-shell';
+	import { cardPrompt } from '$lib/components/chat/phone/card-motion';
 	import PhoneSheet from '$lib/components/ui/PhoneSheet.svelte';
+	import StateLine from '$lib/components/ui/StateLine.svelte';
 	import SlideToAnswer from './SlideToAnswer.svelte';
 	import { guardrailView } from '$lib/utils/guardrail';
 	import {
@@ -86,6 +88,11 @@
 	let answered = $state(false);
 	/** How long a permission answer lasts (permission-scope.ts). */
 	let scope = $state<RememberScope>('none');
+	/** The choices are open; closed, one word says the current one. */
+	let scopeOpen = $state(false);
+	let scopeWord = $state<HTMLButtonElement | null>(null);
+	/** How far the knob is slid, 0 to 1: the line's gap closes with it. */
+	let travelled = $state(0);
 	let typing = $state(false);
 	let typed = $state('');
 	let flash = $state<{ ok: boolean; text: string } | null>(null);
@@ -148,6 +155,8 @@
 			armed = false;
 			answered = false;
 			scope = 'none';
+			scopeOpen = false;
+			travelled = 0;
 			noteOpen = false;
 			codeSheet = false;
 			const draft = id ? drafts.get(id) : undefined;
@@ -207,6 +216,16 @@
 			},
 			destroy: () => observer?.disconnect()
 		};
+	}
+
+	function openScope() {
+		scopeOpen = true;
+		void tick().then(() => document.querySelector<HTMLElement>('.prompt .scope-chip[aria-checked="true"]')?.focus({ preventScroll: true }));
+	}
+	function pickScope(option: RememberScope) {
+		scope = option;
+		scopeOpen = false;
+		void tick().then(() => scopeWord?.focus({ preventScroll: true }));
 	}
 
 	function relayedFrom(request: PermissionRequestData): string | null {
@@ -302,23 +321,38 @@
 		if (currentId) keep(currentId, { typing: true });
 		queueMicrotask(() => typeRef?.focus());
 	}
+	/** Left without a word typed: the answers come back. */
+	function leaveTyping(request: UserQuestionData) {
+		if (typed.trim() || answered || !request.questions[0]?.options?.length) return;
+		typing = false;
+		if (currentId) keep(currentId, { typing: false });
+	}
 </script>
 
 {#snippet codeBox(plain: ApprovalSummary)}
-	<div class="cmd-box" class:clipped={codeClipped}>
+	<div class="cmd-box">
 		<pre class="cmd" aria-label={plain.bodyLabel} use:clips={{ text: plain.body ?? '', report: (clipped) => (codeClipped = clipped) }}>{#if plain.bodyLabel === 'Command'}<span class="p">$ </span>{/if}{plain.body}</pre>
 		{#if codeClipped}
-			<button type="button" class="cmd-all" aria-haspopup="dialog" onclick={() => (codeSheet = true)}>{showAllLabel(plain)}<ChevronRight size={15} aria-hidden="true" /></button>
+			<button type="button" class="word cmd-all" aria-haspopup="dialog" onclick={() => (codeSheet = true)}>{showAllLabel(plain)}</button>
 		{/if}
 	</div>
 {/snippet}
 
+{#snippet counter()}
+	{#if queue.length > 1}
+		<button type="button" class="count" onclick={next} aria-label={`${position} of ${queue.length}. Show the next request`}>{position} of {queue.length}<ChevronRight size={16} aria-hidden="true" /></button>
+	{/if}
+{/snippet}
+
 {#if current}
 	<div class="prompt-dock" data-no-drawer-swipe>
-		<section class="prompt" aria-label="Waiting on you" aria-live="polite">
+		<!-- Open while it waits; the slide to approve closes the gap by hand. -->
+		<span class="prompt-line"><StateLine state="needs" width="100%" gap={flash ? 0 : 2 * (1 - travelled)} /></span>
+		<!-- The composer's card is the surface: it grows to hold this (card-motion.ts). -->
+		<section class="prompt" aria-label="Waiting on you" aria-live="polite" use:cardPrompt>
 			{#if flash}
-				<div class="p-result" class:ok={flash.ok} class:no={!flash.ok} role="status">
-					{#if flash.ok}<Check size={18} aria-hidden="true" />{:else}<X size={18} aria-hidden="true" />{/if}{flash.text}
+				<div class="p-result" role="status">
+					{#if flash.ok}<Check size={20} aria-hidden="true" />{:else}<X size={20} aria-hidden="true" />{/if}{flash.text}
 				</div>
 			{:else if current.kind === 'permission'}
 				{@const request = current.request}
@@ -328,13 +362,10 @@
 					     this turn, or Stop (docs/internal/guardrail-contract.md). -->
 					{#if request.answer_error && !answered}<p class="p-error" role="alert">{request.answer_error}</p>{/if}
 					<div class="p-head" data-testid="guardrail-card">
-						<ShieldAlert size={17} class="t-ico keyc" aria-hidden="true" />
-						<strong class="g-title">{guardrail.heading}</strong>
-						{#if queue.length > 1}
-							<button type="button" class="count" onclick={next} aria-label={`${position} of ${queue.length}. Show the next request`}>{position} of {queue.length}<ChevronRight size={14} aria-hidden="true" /></button>
-						{/if}
+						<strong class="p-title">{guardrail.heading}</strong>
+						{@render counter()}
 					</div>
-					{#if guardrail.category}<p class="g-cat">Flagged as {guardrail.category}</p>{/if}
+					{#if guardrail.category}<p class="p-note">Flagged as {guardrail.category}</p>{/if}
 					{#if guardrail.explanation}<p class="g-why">{guardrail.explanation}</p>{/if}
 					<p class="g-models">
 						<span class="g-req">{guardrail.requestedLabel || 'Current model'}</span>
@@ -345,33 +376,36 @@
 					</p>
 					<p class="p-note">{guardrail.hint}{#if guardrail.partialDiscarded} The partial reply was discarded.{/if}</p>
 					<!-- One slider per request: a slide begun on one never answers the next. -->
-					{#key currentId}
-						<SlideToAnswer approveLabel={guardrail.continueLabel} denyLabel="Stop" disabled={answered} {armed}
-							onApprove={() => answerPermission(request, 'allow')}
-							onDeny={() => answerPermission(request, 'deny')} />
-					{/key}
+					<div class="p-slide">
+						{#key currentId}
+							<SlideToAnswer bind:travelled approveLabel={guardrail.continueLabel} denyLabel="Stop" disabled={answered} {armed}
+								onApprove={() => answerPermission(request, 'allow')}
+								onDeny={() => answerPermission(request, 'deny')} />
+						{/key}
+					</div>
 				{:else}
 				<!-- What will happen in one plain line, the exact input under it
 				     (permission-summary.ts, shared with the desktop prompt). -->
 				{@const plain = approvalSummary(request)}
+				{@const verbatim = plain.body !== null && plain.bodyLabel === 'Command' && plain.headline.endsWith(`: ${plain.body}`)}
+				{@const headline = verbatim ? plain.headline.slice(0, -`: ${plain.body}`.length) : plain.headline}
 				{@const labels = decisionLabels(rememberFor(scope, request))}
 				<div class="p-what">
 				{#if request.answer_error && !answered}<p class="p-error" role="alert">{request.answer_error}</p>{/if}
 				<div class="p-head">
-					<Terminal size={17} class="t-ico" aria-hidden="true" />
-					<strong class="p-headline">{plain.headline}</strong>
-					{#if queue.length > 1}
-						<button type="button" class="count" onclick={next} aria-label={`${position} of ${queue.length}. Show the next request`}>{position} of {queue.length}<ChevronRight size={14} aria-hidden="true" /></button>
-					{/if}
+					<strong class="p-title p-headline" class:long={headline.length > 80}>{headline}</strong>
+					{@render counter()}
 				</div>
-				<p class="p-tool" title={plain.toolId}>{plain.toolLabel}{#if plain.context}{` · ${plain.context}`}{/if}</p>
+				{#if plain.context || !headline.toLowerCase().includes(plain.toolLabel.toLowerCase())}
+					<p class="p-tool" title={plain.toolId}>{plain.toolLabel}{#if plain.context}{` · ${plain.context}`}{/if}</p>
+				{/if}
 				{#if plain.caution}<p class="p-caution">{plain.caution} Read it before approving.</p>{/if}
 				{#if !plain.usesDescription && request.description?.trim()}
 					<!-- The request's own explanation (computer control: which apps and why). -->
 					<p class="p-note p-desc">{revealHidden(request.description.trim())}</p>
 				{/if}
 				{#if plain.body !== null}
-					{#if plain.bodyOpen}
+					{#if plain.bodyOpen || verbatim}
 						{@render codeBox(plain)}
 					{:else}
 						<details class="p-fold">
@@ -384,7 +418,7 @@
 					<div class="p-fine" class:open={noteOpen}>
 						<p class="p-note" use:clips={{ text: plain.note, report: (clipped) => { if (!noteOpen) noteClipped = clipped; } }}>{plain.note}</p>
 						{#if noteClipped || noteOpen}
-							<button type="button" class="p-more" aria-expanded={noteOpen} aria-label={noteOpen ? 'Less about this request' : 'More about this request'} onclick={() => (noteOpen = !noteOpen)}>{noteOpen ? 'Less' : 'More'}</button>
+							<button type="button" class="word p-more" aria-expanded={noteOpen} aria-label={noteOpen ? 'Less about this request' : 'More about this request'} onclick={() => (noteOpen = !noteOpen)}>{noteOpen ? 'Less' : 'More'}</button>
 						{/if}
 					</div>
 				{/if}
@@ -398,23 +432,29 @@
 					<p class="p-note">From {relayedFrom(request)}. Answer each time.</p>
 				{:else if availableScopes(request).length > 1}
 					{@const kept = rememberFor(scope, request)}
-					<div class="scope-row" role="radiogroup" aria-label="Remember this answer" data-scope={kept}>
-						{#each availableScopes(request) as option (option)}
-							<button
-								type="button"
-								role="radio"
-								class="scope-chip"
-								data-option={option}
-								aria-checked={kept === option}
-								aria-label={scopeLabel(option)}
-								onclick={() => (scope = option)}
-							>{scopeLabel(option, true)}</button>
-						{/each}
-					</div>
+					<!-- One quiet word until it is asked for; a pick puts the choices away. -->
+					{#if scopeOpen}
+						<div class="scope-row" role="radiogroup" aria-label="Remember this answer" data-scope={kept}>
+							{#each availableScopes(request) as option (option)}
+								<button
+									type="button"
+									role="radio"
+									class="word scope-chip"
+									data-option={option}
+									aria-checked={kept === option}
+									aria-label={scopeLabel(option)}
+									onclick={() => pickScope(option)}
+								>{scopeLabel(option, true)}</button>
+							{/each}
+						</div>
+					{:else}
+						<button type="button" class="word scope-word" bind:this={scopeWord} aria-expanded="false" data-scope={kept}
+							aria-label={`Remember this answer: ${scopeLabel(kept)}`} onclick={openScope}>{scopeLabel(kept, true)}<ChevronDown size={16} aria-hidden="true" /></button>
+					{/if}
 					{#if kept !== 'none'}<p class="scope-hint" class:warn={kept === 'profile'}>{scopeHint(kept, request.tool_name)}</p>{/if}
 				{/if}
 				{#key currentId}
-					<SlideToAnswer approveLabel={labels.allow} denyLabel={labels.deny} disabled={answered} {armed}
+					<SlideToAnswer bind:travelled approveLabel={labels.allow} denyLabel={labels.deny} disabled={answered} {armed}
 						onApprove={() => answerPermission(request, 'allow')}
 						onDeny={() => answerPermission(request, 'deny')} />
 				{/key}
@@ -423,22 +463,21 @@
 			{:else if current.kind === 'access'}
 				{@const item = current.item}
 				<div class="p-head">
-					<KeyRound size={17} class="t-ico keyc" aria-hidden="true" />
-					<strong>{item.kind === 'action' ? 'Approval' : 'Vault request'}</strong>
-					<span class="what">{KIND_LABEL[item.kind]}</span>
-					{#if queue.length > 1}
-						<button type="button" class="count" onclick={next} aria-label={`${position} of ${queue.length}. Show the next request`}>{position} of {queue.length}<ChevronRight size={14} aria-hidden="true" /></button>
-					{/if}
+					<strong class="p-title">{item.kind === 'action' ? 'Approval' : 'Vault request'}</strong>
+					{@render counter()}
 				</div>
+				<p class="p-tool">{KIND_LABEL[item.kind]}</p>
 				<!-- A subagent's item, shown in its main chat: say who asks. -->
 				{#if item.subagent}<p class="p-from">Asked by subagent <strong>{item.subagent}</strong></p>{/if}
 				<p class="p-body">{item.detail}</p>
 				{#if item.kind === 'action' && summary?.decide}
-					{#key currentId}
-						<SlideToAnswer approveLabel="Allow" disabled={answered} {armed}
-							onApprove={() => answerAccess(item, true)}
-							onDeny={() => answerAccess(item, false)} />
-					{/key}
+					<div class="p-slide">
+						{#key currentId}
+							<SlideToAnswer bind:travelled approveLabel="Allow" disabled={answered} {armed}
+								onApprove={() => answerAccess(item, true)}
+								onDeny={() => answerAccess(item, false)} />
+						{/key}
+					</div>
 				{:else}
 					<button type="button" class="review-btn" onclick={() => summary?.open()}>Review</button>
 				{/if}
@@ -446,33 +485,27 @@
 				{@const request = current.request}
 				{@const question = request.questions[0]}
 				{@const bodyId = `q-body-${request.request_id}`}
+				{@const plainQuestion = simple(request) && !!question}
 				<div class="p-head">
-					<MessageCircleQuestionMark size={17} class="t-ico q" aria-hidden="true" />
-					<strong>Question</strong>
-					{#if isFolded && question && connected}
-						<!-- Folded: one line of the question, so it is clear what waits.
-						     Offline, the status wins: a folded card must still say it
-						     can't be answered until the connection is back. -->
-						<span class="q-peek">{question.question || question.header}</span>
-					{:else}
-						<span class="what">{!connected ? 'Reconnect to answer' : request.nonblocking && working ? 'Still working' : 'Waiting for you'}</span>
-					{/if}
-					{#if queue.length > 1}
-						<button type="button" class="count" onclick={next} aria-label={`${position} of ${queue.length}. Show the next request`}>{position} of {queue.length}<ChevronRight size={14} aria-hidden="true" /></button>
-					{/if}
+					<!-- Folded: one line of the question, so it is clear what waits. -->
+					<strong class="p-title q-title" class:peek={isFolded} class:long={(question?.question.length ?? 0) > 110}>
+						{#if question && (plainQuestion || isFolded)}{question.question || question.header}{:else}{request.questions.length > 1 ? `${request.questions.length} questions` : 'Question'}{/if}
+					</strong>
+					{@render counter()}
 					<button type="button" class="fold" class:open={!isFolded} aria-expanded={!isFolded} aria-controls={bodyId}
 						aria-label={isFolded ? 'Show the question' : 'Hide the question'} onclick={toggleFold}>
-						<ChevronDown size={18} aria-hidden="true" />
+						<ChevronDown size={20} aria-hidden="true" />
 					</button>
 				</div>
+				{#if !connected}<p class="p-tool">Reconnect to answer</p>
+				{:else if request.nonblocking && working}<p class="p-tool">Work goes on while this waits</p>{/if}
 				<!-- Hidden rather than unmounted: folding keeps the draft. -->
 				<div id={bodyId} class="q-body" hidden={isFolded}>
-				{#if simple(request) && question}
-					<p class="p-body q-text">{question.question}</p>
+				{#if plainQuestion}
 					{#if typing || !question.options?.length}
 						<form class="q-type" onsubmit={(event) => { event.preventDefault(); answerQuestion(request, typed); }}>
-							<input bind:this={typeRef} bind:value={typed} oninput={(event) => keep(current.id, { typed: event.currentTarget.value })} type="text" placeholder="Type your answer" aria-label="Your answer" disabled={!connected || answered} enterkeyhint="send" />
-							<button type="submit" class="q-send" aria-label="Send answer" disabled={!typed.trim() || !connected || answered}><SendHorizontal size={18} aria-hidden="true" /></button>
+							<input bind:this={typeRef} bind:value={typed} oninput={(event) => keep(current.id, { typed: event.currentTarget.value })} onblur={() => leaveTyping(request)} type="text" placeholder="Type your answer" aria-label="Your answer" disabled={!connected || answered} enterkeyhint="send" />
+							<button type="submit" class="q-send" aria-label="Send answer" disabled={!typed.trim() || !connected || answered}><ArrowUp size={20} aria-hidden="true" /></button>
 						</form>
 					{:else}
 						<div class="q-opts">
@@ -485,11 +518,11 @@
 						</div>
 					{/if}
 					<!-- The answers are the main thing; these two are the quiet way out. -->
-					<div class="q-foot">
+					<div class="q-foot" class:off={!connected}>
 						{#if !typing && question.options?.length}
-							<button type="button" class="q-alt" disabled={!connected || answered} onclick={startTyping}><Pencil size={15} aria-hidden="true" />Type an answer</button>
+							<button type="button" class="word" disabled={!connected || answered} onclick={startTyping}>Type an answer</button>
 						{/if}
-						<button type="button" class="q-alt" disabled={!connected || answered || !armed} onclick={() => skipQuestion(request)}><SkipForward size={15} aria-hidden="true" />Skip this question</button>
+						<button type="button" class="word q-skip" aria-label="Skip this question" onpointerdown={(event) => event.preventDefault()} disabled={!connected || answered || !armed} onclick={() => skipQuestion(request)}>Skip</button>
 					</div>
 				{:else}
 					<div class="q-form">
@@ -511,221 +544,173 @@
 </PhoneSheet>
 
 <style>
-	/* One card, as wide as the composer's and 8px above it (the composer's own
-	   top padding is 12px). */
-	.prompt-dock { position: relative; z-index: 2; padding: 8px 12px 0; margin-bottom: -4px; }
+	/* The upper half of the composer's card. It paints nothing itself: the
+	   composer's surface reaches up behind it (phone-composer.css), so the two
+	   are one shape that grows and shrinks. */
+	.prompt-dock { position: relative; z-index: 2; padding: 0 10px; }
+	.prompt-line { display: block; height: 14px; margin: 4px 22px 4px; }
 	.prompt {
-		max-width: 48rem;
-		margin: 0 auto;
-		padding: 10px 12px 12px;
-		border: 1px solid var(--border-strong);
-		border-radius: calc(var(--radius) * 1.6);
 		/* The shared form's pinned action row paints this surface. */
-		--q-surface: color-mix(in oklch, var(--card) 55%, var(--muted));
-		background: var(--q-surface);
-		color: var(--foreground);
-		max-height: min(56dvh, 28rem);
+		--q-surface: var(--composer-surface, var(--muted));
+		box-sizing: border-box;
+		max-height: min(56dvh, 30rem);
+		padding: 18px 16px 10px;
 		overflow-y: auto;
 		overscroll-behavior: contain;
-		animation: dock-in 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+		scrollbar-width: none;
+		border-radius: var(--composer-radius, 26px) var(--composer-radius, 26px) 0 0;
+		color: var(--foreground);
 	}
-	@keyframes dock-in { from { opacity: 0; transform: translateY(8px); } }
-	.p-head { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 30px; padding: 0 2px; font-size: 13.5px; }
-	.p-head :global(.t-ico) { flex-shrink: 0; color: var(--tool-bash, var(--success)); }
-	.p-head :global(.t-ico.keyc) { color: var(--warning); }
-	.p-head :global(.t-ico.q) { color: var(--primary); }
-	.p-head strong { flex-shrink: 0; font-weight: 650; }
-	.p-head .what { color: var(--muted-foreground); }
-	/* The headline wraps instead of being cut: it is what the person approves. */
-	.p-head strong.p-headline { flex: 1 1 auto; min-width: 0; line-height: 1.3; overflow-wrap: anywhere; }
-	.p-tool { margin: 0 2px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted-foreground); }
+	p { margin: 0; }
+	.p-head { display: flex; align-items: flex-start; gap: 4px; min-width: 0; }
+	/* It wraps instead of being cut: it is what the person answers. */
+	.p-title { flex: 1 1 auto; min-width: 0; font-size: 1.25rem; font-weight: 600; line-height: 1.3; letter-spacing: -0.012em; overflow-wrap: anywhere; text-wrap: pretty; }
+	.p-title.long { font-size: 1.0625rem; line-height: 1.4; letter-spacing: normal; }
+	.q-title.peek { overflow: hidden; font-size: 1.0625rem; line-height: 1.5; text-overflow: ellipsis; white-space: nowrap; }
+	.p-tool { min-width: 0; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.875rem; color: var(--muted-foreground); }
+	.p-note, .p-from { margin-top: 6px; font-size: 0.875rem; line-height: 1.4; color: var(--muted-foreground); }
+	.p-from { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.p-from strong { font-weight: 600; color: var(--foreground); }
 	/* Readable text (warning on light falls below 4.5:1); the bar marks it. */
-	.p-caution { margin: 6px 2px 0; padding-left: 8px; border-left: 3px solid var(--warning); font-size: 12.5px; font-weight: 600; color: var(--foreground); }
+	.p-caution { margin-top: 10px; padding-left: 10px; border-left: 2px solid var(--warning); font-size: 0.875rem; line-height: 1.4; color: var(--foreground); }
 	.p-desc { white-space: pre-line; overflow-wrap: anywhere; }
-	.p-fold { margin-top: 6px; }
-	.p-fold > summary { display: flex; align-items: center; min-height: 44px; padding: 0 2px; font-size: 12.5px; color: var(--muted-foreground); cursor: pointer; }
-	.p-fold > summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-	.p-fold > .cmd-box { margin-top: 0; }
-	.count {
-		display: flex;
+	.p-body { margin: 12px 0 14px; font-size: 1rem; line-height: 1.45; overflow-wrap: anywhere; }
+	.p-error { margin: 0 0 10px; padding-left: 10px; border-left: 2px solid var(--destructive); font-size: 0.875rem; line-height: 1.4; }
+
+	/* A quiet word that acts. */
+	.word {
+		display: inline-flex;
 		align-items: center;
-		gap: 2px;
-		flex-shrink: 0;
+		gap: 4px;
+		min-width: 44px;
 		min-height: 44px;
-		margin: -7px -6px -7px auto;
-		padding: 0 6px 0 10px;
+		padding: 0 8px;
 		border: 0;
-		border-radius: 999px;
+		border-radius: var(--radius-control, 12px);
 		background: transparent;
 		color: var(--muted-foreground);
 		font: inherit;
-		font-size: 12px;
-		font-variant-numeric: tabular-nums;
-		cursor: pointer;
-	}
-	.count:hover { background: var(--hover-overlay); color: var(--foreground); }
-	/* Folds a question to its header so the chat above can be read. */
-	.fold {
-		display: grid;
-		place-items: center;
-		flex-shrink: 0;
-		width: 44px;
-		height: 44px;
-		margin: -7px -8px -7px auto;
-		padding: 0;
-		border: 0;
-		border-radius: 999px;
-		background: transparent;
-		color: var(--muted-foreground);
+		font-size: 0.9375rem;
 		cursor: pointer;
 		-webkit-tap-highlight-color: transparent;
 	}
-	.count + .fold { margin-left: 0; }
-	.fold:hover { background: var(--hover-overlay); color: var(--foreground); }
-	/* Open, the chevron points down (fold it away); folded, up (bring it back). */
-	.fold :global(svg) { transform: rotate(180deg); transition: transform 0.18s ease; }
-	.fold.open :global(svg) { transform: none; }
-	.q-peek { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-foreground); }
-	.q-body[hidden] { display: none; }
-	/* The box carries the padding, so the text is cut between two lines. */
-	.cmd-box {
-		margin: 8px 0 0;
-		padding: 8px 10px;
-		border: 1px solid var(--border);
-		border-radius: calc(var(--radius) - 2px);
-		background: var(--code-bg, var(--background));
-	}
-	.cmd-box.clipped { padding-bottom: 0; }
-	.cmd {
-		max-height: calc(var(--cmd-lines, 5) * 18px);
-		margin: 0;
+	.word:active:not(:disabled) { opacity: 0.6; }
+	.word:disabled { cursor: default; }
+	.q-foot.off { opacity: 0.5; }
+	@media (hover: hover) { .word:hover:not(:disabled) { color: var(--foreground); } }
+
+	.count, .fold {
+		display: flex;
+		flex: none;
+		align-items: center;
+		justify-content: center;
+		gap: 2px;
+		min-width: 44px;
+		height: 44px;
+		margin: -9px -10px -9px 0;
 		padding: 0;
 		border: 0;
-		background: none;
-		overflow: hidden;
+		background: transparent;
+		color: var(--muted-foreground);
+		font: inherit;
+		font-size: 0.875rem;
+		font-variant-numeric: tabular-nums;
+		cursor: pointer;
+		-webkit-tap-highlight-color: transparent;
 	}
+	.count { padding-left: 10px; }
+	/* Folds a question to its title so the chat above can be read: down puts it
+	   away, up brings it back. */
+	.fold :global(svg) { transform: rotate(180deg); transition: transform var(--dur-quick) var(--spring-quick); }
+	.fold.open :global(svg) { transform: none; }
+	.q-body[hidden] { display: none; }
+
+	.p-fold > summary { display: flex; align-items: center; min-height: 44px; font-size: 0.9375rem; color: var(--muted-foreground); cursor: pointer; list-style: none; }
+	.p-fold > summary::-webkit-details-marker { display: none; }
+	.p-fold > .cmd-box { margin-top: 0; }
+	.cmd-box { margin-top: 12px; }
+	.cmd { max-height: calc(var(--cmd-lines, 5) * 21px); margin: 0; padding: 0; border: 0; background: none; overflow: hidden; }
 	.cmd, .cmd-full {
 		color: var(--foreground);
 		font-family: var(--font-mono);
-		font-size: 12.5px;
-		line-height: 18px;
+		font-size: 0.875rem;
+		line-height: 21px;
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
 		user-select: text;
+		-webkit-user-select: text;
 	}
-	.cmd-full { margin: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: calc(var(--radius) * 1.15); background: var(--code-bg, var(--background)); }
-	.cmd-all {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		gap: 4px;
-		width: calc(100% + 20px);
-		min-height: 44px;
-		margin: 8px -10px 0;
-		border: 0;
-		border-top: 1px solid var(--border);
-		background: transparent;
-		color: var(--foreground);
-		font: inherit;
-		font-size: 13px;
-		font-weight: 550;
-		cursor: pointer;
-		-webkit-tap-highlight-color: transparent;
-	}
-	:is(.cmd-all, .p-more):active { background: var(--active-overlay); }
+	.cmd-full { margin: 0; padding: 4px 0 16px; border: 0; background: none; }
+	.cmd .p, .cmd-full .p { color: var(--muted-foreground); }
+	.cmd-all { margin-left: -8px; }
 	/* The producer's standing note: one quiet line, the rest behind More. */
-	.p-fine { display: flex; align-items: center; min-height: 44px; margin: 0 2px; }
+	.p-fine { display: flex; align-items: center; min-height: 44px; }
 	.p-fine .p-note { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.p-fine.open { flex-direction: column; align-items: stretch; padding-top: 10px; }
 	.p-fine.open .p-note { white-space: normal; }
-	.p-what:has(> .p-fine) + .p-decide > .scope-row { margin-top: 0; }
-	.p-more { flex: none; align-self: flex-end; min-width: 44px; min-height: 44px; margin-right: -8px; padding: 0 8px; border: 0; border-radius: var(--radius); background: transparent; color: var(--foreground); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; -webkit-tap-highlight-color: transparent; }
-	.cmd .p, .cmd-full .p { color: var(--subtle-foreground); }
-	.p-from { margin: 2px 2px 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--muted-foreground); }
-	.p-from strong { font-weight: 600; color: var(--foreground); }
-	.p-body { margin: 4px 2px 6px; font-size: 13.5px; line-height: 1.45; overflow-wrap: anywhere; }
-	.q-text { margin: 6px 2px 0; font-size: 14.5px; font-weight: 550; }
-	.p-note { margin: 6px 2px 0; font-size: 12.5px; color: var(--muted-foreground); }
-	/* Provider safety check: the heading wraps (it is the message), the
-	   models line reads requested → suggested. */
-	.p-head strong.g-title { flex: 1 1 auto; min-width: 0; line-height: 1.3; }
-	.g-cat { margin: 2px 2px 0 27px; font-size: 12px; font-weight: 600; color: color-mix(in oklab, var(--warning) 80%, var(--foreground)); }
-	.g-why { margin: 6px 2px 0; font-size: 13px; line-height: 1.45; color: var(--foreground); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
-	.g-models { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin: 8px 2px 0; padding: 7px 10px; border-radius: 10px; border: 1px solid var(--border); background: color-mix(in oklch, var(--muted) 35%, var(--card)); font-size: 13px; }
-	.g-req { color: var(--muted-foreground); text-decoration: line-through; text-decoration-color: color-mix(in oklab, var(--warning) 60%, transparent); }
+	.p-more { flex: none; align-self: flex-end; margin-right: -8px; }
+
+	/* Provider safety check: the models line reads requested → suggested. */
+	.g-why { margin-top: 10px; font-size: 1rem; line-height: 1.45; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+	.g-models { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin-top: 10px; font-size: 1rem; }
+	.g-req { color: var(--muted-foreground); text-decoration: line-through; }
 	.g-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-	.g-models small { flex-basis: 100%; font-size: 11.5px; color: var(--muted-foreground); }
-	/* The answer stays in reach when the rest of the card has to scroll. */
-	.p-decide { position: sticky; bottom: -12px; z-index: 1; margin: 0 -12px -12px; padding: 0 12px 12px; background: var(--q-surface); }
-	/* How long the answer lasts: three 44px chips in one row. */
-	.scope-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin: 8px 0 2px; padding: 2px; border: 1px solid var(--border); border-radius: var(--radius); background: color-mix(in oklch, var(--muted) 60%, var(--card)); }
-	.scope-chip { min-height: 44px; padding: 0 6px; border: 1px solid transparent; border-radius: calc(var(--radius) - 3px); background: transparent; color: var(--muted-foreground); font: inherit; font-size: 13px; font-weight: 550; cursor: pointer; -webkit-tap-highlight-color: transparent; }
-	.scope-chip[aria-checked='true'] { background: var(--segment-selected); border-color: var(--border); color: var(--foreground); box-shadow: var(--shadow-s); }
-	.scope-chip[data-option='profile'][aria-checked='true'] { color: var(--warning); border-color: color-mix(in oklab, var(--warning) 45%, var(--border)); background: color-mix(in oklab, var(--warning) 10%, var(--card)); }
-	.p-error { margin: 6px 2px 0; padding: 6px 10px; border: 1px solid color-mix(in oklab, var(--destructive) 40%, var(--border)); border-radius: calc(var(--radius) - 2px); background: color-mix(in oklab, var(--destructive) 8%, var(--card)); font-size: 12.5px; line-height: 1.4; }
-	.scope-hint { margin: 4px 2px 6px; font-size: 12px; line-height: 1.4; color: var(--muted-foreground); }
-	.scope-hint.warn { color: color-mix(in oklab, var(--warning) 80%, var(--foreground)); }
-	.p-result { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 56px; font-size: 14px; font-weight: 600; }
-	.p-result.ok { color: var(--success, var(--primary)); }
-	.p-result.no { color: var(--destructive); }
-	.review-btn { width: 100%; min-height: 48px; margin-top: 8px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--muted); color: var(--foreground); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
-	.review-btn:hover { background: var(--accent); }
-	.q-opts { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+	.g-models small { flex-basis: 100%; font-size: 0.8125rem; color: var(--muted-foreground); }
+
+	/* The answer stays in reach when the rest has to scroll. */
+	.p-decide { position: sticky; bottom: -10px; z-index: 1; margin: 0 -16px -10px; padding: 8px 16px 10px; background: var(--q-surface); }
+	.p-what:has(> .p-fine) + .p-decide { padding-top: 0; }
+	.p-slide { padding-top: 14px; }
+	.scope-word { margin: 0 0 4px -8px; }
+	.scope-row { display: flex; gap: 8px; margin: 0 0 4px -8px; }
+	/* The chosen word is said by weight and a line under it, not by colour alone. */
+	.scope-chip[aria-checked='true'] { color: var(--foreground); font-weight: 600; text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 8px; }
+	.scope-hint { margin: 0 0 10px; font-size: 0.875rem; line-height: 1.4; color: var(--muted-foreground); }
+	.scope-hint.warn { padding-left: 10px; border-left: 2px solid var(--warning); color: var(--foreground); }
+
+	.p-result { display: flex; align-items: center; gap: 8px; min-height: 52px; font-size: 1.0625rem; font-weight: 600; }
+	.review-btn { width: 100%; min-height: 52px; border: 0; border-radius: 26px; background: var(--action); color: var(--action-foreground); font: inherit; font-size: 1rem; font-weight: 600; cursor: pointer; }
+
+	.q-opts { display: flex; flex-direction: column; margin: 8px -16px 0; }
 	.q-opt {
 		display: flex;
 		flex-direction: column;
 		align-items: flex-start;
 		justify-content: center;
-		gap: 3px;
+		gap: 2px;
 		min-height: 52px;
-		padding: 10px 14px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		background: var(--card);
+		padding: 8px 16px;
+		border: 0;
+		background: transparent;
 		color: var(--foreground);
 		font: inherit;
-		font-size: 14px;
-		text-align: left;
+		font-size: 1.0625rem;
+		line-height: 1.35;
+		text-align: start;
+		overflow-wrap: anywhere;
 		cursor: pointer;
+		-webkit-tap-highlight-color: transparent;
 	}
-	.q-opt small { font-size: 12px; color: var(--muted-foreground); }
-	.q-opt:hover:not(:disabled) { background: var(--hover-overlay); }
-	.q-opt:disabled { cursor: default; opacity: 0.7; }
-	.q-type { display: flex; gap: 8px; margin-top: 12px; }
-	.q-type input {
-		flex: 1;
-		min-width: 0;
-		min-height: 44px;
-		padding: 0 12px;
-		border: 1px solid var(--border-strong);
-		border-radius: var(--radius);
-		background: var(--card);
-		color: var(--foreground);
-		font: inherit;
-		font-size: 16px;
-	}
-	.q-type input:focus { outline: 2px solid var(--ring); outline-offset: 1px; }
-	.q-send { display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: var(--radius); background: var(--primary); color: var(--primary-foreground); cursor: pointer; }
-	.q-send:disabled { background: var(--muted); color: var(--subtle-foreground); cursor: default; }
+	.q-opt small { font-size: 0.875rem; color: var(--muted-foreground); }
+	@media (hover: hover) { .q-opt:hover:not(:disabled) { background: var(--hover-overlay); } }
+	.q-opt:active:not(:disabled) { background: var(--active-overlay); }
+	/* Held back for a moment on arrival: that must not flash. Offline says so in words. */
+	.q-opt:disabled { cursor: default; }
+	.q-type { display: flex; align-items: center; gap: 8px; margin-top: 10px; border-bottom: 1.5px solid var(--border-strong); }
+	.q-type:focus-within { border-color: var(--foreground); }
+	.q-type input { flex: 1; min-width: 0; height: 52px; padding: 0; border: 0; outline: 0; background: transparent; color: var(--foreground); font: inherit; font-size: 1.0625rem; }
+	.q-type input::placeholder { color: var(--muted-foreground); }
+	.q-send { position: relative; display: grid; flex: none; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 50%; background: var(--action); color: var(--action-foreground); cursor: pointer; }
+	.q-send::after { content: ''; position: absolute; inset: -4px; }
+	.q-send:disabled { background: transparent; color: var(--muted-foreground); cursor: default; }
 	/* Side by side; a narrow phone or large text puts one under the other. */
-	.q-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 4px; margin: 4px -4px -8px; }
-	.q-alt { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 6px; border: 0; border-radius: var(--radius); background: none; color: var(--muted-foreground); font: inherit; font-size: 13px; cursor: pointer; }
-	.q-alt:only-child { margin-left: auto; }
-	@media (hover: hover) { .q-alt:hover:not(:disabled) { color: var(--foreground); } }
-	.q-alt:active:not(:disabled) { background: var(--active-overlay); }
-	.q-alt:disabled { cursor: default; opacity: 0.6; }
+	.q-foot { display: flex; flex-wrap: wrap; justify-content: space-between; margin: 0 -8px; }
+	.q-skip:only-child { margin-left: auto; }
 	.q-form { margin-top: 10px; }
-	/* The shared form holds more than a tap card; let it fit without scrolling. */
-	.prompt:has(.q-form) { max-height: min(56dvh, 30rem); }
-	.count:focus-visible, .fold:focus-visible, .scope-chip:focus-visible, .review-btn:focus-visible, .q-opt:focus-visible, .q-send:focus-visible, .q-alt:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+	:is(.word, .count, .fold, .review-btn, .q-opt, .q-send):focus-visible, .p-fold > summary:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 
 	/* Typing with the keyboard up: keep the decision, drop to one line of context. */
-	:global(.input-slot:has(.ProseMirror-focused)) .prompt .p-fold,
-	:global(.input-slot:has(.ProseMirror-focused)) .prompt .scope-row,
-	:global(.input-slot:has(.ProseMirror-focused)) .prompt .scope-hint,
-	:global(.input-slot:has(.ProseMirror-focused)) .prompt :is(.p-note, .p-fine),
-	:global(.input-slot:has(.ProseMirror-focused)) .prompt .q-opts,
-	:global(.input-slot:has(.ProseMirror-focused)) .prompt .q-foot { display: none; }
+	:global(.input-slot:has(.ProseMirror-focused)) .prompt :is(.p-fold, .scope-word, .scope-row, .scope-hint, .p-note, .p-fine, .q-opts, .q-foot) { display: none; }
 	/* An input the headline could not say whole stays in view, two lines high. */
 	:global(.input-slot:has(.ProseMirror-focused)) .prompt { --cmd-lines: 2; }
 	@media (max-height: 720px) {
@@ -735,27 +720,26 @@
 	}
 
 	/* A phone on its side: what is asked scrolls in one column, the answer stays
-	   put in the other. The card gets what the screen's own edges, the bar (56px),
-	   its gap (4px) and the composer (154px) leave, but never less than the choice
-	   and the slider (114px). */
+	   put in the other. The card gets what the screen's own edges, the bar, the
+	   line above it and the composer leave, but never less than the choice and
+	   the slider. */
 	@media (max-height: 480px) and (min-width: 500px) {
-		.prompt-dock:has(.p-decide) { padding-top: 4px; }
+		.prompt-line { margin-block: 0; }
 		.prompt:has(> .p-decide) {
 			display: grid;
 			/* 270px: a slider as wide as an upright 320px phone's. */
 			grid-template-columns: minmax(0, 1fr) minmax(270px, 1fr);
 			column-gap: 14px;
-			max-height: max(114px, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 214px));
-			padding-block: 3px;
+			max-height: max(116px, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 190px));
+			padding-block: 8px 4px;
 		}
 		.p-decide { display: flex; flex-direction: column; align-self: start; top: 0; bottom: auto; margin: 0; padding: 0; }
-		.p-decide > .scope-row { margin: 0; padding: 0; }
+		.scope-word { align-self: flex-start; }
 		/* The choice and the slider come first; the sentence about them may scroll. */
-		.p-decide > .scope-hint { order: 1; margin-bottom: 0; }
+		.p-decide > .scope-hint { order: 1; margin: 6px 0 0; }
 	}
 
 	@media (prefers-reduced-motion: reduce) {
-		.prompt { animation: none; }
 		.fold :global(svg) { transition: none; }
 	}
 </style>
