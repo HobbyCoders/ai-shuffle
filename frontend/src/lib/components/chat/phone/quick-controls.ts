@@ -107,20 +107,16 @@ export const ACCESS_LINE: Record<string, string> = {
 };
 
 /**
- * The effort word on the model chip: the level that runs. A pinned level is
- * the person's; on Auto it is the model's default, shown muted (`auto`).
- * Null where there is no level to show (no adjustable effort, or Auto's
- * level is not known): the chip then shows the model name alone.
+ * The effort word on the model chip: the level that runs. Null where there is
+ * no level to show (no adjustable effort, or a default the provider does not
+ * name): the chip then shows the model name alone.
  */
 export function chipEffort(
 	options: readonly { value: string; label: string }[],
 	value: string | null,
 	defaultValue: string | null
-): { label: string; auto: boolean } | null {
-	const pinned = options.find((o) => o.value === value);
-	if (pinned) return { label: pinned.label, auto: false };
-	const picked = options.find((o) => o.value === defaultValue);
-	return picked ? { label: picked.label, auto: true } : null;
+): string | null {
+	return (options.find((o) => o.value === value) ?? options.find((o) => o.value === defaultValue))?.label ?? null;
 }
 
 /** "2 agents · 1 shell" for the running-tasks summary row. */

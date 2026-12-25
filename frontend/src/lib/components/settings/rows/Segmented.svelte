@@ -7,6 +7,7 @@
 	 */
 	import type { SettingsIcon } from '$lib/settings/categories';
 	import { getSettingsAccess } from '$lib/settings/access.svelte';
+	import { segmentThumb } from '$lib/components/ui/segment-thumb';
 	import { getRowContext, settle, type ChangeResult } from './row-context';
 
 	/** `title` names the option in full where a page shortens its label to one line. */
@@ -49,6 +50,7 @@
 	role={selection === 'radio' ? 'radiogroup' : 'group'}
 	aria-label={label}
 	aria-labelledby={label ? undefined : row?.labelId}
+	use:segmentThumb
 >
 	{#each items as item (item.value)}
 		<button
@@ -66,11 +68,10 @@
 <style>
 	.st-seg {
 		display: inline-flex;
-		background: var(--st-muted, var(--muted));
-		border: 1px solid var(--st-border, var(--border));
-		border-radius: var(--st-radius-md, var(--radius-control));
+		background: var(--ctl-track);
+		box-shadow: inset 0 0 0 1px var(--ctl-edge-soft);
+		border-radius: 7px;
 		padding: 2px;
-		gap: 2px;
 		max-width: 100%;
 		/* A pane narrower than every choice in a row wraps the last ones onto
 		   a second line. Scrolling hid them and pushed the pane sideways (#2118). */
@@ -82,12 +83,13 @@
 		display: inline-flex; align-items: center; justify-content: center; gap: 6px;
 		border: 0;
 		background: none;
-		border-radius: var(--st-radius-sm, var(--radius-control));
-		height: 26px;
+		border-radius: 5px;
+		height: 28px;
 		padding: 0 11px;
 		font-size: 13px;
 		color: var(--st-mfg, var(--muted-foreground));
 		white-space: nowrap;
+		transition: color 140ms ease;
 	}
 	.st-seg button:hover:not(:disabled):not([aria-pressed='true'], [aria-checked='true']) {
 		color: var(--st-fg, var(--foreground));
@@ -98,13 +100,12 @@
 		box-shadow: 0 0 0 1px var(--st-border-strong, var(--border));
 	}
 	.st-seg button:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
-	.st-seg button:active:not(:disabled) { transform: translateY(1px); }
 	@media (max-width: 600px) { .st-seg { width: 100%; } .st-seg button { flex: 1; min-height: 44px; } }
 	.st-seg button:disabled {
 		opacity: 0.55;
 	}
 	.st-seg.sm button {
-		height: 22px;
+		height: 24px;
 		padding: 0 8px;
 		font-size: 12px;
 	}

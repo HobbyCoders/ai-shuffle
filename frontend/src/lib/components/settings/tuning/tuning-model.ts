@@ -114,8 +114,8 @@ export interface EffortChoice {
 	label: string;
 }
 
-/** The value `null` stands for in a select: Auto (no effort sent). */
-export const AUTO = '';
+/** Stands for `null` in a select: no effort sent, at a provider that does not name its default. */
+export const DEFAULT_EFFORT = '';
 
 export type EffortState =
 	| { kind: 'unknown'; reason: string }
@@ -123,12 +123,12 @@ export type EffortState =
 	| { kind: 'adjustable'; options: EffortChoice[]; vendorDefault: string | null; initial: string | null };
 
 const labelOf = (value: string | null): string =>
-	value === null ? 'Auto' : (EFFORT_OPTIONS.find((o) => o.value === value)?.label ?? value);
+	value === null ? 'Default' : (EFFORT_OPTIONS.find((o) => o.value === value)?.label ?? value);
 export const effortLabel = labelOf;
 
-/** A level as the page shows it: Auto names the provider default it stands for, when known. */
+/** A level as the page shows it: with none sent, the provider's own, when known. */
 export function effortText(state: EffortState, value: string | null): string {
-	if (value === null && state.kind === 'adjustable' && state.vendorDefault) return `Auto (${labelOf(state.vendorDefault)})`;
+	if (value === null && state.kind === 'adjustable' && state.vendorDefault) return labelOf(state.vendorDefault);
 	return labelOf(value);
 }
 

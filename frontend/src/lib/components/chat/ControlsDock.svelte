@@ -45,7 +45,7 @@
 	import ModelPickerPanel from '$lib/components/settings/ModelPickerPanel.svelte';
 	import { focusLeftRoots, pickerHoldsFocus } from '$lib/components/settings/model-picker-focus';
 	import { buildModelPickerCatalog } from '$lib/constants/model-picker';
-	import { resolveEffortModel, resolveModelEffort, reconcileModelEffort, autoEffortLabel } from '$lib/constants/model-effort';
+	import { resolveEffortModel, resolveModelEffort, reconcileModelEffort, effortLevelLabel } from '$lib/constants/model-effort';
 	// The controls sheet is the mobile app's; the web build registers none.
 	import { phoneLayout } from './phone/phone-layout.svelte';
 	import { Globe, Lock, SquareTerminal } from 'lucide-svelte';
@@ -554,14 +554,13 @@
 		if (reconciled !== effortValue) activeSession.setEffortLevelOverride(reconciled, false);
 	});
 
-	// Effort shows its pinned level when one is set, else "Auto" (the model's
-	// own default); access always names the effective mode (it defaults to
+	// Effort shows the level that runs, picked or the model's own; access always names the effective mode (it defaults to
 	// 'default' → Ask, never blank).
 	// Effort only shows when there is something real to say: never "Unknown".
 	const showEffort = $derived(effortCapability.known ? effortLevels.length > 0 : !!effortValue);
 	const effortLabel = $derived(
 		!effortCapability.known ? (effortValue ?? 'Unknown') : !effortLevels.length ? 'Not adjustable'
-			: (effortValue ? effortLevels.find((m) => m.value === effortValue)?.label : undefined) ?? autoEffortLabel(effortLevels, effortCapability.defaultValue)
+			: effortLevelLabel(effortLevels, effortValue, effortCapability.defaultValue)
 	);
 	const permissionLabel = $derived(
 		permissionPending ? 'Access' : permissionModes.find((m) => m.value === permissionValue)?.label ?? 'Ask first'
@@ -764,7 +763,7 @@
 				class:open={openPopover === 'effort'}
 				disabled={modelLocked}
 				onclick={() => { if (!modelLocked) togglePopover('effort'); }}
-				title={effortCapability.explanation ?? effortSpeedLabel('Reasoning effort: ', effortValue ? effortLabel : 'model default', labelSpeed)}
+				title={effortCapability.explanation ?? effortSpeedLabel('Reasoning effort: ', effortLabel, labelSpeed)}
 				aria-haspopup="dialog"
 				aria-expanded={openPopover === 'effort'}
 				aria-label={effortSpeedLabel('Effort: ', effortLabel, labelSpeed)}
@@ -779,7 +778,6 @@
 				>
 					<EffortPopoverCard
 						options={effortLevels}
-						known={effortCapability.known}
 						explanation={effortCapability.explanation}
 						defaultValue={effortCapability.defaultValue}
 						value={effortValue}

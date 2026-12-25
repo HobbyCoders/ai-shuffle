@@ -4,6 +4,7 @@
 	 * side panel: a slim bar (name, Preview/Source, Desktop/Mobile, zoom,
 	 * reload, download, then the host's own actions) over a full-height stage.
 	 */
+	import { segmentThumb } from '$lib/components/ui/segment-thumb';
 	import type { Snippet } from 'svelte';
 	import { FileCode2, Monitor, Smartphone, RotateCw, Download, Minus, Plus, LoaderCircle, CircleAlert } from 'lucide-svelte';
 	import HtmlArtifactFrame from './HtmlArtifactFrame.svelte';
@@ -51,11 +52,11 @@
 			<span class="filename">{filename}</span>
 		</div>
 		<div class="controls">
-			<div class="segmented" role="group" aria-label="HTML view">
+			<div class="segmented" role="group" aria-label="HTML view" use:segmentThumb>
 				<button class:on={view === 'preview'} aria-pressed={view === 'preview'} onclick={() => view = 'preview'}>Preview</button>
 				<button class:on={view === 'source'} aria-pressed={view === 'source'} onclick={() => view = 'source'}>Source</button>
 			</div>
-			<div class="segmented icons" role="group" aria-label="Preview viewport">
+			<div class="segmented icons" role="group" aria-label="Preview viewport" use:segmentThumb>
 				<button class:on={!mobile} aria-pressed={!mobile} onclick={() => mobile = false} aria-label="Desktop" title="Desktop · available width" disabled={view === 'source'}>
 					<Monitor size={14} strokeWidth={1.8} aria-hidden="true" />
 				</button>
@@ -123,12 +124,11 @@
 	button:focus-visible, a:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 	button:disabled { opacity: .38; cursor: default; }
 	a[aria-disabled='true'] { opacity: .38; pointer-events: none; }
-	.segmented { display: flex; padding: 2px; gap: 2px; border-radius: 8px; background: color-mix(in oklch, var(--muted) 80%, transparent); }
-	.panel .segmented { background: color-mix(in oklch, var(--background) 60%, transparent); }
-	.segmented button { height: 26px; padding: 0 10px; border-radius: 6px; font-size: 11.5px; font-weight: 500; }
+	.segmented { display: flex; padding: 2px; border-radius: 7px; background: var(--ctl-track); box-shadow: inset 0 0 0 1px var(--ctl-edge-soft); }
+	.segmented button { height: 24px; padding: 0 10px; border-radius: 5px; font-size: 11.5px; font-weight: 500; }
 	.segmented.icons button { display: grid; place-items: center; width: 30px; padding: 0; }
 	.segmented button:hover:not(:disabled) { color: var(--foreground); }
-	.segmented button.on { color: var(--foreground); background: var(--background); box-shadow: var(--shadow-s); }
+	.segmented button.on { color: var(--foreground); background: var(--segment-selected); }
 	.zoom { display: flex; align-items: center; }
 	.zoom-value { min-width: 44px; height: 28px; font: 500 11px var(--font-mono); border-radius: 6px; font-variant-numeric: tabular-nums; }
 	.icon { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 6px; flex: none; }

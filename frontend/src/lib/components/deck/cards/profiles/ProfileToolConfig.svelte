@@ -15,6 +15,7 @@
 	 * `mcp__<server>__*` pattern; unchecking one of its tools expands the
 	 * pattern back to names.
 	 */
+	import { segmentThumb } from '$lib/components/ui/segment-thumb';
 	import { Search, RefreshCw, ChevronDown, Check, Minus, TriangleAlert } from 'lucide-svelte';
 	import { computerUse } from '$lib/stores/computerUse.svelte';
 	import type { ToolSurface, ToolSurfaceGroup, ToolSurfaceTool } from '$lib/api/toolSurface';
@@ -236,7 +237,7 @@
 <div class="ptc">
 	<RowGroup title="Access">
 		<SettingRow label="Which tools" hint={MODE_HINTS[toolSelectionMode]}>
-			<div class="st-seg" role="radiogroup" aria-label="Tool access mode">
+			<div class="st-seg" role="radiogroup" aria-label="Tool access mode" use:segmentThumb>
 				{#each MODE_OPTIONS as opt (opt.id)}
 					<button
 						type="button"
@@ -305,11 +306,10 @@
 	/* Segmented radios: the Settings Segmented look, with radio semantics. */
 	.st-seg {
 		display: inline-flex;
-		background: var(--st-muted);
-		border: 1px solid var(--st-border);
-		border-radius: var(--st-radius-md);
+		background: var(--ctl-track);
+		box-shadow: inset 0 0 0 1px var(--ctl-edge-soft);
+		border-radius: 7px;
 		padding: 2px;
-		gap: 2px;
 		max-width: 100%;
 		overflow-x: auto;
 		scrollbar-width: none;
@@ -320,8 +320,8 @@
 	.st-seg button {
 		border: 0;
 		background: none;
-		border-radius: var(--st-radius-sm);
-		height: 26px;
+		border-radius: 5px;
+		height: 28px;
 		padding: 0 11px;
 		font-size: 13px;
 		color: var(--st-mfg);
@@ -331,9 +331,8 @@
 		color: var(--st-fg);
 	}
 	.st-seg button[aria-checked='true'] {
-		background: var(--st-card);
+		background: var(--segment-selected);
 		color: var(--st-fg);
-		box-shadow: 0 0 0 1px var(--st-border-strong);
 	}
 
 	/* Group rows */

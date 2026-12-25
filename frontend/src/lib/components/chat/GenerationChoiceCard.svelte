@@ -543,7 +543,7 @@
 											id={inputId}
 											type="checkbox"
 											role="switch"
-											class="gcc-switch"
+											class="gcc-switch ctl-switch"
 											checked={Boolean(value)}
 											onchange={(e) => setValue(field, (e.currentTarget as HTMLInputElement).checked)}
 										/>
@@ -1020,38 +1020,8 @@
 		font-variant-numeric: tabular-nums;
 		text-align: right;
 	}
-	/* An <input> rather than the shared Switch (the form reads its value), drawn
-	   to the same measure. */
-	.gcc-switch {
-		appearance: none;
-		position: relative;
-		flex: none;
-		width: 32px;
-		height: 18px;
-		margin: 0;
-		border-radius: 999px;
-		background: var(--switch-off); box-shadow: inset 0 0 0 1px var(--switch-off-edge);
-		cursor: pointer;
-		transition: background-color 0.15s ease;
-	}
-	.gcc-switch::after {
-		content: '';
-		position: absolute;
-		top: 2px;
-		left: 2px;
-		width: 14px;
-		height: 14px;
-		border-radius: 50%;
-		background: var(--switch-thumb);
-		box-shadow: 0 0 0 0.5px var(--switch-thumb-edge), 0 1px 2px var(--switch-thumb-edge);
-		transition: transform 0.15s;
-	}
-	.gcc-switch:checked {
-		background: var(--switch-on); box-shadow: none;
-	}
-	.gcc-switch:checked::after {
-		transform: translateX(14px);
-	}
+	/* An <input> rather than the shared Switch: the form reads its value. */
+	.gcc-switch { cursor: pointer; }
 	.gcc-empty {
 		margin: 0.25rem 0;
 		font-size: 0.75rem;
@@ -1408,7 +1378,6 @@
 			animation: none;
 		}
 		.gcc-option,
-		.gcc-switch::after,
 		.gcc-adv-toggle :global(.gcc-chev) {
 			transition: none;
 		}

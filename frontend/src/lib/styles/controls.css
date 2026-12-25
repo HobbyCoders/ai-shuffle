@@ -1,0 +1,227 @@
+/* ============================================================
+   CONTROL KIT
+   One look for every control: a flat track, a 2px inset, small square corners
+   and a thumb that snaps. The components in `ui/` and `settings/rows/` draw
+   with these recipes, and so do the few places that need a decorative copy
+   inside a larger button or label. Colours come from the theme tokens.
+   ============================================================ */
+:root {
+	/* A quick settle with a hint of overshoot, and the plain one for colour. */
+	--ease-snap: cubic-bezier(0.3, 1.32, 0.5, 1);
+	--ease-draw: cubic-bezier(0.45, 0, 0.2, 1);
+	--ctl-dur: 200ms;
+	--ctl-accent: var(--switch-on);
+	--ctl-on-accent: var(--primary-foreground);
+	--ctl-track: var(--switch-off);
+	--ctl-edge: var(--switch-off-edge);
+	/* Bars wide enough to be seen by their track alone take a hairline. */
+	--ctl-edge-soft: color-mix(in oklab, var(--foreground) 10%, transparent);
+	/* The inside of an unticked box or radio. */
+	--ctl-well: var(--field-bg);
+	--ctl-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12.8 4.6 4.6L19 7'/%3E%3C/svg%3E");
+	--ctl-dash: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round'%3E%3Cpath d='M6 12h12'/%3E%3C/svg%3E");
+}
+
+/* How far a conic wipe has got: the dashed rings of StateIcon draw with it. */
+@property --sweep {
+	syntax: '<angle>';
+	inherits: false;
+	initial-value: 360deg;
+}
+
+/* ── Checkbox and radio ─────────────────────────────────────────────────────
+   Native inputs get the look in the base layer, so any component rule still
+   wins. `.ctl-box` and `.ctl-radio` draw the same mark for a control whose
+   button or row carries the semantics; `.on` and `.mixed` are their states. */
+@layer base {
+	:is(input[type='checkbox']:not([role='switch']), input[type='radio'], .ctl-box, .ctl-radio) {
+		--box: 16px;
+		appearance: none;
+		-webkit-appearance: none;
+		position: relative;
+		display: inline-block;
+		flex: none;
+		width: var(--box);
+		height: var(--box);
+		margin: 0;
+		border: 0;
+		border-radius: calc(var(--box) * 0.26);
+		background: var(--ctl-track);
+		box-shadow: inset 0 0 0 1px var(--ctl-edge);
+		vertical-align: -0.2em;
+		transition: background-color 140ms ease, box-shadow 140ms ease;
+	}
+	:is(input[type='radio'], .ctl-radio) { border-radius: 50%; }
+	:is(input[type='checkbox']:not([role='switch']), input[type='radio']):not(:disabled) { cursor: pointer; }
+	:is(input[type='checkbox']:not([role='switch']), input[type='radio']):disabled { opacity: 0.5; }
+
+	/* The well: it shrinks away under a tick, or down to a radio's dot. */
+	:is(input[type='checkbox']:not([role='switch']), input[type='radio'], .ctl-box, .ctl-radio)::before {
+		content: '';
+		position: absolute;
+		inset: 1.5px;
+		border-radius: calc(var(--box) * 0.18);
+		background: var(--ctl-well);
+		transition: transform var(--ctl-dur) var(--ease-snap), opacity 120ms ease, background-color 120ms ease;
+	}
+	:is(input[type='radio'], .ctl-radio)::before { border-radius: 50%; }
+	:is(input[type='checkbox']:not([role='switch']), .ctl-box)::after {
+		content: '';
+		position: absolute;
+		inset: 1px;
+		background: var(--ctl-on-accent);
+		-webkit-mask: var(--ctl-check) center / contain no-repeat;
+		mask: var(--ctl-check) center / contain no-repeat;
+		opacity: 0;
+		transform: scale(0.5);
+		transition: transform var(--ctl-dur) var(--ease-snap), opacity 100ms ease;
+	}
+
+	:is(input[type='checkbox']:not([role='switch']), input[type='radio']):is(:checked, :indeterminate:not([type='radio'])),
+	:is(.ctl-box, .ctl-radio):is(.on, .mixed) {
+		background: var(--ctl-accent);
+		box-shadow: none;
+	}
+	:is(input[type='checkbox']:not([role='switch']):is(:checked, :indeterminate), .ctl-box:is(.on, .mixed))::before {
+		opacity: 0;
+		transform: scale(0.4);
+	}
+	:is(input[type='checkbox']:not([role='switch']):is(:checked, :indeterminate), .ctl-box:is(.on, .mixed))::after {
+		opacity: 1;
+		transform: none;
+	}
+	:is(input[type='checkbox']:not([role='switch']):indeterminate, .ctl-box.mixed)::after {
+		-webkit-mask-image: var(--ctl-dash);
+		mask-image: var(--ctl-dash);
+	}
+	:is(input[type='radio']:checked, .ctl-radio.on)::before {
+		background: var(--ctl-on-accent);
+		transform: scale(0.5);
+	}
+	:is(input[type='checkbox'], input[type='radio']):active:not(:disabled)::before { transform: scale(0.88); }
+	input[type='radio']:checked:active:not(:disabled)::before { transform: scale(0.42); }
+
+	@media (forced-colors: active) {
+		:is(input[type='checkbox']:not([role='switch']), input[type='radio']) { appearance: auto; -webkit-appearance: auto; }
+		:is(input[type='checkbox']:not([role='switch']), input[type='radio'])::before,
+		input[type='checkbox']:not([role='switch'])::after { content: none; }
+	}
+}
+
+/* ── Switch ─────────────────────────────────────────────────────────────────
+   The track, a tall thumb, and a tick in the space the thumb leaves. On when
+   the element, or the `role="switch"` it sits in, says so. */
+.ctl-switch {
+	--w: 32px;
+	--h: 18px;
+	--thumb-w: calc(var(--h) * 0.62);
+	--travel: calc(var(--w) - 4px - var(--thumb-w));
+	appearance: none;
+	-webkit-appearance: none;
+	position: relative;
+	display: block;
+	flex: none;
+	width: var(--w);
+	height: var(--h);
+	margin: 0;
+	border: 0;
+	border-radius: calc(var(--h) * 0.27);
+	background: var(--ctl-track);
+	box-shadow: inset 0 0 0 1px var(--ctl-edge);
+	transition: background-color 160ms ease, box-shadow 160ms ease;
+}
+.ctl-switch::before {
+	content: '';
+	position: absolute;
+	top: 50%;
+	left: calc(2px + (var(--w) - 4px - var(--thumb-w)) / 2);
+	width: calc(var(--h) * 0.68);
+	height: calc(var(--h) * 0.68);
+	background: var(--ctl-on-accent);
+	-webkit-mask: var(--ctl-check) center / contain no-repeat;
+	mask: var(--ctl-check) center / contain no-repeat;
+	opacity: 0;
+	transform: translate(-50%, -50%) scale(0.5);
+	transition: transform var(--ctl-dur) var(--ease-snap), opacity 100ms ease;
+}
+.ctl-switch::after {
+	content: '';
+	position: absolute;
+	top: 2px;
+	left: 2px;
+	width: var(--thumb-w);
+	height: calc(var(--h) - 4px);
+	border-radius: calc(var(--h) * 0.17);
+	background: var(--switch-thumb);
+	box-shadow: 0 0 0 0.5px var(--switch-thumb-edge), 0 1px 2px var(--switch-thumb-edge);
+	transition: transform var(--ctl-dur) var(--ease-snap), width 120ms ease;
+}
+:is(.ctl-switch:is(.on, .checked, :checked), [role='switch'][aria-checked='true'] .ctl-switch) {
+	background: var(--ctl-accent);
+	box-shadow: none;
+}
+:is(.ctl-switch:is(.on, .checked, :checked), [role='switch'][aria-checked='true'] .ctl-switch)::before {
+	opacity: 1;
+	transform: translate(-50%, -50%);
+}
+:is(.ctl-switch:is(.on, .checked, :checked), [role='switch'][aria-checked='true'] .ctl-switch)::after {
+	transform: translateX(var(--travel));
+}
+/* Pressed: the thumb leans the way it is about to go. */
+:is(button, label):active:not(:disabled, [aria-disabled='true']) .ctl-switch::after { width: calc(var(--thumb-w) + 2px); }
+[role='switch'][aria-checked='true']:active:not(:disabled, [aria-disabled='true']) .ctl-switch::after { transform: translateX(calc(var(--travel) - 2px)); }
+
+/* ── Segmented: the sliding thumb ───────────────────────────────────────────
+   `use:segmentThumb` measures the chosen segment and sets these variables; the
+   container's own pseudo-element is the thumb, so the markup keeps only its
+   buttons. Until it has measured, the segment paints its own fill. */
+[data-seg-thumb] { position: relative; }
+[data-seg-thumb]::before {
+	content: '';
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: var(--seg-w);
+	height: var(--seg-h);
+	border-radius: var(--seg-r, 5px);
+	background: var(--seg-fill, var(--segment-selected));
+	box-shadow: var(--seg-shadow, 0 0 0 0.5px var(--border-strong), 0 1px 2px var(--switch-thumb-edge));
+	transform: translate(var(--seg-x), var(--seg-y));
+	pointer-events: none;
+}
+[data-seg-thumb='live']::before {
+	transition: transform var(--ctl-dur) var(--ease-snap), width var(--ctl-dur) var(--ease-snap), height var(--ctl-dur) ease, background-color 160ms ease;
+}
+[data-seg-thumb] > * { position: relative; }
+[data-seg-thumb] > :is([aria-pressed='true'], [aria-checked='true'], .selected, .on, :has(> input:checked)) {
+	background: transparent !important;
+	border-color: transparent !important;
+	box-shadow: none !important;
+}
+
+/* ── Chip that can be ticked ────────────────────────────────────────────────
+   A tick grows in ahead of the label. `.on` is the state. */
+.ctl-tick {
+	flex: none;
+	display: inline-block;
+	width: 0;
+	height: 13px;
+	background: currentColor;
+	-webkit-mask: var(--ctl-check) left center / 13px 13px no-repeat;
+	mask: var(--ctl-check) left center / 13px 13px no-repeat;
+	opacity: 0;
+	transition: width var(--ctl-dur) var(--ease-snap), opacity 100ms ease;
+}
+.ctl-tick.on { width: 13px; opacity: 1; }
+
+@media (forced-colors: active) {
+	.ctl-switch { border: 1px solid ButtonText; }
+	.ctl-switch::after { background: ButtonText; }
+	[data-seg-thumb]::before { border: 1px solid Highlight; }
+}
+
+/* app.css shortens every transition when motion is reduced, but the overshoot
+   would still land in one frame past its mark: these settle plainly. */
+@media (prefers-reduced-motion: reduce) {
+	:root { --ease-snap: linear; --ctl-dur: 1ms; }
+}

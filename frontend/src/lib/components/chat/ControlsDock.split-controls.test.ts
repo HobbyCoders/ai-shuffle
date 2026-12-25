@@ -150,7 +150,7 @@ describe('ControlsDock split controls', () => {
 	});
 
 	// #1526: with no level pinned the slider rests on the model's default, so the
-	// chip and the card name that level instead of a bare "Auto".
+	// chip and the card name that level.
 	it('names the model-default effort level the slider marks while nothing is pinned', async () => {
 		const registryGet = vi.spyOn(api, 'get').mockResolvedValue({ models: getModels(), providers: [], claude: { auth_kind: 'subscription', plan_type: null } });
 		await hydrateModelRegistry();
@@ -161,10 +161,10 @@ describe('ControlsDock split controls', () => {
 		await tick();
 
 		const chip = screen.getByRole('button', { name: /^effort:/i });
-		expect(chip.textContent?.trim()).toBe('Auto (Medium)');
+		expect(chip.textContent?.trim()).toBe('Medium');
 		await fireEvent.click(chip);
-		expect(document.querySelector('[data-effort-value]')?.textContent).toBe('Auto (Medium)');
-		expect(screen.getByRole('slider', { name: /reasoning effort/i }).getAttribute('aria-valuetext')).toBe('Auto (Medium)');
+		expect(document.querySelector('[data-effort-value]')?.textContent).toBe('Medium');
+		expect(screen.getByRole('slider', { name: /reasoning effort/i }).getAttribute('aria-valuetext')).toBe('Medium');
 
 		// A pinned level reads as just that level.
 		activeSession.setEffortLevelOverride('high', false);

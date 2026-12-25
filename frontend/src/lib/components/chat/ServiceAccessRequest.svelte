@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { segmentThumb } from '$lib/components/ui/segment-thumb';
 	import { onMount, onDestroy, tick, untrack } from 'svelte';
 	import { api } from '$lib/api/client';
 	import '../deck/cards/card-design-system.css';
@@ -170,7 +171,7 @@
 						{#if provider === 'custom' && passwordSignIn}
 							<div class="pa-seg" role="radiogroup" aria-labelledby="{uid}-method">
 								<span class="pa-seg-legend" id="{uid}-method">Signs in with</span>
-								<div class="pa-seg-row">
+								<div class="pa-seg-row" use:segmentThumb>
 									<label class:selected={method === 'token'}><input type="radio" name="{uid}-method" value="token" bind:group={method} /><span>API key or token</span></label>
 									<label class:selected={method === 'password'}><input type="radio" name="{uid}-method" value="password" bind:group={method} /><span>Username and password</span></label>
 								</div>
