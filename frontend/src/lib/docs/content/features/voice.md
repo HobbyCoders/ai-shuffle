@@ -28,17 +28,21 @@ GPT Live includes the nine additional API voices Nuri, Juni, Flitz, Brise, Silla
 
 The **Dictation** settings on the same page, including the **Voice input hotkey**, are for speaking into the message box. They do not affect calls.
 
+While you dictate, dots in your theme's accent colour along the bottom of the message box rise with your voice. Press the check mark to finish, or **Escape** to discard. The dots sweep from side to side while your words are transcribed.
+
 ## Start a call
 
 In any chat, press the round **Talk** button (a waveform) to the right of the message box. Talk shows while the message box is empty; once you type or attach something it turns into **Send**, and clearing the box brings Talk back. In a new chat it reads **Talk to** the agent's name and creates the chat first.
 
 You can also choose **Voice** in the session mode switcher, then **Start a voice call**. To call again on an existing voice chat, use **Start a call on this voice session** in the composer. When you start a call, the voice picks up first with a short hello, using your first name when the app knows it (never a username). On a chat that already has history it welcomes you back instead, and it never greets again after a reconnect. Each new call uses your current voice settings, so changing the engine or voice in Settings applies to the next call in any chat. A call that is already running keeps its engine and voice until you hang up.
 
-During a call, the call dock shows whether it is connected and who is speaking, how long the call has run, and buttons to:
+During a call, a card above the message box shows whether it is connected and who is speaking, how long the call has run, and buttons to:
 
 - end the call;
 - mute your microphone;
 - mute the assistant.
+
+The dots along the bottom of the card rise when the call hears you or the assistant speaks, sweep from side to side while the chat is working, and lie flat and grey while your microphone is muted.
 
 You can still type messages and attach files during a call. They go to the same chat.
 
