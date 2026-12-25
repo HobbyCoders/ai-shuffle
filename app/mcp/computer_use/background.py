@@ -339,7 +339,7 @@ class Borrow:
         self.pid = windows.owner_pid(self.front)
         self.target = self.owner = self.surface = self.deadline = None
         self.sequence = False
-        self.popups = self.page_menu = self.popup = None
+        self.popups = self.page_menu = self.popup = self.reference = None
         self.edit = None
         self.read_back = False
         self.started = time.perf_counter()
@@ -367,7 +367,7 @@ class Borrow:
         # Launch polling isn't a borrow. Remember the old foreground, but
         # physical input after dispatch must no longer interrupt this call.
         self.inputs.borrow_stamp = None
-        self.edit = None  # never retain a prior field value between calls
+        self.edit = self.reference = self.page_menu = None  # no retained field, frame or callback
         self.active = False
         self.status("working")
 
@@ -379,7 +379,6 @@ class Borrow:
         if (action in ("click_element", "left_click", "double_click", "right_click")
                 and following in ("key", "type")):
             self.sequence = True
-        if action == "right_click":
             self.deadline = self.started + .43
         if self.inputs.held:
             if following not in ("mouse_move", "mouse_up", "left_mouse_up", "key_up", "key_down",

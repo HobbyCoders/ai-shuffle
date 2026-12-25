@@ -395,17 +395,29 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
         assert [step["route"] for step in updated["steps"]] == ["borrowed", "uia"]
         wait(lambda: ":changed:Y" in win32gui.GetWindowText(win.id))
         restored()
-        typed = await run("computer_batch", actions=[
+        actions = [
             {"action":"click_element", "element_id":control("Edit"), "route":"mouse"},
             {"action":"key", "text":"Home"}, {"action":"key", "text":"shift+End"},
-            {"action":"type", "text":"typed"}], view=False)
-        try:
+            {"action":"type", "text":"typed"}]
+        if kind == "wpf":
+            changes.clear()
+            refused = await tools["computer_batch"]({"actions":actions, "view":False})
+            error = json.loads(refused["content"][-1]["text"])
+            assert refused.get("isError") and error["code"] == "UNSUPPORTED_CAPABILITY", error
+            assert error["completed_actions"] == [] and "set_value" in error["error"]
+            assert not changes and ":changed:Y" in win32gui.GetWindowText(win.id)
+            set_field = await run("set_value", element_id=control("Edit"), value="typed", view=False)
+            assert set_field["route"] == "uia" and set_field["confirmed"] and not changes
             wait(lambda: ":typed:Y" in win32gui.GetWindowText(win.id))
-        except AssertionError as exc:
-            raise AssertionError((kind, "typing", win32gui.GetWindowText(win.id),
-                                  win32gui.GetWindowText(front.id))) from exc
+        else:
+            typed = await run("computer_batch", actions=actions, view=False)
+            try:
+                wait(lambda: ":typed:Y" in win32gui.GetWindowText(win.id))
+            except AssertionError as exc:
+                raise AssertionError((kind, "typing", win32gui.GetWindowText(win.id),
+                                      win32gui.GetWindowText(front.id))) from exc
+            assert typed["steps"][-1]["route"] == "borrowed" and typed["steps"][-1]["confirmed"], typed
         restored()
-        assert typed["steps"][-1]["route"] == "borrowed" and typed["steps"][-1]["confirmed"], typed
         if kind in ("win32", "forms"):
             # The inactive thread can report no keyboard focus. Never guess
             # which edit to send a WM_CHAR to; require covered typing to work.
@@ -444,7 +456,7 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             restored()
             assert not changes
         with capsys.disabled():
-            print("BACKGROUND evidence", kind, "shortcut and typing")
+            print("BACKGROUND evidence", kind, "WPF refusal and set_value" if kind == "wpf" else "shortcut and typing")
         # F8 opens a modal native dialog in desktop apps and a page dialog
         # in browser apps. A separate tool call answers it after hand-back.
         opened = await run("key", text="F8")

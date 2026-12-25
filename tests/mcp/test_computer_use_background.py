@@ -178,6 +178,17 @@ async def test_real_focus_boundaries(monkeypatch, desktop, case):
         assert d.keyboard.press.called == (case == "failed_restore")
 
 
+async def test_refuse_typing_into_an_unknown_menu(desktop):
+    import json
+    await call(desktop, "screenshot", window_id=101)
+    response = await desktop.tools["computer_batch"]({"actions":[
+        {"action":"right_click", "coordinate":[15,10]}, {"action":"type", "text":"x"}], "view":False})
+    error = json.loads(response["content"][-1]["text"])
+    assert error["code"] == "INVALID_ARGUMENT" and not error["completed_actions"]
+    desktop.mouse.press.assert_not_called()
+    desktop.keyboard.type.assert_not_called()
+
+
 def test_menu_navigation_waits_for_popup_and_dismissal(desktop, monkeypatch):
     loan = bg.Borrow(SimpleNamespace(check=lambda: None, sleep=lambda seconds: None), lambda state: None)
     loan.target = 101, desktop.windows[0].pid

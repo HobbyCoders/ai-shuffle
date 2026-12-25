@@ -273,7 +273,9 @@ borrows a click. It avoids Tk patterns and legacy menu Invoke. Some classic
 controls can receive a posted scroll, canvas drag or text in a focused edit
 (`message`). Right-clicks borrow so the menu and the pick share focus. If an
 edit loses focus, batch the click and typing together. Use `set_value` for a
-whole field.
+whole field. WPF can take longer to focus than the handoff allows. The host
+refuses a borrowed WPF click followed by a key or typing before sending the
+click. Separate clicks, keys, menu navigation and `set_value` still work.
 
 A step that needs the real mouse or keyboard (`borrowed`) waits up to three
 seconds for one second without physical input. `USER_BUSY` means that step
@@ -288,7 +290,8 @@ A `wait` ends the borrow. A full-screen app, presentation or full-screen game
 reported by Windows prevents borrowing. Keep menu picks and gestures together
 in one batch. Right-click followed by key navigation shares a 500 ms budget.
 If no popup or focused web menu appears, no navigation key is sent. A slow
-menu may still open. Observe again before deciding what to do. Physical Esc and Stop work in every mode.
+menu may still open. Observe again before deciding what to do. Physical Esc
+and Stop work in every mode.
 
 A successful send alone doesn't prove an effect. The tool checks the relevant
 control property or waits for a change in the target window. `confirmed: false`

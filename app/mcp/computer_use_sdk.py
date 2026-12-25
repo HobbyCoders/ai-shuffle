@@ -1063,6 +1063,9 @@ def create_computer_use_server(
         element = point = end = None
         pin = pinned["window"]
         keyboard_action = action in ("type", "key", "hold_key", "key_up", "key_down")
+        if (action == "right_click" and following == "type") or (
+                action == "type" and loan.active and loan.popups is not None):
+            raise ActionError("INVALID_ARGUMENT", "Navigate a menu with keys, not type.")
         if action == "scroll":
             _scroll(p)
         if action in ("click_element", "set_value"):
@@ -1206,11 +1209,17 @@ def create_computer_use_server(
             _user_mouse_wait()
             wake_scroll = (win and action == "scroll" and bg.chromium(cls)
                            and window_capture.possibly_stale(win))
+            # A cold WPF dispatcher can take longer than the entire loan
+            # to focus an edit. Refuse before sending even the click.
+            if (cls.startswith("HwndWrapper") and following in ("key", "type")
+                    and action in ("left_click", "double_click", "click_element")):
+                raise ActionError("UNSUPPORTED_CAPABILITY", "WPF click and typing cannot share a borrow. "
+                                  "Nothing sent. Use set_value to replace the whole field.")
             delivery = None
             if hit and following in ("key", "type"):
                 _check_saved("ui_tree", {"window_id": target})
                 child = None
-                if not bg.chromium(cls) and not cls.startswith("HwndWrapper"):
+                if not bg.chromium(cls):
                     candidate = bg.child_at(target, point)
                     if candidate and candidate != target and bg.message_allowed(cls, windows.class_name(candidate), "type"):
                         child = candidate
@@ -1225,6 +1234,7 @@ def create_computer_use_server(
             loan.begin()
             if popups is not None:
                 loan.popups = popups
+                loan.reference = before
                 if menu_backend:
                     def page_menu(remaining):
                         def focused(provider):
@@ -1236,7 +1246,6 @@ def create_computer_use_server(
                     loan.page_menu = page_menu
             if delivery:
                 loan.edit = delivery
-                loan.deadline = loan.started + .43
             loan.target = target, pid
             loan.owner = win.owner if win else None
             loan.surface = win
@@ -1318,6 +1327,8 @@ def create_computer_use_server(
                 return [_text_item({**out, "confirmed": bool(confirmed), "route": route})]
             if action == "key" and str(p.get("text", "")).casefold() in ("return", "enter", "escape"):
                 loan.wait_for_dismissal()
+                if loan.popups is not None:
+                    before = loan.reference  # compare the app after handing back input
                 if loan.popups is not None and not loan.read_back:
                     validate()
                     loan.cancel_popup()
