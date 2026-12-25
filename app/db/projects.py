@@ -92,6 +92,26 @@ def get_projects_by_ids(project_ids) -> Dict[str, Dict[str, Any]]:
     return resolved
 
 
+def any_uncatalogued(project_ids) -> bool:
+    """Whether resolving a chat of any of these legacy projects would seed the catalog.
+
+    True only for a project that still exists and whose origin has no
+    ``projects_v2`` row. A pure read; a failed read raises.
+    """
+    ids = sorted({pid for pid in project_ids if pid})
+    if not ids:
+        return False
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT 1 FROM projects p LEFT JOIN projects_v2 v "
+            "ON v.origin = COALESCE(NULLIF(p.link_group_id, ''), 'local:' || p.id) "
+            f"WHERE p.id IN ({phs(len(ids))}) AND v.id IS NULL LIMIT 1",
+            ids,
+        )
+        return cursor.fetchone() is not None
+
+
 def get_all_projects() -> List[ProjectRow]:
     """Get all projects, filtered to the current instance if instance_id is set."""
     instance_id = settings.effective_instance_id

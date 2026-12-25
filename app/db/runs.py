@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, Optional
 
 import psycopg2
 
@@ -36,6 +36,28 @@ logger = logging.getLogger(__name__)
 _INTEGRITY_ERRORS = (psycopg2.IntegrityError, sqlite3.IntegrityError)
 
 
+def _claim(cursor: Any, session_id: str, runner_id: str, ttl_seconds: int) -> Optional[Dict[str, Any]]:
+    """Claim one session on the caller's transaction; a live owner raises an integrity error."""
+    # (a) Reap an expired active lease so a fresh claim can proceed.
+    cursor.execute(
+        "UPDATE runs SET state='expired', updated_at=NOW() "
+        "WHERE session_id=%s AND state='active' AND lease_expires_at < NOW()",
+        (session_id,),
+    )
+    # (b) Insert a fresh active run with the next fence token.
+    cursor.execute(
+        "INSERT INTO runs "
+        "(id, session_id, runner_id, fence_token, state, lease_expires_at) "
+        "VALUES (%s, %s, %s, "
+        "(SELECT COALESCE(MAX(fence_token), 0) + 1 FROM runs WHERE session_id=%s), "
+        "'active', NOW() + (%s * INTERVAL '1 second')) "
+        "RETURNING *",
+        (str(uuid.uuid4()), session_id, runner_id, session_id, ttl_seconds),
+    )
+    row = cursor.fetchone()
+    return dict(row) if row else None
+
+
 def claim_run(
     session_id: str, runner_id: str, ttl_seconds: int
 ) -> Optional[Dict[str, Any]]:
@@ -45,30 +67,41 @@ def claim_run(
     session (partial-unique-index conflict).
     """
     with get_db() as conn:
-        cursor = conn.cursor()
-        # (a) Reap an expired active lease so a fresh claim can proceed.
-        cursor.execute(
-            "UPDATE runs SET state='expired', updated_at=NOW() "
-            "WHERE session_id=%s AND state='active' AND lease_expires_at < NOW()",
-            (session_id,),
-        )
-        # (b) Insert a fresh active run with the next fence token.
-        run_id = str(uuid.uuid4())
         try:
-            cursor.execute(
-                "INSERT INTO runs "
-                "(id, session_id, runner_id, fence_token, state, lease_expires_at) "
-                "VALUES (%s, %s, %s, "
-                "(SELECT COALESCE(MAX(fence_token), 0) + 1 FROM runs WHERE session_id=%s), "
-                "'active', NOW() + (%s * INTERVAL '1 second')) "
-                "RETURNING *",
-                (run_id, session_id, runner_id, session_id, ttl_seconds),
-            )
-            row = cursor.fetchone()
+            return _claim(conn.cursor(), session_id, runner_id, ttl_seconds)
         except _INTEGRITY_ERRORS:
             conn.rollback()
             return None
-    return dict(row) if row else None
+
+
+def claim_runs(
+    session_ids: Iterable[str], runner_id: str, ttl_seconds: int
+) -> Optional[Dict[str, Dict[str, Any]]]:
+    """Claim every session as :func:`claim_run` does, or none of them.
+
+    One transaction, so one wait for the disk however many sessions there are.
+    Returns ``{session_id: run row}``, or ``None`` when another live run owns
+    any of them: then nothing was claimed and no expired lease was reaped.
+
+    Each session's expired run and new claim are finished before the next
+    session is touched, in session order (step R in
+    ``app/db/session_locks.py``). So of two overlapping calls one waits for the
+    other. Reaping all sessions first and claiming them after could deadlock.
+    """
+    claimed: Dict[str, Dict[str, Any]] = {}
+    with get_db() as conn:
+        cursor = conn.cursor()
+        try:
+            for session_id in sorted(set(session_ids)):
+                run = _claim(cursor, session_id, runner_id, ttl_seconds)
+                if run is None:
+                    conn.rollback()
+                    return None
+                claimed[session_id] = run
+        except _INTEGRITY_ERRORS:
+            conn.rollback()
+            return None
+    return claimed
 
 
 def renew_run(
@@ -100,17 +133,33 @@ def renew_run(
         return cursor.rowcount > 0
 
 
+def _release(cursor: Any, run_id: str, fence_token: int) -> bool:
+    cursor.execute(
+        "UPDATE runs SET state='released', updated_at=NOW() "
+        "WHERE id=%s AND fence_token=%s AND state='active'",
+        (run_id, fence_token),
+    )
+    return cursor.rowcount > 0
+
+
 def release_run(run_id: str, fence_token: int) -> bool:
     """Release an active run (voluntary hand-back). False if it is not active
     or the token does not match."""
     with get_db() as conn:
+        return _release(conn.cursor(), run_id, fence_token)
+
+
+def release_runs(claimed: Iterable[Dict[str, Any]]) -> None:
+    """Release these run rows as :func:`release_run` does, in one transaction.
+
+    In session order, like :func:`claim_runs`."""
+    claimed = sorted(claimed, key=lambda run: (run["session_id"], run["id"]))
+    if not claimed:
+        return
+    with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute(
-            "UPDATE runs SET state='released', updated_at=NOW() "
-            "WHERE id=%s AND fence_token=%s AND state='active'",
-            (run_id, fence_token),
-        )
-        return cursor.rowcount > 0
+        for run in claimed:
+            _release(cursor, run["id"], run["fence_token"])
 
 
 def get_active_run(session_id: str) -> Optional[Dict[str, Any]]:

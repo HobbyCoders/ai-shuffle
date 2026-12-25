@@ -6,6 +6,7 @@ import contextvars
 import json
 import logging
 import time
+from functools import partial
 from pathlib import Path
 from time import monotonic
 import uuid
@@ -23,6 +24,7 @@ from app.network import control, crypto, engine
 logger = logging.getLogger(__name__)
 
 TTL = 1800  # Covers commit/push, fetch and context sync; abandoned reservations expire.
+RELEASE_RETRY_SECONDS = 10  # Long enough for a database restart.
 # Explicit columns only: no credentials, arbitrary tables, paths or executable jobs.
 TABLES = {
     "session_messages": ("role", "content", "tool_name", "tool_input", "metadata", "jsonl_uuid", "created_at"),
@@ -796,21 +798,67 @@ def _session_cwd(row):
     return project_resolver.resolve_existing_cwd(row)
 
 
+# All a checkout scan reads of a session: whose it is and which folder it uses.
+_OWNER_COLUMNS = ("owner_device_id", "instance_id")
+_USER_COLUMNS = ("id", *_OWNER_COLUMNS, *project_resolver.CWD_COLUMNS)
+
+
 def _checkout_users(session, project, path, branch):
     """This worker's other sessions that work in ``path`` or on ``branch``.
 
     Hidden sessions and legacy project aliases are included. Sessions another
     worker executes run in that worker's checkout, not this one.
 
-    A long-used project has a thousand or more sessions, nearly all bound to
-    other branch folders. Validating each one's checkout runs Git, and a move
-    scans at least twice on each worker, so compare the registered folder
-    first and validate only a session whose folder is this one (#2305).
+    A long-used project has thousands of sessions, nearly all bound to other
+    branch folders, and a move scans at least twice on each worker. So the
+    sessions and the registered folders are each read once, sessions that
+    cannot be here are ruled out, and the full lookup (which runs Git, #2305)
+    decides once per distinct binding among the rest.
+
+    That holds only while no lookup changes what the next one finds. When one
+    would, this scan looks the sessions up in turn (:func:`_users_in_turn`);
+    the change is saved, so the next scan is fast again.
     """
     from app.db.sessions import list_sessions_for_cleanup
     target = Path(path).resolve() if path else None
+    rows = list_sessions_for_cleanup(session.get("project_id") or project["id"], project["id"],
+                                     columns=_USER_COLUMNS)
+    users, others, owners = [], [], {}
+    for row in rows:
+        sid = row.get("id")
+        if not sid or sid == session["id"]:
+            continue
+        # owner_of may read the network's aliases: ask once per distinct owner.
+        owner = tuple(row[column] for column in _OWNER_COLUMNS)
+        if owner not in owners:
+            owners[owner] = control.owner_of(row)
+        if owners[owner] is not None:
+            continue
+        if branch and _bound_branch(row) == branch:
+            users.append(sid)
+        elif target is not None:
+            others.append(row)
+    if project_resolver.lookup_seeds_catalog(others):
+        return _users_in_turn(rows, session, target, branch)
+    here = {}
+    for row in project_resolver.sessions_possibly_at(others, target):
+        binding = tuple(row[column] for column in project_resolver.CWD_COLUMNS)
+        if binding not in here:
+            cwd = _session_cwd(row)
+            here[binding] = bool(cwd) and Path(cwd).resolve() == target
+        if here[binding]:
+            users.append(row["id"])
+    return users
+
+
+def _users_in_turn(rows, session, target, branch):
+    """:func:`_checkout_users`, deciding each session before the next is looked up.
+
+    Compares the registered folder first and runs Git only for a session whose
+    folder is this one. Also the reference the fast scan is tested against.
+    """
     users = []
-    for row in list_sessions_for_cleanup(session.get("project_id") or project["id"], project["id"]):
+    for row in rows:
         sid = row.get("id")
         if not sid or sid == session["id"] or control.owner_of(row) is not None:
             continue
@@ -853,11 +901,16 @@ def _hold_checkout(session, project, path, branch, holder, held):
             fresh = [sid for sid in _checkout_users(session, project, path, branch) if sid not in held]
             if not fresh:
                 break
-            for sid in fresh:
-                run = runs.claim_run(sid, holder, TTL)
-                if not run:
-                    raise ValueError(BUSY_CHECKOUT)
-                held[sid] = run
+            try:
+                claimed = runs.claim_runs(fresh, holder, TTL)  # All of them, or none.
+            except Exception:
+                # The commit's answer can be lost after the claims were saved.
+                # The caller does not know those runs: end them by holder.
+                _release_unconfirmed(holder)
+                raise
+            if claimed is None:
+                raise ValueError(BUSY_CHECKOUT)
+            held.update(claimed)
         else:
             raise ValueError(UNVERIFIED_CHECKOUT)
         with get_db() as conn:
@@ -877,9 +930,57 @@ def _hold_checkout(session, project, path, branch, holder, held):
 
 
 def _release(held):
-    for run in held.values():
-        runs.release_run(run["id"], run["fence_token"])
+    """Give back every run in ``held``; never raises for a database failure.
+
+    One transaction. If it fails, none of them may be released, so each run is
+    ended on its own, by its exact id and fence: a run that took its place is
+    never touched, and one that was released after all stays released.
+    """
+    claimed = list(held.values())
     held.clear()
+    try:
+        runs.release_runs(claimed)
+    except Exception:
+        logger.warning("Releasing the holds of a hand-off together failed; releasing them one by one",
+                       exc_info=True)
+        _retry_releases([partial(runs.release_run, run["id"], run["fence_token"]) for run in claimed])
+
+
+def _release_unconfirmed(holder):
+    def release():
+        with get_db() as conn:
+            cur = conn.cursor()
+            lock_handoff_holds(cur, [holder.removeprefix(HOLD)])
+            _release_holds(cur, holder)
+
+    _retry_releases([release])
+
+
+def _retry_releases(releases):
+    """Run each release in a transaction of its own; repeat the failed ones for a while.
+
+    After a database restart every idle pooled connection fails once, so one
+    more attempt is not enough. What is left at the end expires with its lease.
+    """
+    deadline = time.monotonic() + RELEASE_RETRY_SECONDS
+    while True:
+        failed = []
+        for release in releases:
+            if failed and time.monotonic() >= deadline:
+                failed.append(release)
+                continue
+            try:
+                release()
+            except Exception:
+                logger.debug("A hand-off hold was not released yet", exc_info=True)
+                failed.append(release)
+        if not failed:
+            return
+        if time.monotonic() >= deadline:
+            logger.warning("Could not release %d hold(s) of a hand-off; they end with their lease", len(failed))
+            return
+        releases = failed
+        time.sleep(0.2)
 
 
 def _release_holds(cursor, holder):
@@ -1083,8 +1184,8 @@ def _begin(sid, target, remote, note, wake_barrier, timing, plain: bool = False)
         return reply
     except BaseException:
         timing.waiting("release_failed_export")
-        _release(held)
-        runs.release_run(run["id"], run["fence_token"])
+        # The moving chat's own lease first, should the database fail here too.
+        _release({sid: run, **held})
         raise
 
 
