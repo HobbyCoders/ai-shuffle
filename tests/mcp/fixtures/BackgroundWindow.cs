@@ -17,6 +17,22 @@ class BackgroundWindow {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     static extern int GetWindowText(IntPtr h, System.Text.StringBuilder value, int size);
 
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    static extern bool SetProp(IntPtr hwnd,string key,IntPtr value);
+    static void Stamp(IntPtr h,string key) {
+        SetProp(h,key,(IntPtr)System.Diagnostics.Stopwatch.GetTimestamp());
+    }
+    sealed class Stall : F.NativeWindow {
+        public Stall(IntPtr handle) { AssignHandle(handle); }
+        protected override void WndProc(ref F.Message msg) {
+            if (msg.Msg==0x8123) {
+                Stamp(Handle,"Stall");
+                System.Threading.Thread.Sleep(msg.WParam.ToInt32());
+                return;
+            }
+            base.WndProc(ref msg);
+        }
+    }
     sealed class Commands : F.NativeWindow {
         readonly IntPtr button;
         readonly Action clicked;
@@ -197,6 +213,21 @@ class BackgroundWindow {
             var surface=new F.Panel { Left=310,Top=100,Width=100,Height=100,BackColor=Color.Blue };
             var popup=new F.ContextMenuStrip();
             popup.Items.Add("Pick",null,delegate { outcome=":picked"; });
+            var stall=new Stall(form.Handle);
+            var h=form.Handle;
+            surface.MouseDown += (s,ev) => { if(ev.Button==F.MouseButtons.Right) Stamp(h,"Down"); };
+            surface.MouseUp += (s,ev) => { if(ev.Button==F.MouseButtons.Right) Stamp(h,"Up"); };
+            popup.Opening += delegate {
+                Stamp(h,"Opening");
+                if (args.Length>1 && args[1]!="0") System.Threading.Thread.Sleep(int.Parse(args[1]));
+            };
+            popup.Opened += delegate {
+                SetProp(h,"Popup",popup.Handle);
+                SetProp(h,"PopupFront",GetForegroundWindow());
+                Stamp(h,"Opened");
+            };
+            popup.Closed += delegate { Stamp(h,"Closed"); };
+            form.Disposed += delegate { GC.KeepAlive(stall); };
             surface.ContextMenuStrip=popup;
             int start=-1;
             surface.MouseDown += (s,ev) => start=ev.X;

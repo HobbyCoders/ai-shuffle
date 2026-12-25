@@ -138,7 +138,14 @@ async def test_wpf_pressure(monkeypatch, tmp_path, capsys, fixture):
     await _covered(monkeypatch, tmp_path, capsys, fixture, "wpf", True, pressure=True)
 
 
-async def _covered(monkeypatch, tmp_path, capsys, fixture, kind, full, *, pressure=False):
+@pytest.mark.parametrize("kind,delay", [("forms", 0)] * 12 +
+                         [("win32", d) for d in (0, 80, 0, 170, 0, 300, 0, 350, 0, 440)] * 12 +
+                         [("wpf", 0)] * 12)
+async def test_probe(monkeypatch, tmp_path, capsys, fixture, kind, delay):
+    await _covered(monkeypatch, tmp_path, capsys, fixture, kind, True, delay=delay)
+
+
+async def _covered(monkeypatch, tmp_path, capsys, fixture, kind, full, *, pressure=False, delay=None):
 
     import win32gui
     from app.mcp import computer_use_sdk as sdk
@@ -157,6 +164,8 @@ async def _covered(monkeypatch, tmp_path, capsys, fixture, kind, full, *, pressu
     mouse.position = (32, 32)
     web = kind in ("chrome", "electron")
     cmd = browser(tmp_path, kind) if web else [fixture, kind]
+    if delay is not None:
+        cmd.append(str(delay))
     target = subprocess.Popen(cmd)
     cover = None
     done = threading.Event()
@@ -284,6 +293,124 @@ async def _covered(monkeypatch, tmp_path, capsys, fixture, kind, full, *, pressu
             monkeypatch.setattr(safety, "_physical", time.monotonic()+5)  # simulate continuing activity
         shot = await run("screenshot", window_id=win.id)
         assert shot.get("source") == "window"
+        if delay is not None:
+            from app.mcp.computer_use import background as bg
+            user = ctypes.WinDLL("user32")
+            user.GetPropW.restype = ctypes.c_void_p
+
+            def prop(key):
+                return user.GetPropW(win.id, key) or 0
+
+            def emit(*data):
+                with capsys.disabled():
+                    print("MEASURE", *data, flush=True)
+
+            def state():
+                return win32gui.GetWindowText(win.id)
+
+            def client(x, y):
+                px, py = win32gui.ClientToScreen(win.id, (x, y))
+                return [round((px-win.bounds[0])*shot["virtual_width"]/shot["physical_width"]),
+                        round((py-win.bounds[1])*shot["virtual_height"]/shot["physical_height"])]
+
+            access.grant(sid, [win.process], system_keys=True)
+            if kind == "wpf":
+                await run("ui_tree", window_id=win.id)
+                emit("WPF", "ok")
+                return
+            if kind == "forms":
+                observe = bg.EditDelivery.observe
+                sample = bg.EditDelivery._sample
+
+                def observed(self, loan, *args, **kwargs):
+                    nonlocal n
+                    n += 1
+                    if delay and n == stall:
+                        old = prop("Stall")
+                        win32gui.PostMessage(win.id, 0x8123, delay, 0)
+                        until = time.perf_counter() + .04
+                        while time.perf_counter() < until and prop("Stall") == old:
+                            time.sleep(.0005)
+                        assert prop("Stall") != old
+                    return observe(self, loan, *args, **kwargs)
+
+                def sampled(self, *args):
+                    start = time.perf_counter()
+                    value = sample(self, *args)
+                    trace.append((n, value, round(1000*(time.perf_counter()-start), 1)))
+                    return value
+
+                monkeypatch.setattr(bg.EditDelivery, "observe", observed)
+                monkeypatch.setattr(bg.EditDelivery, "_sample", sampled)
+                for i in range(15):
+                    tree = await run("ui_tree", window_id=win.id)
+                    edit = next(s.split()[0] for s in tree["elements"] if s.split()[1] == "Edit" and "set_value" in s)
+                    await run("set_value", element_id=edit, value="changed", view=False)
+                    wait(lambda: ":changed:" in state())
+                    time.sleep(.55)
+                    delay = (20, 30, 40)[i // 3 % 3] if i % 3 else 0
+                    stall = 3 if i % 3 == 1 else 4
+                    trace, n = [], 0
+                    actions = [{"action":"click_element", "element_id":edit, "route":"mouse"},
+                               {"action":"key", "text":"Home"}, {"action":"key", "text":"shift+End"},
+                               {"action":"type", "text":"typed"}]
+                    response = await tools["computer_batch"]({"actions":actions, "view":False})
+                    info = json.loads(response["content"][-1]["text"])
+                    time.sleep(.12)
+                    emit("A", delay, stall, info.get("confirmed"), info.get("code"), state(), trace)
+                    assert windows.foreground_window() == front.id and mouse.position == pointer
+                return
+
+            await run("left_click_drag", start_coordinate=client(327, 135), coordinate=client(385, 135),
+                      screenshot_id=shot["screenshot_id"], duration=.25, view=False)
+            wait(lambda: ":dragged" in state())
+            actions = [{"action":"right_click", "coordinate":client(327,135), "screenshot_id":shot["screenshot_id"]},
+                       {"action":"key", "text":"Down"}, {"action":"key", "text":"Return"}]
+            import win32process
+            qpc = ctypes.c_longlong()
+            ctypes.windll.kernel32.QueryPerformanceFrequency(ctypes.byref(qpc))
+            freq = qpc.value
+            ctypes.windll.kernel32.QueryPerformanceCounter(ctypes.byref(qpc))
+            t0 = time.perf_counter()
+            sightings = []
+
+            def describe(hwnd):
+                if not hwnd or not win32gui.IsWindow(hwnd):
+                    return hwnd
+                return (hwnd, windows.class_name(hwnd), win32process.GetWindowThreadProcessId(hwnd),
+                        user.GetWindow(hwnd, 4), user.IsWindowVisible(hwnd))
+
+            def sight():
+                h = prop("Popup")
+                if h and (not sightings or sightings[-1][1] != user.IsWindowVisible(h)):
+                    sightings.append((round(1000*(time.perf_counter()-t0)), user.IsWindowVisible(h),
+                                      describe(h), windows.foreground_window(), sorted(bg.popup_handles(win.id))))
+
+            def monitor():
+                while not done.wait(.004):
+                    sight()
+
+            threading.Thread(target=monitor, daemon=True).start()
+            first = len(samples)
+            response = await tools["computer_batch"]({"actions":actions, "view":False})
+            finish = round(1000*(time.perf_counter()-t0))
+            info = json.loads(response["content"][-1]["text"])
+            if response.get("isError") or not prop("Opened"):
+                time.sleep(1.02)
+            else:
+                time.sleep(.09)
+            sight()
+            times = {k:round((prop(k)-qpc.value)*1000/freq) for k in
+                     ("Down", "Up", "Opening", "Opened", "Closed") if prop(k)}
+            fronts = []
+            for t, (f, _) in samples[first:]:
+                if not fronts or fronts[-1][1] != f:
+                    fronts.append((round(1000*(t-t0)), f))
+            emit("B", delay, info.get("code"), info.get("navigation_sent"), state(), times,
+                 "finish", finish, "target", describe(win.id), "cover", front.id,
+                 "foreground", fronts, "openedFront", prop("PopupFront"), "popup", sightings,
+                 "end", describe(prop("Popup")), "error", info.get("error"))
+            return
         if web and full:
             assert shot["possibly_stale"] and not shot["settled"]
         if pressure:
