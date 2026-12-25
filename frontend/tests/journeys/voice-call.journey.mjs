@@ -130,20 +130,22 @@ const computerControl = {
 	async setup(ctx) {
 		const { page } = ctx;
 		ctx.control = { available: true, enabled: true, active: false };
+		// act receives a shallow copy of ctx before the attach and control requests.
+		ctx.desktop = { chatId: null, commands: [] };
 		ctx.starts = [];
 		page.on('request', r => {
 			if (r.url().endsWith('/attach') && r.method() === 'POST') {
 				ctx.starts.push(r.postDataJSON());
-				ctx.chatId = decodeURIComponent(new URL(r.url()).pathname.split('/').at(-2));
+				ctx.desktop.chatId = decodeURIComponent(new URL(r.url()).pathname.split('/').at(-2));
 			}
 		});
 		await page.context().route(url => url.pathname === '/api/v1/computer-use/status', route => {
 			const selected = new URL(route.request().url()).searchParams.get('session_id');
-			const active = ctx.control.active && (!selected || selected === ctx.chatId);
-			return route.fulfill({ json: { ...ctx.control, active, host_session_id: !selected && active ? ctx.chatId : null } });
+			const active = ctx.control.active && (!selected || selected === ctx.desktop.chatId);
+			return route.fulfill({ json: { ...ctx.control, active, host_session_id: !selected && active ? ctx.desktop.chatId : null } });
 		});
 		await page.context().route('**/api/v1/computer-use/control', route => {
-			ctx.command = route.request().postDataJSON();
+			ctx.desktop.commands.push(route.request().postDataJSON());
 			ctx.control.active = false;
 			return route.fulfill({ json: { ok: true } });
 		});
@@ -207,7 +209,9 @@ const computerControl = {
 		await sound.waitFor({ state: 'detached' });
 		await banner.getByRole('button', { name: 'Stop computer use' }).click();
 		await banner.waitFor({ state: 'detached' });
-		expect(ctx.command?.command === 'stop' && ctx.command.session_id === ctx.chatId, 'Stop targeted this chat');
+		const { chatId, commands } = ctx.desktop;
+		expect(commands.length === 1, 'exactly one desktop command');
+		expect(chatId && commands[0].command === 'stop' && commands[0].session_id === chatId, 'Stop targeted this chat');
 		expect(!control.active, 'Stop released the desktop');
 		await endCall(page);
 	}
