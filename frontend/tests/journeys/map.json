@@ -670,8 +670,8 @@
 			]
 		},
 		{
-			"why": "the service worker and the app-update monitor: a first visit must not reload (#908)",
-			"journeys": ["first-visit"],
+			"why": "the service worker and the app-update monitor: a first visit must not reload (#908), and a dropped search ends with the worker in control",
+			"journeys": ["first-visit", "chat-search"],
 			"globs": [
 				"frontend/static/sw.js",
 				"frontend/src/lib/stores/pwa.svelte.ts",

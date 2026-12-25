@@ -112,28 +112,17 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Skip API requests: they are never cached, and a request the worker fetches
+  // itself keeps running on the server after the page has cancelled it
+  if (url.pathname.startsWith('/api/')) {
+    return;
+  }
+
   // Handle different request types
   event.respondWith(handleRequest(request, url));
 });
 
 async function handleRequest(request, url) {
-  // API requests - always network-only, never cache.
-  // Session/streaming data changes constantly and stale cached responses
-  // cause bugs (e.g., old messages appearing after "New Session" click).
-  if (url.pathname.startsWith('/api/')) {
-    try {
-      return await fetch(request);
-    } catch (error) {
-      return new Response(
-        JSON.stringify({ error: 'offline', message: 'You are offline' }),
-        {
-          status: 503,
-          headers: { 'Content-Type': 'application/json' }
-        }
-      );
-    }
-  }
-
   // The build-version probe (SvelteKit's updated.check, which the app's
   // update detection relies on) must see the build the server runs now,
   // never a cached answer: network only, past the HTTP cache too.

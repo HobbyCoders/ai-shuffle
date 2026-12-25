@@ -4,7 +4,7 @@
 // a chat found by what was said in it opens.
 import { fakeAiTag, runJourney } from './runner.mjs';
 import {
-	api, expect, isPhone, openNewChat, showSidebar, typeAndSend, uniq, waitChat, waitChatOpen, waitTurnSettled
+	api, expect, gotoApp, isPhone, openNewChat, settleServiceWorker, showSidebar, typeAndSend, uniq, waitChat, waitChatOpen, waitTurnSettled
 } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
@@ -23,8 +23,6 @@ const titles = (page, token) => found(page).getByRole('button', { name: token })
 await runJourney({
 	name: 'chat-search',
 	allow: [...DEV_INSTANCE_NOISE],
-	// page.route cannot see the search once the service worker has claimed the page.
-	browser: async () => ({ context: { serviceWorkers: 'block' } }),
 	cases: [{
 		name: 'type-more-clear-open',
 		viewports: ['desktop', 'phone'],
@@ -34,6 +32,11 @@ await runJourney({
 			if (!isPhone(variant)) await page.setViewportSize({ width: 1280, height: 800 });
 			// A chat to find by a word that its title does not have.
 			ctx.word = `lantern${uniq()}`;
+			// With the service worker in control, as in a browser on https or
+			// localhost: a search that it fetched itself would not end when dropped,
+			// and the route below would not see it.
+			await gotoApp(page, ctx.status);
+			await settleServiceWorker(page, ctx.status);
 			await openNewChat(ctx);
 			await typeAndSend(page, `${fakeAiTag(variant)} ${'Please keep this in mind for the walk home tonight. '.repeat(4)}Bring the ${ctx.word}.`);
 			await waitTurnSettled(page);
