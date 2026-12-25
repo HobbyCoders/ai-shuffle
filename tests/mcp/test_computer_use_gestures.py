@@ -43,6 +43,7 @@ def gesture(desktop, monkeypatch):
     ("window_control", {"window_id": 101, "operation": "maximize"}),
     ("open_application", {"app": "Notepad"}),
 ])
+@pytest.mark.parametrize("desktop", ["foreground", "background"], indirect=True)
 async def test_window_changes_invalidate_coordinates(gesture, monkeypatch, action, args):
     t = gesture.tools
     await t["request_access"]({"apps": ["Notepad"], "reason": "test"})
@@ -55,6 +56,7 @@ async def test_window_changes_invalidate_coordinates(gesture, monkeypatch, actio
 
 
 @pytest.mark.parametrize("change", ["move", "resize", "gone"])
+@pytest.mark.parametrize("desktop", ["foreground", "background"], indirect=True)
 async def test_external_window_change_invalidates_mapping(gesture, change):
     t = gesture.tools
     await t["request_access"]({"apps": ["Notepad"], "reason": "test"})

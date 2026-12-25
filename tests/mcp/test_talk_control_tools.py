@@ -390,12 +390,12 @@ async def test_human_input_preempts_and_requires_a_new_view(pc, direct, call, mo
     watcher = sdk.safety.Takeover(permit.call, asyncio.get_running_loop())
     monkeypatch.setattr(sdk.safety, "_watch", watcher)
     keyboard = sdk.safety._win32_event_filter
-    keyboard(0x100, SimpleNamespace(flags=16, vkCode=65))
+    keyboard(0x100, SimpleNamespace(time=1, flags=16, vkCode=65))
     watcher.pointer(0x201, SimpleNamespace(flags=1))
     await asyncio.sleep(0)
     assert not permit.paused
     if event == "key":
-        keyboard(0x100, SimpleNamespace(flags=0, vkCode=65))
+        keyboard(0x100, SimpleNamespace(time=1, flags=0, vkCode=65))
     else:
         watcher.pointer({"move": 0x200, "button": 0x201, "wheel": 0x20A}[event], SimpleNamespace(flags=0))
     assert watcher.pending == 0

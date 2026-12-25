@@ -13,7 +13,7 @@ from collections.abc import Callable
 from copy import deepcopy
 from ctypes import wintypes as wt
 
-from . import scaling, windows
+from . import safety, scaling, windows
 from .errors import ActionError
 
 SHORTCUT = "Ctrl+Alt+Space"
@@ -401,7 +401,8 @@ class _Panel:
             self.context.config(
                 text=f"{source}   /   {mode}   /   {_one_line(state['target'], 42)}"
             )
-            self.hint.config(text=f"{SHORTCUT} to type or return   ·   Esc to stop sharing")
+            stop = "Esc to stop sharing" if safety.escape_available() else "Stop ends sharing"
+            self.hint.config(text=f"{SHORTCUT} to type or return   ·   {stop}")
             self.compose.pack(fill="x", padx=12, pady=(0, 12))
         if phase == "approval" and self.pinned and state["mode"] == "assist" and state["approval"]:
             # Never mix instructions from the model into the trusted action box.

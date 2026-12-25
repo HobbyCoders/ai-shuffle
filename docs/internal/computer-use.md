@@ -1,21 +1,25 @@
 # Computer use
 
-Native computer use operates the backend host's desktop. A purple frame marks
-the physical screen currently being viewed or controlled. The Agent pointer
-marks the agent's last mouse position and remains visible while it thinks; it
-does not follow subsequent human mouse movement. The in-app control bar shows
-the current display, action, and whether the desktop is still under control.
+Native computer use operates the backend host's desktop. On Windows the pill
+at the top of the primary display shows the app, when the agent is waiting for
+the mouse and when it is using it. The Agent pointer sits just above the
+target window. Cover the window and you cover the pointer too.
 
-Press **Esc on the host** to stop desktop tools for the current turn, even when
-AI Shuffle is not focused. The agent's own Escape key still closes menus and
-dialogs. **Stop computer use** in the app has the same effect on desktop control.
+**Stop computer use** works throughout the turn. When the keyboard hook is
+running, physical **Esc on the host** stops foreground control at any time,
+including live tasks, promoted chats and control on macOS or Linux. During
+ordinary Windows background work, Esc stops only the chat currently borrowing
+the real mouse or keyboard, including held gestures. Between borrows, while
+waiting for idle or paused by Take over, Esc belongs to your app. It neither
+ends the pause nor stops the chat. The hook never swallows the key. The
+agent's own Escape still closes menus and dialogs without stopping control.
 The chat's existing Stop button also stops the agent. Starting another turn
 re-arms that chat. Stop releases agent-held mouse buttons and modifier keys.
 
 ### What stops control, and what does not
 
 Only these latch a stop for the rest of the turn, and each records its reason
-(`abort.stop_reason`): physical Esc on the host (`escape`), **Stop computer
+(`abort.stop_reason`): physical Esc during real input control (`escape`), **Stop computer
 use** in the app (`user`), the chat's Stop or another turn interrupt
 (`stopped`, or `interrupt:<source>` when the caller passes the turn's interrupt
 source), turning the setting off (`disabled`), and the turn ending
@@ -28,7 +32,7 @@ with its reason and evidence (for Esc: the hook's flags and scan code).
 
 These never halt the session:
 
-- **Pointer checks.** Before a click, scroll or drag the pointer must be
+- **Real input only.** Before a click, scroll or drag the pointer must be
   within 2 physical pixels of where it was placed (mixed-DPI rounding and an
   idle sensor's jitter are not a takeover). Further off, a second sample tells
   a moving pointer from a placement problem. Moving: the action is refused
@@ -62,8 +66,8 @@ chat receives a busy error and can continue other work. There is no queue that
 silently takes over the desktop after the user presses Esc. Concurrent tool
 calls are also rejected; use `computer_batch` for an ordered sequence.
 
-Ownership ends on `release_control`, turn completion/failure, chat Stop, physical
-Esc, or disabling computer use. Release invalidates screenshot mappings; a new
+Ownership ends on `release_control`, turn completion/failure, chat Stop,
+an armed physical Esc, or disabling computer use. Release invalidates screenshot mappings; a new
 owner/turn must capture a fresh image before clicking. Use one native backend
 process per desktop: these ownership and status controls are process-local.
 
@@ -118,14 +122,18 @@ screenshot of the selected display; an action is refused with
 - a captured window moved, resized, disappeared, or changed display;
 - `focus_window`, `window_control`, or `open_application` invalidated the mapping.
 
-Window screenshots are **screen crops**, not background window captures. Their
-`occluded_by` list reports overlapping listed windows above the target in z-order;
-unlisted overlays can still be present. When a window is pinned, keyboard input
-refuses unrelated foreground windows. Pointer targeting is restricted to that app
-only when the current screenshot is its window crop; a full-display mapping still
-allows taskbar and other-app clicks. Related targets include the same process or
-an owned popup. Take `screenshot` **without `window_id`** to clear the pin and work
-elsewhere. This narrows, but cannot eliminate, the focus/input race. Window bounds
+In a Windows chat, `screenshot(window_id)` and zoom show the granted window
+itself, even when covered. Reference and settle samples also use `PrintWindow`
+with flag 2. A minimized, protected or all-black window returns an error.
+A covered Chromium window can stop updating both pixels and control properties.
+A view marked `possibly_stale=true` is never settled. The app might already
+have carried out the action even though its controls still show the previous
+state. The tool reports `NOT_CONFIRMED` and never sends the input again. It
+doesn't raise or move the window to refresh it, even when the user is idle.
+Ask the user to uncover the window and take a fresh screenshot when they pause.
+
+In foreground mode, crops show what's on screen, including `occluded_by`
+windows. Take `screenshot` without `window_id` to clear the pin. Window bounds
 are validated once per action (not once per path point). A window-moving drag,
 including paired down/move/up calls, completes before its old crop becomes stale
 for the next action. During a paired drag, screenshot-id and display-topology
@@ -142,8 +150,8 @@ current screenshot is still required). `mouse_down` / `mouse_up` accept `button`
 (left/right/middle), optional `coordinate` / `screenshot_id`, and `text` modifiers;
 `left_mouse_down` / `left_mouse_up` remain left-button aliases. Down-call modifiers
 stay held until up; modifiers supplied on up are held through the drop and released.
-`key_down` /
-`key_up` hold/release a key or chord across calls. System-key grants still apply,
+Pair each down and up in one `computer_batch` on background Windows sessions.
+Other sessions can hold keys and buttons across calls. System-key grants still apply,
 including pointer modifiers combined with already-held modifiers. `type` while
 Ctrl, Alt or Win/Command is held requires system-key permission too. X11 refuses
 held Escape. `open_application`, `focus_window`, `click_element` and `set_value`
@@ -173,7 +181,7 @@ Detected pointer takeover releases input rather than moving it back. Activity
 recording reuses per-action display geometry, not a new capture instance per step.
 `scroll` also accepts `text` modifiers, for example Ctrl+wheel zoom.
 
-On Windows, `type` never writes the clipboard. It sends Unicode via `SendInput`
+On Windows, `type` never writes the clipboard. Real typing uses `SendInput`
 in chunks of up to 64 characters. Enter and Tab end a chunk. Before the next
 chunk the tool checks Stop, permissions and foreground focus. A short send
 reports how much Windows accepted. Check what appeared before retrying. For
@@ -193,7 +201,7 @@ key/button counts as input, so a refusal that drops a cross-call drag reports
 `partial`, not `rejected`. Codes are listed in
 `app/mcp/computer_use/errors.py`: `STALE_OBSERVATION`, `TARGET_NOT_FOUND`,
 `TARGET_CHANGED`, `FOCUS_BLOCKED`, `POINTER_MISMATCH`, `USER_INTERRUPTED`, `DESKTOP_LOCKED`,
-`PERMISSION_REQUIRED`, `DESKTOP_BUSY`, `UNSUPPORTED_CAPABILITY`,
+`PERMISSION_REQUIRED`, `DESKTOP_BUSY`, `USER_BUSY`, `NOT_CONFIRMED`, `UNSUPPORTED_CAPABILITY`,
 `INVALID_ARGUMENT`, `EXECUTION_OUTCOME_UNKNOWN`, `ACTION_FAILED`. A failed
 `computer_batch` step also reports `action_index`, `completed_actions` and
 `not_run`. Success results are unchanged.
@@ -246,36 +254,118 @@ are not repeated there.
   explicitly reported without inventing coordinates in that screenshot.
 - On Windows 10 build 19041 and newer, the overlay requests exclusion from
   screen capture so its marker and label do not obscure the model's view.
-- Keyboard activity highlights the foreground window's display, even when it
-  differs from the selected screenshot display.
+- Foreground keyboard actions highlight the display with keyboard focus.
 
 ## Windows
 
 Windows only: these tools are not registered on other platforms, and a batch
 step naming one returns `UNSUPPORTED_CAPABILITY`.
 
+Ordinary Windows chats use background control by default. When you approve
+live screen sharing on the local Control computer card, that turn switches to
+foreground mode and the call pill, even if you typed the request. Both typed
+and spoken live tasks keep `computer_batch(app=...)` and physical takeover.
+After the task ends, a newly granted ordinary chat uses background mode again.
+Live also keeps foreground targeting. Only direct calls may pass `app` to a batch. If either
+input hook fails at startup, chat actions report `mode=foreground` and use
+foreground control too.
+
+For a granted window the host first tries a UI Automation pattern (`uia`).
+It uses `CUIAutomation8` with automatic focus disabled and finds controls by
+bounds within the target. Visible points must agree with the control under
+the pointer. Covered points must match one chain of controls. Otherwise it
+borrows a click. It avoids Tk patterns and legacy menu Invoke. Some classic
+controls can receive a posted scroll or text in a focused edit
+(`message`). A native dialog's standard push button gets its `BN_CLICKED`
+command instead of Invoke. Invoke can repaint an inactive dialog without
+clicking the button. Nested buttons, ambiguous IDs and custom button styles
+use a real click. Checkboxes and radio buttons keep their UIA state patterns.
+Right-clicks borrow so the menu and the pick share focus. If an
+edit loses focus, batch the click and typing together. Use `set_value` for a
+whole field. WPF can take longer to focus than the handoff allows. The host
+refuses a borrowed WPF click followed by a key or typing before sending the
+click. Separate clicks, keys, menu navigation and `set_value` still work.
+
+Answer a dialog with `click_element` on its button, and fill fields with
+`set_value`. Use keys when no element is available. Windows can put a native
+dialog in front without focusing a control. In that case the host refuses
+the key without sending it and names the dialog.
+
+A step that needs the real mouse or keyboard (`borrowed`) waits up to three
+seconds for one second without physical input. `USER_BUSY` means that step
+sent nothing. Do other work or tell the user. Physical input during a borrow
+interrupts it and releases held inputs. The host returns the pointer unless
+the user moved the mouse. Recent input unseen by the hooks also prevents a
+borrow for one second, but does not switch the chat to foreground mode.
+After a real click on a known edit,
+Windows must report focus on that field before the batch sends keys. When
+inserting text, the host checks the native selection or focused UIA value for
+delivery. A click and short insertion share 500 ms. For up to four 64-character
+packets (eight characters if paced), put the click and `type` in one batch.
+Tab and newline end a packet. For longer text, use `set_value` to replace
+the field, or click and call `type` separately to insert at the caret. A
+separate `type`, long scroll or `hold_key` can take longer than 500 ms.
+Physical input still interrupts immediately. On interruption `characters_sent`
+counts complete characters sent in the interrupted `type` step only, not earlier
+steps in a batch or confirmed insertions. A missing read-back means
+`confirmed: false`, not permission to resend. Other actions get a short
+delivery interval. The host returns the pointer and foreground before settling.
+A `wait` ends the borrow. A full-screen app, presentation or full-screen game
+reported by Windows prevents borrowing. Keep menu picks and gestures together
+in one batch. Right-click followed by key navigation shares a 500 ms budget.
+If no popup or focused web menu appears, no navigation key is sent. A slow
+menu may still open and stay open. Observe again before deciding what to do.
+The pill and status field `escape_available` report when Esc can stop the
+current task. Use Stop in any mode.
+
+A successful send alone doesn't prove an effect. The tool checks the relevant
+control property or waits for a change in the target window. A lasting focus
+ring can count as a visible change without proving the intended effect. Verify
+important results against the app's state. `confirmed: false`
+without an error means the send succeeded but nothing visibly changed. The
+batch continues. A contradictory property read or a stale browser reports
+`NOT_CONFIRMED`. Observe before deciding what to do. Never automatically retry.
+
+An open menu or a modal dialog takes over the view and uses its own coordinates.
+Observe again before clicking. A palette or Find window appears in `owned_windows`
+without replacing the main window. Target it by its own ID. The host checks the
+grant, process and elevation on each actual target. A file
+picker hosted by another process isn't covered by the app grant. Ask the user
+to handle that dialog. If a pattern click didn't focus its target, the next
+key is refused rather than sent to the previously focused control. Inspect the
+new focus with a screenshot or `ui_tree` before trying again. Value checks
+compare the full contents on the UI Automation thread, not the clipped preview.
+
+The ordinary Windows mouse hook runs from the first granted desktop action
+until release or turn end. A held button or key prevents borrowing. The
+status fields `mode`, `app`, `route` and `waiting_reason` are also for the
+next chat panel change. They come from the existing activity snapshot, not
+another desktop poll.
+
 - `list_windows` lists the windows a user could Alt+Tab to, front to back, with
   id, title, app, process, state, foreground, display, physical `bounds`, the
   window's area in the last screenshot, and whether its app is granted.
-- `focus_window` brings a listed window to the front, restoring it if minimized.
+- `focus_window` pins a granted window without activating it in background mode.
+  In foreground mode it brings the window forward, restoring it if minimized.
   `window_control` maximizes, minimizes, restores, or moves/resizes it. Move
   bounds are physical desktop pixels, and the title bar must stay on a display.
 - Both act only on windows from the current list whose app matches the
   session's `request_access` grant (by executable, file description, product
   name, or a trailing word, so 'Edge' matches 'Microsoft Edge').
-- `open_application` first focuses an open, granted window. Otherwise, if
+- `open_application` first selects an open, granted window. Otherwise, if
   exactly one AppsFolder display name matches the full granted name, Windows
   launches that shell item. Matching trims whitespace, normalizes Unicode to
   NFC and ignores case, but keeps punctuation. The tool waits up to eight
-  seconds for a matching window and checks that it took focus. If Windows
-  refuses, it reports `FOCUS_BLOCKED`. If no window matches, `still_opening`
+  seconds for a matching window. Background mode pins it and tries to hand
+  focus back. Foreground mode checks focus. If no window matches, `still_opening`
   confirms dispatch only. A batch stops before further input. A different
   host, such as Terminal for PowerShell, needs its own grant.
-  With no unique match it uses Start search, waiting up to two seconds for
+  With no unique match, background mode asks for the exact name or for the
+  user to open the app. Only foreground mode uses Start search. It waits up
+  to two seconds for
   Start/Search focus before typing the granted name. Windows ranks search
-  results itself and can open a different app. After a Start-search launch
-  the batch refuses later input, even after a `wait`. Use `list_windows` and
-  `focus_window` to verify the target before sending more input.
+  results itself and can open a different app. Do not send further input
+  until the tool identifies the matching window.
 - `ui_tree`, `click_element` and `set_value` target controls by element; see
   the next section.
 - Windows of apps running as administrator cannot be focused or moved from a
@@ -311,13 +401,11 @@ unchanged; these tools are additive.
   (`TARGET_CHANGED` if not, or if it or its window is gone), then acts. Route
   `auto` (default) works like a single click: Toggle, then SelectionItem, then
   Invoke, then Expand/Collapse (Select before Invoke, so a file in a list is
-  selected, not opened). With no pattern, or `route: "mouse"`, it does a real
-  left click at the element's current centre through the normal click path and
-  pointer check; that is refused when the element is off screen, not on the
-  selected display, or covered by another window (`FOCUS_BLOCKED`). The result
-  names the `route` used.
-- `set_value(element_id, value)` uses the Value pattern and reads the value
-  back (`value`, `value_matches`), except for password fields.
+  selected, not opened). When no pattern fits, the window may need a real
+  click. `route: "mouse"` explicitly requests one. Offscreen elements still
+  require scrolling first.
+- `set_value(element_id, value)` uses the Value pattern and checks the result
+  except for password fields, where it cannot read back the value.
 - Both run as `computer_batch` steps. A batch step's `action` is the tool name,
   which is why the click option is called `route`.
 - Safety: only windows of granted apps are listed or acted on, checked again at
@@ -375,7 +463,7 @@ Differences from Windows:
   with Escape is refused on Linux (`UNSUPPORTED_CAPABILITY`), because a held key's auto-repeat cannot be
   told from a person's Escape. A person's Escape still stops the turn. Escape needs the
   X RECORD extension; without it the control bar reports Escape unavailable.
-- The purple overlay is Windows only; Linux keeps the in-app control bar.
+- The desktop pill is Windows only; Linux keeps the in-app control bar.
 - The `computer_use` worker capability (and the "computer use" trait other
   workers see) is true only when the toggle is on and no blocker above applies.
   It is a cheap check that never opens the display.
@@ -408,10 +496,12 @@ pattern actions reach that window; other windows are only read.
 Hardware smoke checks for a native Windows installation:
 
 1. Use monitors left of and above the primary, at different DPI scales. Switch
-   displays, capture, and click a known target; frame and marker must match.
+   displays, capture, and click a known target; pill and pointer must match.
 2. Inspect screenshots and zoom crops. Verify the overlay is excluded on a
    supported Windows build, and screen edges remain correctly mapped.
-3. Start a long type, hold, drag, or batch. Press physical Esc from another app.
+3. Press Esc in your app between Windows borrows and while waiting for idle.
+   Confirm it reaches your app without stopping the chat. During a long type,
+   hold or drag, press physical Esc while the agent is using real input.
    Confirm no remaining input, no held buttons/modifiers, and a stopped status.
 4. Have the agent send Escape to a menu. Confirm it closes without stopping.
 5. Start desktop tools in another chat while one owns control. Confirm a busy

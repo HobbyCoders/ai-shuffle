@@ -42,6 +42,7 @@ def ids(body, name):
 
 # ----- reading the tree ------------------------------------------------------------
 
+@pytest.mark.parametrize("desktop", ["foreground", "background"], indirect=True)
 async def test_tree_lists_ids_bounds_and_never_a_password_value(desktop):
     shot, body = await tree(desktop)
     els = body["elements"]
@@ -63,6 +64,7 @@ async def test_ids_continue_across_calls_under_one_screenshot(desktop):
     assert payload(await desktop.tools["click_element"]({"element_id": first}))["route"] == "toggle"
 
 
+@pytest.mark.parametrize("desktop", ["foreground", "background"], indirect=True)
 async def test_tree_without_a_screenshot_does_not_authorize_coordinates(desktop):
     await desktop.tools["request_access"]({"apps": ["Notepad"], "reason": "test"})
     body = payload(await desktop.tools["ui_tree"]({"window_id": 101}))
@@ -73,6 +75,7 @@ async def test_tree_without_a_screenshot_does_not_authorize_coordinates(desktop)
 
 # ----- grants and refusals ---------------------------------------------------------
 
+@pytest.mark.parametrize("desktop", ["foreground", "background"], indirect=True)
 async def test_only_granted_windows_are_read_or_acted_on(desktop):
     await desktop.tools["request_access"]({"apps": ["Notepad"], "reason": "test"})
     await desktop.tools["screenshot"]({})
@@ -87,6 +90,7 @@ async def test_only_granted_windows_are_read_or_acted_on(desktop):
     assert desktop.uia.performed == []
 
 
+@pytest.mark.parametrize("desktop", ["foreground", "background"], indirect=True)
 async def test_elevated_window_is_refused(desktop, monkeypatch):
     shot, _ = await tree(desktop)
     monkeypatch.setattr(windows, "window_blocks_input", lambda hwnd: True)

@@ -113,7 +113,118 @@ class Takeover:
             self.pending = None
 
 
+# Only timing, never keys, characters or pointer history. Start with a full
+# quiet interval: the user may already be typing as we install the hooks.
+_physical = _mouse_moved = 0.0
+_mouse_listener = None
+_watchers: set[object] = set()
+_seen_tick = None
+_placement = None
+
+
+def _mouse_filter(msg, data):
+    global _physical, _seen_tick, _mouse_moved
+    _seen_tick = data.time
+    if not data.flags & 1:  # LLMHF_INJECTED
+        placed = _placement
+        if msg == 0x200 and placed and time.monotonic() - placed[1] < .1:
+            if placed[0] == (data.pt.x, data.pt.y):
+                return True  # SetCursorPos echo (as for call takeover)
+        _physical = time.monotonic()
+        if msg == 0x200:
+            _mouse_moved = _physical
+    return True
+
+
+def hooks_ready():
+    return bool(escape_available() and _mouse_listener and _mouse_listener.is_alive())
+
+
+def presentation_busy():
+    # QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE.
+    import ctypes
+    state = ctypes.c_int()
+    return (ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) == 0
+            and state.value in (2, 3, 4))
+
+
+def _last_tick():
+    import ctypes
+    info = (ctypes.c_uint32 * 2)(8, 0)
+    return info[1] if ctypes.windll.user32.GetLastInputInfo(info) else None
+
+
+def hooks_current(quiet):
+    # Compare GetLastInputInfo with all events, including our injected
+    # timestamps, not the physical idle timer. If an elevated window hid
+    # input from our hooks, wait a full quiet interval from that event.
+    tick = _last_tick()
+    seen = _seen_tick
+    if tick is None or seen is None:
+        return False
+    if not 0 < (tick - seen) % (1 << 32) < (1 << 31):
+        return True
+    return (_uptime_ms() - tick) % (1 << 32) >= quiet * 1000
+
+
+def _uptime_ms():
+    import ctypes
+    return ctypes.windll.kernel32.GetTickCount()
+
+
+def physical_held():
+    """High bit only. Includes mouse buttons and keys already down at hook install."""
+    from app.mcp.computer_use import windows
+    state = windows._api()[2].GetAsyncKeyState
+    return any(state(vk) & 0x8000 for vk in range(1, 255))
+
+
+def stop_idle_watch(session_id):
+    global _mouse_listener
+    with _listener_lock:
+        _watchers.discard(session_id or "_global")
+        if not _watchers and _mouse_listener:
+            listener, _mouse_listener = _mouse_listener, None
+            listener.stop()
+
+
+def start_idle_watch(session_id):
+    global _mouse_listener, _physical, _seen_tick
+    if sys.platform != "win32" or not escape_available():
+        return False
+    with _listener_lock:
+        if hooks_ready():
+            _watchers.add(session_id or "_global")
+            return True
+        try:
+            _seen_tick = _last_tick()
+            from pynput.mouse import Listener
+            listener = Listener(win32_event_filter=_mouse_filter)
+            listener.start()
+            ready = threading.Event()
+
+            def wait():
+                listener.wait()
+                ready.set()
+
+            threading.Thread(target=wait, name="cu-mouse-ready", daemon=True).start()
+            if not ready.wait(2) or not listener.is_alive():
+                listener.stop()
+                return False
+            _physical = time.monotonic()
+            _mouse_listener = listener
+            _watchers.add(session_id or "_global")
+            return hooks_ready()
+        except Exception:
+            logger.warning("Mouse hook unavailable; using foreground input", exc_info=True)
+            return False
+
+
 def _win32_event_filter(msg, data):
+    global _physical, _seen_tick
+    _seen_tick = data.time
+    if not data.flags & _LLKHF_INJECTED:
+        _physical = time.monotonic()
     # Physical Escape only: the agent's key('Escape') must still close
     # menus/dialogs. The injected flag is authoritative on Windows.
     if msg in (0x100, 0x104) and data.vkCode == 0x1B and not (data.flags & _LLKHF_INJECTED):
@@ -178,6 +289,15 @@ def escape_available() -> bool:
     return _listener is not None and _listener.is_alive()
 
 
+def escape_armed(snap: dict) -> bool:
+    """Whether physical Esc can stop this activity now, not just listener health."""
+    from app.mcp.computer_use import activity
+
+    if not snap["active"] or not activity.uses_real_input(snap):
+        return False
+    return hooks_ready() if snap.get("mode") == "borrowing" else escape_available()
+
+
 class SafeInput:
     """Track only agent-held inputs; release them even between tool calls."""
 
@@ -187,7 +307,9 @@ class SafeInput:
         self.keyboard = keyboard
         self.escape_key = escape_key
         # Count of input events sent; tells "nothing happened" from "partial".
-        self.sent = 0
+        self.sent = self.typed = 0
+        self.borrow_stamp = None
+        self.before_send = None
         self.token = abort.generation(session_id)
         self.held: list[tuple[object, object]] = []
         self._hold_timer = None
@@ -196,6 +318,10 @@ class SafeInput:
     @contextmanager
     def _guard(self):
         with abort.input_guard(self.session_id, self.token):
+            if self.borrow_stamp is not None and (self.borrow_stamp != _physical or not hooks_ready()):
+                from app.mcp.computer_use.errors import ActionError
+                raise ActionError("USER_INTERRUPTED", "Real input resumed or its monitor stopped; "
+                                  "control returned to the user.", outcome="partial")
             # Close the short gap between the OS notification and the call
             # loop invalidating the batch. Releases never take this guard.
             watch = _watch
@@ -209,6 +335,8 @@ class SafeInput:
             pass
 
     def call(self, fn, *args):
+        if self.before_send:
+            self.before_send()
         with self._guard():
             self.sent += 1
             return fn(*args)
@@ -220,6 +348,8 @@ class SafeInput:
 
     def click(self, button, count=1):
         """Native click-count path, with emergency release if the controller fails."""
+        if self.before_send:
+            self.before_send()
         with self._guard():
             pair = (self.mouse, button)
             if pair not in self.held:
@@ -236,13 +366,28 @@ class SafeInput:
 
     def move(self, point):
         """Place the pointer. Not counted as a side effect: nothing is clicked."""
+        if self.before_send:
+            self.before_send()
         with self._guard():
             watch = _watch
             if watch and watch.call.session_id == self.session_id:
                 watch.placed = (tuple(point), time.monotonic())
+            global _placement
+            if self.borrow_stamp is not None:
+                _placement = (tuple(point), time.monotonic())
+            self.mouse.position = point
+
+    def return_pointer(self, point):
+        # Like releasing held keys, cleanup is allowed after a keyboard
+        # interruption. A moved mouse or stopped hook cancels the return.
+        global _placement
+        if self.mouse.position != point and hooks_ready() and _mouse_moved == self.mouse_stamp:
+            _placement = (tuple(point), time.monotonic())
             self.mouse.position = point
 
     def press(self, device, key):
+        if self.before_send:
+            self.before_send()
         with self._guard():
             self._press(device, key)
 

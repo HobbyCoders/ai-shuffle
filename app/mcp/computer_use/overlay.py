@@ -1,26 +1,11 @@
-"""On-screen indicator for which physical display the agent is controlling.
+"""Protected, nonactivating Windows indicators for computer use.
 
-AI Shuffle is usually minimized while the agent drives the desktop, so the
-"controlling your screen" indicator must live on the actual screen, not in the
-web app. This draws a thin, always-on-top, **click-through** frame around the
-active display (or the granted app window the agent works in, see
-``frame_for``) plus a small badge, shown only while the agent is acting and
-hidden when control stops or is paused. Computer calls instead keep a compact
-status and a short-lived reply on the primary monitor, even between turns.
-
-Implementation notes:
-- Tk owns the windows. Calls use the Windows runtime's Pillow and pywin32 for alpha.
-- Windows click-through/no-activate so it never blocks or steals input.
-- A fully transparent center (Windows ``-transparentcolor``) means only the
-  border + badge are painted, so almost nothing on screen is obscured.
-- Runs its own Tk mainloop on a daemon thread and draws current session state.
-  No-op if tkinter or native transparent windows are unavailable.
+A single Tk thread owns the chat pill, z-ordered pointer and call layers.
 """
 
 from __future__ import annotations
 
 import logging
-import math
 import sys
 import threading
 import time
@@ -33,13 +18,8 @@ _lock = threading.Lock()
 # animation as evidence that an application responded to an input.
 capture_unreliable = False
 
-# Magic colour treated as fully transparent + click-through on Windows.
 _TRANSPARENT_KEY = "#010102"
-_ACCENT = "#7c5cff"
-_BADGE_BG = "#141417"
-_TEXT = "#f4f4f5"
-_BORDER_W = 4
-_BADGE_H = 30
+_BADGE_H = 50
 
 
 def status() -> dict:
@@ -102,13 +82,9 @@ class _OverlayManager:
     def __init__(self) -> None:
         self._thread = threading.Thread(target=self._run, name="cu-overlay", daemon=True)
         self._root = None
-        self._canvas = None
-        self._visible = False
-        self._frame = 0
+        self._pill = self._pointer = None
         self.ready = False
         self.error = None
-        self._geometry = None
-        self._hwnd = None
         self._call = None
         self._call_failed = False
 
@@ -140,12 +116,7 @@ class _OverlayManager:
         self._root = root
         root.withdraw()
         root.overrideredirect(True)
-        root.attributes("-topmost", True)
-        root.attributes("-transparentcolor", _TRANSPARENT_KEY)
-        self._canvas = tk.Canvas(root, highlightthickness=0, bd=0, bg=_TRANSPARENT_KEY)
-        self._canvas.pack(fill="both", expand=True)
         root.update_idletasks()
-        self._hwnd = _protect(root)
         self.ready = True
         self._tick()
         root.mainloop()
@@ -156,8 +127,7 @@ class _OverlayManager:
         except Exception:
             logger.debug("overlay tick failed", exc_info=True)
             self.ready = False
-            self._root.withdraw()
-            self._visible = False
+            self._hide_chat()
         else:
             self.ready = True
         finally:
@@ -197,73 +167,86 @@ class _OverlayManager:
         # Poll even between turns; never suppress a different chat's safety frame.
         in_call = self._update_call(snap["session_id"] if show else None)
         if not show or in_call:
-            if self._visible:
-                self._root.withdraw()
-                self._visible = False
+            self._hide_chat()
             return
+        _, name = frame_for(snap)
+        self._draw(name, snap)
 
-        geometry, name = frame_for(snap)
-        if not self._visible:
-            self._root.deiconify()
-            self._hwnd = _protect(self._root)
-            self._visible = True
-            self._geometry = None
-        if geometry != self._geometry:
-            _position(self._hwnd, *geometry)
-            self._geometry = geometry
-        self._draw(geometry, name, snap)
+    def _hide_chat(self):
+        for layer in (self._pill, self._pointer):
+            if layer:
+                layer.window.destroy()
+        self._pill = self._pointer = None
 
-    def _draw(self, geometry: tuple, name: str, snap: dict) -> None:
-        left, top, w, h = geometry
-        self._frame = (self._frame + 1) % 1000
-        # Pulse the accent between dim and bright.
-        t = (math.sin(self._frame / (1000 / self.POLL_MS / 1.2)) + 1) / 2
-        glow = _blend(_ACCENT, _BADGE_BG, 0.25 + 0.55 * t)
+    def _draw(self, name, snap):
+        from app.mcp.computer_use import call_paint, safety, windows
 
-        c = self._canvas
-        c.configure(width=w, height=h, bg=_TRANSPARENT_KEY)
-        c.delete("all")
-        # Transparent interior, painted accent border.
-        c.create_rectangle(
-            _BORDER_W // 2, _BORDER_W // 2, w - _BORDER_W // 2, h - _BORDER_W // 2,
-            outline=glow, width=_BORDER_W, fill=_TRANSPARENT_KEY,
-        )
-        # Top-center badge.
-        action = snap.get("action", "")
-        labels = {"screenshot": "Looking at screen", "zoom": "Reading detail",
-                  "type": "Typing", "key": "Pressing keys", "hold_key": "Holding keys",
-                  "mouse_move": "Moving", "left_click_drag": "Dragging", "scroll": "Scrolling",
-                  "switch_display": "Screen selected", "wait": "Waiting",
-                  "list_windows": "Listing windows", "focus_window": "Switching windows",
-                  "window_control": "Arranging a window", "open_application": "Opening an app",
-                  "ui_tree": "Reading controls", "set_value": "Filling a field"}
-        detail = labels.get(action, "Clicking" if "click" in action else "Using computer")
-        if not snap.get("busy") and time.monotonic() - snap["at"] > 2:
-            detail = "Thinking · control active"
-        from app.mcp.computer_use.safety import escape_available
-        stop_hint = "Esc to stop" if escape_available() else "Stop in AI Shuffle"
-        label = f"  ●  AI Shuffle · {name} · {detail} · {stop_hint}  "
-        font = ("Segoe UI", 11, "bold")
-        # A small window frame can be narrower than the badge: keep it inside.
-        approx_w = min(w, max(280, int(len(label) * 7.2)))
-        bx0 = (w - approx_w) // 2
-        bx1 = bx0 + approx_w
-        c.create_rectangle(bx0, 0, bx1, _BADGE_H, fill=_BADGE_BG, outline=glow, width=2)
-        c.create_text((bx0 + bx1) // 2, _BADGE_H // 2, text=label, fill=_TEXT, font=font)
+        if not self._pill:
+            self._pill = _CallOverlay(self._root)
+        left, top, width, _, dpi = _primary_work_area()
+        scale = min(dpi, width / 480, 1 if self._call else dpi)
+        label = chat_label(snap.get("mode"), snap.get("app") or name)
+        stop = "Esc to stop" if safety.escape_armed(snap) else "Stop in AI Shuffle"
+        frame = round(480 * scale), round(46 * scale), scale, label, stop, ""
+        key = left, top, width, frame
+        if key != self._pill._painted:
+            _position(self._pill.hwnd, left + (width-frame[0])//2, top + round(6*scale), *frame[:2])
+            _paint_call(self._pill.hwnd, *frame)
+            self._pill._painted = key
 
+        target = snap.get("window") or {}
+        hwnd = target.get("id")
         cursor = snap.get("cursor")
-        if cursor:
-            x, y = cursor[0] - left, cursor[1] - top
-            if 0 <= x < w and 0 <= y < h:
-                age = time.monotonic() - snap["at"]
-                if ("click" in action or action == "left_mouse_down") and age < 0.8:
-                    radius = 12 + age * 30
-                    c.create_oval(x-radius, y-radius, x+radius, y+radius, outline=_ACCENT, width=3)
-                c.create_polygon(x, y, x+5, y+27, x+11, y+19, x+21, y+18,
-                                 fill=_ACCENT, outline="white", width=2)
-                tx, ty = min(w - 80, x + 27), min(h - 25, y + 30)
-                c.create_rectangle(tx-4, ty-11, tx+62, ty+11, fill=_BADGE_BG, outline=_ACCENT)
-                c.create_text(tx+29, ty, text="Agent", fill=_TEXT, font=("Segoe UI", 10, "bold"))
+        u = windows._api()[2]
+        rect = windows._frame_rect(hwnd) if hwnd else None
+        if (not rect or not cursor or not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd)
+                or windows._cloaked(hwnd) or not (rect[0] <= cursor[0] < rect[2]
+                                                  and rect[1] <= cursor[1] < rect[3])):
+            if self._pointer:
+                self._pointer.window.destroy()
+                self._pointer = None
+            return
+        if not self._pointer:
+            self._pointer = _CallOverlay(self._root, topmost=False)
+        layer = self._pointer
+        x, y = cursor
+        dpi = call_paint.dpi_scale(hwnd)
+        above = u.GetWindow(hwnd, 3)  # GW_HWNDPREV. Re-pair after z-order changes.
+        if layer._painted != (x, y, dpi) or above != layer.hwnd:
+            if above == layer.hwnd:
+                above = u.GetWindow(layer.hwnd, 3)
+            art = agent_pointer(dpi)
+            if not u.SetWindowPos(layer.hwnd, above or 0, x-round(2*dpi), y-round(2*dpi),
+                                  *art.size, 0x10 | 0x40):
+                raise RuntimeError("Cannot place agent pointer")
+            call_paint.present(layer.hwnd, art)
+            layer._painted = (x, y, dpi)
+
+
+def chat_label(mode, app):
+    if mode == "waiting":
+        return "Waiting to use the mouse"
+    if mode in ("borrowing", "foreground"):
+        return "Using the mouse"
+    return f"Working in {app}"
+
+
+def agent_pointer(scale):
+    from PIL import Image, ImageDraw, ImageFont
+
+    def px(n):
+        return round(n * scale * 3)
+
+    image = Image.new("RGBA", (px(71), px(41)))
+    draw = ImageDraw.Draw(image)
+    points = [(px(x), px(y)) for x, y in ((2, 2), (2, 19), (7, 15), (10, 22),
+                                          (13, 21), (10, 14), (17, 14), (2, 2))]
+    draw.polygon(points, fill="#4f8cff")
+    draw.line(points, fill="white", width=px(1.5), joint="curve")
+    draw.rounded_rectangle((px(17), px(18), px(69), px(39)), px(9), fill="#215fe2")
+    draw.text((px(43), px(28)), "Agent", font=ImageFont.truetype("seguisb.ttf", px(12)),
+              anchor="mm", fill="white")
+    return image.resize((round(71*scale), round(41*scale)), Image.Resampling.LANCZOS)
 
 
 def _position(hwnd: int, left: int, top: int, width: int, height: int) -> None:
@@ -312,10 +295,10 @@ def _protect(window, *, require_exclusion: bool = False) -> int:
         if user32.SetWindowDisplayAffinity(hwnd, 0x11):
             return hwnd
         logger.warning("Computer-use overlay could not be excluded from screenshots")
-    if require_exclusion:
-        raise RuntimeError("Could not exclude the call from capture")
     global capture_unreliable
     capture_unreliable = True
+    if require_exclusion:
+        raise RuntimeError("Could not exclude the call from capture")
     return hwnd
 
 
@@ -346,14 +329,14 @@ def _primary_work_area() -> tuple[int, int, int, int, float]:
 class _CallOverlay:
     """One click-through window per call, owned by the existing Tk thread."""
 
-    def __init__(self, root) -> None:
+    def __init__(self, root, *, topmost=True) -> None:
         import tkinter as tk
 
         window = self.window = tk.Toplevel(root, bg=_TRANSPARENT_KEY)
         try:
             window.withdraw()
             window.overrideredirect(True)
-            window.attributes("-topmost", True)
+            window.attributes("-topmost", topmost)
             # A colour key forces binary edges and disables UpdateLayeredWindow.
             # Let the protected layered window stay invisible until its first frame.
             window.update_idletasks()
@@ -463,12 +446,3 @@ def _paint_call(hwnd, *frame) -> None:
     from app.mcp.computer_use.call_paint import paint
 
     paint(hwnd, *frame)
-
-
-def _blend(hex_a: str, hex_b: str, t: float) -> str:
-    """Linear blend of two #rrggbb colours; t=0 -> a, t=1 -> b."""
-    t = max(0.0, min(1.0, t))
-    a = tuple(int(hex_a[i:i + 2], 16) for i in (1, 3, 5))
-    b = tuple(int(hex_b[i:i + 2], 16) for i in (1, 3, 5))
-    out = tuple(round(a[i] + (b[i] - a[i]) * (1 - t)) for i in range(3))
-    return "#%02x%02x%02x" % out
