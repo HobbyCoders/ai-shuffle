@@ -17,7 +17,7 @@ export interface SearchItem {
 }
 export interface SearchGroup { id: string; label: string; items: SearchItem[]; total?: number; hasMore?: boolean; nextOffset?: number }
 interface Named { id: string; name: string; description?: string }
-interface Source { id: string; label: string; load: (query: string, offset?: number) => Promise<SearchItem[]>; total?: number; hasMore?: boolean; nextOffset?: number }
+interface Source { id: string; label: string; load: (query: string, offset?: number) => Promise<SearchItem[]>; /** Stop a load that is still under way. */ cancel?: () => void; total?: number; hasMore?: boolean; nextOffset?: number }
 
 export const searchPages: SearchItem[] = [
  ['profile', 'Agents', 'Configure profiles, models, instructions and tools'],
@@ -283,9 +283,13 @@ export function createSearchSources(projectId?: string): Source[] {
   } };
  }
  let mcp: Promise<SearchItem[]> | undefined;
- const chats: Source = { id: 'sessions', label: 'Chats', load: async (query, offset = 0) => {
-  const page = await searchSessionsPaginated(query, { limit: 20, offset, adminOnly: true });
-  chats.total = page.total;
+ let chatSearch: AbortController | undefined;
+ const chats: Source = { id: 'sessions', label: 'Chats', cancel: () => chatSearch?.abort(), load: async (query, offset = 0) => {
+  chatSearch?.abort();
+  const { signal } = chatSearch = new AbortController();
+  const page = await searchSessionsPaginated(query, { limit: 20, offset, adminOnly: true, signal });
+  // The search stops at a full page, so all matches are counted only on the last one.
+  chats.total = page.has_more ? undefined : page.total;
   chats.hasMore = page.has_more;
   chats.nextOffset = page.offset + page.limit;
   return page.items.map(session => ({

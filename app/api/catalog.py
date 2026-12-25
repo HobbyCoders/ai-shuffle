@@ -23,6 +23,12 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/catalog", tags=["Model Catalog"], dependencies=[Depends(require_auth)])
 
 
+def _callers_key(request: Request) -> Optional[str]:
+    """The key this caller may use. Without one fal still answers both reads below."""
+    api_user = getattr(request.state, "api_user", None)
+    return fal_credential.api_key(api_user["id"] if api_user else None)
+
+
 @router.get("/models")
 async def list_models(
     request: Request,
@@ -82,6 +88,7 @@ async def shown_prices(body: ShownModels, request: Request):
 
 @router.get("/schema")
 async def get_model_schema(
+    request: Request,
     endpoint_id: str = Query(..., description="fal.ai endpoint ID to fetch the input schema for"),
     refresh: bool = Query(False, description="Bypass the schema cache and re-fetch"),
 ):
@@ -91,7 +98,7 @@ async def get_model_schema(
     ``found: False`` (not an error) when the model has no discoverable schema,
     so callers can fall back to a plain prompt input.
     """
-    api_key = fal_credential.api_key()
+    api_key = await run_sync(_callers_key, request)
     schema = await schema_service.get_schema(endpoint_id, api_key, force=refresh)
     if not schema:
         return {"found": False, "endpoint_id": endpoint_id}
@@ -110,6 +117,7 @@ async def list_categories(
 
 @router.post("/refresh")
 async def refresh_catalog(
+    request: Request,
 ):
     """Force refresh the model catalog from fal.ai.
 
@@ -119,7 +127,7 @@ async def refresh_catalog(
     already running (the agent's catalog search starts one too) is waited for,
     and its outcome is the answer.
     """
-    api_key = fal_credential.api_key()
+    api_key = await run_sync(_callers_key, request)
     count, error = await catalog_service.refresh_with_status(api_key)
     if error:
         return JSONResponse(status_code=502, content={

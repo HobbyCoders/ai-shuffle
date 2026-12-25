@@ -833,6 +833,43 @@ candidates, including text past the cap. A small partial btree on existing
 cap-reaching part numbers is built concurrently; no projection version bump,
 rewrite or replay is needed. Native session-list search keeps its legacy path
 until that index is valid, and only then may legacy GIN retirement begin.
+
+The paginated session search (the owner's search box) uses the projection for the
+Claude Code transcripts as well, and stops at a full page:
+
+- Titles are searched first. Messages are searched only when titles do not fill the page.
+- The trigram index lists the messages with a piece that can hold the whole query, up to
+  20,000 per source; the word indexes list the full-text matches. The candidates of each
+  chat, newest chat first, are then tested on their original text.
+- When a source has more candidates than that, or when no index can look the query up
+  (fewer than three plain letters or digits in a row), its messages are tested chat by
+  chat instead. So they are for all sources when the full-text matches already show that
+  the newest 150 chats fill the page. These limits decide the time, never the answer.
+- Chats tested one by one are taken in batches, newest first, until the page is full. A
+  batch has at most 400 chats, and fewer when the last one took a second or more, so no
+  statement comes near the 30 seconds one may take. A word that few or no chats hold can
+  still take long in all, because every chat is read.
+- All statements of a request read one snapshot (`REPEATABLE READ, READ ONLY`), so chats
+  that change meanwhile are neither returned twice nor missed. It blocks no writer. Like
+  one long query, it does hold back vacuum and concurrent index builds until it ends.
+- `_search_piece_patterns` states how a piece differs from the text a person sees: other
+  separators between text blocks, no empty blocks, and the harness notes still in place.
+  Markers and rows cut off at the cap are always candidates.
+- A prompt with a numeric `submitted_prompt` past its first text block is searched as its
+  blocks joined with nothing between them, which no pattern on the projection can follow.
+  For searches of several words, `_search_joined_prompts` reads the node table for such
+  prompts, in the same kind of batches, and gives them the older test: the first word in a
+  piece. The full scan wants 101 characters of that word in the piece and this search 80, so
+  a joined prompt with a longer first word may be found only here.
+- An imported native message counts as soon as it is promoted itself, even while its pieces
+  still wait. The full scan misses it until the piece with the first word is promoted.
+- An unfinished projection, or a database whose `lower()` changes the length of a text
+  (ICU), gets the full scan. `tests/db/test_chat_search_oracle_postgres.py` compares the
+  two on random histories. Change the projection's text only together with that test.
+
+A client that closes its request, as the search box does with each letter typed, also
+ends the query in PostgreSQL, or the search before its next batch.
+
 The background recall task retires the six legacy raw-JSON and stored-
 `recall_text` trigram GINs (including history `_h0`/`_h2` variants) with
 `DROP INDEX CONCURRENTLY`, autocommit and a shared history-migration advisory

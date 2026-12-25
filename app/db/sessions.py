@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
-from contextlib import nullcontext
+import time
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, TypedDict
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, TypedDict
 
 from app.core.session_modes import normalize_session_mode, storage_session_mode
 from app.db.base import get_db, get_cursor, row_to_dict, rows_to_list, logger
@@ -2831,6 +2833,22 @@ def _search_without_jit(cursor) -> None:
     cursor.execute("SELECT set_config('jit', 'off', true) AS jit")
 
 
+def _store_visible_text() -> str:
+    """The text search matches and quotes of the Claude Code entry ``sse``."""
+    from app.core.harness_reminders import sql_search_visible_text
+    entry_content = "sse.entry #> '{message,content}'"
+    return f"""CASE
+                WHEN sse.entry->>'type' IS DISTINCT FROM 'user' THEN sse_entry_text(sse.entry)
+                WHEN jsonb_typeof({entry_content}) = 'string'
+                    THEN {sql_search_visible_text("sse.entry #>> '{message,content}'")}
+                ELSE (SELECT string_agg({sql_search_visible_text("block ->> 'text'")}, ' ')
+                      FROM jsonb_array_elements(
+                          CASE WHEN jsonb_typeof({entry_content}) = 'array'
+                          THEN {entry_content} ELSE '[]'::jsonb END) AS block
+                      WHERE block ->> 'type' = 'text')
+            END"""
+
+
 def _store_search_ctes(
     projection: str, placeholder: str, entry_source: str, fts_source: str, instance_sql: str,
 ) -> str:
@@ -2850,18 +2868,7 @@ def _store_search_ctes(
 
     Parameters, in order: fts, literal, instance, literal, fts, fts.
     """
-    from app.core.harness_reminders import sql_search_visible_text
-    entry_content = "sse.entry #> '{message,content}'"
-    visible = f"""CASE
-                WHEN sse.entry->>'type' IS DISTINCT FROM 'user' THEN sse_entry_text(sse.entry)
-                WHEN jsonb_typeof({entry_content}) = 'string'
-                    THEN {sql_search_visible_text("sse.entry #>> '{message,content}'")}
-                ELSE (SELECT string_agg({sql_search_visible_text("block ->> 'text'")}, ' ')
-                      FROM jsonb_array_elements(
-                          CASE WHEN jsonb_typeof({entry_content}) = 'array'
-                          THEN {entry_content} ELSE '[]'::jsonb END) AS block
-                      WHERE block ->> 'type' = 'text')
-            END"""
+    visible = _store_visible_text()
     return f"""
         store_hits AS (
             SELECT DISTINCT ON (c.session_pk) c.session_pk, c.visible, c.created_at
@@ -2894,6 +2901,32 @@ def _store_search_ctes(
         ),"""
 
 
+def _native_visible_texts() -> str:
+    """Joins ``texts.content`` to the native message ``n``: what search matches and quotes."""
+    from app.core.harness_reminders import sql_search_visible_text
+    native_content = ("CASE WHEN jsonb_typeof(n.message->'content') = 'array' "
+                      "THEN n.message->'content' ELSE '[]'::jsonb END")
+    return f"""CROSS JOIN LATERAL (
+                SELECT string_agg(block->>'text', ' ' ORDER BY ord) AS spaced,
+                    string_agg(block->>'text', '' ORDER BY ord) AS joined
+                FROM jsonb_array_elements({native_content}) WITH ORDINALITY AS blocks(block, ord)
+                WHERE block->>'kind' = 'text'
+            ) raw
+            CROSS JOIN LATERAL (
+                SELECT CASE
+                    WHEN n.message->>'role' IS DISTINCT FROM 'user' THEN raw.spaced
+                    WHEN jsonb_typeof(n.message->'submitted_prompt') = 'number'
+                        AND (n.message->>'submitted_prompt')::numeric
+                            BETWEEN 0 AND length(COALESCE(raw.joined, ''))
+                        THEN left(COALESCE(raw.joined, ''), (n.message->>'submitted_prompt')::int)
+                    ELSE (SELECT string_agg({sql_search_visible_text("block->>'text'")}, ' ' ORDER BY ord)
+                          FROM jsonb_array_elements({native_content}) WITH ORDINALITY AS blocks(block, ord)
+                          WHERE block->>'kind' = 'text')
+                END AS content
+                OFFSET 0
+            ) texts"""
+
+
 def _native_search_cte(
     projection: str, placeholder: str, instance_sql: str, cursor: Any, query: str,
 ) -> tuple[str, str]:
@@ -2912,7 +2945,6 @@ def _native_search_cte(
     is not indexed by the projection, so it is not matched either; its
     expanded body is.
     """
-    from app.core.harness_reminders import sql_search_visible_text
     from app.db import session_recall
     from app.db.history_indexing import search_table
     native_source = search_table(cursor, "fluid_session_nodes", "n")
@@ -2933,8 +2965,6 @@ def _native_search_cte(
         # Correct degraded mode on old/partial installs or without pg_trgm.
         prefilter = f"n.message::text ILIKE {placeholder}"
         pattern = _search_literal_pattern(json.dumps(query.split()[0], ensure_ascii=False)[1:-1])
-    native_content = ("CASE WHEN jsonb_typeof(n.message->'content') = 'array' "
-                      "THEN n.message->'content' ELSE '[]'::jsonb END")
     return f"""
         native_matches AS (
             SELECT DISTINCT ON (s.id)
@@ -2945,25 +2975,7 @@ def _native_search_cte(
                 to_timestamp(n.ts) as match_time
             FROM {native_source}
             INNER JOIN sessions s ON s.sdk_session_id = n.session_id
-            CROSS JOIN LATERAL (
-                SELECT string_agg(block->>'text', ' ' ORDER BY ord) AS spaced,
-                    string_agg(block->>'text', '' ORDER BY ord) AS joined
-                FROM jsonb_array_elements({native_content}) WITH ORDINALITY AS blocks(block, ord)
-                WHERE block->>'kind' = 'text'
-            ) raw
-            CROSS JOIN LATERAL (
-                SELECT CASE
-                    WHEN n.message->>'role' IS DISTINCT FROM 'user' THEN raw.spaced
-                    WHEN jsonb_typeof(n.message->'submitted_prompt') = 'number'
-                        AND (n.message->>'submitted_prompt')::numeric
-                            BETWEEN 0 AND length(COALESCE(raw.joined, ''))
-                        THEN left(COALESCE(raw.joined, ''), (n.message->>'submitted_prompt')::int)
-                    ELSE (SELECT string_agg({sql_search_visible_text("block->>'text'")}, ' ' ORDER BY ord)
-                          FROM jsonb_array_elements({native_content}) WITH ORDINALITY AS blocks(block, ord)
-                          WHERE block->>'kind' = 'text')
-                END AS content
-                OFFSET 0
-            ) texts
+            {_native_visible_texts()}
             WHERE {prefilter}
             AND texts.content ILIKE {placeholder}
             AND n.message->>'role' IN ('user', 'assistant')
@@ -3113,55 +3125,350 @@ def search_sessions(
         return results
 
 
-def search_sessions_paginated(
-    query: str,
-    project_id: Optional[str] = None,
-    profile_id: Optional[str] = None,
-    api_user_id: Optional[str] = None,
-    admin_only: bool = False,
-    limit: int = 20,
-    offset: int = 0
-) -> tuple[List[SessionSearchResultPaginated], int]:
-    """
-    Search sessions by title and message content with pagination.
-    Matches titles and user/assistant messages across legacy, SDK and native
-    transcripts. Literal substring matching supplements legacy full-text search.
+# Most rows a search lists from one index. A word in more of them is common: it is
+# then looked for in each chat, newest first, until the page is full.
+_SEARCH_LIST_ROWS = 20_000
+# So few chats are searched one by one without listing pieces first.
+_SEARCH_NEAR_CHATS = 150
+# Characters of a query the index is asked for. With the opening of a harness note
+# behind them they still fit the part of a stored piece that overlaps the next one.
+_SEARCH_HEAD_CHARS = 80
+# Chats per statement when each is searched by itself: the first batch and the largest.
+# A batch that takes a second or more is followed by a smaller one, so that none comes
+# near the 30 seconds a statement may take.
+_SEARCH_BATCH_CHATS = (50, 400)
 
-    Excludes ``status = 'failed'`` in every CTE, for the reasons
-    spelled out on :func:`search_sessions`.
 
-    Returns:
-        Tuple of (results list, total count)
-    """
-    if not query or not query.strip():
-        return [], 0
-
-    literal_pattern = _search_literal_pattern(query.strip())
-    search_term = literal_pattern
-    fts_query = _fts_query_term(query)
-    _ph = ph()
+def _search_scope(
+    placeholder: Callable[[str], str], project_id: Optional[str], profile_id: Optional[str],
+    api_user_id: Optional[str], admin_only: bool,
+) -> tuple[str, Dict[str, Any]]:
+    """The chats a paginated search may return: SQL over ``sessions s``, and its parameters in order."""
     # Cross-install sharing (default): no per-install clause. Isolation mode:
-    # restrict both CTEs to this install (legacy NULL rows visible everywhere).
-    inst_sql, inst_params = _instance_filter(_ph, "s.")
-    inst_sql += " AND COALESCE(s.hidden, FALSE) = FALSE AND COALESCE(s.is_worker, FALSE) = FALSE"
+    # only this install's sessions (legacy NULL rows visible everywhere).
+    sql, instance = _instance_filter(placeholder("instance"), "s.")
+    params: Dict[str, Any] = dict(zip(("instance",), instance))
+    sql += (" AND COALESCE(s.hidden, FALSE) = FALSE AND COALESCE(s.is_worker, FALSE) = FALSE"
+            " AND COALESCE(s.status, 'active') <> 'failed'")
+    filters = {"project_id": project_id, "profile_id": profile_id,
+               "api_user_id": None if admin_only else api_user_id}
+    for column, value in filters.items():
+        if value:
+            sql += f" AND s.{column} = {placeholder(column)}"
+            params[column] = value
+    if admin_only:
+        sql += " AND s.api_user_id IS NULL"
+    return sql, params
 
-    with get_db() as conn:
-        cursor = get_cursor(conn)
-        from app.db.history_indexing import search_table
-        message_source = search_table(cursor, "session_messages", "sm")
-        entry_source = search_table(cursor, "session_store_entries", "sse")
 
-        # Build the base CTE using Postgres tsvector FTS.
-        # Uses DISTINCT ON (id) to deduplicate sessions, preferring title
-        # matches over content matches. store_matches searches the JSONB
-        # transcript mirror (session_store_entries) via the IMMUTABLE
-        # sse_entry_text() + idx_sse_fts GIN index — under postgres_only the
-        # assistant/tool history lives there, not in session_messages. Joined to
-        # sessions on sdk_session_id. match_count = COUNT(*) OVER (PARTITION BY
-        # id) taken BEFORE the final dedupe, i.e. how many of {title,
-        # legacy-content, store-content} hit.
-        native_cte, native_pattern = _native_search_cte("s.*", _ph, inst_sql, cursor, query)
-        base_cte = f"""
+def _search_piece_patterns(query: str) -> tuple[str, List[str], bool]:
+    """What the stored pieces of every message that holds ``query`` must match.
+
+    ``(phrase, cuts, indexed)`` for a query lowercased by the database. The
+    projection holds the same text as the message, except that
+
+    * text blocks are joined by a newline, not a space: ``_`` stands for a space.
+      Empty blocks are left out of it, so the phrase ends before two spaces.
+    * it still has the harness notes that search cuts out of a user message. A
+      match across a cut starts with some words of the query and then, in the
+      projection, the note's opening line (``cuts``).
+
+    Prompts that search joins without any separator: :func:`_search_joined_prompts`.
+
+    ``indexed``: the trigram index can look the phrase up. Letters other than A
+    to Z are not in it in the C locale.
+    """
+    from app.core.harness_reminders import _OPEN
+
+    def pattern(text: str) -> str:
+        return _search_literal_pattern(text)[1:-1].replace(" ", "_")
+
+    head = re.split(r"\s{2}", query)[0][:_SEARCH_HEAD_CHARS]
+    cuts = [f"%{pattern(head[:at])}\n{pattern(_OPEN[:4])}%" for at, char in enumerate(head) if char in " \n"]
+    return f"%{pattern(head)}%", cuts, re.search(r"[0-9a-z]{3}", head) is not None
+
+
+def _search_batches(chats: List[str], stop: Optional[SearchStop]) -> Iterator[List[str]]:
+    """``chats`` in batches for one statement each. The time one takes sets the size of the next."""
+    size, largest = _SEARCH_BATCH_CHATS
+    while chats:
+        if stop:
+            stop.check()
+        started = time.monotonic()
+        yield chats[:size]
+        chats = chats[size:]
+        size = min(size * 2, largest) if time.monotonic() - started < 1 else max(size // 2, 1)
+
+
+def _search_joined_prompts(
+    cursor: Any, pieces: str, word: str, sdk_ids: List[str], stop: Optional[SearchStop],
+) -> List[Any]:
+    """The native prompts of these chats that search joins from several blocks with nothing between.
+
+    It does so up to a numeric ``submitted_prompt``; one within the first block
+    joins nothing. The projection has a newline there, at no known place of the
+    query, so these prompts take the test of :func:`_native_search_cte`: the
+    first word. The app writes none; other users of the engine may.
+    """
+    # A statement of its own: PostgreSQL shares no scan among its workers in one that
+    # calls sse_entry_text(). It does here because the first condition, which says no
+    # more than the CASE, tells it that few rows match.
+    boundary = "jsonb_typeof(n.message->'submitted_prompt') = 'number'"
+    sql = f"""
+        WITH prompts AS MATERIALIZED (
+            SELECT n.session_id, n.node_id, n.ts FROM fluid_session_nodes n
+            WHERE n.session_id = ANY(%s) AND {boundary} AND CASE WHEN {boundary}
+                THEN (n.message->>'submitted_prompt')::numeric > COALESCE(length(jsonb_path_query_first(
+                    n.message, '$.content[*] ? (@.kind == "text")')->>'text'), 0) END
+        )
+        SELECT * FROM prompts p WHERE EXISTS (
+            SELECT 1 FROM {pieces} WHERE r.source = 'n' AND r.session_id = p.session_id AND r.row_key = p.node_id
+            AND r.part >= 0 AND r.body LIKE %s OFFSET 0)
+        """
+    prompts: List[Any] = []
+    for batch in _search_batches(sdk_ids, stop):
+        cursor.execute(sql, (batch, word))
+        prompts += cursor.fetchall()
+    return prompts
+
+
+def _search_content_page(
+    cursor: Any, query: str, scope: str, params: Dict[str, Any], wanted: int,
+    stop: Optional[SearchStop] = None,
+) -> Optional[List[Any]]:
+    """The first ``wanted`` chats whose messages, but not title, hold ``query``: newest first.
+
+    None when the projection cannot stand in for the transcripts here, so the
+    caller has to read those. The rule for a match is that of
+    :func:`_store_search_ctes` and :func:`_native_search_cte`; this only finds the
+    messages worth testing and tests them chat by chat, so it stops at a full page.
+
+    Each source lists its candidates from an index, up to ``_SEARCH_LIST_ROWS``.
+    One that has more, or whose words no index holds, is searched within each
+    chat instead, and so are all when a page is sure to fill within the newest
+    ``_SEARCH_NEAR_CHATS``. Chats searched like that are taken in batches, newest
+    first; the caller's snapshot makes the statements one search. Either way every
+    message that can match is tested, so these limits change the time and never the
+    answer. Rows the projection holds only in part are always candidates.
+    """
+    from app.db import session_recall
+    from app.db.history_indexing import search_table
+
+    if not session_recall.native_search_ready(cursor):
+        return None
+    if not session_recall.stored_forms(cursor, ())[1]:
+        return None  # ICU: a piece of the lowercased text is not the lowercased piece.
+    cursor.execute("SELECT lower(%s) AS query", (query,))
+    lowered = cursor.fetchone()["query"]
+    phrase, cuts, indexed = _search_piece_patterns(lowered)
+    words = lowered.split()
+    partial = f"(r.part = {session_recall.PENDING} OR r.part >= {session_recall.NATIVE_CAPPED_PART})"
+    ts_query = "plainto_tsquery('english', %(query)s)"
+    messages = search_table(cursor, "session_messages", "sm")
+    in_message = f"sm.content_tsv @@ {ts_query} OR sm.content ILIKE %(literal)s"
+    # A message that an older build imported may be promoted before all its pieces are.
+    pieces = search_table(cursor, session_recall.TABLE, "r", include_pending=True)
+    holds = {
+        "s": "r.body LIKE %(phrase)s",
+        "n": " OR ".join(["r.body LIKE %(phrase)s", *(f"r.body LIKE %(cut{i})s" for i in range(len(cuts)))]),
+    }
+
+    def listed(source: str) -> str:
+        arms = [f"r.part >= 0 AND ({holds[source]})", f"r.part = {session_recall.PENDING}",
+                f"r.part >= {session_recall.NATIVE_CAPPED_PART}"]
+        return " UNION ALL ".join(
+            f"SELECT r.session_id, r.row_key, r.ts FROM {pieces} WHERE r.source = '{source}' AND {arm}" for arm in arms)
+
+    def within_chat(source: str, every_piece: str, matching: str) -> str:
+        # OFFSET keeps the text conditions away from the trigram index, which
+        # would be read once per chat.
+        return f"""SELECT r.row_key, r.ts FROM (
+                SELECT r.row_key, r.ts, r.part, r.body FROM {pieces}
+                WHERE ({every_piece} OR {matching}) AND r.source = '{source}' AND r.session_id = c.sdk_session_id
+                OFFSET 0
+            ) r WHERE {every_piece} OR (r.part >= 0 AND ({holds[source]})) OR {partial}"""
+
+    untitled = f"FROM sessions s WHERE (s.title ILIKE %(literal)s) IS NOT TRUE{scope}"
+    largest = _SEARCH_BATCH_CHATS[1]
+    params = {
+        **params, "query": query, "phrase": phrase,
+        "prompt_chats": [], "prompt_keys": [], "prompt_times": [],
+        **{f"cut{i}": cut for i, cut in enumerate(cuts)},
+        "listed": _SEARCH_LIST_ROWS, "near": _SEARCH_NEAR_CHATS, "largest": largest,
+    }
+
+    def page(wanted: int, batch: Optional[List[str]] = None) -> tuple[List[Any], bool]:
+        """The first ``wanted`` matches among all chats, or in ``batch`` with each chat searched
+        by itself; and whether the search ended after the ``largest`` newest chats."""
+        by_chat = batch is not None
+        # MATERIALIZED: planned as if read to the end. With the LIMIT in view PostgreSQL
+        # may choose to read the whole table for a word it wrongly expects to be common.
+        cursor.execute(f"""
+        WITH chats AS MATERIALIZED (
+            SELECT s.id, s.sdk_session_id, s.updated_at,
+                ROW_NUMBER() OVER (ORDER BY s.updated_at DESC, s.id DESC) AS place
+            {untitled}{" AND s.id = ANY(%(batch)s)" if by_chat else ""}
+        ),
+        message_words AS MATERIALIZED (
+            SELECT sm.session_id FROM {messages}
+            WHERE sm.role IN ('user', 'assistant') AND sm.content_tsv @@ {ts_query}
+        ),
+        entry_words AS MATERIALIZED (
+            SELECT e.session_id, e.id::text AS row_key, EXTRACT(EPOCH FROM e.created_at)::float8 AS ts
+            FROM {search_table(cursor, "session_store_entries", "e")}
+            WHERE e.subpath IS NULL AND to_tsvector('english', sse_entry_text(e.entry)) @@ {ts_query}
+        ),
+        mw AS MATERIALIZED (SELECT * FROM message_words LIMIT %(listed)s),
+        ew AS MATERIALIZED (SELECT * FROM entry_words LIMIT %(listed)s),
+        -- The chat that would fill the page if only the full-text matches counted.
+        -- When it is near, checking every chat up to it is less work than any list.
+        last_known AS (
+            SELECT c.updated_at, c.id FROM chats c
+            WHERE c.id IN (SELECT session_id FROM mw) OR c.sdk_session_id IN (SELECT session_id FROM ew)
+            ORDER BY c.updated_at DESC, c.id DESC LIMIT 1 OFFSET %(wanted)s - 1
+        ),
+        near AS MATERIALIZED (
+            SELECT {by_chat} OR COUNT(*) BETWEEN 1 AND %(near)s AS yes
+            FROM chats c INNER JOIN last_known k ON (c.updated_at, c.id) >= (k.updated_at, k.id)
+        ),
+        message_literal AS MATERIALIZED (
+            SELECT sm.session_id FROM {messages}
+            WHERE sm.role IN ('user', 'assistant') AND sm.content ILIKE %(literal)s
+        ),
+        entry_pieces AS MATERIALIZED ({listed("s")}),
+        prompts AS (SELECT * FROM unnest(%(prompt_chats)s::text[], %(prompt_keys)s::text[], %(prompt_times)s::float8[])
+                    p(session_id, row_key, ts)),
+        node_pieces AS MATERIALIZED ({listed("n")} UNION ALL SELECT * FROM prompts),
+        ml AS MATERIALIZED (SELECT * FROM message_literal WHERE NOT (SELECT yes FROM near) LIMIT %(listed)s),
+        ep AS MATERIALIZED (SELECT * FROM entry_pieces WHERE NOT (SELECT yes FROM near) LIMIT %(listed)s),
+        np AS MATERIALIZED (SELECT * FROM node_pieces WHERE NOT (SELECT yes FROM near) LIMIT %(listed)s),
+        in_each_chat AS MATERIALIZED (
+            SELECT entries OR entry_pieces OR node_pieces OR messages AS some, w.*
+            FROM (
+                SELECT (SELECT COUNT(*) FROM ew) = %(listed)s AS entries,
+                    near.yes OR (SELECT COUNT(*) FROM ep) = %(listed)s AS entry_pieces,
+                    near.yes OR (SELECT COUNT(*) FROM np) = %(listed)s AS node_pieces,
+                    near.yes OR (SELECT COUNT(*) FROM mw) = %(listed)s
+                        OR (SELECT COUNT(*) FROM ml) = %(listed)s AS messages
+                FROM near
+            ) w
+        ),
+        ranked AS (
+            SELECT c.*, entries.keys AS entry_keys, entries.times AS entry_times,
+                nodes.keys AS node_keys, nodes.times AS node_times
+            FROM chats c CROSS JOIN in_each_chat each
+            LEFT JOIN (SELECT session_id, array_agg(row_key) AS keys, array_agg(ts) AS times
+                       FROM (SELECT * FROM ew UNION ALL SELECT * FROM ep) x GROUP BY session_id
+            ) entries ON entries.session_id = c.sdk_session_id
+            LEFT JOIN (SELECT session_id, array_agg(row_key) AS keys, array_agg(ts) AS times
+                       FROM np GROUP BY session_id) nodes ON nodes.session_id = c.sdk_session_id
+            WHERE CASE WHEN each.some THEN c.place <= %(largest)s
+                ELSE entries.keys IS NOT NULL OR nodes.keys IS NOT NULL
+                    OR c.id IN (SELECT session_id FROM mw UNION ALL SELECT session_id FROM ml) END
+        ),
+        page AS MATERIALIZED (
+            SELECT c.id, c.updated_at, hit.match_snippet, hit.match_time
+            FROM (SELECT * FROM ranked ORDER BY updated_at DESC, id DESC) c
+            CROSS JOIN LATERAL (
+                (SELECT ts_headline('english', sm.content, {ts_query},
+                        'MaxFragments=1,MaxWords=20,MinWords=5') AS match_snippet, sm.created_at AS match_time
+                FROM (SELECT * FROM {messages}
+                      WHERE sm.session_id = c.id AND sm.role IN ('user', 'assistant') AND ({in_message})
+                      ORDER BY sm.created_at DESC, sm.id DESC LIMIT 1) sm)
+                UNION ALL
+                (SELECT ts_headline('english', hit.visible, {ts_query},
+                        'MaxFragments=1,MaxWords=20,MinWords=5'), hit.created_at
+                FROM (
+                    SELECT entry.visible, entry.created_at
+                    FROM (SELECT k.row_key, k.ts FROM (
+                              SELECT * FROM unnest(c.entry_keys, c.entry_times) k(row_key, ts)
+                              UNION ALL {within_chat("s", "(SELECT entries FROM in_each_chat)",
+                                                     "(SELECT entry_pieces FROM in_each_chat)")}
+                          ) k GROUP BY k.row_key, k.ts ORDER BY k.ts DESC, k.row_key DESC) k
+                    CROSS JOIN LATERAL (
+                        SELECT {_store_visible_text()} AS visible, sse_entry_text(sse.entry) AS stored, sse.created_at
+                        FROM {search_table(cursor, "session_store_entries", "sse")}
+                        WHERE sse.id = k.row_key::bigint AND sse.subpath IS NULL
+                        OFFSET 0
+                    ) entry
+                    WHERE (entry.visible ILIKE %(literal)s OR to_tsvector('english', entry.visible) @@ {ts_query})
+                        AND (entry.stored ILIKE %(literal)s OR to_tsvector('english', entry.stored) @@ {ts_query})
+                    LIMIT 1
+                ) hit)
+                UNION ALL
+                (SELECT substring(node.content FROM
+                        greatest(1, strpos(lower(node.content), lower(%(query)s)) - 60) FOR 240), to_timestamp(k.ts)
+                FROM (SELECT k.row_key, k.ts FROM (
+                          SELECT * FROM unnest(c.node_keys, c.node_times) k(row_key, ts)
+                          UNION ALL {within_chat("n", "FALSE", "(SELECT node_pieces FROM in_each_chat)")}
+                          UNION ALL SELECT p.row_key, p.ts FROM prompts p WHERE p.session_id = c.sdk_session_id
+                      ) k GROUP BY k.row_key, k.ts ORDER BY k.ts DESC, k.row_key DESC) k
+                CROSS JOIN LATERAL (
+                    SELECT texts.content FROM {search_table(cursor, "fluid_session_nodes", "n")}
+                    {_native_visible_texts()}
+                    WHERE n.session_id = c.sdk_session_id AND n.node_id = k.row_key
+                    AND n.message->>'role' IN ('user', 'assistant')
+                    OFFSET 0
+                ) node
+                WHERE node.content ILIKE %(literal)s
+                LIMIT 1)
+                LIMIT 1
+            ) hit
+            ORDER BY c.updated_at DESC, c.id DESC
+            LIMIT %(wanted)s
+        )
+        SELECT s.*, 'content' AS match_type, page.match_snippet, page.match_time, each.some AS ended_early
+        FROM in_each_chat each LEFT JOIN page ON TRUE LEFT JOIN sessions s ON s.id = page.id
+        ORDER BY page.updated_at DESC, page.id DESC
+        """, {**params, "wanted": wanted, "batch": batch})
+        found = rows_to_list(cursor.fetchall())
+        ended_early = [row.pop("ended_early") for row in found][0]
+        return [row for row in found if row["id"]], ended_early
+
+    def search() -> List[Any]:
+        rows: List[Any] = []
+        if indexed:
+            rows, ended_early = page(wanted)
+            if len(rows) == wanted or not ended_early:
+                return rows
+        cursor.execute(f"SELECT s.id {untitled} ORDER BY s.updated_at DESC, s.id DESC", params)
+        chats = [row["id"] for row in cursor.fetchall()][largest if indexed else 0:]
+        for batch in _search_batches(chats, stop):
+            rows += page(wanted - len(rows), batch)[0]
+            if len(rows) == wanted:
+                break
+        return rows
+
+    rows = search()
+    if not words[1:]:
+        return rows  # One word has to be whole in a piece, and the phrase finds it there.
+    # Nothing after the end of a full page can change it.
+    end = "AND ((s.updated_at, s.id) < (%(end_time)s, %(end_id)s)) IS NOT TRUE" if len(rows) == wanted else ""
+    cursor.execute(f"SELECT DISTINCT s.sdk_session_id AS id {untitled} AND s.sdk_session_id IS NOT NULL {end}",
+                   {**params, "end_time": rows[-1]["updated_at"], "end_id": rows[-1]["id"]} if end else params)
+    word = _search_literal_pattern(words[0][:session_recall.CHUNK_OVERLAP + 1])
+    prompts = _search_joined_prompts(cursor, pieces, word, [row["id"] for row in cursor.fetchall()], stop)
+    if prompts:
+        for name, column in ("prompt_chats", "session_id"), ("prompt_keys", "node_id"), ("prompt_times", "ts"):
+            params[name] = [row[column] for row in prompts]
+        rows = search()
+    return rows
+
+
+def _search_page_unindexed(
+    cursor: Any, query: str, literal: str, scope: str, scope_params: List[Any], limit: int, offset: int,
+) -> List[Any]:
+    """One page of title and content matches, by reading every transcript."""
+    from app.db.history_indexing import search_table
+    _ph = ph()
+    message_source = search_table(cursor, "session_messages", "sm")
+    entry_source = search_table(cursor, "session_store_entries", "sse")
+    # Uses DISTINCT ON (id) to deduplicate sessions, preferring title matches
+    # over content matches. store_matches searches the JSONB transcript mirror
+    # (session_store_entries): under postgres_only the assistant/tool history
+    # lives there, not in session_messages.
+    native_cte, native_pattern = _native_search_cte("s.*", _ph, scope, cursor, query)
+    sql = f"""
         WITH title_matches AS (
             SELECT
                 s.*,
@@ -3169,8 +3476,7 @@ def search_sessions_paginated(
                 s.title as match_snippet,
                 s.updated_at as match_time
             FROM sessions s
-            WHERE {sql_ilike('s.title')}
-            AND COALESCE(s.status, 'active') <> 'failed'{inst_sql}
+            WHERE {sql_ilike('s.title')}{scope}
         ),
         content_matches AS (
             SELECT DISTINCT ON (s.id)
@@ -3182,15 +3488,14 @@ def search_sessions_paginated(
             FROM {message_source}
             INNER JOIN sessions s ON s.id = sm.session_id
             WHERE (sm.content_tsv @@ plainto_tsquery('english', {_ph}) OR sm.content ILIKE {_ph})
-            AND sm.role IN ('user', 'assistant')
-            AND COALESCE(s.status, 'active') <> 'failed'{inst_sql}
+            AND sm.role IN ('user', 'assistant'){scope}
             ORDER BY s.id, sm.created_at DESC
         ),
         {_store_search_ctes("s.*", _ph, entry_source,
-                            search_table(cursor, "session_store_entries", "e"), inst_sql)}
+                            search_table(cursor, "session_store_entries", "e"), scope)}
         {native_cte}
-        all_matches AS (
-            SELECT *, COUNT(*) OVER (PARTITION BY id) as match_count
+        deduped_matches AS (
+            SELECT DISTINCT ON (id) *
             FROM (
                 SELECT * FROM title_matches
                 UNION ALL
@@ -3200,51 +3505,6 @@ def search_sessions_paginated(
                 UNION ALL
                 SELECT * FROM native_matches
             ) unioned
-        ),
-        deduped_matches AS (
-            SELECT DISTINCT ON (id) *
-            FROM all_matches
-            WHERE 1=1
-        """
-        # Param order follows CTE order: title ILIKE needs search_term (+
-        # instance_id when isolated); content ts_headline + WHERE @@ each need
-        # fts_query (+ instance_id); store follows _store_search_ctes.
-        base_params: List[Any] = [
-            search_term, *inst_params,
-            fts_query, fts_query, literal_pattern, *inst_params,
-            fts_query, literal_pattern, *inst_params, literal_pattern, fts_query, fts_query,
-            query.strip(), native_pattern, literal_pattern, *inst_params,
-        ]
-
-        # Build filter conditions
-        filter_sql = ""
-        filter_params: List[Any] = []
-
-        if project_id:
-            filter_sql += f" AND project_id = {_ph}"
-            filter_params.append(project_id)
-        if profile_id:
-            filter_sql += f" AND profile_id = {_ph}"
-            filter_params.append(profile_id)
-        if admin_only:
-            filter_sql += " AND api_user_id IS NULL"
-        elif api_user_id:
-            filter_sql += f" AND api_user_id = {_ph}"
-            filter_params.append(api_user_id)
-
-        # Count query - count unique deduplicated sessions
-        count_sql = base_cte + filter_sql + """
-            ORDER BY id, CASE WHEN match_type = 'title' THEN 0 ELSE 1 END
-        )
-        SELECT COUNT(*) as cnt FROM deduped_matches
-        """
-        _search_without_jit(cursor)
-        cursor.execute(count_sql, base_params + filter_params)
-        row = cursor.fetchone()
-        total = row["cnt"]
-
-        # Data query with pagination
-        data_sql = base_cte + filter_sql + f"""
             ORDER BY id, CASE WHEN match_type = 'title' THEN 0 ELSE 1 END
         )
         SELECT * FROM deduped_matches
@@ -3253,10 +3513,116 @@ def search_sessions_paginated(
             updated_at DESC, id DESC
         LIMIT {_ph} OFFSET {_ph}
         """
-        cursor.execute(data_sql, base_params + filter_params + [limit, offset])
-        results = rows_to_list(cursor.fetchall())
+    # Param order follows CTE order; store follows _store_search_ctes.
+    cursor.execute(sql, [
+        literal, *scope_params,
+        query, query, literal, *scope_params,
+        query, literal, *scope_params, literal, query, query,
+        query, native_pattern, literal, *scope_params,
+        limit, offset,
+    ])
+    return rows_to_list(cursor.fetchall())
 
-        return results, total
+
+class SearchStop:
+    """Lets another thread end a search nobody waits for any more."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._conn: Any = None
+        self._stopped = False
+
+    @contextmanager
+    def watching(self, conn: Any) -> Iterator[None]:
+        """While the search has ``conn``, :meth:`stop` cancels what runs on it."""
+        with self._lock:
+            self.check()
+            self._conn = conn
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._conn = None
+
+    def check(self) -> None:
+        if self._stopped:
+            raise InterruptedError("The search was stopped")
+
+    def stop(self) -> None:
+        """Returns at once; a thread cancels the query until the search has given its connection back."""
+        self._stopped = True
+        threading.Thread(target=self._cancel, name="search-stop", daemon=True).start()
+
+    def _cancel(self) -> None:
+        while True:
+            with self._lock:
+                if self._conn is None:
+                    return
+                self._conn.cancel()
+            time.sleep(0.1)  # A cancel between two statements is lost: again.
+
+
+def search_sessions_paginated(
+    query: str,
+    project_id: Optional[str] = None,
+    profile_id: Optional[str] = None,
+    api_user_id: Optional[str] = None,
+    admin_only: bool = False,
+    limit: int = 20,
+    offset: int = 0,
+    stop: Optional[SearchStop] = None,
+) -> tuple[List[SessionSearchResultPaginated], int]:
+    """
+    Search sessions by title and message content with pagination.
+    Matches titles and user/assistant messages across legacy, SDK and native
+    transcripts. Literal substring matching supplements legacy full-text search.
+    Title matches come first, then the chats updated last.
+
+    Excludes ``status = 'failed'`` everywhere, for the reasons
+    spelled out on :func:`search_sessions`.
+
+    Returns:
+        Tuple of (results list, total). The search stops once the page is full, so
+        ``total`` counts the matches up to the end of this page, and one more when
+        others follow.
+    """
+    query = (query or "").strip()
+    if not query:
+        return [], 0
+
+    literal = _search_literal_pattern(query)
+    scope_args = (project_id, profile_id, api_user_id, admin_only)
+    scope, params = _search_scope(lambda name: f"%({name})s", *scope_args)
+    wanted = limit + 1  # one more than the page, to know whether others follow
+
+    with get_db() as conn, (stop.watching(conn) if stop else nullcontext()):
+        cursor = get_cursor(conn)
+        # One snapshot for all statements: a chat that changes meanwhile is neither
+        # returned twice nor missed. Readers in it block no writer.
+        cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        _search_without_jit(cursor)
+        titled = f"FROM sessions s WHERE s.title ILIKE %(literal)s{scope}"
+        params["literal"] = literal
+        cursor.execute(
+            f"SELECT s.*, 'title' AS match_type, s.title AS match_snippet, s.updated_at AS match_time {titled} "
+            "ORDER BY s.updated_at DESC, s.id DESC LIMIT %(limit)s OFFSET %(offset)s",
+            {**params, "limit": wanted, "offset": offset})
+        rows = rows_to_list(cursor.fetchall())
+        total = offset + len(rows)
+        if len(rows) < wanted:
+            if offset and not rows:  # also right for a page past the last match
+                cursor.execute(f"SELECT COUNT(*) AS n {titled}", params)
+                total = cursor.fetchone()["n"]
+            found = _search_content_page(cursor, query, scope, params, offset + wanted - total, stop)
+            if found is None:
+                scope, params = _search_scope(lambda _name: ph(), *scope_args)
+                scan = (cursor, query, literal, scope, list(params.values()))
+                rows = _search_page_unindexed(*scan, wanted, offset)
+                total = offset + len(rows) if rows or not offset else len(_search_page_unindexed(*scan, offset, 0))
+            else:
+                rows += found[max(offset - total, 0):]
+                total += len(found)
+    return rows[:limit], total
 
 
 # ============================================================================

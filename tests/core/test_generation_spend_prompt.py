@@ -15,13 +15,14 @@ from app.core.generation_resolver import (
     Resolver, bind_turn_context, clear_turn_context, continues_approved_generation, turn_context,
 )
 from app.core.query_options import _continues_approved_generation, _generation_context, _is_interactive_run
+from app.services.fal_schema import ParamField
 from tests.core.test_approval_pending_message_delivery import (  # noqa: F401
     _pending, _steers, _wakes, assistant_fixture, clean_confirm, decide, home,
     no_connector_delivery, no_gateway_listener, no_push, owner_says, quiet_scheduler,
     reset_backfill_memo_on_setup, reset_interaction_wait_state,
 )
 from tests.core.test_generation_resolver import FakeBackend, candidate
-from tests.core.test_media_edit_spend_gate import rig as rig
+from tests.core.test_media_edit_spend_gate import EDITS, generating as generating, rig as rig
 
 
 CANDIDATE = SimpleNamespace(
@@ -199,6 +200,43 @@ async def test_a_parked_approval_is_for_the_account_it_was_given_for(
     backend.account, backend.entries = "account-of-key-a", [costly]
     assert (await asyncio.wait_for(resolver.generate("image", args, wake_context), 5.0))["status"] == "completed"
     assert _executed(backend) == 1
+
+
+@pytest.mark.parametrize("tool,args,other", [
+    ("generateImage", {"prompt": "a hat"}, {"options": {"num_images": 3}}),  # the remembered choice makes two
+    ("runFalModel", {"endpoint_id": "vendor/picture", "input": {"prompt": "a hat", "num_images": 2}},
+     {"input": {"prompt": "a hat", "num_images": 3}}),
+])
+async def test_a_tool_call_repeated_as_it_was_is_the_approved_one(
+    home: Home, monkeypatch: pytest.MonkeyPatch, generating, tool, args, other,  # noqa: F811
+) -> None:
+    home_id, _ = home
+    _steers(monkeypatch)
+    generating.rate["unit_price"] = "0.06"
+    generating.extra_fields = (ParamField("num_images", type="integer", default=1),)
+    monkeypatch.setitem(EDITS, tool, (args, "IMAGE_MODEL", "vendor/picture", "image_url"))
+    remembered = {"image": {"source": "fal", "account": "fal-ai", "model": "vendor/picture", "options": {"num_images": 2}}}
+
+    def call(overrides, **changed):
+        context = replace(_context_for(home_id, overrides), remembered_choices=remembered, choices_loader=None)
+        bind_turn_context(SimpleNamespace(aih_generation_context=context), session_id=home_id)
+        return generating.call(tool, changed, context=context, bind=False)
+
+    first = asyncio.create_task(call({"turn_source": "user"}))
+    [request] = await _pending(home_id)
+    assert request["tool_input"]["options"]["num_images"] == 2 and request["tool_input"]["price"] == "0.12"
+    await owner_says(home_id, "and also check CI")
+    assert (await asyncio.wait_for(first, 12.0))["reason"] == "declined"
+    await decide(home_id, request, "allow")
+    [wake] = _wakes(home_id)
+    assert confirm.arm_pass(home_id, wake["payload"], wake["id"])
+    woken = {"turn_source": "wakeup", "continues_approved_generation": continues_approved_generation(wake["payload"])}
+
+    assert (await call(woken, **other))["status"] == "skipped" and generating.sent == []
+    assert (await call(woken))["status"] == "completed"
+    assert (await call(woken))["status"] == "skipped", "one approval, one run"
+    assert [sent["input"]["num_images"] for _, sent in generating.sent] == [2]
+    clear_turn_context(home_id, expected=turn_context(home_id))
 
 
 @pytest.mark.parametrize("other", [

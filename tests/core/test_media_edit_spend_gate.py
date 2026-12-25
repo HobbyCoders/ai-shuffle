@@ -1056,6 +1056,33 @@ async def test_a_receipt_given_for_one_account_never_spends_anothers(paid):
     assert done["status"] == "completed" and paid.paid_with == ["rotated"]
 
 
+@pytest.mark.parametrize("tool", ["generateImage", "editImage"])
+async def test_a_receipt_is_for_its_account_even_when_the_run_got_cheap(paid, tool):
+    dear, cheap = ({"unit_price": price, "unit": "image", "currency": "USD"} for price in ("0.12", "0.10"))
+    context = paid.context(spend_prompt=None)
+    registry = served(paid, tool, context)
+
+    async def receipt():
+        paid.rate = dear
+        asked = await paid.call(tool, context=context, registry=registry)
+        paid.rate = cheap
+        return asked["retry"]
+
+    retry, paid.key = await receipt(), "rotated"
+    refused = await paid.call(tool, retry, context=context, registry=registry)
+    assert refused["reason"] == "account_changed" and "another account would pay" in refused["error"]
+    assert paid.sent == [] and spent() == 0
+    # Only cheaper, for another request, or not known: a run at this price needs no receipt.
+    for change in ({}, {"prompt": "a scarf"}, {"confirmation_token": "x" * 32}):
+        if change:
+            paid.key = "rotated"
+        retry = await receipt()
+        if change:
+            paid.key = "third"
+        assert (await paid.call(tool, {**retry, **change}, context=context, registry=registry))["status"] == "completed"
+    assert paid.paid_with == ["rotated", "third", "third"]
+
+
 async def test_the_apps_own_environment_key_prices_pays_and_collects_for_the_owner_only(paid, monkeypatch):
     from app.api.auth import hash_api_key
     from app.core import generation_jobs
