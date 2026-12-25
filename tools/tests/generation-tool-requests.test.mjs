@@ -45,6 +45,7 @@ beforeEach(() => {
   calls = [];
   process.env.FAL_KEY = 'test-key';
   process.env.GENERATED_IMAGES_DIR = dir;
+  process.env.GENERATED_MODELS_DIR = dir;
   for (const name of ['IMAGE_EDIT_MODEL', 'IMAGE_MODEL', 'IMAGE_EDIT_MODEL_PARAMS', 'I2V_MODEL_PARAMS',
     'AUDIO_TO_AUDIO_MODEL_PARAMS', 'IMAGE_TO_3D_MODEL_PARAMS', 'VIDEO_ASPECT_RATIO', 'VIDEO_DURATION', 'VIDEO_RESOLUTION']) {
     delete process.env[name];
