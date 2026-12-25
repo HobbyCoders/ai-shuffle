@@ -15,6 +15,11 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - A message you send while an agent works is read as soon as the running step finishes, before the agent starts anything else.
 - **Send now** on a waiting message replaces **Interrupt**. It stops the current step and the agent carries on with your message in the same turn. Background work keeps running.
 - While an agent thinks or works, the chat shows a small pill with an animated dot grid in your theme's colours. Thinking pulses outwards; working draws sparks inwards.
+- Tool calls, agents, plans, swarms, git steps and chats share one set of state icons, and each draws itself in when its state changes.
+- The effort picker is one filled bar with the level's name over the thumb, in a shorter card. **Auto** is gone: the picker shows the level that runs, which is the model's default until you pick one.
+- Switches, checkboxes, choices, sliders and number fields have one new look and snap into place.
+- On the phone, every menu opens with one large choice and at most three more. **More** shows the rest in place, and Back closes it. Model, effort, permission, agent, project and usage are all in **Setup**.
+- On the phone, **Bypass** asks once more before it turns on.
 
 ### Agents and providers
 

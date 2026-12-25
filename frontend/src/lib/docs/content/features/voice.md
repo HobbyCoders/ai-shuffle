@@ -28,7 +28,7 @@ GPT Live includes the nine additional API voices Nuri, Juni, Flitz, Brise, Silla
 
 The **Dictation** settings on the same page, including the **Voice input hotkey**, are for speaking into the message box. They do not affect calls.
 
-While you dictate, coloured dots along the bottom of the message box rise with your voice. Press the check mark to finish, or **Escape** to discard. The dots sweep from side to side while your words are transcribed.
+While you dictate, dots in your theme's accent colour along the bottom of the message box rise with your voice. Press the check mark to finish, or **Escape** to discard. The dots sweep from side to side while your words are transcribed.
 
 ## Start a call
 

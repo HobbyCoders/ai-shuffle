@@ -297,6 +297,8 @@
 	const pageTitle = $derived(pageName === 'tasks' ? tasksTitle : PAGE_TITLE[pageName]);
 	/** The model list is full height so it does not resize while searching; the others fit their content. */
 	const tall = $derived(pageName === 'model');
+	/** Opened with no list behind it. The agent, worker and project pages show menus Setup's own rows own, so those rows stay. */
+	const standsAlone = $derived(direct && (pageName === 'model' || pageName === 'usage' || pageName === 'tasks'));
 	const mounted = (p: Page) => pageName === p || leaving === p;
 
 	function requestOpen(next: boolean) {
@@ -825,7 +827,7 @@
 		if (value !== (effortOptions.find((o) => o.value === effortValue)?.value ?? effortDefaultValue)) onEffortSelect(value);
 	}
 
-	/** Bypass runs everything unasked, so its word asks once more. */
+	/** Bypass runs everything unasked, so its word only asks: the button under it turns it on. A double tap on the word must not. */
 	let bypassAsked = $state(false);
 	/** A mode was picked while the sheet is open: its one line says what it does. */
 	let accessPicked = $state(false);
@@ -837,10 +839,12 @@
 		bypassAsked || accessValue === BYPASS || accessPicked ? (ACCESS_LINE[bypassAsked ? BYPASS : accessValue] ?? '') : ''
 	);
 
-	function pickAccess(value: string) {
+	function pickAccess(value: string, confirmed = false) {
 		if (permissionUpdating) return;
-		if (value === BYPASS && accessValue !== BYPASS && !bypassAsked) {
+		if (value === BYPASS && accessValue !== BYPASS && !confirmed) {
 			bypassAsked = true;
+			// The button grows in under the finger: a double tap must not press it.
+			shieldTaps();
 			return;
 		}
 		bypassAsked = false;
@@ -993,7 +997,7 @@
 			<!-- ═══ Setup ═══ -->
 			<section class="mcp-page" data-page="main" class:active={!onSubPage} class:under={onSubPage} inert={onSubPage} aria-label={PAGE_TITLE.main}>
 				<div class="mcp-scroll phone-sheet-body" bind:this={bodyRef}>
-					{#if (rendered || panelVisible) && !(direct && onSubPage)}
+					{#if (rendered || panelVisible) && !standsAlone}
 						<PhoneMenu label="Setup" bind:moreOpen>
 							{#snippet lead()}
 								{#if modelLocked}
@@ -1027,7 +1031,7 @@
 									</div>
 									{#each permissionOptions as option (option.value)}<span id={`${uid}-access-${option.value}`} hidden>{ACCESS_LINE[option.value] ?? option.description ?? ''}</span>{/each}
 									{#if accessLine}<p class="mcp-access-line" class:danger={bypassAsked || accessValue === BYPASS} role="status">{accessLine}</p>{/if}
-									{#if bypassAsked}<button type="button" class="phone-sheet-action danger" onclick={() => pickAccess(BYPASS)}>Turn on Bypass</button>{/if}
+									{#if bypassAsked}<button type="button" class="phone-sheet-action danger" onclick={(e) => { if (e.detail < 2) pickAccess(BYPASS, true); }}>Turn on Bypass</button>{/if}
 								</div>
 							{/if}
 							{#if usageUrgent}{@render usageRow()}{/if}
@@ -1309,7 +1313,7 @@
 	.mcp-seg button {
 		position: relative;
 		min-width: 0;
-		min-height: 40px;
+		min-height: 44px;
 		padding: 4px 2px;
 		overflow: hidden;
 		border: 0;

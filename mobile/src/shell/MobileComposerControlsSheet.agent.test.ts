@@ -126,6 +126,10 @@ describe('Agent in Setup', () => {
 		// No list was on screen first, so Back is not offered: Escape closes.
 		expect(within(sheetPanel()).queryByRole('button', { name: 'Back to Setup' })).toBeNull();
 		expect(sheetPanel().classList.contains('sub')).toBe(false);
+		// The list belongs to Setup's own row: it stays, and the sheet with it.
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(within(agentPage()).getByRole('menu', { name: 'Agent selection' })).toBeTruthy();
+		expect(given.onOpenChange).not.toHaveBeenCalled();
 		await fireEvent.keyDown(window, { key: 'Escape' });
 		expect(given.onOpenChange).toHaveBeenLastCalledWith(false);
 	});

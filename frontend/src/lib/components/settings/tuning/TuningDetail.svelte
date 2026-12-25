@@ -83,7 +83,7 @@
 
 	const effortOptions = $derived(
 		effort.kind === 'adjustable'
-			? effort.vendorDefault ? effort.options : [{ value: DEFAULT_EFFORT, label: effortLabel(null) }, ...effort.options]
+			? saved.effort || effort.vendorDefault ? effort.options : [{ value: DEFAULT_EFFORT, label: 'Not picked', disabled: true }, ...effort.options]
 			: []
 	);
 	const effortHint = $derived.by(() => {
@@ -97,7 +97,7 @@
 		if (effort.kind !== 'adjustable') return effort.reason;
 		const start = effort.vendorDefault
 			? `The provider's own default is ${effortLabel(effort.vendorDefault)}.`
-			: 'Default sends no effort, so the provider uses its own.';
+			: 'The provider does not say which level it uses until you pick one.';
 		const measured = effort.initial
 			? ` Until you pick one, a new chat starts at ${effortLabel(effort.initial)}: a benchmarked choice for this route, kept only because it measured better.`
 			: '';
@@ -149,7 +149,7 @@
 
 	function pickEffort(next: string) {
 		if (preview) return;
-		composerPreferences.rememberEffort(value, next === DEFAULT_EFFORT ? null : next);
+		composerPreferences.rememberEffort(value, next);
 		done();
 	}
 	function resetEffort() {

@@ -139,7 +139,10 @@ describe('quick bar', () => {
 		await fireEvent.keyDown(window, { key: 'Escape' });
 		expect(within(panel()).queryByRole('button', { name: 'Turn on Bypass' })).toBeNull();
 		expect(given.onOpenChange).not.toHaveBeenCalled();
+		// A double tap on the word only asks.
 		await fireEvent.click(bypass);
+		await fireEvent.click(bypass);
+		expect(given.onPermissionSelect).not.toHaveBeenCalled();
 		await fireEvent.click(within(panel()).getByRole('button', { name: 'Turn on Bypass' }));
 		expect(given.onPermissionSelect).toHaveBeenCalledExactlyOnceWith('bypassPermissions');
 	});

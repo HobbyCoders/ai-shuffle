@@ -851,6 +851,7 @@
 							aria-valuetext="{formatContextTokens(shownCap)} tokens"
 							oninput={(tokens) => (capDraft = snapCap(tokens))}
 							onchange={onCapSliderChange}
+							onrelease={(cancelled) => { if (cancelled) capDraft = null; }}
 							onkeydown={onCapSliderKeydown}
 						/>
 						<span

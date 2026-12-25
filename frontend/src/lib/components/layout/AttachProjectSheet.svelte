@@ -339,6 +339,7 @@
 <svelte:window onkeydown={onKeydown} />
 
 {#snippet changes()}
+	{#if platform.isMobile}<p class="phone-menu-note">{warning.body}</p>{/if}
 	<div class="checkout-row">
 		<span class="row-lbl">Checkout</span>
 		<span class="row-val">Main checkout</span>
@@ -381,7 +382,7 @@
 			<header class="sheet-head">
 				<div>
 					<h2 id="attach-title">Attach a project</h2>
-					<p class="sub">{agentName?.trim() || 'Your agent'} keeps this chat and gains a checkout.</p>
+					{#if !platform.isMobile}<p class="sub">{agentName?.trim() || 'Your agent'} keeps this chat and gains a checkout.</p>{/if}
 				</div>
 				<button type="button" class="icon-btn" onclick={onClose} aria-label="Close" disabled={attaching}>
 					<X size={16} strokeWidth={2} aria-hidden="true" />
@@ -451,7 +452,7 @@
 				<Lock size={15} strokeWidth={2} aria-hidden="true" />
 				<div>
 					<strong>{warning.title}</strong>
-					<p>{warning.body}</p>
+					{#if !platform.isMobile}<p>{warning.body}</p>{/if}
 					<p class="access-note"><ShieldCheck size={13} strokeWidth={2} aria-hidden="true" />{warning.access}</p>
 				</div>
 			</div>
@@ -464,7 +465,8 @@
 			{/if}
 
 			<footer class="sheet-foot">
-				<button type="button" class="btn ghost" onclick={onClose} disabled={attaching}>Cancel</button>
+				<!-- The phone's sheets are left with Close, Back, a drag or a tap outside. -->
+				{#if !platform.isMobile}<button type="button" class="btn ghost" onclick={onClose} disabled={attaching}>Cancel</button>{/if}
 				<button type="button" class="btn primary" onclick={confirm} disabled={!canAttach}>
 					{#if attaching}<Loader2 size={14} strokeWidth={2} class="spin" aria-hidden="true" />{/if}
 					{pickedItem ? `Attach ${pickedItem.name}` : 'Attach'}
@@ -572,7 +574,6 @@
 
 	/* The phone's sheets: one look (ui/phone-sheet.css). */
 	.phone h2 { font-family: inherit; font-size: 28px; font-weight: 600; line-height: 34px; letter-spacing: -0.022em; }
-	.phone .sub { font-size: 15px; line-height: 21px; }
 	.phone .proj-list { max-height: 208px; margin: 0 0 4px; padding: 0; gap: 0; scrollbar-width: none; }
 	.phone .proj-row { min-height: 52px; padding: 0; border: 0; border-radius: 10px; background: none; color: var(--foreground); font-size: 17px; }
 	.phone .proj-row > :global(.lucide-folder-closed) { display: none; }
@@ -593,7 +594,6 @@
 	.phone :is(.blocked, .error) { font-size: 15px; }
 	.phone .btn { min-height: 50px; justify-content: center; border-radius: 25px; font-size: 17px; font-weight: 600; }
 	.phone .btn.primary { flex: 1; background: var(--action); color: var(--action-foreground); }
-	.phone .btn.ghost { border: 0; font-weight: 400; color: var(--muted-foreground); }
 
 	@keyframes fade-in { from { opacity: 0; } }
 	@keyframes sheet-in { from { opacity: 0; transform: translateY(10px) scale(0.98); } }

@@ -67,7 +67,9 @@
 .phone-sheet-body {
 	flex: 1;
 	min-height: 0;
-	padding: 0 24px 16px;
+	/* 4px above the first row, so its focus ring is not cut off. */
+	margin-top: -4px;
+	padding: 4px 24px 16px;
 	overflow: hidden auto;
 	overscroll-behavior: contain;
 	scrollbar-width: none;

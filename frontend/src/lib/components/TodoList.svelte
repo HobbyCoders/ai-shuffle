@@ -89,7 +89,7 @@
 			<ul class="todo-items">
 				{#each todos as todo, index (index)}
 					<li class="todo-item" class:is-current={todo.status === 'in_progress'}>
-						<StateIcon state={workState(todo.status)} size={14} />
+						<StateIcon state={workState(todo.status)} size={14} still />
 						<span class="todo-text" class:is-done={todo.status === 'completed'}>
 							{todo.status === 'in_progress' ? todo.activeForm : todo.content}
 						</span>

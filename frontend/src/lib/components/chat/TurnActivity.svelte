@@ -1,5 +1,4 @@
 <script lang="ts" module>
-	import StateIcon from '$lib/components/ui/StateIcon.svelte';
 	import type { LiveCompaction } from '$lib/stores/session/v2/reducer';
 
 	/** How long a thinking estimate counts as live: past this it says Working again. */
@@ -35,6 +34,7 @@
 	import { formatTokenCount } from './context-usage';
 	import type { MatrixPattern } from './dot-matrix';
 	import LivePill from './LivePill.svelte';
+	import StateIcon from '$lib/components/ui/StateIcon.svelte';
 
 	interface Props {
 		startedAt?: string | null;
@@ -99,7 +99,7 @@
 >
 	{#if shownCompaction?.phase === 'failed'}
 		<!-- A notice, not activity: no pill, and a long reason may wrap. -->
-		<StateIcon state="failed" size={14} />
+		<span class="failed-mark"><StateIcon state="failed" size={14} /></span>
 		<span>Compaction failed{shownCompaction.error ? `: ${shownCompaction.error}` : ''}</span>
 	{:else}
 		<LivePill {...pill} />
@@ -118,6 +118,12 @@
 		line-height: 1.5;
 		color: var(--muted-foreground);
 		animation: activity-enter 180ms ease-out both;
+	}
+
+	.failed-mark {
+		flex: none;
+		display: inline-flex;
+		margin-left: 8px;
 	}
 
 	@keyframes activity-enter {

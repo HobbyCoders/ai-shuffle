@@ -10,6 +10,7 @@
 		scopeLabel,
 		type RememberScope
 	} from './permission-scope';
+	import { segmentThumb } from '$lib/components/ui/segment-thumb';
 	import { guardrailView } from '$lib/utils/guardrail';
 	import { approvalSummary, shownScope } from './permission-summary';
 
@@ -596,9 +597,10 @@
 	{:else if scopes.length > 1}
 		<fieldset class="scope-picker px-4 pt-3 pb-3 border-t border-border/40 bg-card/30" data-scope={effectiveScope}>
 			<legend class="scope-legend">Remember this answer</legend>
-			<div class="scope-options" style="--scope-count: {scopes.length}">
+			<div class="scope-options" use:segmentThumb style="--scope-count: {scopes.length}">
 				{#each scopes as option (option)}
-					<label class="scope-option" data-option={option}>
+					<!-- `on` moves the thumb when the choice is reset for the next request. -->
+					<label class="scope-option" class:on={scope === option} data-option={option}>
 						<input
 							type="radio"
 							name="scope-{request.request_id}"
@@ -724,6 +726,7 @@
 	}
 
 	.scope-options {
+		--seg-r: calc(var(--radius, 0.75rem) - 0.25rem);
 		clear: both;
 		display: grid;
 		grid-template-columns: repeat(var(--scope-count, 3), minmax(0, 1fr));
@@ -731,7 +734,11 @@
 		padding: 0.25rem;
 		border-radius: var(--radius, 0.75rem);
 		border: 1px solid var(--border);
-		background: color-mix(in oklch, var(--muted) 45%, var(--card));
+		background: var(--ctl-track);
+	}
+	.scope-picker[data-scope='profile'] .scope-options {
+		--seg-fill: color-mix(in oklab, var(--warning) 10%, var(--card));
+		--seg-shadow: 0 0 0 1px color-mix(in oklab, var(--warning) 45%, var(--border));
 	}
 
 	.scope-option {
@@ -769,15 +776,11 @@
 
 	.scope-option:has(input:checked) {
 		color: var(--foreground);
-		background: var(--card);
-		border-color: var(--border);
-		box-shadow: var(--shadow-s);
+		background: var(--segment-selected);
 	}
 
 	.scope-option[data-option='profile']:has(input:checked) {
 		color: var(--warning);
-		border-color: color-mix(in oklab, var(--warning) 45%, var(--border));
-		background: color-mix(in oklab, var(--warning) 10%, var(--card));
 	}
 
 	.scope-option:has(input:focus-visible) {
