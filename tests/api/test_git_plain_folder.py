@@ -50,8 +50,8 @@ async def test_enclosed_project_refuses_worktrees_before_parent_lookup_or_config
     before = (folder.parent / ".git" / "config").read_bytes()
     lookup = Mock(side_effect=AssertionError("must not look up parent branches"))
     record = Mock(side_effect=AssertionError("must not write parent config"))
-    monkeypatch.setattr(checkout_manager, "local_branch_exists", lookup)
-    monkeypatch.setattr(checkout_manager, "record_new_branch_owner", record)
+    monkeypatch.setattr(checkout_manager, "_local_branch_exists", lookup)
+    monkeypatch.setattr(checkout_manager, "_record_new_branch_owner", record)
     if route == "local":
         with pytest.raises(HTTPException) as error:
             await sessions_worktree._create_v2_branch_session(

@@ -30,7 +30,9 @@ from fluid.tools.child_env import scrub_child_env
 from app.core import worktree_report as wr
 from app.core.config import settings
 from app.core.git_service import git_service
-from app.core.git_worktree_ops import forget_stale_worktree_metadata, repo_worktree_lock
+from app.core.git_worktree_ops import (
+    checkout_being_written, forget_stale_worktree_metadata, repo_worktree_lock,
+)
 
 logger = logging.getLogger(__name__)
 GRACE_SECONDS = 15 * 60
@@ -539,6 +541,8 @@ def _checkout_grace_reason(target, registered):
     # A provisioned checkout can exist before its first session is bound. Do
     # not mistake that dispatch window (or an unused owner checkout) for old
     # merged work. Either a new registration or a new directory restarts grace.
+    if checkout_being_written(str(target)):
+        return "checkout is still being created"
     try:
         stamps = [target.stat().st_mtime]
         stamps.extend(_activity_time(value) for value in registered.get("created_times", []))

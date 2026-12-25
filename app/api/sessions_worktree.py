@@ -59,7 +59,7 @@ _SESSION_CREATE_OVERRIDE_KEYS = {
 _UNSUPPORTED_GIT_OP_PARAMS = "Unsupported Git operation parameters"
 
 
-# One lock per (project_v2, branch) being minted by new-session intake. Weak
+# One lock per (project_v2, branch) being minted on another worker. Weak
 # values: an entry lives only while a request holds or awaits it.
 _NEW_BRANCH_INTAKE_LOCKS: "weakref.WeakValueDictionary[tuple[str, str], asyncio.Lock]" = (
     weakref.WeakValueDictionary()
@@ -704,35 +704,32 @@ async def _create_v2_branch_session(
     #    A "new" branch must really be new (#1528). If it already exists, the
     #    deterministic checkout lookup would silently bind this session to the
     #    checkout another session already works in (e.g. a back-to-back compose
-    #    that still carried the previous task's branch). Refuse instead; the
-    #    per-(project, branch) lock makes two concurrent mints of one name
-    #    resolve to exactly one owner.
+    #    that still carried the previous task's branch). Refuse instead;
+    #    ``new_branch_owner`` decides that under the repository lock, so two
+    #    concurrent mints of one name, from here or from another device, resolve
+    #    to exactly one owner.
     try:
         await run_sync(checkout_manager.require_worktree_project, pv2)
     except checkout_manager.WorktreeError as exc:
         raise HTTPException(409, str(exc)) from exc
 
+    session_id = str(uuid.uuid4())
     if body.create_new_branch:
-        async with _new_branch_intake_lock(pv2["id"], branch_name):
-            if await run_sync(checkout_manager.local_branch_exists, pv2, branch_name):
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=new_branch_exists_detail(branch_name),
-                )
-            try:
-                checkout_path = await run_sync(
-                    checkout_manager.ensure_checkout,
-                    pv2,
-                    branch_name,
-                    base_branch=body.base_branch,
-                    create_new_branch=True,
-                    raise_add_errors=True,
-                )
-            except checkout_manager.BaseBranchUnavailableError as exc:
-                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-            except checkout_manager.WorktreeAddError:
-                # Any other add failure keeps the generic answer below.
-                checkout_path = None
+        try:
+            checkout_path = await run_sync(
+                checkout_manager.ensure_checkout,
+                pv2,
+                branch_name,
+                base_branch=body.base_branch,
+                create_new_branch=True,
+                new_branch_owner=session_id,
+                raise_add_errors=True,
+            )
+        except (checkout_manager.NewBranchExistsError, checkout_manager.BaseBranchUnavailableError) as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        except checkout_manager.WorktreeAddError:
+            # Any other add failure keeps the generic answer below.
+            checkout_path = None
     else:
         checkout_path = await run_sync(
             checkout_manager.ensure_checkout,
@@ -759,7 +756,6 @@ async def _create_v2_branch_session(
         )
 
     # 3. Create the session bound to branch + project_v2 (NO legacy worktree row).
-    session_id = str(uuid.uuid4())
     profile_id = _resolve_default_profile_id(project, body.profile_id)
 
     await run_sync(

@@ -97,7 +97,6 @@ def test_post_sessions_with_worktree(workers, callers, quiet, monkeypatch, creat
                         lambda **kw: {"legacy": None, "project_v2": pv2})
     monkeypatch.setattr(project_resolver, "resolve_project_v2", lambda *a, **kw: pv2)
     monkeypatch.setattr(checkout_manager, "ensure_checkout", lambda *a, **kw: "/ws/checkouts/repo/feature")
-    monkeypatch.setattr(checkout_manager, "local_branch_exists", lambda *a, **kw: False)
     monkeypatch.setattr(sessions_worktree.database, "set_session_branch", lambda *a, **kw: None)
     with owner.active():
         body = CreateWorktreeSessionRequest(project_v2_id=pv2["id"], branch_name="feature", base_branch="main",

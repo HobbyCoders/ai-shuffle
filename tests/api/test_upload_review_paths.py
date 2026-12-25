@@ -27,7 +27,6 @@ async def local_branch(tmp_path, monkeypatch, *, prompt):
     database.create_project("review-project", "Review", None, str(base))
     pv2 = project_resolver.resolve_project_v2({"project_id": "review-project"})
     monkeypatch.setattr(checkout_manager, "require_worktree_project", lambda *_: None)
-    monkeypatch.setattr(checkout_manager, "local_branch_exists", lambda *_: False)
     monkeypatch.setattr(checkout_manager, "ensure_checkout", lambda *a, **k: str(checkout))
     monkeypatch.setattr(project_resolver, "resolve_existing_cwd", lambda *_: str(checkout))
     monkeypatch.setattr(swt, "_broadcast_session_created", lambda *_: None)

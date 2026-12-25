@@ -210,6 +210,13 @@ async def run_sync(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
         _sync_stops.reset(token)
 
 
+def finish_despite_cancel(fn: Callable[..., T], *args: Any) -> T:
+    """Run cleanup in this thread as if the awaiting caller had not cancelled."""
+    context = contextvars.copy_context()
+    context.run(_sync_stops.set, ())
+    return context.run(fn, *args)
+
+
 async def run_maintenance(function, *args, **kwargs):
     """Cancellation signals the off-loop worker before it can borrow again."""
     import threading

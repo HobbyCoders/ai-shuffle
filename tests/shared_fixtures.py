@@ -61,3 +61,11 @@ def foreign_keys_off(test_db):
     """Run on the shared conftest DB with foreign keys off: the importing
     tests seed rows without their FK parents."""
     test_db.execute("PRAGMA foreign_keys = OFF")
+
+
+def wait_for_checkout_state():
+    """A checkout op's Git status runs after the op. Wait for it, before the
+    test's database and settings are gone."""
+    from app.core import git_ops_runner
+
+    git_ops_runner._state_executor.submit(lambda: None).result(30)

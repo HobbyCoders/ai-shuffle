@@ -23,6 +23,7 @@ from tests.core.helpers import git
 from tests.core.network.test_runner_git_operations import (
     LEGACY_B, PROJECT_ID, _join_with_distinct_legacy_ids, _seed_project, _serve_peer,
 )
+from tests.shared_fixtures import wait_for_checkout_state
 
 BRANCH = "feat/shared-name"
 
@@ -129,6 +130,7 @@ def test_choosing_the_existing_branch_still_shares_its_checkout(pair):
     with b.active():
         assert asyncio.run(query_options.ensure_pending_checkout(database.get_session(sid))) is True
         assert build_options(sid).cwd == chat1_cwd
+        wait_for_checkout_state()
 
 
 def test_new_branch_still_being_prepared_is_refused_with_its_own_message(pair):
@@ -181,23 +183,22 @@ def test_failed_refusal_record_outlives_op_retention_while_the_chat_exists(pair)
         assert git_ops_db.get_op(op["id"]) is None
 
 
-def test_owner_marker_from_a_failed_attempt_does_not_admit_another_chats_checkout(pair):
-    """The owner marker is written before ``git worktree add``: it proves an
-    attempt, not a checkout. Only a ``done`` op admits the turn."""
+def test_a_failed_attempt_claims_nothing_and_does_not_admit_another_chats_checkout(pair):
+    """An attempt that created no branch leaves no owner marker, and only a
+    ``done`` op admits the turn."""
     a, b, a_project, b_project, _ = pair
     branch = "feat/fresh-name"
     sid = create_remote_chat(a, b, a_project, create_new_branch=True, branch=branch, base="no-such-base")
     with b.active():
         assert asyncio.run(query_options.ensure_pending_checkout(database.get_session(sid))) is False
         assert git_ops_db.latest_session_op(LEGACY_B, "ensure_worktree", sid)["status"] == "error"
-        # Another chat then takes the still-unused name locally; the marker stays.
+        # Another chat then takes the still-unused name locally.
         git(b_project["path"], "branch", branch)
         database.create_session("chat-2", "coder", project_id=PROJECT_ID, project_v2_id=b_project["pv2"]["id"])
         database.set_session_branch("chat-2", branch, b_project["pv2"]["id"])
         chat2_cwd = project_resolver.resolve_cwd(database.get_session("chat-2"))
         assert chat2_cwd
-        project = project_resolver.resolve_project_v2(database.get_session(sid))
-        assert checkout_manager.new_branch_owner(project, branch) == sid
+        assert checkout_manager._new_branch_owner(str(b_project["path"]), branch) is None
         with pytest.raises(query_options.WorktreeUnavailableError) as refused:
             options = build_options(sid)
             pytest.fail(f"turn resolved to {options.cwd} (chat-2's checkout: {chat2_cwd})")

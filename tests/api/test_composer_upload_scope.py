@@ -377,7 +377,6 @@ def local_checkout(remote_project, tmp_path, monkeypatch):
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     monkeypatch.setattr(checkout_manager, "require_worktree_project", lambda pv2: None)
-    monkeypatch.setattr(checkout_manager, "local_branch_exists", lambda pv2, branch: False)
     return checkout
 
 

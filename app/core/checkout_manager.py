@@ -32,7 +32,7 @@ Reuses ``git_service`` and ``worktree_manager._sanitize_branch_name`` by import.
 
 from __future__ import annotations
 
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import json
 import logging
 import ntpath
@@ -43,7 +43,7 @@ import stat
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from fluid.tools.child_env import scrub_child_env
 
@@ -52,8 +52,12 @@ from app.core.fs_utils import force_rmtree
 from app.core.git_service import git_service
 from app.core.git_worktree_ops import (
     BaseBranchUnavailableError,
+    CheckoutBeingWrittenError,
     WorktreeAddError,
+    checkout_being_written,
+    checkout_write_slot,
     repo_worktree_lock,
+    wait_for_checkout_write,
     worktree_error_detail,
 )
 from app.core.worktree_manager import (
@@ -329,6 +333,10 @@ def switch_detached_checkout_to_branch(path: str, branch: str) -> Optional[str]:
 def _require_branch_binding(path: str, branch: str) -> None:
     """Refuse stale/adopted branch paths without switching HEAD or rewriting rows."""
     _require_checkout_root(path)
+    _require_head(path, branch)
+
+
+def _require_head(path: str, branch: str) -> None:
     actual = git_service.get_current_branch(path)
     if actual != branch:
         raise WorktreeError(
@@ -360,13 +368,16 @@ def _accept_branch_checkout(
                     == os.path.normcase(os.path.realpath(path)))
         try:
             _require_complete_checkout(path, row=row if same else None)
+        except CheckoutBeingWrittenError:
+            raise
         except WorktreeAddError:
             if same and row.get("status") == "active":
                 checkouts_db.set_checkout_status(row["id"], "incomplete")
             raise
         if reattach and git_service.get_current_branch(path) != branch:
             _reattach_detached_checkout(path, branch)
-        _require_branch_binding(path, branch)
+        # Its root was checked above, under this lock.
+        _require_head(path, branch)
         # Preserve legacy relative-row semantics; never create a second row.
         registered = stored if same else path
         if os.path.isabs(registered) and (not same or row.get("status") != "active"):
@@ -875,6 +886,49 @@ def _adopt_legacy_worktree(
     return None
 
 
+class NewBranchExistsError(WorktreeAddError):
+    """A "create new branch" request named a branch another request already owns."""
+
+    def __init__(self, branch: str):
+        super().__init__(new_branch_exists_detail(branch))
+
+
+@contextmanager
+def _checkout_lock(base_path: str, dest: str) -> Iterator[None]:
+    """The repository lock, once nobody is still writing the checkout ``dest``."""
+    while True:
+        wait_for_checkout_write(dest)
+        with repo_worktree_lock(base_path):
+            if not checkout_being_written(dest):
+                yield
+                return
+
+
+def _resolve_checkout_locked(
+    project_v2_row: Dict[str, Any], project_id: str, runner_id: str, branch: str, dest: Path,
+    base_path: str, new_branch_owner: Optional[str],
+) -> Tuple[bool, Optional[str], bool]:
+    """``(decided, path, mint)`` for one request, under the common lock.
+
+    With ``new_branch_owner`` the request must create the branch (#1528): it is
+    refused when the branch exists, unless this same owner created it and is
+    trying again. ``mint`` says it does not exist yet. Handing back whatever
+    checkout the branch has would put two chats in one folder.
+    """
+    # Plain folders/enclosing repositories must still be refused before
+    # branch planning or any row/directory mutation.
+    _require_checkout_root(base_path)
+    mint = False
+    if new_branch_owner:
+        mint = not _local_branch_exists(base_path, branch)
+        if not mint and _new_branch_owner(base_path, branch) != new_branch_owner:
+            raise NewBranchExistsError(branch)
+    decided, path = _reuse_branch_checkout_locked(project_v2_row, project_id, runner_id, branch, dest)
+    if mint and path:
+        raise NewBranchExistsError(branch)
+    return decided, path, mint
+
+
 def _reuse_branch_checkout_locked(
     project_v2_row: Dict[str, Any], project_id: str, runner_id: str, branch: str, dest: Path,
 ) -> Tuple[bool, Optional[str]]:
@@ -938,6 +992,7 @@ def _ensure_branch_checkout(
     *,
     base_branch: Optional[str] = None,
     create_new_branch: bool = False,
+    new_branch_owner: Optional[str] = None,
     provision_runtime: bool = True,
 ) -> Optional[str]:
     """Resolve a branch checkout; workers can opt out of shared runtime links."""
@@ -953,13 +1008,9 @@ def _ensure_branch_checkout(
         logger.warning("checkout_manager: refusing checkout for branch %r: %s", branch, e)
         return None
     dest_str = str(dest)
-    with repo_worktree_lock(base_path):
-        # Plain folders/enclosing repositories must still be refused before
-        # branch planning or any row/directory mutation.
-        _require_checkout_root(base_path)
-        decided, path = _reuse_branch_checkout_locked(
-            project_v2_row, project_id, runner_id, branch, dest,
-        )
+    with _checkout_lock(base_path, dest_str):
+        decided, path, _ = _resolve_checkout_locked(
+            project_v2_row, project_id, runner_id, branch, dest, base_path, new_branch_owner)
         if decided:
             return path
 
@@ -972,13 +1023,14 @@ def _ensure_branch_checkout(
             base_path, branch, base_branch=base_branch, create_new_branch=create_new_branch,
             project_id=project_id, runner_id=runner_id,
         )
-        # Lock order is project admission (new branches only), then repository.
-        # Never hold the repository lock while waiting for project admission.
-        with repo_worktree_lock(base_path):
-            _require_checkout_root(base_path)
-            decided, path = _reuse_branch_checkout_locked(
-                project_v2_row, project_id, runner_id, branch, dest,
-            )
+    # Lock order: write slot, project admission (new branches only), then
+    # repository. The two locks are held only to register the worktree; its
+    # files are written and validated outside them, beside other checkouts.
+    with checkout_write_slot():
+        with (_project_lock(project_id) if create_new_branch else nullcontext(),
+              _checkout_lock(base_path, dest_str)):
+            decided, path, mint = _resolve_checkout_locked(
+                project_v2_row, project_id, runner_id, branch, dest, base_path, new_branch_owner)
             if decided:
                 return path
             if plan is None:
@@ -993,7 +1045,9 @@ def _ensure_branch_checkout(
             row = checkouts_db.get_checkout(project_id, runner_id, branch=branch)
             if row:
                 checkouts_db.set_checkout_status(row["id"], "incomplete")
-            success, err = git_service.add_worktree(
+            if new_branch_owner and not mint:
+                new_branch, plan_base = False, None  # The owner's branch, left without a checkout.
+            success, err, writer = git_service.begin_worktree(
                 main_dir=base_path,
                 path=dest_str,
                 branch=branch,
@@ -1001,16 +1055,27 @@ def _ensure_branch_checkout(
                 base_branch=plan_base,
                 fetch_base=not create_new_branch,
             )
-            if not success:
-                # Invalidate even a row published by an older/foreign writer.
-                latest = checkouts_db.get_checkout(project_id, runner_id, branch=branch)
-                if latest and latest.get("status") == "active":
-                    checkouts_db.set_checkout_status(latest["id"], "incomplete")
-            else:
-                # add_worktree already validated the index and files under this
-                # lock. Check branch identity now, then revalidate on publication
-                # after provisioning (which runs outside the lock).
+            if mint and (success or (dest.is_dir() and git_service.get_current_branch(dest_str) == branch)):
+                # Only for a branch created just now: a claim left by a failed
+                # attempt would let its owner into whoever takes the name next.
+                _record_new_branch_owner(base_path, branch, new_branch_owner)
+        try:
+            if writer:
+                success, err = writer.write()
+            if success:
+                # The index and files were validated just now. Check branch
+                # identity too, then revalidate on publication after
+                # provisioning (which runs outside the lock).
                 _require_branch_binding(dest_str, branch)
+            else:
+                # Invalidate even a row published by an older/foreign writer.
+                with repo_worktree_lock(base_path):
+                    latest = checkouts_db.get_checkout(project_id, runner_id, branch=branch)
+                    if latest and latest.get("status") == "active":
+                        checkouts_db.set_checkout_status(latest["id"], "incomplete")
+        finally:
+            if writer:
+                writer.close()
     if not success:
         # Keep write-ahead evidence, including the recorded row's incomplete
         # status. New failures have no row and also require validation on reuse.
@@ -1803,8 +1868,8 @@ def register_unregistered_worktrees(
         path = os.path.normpath(os.path.abspath(path))
         if os.path.normcase(path) in known:
             continue
-        if not os.path.isdir(path):
-            continue
+        if not os.path.isdir(path) or checkout_being_written(path):
+            continue  # Gone, or its creator will publish it.
         try:
             _accept_branch_checkout(path, project_id, runner_id, wt_branch)
         except Exception as e:  # noqa: BLE001 - one failed inspection must not fail the sweep
@@ -1858,36 +1923,10 @@ def require_worktree_project(project_v2_row: dict[str, Any], runner_id: str | No
             )
 
 
-def local_branch_exists(
-    project_v2_row: dict[str, Any] | None,
-    branch: str,
-    runner_id: str | None = None,
-) -> bool:
-    """Whether ``branch`` already exists as a local ref in this runner's clone.
-
-    New-session intake calls this before minting a "new" branch. When the branch
-    already exists, :func:`ensure_checkout` would otherwise hand back whatever
-    checkout that branch already has — typically another session's working tree
-    (#1528). ``False`` when there is no base checkout here; materialization then
-    reports that itself.
-    """
-    branch = (branch or "").strip()
-    if not project_v2_row or not branch:
-        return False
-    project_id = project_v2_row.get("id")
-    if not project_id:
-        return False
-    if runner_id is None:
-        runner_id = settings.effective_instance_id
-    base_path = _ensure_base_checkout(project_id, runner_id, project_v2_row)
-    if not base_path:
-        return False
-    result = git_service._run_git(
-        base_path,
-        ["show-ref", "--verify", "--quiet", f"refs/heads/{branch}"],
-        timeout=10,
-    )
-    return result.returncode == 0
+def _local_branch_exists(base_path: str, branch: str) -> bool:
+    return git_service._run_git(
+        base_path, ["show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], timeout=10,
+    ).returncode == 0
 
 
 # ``branch.<name>.<key>`` in the base clone's config: who minted a "new" branch.
@@ -1896,72 +1935,24 @@ def local_branch_exists(
 _NEW_BRANCH_OWNER_KEY = "aiShuffleNewBranchFor"
 
 
-def _base_path_for(
-    project_v2_row: dict[str, Any] | None, runner_id: str | None
-) -> str | None:
-    project_id = (project_v2_row or {}).get("id")
-    if not project_id:
-        return None
-    return _ensure_base_checkout(
-        project_id, runner_id or settings.effective_instance_id, project_v2_row
-    )
-
-
-def new_branch_owner(
-    project_v2_row: dict[str, Any] | None,
-    branch: str,
-    runner_id: str | None = None,
-) -> str | None:
-    """The request identity that minted ``branch`` here as a "new" branch.
-
-    Recorded by :func:`record_new_branch_owner` from the remote ``ensure_worktree``
-    op. Lets a retried op for the SAME session recognise a branch it already
-    minted, while any other session asking to "create" that branch is refused
-    (#1528). ``None`` when unrecorded or there is no base checkout here.
-    """
-    branch = (branch or "").strip()
-    base_path = _base_path_for(project_v2_row, runner_id) if branch else None
-    if not base_path:
-        return None
+def _new_branch_owner(base_path: str, branch: str) -> str | None:
+    """The request identity that minted ``branch`` here, or ``None`` when unrecorded."""
     result = git_service._run_git(
-        base_path,
-        ["config", "--local", "--get", f"branch.{branch}.{_NEW_BRANCH_OWNER_KEY}"],
-        timeout=10,
+        base_path, ["config", "--local", "--get", f"branch.{branch}.{_NEW_BRANCH_OWNER_KEY}"], timeout=10,
     )
-    if result.returncode != 0:
-        return None
-    return (result.stdout or "").strip() or None
+    return (result.stdout or "").strip() or None if result.returncode == 0 else None
 
 
-def record_new_branch_owner(
-    project_v2_row: dict[str, Any] | None,
-    branch: str,
-    owner: str,
-    runner_id: str | None = None,
-) -> bool:
-    """Record ``owner`` as the minter of new branch ``branch`` (best effort).
-
-    Written BEFORE the branch is created, so a crash between creation and the
-    op's settlement still lets that same session's retry succeed. Returns False
-    when it could not be written; minting proceeds, only retry recognition is lost.
-    """
-    branch = (branch or "").strip()
-    owner = (owner or "").strip()
-    base_path = _base_path_for(project_v2_row, runner_id) if branch and owner else None
-    if not base_path:
-        return False
+def _record_new_branch_owner(base_path: str, branch: str, owner: str) -> None:
+    """Best effort: without it the branch is still minted, but its own retry is refused."""
     result = git_service._run_git(
-        base_path,
-        ["config", "--local", f"branch.{branch}.{_NEW_BRANCH_OWNER_KEY}", owner],
-        timeout=10,
+        base_path, ["config", "--local", f"branch.{branch}.{_NEW_BRANCH_OWNER_KEY}", owner], timeout=10,
     )
     if result.returncode != 0:
         logger.warning(
             "checkout_manager: could not record new-branch owner for %r: %s",
             branch, (result.stderr or "").strip(),
         )
-        return False
-    return True
 
 
 def ensure_checkout(
@@ -1971,6 +1962,7 @@ def ensure_checkout(
     *,
     base_branch: Optional[str] = None,
     create_new_branch: bool = False,
+    new_branch_owner: Optional[str] = None,
     provision_runtime: bool = True,
     raise_add_errors: bool = False,
 ) -> Optional[str]:
@@ -1987,6 +1979,10 @@ def ensure_checkout(
             ``base_branch`` (new-session compose). When ``False`` (default) an
             unknown branch is recovered from origin or, failing that, reported as
             not-materializable rather than fabricated.
+        new_branch_owner: who asks for the new branch (a session id). The branch
+            must then not exist yet, unless this owner created it: otherwise
+            NewBranchExistsError (#1528). Decided under the repository lock, so
+            two requests for one name never share a checkout.
         provision_runtime: when False, do not share dependencies or built assets
             from the base checkout. Coding workers need independent runtimes.
         raise_add_errors: opt session setup into WorktreeAddError with Git's
@@ -2015,6 +2011,7 @@ def ensure_checkout(
             branch,
             base_branch=base_branch,
             create_new_branch=create_new_branch,
+            new_branch_owner=new_branch_owner if create_new_branch else None,
             provision_runtime=provision_runtime,
         )
     except WorktreeAddError as e:

@@ -232,7 +232,7 @@ def test_established_checkout_continues_after_intentional_changes(
     assert _snapshot(path) == before
     # Successful materialization evidence must survive calls (not a one-call
     # bypass). Reuse should not even inspect index/HEAD completeness again.
-    def unexpected_revalidation(path):
+    def unexpected_revalidation(path, tip=None):
         raise AssertionError("established checkout was revalidated")
 
     monkeypatch.setattr(checkout_manager.git_service, "_checkout_is_complete", unexpected_revalidation)
@@ -250,10 +250,10 @@ def test_base_resolution_survives_unrelated_worktree_inspection_error(
     good = _add_legacy_worktree(base_checkout, base_checkout / ".fluid/worktrees/z-good", "fix/good")
     original = checkout_manager.git_service._checkout_is_complete
 
-    def inspect(path):
+    def inspect(path, tip=None):
         if Path(path) == bad:
             raise failure
-        return original(path)
+        return original(path, tip)
 
     monkeypatch.setattr(checkout_manager.git_service, "_checkout_is_complete", inspect)
     assert checkout_manager.ensure_checkout(project, runner_id=RUNNER, branch=None) == str(base_checkout)
@@ -291,7 +291,7 @@ def test_pre_upgrade_established_checkout_continues_on_first_resolution(
     # Trusted active rows without a failed-add marker never revalidate the
     # user's intentional work against HEAD, even on their first upgraded send.
     monkeypatch.setattr(checkout_manager.git_service, "_checkout_is_complete",
-                        lambda _: pytest.fail("established checkout was revalidated"))
+                        lambda *_: pytest.fail("established checkout was revalidated"))
     assert _resolve_checkout_for_options(session) == str(path)
 
 

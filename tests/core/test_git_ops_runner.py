@@ -14,7 +14,7 @@ import pytest
 
 from app.core import git_ops_runner
 from app.db import git_ops as git_ops_db
-from tests.shared_fixtures import LOCAL_ME as ME, pin_runner  # noqa: F401  (autouse fixture)
+from tests.shared_fixtures import LOCAL_ME as ME, pin_runner, wait_for_checkout_state  # noqa: F401  (autouse fixture)
 
 PEER = "peer-1"
 
@@ -71,7 +71,7 @@ def test_executor_threads_the_create_new_branch_intent(project):
     assert result == {"path": "/w/feat-x", "branch": "feat/x"}
     assert ensure.call_args.args[1] == "feat/x"
     assert ensure.call_args.kwargs == {
-        "base_branch": "main", "create_new_branch": True, "raise_add_errors": True,
+        "base_branch": "main", "create_new_branch": True, "new_branch_owner": op["id"], "raise_add_errors": True,
     }
 
 
@@ -105,6 +105,8 @@ def _completed(stdout: str = "", returncode: int = 0):
 def _git_replies(**by_subcommand):
     """A ``_run_git`` stub keyed on the first git argument."""
     def _run(working_dir, args, **kwargs):
+        if "--git-common-dir" in args:  # Like Git: one line for each path asked for.
+            return _completed("".join(f"{path}\n" for path in args[1:] if path != "--git-path"))
         reply = by_subcommand.get(args[0])
         if isinstance(reply, Exception):
             raise reply
@@ -131,6 +133,7 @@ def test_executor_records_head_sha_and_dirty_on_the_checkout(project):
         }),
     ):
         result = git_ops_runner.execute_ensure_worktree(claimed)
+        wait_for_checkout_state()
 
     assert result == {"path": "/w/feat-x", "branch": "feat/x"}
     row = checkouts_db.get_checkout(project["id"], ME, branch="feat/x")

@@ -17,7 +17,7 @@ from app.core import checkout_manager
 from app.db import checkouts as checkouts_db
 from app.db import projects_v2
 from tests.core.helpers import workspace_root as workspace_root
-from tests.shared_fixtures import clean_task_registry, foreign_keys_off  # noqa: F401  (fixtures)
+from tests.shared_fixtures import clean_task_registry, foreign_keys_off, wait_for_checkout_state  # noqa: F401  (fixtures)
 
 RUNNER = "runnerA"
 
@@ -1259,6 +1259,7 @@ def _run_ensure_op(project, monkeypatch, branch, *, session_id=None, op_id=None,
     claimed = git_ops_db.claim_op(op["id"], RUNNER)
     assert claimed is not None
     asyncio.run(git_ops_runner.run_op(claimed))
+    wait_for_checkout_state()
     return git_ops_db.get_op(op["id"])
 
 
@@ -1288,7 +1289,7 @@ def test_remote_new_branch_op_refuses_a_branch_another_session_minted(
     assert checkouts_db.list_checkouts(project["id"]) == checkouts_before
     assert checkout_manager.git_service.get_current_branch(str(first_path)) == branch
     assert sentinel.read_text(encoding="utf-8") == "first task's work"
-    assert checkout_manager.new_branch_owner(project, branch, RUNNER) == "session-1"
+    assert checkout_manager._new_branch_owner(str(base_checkout), branch) == "session-1"
 
 
 def test_remote_new_branch_op_refuses_a_branch_that_already_existed(
@@ -1303,7 +1304,7 @@ def test_remote_new_branch_op_refuses_a_branch_that_already_existed(
     assert op["status"] == "error"
     assert op["result"]["error"].startswith("Branch 'feat/already-here' already exists")
     assert _branch_rows(project, "feat/already-here") == []
-    assert checkout_manager.new_branch_owner(project, "feat/already-here", RUNNER) is None
+    assert checkout_manager._new_branch_owner(str(base_checkout), "feat/already-here") is None
 
 
 @pytest.mark.parametrize("identity", ["session", "op"])
@@ -1328,9 +1329,9 @@ def test_remote_new_branch_op_retry_for_the_same_request_still_succeeds(
 def test_remote_new_branch_op_retry_after_a_crash_mid_mint_still_succeeds(
     project, base_checkout, workspace_root, monkeypatch
 ):
-    """The owner is recorded BEFORE the branch is created: an op that minted
-    the branch but never settled cleanly can be retried by the same session,
-    while a different session is still refused."""
+    """The owner is recorded with the branch: an op that minted it but never
+    settled cleanly can be retried by the same session, while a different
+    session is still refused."""
     branch = "feat/crashed-mid-mint"
     real_ensure = checkout_manager.ensure_checkout
 
