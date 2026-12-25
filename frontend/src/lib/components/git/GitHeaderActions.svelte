@@ -868,20 +868,19 @@
      said once. -->
 {#snippet phoneStep(step: PhoneStep, look: string)}
 	{#if step === 'pull'}
-		<button type="button" class={look} aria-label={isDiverged ? 'Sync' : 'Pull'} disabled={primaryDisabled} onclick={() => fire(onClickPull)}>{isDiverged ? 'Sync' : 'Pull'} {commitLabel(commitsBehindUpstream)}</button>
+		<button type="button" class={look} disabled={primaryDisabled} onclick={() => fire(onClickPull)}>{isDiverged ? 'Sync' : 'Pull'} {commitLabel(commitsBehindUpstream)}</button>
 	{:else if step === 'commit'}
-		<button type="button" class={look} aria-label="Commit" disabled={primaryDisabled} onclick={() => quickCommitNeedsChoice ? toggleActionDropdown('git-commit') : fire(onClickCommit)}>Commit {fileLabel(filesChanged)}</button>
+		<button type="button" class={look} disabled={primaryDisabled} onclick={() => quickCommitNeedsChoice ? toggleActionDropdown('git-commit') : fire(onClickCommit)}>Commit {fileLabel(filesChanged)}</button>
 	{:else if step === 'push'}
-		<button type="button" class={look} aria-label="Push" disabled={primaryDisabled} onclick={() => fire(onClickPush)}>Push {commitLabel(commitsAheadUpstream)}</button>
+		<button type="button" class={look} disabled={primaryDisabled} onclick={() => fire(onClickPush)}>Push {commitLabel(commitsAheadUpstream)}</button>
 	{:else if step === 'create-pr'}
-		<button type="button" class={look} aria-label="Create PR" disabled={primaryDisabled} onclick={() => fire(onClickCreatePR)}>Open {isGitlab ? 'merge' : 'pull'} request</button>
+		<button type="button" class={look} disabled={primaryDisabled} onclick={() => fire(onClickCreatePR)}>Open {isGitlab ? 'merge' : 'pull'} request</button>
 	{:else if namedPr}
-		<a class={look} href={namedPr.url} target="_blank" rel="noopener noreferrer" title={namedPr.title}
-			aria-label="Open {isGitlab ? 'MR !' : 'PR #'}{namedPr.number} on {forgeName}{lastKnownPr ? ' (last known)' : ''}">See {isGitlab ? 'merge request !' : 'pull request #'}{namedPr.number}</a>
+		<a class={look} href={namedPr.url} target="_blank" rel="noopener noreferrer" title={namedPr.title}>See {isGitlab ? 'merge request !' : 'pull request #'}{namedPr.number}</a>
 	{/if}
 {/snippet}
-{#snippet phoneOptions(id: GitActionDropdownId, label: string, name: string)}
-	<button type="button" class="phone-sheet-row" data-editor={id} aria-label={name} onclick={() => toggleActionDropdown(id)}>{label}</button>
+{#snippet phoneOptions(id: GitActionDropdownId, label: string)}
+	<button type="button" class="phone-sheet-row" data-editor={id} onclick={() => toggleActionDropdown(id)}>{label}</button>
 {/snippet}
 {#snippet phoneOverview()}
 	<GitProgressPopover />
@@ -913,11 +912,11 @@
 			title="Check this PR for failed CI, reviews and conflicts, and wake this chat when it needs attention. Limits are in Settings > Usage > PR watch."><span class="grow">Watch it for me</span><span class="ctl-switch" aria-hidden="true"></span></button>
 	{/if}
 	{#if !actionsBusy}
-		{#if phoneSteps.includes('pull')}{@render phoneOptions('git-pull', 'Pull with options', 'Pull options')}{/if}
-		{#if phoneSteps.includes('commit')}{@render phoneOptions('git-commit', 'Commit with options', 'Commit options')}{/if}
-		{#if phoneSteps.includes('push')}{@render phoneOptions('git-push', 'Push with options', 'Push options')}{/if}
-		{#if phoneSteps.includes('create-pr')}{@render phoneOptions('git-pr', 'Pull request with options', 'Pull request options')}{/if}
-		{#if showShipIt}{@render phoneOptions('git-shipit', 'Ship It with options', 'Ship It options')}{/if}
+		{#if phoneSteps.includes('pull')}{@render phoneOptions('git-pull', 'Pull with options')}{/if}
+		{#if phoneSteps.includes('commit')}{@render phoneOptions('git-commit', 'Commit with options')}{/if}
+		{#if phoneSteps.includes('push')}{@render phoneOptions('git-push', 'Push with options')}{/if}
+		{#if phoneSteps.includes('create-pr')}{@render phoneOptions('git-pr', 'Pull request with options')}{/if}
+		{#if showShipIt}{@render phoneOptions('git-shipit', 'Ship It with options')}{/if}
 	{/if}
 	{#if !githubAvailable}<p class="phone-menu-note">Pull requests need GitHub or GitLab.</p>{/if}
 {/snippet}

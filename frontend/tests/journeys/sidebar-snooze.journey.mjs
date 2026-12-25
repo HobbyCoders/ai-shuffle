@@ -244,6 +244,9 @@ async function pickCustom(page, days) {
 		const pad = (n) => String(n).padStart(2, '0');
 		return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T10:00`;
 	}, days);
+	// The phone keeps the date field behind one more tap.
+	const other = picker.getByRole('button', { name: 'Another time', exact: true });
+	if (await other.isVisible()) await other.click();
 	await picker.getByLabel('Pick a date and time').fill(value);
 	await picker.getByRole('button', { name: 'Snooze', exact: true }).click();
 	await picker.waitFor({ state: 'hidden', timeout: 10_000 });

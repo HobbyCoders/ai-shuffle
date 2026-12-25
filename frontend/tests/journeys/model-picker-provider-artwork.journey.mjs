@@ -47,6 +47,12 @@ async function checkRows(page, providers = opusProviders) {
 		const described = await row.evaluate((el) => el.querySelector('.model-provider')?.id === el.getAttribute('aria-describedby'));
 		expect(described, `${provider} is exposed as the row's accessible description`);
 		const art = row.locator(`[data-provider-logo="${glyph}"]`);
+		// A phone's rows are one name each: the heading above says whose model it is.
+		if (page.viewportSize().width < 768 && !(await art.isVisible())) {
+			const heading = picker(page).getByRole('group').filter({ has: row }).locator('[data-provider-heading]');
+			expect(new RegExp(provider, 'i').test(await heading.innerText()), `the heading above Opus names ${provider}`);
+			continue;
+		}
 		expect(await art.isVisible(), `${provider} row renders ${glyph} artwork`);
 		const isMonochromeSvg = await art.evaluate((el) => {
 			if (!(el instanceof SVGSVGElement) || el.getAttribute('fill') !== 'currentColor') return false;

@@ -225,7 +225,7 @@ const setupSheet = (page) => page.locator('.mcp.shown[data-sheet="setup"]');
 /**
  * Phone width keeps the selectors in the Setup sheet, reached from Setup at the
  * end of the context line under the composer (each name before it opens its own
- * selector instead). Opens the sheet's list; does nothing on a wider window.
+ * selector instead). Opens the sheet with its More rows; does nothing on a wider window.
  * Returns whether it opened one, so the caller can close it again.
  */
 export async function openChatSetup(page) {
@@ -234,16 +234,18 @@ export async function openChatSetup(page) {
 	if (!(await setup.isVisible())) return false;
 	await setup.click();
 	await setupSheet(page).waitFor({ timeout: 10_000 });
+	const more = setupSheet(page).getByRole('button', { name: 'More', exact: true });
+	if (await more.isVisible()) await more.click();
 	return true;
 }
 
 /** Close the sheet `openChatSetup` opened. */
 export async function closeChatSetup(page, opened) {
 	if (!opened) return;
-	// Escape steps back from a selector's page first, then closes the sheet.
-	for (let press = 0; press < 3 && (await setupSheet(page).isVisible()); press++) {
+	// Escape steps back from a selector's page, closes More, then the sheet.
+	for (let press = 0; press < 4 && (await setupSheet(page).isVisible()); press++) {
 		await page.keyboard.press('Escape');
-		await setupSheet(page).waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
+		await setupSheet(page).waitFor({ state: 'hidden', timeout: 1000 }).catch(() => {});
 	}
 	await setupSheet(page).waitFor({ state: 'hidden', timeout: 5000 });
 }
@@ -313,17 +315,19 @@ export async function withoutSavedAgentPick(page) {
  * before every Python cell on all platforms.
  */
 export async function pickAccess(page, mode) {
-	// A phone picks in the Permissions sheet, opened from its cell on the quick bar.
-	const cell = page.locator('.mobile-composer-controls [data-cell="access"]');
-	if (await cell.isVisible()) {
-		const sheet = page.getByRole('dialog', { name: 'Permissions', exact: true });
-		if (!(await sheet.isVisible())) await openPopup(cell, sheet);
-		const radio = sheet.getByRole('radiogroup', { name: 'Tool access' }).getByRole('radio', { name: new RegExp(`^${mode}\\b`, 'i') });
-		// A pick closes the sheet. A mode that is already checked is not tapped, so Escape closes it.
-		if ((await radio.getAttribute('aria-checked')) !== 'true') await radio.click();
-		await page.locator(`.mobile-composer-controls [data-cell="access"][aria-label^="Permission mode: ${mode}" i]`).waitFor({ timeout: 10_000 });
-		if (await sheet.isVisible()) await page.keyboard.press('Escape');
-		await sheet.waitFor({ state: 'hidden', timeout: 5000 });
+	// A phone picks in Setup, where a pick leaves the sheet open.
+	const setup = page.locator('[data-controls-trigger]').filter({ visible: true });
+	if (await setup.count()) {
+		const opened = await openChatSetup(page);
+		const access = setupSheet(page).getByRole('radiogroup', { name: 'Permission' });
+		const radio = access.getByRole('radio', { name: new RegExp(`^${mode}\\b`, 'i') });
+		if ((await radio.getAttribute('aria-checked')) !== 'true') {
+			await radio.click();
+			// Bypass asks once more.
+			if (/^bypass/i.test(mode)) await setupSheet(page).getByRole('button', { name: 'Turn on Bypass' }).click();
+		}
+		await access.getByRole('radio', { name: new RegExp(`^${mode}\\b`, 'i'), checked: true }).waitFor({ timeout: 10_000 });
+		await closeChatSetup(page, opened);
 		return;
 	}
 	const menu = page.getByRole('menu', { name: 'Tool access' });

@@ -24,6 +24,7 @@ import {
 	chatState,
 	expect,
 	gotoApp,
+	openChatSetup,
 	openPopup,
 	pick,
 	pickAccess,
@@ -43,9 +44,11 @@ const WILL_TURN = (state) => `Fast mode turns ${state} with your next message. T
 
 const speedNote = (page) => page.locator('[data-testid="fast-outcome-note"]');
 const notice = (page) => page.locator('[data-testid="fast-applies-notice"]');
-// Fast lives in the effort popover at desktop width and in the Model sheet on a phone.
-const effortButton = (page) =>
-	page.getByRole('button', { name: /^Effort:/ }).or(page.locator('.mobile-composer-controls [data-cell="model"]')).first();
+// Fast lives in the effort popover at desktop width and in the Setup sheet on a phone.
+const openFast = async (page) => {
+	if (await fastToggle(page).isVisible() || await openChatSetup(page)) return;
+	await openPopup(page.getByRole('button', { name: /^Effort:/ }).first(), fastToggle(page));
+};
 const fastToggle = (page) =>
 	page.getByRole('button', { name: 'Fast mode', exact: true }).or(page.getByRole('switch', { name: 'Fast mode', exact: true }));
 const fastState = (on) =>
@@ -81,7 +84,7 @@ async function openClaudeOpusChat({ page, status }) {
 
 /** Open the effort popover, press Fast, and leave the popover open for reading. */
 async function toggleFast(page, wantOn) {
-	await openPopup(effortButton(page), fastToggle(page));
+	await openFast(page);
 	await fastToggle(page).click();
 	await page.locator(fastState(wantOn)).waitFor({ timeout: 10_000 });
 }
@@ -130,7 +133,7 @@ const midturn = {
 		notes = await noteText(page);
 		log(`after the next turn: ${JSON.stringify(notes)}`);
 		expect(/^Ran on Fast/.test(notes[1]), `the next turn ran Fast: "${notes[1]}"`);
-		await openPopup(effortButton(page), fastToggle(page));
+		await openFast(page);
 		expect((await notice(page).count()) === 0, 'the notice is gone once the setting has taken effect');
 		await closePopover(page);
 
@@ -154,7 +157,7 @@ async function reloadMidTurn(page, mark, wantOn) {
 	await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 	await mark('page reloaded: the notice comes back from the worker');
 	await waitChat(page, { surface: 'active', loading: 'false', session: /^s:/ }, { timeout: 60_000 });
-	await openPopup(effortButton(page), fastToggle(page));
+	await openFast(page);
 	await page.locator(fastState(wantOn)).waitFor({ timeout: 10_000 });
 	await notice(page).waitFor({ timeout: 15_000 });
 	const said = (await notice(page).innerText()).trim();
@@ -178,7 +181,7 @@ const reloadCase = {
 
 		await mark('the notice ends with the turn it was about');
 		await waitTurnSettled(page, { text: LAST_REQUEST, timeout: 180_000 });
-		await openPopup(effortButton(page), fastToggle(page));
+		await openFast(page);
 		expect((await notice(page).count()) === 0, 'no notice once the turn has ended');
 		await closePopover(page);
 
