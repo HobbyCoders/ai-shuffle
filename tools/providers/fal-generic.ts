@@ -310,6 +310,11 @@ function kindOf(type: MediaType | null, contentType: string | undefined, path: s
   return null;
 }
 
+/** A 3D file that is not the finished model itself: a part, a rigged or rough copy, a clip, a step before the last. */
+const COPY_WORDS = /^(rigged|individual|low|body)$/;
+const ANIMATION_WORDS = /^(animat\w*|armature)$/;
+const BEFORE_REMESH = /pre_?remesh/i;
+
 /** Where a reply has its finished model, the best first; equal formats are settled by it. */
 const MODEL_FIELDS = ['model_glb', 'model_urls.glb', 'glb', 'model_glb_pbr', 'model_mesh', 'model_url', 'model', 'mesh'];
 
@@ -324,8 +329,8 @@ function rankFile(file: FoundFile, outputType: string): { group: number[]; order
   const unsure = kind === null ? 1 : 0;
   if (outputType !== '3d') return { group: [secondary, match], order: [unsure, file.depth] };
   // The model itself, then parts and rigged copies of it, then animation clips, then what it was before its last step.
-  const role = /pre_?remesh/i.test(file.key) ? 3 : has(/^(animat\w*|armature)$/) ? 2
-    : has(/^(models?|mesh(es)?|glb)$/) && !has(/^(rigged|individual|low|body)$/) ? 0 : 1;
+  const role = BEFORE_REMESH.test(file.key) ? 3 : has(ANIMATION_WORDS) ? 2
+    : has(/^(models?|mesh(es)?|glb)$/) && !has(COPY_WORDS) ? 0 : 1;
   const last = (index: number, list: string[]) => (index < 0 ? list.length : index);
   const format = last(MESH_FORMATS.indexOf(type?.extension ?? ''), MESH_FORMATS);
   return { group: [secondary, match, role], order: [unsure, format, last(MODEL_FIELDS.indexOf(file.key), MODEL_FIELDS), file.depth] };
@@ -664,7 +669,8 @@ async function saveProducts(
 /**
  * fal's links to the 3D model of a reply in every format it names, and to
  * whatever else its `model_urls` holds. `primary`, the output handed back as
- * the model, is in it under its own format.
+ * the model, is in it under its own format. A format only some other copy has
+ * (rigged, a part) stands under that file's own key, never as the model's.
  */
 export function meshLinks(result: any, primary: SavedOutput): Record<string, string> {
   const links: Record<string, string> = {};
@@ -676,12 +682,18 @@ export function meshLinks(result: any, primary: SavedOutput): Record<string, str
   const source = files.find(({ file }) => file.url === primary.provider_url)?.file;
   // The bytes of a saved copy say more than its link.
   add(primary.filename?.split('.').pop() ?? (source ? formatOf(source) : ''), primary.provider_url ?? primary.url);
-  for (const { file, group } of files) {
-    if (file.url !== primary.provider_url && compareNumbers(group, files[0].group) === 0) add(formatOf(file), file.url);
-  }
+  const inGroup = (first: boolean) => files.filter(({ file, group }) =>
+    file.url !== primary.provider_url && (compareNumbers(group, files[0].group) === 0) === first);
+  for (const { file } of inGroup(true)) add(formatOf(file), file.url);
   for (const { file } of files) {
     const name = /^model_urls\.([^.]+)$/.exec(file.key)?.[1];
     if (name && !Object.values(links).includes(file.url)) links[name] ??= file.url;
+  }
+  for (const { file } of inGroup(false)) {
+    const words = file.path.flatMap(wordsOf);
+    const copy = BEFORE_REMESH.test(file.key) || words.some((word) => COPY_WORDS.test(word) || ANIMATION_WORDS.test(word));
+    if (!copy) add(formatOf(file), file.url);
+    else if (MESH_FORMATS.includes(formatOf(file)) && !links[formatOf(file)]) links[file.key] ??= file.url;
   }
   return links;
 }

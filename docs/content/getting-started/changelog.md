@@ -21,6 +21,10 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 - fal.ai models that need no prompt (upscalers, background removal, lip sync) and models that answer with text now run. A refused option names the field and the rule.
 - A finished fal.ai run is never lost: a file that cannot be saved is given as fal's own link. A paired worker must be updated before it runs fal.ai models for another one.
 
+### Search
+
+- An agent's search through past chats puts the right chat first more often, and no longer fails when a large history takes too long to search: it returns the best matches found so far and says they are partial.
+
 ## 1.3.10 (2026-11-26)
 
 ### Memory and learning

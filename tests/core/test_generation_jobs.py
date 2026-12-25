@@ -217,7 +217,9 @@ async def test_a_cut_off_job_is_found_however_many_came_after_it(fal):
     await jobs._submit(row, lambda: fal.submit("imageTo3D", {}, 1, credential="fal-key"))
     for n in range(60):
         await jobs._new_row("imageTo3D", PICK, f"another {n}", OWNER, raw=True)
-    assert (await jobs.cut_off(PICK, "a robot", OWNER))["job"]["request_id"] == "req-1"
+    now = replace(PICK)
+    now.priced_by = "another-account"  # the key was changed since: it is paid for all the same
+    assert (await jobs.cut_off(now, "a robot", OWNER))["job"]["request_id"] == "req-1"
 
 
 async def test_a_free_lookup_does_not_let_the_same_request_buy_again(fal, monkeypatch):
@@ -987,6 +989,36 @@ async def test_a_job_on_another_worker_is_collected_from_it(fal, monkeypatch):
     assert output["output_url"] == "/api/v1/artifacts/a" and row["request_id"] == "req-r" and row["run_by"] == "worker-b"
     execute.assert_awaited_once()
     assert execute.await_args.kwargs["job_id"] == row["id"] == collect.await_args.args[1]
+
+
+async def test_what_keeps_the_holding_worker_from_a_job_is_told_until_it_looked_again(fal, monkeypatch):
+    from app.network import generation as peer
+
+    answer = {"state": "running", "request_id": "req-r", "error": "the fal.ai key was changed (/api/files/by-path?path=x)"}
+    monkeypatch.setattr(peer, "execute", AsyncMock(side_effect=lambda *a, job_id: {"job": {"job_id": job_id, "request_id": "req-r"}}))
+    monkeypatch.setattr(peer, "collect", AsyncMock(side_effect=lambda *a: dict(answer)))
+    await jobs.run_remote(replace(PICK, worker="worker-b"), "tree", replace(OWNER, wait_for_result=False))
+    job_id = store.for_session(SID)[0]["id"]
+    await until(lambda: store.get(job_id)["error"])
+    shown = (await jobs.fetch(OWNER, job_id))["message"]
+    assert "key was changed" in shown and "still working on it" not in shown and "by-path" not in shown, shown
+    answer["error"] = None
+    shown = (await jobs.fetch(OWNER, job_id))["message"]
+    assert "key was changed" not in shown and "still working on it" in shown and store.get(job_id)["status"] == "running", shown
+
+
+async def test_a_worker_asked_about_a_job_in_trouble_looks_again_before_it_answers(fal, monkeypatch):
+    row = await jobs._new_row("imageTo3D", PICK, "a robot", OWNER, raw=True, requested_by="worker-a")
+    await jobs._submit(row, lambda: fal.submit("imageTo3D", {}, 1, credential="fal-key"))
+    fal.status["req-1"] = {"ok": False, "http_status": 401, "error": "bad key"}
+    monkeypatch.setattr(jobs, "_pause", lambda row, failures: 300.0)  # its own next look is far away
+    monkeypatch.setattr(jobs, "LOOK_AGAIN_SECONDS", 0.3)
+    jobs.follow(row["id"])
+    await until(lambda: store.get(row["id"])["error"])
+    assert (await jobs.collected(row["id"], SID, "worker-a"))["error"]  # still so
+    fal.status["req-1"] = "IN_PROGRESS"
+    answer = await jobs.collected(row["id"], SID, "worker-a")
+    assert (answer["state"], answer["error"]) == ("running", None)
 
 
 async def test_an_unanswered_peer_is_asked_by_job_id_not_sent_the_job_again(fal, monkeypatch):

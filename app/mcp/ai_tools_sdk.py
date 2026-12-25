@@ -427,23 +427,13 @@ def _create_audio_gen_tools(worker: NodeWorker) -> list:
 
 
 def _get_fal_api_key() -> Optional[str]:
-    """Resolve the fal.ai API key from the encrypted settings store or env.
-
-    None while fal.ai is off (``app.core.fal_credential``): the switch also
-    blocks the ``FAL_KEY`` / ``FAL_API_KEY`` environment fallback.
-    """
+    """The owner's fal.ai key (``app.core.fal_credential``); None while fal.ai is off."""
     from app.core import fal_credential
 
     try:
-        if not fal_credential.is_enabled():
-            return None
-        key = fal_credential.api_key()
-        if key:
-            return key
+        return fal_credential.api_key()
     except Exception:  # noqa: BLE001 - settings store optional in some contexts
-        pass
-    import os
-    return os.environ.get("FAL_KEY") or os.environ.get("FAL_API_KEY")
+        return None
 
 
 async def _search_catalog(query: str, output_type: Optional[str] = None, limit: int = 15) -> dict:

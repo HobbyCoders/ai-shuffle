@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from app.core import generation_budget, spending_limits
+from app.core import fal_credential, generation_budget, spending_limits
 from app.core.generation_operations import OPERATIONS
 from app.core.generation_resolver import RunContext, bind_turn_context, clear_turn_context
 from app.core.provider.fluid_tool_bridge import acp_bridge_deferred, register_recorded_sdk_servers
@@ -43,6 +43,9 @@ EDITS = {
     "audioToAudio": ({"audio_path": "in.wav"}, "AUDIO_TO_AUDIO_MODEL", "vendor/remix", "audio_url"),
     "imageTo3D": ({"image_path": "in.png"}, "IMAGE_TO_3D_MODEL", "vendor/mesh", "image_url"),
 }
+
+
+REAL_API_KEY = fal_credential.api_key  # the rig replaces it
 
 
 def model_schema(endpoint, *extra):
@@ -801,3 +804,39 @@ async def test_a_key_changed_as_the_run_leaves_still_sends_nothing(paid, monkeyp
     monkeypatch.setattr(Sources, "_reserve", staticmethod(then_changed))
     output = await paid.call("generateImage")
     assert output["success"] is False and "key was changed" in json.dumps(output) and paid.sent == []
+
+
+async def test_a_receipt_given_for_one_account_never_spends_anothers(paid):
+    paid.rate = {"unit_price": "0.25", "unit": "image", "currency": "USD"}
+    context = paid.context(spend_prompt=None)
+    registry = served(paid, "generateImage", context)
+    first = await paid.call("generateImage", context=context, registry=registry)
+    paid.key = "rotated"
+    again = await paid.call("generateImage", first["retry"], context=context, registry=registry)
+    assert first["status"] == again["status"] == "needs-confirmation" and "paying account changed" in again["message"]
+    assert paid.sent == [] and spent() == 0
+    done = await paid.call("generateImage", again["retry"], context=context, registry=registry)
+    assert done["status"] == "completed" and paid.paid_with == ["rotated"]
+
+
+async def test_the_apps_own_environment_key_prices_pays_and_collects_for_the_owner_only(paid, monkeypatch):
+    from app.api.auth import hash_api_key
+    from app.core import generation_jobs
+    from app.db import database
+
+    monkeypatch.setattr("app.core.fal_credential.api_key", REAL_API_KEY)
+    monkeypatch.setenv("FAL_KEY", "from-the-environment")
+    for tool in ("generateImage", "editImage", "runFalModel"):
+        assert (await paid.call(tool))["status"] == "completed"
+    assert paid.priced_with == paid.paid_with == ["from-the-environment"] * 3
+    assert generation_jobs._credential(None) == "from-the-environment"
+
+    database.create_api_user("fal-user", "Fal User", hash_api_key("aih_fal_user"))
+    database.set_user_credential_policy("fal-user", "fal_api_key", "user_provided")
+    context = paid.context(owner=False, api_user_id="fal-user")
+    refused = await paid.call("editImage", context=context)
+    assert refused["status"] == "refused" and generation_jobs._credential("fal-user") is None
+
+    monkeypatch.setattr("app.core.fal_credential.is_enabled", lambda: False)
+    assert (await paid.call("editImage"))["status"] == "refused" and generation_jobs._credential(None) is None
+    assert len(paid.sent) == 3

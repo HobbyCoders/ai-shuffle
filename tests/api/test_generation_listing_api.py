@@ -196,7 +196,7 @@ def _peers(monkeypatch, replies, *, keyed=False, offline=(), base_rate=()):
         monkeypatch.setattr(fal_credential, "api_key", lambda *a: None)
     monkeypatch.setattr(runners, "other_workers", lambda: [
         {"device_id": d, "device_name": d.replace("worker", "Box"), "online": d not in offline,
-         "capabilities": {"generation": 2} if d in base_rate else {"generation": 2, "fal_estimates": 1}} for d in replies])
+         "capabilities": {"generation": 2} if d in base_rate else {"generation": 2, "fal_estimates": 2}} for d in replies])
     monkeypatch.setattr(runners, "find", lambda d: {"device_id": d, "device_name": d.replace("worker", "Box")})
     asked = []
 

@@ -72,7 +72,8 @@ logger = logging.getLogger(__name__)
 GENERATION_VERSION = 2
 # Prices fal runs with fal's own estimate of the request, and waits for a long
 # run. A worker without it knows only the base rate, up to 14 times too low.
-FAL_ESTIMATES_VERSION = 1
+# v2 says which account gave the price, and runs it for no other.
+FAL_ESTIMATES_VERSION = 2
 
 
 def _detect_os() -> str:

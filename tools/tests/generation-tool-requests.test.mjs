@@ -159,7 +159,8 @@ test('a 3D result hands back the model it was paid for, whatever its format, and
     [{ model_obj: { url: link('m.obj') } }, 'm.obj', { obj: 'm.obj' }],
     [{ model_mesh: { url: link('out'), file_name: 'white.obj', content_type: 'application/octet-stream' } }, 'out', { obj: 'out' }],
     [{ model_url: link('m.usdz') }, 'm.usdz', { usdz: 'm.usdz' }],
-    [{ model_stl: { url: link('m.stl') }, rigged_character_glb: { url: link('r.glb') } }, 'm.stl', { stl: 'm.stl' }],
+    [{ model_stl: { url: link('m.stl') }, rigged_character_glb: { url: link('r.glb') } }, 'm.stl',
+      { stl: 'm.stl', rigged_character_glb: 'r.glb' }],
     // fal says nothing about the format: the link is still the result.
     [{ model_mesh: { url: link('blob') } }, 'blob', null],
   ];
