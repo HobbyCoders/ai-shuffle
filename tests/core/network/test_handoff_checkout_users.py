@@ -1,8 +1,8 @@
 """The hand-off's checkout scan finds every chat that a per-session lookup finds.
 
 A missed chat would let two chats change one folder during a move. The scan
-rules most sessions out in bulk, so compare it with the plain loop it replaced
-(``one_by_one``) over many random histories.
+rules most sessions out in bulk, so compare it with the plain loop it stands in
+for (``one_by_one``) over many random histories, in any order of the sessions.
 """
 import random
 from collections import Counter
@@ -13,8 +13,7 @@ import pytest
 
 from app.core import project_resolver
 from app.core.config import settings
-from app.db import base
-from app.db.sessions import list_sessions_for_cleanup
+from app.db import base, sessions
 from app.network import control, engine, handoff, runners
 from tests.git_repo_helpers import git, hermetic_git_env, init_repo
 from tests.shared_fixtures import foreign_keys_off as foreign_keys_off  # autouse fixture
@@ -25,26 +24,9 @@ TABLES = ("sessions", "worktrees", "git_repositories", "checkouts", "project_cat
 
 
 def one_by_one(session, project, path, branch):
-    """The reference: resolve every session of the project on its own."""
-    target = Path(path).resolve() if path else None
-    users = []
-    for row in list_sessions_for_cleanup(session.get("project_id") or project["id"], project["id"]):
-        sid = row.get("id")
-        if not sid or sid == session["id"] or control.owner_of(row) is not None:
-            continue
-        if branch and handoff._bound_branch(row) == branch:
-            users.append(sid)
-            continue
-        if target is None:
-            continue
-        if not row.get("worktree_id"):
-            folder = project_resolver.existing_checkout_path(row)
-            if not folder or Path(folder).resolve() != target:
-                continue
-        cwd = handoff._session_cwd(row)
-        if cwd and Path(cwd).resolve() == target:
-            users.append(sid)
-    return users
+    """The reference: look every session of the project up in turn, from whole rows."""
+    rows = sessions.list_sessions_for_cleanup(session.get("project_id") or project["id"], project["id"])
+    return handoff._users_in_turn(rows, session, Path(path).resolve() if path else None, branch)
 
 
 @pytest.fixture
@@ -85,8 +67,9 @@ def history(rng, root):
         {"id": PLACEHOLDER, "origin": "local:late", "name": "repo"},
         {"id": OTHER, "origin": "git:example/other", "name": "other"},
     ]
-    for legacy, link in (("late", rng.choice([None, "git:example/repo"])), ("alias", "git:example/repo"),
-                         ("unseeded", None)):
+    # "git:example/new" and local:unseeded have no catalog row: a lookup adds it.
+    for legacy, link in (("late", rng.choice([None, "git:example/repo", "git:example/new"])),
+                         ("alias", "git:example/repo"), ("unseeded", rng.choice([None, "git:example/new"]))):
         if rng.random() < 0.8:  # a base folder registered here, elsewhere or by nobody
             rows["projects"].append({"id": legacy, "name": legacy, "path": rng.choice(anywhere),
                                      "link_group_id": link, "instance_id": rng.choice([ME, ME, "", None, PEER])})
@@ -126,11 +109,29 @@ def history(rng, root):
             "owner_device_id": rng.choice([None, None, "", "dev-me", "dev-peer"]),
             "instance_id": rng.choice([None, "", ME, ME, PEER, "unknown-install"]),
             "hidden": rng.choice([None, True]), "is_worker": rng.choice([None, True])})
-    session = {"id": "moving", "project_id": rng.choice([None, "late", "alias", PROJECT])}
+    rng.shuffle(rows["sessions"])
+    session = {"id": "moving", "project_id": rng.choice([None, "late", "late", "alias", "unseeded", PROJECT])}
     move = (session, {"id": rng.choice([PROJECT, PROJECT, PLACEHOLDER])},
             rng.choice([None, None, None, str(root / "missing"),
                         *names["repo"][:4] * 3, *names["one"][:3] * 3, *names["two"][:1] * 3]),
             rng.choice([None, "one", "two", "three", "unused"]))
+    if rng.random() < 0.3:
+        # The moving chat's project waits for its first link (see pending_first_link).
+        here, linked = rng.sample(["repo", "one", "two"], 2)
+        rows["projects"] = [row for row in rows["projects"] if row["id"] != "late"] + [
+            {"id": "late", "name": "late", "path": rng.choice(names[linked]),
+             "link_group_id": "git:example/new", "instance_id": rng.choice([ME, ""])}]
+        rows["project_catalog_aliases"] = [{"original_id": PLACEHOLDER, "legacy_id": "late",
+                                            "replacement_id": None, "revoked": rng.random() < 0.1}]
+        rows["checkouts"] = [row for row in rows["checkouts"] if row["project_id"] != PLACEHOLDER] + [
+            {"id": name, "project_id": PLACEHOLDER, "runner_id": ME, "path": rng.choice(names[name]),
+             "status": status} for name, status in ((here, "active"), (linked, rng.choice(["archived", "active"])))]
+        for row in rows["sessions"]:
+            if row["id"] != "moving" and rng.random() < 0.3:
+                row.update(project_id="late", project_v2_id=rng.choice([PLACEHOLDER, PLACEHOLDER, None]),
+                           branch=None, worktree_branch=None, worktree_id=None, owner_device_id=None, instance_id=ME)
+        move = ({"id": "moving", "project_id": "late"}, {"id": PLACEHOLDER},
+                str(root / rng.choice([here, here, linked])), rng.choice([None, "unused"]))
     return rows, move
 
 
@@ -145,26 +146,54 @@ def store(rows):
                                tuple(row.values()))
 
 
-def bindings():
-    """What a scan writes: a session's first resolution binds it to its project and branch."""
+def written():
+    """What a scan writes: a session's project and branch, and the catalog rows of a legacy project."""
     with base.get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT id, project_v2_id, branch FROM sessions ORDER BY id")
-        return [tuple(row.values()) for row in map(dict, cursor.fetchall())]
+        saved = []
+        for columns in ("id, project_v2_id, branch FROM sessions", "id, origin FROM projects_v2",
+                        "id, project_id, runner_id, path, branch, status FROM checkouts",
+                        "original_id, legacy_id, replacement_id, revoked FROM project_catalog_aliases"):
+            cursor.execute(f"SELECT {columns} ORDER BY 1")
+            saved.append([tuple(dict(row).values()) for row in cursor.fetchall()])
+        return saved
+
+
+@pytest.fixture
+def listed(monkeypatch):
+    """Let a test choose the order in which the database returns the sessions."""
+    order, read = {}, sessions.list_sessions_for_cleanup
+    monkeypatch.setattr(sessions, "list_sessions_for_cleanup", lambda *args, **kwargs: sorted(
+        read(*args, **kwargs), key=lambda row: order.get(row["id"], 0)))
+
+    def use(ids):
+        order.clear()
+        order.update({sid: place for place, sid in enumerate(ids)})
+
+    return use
 
 
 @pytest.mark.parametrize("seed", range(8))
-def test_the_scan_equals_one_lookup_per_session(mock_db, folders, seed):
+def test_the_scan_equals_one_lookup_per_session(mock_db, folders, listed, monkeypatch, seed):
     rng = random.Random(seed)
     covered = Counter()
-    for number in range(150):
+    for number in range(200):
         rows, move = history(rng, folders)
+        listed(row["id"] for row in rows["sessions"])
         store(rows)
-        expected, bound = one_by_one(*move), bindings()
+        expected, saved = one_by_one(*move), written()
         store(rows)
         found = handoff._checkout_users(*move)
         assert sorted(found) == sorted(expected), (seed, number, move)
-        assert bindings() == bound, (seed, number)
+        assert written() == saved, (seed, number)
+        if len(saved[1]) > len(rows["projects_v2"]):
+            covered["catalog seed"] += 1
+            store(rows)
+            with monkeypatch.context() as unordered:
+                unordered.setattr(project_resolver, "lookup_seeds_catalog", lambda _rows: False)
+                covered["order decides"] += sorted(handoff._checkout_users(*move)) != sorted(expected)
+        else:
+            covered["no catalog seed"] += 1
         by_id = {row["id"]: row for row in rows["sessions"]}
         target, branch = move[2], move[3]
         for sid in found:
@@ -183,7 +212,39 @@ def test_the_scan_equals_one_lookup_per_session(mock_db, folders, seed):
         covered["owned by a peer"] += any(
             row.get("owner_device_id") == "dev-peer" and row["id"] not in found for row in rows["sessions"])
     # Every kind of match is really in the sample, in each seed.
-    assert len(covered) == 12 and min(covered.values()) >= 5, covered
+    assert len(covered) == 15 and min(covered.values()) >= 5, covered
+
+
+def pending_first_link(root, order, bound_to=None):
+    """A placeholder with two bases, and a linked legacy project nobody catalogued yet.
+
+    Resolving ``linker`` catalogues it, which completes the placeholder's first
+    link. From then on ``sibling`` belongs in the archived base, not in the
+    active one it was found in before.
+    """
+    sessions = {"sibling": {"id": "sibling", "project_v2_id": PLACEHOLDER, "project_id": None},
+                "linker": {"id": "linker", "project_v2_id": bound_to, "project_id": "late"}}
+    return {
+        **{table: [] for table in TABLES},
+        "projects_v2": [{"id": PLACEHOLDER, "origin": "local:late", "name": "repo"}],
+        "projects": [{"id": "late", "name": "late", "path": str(root / "one"),
+                      "link_group_id": "git:example/new", "instance_id": ME}],
+        "project_catalog_aliases": [{"original_id": PLACEHOLDER, "legacy_id": "late",
+                                     "replacement_id": None, "revoked": False}],
+        "checkouts": [{"id": "a", "project_id": PLACEHOLDER, "runner_id": ME, "path": str(root / "repo"),
+                       "status": "active"},
+                      {"id": "b", "project_id": PLACEHOLDER, "runner_id": ME, "path": str(root / "one"),
+                       "status": "archived"}],
+        "sessions": [sessions[sid] for sid in order]}
+
+
+@pytest.mark.parametrize("bound_to", [None, STALE])
+@pytest.mark.parametrize("order, users", [(("sibling", "linker"), ["sibling"]), (("linker", "sibling"), [])])
+def test_a_chat_is_found_before_a_later_one_completes_its_first_link(mock_db, folders, listed, order, users, bound_to):
+    listed(order)
+    for scan in (one_by_one, handoff._checkout_users):
+        store(pending_first_link(folders, order, bound_to))
+        assert scan({"id": "moving", "project_id": "late"}, {"id": PLACEHOLDER}, str(folders / "repo"), None) == users
 
 
 @pytest.mark.parametrize("scan", [one_by_one, handoff._checkout_users])
@@ -214,7 +275,7 @@ def test_the_scan_loads_every_column_that_decides_a_folder(mock_db, folders):
     for _ in range(20):
         rows, _move = history(rng, folders)
         store(rows)
-        for row in list_sessions_for_cleanup(PROJECT, PROJECT):
+        for row in sessions.list_sessions_for_cleanup(PROJECT, PROJECT):
             handoff._bound_branch(Row(row))
             handoff._session_cwd(Row(row))
             control.owner_of(Row(row))
@@ -222,7 +283,8 @@ def test_the_scan_loads_every_column_that_decides_a_folder(mock_db, folders):
     assert read - {"id", *handoff._OWNER_COLUMNS} == set(project_resolver.CWD_COLUMNS)
 
 
-def test_reads_do_not_grow_with_the_number_of_sessions(mock_db, folders, monkeypatch):
+@pytest.mark.parametrize("gone", [False, True], ids=["catalogued", "legacy-project-gone"])
+def test_reads_do_not_grow_with_the_number_of_sessions(mock_db, folders, monkeypatch, gone):
     def scan_with(count):
         store({**{table: [] for table in TABLES},
                "projects_v2": [{"id": PROJECT, "origin": "git:example/repo", "name": "repo"}],
@@ -230,13 +292,34 @@ def test_reads_do_not_grow_with_the_number_of_sessions(mock_db, folders, monkeyp
                              *({"id": f"c{n}", "project_id": PROJECT, "runner_id": ME, "branch": f"b{n}",
                                 "path": str(folders / f"gone-{n}")} for n in range(count))],
                "sessions": [{"id": f"s{n}", "project_v2_id": PROJECT, "instance_id": ME,
-                             "branch": f"b{n}" if n % 2 else None} for n in range(count)]})
+                             "branch": f"b{n}" if n % 2 else None} for n in range(count)]
+                           + [{"id": f"g{n}", "project_id": "gone"} for n in range(count if gone else 0)]})
         reads = []
         connect = base.get_connection
         with monkeypatch.context() as scoped:
             scoped.setattr(base, "get_connection", lambda: reads.append(1) or connect())
-            found = handoff._checkout_users({"id": "moving"}, {"id": PROJECT}, str(folders / "repo"), "moving")
+            found = handoff._checkout_users({"id": "moving", "project_id": "gone"}, {"id": PROJECT},
+                                            str(folders / "repo"), "moving")
         assert len(found) == count // 2
         return len(reads)
 
-    assert scan_with(400) == scan_with(20) <= 8
+    assert scan_with(400) == scan_with(20) <= 12
+
+
+def test_only_a_missing_catalog_row_takes_the_slow_scan_and_only_once(mock_db, folders, monkeypatch):
+    slow, in_turn = [], handoff._users_in_turn
+    monkeypatch.setattr(handoff, "_users_in_turn", lambda *args: slow.append(1) or in_turn(*args))
+    rows = pending_first_link(folders, ("sibling", "linker"))
+    move = ({"id": "moving", "project_id": "late"}, {"id": PLACEHOLDER}, str(folders / "repo"), None)
+    store(rows)
+    assert handoff._checkout_users(*move) == ["sibling"] and len(slow) == 1
+    handoff._checkout_users(*move)
+    assert len(slow) == 1  # The first scan saved the catalog row.
+    # Chats of a project that no longer exists have nothing to add, now or ever.
+    store({**rows, "projects": []})
+    assert handoff._checkout_users(*move) == ["sibling"] and len(slow) == 1
+    # A chat on the moving branch, or on another worker, is not looked up at all.
+    for column, value in (("branch", "moving"), ("owner_device_id", "dev-peer")):
+        store({**rows, "sessions": [{**row, column: value} if row["id"] == "linker" else row
+                                    for row in rows["sessions"]]})
+        assert "sibling" in handoff._checkout_users(*move[:3], "moving") and len(slow) == 1

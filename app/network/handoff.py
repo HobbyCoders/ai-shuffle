@@ -812,12 +812,17 @@ def _checkout_users(session, project, path, branch):
     sessions and the registered folders are each read once, sessions that
     cannot be here are ruled out, and the full lookup (which runs Git, #2305)
     decides once per distinct binding among the rest.
+
+    That holds only while no lookup changes what the next one finds. When one
+    would, this scan looks the sessions up in turn (:func:`_users_in_turn`);
+    the change is saved, so the next scan is fast again.
     """
     from app.db.sessions import list_sessions_for_cleanup
     target = Path(path).resolve() if path else None
+    rows = list_sessions_for_cleanup(session.get("project_id") or project["id"], project["id"],
+                                     columns=_USER_COLUMNS)
     users, others, owners = [], [], {}
-    for row in list_sessions_for_cleanup(session.get("project_id") or project["id"], project["id"],
-                                         columns=_USER_COLUMNS):
+    for row in rows:
         sid = row.get("id")
         if not sid or sid == session["id"]:
             continue
@@ -831,6 +836,8 @@ def _checkout_users(session, project, path, branch):
             users.append(sid)
         elif target is not None:
             others.append(row)
+    if project_resolver.lookup_seeds_catalog(others):
+        return _users_in_turn(rows, session, target, branch)
     here = {}
     for row in project_resolver.sessions_possibly_at(others, target):
         binding = tuple(row[column] for column in project_resolver.CWD_COLUMNS)
@@ -839,6 +846,32 @@ def _checkout_users(session, project, path, branch):
             here[binding] = bool(cwd) and Path(cwd).resolve() == target
         if here[binding]:
             users.append(row["id"])
+    return users
+
+
+def _users_in_turn(rows, session, target, branch):
+    """:func:`_checkout_users`, deciding each session before the next is looked up.
+
+    Compares the registered folder first and runs Git only for a session whose
+    folder is this one. Also the reference the fast scan is tested against.
+    """
+    users = []
+    for row in rows:
+        sid = row.get("id")
+        if not sid or sid == session["id"] or control.owner_of(row) is not None:
+            continue
+        if branch and _bound_branch(row) == branch:
+            users.append(sid)
+            continue
+        if target is None:
+            continue
+        if not row.get("worktree_id"):
+            folder = project_resolver.existing_checkout_path(row)
+            if not folder or Path(folder).resolve() != target:
+                continue
+        cwd = _session_cwd(row)
+        if cwd and Path(cwd).resolve() == target:
+            users.append(sid)
     return users
 
 

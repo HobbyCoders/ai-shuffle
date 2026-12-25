@@ -362,6 +362,25 @@ def existing_checkout_path(session_row: Dict[str, Any]) -> Optional[str]:
 CWD_COLUMNS = ("project_id", "project_v2_id", "branch", "worktree_branch", "worktree_id")
 
 
+def lookup_seeds_catalog(session_rows: Iterable[Dict[str, Any]]) -> bool:
+    """Whether looking up one of these sessions would write to the project catalog.
+
+    :func:`resolve_project_v2` seeds a legacy project that has no catalog row
+    yet, and that can complete a placeholder's first link: from then on OTHER
+    sessions resolve to another base folder. So the order of the lookups
+    matters until the seed is saved. A legacy project that is gone, or that is
+    catalogued, needs no seed. Pure reads: ask before resolving anything.
+
+    The other writes of a lookup (:func:`_persist_session_project_v2`, the
+    backfill in :func:`_effective_branch`) change only that session's own row,
+    which no other session's lookup reads.
+    """
+    rows = [row for row in session_rows if row.get("project_id") and not row.get("worktree_id")]
+    known = projects_v2.get_projects_v2_by_ids(row.get("project_v2_id") for row in rows)
+    return projects_db.any_uncatalogued(
+        row["project_id"] for row in rows if row.get("project_v2_id") not in known)
+
+
 def sessions_possibly_at(session_rows: Iterable[Dict[str, Any]], folder: Path) -> List[Dict[str, Any]]:
     """Rule out, in a few reads, the sessions that cannot be using ``folder``.
 
@@ -373,6 +392,8 @@ def sessions_possibly_at(session_rows: Iterable[Dict[str, Any]], folder: Path) -
     A session bound to a legacy worktree uses that worktree's folder instead.
 
     ``folder`` is a resolved path. Rows need ``id`` and :data:`CWD_COLUMNS`.
+    Only for rows that pass :func:`lookup_seeds_catalog`: this resolves every
+    project before any folder is decided.
     The folders are read after the caller read the sessions, as they are when
     each session is resolved on its own.
     """
@@ -397,12 +418,14 @@ def sessions_possibly_at(session_rows: Iterable[Dict[str, Any]], folder: Path) -
     for row in rows:
         if row.get("worktree_id"):
             continue
-        # A session not bound to its project yet is resolved on its own, which
-        # binds it. Bound ones that name the same project share one read.
-        key = (row["project_v2_id"], row.get("project_id")) if row.get("project_v2_id") else (None, row["id"])
+        # Sessions that name the same project share one lookup. It also binds
+        # an unbound session to the project, so bind the ones that share it.
+        key = (row.get("project_v2_id") or None, row.get("project_id"))
         if key not in projects:
             project = resolve_project_v2(row)
             projects[key] = project["id"] if project else None
+        elif projects[key] and not key[0]:
+            _persist_session_project_v2(row["id"], projects[key])
         if projects[key]:
             bindings.append((row["id"], (projects[key], _effective_branch(row))))
 
