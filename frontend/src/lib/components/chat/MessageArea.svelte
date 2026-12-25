@@ -72,7 +72,10 @@
 	import {
 		JUMP_TO_LATEST_DELAY_MS,
 		MIN_TRANSCRIPT_TAIL_RESERVE,
+		distanceFromBottom,
 		isNearBottom,
+		isReaderScrollUp,
+		isScrollUpKey,
 		isUserScrollUpGesture,
 		nextStickToBottom,
 		readingAnchorOf,
@@ -1824,6 +1827,14 @@
 	}
 
 	function refreshLatestTurnTailReserve() {
+		// Content that shrank may have clamped a follower to the new bottom. Take
+		// that as the baseline before the reserve grows back under it, or the
+		// clamp's own scroll event would read as the reader moving up.
+		const metrics = shouldAutoScroll ? readScrollMetrics() : null;
+		if (metrics && metrics.scrollTop < lastKnownScrollTop && distanceFromBottom(metrics) <= 1) {
+			lastKnownScrollTop = metrics.scrollTop;
+			lastScrollMetrics = metrics;
+		}
 		const tail = latestTurnTailNow();
 		if (tail !== null && tail !== latestTurnTailPx) latestTurnTailPx = tail;
 	}
@@ -2022,11 +2033,64 @@
 		return scrollTop - leadingGap;
 	}
 
+	// Scrollbar drags, scroll keys and middle-click autoscroll emit no wheel or
+	// touch event. Note that one is in progress, so handleScroll can tell the
+	// upward move it makes from our own scrolling and layout.
+	let pointerScrolling = false;
+	let keyScrollingUntil = 0;
+	/** An upward move by the reader that the next scroll frame still has to handle. */
+	let readerMoved = false;
+	/** Outlasts a smooth key scroll; a held key repeats and extends it. */
+	const KEY_SCROLL_MS = 1000;
+	function readerIsScrolling(): boolean {
+		return pointerScrolling || performance.now() < keyScrollingUntil;
+	}
+	$effect(() => {
+		if (!isMounted) return;
+		let autoscrolling = false;
+		const pointerdown = (e: PointerEvent) => {
+			// Any press counts: an overlay scrollbar has no gutter to test for, and
+			// selecting text past the top edge scrolls too.
+			pointerScrolling = e.pointerType !== 'touch' && e.button <= 1 &&
+				e.target instanceof Node && !!containerRef?.contains(e.target);
+			// Autoscroll goes on after its button is released, until the next press.
+			autoscrolling = pointerScrolling && e.button === 1;
+		};
+		// Chrome sends no pointerup for a scrollbar; the next plain move says it ended.
+		const released = (e: PointerEvent) => { if (!autoscrolling && !(e.buttons & 1)) pointerScrolling = false; };
+		const keydown = (e: KeyboardEvent) => {
+			const editing = e.target instanceof HTMLElement &&
+				(e.target.isContentEditable || !!e.target.closest('input, textarea, select'));
+			if (isScrollUpKey(e, editing)) keyScrollingUntil = performance.now() + KEY_SCROLL_MS;
+		};
+		const passive = { capture: true, passive: true };
+		document.addEventListener('pointerdown', pointerdown, passive);
+		document.addEventListener('pointermove', released, passive);
+		document.addEventListener('pointerup', released, passive);
+		document.addEventListener('keydown', keydown, passive);
+		return () => {
+			document.removeEventListener('pointerdown', pointerdown, passive);
+			document.removeEventListener('pointermove', released, passive);
+			document.removeEventListener('pointerup', released, passive);
+			document.removeEventListener('keydown', keydown, passive);
+		};
+	});
+
 	function handleScroll() {
 		if (!containerRef) return;
 		if (anchorRounding && containerRef.scrollTop !== anchorRounding.scrollTop) anchorRounding = null;
 		scheduleReadingAnchorCapture();
-		if (programmaticScrollDepth > 0) {
+		// A fast reply keeps the guard below up on every frame, and the next delta
+		// would take the reader back down. Their own move passes it: it may be the
+		// only scroll event of a jump, so it must also save the place and page.
+		if (!windowShifting && readerIsScrolling()) {
+			const metrics = readScrollMetrics();
+			if (metrics && isReaderScrollUp(lastKnownScrollTop, metrics)) {
+				readerMoved = true;
+				if (shouldAutoScroll) disengageAutoScroll();
+			}
+		}
+		if (programmaticScrollDepth > 0 && !readerMoved) {
 			// Scroll event triggered by (or racing with) a programmatic scroll or a
 			// resize-induced scrollTop clamp. Make no auto-scroll decision, but keep
 			// the baseline current — otherwise a later genuine user scroll is measured
@@ -2042,8 +2106,10 @@
 		scrollRafPending = true;
 		requestAnimationFrame(() => {
 			scrollRafPending = false;
+			const byReader = readerMoved;
+			readerMoved = false;
 			if (!containerRef) return;
-			if (programmaticScrollDepth > 0) {
+			if (programmaticScrollDepth > 0 && !byReader) {
 				lastKnownScrollTop = containerRef.scrollTop;
 				lastScrollMetrics = readScrollMetrics();
 				return;

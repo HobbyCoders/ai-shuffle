@@ -2,7 +2,7 @@
 // shifts. The selected span is pinned inside the SAME row/content budget; at
 // that boundary browsing pauses until the selection is collapsed/cleared.
 import { runJourney, VIEWPORTS } from './runner.mjs';
-import { SLOW_REPLY, expect, openNewChat, scriptTag, typeAndSend, uniq, waitChat, waitTurnSettled } from './lib/app.mjs';
+import { SLOW_REPLY, chatState, composer, expect, openNewChat, scriptTag, stopButton, transcriptScroll, typeAndSend, uniq, waitChat, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 // Hosted journeys build only the shared desktop UI and exercise it at both
@@ -54,6 +54,51 @@ const cases = [{
 			await mark('clear the selection; the rest of the reply appears');
 			await page.evaluate(() => window.getSelection().removeAllRanges());
 			await waitTurnSettled(page, { text: SLOW_REPLY.end, messagesAtLeast: 2 });
+		}
+}, {
+		// Scroll keys (like the scrollbar) send no wheel event. A fast reply kept
+		// the scroll handler ignoring them, so every delta took the reader back to
+		// the bottom. One try could slip between two deltas, so it takes three.
+		name: 'keys-scroll-up-while-streaming',
+		viewports: ['desktop'],
+		throttles: ['fast'],
+		async setup(ctx) {
+			await openNewChat(ctx);
+			await ctx.page.waitForTimeout(800);
+		},
+		async act({ page, mark, variant, log }) {
+			const transcript = page.getByRole('log', { name: 'Conversation messages' });
+			await mark('send a long, quickly streamed reply and type the next message');
+			await typeAndSend(page, `stream tok-${uniq()} ${scriptTag(variant, 'reader-growth', { tps: 35 })}`);
+			await page.getByText('GROWING_READER_START', { exact: false }).first().waitFor({ timeout: 60_000 });
+			await composer(page).click();
+			await page.keyboard.type('next message');
+			await page.waitForFunction(() => {
+				const el = document.querySelector('[role="log"][aria-label="Conversation messages"]');
+				return el.scrollTop > 600;
+			}, null, { timeout: 30_000 });
+			for (let attempt = 1; attempt <= 3; attempt++) {
+				await mark(`scroll up with the arrow keys (${attempt})`);
+				await transcript.click({ position: { x: 20, y: 200 } });
+				for (let i = 0; i < 8; i++) {
+					await page.keyboard.press('ArrowUp');
+					await page.waitForTimeout(120);
+				}
+				await page.waitForTimeout(300);
+				const held = await transcriptScroll(page);
+				await page.waitForTimeout(1000);
+				const later = await transcriptScroll(page);
+				const { streaming } = await chatState(page);
+				log(`attempt ${attempt}: streaming=${streaming}, top ${held.top} then ${later.top}, ${later.max - later.top}px above the end`);
+				expect(streaming === 'true', 'the reply was still streaming');
+				expect(Math.abs(later.top - held.top) <= 8 && later.max - later.top > 200, 'the reader stays where the keys took them');
+				if (attempt < 3) {
+					await page.getByRole('button', { name: 'Jump to latest message' }).click();
+					await page.waitForTimeout(500);
+				}
+			}
+			await stopButton(page).click();
+			await waitChat(page, { streaming: 'false' });
 		}
 }];
 
