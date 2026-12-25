@@ -1465,12 +1465,12 @@ def start_turn(
             queued = _row(cursor.fetchone())
             if queued is None:
                 return None
-            if turn_id in stopped_turns(cursor, candidate["session_id"]):
-                return None  # its Stop is still settling it, and takes it off the queue
             if _wake_cancelled_by_stop(cursor, queued):
                 _abort_cancelled_wake(conn, queued)
                 after_commit(conn, lambda: _wake_poster(queued["session_id"]))
                 return None
+            if turn_id in stopped_turns(cursor, candidate["session_id"]):
+                return None  # its Stop is still settling it, and takes it off the queue
             # A reaped logical turn can already contain a later absorbed input.
             # Its immutable row order is NOT that input's Stop boundary.
             queued["payload"].setdefault("accepted_input_order", queued["insert_order"])
