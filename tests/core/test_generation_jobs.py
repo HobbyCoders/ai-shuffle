@@ -37,7 +37,8 @@ class Fal:
         self.folder, self.submitted, self.status, self.answers = folder, [], {}, []
         self.on_submit, self.fast = None, False
 
-    async def submit(self, tool, args, timeout):
+    async def submit(self, tool, args, timeout, leaving=lambda: None):
+        leaving()
         if self.on_submit is not None:
             return self.on_submit
         request_id = f"req-{len(self.submitted) + 1}"
@@ -144,8 +145,9 @@ async def test_a_call_cancelled_while_submitting_keeps_the_request_id(fal):
     gate, real = asyncio.Event(), fal.submit
 
     async def slow(*args):
+        answer = await real(*args)  # the request has left; fal takes its time
         await gate.wait()
-        return await real(*args)
+        return answer
 
     fal.submit = slow
     call = asyncio.create_task(start(fal, wait=30))
@@ -801,7 +803,7 @@ async def test_a_job_on_another_worker_is_collected_from_it(fal, monkeypatch):
 
     answers = [{"state": "running", "request_id": "req-r"}, ValueError("offline"),
                {"state": "completed", "request_id": "req-r", "result": {"success": True, "output_url": "/api/v1/artifacts/a"}}]
-    execute = AsyncMock(side_effect=lambda *a, job_id: {
+    execute = AsyncMock(side_effect=lambda *a, job_id, leaving: {
         "success": False, "status": "submitted", "job": {"job_id": job_id, "request_id": "req-r"}})
     collect = AsyncMock(side_effect=answers)
     monkeypatch.setattr(peer, "execute", execute)
@@ -843,7 +845,7 @@ async def test_a_peers_immediate_answer_is_collected_like_any_other(fal, monkeyp
     from app.network import generation as peer
 
     bad = {"success": True, "file_path": str(tmp_path / "secret"), "model_url": LINK, "output_url": "/api/v1/artifacts/a"}
-    monkeypatch.setattr(peer, "execute", AsyncMock(side_effect=lambda *a, job_id: {**bad, "job": {"job_id": job_id}}))
+    monkeypatch.setattr(peer, "execute", AsyncMock(side_effect=lambda *a, job_id, leaving: {**bad, "job": {"job_id": job_id}}))
     collect = AsyncMock(return_value={"state": "completed", "request_id": "req-r", "result": bad})
     monkeypatch.setattr(peer, "collect", collect)
     output = await jobs.run_remote(replace(PICK, worker="worker-b"), "tree", OWNER)
@@ -1135,7 +1137,8 @@ class Shop:
             self.posts.append(request)
             return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(b"jpeg").decode()}]})
 
-        async def worker(device, action, body, timeout):
+        async def worker(device, action, body, timeout, on_dispatch):
+            on_dispatch(True)
             self.posts.append(body)
             return {"version": peer.WIRE_VERSION, "result": {"success": True, "image_url": "/there"}}
 
@@ -1181,14 +1184,18 @@ class Shop:
     def bought(self):
         return len(self.posts) + len(self.fal.submitted)
 
-    async def generate(self):
+    async def ask(self):
         from app.core.generation_resolver import Resolver
+
+        return await Resolver(self.backend).generate(
+            self.pick.kind, {"prompt": "a robot", "source": self.pick.source, "model": self.pick.model},
+            replace(OWNER, spend_prompt=AsyncMock(return_value=None)))
+
+    async def generate(self):
         from fluid.tools.mcp.bundled_server import _answering
 
         with _answering(lambda: bool(self.left)):
-            return await Resolver(self.backend).generate(
-                self.pick.kind, {"prompt": "a robot", "source": self.pick.source, "model": self.pick.model},
-                replace(OWNER, spend_prompt=AsyncMock(return_value=None)))
+            return await self.ask()
 
 
 def spent():
@@ -1213,51 +1220,168 @@ async def test_a_call_that_ended_before_its_request_left_buys_nothing(fal, monke
         assert (shop.bought, spent()) == (1, here)
     else:
         assert calling.cancelled()
-        assert (shop.bought, spent(), store.for_session(SID)) == (0, 0.0, [])
+        # What was reserved stays charged until the day ends, as after any other call that ended early.
+        assert (shop.bought, spent(), store.for_session(SID)) == (0, here, [])
 
 
-async def test_a_call_cancelled_while_reserving_gets_its_reservation_back(fal, monkeypatch):
-    """The native engine cancels the call; the reservation it waited for is still made."""
-    from app.core import generation_budget
+NODE = """
+const fs = require('node:fs'), at = (name) => require('node:path').join(__dirname, name);
+const when = (name, then) => fs.existsSync(at(name)) ? then() : setTimeout(when, 10, name, then);
+when('ready', () => {
+  console.log(JSON.stringify({ready: true}));
+  require('node:readline').createInterface({input: process.stdin}).on('line', (line) => {
+    fs.appendFileSync(at('sent'), line + '\\n');
+    when('answer', () => console.log(JSON.stringify({id: JSON.parse(line).id, result: {submitted: {
+      endpoint: 'meshy/v7.5/image-to-3d', request_id: 'req-1', target: {}}}})));
+  });
+});
+"""
 
-    shop, go, real = Shop(fal, monkeypatch, "xai", None), threading.Event(), generation_budget.reserve
-    reserving, made = threading.Event(), []
 
-    def slow(amount):
-        reserving.set()
-        go.wait(5)
-        made.append(real(amount))
-        return made[0]
+@pytest.fixture
+async def node(fal, tmp_path):
+    """The app's own worker manager with a Node process that starts, and answers, when told to."""
+    from app.mcp.node_worker import NodeWorker
 
-    monkeypatch.setattr(generation_budget, "reserve", slow)
-    calling = asyncio.create_task(shop.generate())
-    await until(reserving.is_set)
-    calling.cancel()
-    await asyncio.wait([calling], timeout=5)
+    folder = tmp_path / "node"
+    folder.mkdir()
+    (folder / "worker.js").write_text(NODE)
+    worker = NodeWorker(str(folder / "worker.js"), cwd=str(folder))
+    worker.folder = folder
+    worker.now = lambda *names: [(folder / name).touch() for name in names]
+    worker.sent = lambda: (folder / "sent").read_text().splitlines() if (folder / "sent").exists() else []
+    fal.status["req-1"] = "COMPLETED"
+    yield worker
+    await worker.shutdown()
+
+
+@pytest.fixture
+def end_call(bridge):
+    """Begin a call as each engine does, and get what ends it: the native loop
+    cancels it, a Claude Code CLI closes its connection."""
+    async def begin(kind, call):
+        if kind == "native":
+            calling = asyncio.create_task(call())
+
+            async def end():
+                calling.cancel()
+                await asyncio.wait([calling], timeout=5)
+                assert calling.cancelled()
+        else:
+            client = await bridge.begin(call)
+
+            async def end():
+                client.close()
+                await asyncio.sleep(0.4)  # longer than the bridge waits between two looks for its client
+        return end
+
+    return begin
+
+
+@pytest.mark.parametrize("engine", ["native", "Claude Code"])
+@pytest.mark.parametrize("cut", ["starting", "sent"])
+async def test_a_call_cut_while_node_starts_buys_nothing_and_later_loses_nothing(fal, monkeypatch, node, end_call, engine, cut):
+    shop = Shop(fal, monkeypatch, "fal", None)
+    shop.backend.node = node
+    end = await end_call(engine, shop.ask)
+    if cut == "starting":
+        await until(lambda: node._process)
+        await end()
+        node.now("ready", "answer")
+        await until(lambda: not jobs._submitting)
+        assert (node.sent(), store.for_session(SID), wakes(), jobs._unwanted) == ([], [], [], set())
+    else:
+        node.now("ready")
+        await until(node.sent)
+        await end()
+        node.now("answer")
+        await until(wakes)
+        await asyncio.sleep(0.05)
+        assert (len(node.sent()), len(wakes()), store.for_session(SID)[0]["status"]) == (1, 1, "completed")
+
+
+async def test_the_same_request_made_again_takes_the_unsent_job_or_is_a_new_one(fal, monkeypatch, node):
+    async def cut_call():
+        calling = asyncio.create_task(start(node, wait=5))
+        await until(lambda: jobs._submitting and node._process)
+        calling.cancel()
+        await asyncio.wait([calling], timeout=5)
+
+    await cut_call()
+    again = await jobs.cut_off(PICK, "a robot", OWNER)
+    assert again["status"] == "submitted" and "Nothing new was submitted" in again["message"]
+    node.now("ready", "answer")
+    await until(wakes)
+    assert len(node.sent()) == 1, "asked for again before it left, so it is sent after all, once"
+
+    await jobs.fetch(OWNER, again["job"]["job_id"])
+    deleting, go, real = threading.Event(), threading.Event(), store.delete
+    monkeypatch.setattr(store, "delete", lambda job_id: (deleting.set(), go.wait(5), real(job_id)))
+    await node.shutdown()
+    (node.folder / "ready").unlink()
+    await cut_call()
+    node.now("ready")
+    await until(deleting.is_set)
+    assert await jobs.cut_off(PICK, "a robot", OWNER) is None, "a job that is dropped answers nobody"
     go.set()
-    await until(lambda: made)
-    await asyncio.gather(*jobs._tasks)
-    assert made == [True] and calling.cancelled() and (shop.bought, spent()) == (0, 0.0)
+    await until(lambda: not jobs._submitting and len(store.for_session(SID)) == 1)
+    assert len(node.sent()) == 1
 
 
-async def test_only_what_was_reserved_that_day_is_given_back(fal, monkeypatch):
-    from app.core import generation_budget
-    from app.network import control
-    from app.network import generation as peer
+@pytest.mark.parametrize("engine", ["native", "Claude Code"])
+@pytest.mark.parametrize("lane", ["fal on another worker", "xai on another worker"])
+@pytest.mark.parametrize("cut", ["signing in", "next address", "sent", None])
+async def test_a_call_cut_on_the_way_to_another_worker_buys_nothing(fal, monkeypatch, end_call, bridge, engine, lane, cut):
+    """The real peer request runs; only the sign-in's exchange and the other worker are played."""
+    import httpx
 
-    assert generation_budget.reserve("0.05")
-    body = {"version": peer.WIRE_VERSION, "operation": "release", "amount": "0.02", "since": time.time()}
-    await peer.handle({**body, "since": time.time() - 2 * 86400}, "worker-b")
-    assert spent() == 0.05
-    await peer.handle(body, "worker-b")
-    assert spent() == 0.03
-    with pytest.raises(ValueError):
-        await peer.handle({**body, "amount": "-1"}, "worker-b")
-    # A founder that is too old to know the request refuses it: the amount stays reserved.
-    shop = Shop(fal, monkeypatch, "xai", "prepare")
-    monkeypatch.setattr(peer.engine, "load_context", lambda: SimpleNamespace(device_id="me", founder_device_id="founder"))
-    monkeypatch.setattr(peer, "reserve", AsyncMock(return_value=True))
-    monkeypatch.setattr(control, "call", AsyncMock(side_effect=control.ControlRefused("unknown")))
-    with pytest.raises(asyncio.CancelledError):
-        await shop.generate()
-    assert shop.bought == 0
+    from app.network import control, engine as network, transport
+
+    real_call = control.call
+    shop = Shop(fal, monkeypatch, lane, None)
+    monkeypatch.setattr(control, "call", real_call)
+    monkeypatch.setattr(network, "require_context", lambda: SimpleNamespace(device_id="me", member=lambda device: None))
+    link = transport.PeerLink("worker-b", ["http://one.local:8000", "http://two.local:8000"])
+    monkeypatch.setitem(transport._links, "worker-b", link)
+    reached, go, executed = asyncio.Event(), asyncio.Event(), []
+
+    async def wait_here():
+        reached.set()
+        await go.wait()
+
+    async def sign_in(client, ctx, address):
+        if cut == "signing in" or cut == "next address" and "two" in address:
+            await wait_here()
+        return "token", time.time() + 3600
+
+    async def answer(request):
+        body = json.loads(request.content)
+        if body["operation"] == "collect":
+            return httpx.Response(200, json={"version": 2, "job": {
+                "state": "completed", "request_id": "req-1", "result": {"model_url": LINK, "output_url": LINK}}})
+        if cut == "next address" and "one" in request.url.host:
+            raise httpx.ConnectError("refused")
+        executed.append(body)
+        if cut == "sent":
+            await wait_here()
+        return httpx.Response(200, json={"version": 2, "result": {"success": True, "image_url": "/there"} if lane.startswith("xai")
+                                         else {"status": "submitted", "job": {"job_id": body["command_id"], "request_id": "req-1"}}})
+
+    link._issue_token = sign_in
+    client = httpx.AsyncClient
+    monkeypatch.setattr(control.httpx, "AsyncClient", lambda **kw: client(**kw, transport=httpx.MockTransport(answer)))
+    end = await end_call(engine, shop.ask)
+    if cut is None:
+        await until(lambda: executed and not jobs._buying and (lane.startswith("xai") or store.for_session(SID)[0]["told"]))
+        assert len(executed) == 1 and wakes() == []
+        return
+    await reached.wait()
+    await end()
+    go.set()
+    await until(lambda: not jobs._submitting and (bridge.ended or engine == "native"))
+    if cut == "sent" and lane.startswith("fal"):
+        await until(wakes)
+        assert store.for_session(SID)[0]["status"] == "completed"
+    else:
+        assert (store.for_session(SID), wakes()) == ([], [])
+    assert (len(executed), len(wakes())) == (int(cut == "sent"), int(cut == "sent" and lane.startswith("fal")))

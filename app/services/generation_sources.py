@@ -9,20 +9,16 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import logging
 import re
-import time
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlencode
 
-from app.core.generation_budget import NotSent, ensure_wanted
+from app.core.generation_budget import ensure_wanted
 from app.core.generation_confirmations import Confirmations
 from app.core.generation_resolver import Candidate, DO_NOT_RETRY, INCLUDED_PRICE, RunContext, UNKNOWN_PRICE, price_total
 from app.db.async_database import run_sync
-
-logger = logging.getLogger(__name__)
 
 # Only these kinds have per-account stored Native generation settings.
 NATIVE_GROUPS = ("image", "video")
@@ -30,16 +26,6 @@ NATIVE_GROUPS = ("image", "video")
 NATIVE_SECONDS = 600.0
 # Larger files stay where they were saved: they are not copied into the chat.
 ARTIFACT_BYTES = 100 * 1024 * 1024
-
-
-async def _give_back(amount, since, reserving=None):
-    """Return a reservation whose request was never sent, made at ``since``."""
-    from app.network import generation
-    try:
-        if reserving is None or await reserving:
-            await generation.release(amount, since)
-    except Exception:  # noqa: BLE001 - it stays charged until the day ends, as before
-        logger.warning("A generation that was not sent keeps its reservation of %s USD", amount, exc_info=True)
 
 
 async def stored_native_group(account, kind):
@@ -368,22 +354,13 @@ class Sources:
 
     @staticmethod
     async def _reserve(amount, *, estimate=None):
-        from app.core import generation_jobs
         from app.core.generation_resolver import DailyCapReached
         from app.network import generation
-        since = time.time()
-        reserving = asyncio.ensure_future(generation.reserve(amount))
-        try:
-            reserved = await asyncio.shield(reserving)
-        except asyncio.CancelledError:  # it may still go through
-            generation_jobs._spawn(_give_back(amount, since, reserving), "generation-give-back")
-            raise
-        if not reserved:
+        if not await generation.reserve(amount):
             raise DailyCapReached(await generation.cap_refusal(estimate))
         return True
 
     async def execute(self, candidate, prompt, context):
-        since = time.time()
         try:
             if candidate.worker != self.local_worker():
                 from app.network import generation
@@ -396,11 +373,6 @@ class Sources:
             if candidate.source == "fal":  # its own bounds: generation_jobs
                 return await self.execute_local(candidate, prompt, context)
             return await asyncio.wait_for(self.execute_local(candidate, prompt, context), NATIVE_SECONDS)
-        except NotSent:
-            if candidate.worker == self.local_worker():  # as in ``reserve``
-                total = price_total(candidate.price)
-                await _give_back(candidate.price["rate"]["amount"] if total is None else total, since)
-            raise
         except asyncio.CancelledError:
             raise
         except Exception:

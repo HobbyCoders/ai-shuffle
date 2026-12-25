@@ -71,7 +71,7 @@ class Rig:
         for name in ("in.png", "two.png", "in.mp4", "in.wav"):
             (tmp_path / name).write_bytes(b"x")
 
-        async def submit(name, args, timeout):
+        async def submit(name, args, timeout, leaving):
             self.sent.append((name, args))
             if self.held:
                 await self.held.wait()

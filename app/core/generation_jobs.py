@@ -80,6 +80,7 @@ _NEVER_AGAIN = "Do not submit it again: that would be a second paid job."
 
 _tasks: set[asyncio.Task] = set()
 _submitting: set[str] = set()
+_unwanted: set[str] = set()  # jobs whose call ended while they were being submitted
 _following: dict[str, asyncio.Task] = {}
 _waiting: dict[str, set[asyncio.Future]] = {}
 _buying: set[str] = set()  # jobs whose own paid call still waits; ``_waiting`` has free lookups too
@@ -228,8 +229,11 @@ async def cut_off(candidate, prompt: str, context) -> Optional[dict]:
         return None
     asked, account = _asked(candidate, prompt), await run_sync(_account_worker, candidate.worker)
     for row in await run_sync(store.untold, context.session_id, asked, context.api_user_id):
+        if row["id"] in _unwanted - _submitting:
+            continue  # never sent, and being deleted
         if (row["id"] not in _buying
                 and await run_sync(_account_worker, (row["spec"].get("choice") or {}).get("worker")) == account):
+            _unwanted.discard(row["id"])  # a request that has not left yet may leave after all
             # Asked for again now, by this turn: if that is run again too, the job is still its own (turn_runs_again).
             await run_sync(store.update, row["id"], created_at=time.time())
             answer = await fetch(context, row["id"])
@@ -265,7 +269,7 @@ async def _new_row(tool: str, candidate, prompt: str, context, *, raw: bool, job
         return row
     except asyncio.CancelledError:
         _spawn(_unrecord(stored, job["id"]), f"generation-unrecord-{job['id']}")
-        raise NotSent from None
+        raise
 
 
 async def _unrecord(stored: asyncio.Task, job_id: str) -> None:
@@ -289,10 +293,18 @@ async def _keep(job_id: str, **values) -> None:
             await asyncio.sleep(pause)
 
 
+def _leaving(job_id: str) -> None:
+    """Called right before the job's request is sent, with no wait in between."""
+    if job_id in _unwanted or client_gone():
+        _unwanted.add(job_id)
+        _submitting.discard(job_id)
+        raise NotSent
+
+
 async def _submit(row: dict, submission, node_to_close=None) -> Optional[dict]:
-    """Send one job and store what came of it. Runs to its end whatever
-    happens to the call. Returns the tool's own answer when nothing was
-    submitted, None when the row now tells the rest."""
+    """Send one job and store what came of it. Once sent (:func:`_leaving`) it runs to
+    its end whatever happens to the call. Returns the tool's own answer when
+    nothing was submitted, None when the row now tells the rest."""
     job_id = row["id"]
     _submitting.add(job_id)
     try:
@@ -325,6 +337,7 @@ async def _submit(row: dict, submission, node_to_close=None) -> Optional[dict]:
         return outcome.get("result") or {"success": False, "error": "Nothing was submitted."}
     finally:
         _submitting.discard(job_id)
+        _unwanted.discard(job_id)
         if node_to_close is not None:
             await node_to_close.shutdown()
 
@@ -345,7 +358,7 @@ async def run(node, tool: str, args: dict, *, candidate, prompt: str, context, r
         return {"success": False, "error": "Not started: this job could not be recorded. Nothing was submitted."}
 
     async def submission():
-        outcome = await node.submit(tool, args, SUBMIT_SECONDS)
+        outcome = await node.submit(tool, args, SUBMIT_SECONDS, lambda: _leaving(row["id"]))
         ended = outcome.get("result")
         return {"done": ended} if ended and ended.get("success") else outcome
 
@@ -360,7 +373,8 @@ async def run_remote(candidate, prompt: str, context) -> dict:
 
     async def submission():
         try:
-            answer = await peer.execute(candidate, prompt, context, job_id=row["id"])
+            answer = await peer.execute(candidate, prompt, context, job_id=row["id"],
+                                        leaving=lambda: _leaving(row["id"]))
         except peer.Unconfirmed:
             # That worker may have it: it is asked by job ID from here on.
             return {"submitted": {"endpoint": candidate.model}}
@@ -385,7 +399,13 @@ async def _wait(row: dict, submission, wait: float, until: Optional[float] = Non
 
 async def _wait_for(job_id: str, row: dict, submission, wait: float, until: Optional[float], node_to_close) -> dict:
     with _waiter(job_id) as end:
-        refused = await asyncio.shield(_spawn(_submit(row, submission, node_to_close), f"generation-submit-{job_id}"))
+        sending = _spawn(_submit(row, submission, node_to_close), f"generation-submit-{job_id}")
+        try:
+            refused = await asyncio.shield(sending)
+        except asyncio.CancelledError:
+            if not sending.done() and not row.get("requested_by"):  # the worker that asked counts on its job
+                _unwanted.add(job_id)
+            raise
         if refused is not None:
             return refused
         if until is not None:
