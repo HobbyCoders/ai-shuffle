@@ -247,7 +247,8 @@ function stubUpload(upload) {
 
 test('the local file rule matches the one chat calls are held to', () => {
   const cases = JSON.parse(readFileSync(new URL('./fixtures/local-file-rule.json', import.meta.url), 'utf8'));
-  for (const [key, value, local] of cases) assert.equal(namesLocalFile(key, value), local, `${key}: ${value}`);
+  // The fourth is what the model declares of the input: a file, or not one.
+  for (const [key, value, local, declared] of cases) assert.equal(namesLocalFile(key, value, declared), local, `${key}: ${value} ${declared}`);
 });
 
 test('local files are sent as data URIs at any depth, and ordinary text is left alone', async () => {
@@ -279,6 +280,10 @@ test('the app says which inputs of the model take a file, whatever they are call
   await executeFalModel({ endpoint_id: 'x', input: { song, image: song, parts: [{ image: song }] }, file_inputs: ['song', 'parts'] });
   const sent = 'data:audio/wav;base64,YWJj';
   assert.deepEqual(submitted, [{ song: sent, image: song, parts: [{ image: sent }] }]);
+  await executeFalModel({ endpoint_id: 'x', input: { image_path: song, lora_path: 'owner/repo' }, file_inputs: ['image_path'] });
+  assert.deepEqual(submitted[1], { image_path: sent, lora_path: 'owner/repo' }, 'also where the name alone could be a model');
+  const gone = await executeFalModel({ endpoint_id: 'x', input: { image_path: 'chat-uploads/gone.png' }, file_inputs: ['image_path'] });
+  assert.match(gone.error, /Local file not found \(image_path/);
 });
 
 test('a missing local file is refused before anything is uploaded or submitted', async () => {

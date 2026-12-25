@@ -21,7 +21,9 @@ started it:
   is told.
 * :func:`resume` picks up after a restart.
 * :func:`cut_off` answers a repeated request with the job its first call paid
-  for, when that call ended before the chat heard of it.
+  for, when that call ended before the chat heard of it. Requests are compared
+  only among jobs of the same ``REQUEST_VERSION``. A job another version recorded
+  is never matched by guessing: the chat is asked to look at it first.
 * Accepted gap: a job that ended as ``gave_up`` or ``unknown`` does not hold its
   chat and stays behind when it moves. Asked for again on the new worker, it is
   a new job, past the usual price check.
@@ -42,6 +44,7 @@ import json
 import logging
 import re
 import time
+from collections import Counter
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from itertools import count
@@ -78,6 +81,13 @@ KEEP_SECONDS = 90 * 86400.0
 #: Answers about this worker, the network or fal's load, not about the job.
 _NOT_ABOUT_THE_JOB = frozenset({0, 401, 403, 404, 408, 425, 429})
 _NEVER_AGAIN = "Do not submit it again: that would be a second paid job."
+#: Stored with each job (``spec.version``). Raise it whenever an unchanged request
+#: is recorded another way (:func:`_asked`, or the options ``prepare`` builds):
+#: a job with another version, or none, is not compared but shown first.
+REQUEST_VERSION = 2
+#: How often one request is held back for one such job. A chat that cannot use
+#: ``getGeneration`` is not stuck, and one that repeats itself does not pay twice.
+HOLD_BACK = 2
 
 _tasks: set[asyncio.Task] = set()
 _submitting: set[str] = set()
@@ -85,6 +95,7 @@ _following: dict[str, asyncio.Task] = {}
 _waiting: dict[str, set[asyncio.Future]] = {}
 _buying: set[str] = set()  # jobs whose own paid call still waits; ``_waiting`` has free lookups too
 _look_now: dict[str, asyncio.Event] = {}
+_held_back: Counter[tuple[str, str]] = Counter()  # by job and request (``HOLD_BACK``); a restart asks anew
 _showing: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 _node = None
 
@@ -244,12 +255,9 @@ async def cut_off(candidate, prompt: str, context) -> Optional[dict]:
     if not context.session_id:
         return None
     asked, account = _asked(candidate, prompt), await run_sync(_account_worker, candidate.worker)
-    rows = await run_sync(store.untold, context.session_id, asked, context.api_user_id)
-    if candidate.before and (before := _asked(candidate.before, prompt)) != asked:
-        # Bought before an update that records this same request another way.
-        rows += await run_sync(store.untold, context.session_id, before, context.api_user_id)
+    rows = [row for row in await run_sync(store.untold, context.session_id, context.api_user_id) if row["id"] not in _buying]
     for row in rows:
-        if (row["id"] not in _buying
+        if (row["spec"].get("version") == REQUEST_VERSION and row["spec"].get("asked") == asked
                 and await run_sync(_account_worker, (row["spec"].get("choice") or {}).get("worker")) == account):
             # Asked for again now, by this turn: if that is run again too, the job is still its own (turn_runs_again).
             await run_sync(store.update, row["id"], created_at=time.time())
@@ -261,7 +269,40 @@ async def cut_off(candidate, prompt: str, context) -> Optional[dict]:
                 "could answer. This is its job.", answer.get("message"),
                 "Make the call again only if the user wants another one.")))
             return answer
-    return None
+    # Nothing was bought with a job that failed, and its own message says so.
+    other = [row for row in rows if row["spec"].get("version") != REQUEST_VERSION and row["kind"] == candidate.kind
+             and row["status"] != "failed" and _held_back[row["id"], asked] < HOLD_BACK]
+    return await _look_first(other, candidate.kind, prompt, asked) if other else None
+
+
+async def _look_first(rows: list[dict], kind: str, prompt: str, asked: str) -> dict:
+    """Interrupted jobs another version of the app recorded: any of them may be
+    this very request. Nothing is submitted, reserved or approved, and nothing
+    counts as shown: ``getGeneration`` does that, and then the call runs."""
+    from app.core.generation_resolver import result
+
+    _held_back[rows[0]["id"], asked] += 1  # one job for one call: two calls at once may have been two jobs
+    for row in rows:  # as in cut_off: a turn that is run again finds them again
+        await run_sync(store.update, row["id"], created_at=time.time())
+    kind, several = "3D" if kind == "3d" else kind, len(rows) > 1
+    paid = "is already paid for" if all(row["status"] in ("running", "completed", "gave_up") for row in rows) else "may already be paid for"
+    return result("refused", reason="interrupted_job", jobs=[describe(row) for row in rows], error=(
+        f"Nothing was submitted. This chat has {f'{len(rows)} {kind} jobs' if several else f'a {kind} job'} from before an update of the "
+        f"app, cut off before the chat heard of {'them' if several else 'it'}. The app cannot tell whether this call asks for the same: "
+        + "; ".join(_recorded(row, prompt) for row in rows)
+        + f". {'Each' if several else 'It'} {paid}. First show {'each' if several else 'it'} with getGeneration and its job_id, which is "
+          "free. If this call asks for something else, make it again after that: it runs then."))
+
+
+def _recorded(row: dict, prompt: str) -> str:
+    """What is stored of a job's request, to tell it from another."""
+    choice = row["spec"].get("choice") or {}
+    # A row holds only a hash of its prompt, which tells whether it was this one.
+    same = hashlib.sha256(json.dumps([row["kind"], {**choice, "worker": None}, prompt], sort_keys=True).encode()).hexdigest()
+    options = {key: value[:120] if isinstance(value, str) else value for key, value in (choice.get("options") or {}).items()}
+    return (f"job_id \"{row['id']}\", model {row['endpoint']}, "
+            + ("this same prompt, " if same == row["spec"].get("asked") else "a prompt that was not kept, ")
+            + f"options {json.dumps(options, ensure_ascii=False)[:600]}, {_price_text(row)}, state {row['status']}")
 
 
 async def _new_row(tool: str, candidate, prompt: str, context, *, raw: bool, job_id=None, requested_by=None,
@@ -277,6 +318,8 @@ async def _new_row(tool: str, candidate, prompt: str, context, *, raw: bool, job
         "api_user_id": context.api_user_id, "chat_mode": context.chat_mode, "requested_by": requested_by, "run_by": run_by,
         "tool": tool, "kind": candidate.kind, "endpoint": candidate.model, "status": "submitting",
         "spec": {"choice": candidate.choice(), "price": candidate.price, "raw": raw, "asked": _asked(candidate, prompt),
+                 # Another worker prepared its request: of this version only if that worker says so.
+                 **({"version": REQUEST_VERSION} if run_by is None or candidate.request_version == REQUEST_VERSION else {}),
                  **({"account": account} if account else {})},
         "stop_seq": await run_sync(current_stop_seq, context.session_id) if context.session_id else 0,
         "created_at": time.time(),

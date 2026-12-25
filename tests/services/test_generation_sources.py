@@ -414,22 +414,26 @@ async def test_a_file_input_is_guarded_by_its_declaration_not_its_name(backend, 
     from app.services.fal_schema import schema_from_input, schema_service
 
     schema = schema_from_input("fake/model", {"type": "object", "properties": {
-        "song": {"type": "string", "format": "uri"}, "image_description": {"type": "string"}}})
+        "song": {"type": "string", "format": "uri"}, "image_path": {"type": "string", "format": "uri"},
+        "image_description": {"type": "string"}, "lora_path": {"type": "string", "description": "URL or Hugging Face ID of the weights"}}})
     monkeypatch.setattr(schema_service, "get_schema", AsyncMock(return_value=schema))
     monkeypatch.setattr(backend, "fal_price", AsyncMock(return_value=dict(UNKNOWN_PRICE)))
     backend.context = replace(CONTEXT, chat_mode=True)
     candidate = Candidate("fal", "fal-ai", backend.local_worker(), "fake/model", "audio", False)
-    with pytest.raises(ValueError, match="chat uploads"):
-        await backend.prepare(candidate, {"song": "secret.png"}, "")
+    for name in ("song", "image_path"):
+        with pytest.raises(ValueError, match="chat uploads"):
+            await backend.prepare(candidate, {name: "secret.png"}, "")
+        with pytest.raises(ValueError, match=f"Local file not found .{name}"):
+            await backend.prepare(candidate, {name: "chat-uploads/gone.png"}, "")
+    assert (await backend.prepare(candidate, {"lora_path": "owner/repo"}, "")).options == {"lora_path": "owner/repo"}
     prepared = await backend.prepare(candidate, {"song": "chat-uploads/a.png", "image_description": "secret.png"}, "")
     assert prepared.options == {"song": str(chat_uploads / "a.png"), "image_description": "secret.png"}
     # As a version that did not resolve paths recorded it, to find a job bought then.
-    assert prepared.before.options == {"song": "chat-uploads/a.png", "image_description": "secret.png"}
     # The Node worker reads by the same answer, never by its own.
     run = AsyncMock(return_value={"success": True})
     monkeypatch.setattr(backend, "run_fal", run)
     await backend.execute_local(prepared, "", backend.context)
-    assert run.await_args.args[1]["file_inputs"] == ["song"]
+    assert run.await_args.args[1]["file_inputs"] == ["image_path", "song"]
 
 
 async def test_chat_uploads_reach_the_worker_as_the_checked_path(backend, monkeypatch, chat_uploads):
@@ -474,15 +478,20 @@ def test_chat_guard_and_price_requests_name_the_same_local_files_as_the_node_wor
     from app.services.generation_sources import _chat_media
     plain = ModelSchema("fake/model", [], None)
     fixture = Path(__file__).parents[2] / "tools/tests/fixtures/local-file-rule.json"
-    for key, value, local in json.loads(fixture.read_text(encoding="utf-8")):
+    for key, value, local, *declared in json.loads(fixture.read_text(encoding="utf-8")):
         # A price request carries neither a path nor a file's bytes.
-        kept = not local and not value.startswith("data:")
-        assert estimate_input(plain, {"nested": [{key: value}]}, None)[0]["nested"] == [{key: value if kept else SAMPLE_MEDIA}]
-        if local:
-            with pytest.raises(ValueError, match="chat uploads"):
-                _chat_media({key: value})
+        kept, files = not local and not value.startswith("data:"), None
+        if declared:  # what the model says of the input decides, whatever its name
+            files = {key: None} if declared[0] else {}
+            model = ModelSchema("fake/model", [ParamField(key, "file" if declared[0] else "integer", is_file=declared[0])], None)
+            assert estimate_input(model, {key: value}, None)[0] == {key: value if kept else SAMPLE_MEDIA}
         else:
-            assert _chat_media({key: value}) == {key: value}
+            assert estimate_input(plain, {"nested": [{key: value}]}, None)[0]["nested"] == [{key: value if kept else SAMPLE_MEDIA}]
+        if local and value != "chat-uploads/a.png":
+            with pytest.raises(ValueError, match="chat uploads"):
+                _chat_media({key: value}, files=files)
+        else:
+            assert _chat_media({key: value}, files=files) == {key: str(chat_uploads / "a.png") if local else value}
 
 
 # ---- Stored Native generation settings decide eligibility (#377 recovery) ----

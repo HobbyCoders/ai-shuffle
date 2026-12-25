@@ -205,7 +205,8 @@ mask, a last frame, a garment, a voice sample, a style image) is never taken for
 the source: a model that requires one says so, and `runFalModel` runs it. Nor is
 a text about a file: a description, a prompt, a label, an ID or a size. One rule
 (type, format, name and description) decides that for the picker, the price, the
-local file check and the run. Every
+local file check and the run. It reads `image_url`, `imageUrl` and `image-url` as
+one name, and an input declared with `format: uri` is a file whatever its name. Every
 picker sends an operation: the chat card sends the tool call's, and Settings and the automation picker send the one the browsed
 list was for (the kind's text operation). When only a plain choice, number or text
 without a default is missing, the model stays available and `needs` names those
@@ -655,6 +656,13 @@ is never submitted twice.
 - If a call is cut off before it could answer (an app restart, **Stop**) and the
   chat then makes the identical request, that call returns the job already paid
   for, without a new price approval. Asking once more after that starts another.
+- A job another version of the app recorded cannot be compared like that. If one of
+  the same kind (image, video, audio, 3D) was cut off and never shown in this chat,
+  a call is `refused` once with `reason: "interrupted_job"`: nothing is submitted,
+  no approval is used, and `jobs` and `error` name each such job, its model, options
+  and state. After `getGeneration` has shown it, the same call runs. This happens
+  after an update, or for an account on a worker with another version. Without
+  `getGeneration`, a call is refused at most twice for each such job.
 - `textTo3D` and `imageTo3D` accept `wait_for_completion: false`, which returns
   `submitted` right away. The result still comes by itself.
 - **`getGeneration`** returns a job of this chat by `job_id` (or fal's request

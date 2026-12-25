@@ -491,20 +491,25 @@ function settleMediaType(
 // ============================================================================
 
 // Which input values name a local file. The app says which of a model's inputs
-// take one (`file_inputs`); inside a list of objects, or without that, the name
-// tells. `Sources.prepare` in app/services/generation_sources.py holds chat
-// calls to this same rule: change both together, or a chat could read files
-// outside its uploads.
+// take one (`file_inputs`), whatever their names; inside a list of objects, or
+// without that, the name tells. `Sources.prepare` in
+// app/services/generation_sources.py holds chat calls to this same rule
+// (`names_local_file` in fal_schema.py): change both together, or a chat could
+// read files outside its uploads.
 // tools/tests/fixtures/local-file-rule.json holds both to the same answers.
-const FILE_KEY = /(?:^|_)(?:ur[li]s?|images?|audios?|videos?|files?|masks?|mesh|meshes|frames?|keyframes?|image_source)$/i;
+const NAME_WORD = /[A-Z]+s(?![a-z])|[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+/g;
+const FILE_KEY = /(?:ur[li]s?|(?:^|_)(?:images?|img|photos?|pictures?|audios?|videos?|files?|masks?|mesh|meshes|(?:key)?frames?|image_source))$/;
 /** These also take a name ("owner/repo", "v2", "canny"): only an explicit path is a file. */
-const NAME_OR_PATH_KEY = /(?:^|_)(?:paths?|checkpoint|control_method_url)$/i;
+const NAME_OR_PATH_KEY = /(?:^|_)(?:paths?|checkpoint|control_method_url)$/;
 const EXPLICIT_PATH = /^(?:file:|[/\\~]|\.\.?[/\\]|[a-z]:[/\\])/i;
 const REMOTE_VALUE = /^(?:data:|(?!file:)[a-z][a-z0-9+.-]+:\/\/)/i;
 
 export function namesLocalFile(key: string, value: string, isFile?: boolean): boolean {
   if (!value || REMOTE_VALUE.test(value)) return false;
-  return NAME_OR_PATH_KEY.test(key) ? EXPLICIT_PATH.test(value) : isFile ?? FILE_KEY.test(key);
+  if (isFile) return true;
+  // image_url, imageUrl, image-url and imageURL2 are one name, as in fal_schema.name_words.
+  const name = (key.match(NAME_WORD) ?? []).join('_').toLowerCase().replace(/(?<=[^_])(?:_\d+)+$/, '');
+  return NAME_OR_PATH_KEY.test(name) ? EXPLICIT_PATH.test(value) : isFile === undefined && FILE_KEY.test(name);
 }
 
 /** Some fields also take raw base64, which is not a path. */

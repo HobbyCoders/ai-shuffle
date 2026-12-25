@@ -47,7 +47,8 @@ async def end_generation_jobs():
             task.cancel()
         await asyncio.gather(*own, return_exceptions=True)
         await asyncio.sleep(0)  # gather does not yield for finished tasks, and they leave the set in a callback
-    for state in (jobs._tasks, jobs._showing, jobs._buying, jobs._following, jobs._waiting, jobs._look_now, jobs._submitting):
+    for state in (jobs._tasks, jobs._showing, jobs._buying, jobs._following, jobs._waiting, jobs._look_now, jobs._submitting,
+                  jobs._held_back):
         state.clear()
 
 

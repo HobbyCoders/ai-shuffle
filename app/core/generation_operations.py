@@ -126,7 +126,9 @@ class ToolRequest:
 
 
 def _words(name: str) -> set[str]:
-    return set(name.lower().split("_"))
+    from app.services.fal_schema import name_words
+
+    return set(name_words(name))
 
 
 def _property(schema, name: str) -> dict:
@@ -162,6 +164,8 @@ def tool_request(op: Operation, schema, sources: int = 1) -> ToolRequest | str:
     Node tools put the files where this says and decide nothing
     (tools/tests/fixtures/generation-tool-requests.json pins both sides).
     """
+    from app.services.fal_schema import spelled
+
     if op.id not in _SOURCES:
         return ToolRequest()
     media, usual = _SOURCES[op.id]
@@ -170,10 +174,9 @@ def tool_request(op: Operation, schema, sources: int = 1) -> ToolRequest | str:
     if sources > 1 and plain and (not any(f.type == "array" for f in plain) or any(f.type != "array" for f in required)):
         return f"This model takes one source {media}; {sources} were given."
     choice = [f for f in required or plain if sources == 1 or f.type == "array"]
-    names = {f.name: f for f in choice}
     references = [f for f in choice if not required and "reference" in _words(f.name)]
     found = ((references[0] if len(references) == 1 else None)
-             or next((names[n] for n in usual if n in names), None)
+             or next((f for n in usual for f in choice if spelled(f.name) == n), None)
              or (choice[0] if len(choice) == 1 else None)
              or (first[0] if len(first := [f for f in choice if _words(f.name) & _FIRST]) == 1 else None))
     if found is None:
@@ -220,8 +223,7 @@ def fitted_seconds(schema, name: str, seconds: int):
     """``(value, seconds)``: a length in the form the model declares it (5,
     "5", "5s"): the next one it offers, or its longest. None when no form fits."""
     field = next(f for f in schema.fields if f.name == name)
-    only = _property(schema, name).get("const")
-    choices = field.enum or ([] if only is None else [only])
+    choices = field.enum or []
     offered = sorted((float(m[1]), i) for i, item in enumerate(choices) if (m := re.fullmatch(r"(\d+(?:\.\d+)?)s?", str(item))))
     if offered:
         size, index = next((pair for pair in offered if pair[0] >= seconds), offered[-1])

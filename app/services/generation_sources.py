@@ -482,15 +482,12 @@ class Sources:
             schema = await schema_service.get_schema(candidate.model, key)
             if schema is None:
                 raise ValueError("The model's declared options are unavailable.")
-            given = values = schema.validate_options(options, prompt)
+            values = schema.validate_options(options, prompt)
             files = schema.files()
             if self.context.chat_mode:
                 values = _chat_media(values, files=files)
-            asked, before = (replace(candidate, price=dict(UNKNOWN_PRICE),
-                                     options={k: v for k, v in request.items() if k != schema.primary_text_field})
-                             for request in (values, given))
-            if values != given:  # recorded with the paths as given before they were resolved here
-                asked.before = before
+            asked = replace(candidate, price=dict(UNKNOWN_PRICE),
+                            options={k: v for k, v in values.items() if k != schema.primary_text_field})
             try:
                 if missing := await run_sync(_missing_files, values, getattr(self.node, "cwd", None), files=files):
                     # A chat gets the field only: the value is this worker's own path by now.
@@ -498,9 +495,7 @@ class Sources:
                     raise ValueError(f"Local file not found ({named}). Nothing was submitted.")
                 # Prepared prices admit runs (cap, confirmation, the peer's
                 # price-equality check), so they come from fal's current rate.
-                priced = self._priced(asked, await self.fal_price(candidate.model, asked.options, prompt=prompt, fresh=True, key=key), key)
-                priced.before = asked.before
-                return priced
+                return self._priced(asked, await self.fal_price(candidate.model, asked.options, prompt=prompt, fresh=True, key=key), key)
             except ValueError as exc:
                 exc.candidate = asked  # what was asked: this request may have been paid for already (Resolver._cut_off)
                 raise
@@ -946,63 +941,27 @@ class EditSource(Sources):
         options = {k: v for k, v in self.quoted[0].items() if k != route.media}
         return replace(candidate, model=schema.endpoint_id, price=dict(UNKNOWN_PRICE), options={**options, self.media_arg: shown})
 
-    async def _as_recorded_before(self, candidate, shown, key):
-        """This call as the version before the declared inputs decided it wrote
-        it down: a job bought then and cut off is still this call's job
-        (``generation_jobs.cut_off``). Only ever looked up, never submitted."""
-        from app.services.fal_schema import schema_service
-
-        model, media = candidate.model, {"extendVideo": "video_url", "audioToAudio": "audio_url"}.get(self.tool, "image_url")
-        if self.op.kind == "image":
-            several = isinstance(shown, list) and len(shown) > 1
-            if "kontext" in model:
-                model, media = ("fal-ai/flux-pro/kontext/multi", "image_urls") if several else (model, media)
-            elif "nano-banana" in model:
-                known = model in ("fal-ai/nano-banana-2", "fal-ai/nano-banana-2/edit")
-                model, media = f"fal-ai/nano-banana-{'2' if known else 'pro'}/edit", "image_urls"
-        elif self.op.id in ("image-to-video", "image-to-3d"):
-            model = model.replace(self.op.id.replace("image", "text", 1), self.op.id)
-        schema = await schema_service.get_schema(model, key) or await schema_service.get_schema(candidate.model, key)
-        if schema is None:
-            return None
-        names = {f.name for f in schema.fields}
-        declared = names - {schema.primary_text_field}
-        if self.op.kind == "image" and "image_urls" in declared:
-            media = "image_urls"
-        call = {k: self.args[k] for k in self.extra if k in self.args}
-        if self.tool == "imageToVideo":
-            seconds = _whole_seconds(self.args.get("duration", self.env.get("VIDEO_DURATION") or 5))
-            call |= {"duration": (5 if seconds <= 5 else 10) if "kling-video" in model else seconds,
-                     "aspect_ratio": str(self.args.get("aspect_ratio") or self.env.get("VIDEO_ASPECT_RATIO") or "16:9")}
-        options = {k: v for k, v in self._saved_options().items() if k in declared and k != media and k not in call}
-        if self.optional_prompt and self.args.get("prompt") and "prompt" not in names:
-            options["texture_prompt"] = self.args["prompt"]
-        options |= {k: v for k, v in call.items() if k in declared}
-        return replace(candidate, model=model, options={**options, self.media_arg: shown})
-
     async def prepare(self, candidate, options, prompt):
         if not (key := await self.fal_key()):
             raise ValueError(f"{FAL_UNAVAILABLE} Nothing was submitted.")
         shown = await self._sources()
         if options.get(self.media_arg, shown) != shown:  # approved for other contents
             raise ValueError(self.changed_text())
-        before = None
         try:
             if self.asked is None or self.asked.choice() != candidate.choice():
                 self.asked = None
-                before = await self._as_recorded_before(candidate, shown, key)
                 self.asked = await self._request(candidate, shown, key)
-                self.asked.before, self.asked.notice = before, " ".join(filter(None, (self.length, self.notice))) or None
+                self.asked.notice = " ".join(filter(None, (self.length, self.notice))) or None
             # Else it was approved as it is: that very request is priced again.
             quoted, text = self.quoted
             price = await self.fal_price(self.asked.model, quoted, prompt=text, fresh=True, key=key)
         except ValueError as exc:
-            exc.candidate = self.asked or before  # as in Sources.prepare: it may have been paid for already
+            exc.candidate = self.asked  # as in Sources.prepare: it may have been paid for already
             raise
         if self.length:
             price = {**price, "basis": "; ".join(filter(None, (self.length.rstrip("."), price.get("basis"))))}
         priced = self._priced(self.asked, price, key)
-        priced.before, priced.notice = self.asked.before, self.asked.notice
+        priced.notice = self.asked.notice
         return priced
 
     def _saved_options(self):

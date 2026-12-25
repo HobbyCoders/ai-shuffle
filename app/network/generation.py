@@ -208,6 +208,8 @@ async def prepare(candidate, options, prompt, context):
     response = await request(candidate.worker, "prepare", kind=candidate.kind, source=candidate.account,
                              model=candidate.model, options=options, prompt=prompt, session_id=context.session_id, chat_mode=context.chat_mode)
     prepared = Candidate.from_wire(response["candidate"]) if response.get("candidate") is not None else None
+    if prepared:
+        prepared.request_version = response.get("request_version")
     if prepared and any(getattr(prepared, key) != getattr(candidate, key) for key in ("worker", "account", "source", "kind", "model")):
         raise ValueError("The account-holding worker changed the selected source.")
     if isinstance(response.get("invalid"), str):
@@ -380,7 +382,8 @@ async def handle(body, from_device):
         asked = getattr(exc, "candidate", None)
         return {"version": WIRE_VERSION, "invalid": str(exc), **({"candidate": asdict(asked)} if asked else {})}
     if operation == "prepare":
-        return {"version": WIRE_VERSION, "candidate": asdict(candidate), "priced_by": candidate.priced_by}
+        return {"version": WIRE_VERSION, "candidate": asdict(candidate), "priced_by": candidate.priced_by,
+                "request_version": generation_jobs.REQUEST_VERSION}
     if candidate.source == "fal":
         # Before anything is claimed or reserved, in words that reach the chat.
         refusal = None

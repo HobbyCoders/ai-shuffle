@@ -155,10 +155,11 @@ _MEDIA_WORDS = {
     "video": {"video", "videos"},
     "audio": {"audio", "audios", "voice", "song", "speech", "sound"},
 }
+_ANY_MEDIA = set().union(*_MEDIA_WORDS.values())
 _MASK_WORDS = {"mask", "masks"}
 # A name that ends in one of these names the file itself; "voice" may be a
 # preset and "source" a word, so those need the description to say so.
-_FILE_NOUNS = (set().union(*_MEDIA_WORDS.values()) - {"voice", "song", "speech", "sound"}) | _MASK_WORDS | {
+_FILE_NOUNS = (_ANY_MEDIA - {"voice", "song", "speech", "sound"}) | _MASK_WORDS | {
     "file", "files", "mesh", "meshes"}
 # A name that ends in one of these is about a file: a text, a label, an ID, a setting.
 _ABOUT_A_FILE = {word + end for end in ("", "s") for word in (
@@ -172,31 +173,54 @@ _SAYS_TEXT = re.compile(r"\W*(?:(?:an?|the|optional|short|brief|detailed)\s+)*(?
 _SAYS_KIND = re.compile(r"\bur[li]s? (?:of|to|for) (?:(?:an?|the|your|input|source|original|reference|main)\s+)*(image|photo|video|audio)", re.I)
 
 
-def _name_words(name: str) -> list[str]:
-    words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower().split("_")
+# A name's words, however it joins them: image_url, imageUrl, image-url, imageURLs2.
+_NAME_WORD = re.compile(r"[A-Z]+s(?![a-z])|[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+
+
+def spelled(name: str) -> str:
+    """``name`` in snake case. Every rule here and in ``generation_operations``
+    that reads an input's name reads it so, and so does fal-generic.ts."""
+    return "_".join(_NAME_WORD.findall(name)).lower()
+
+
+def name_words(name: str) -> list[str]:
+    words = spelled(name).split("_")
     while len(words) > 1 and words[-1].isdigit():  # image_url_2
         words.pop()
     return words
+
+
+def _names_an_address(words: list[str]) -> bool:
+    return words[-1].endswith(("url", "urls", "uri", "uris"))
+
+
+def _name_or_path(words: list[str]) -> bool:
+    """An input that also takes a name ("owner/repo", "v2", "canny")."""
+    return words[-1] in ("path", "paths", "checkpoint") or words[-3:] == ["control", "method", "url"]
 
 
 def takes_file(name: str, description: str = "", fmt: str | None = None) -> bool:
     """Whether an input that takes text takes the address of a file, not words
     about one. The one rule for the router, the choice card, the file guard and
     the price; ``ModelSchema.files`` applies it to a model's inputs."""
-    words = _name_words(name)
-    if fmt == "uri" or words[-1].endswith(("url", "urls", "uri", "uris")):
+    if fmt == "uri":
+        return True
+    words = name_words(name)
+    if _name_or_path(words):  # the path of a model or its weights is no file here
+        return bool(_IS_ADDRESS.match(description)) and not _ANY_MEDIA.isdisjoint(words[-2:-1])
+    if _names_an_address(words):
         return True
     if words[-1] in _ABOUT_A_FILE:
         return False
     if words[-1] in _FILE_NOUNS or words[-2:] == ["image", "source"]:
         return bool(_SAYS_ADDRESS.search(description)) or not _SAYS_TEXT.match(description)
-    return bool(_IS_ADDRESS.match(description)) and any(names & set(words) for names in _MEDIA_WORDS.values())
+    return bool(_IS_ADDRESS.match(description)) and not _ANY_MEDIA.isdisjoint(words)
 
 
 def file_kind(name: str, description: str = "") -> str | None:
     """What a file input takes, by its name or else its description: image (a
     mask is one), video or audio. None: another file, or it does not say."""
-    words = set(_name_words(name))
+    words = set(name_words(name))
     kind = next((kind for kind, names in _MEDIA_WORDS.items() if words & names), None)
     if kind or words & _MASK_WORDS:
         return kind or "image"
@@ -205,15 +229,12 @@ def file_kind(name: str, description: str = "") -> str | None:
 
 
 # Which option values name a local file. ``is_file`` is what the model declares
-# of a top-level input (``ModelSchema.files``, which also goes to the executor);
-# inside a list of objects only the name tells. tools/providers/fal-generic.ts
+# of a top-level input (``ModelSchema.files``, which also goes to the executor):
+# a declared file is one whatever its name. Inside a list of objects, or for a
+# model that declares nothing, only the name tells. tools/providers/fal-generic.ts
 # reads local files by this same rule: change both together, or a chat could read
 # files outside its uploads and a price request could carry a path.
 # tools/tests/fixtures/local-file-rule.json holds both to the same answers.
-_FILE_KEY = re.compile(r"(?:.*_)?(?:ur[li]s?|images?|audios?|videos?|files?|masks?|mesh|meshes|frames?|keyframes?"
-                       r"|image_source)", re.I | re.S)
-# These also take a name ("owner/repo", "v2", "canny"): only an explicit path is a file.
-_NAME_OR_PATH_KEY = re.compile(r"(?:.*_)?(?:paths?|checkpoint|control_method_url)", re.I | re.S)
 _EXPLICIT_PATH = re.compile(r"file:|[/\\~]|\.\.?[/\\]|[a-z]:[/\\]", re.I)
 _REMOTE_VALUE = re.compile(r"data:|(?!file:)[a-z][a-z0-9+.-]+://", re.I | re.A)
 
@@ -221,9 +242,12 @@ _REMOTE_VALUE = re.compile(r"data:|(?!file:)[a-z][a-z0-9+.-]+://", re.I | re.A)
 def names_local_file(key: str, value: str, is_file: bool | None = None) -> bool:
     if not value or _REMOTE_VALUE.match(value):
         return False
-    if _NAME_OR_PATH_KEY.fullmatch(key):
+    if is_file:
+        return True
+    words = name_words(key)
+    if _name_or_path(words):
         return bool(_EXPLICIT_PATH.match(value))
-    return bool(_FILE_KEY.fullmatch(key)) if is_file is None else is_file
+    return is_file is None and (_names_an_address(words) or words[-1] in _FILE_NOUNS or words[-2:] == ["image", "source"])
 
 
 def _size_of(value) -> Decimal | None:
@@ -422,7 +446,7 @@ class ModelSchema:
         is optional, as fal still refuses an edit without its image."""
         values = self.defaults()
         files = self.files() or {}
-        main = next((n for n in (f"{media}_urls", f"{media}_url") if any(f.name == n for f in self.fields)), None) if media else None
+        main = next((f.name for n in (f"{media}_urls", f"{media}_url") for f in self.fields if spelled(f.name) == n), None) if media else None
         for f in self.fields:
             if f.is_primary_text or f.name in values and f.name != main:
                 continue
@@ -849,15 +873,24 @@ def _is_file_field(name: str, prop: dict) -> bool:
     return not prop.get("enum") and takes_file(name, prop.get("description") or "", prop.get("format"))
 
 
+def _choices(prop: dict) -> list:
+    """The values a declaration offers; a constant is the only one."""
+    if isinstance(prop.get("enum"), list) and prop["enum"]:
+        return prop["enum"]
+    return [prop["const"]] if prop.get("const") is not None and prop.get("type") != "boolean" else []
+
+
 def _normalize_field(name: str, prop: dict, required: bool, root: dict) -> ParamField:
     prop = _deref(prop, root)
-    variants = [v for v in (prop.get("anyOf") or prop.get("oneOf") or []) if isinstance(v, dict)]
+    variants = [_deref(v, root) for v in (prop.get("anyOf") or prop.get("oneOf") or []) if isinstance(v, dict)]
     concrete = [v for v in variants if v.get("type") != "null"]
-    if len(concrete) == 1 and len(variants) == 2 and "$ref" not in concrete[0]:
-        # An optional value ("number or null") keeps its real type and bounds.
+    if len(concrete) == 1 and len(variants) == 2 and concrete[0].get("type") != "object":
+        # An optional value ("number or null") keeps its real type, bounds and choices.
         prop = {**concrete[0], **{k: v for k, v in prop.items() if k not in ("anyOf", "oneOf")}}
     json_type = prop.get("type")
-    enum = prop.get("enum")
+    enum = _choices(prop) or None
+    if not enum and len(concrete) > 1 and all(map(_choices, concrete)):
+        enum = [item for variant in concrete for item in _choices(variant)]
 
     if json_type == "boolean":
         ptype = "boolean"
@@ -895,7 +928,8 @@ def _normalize_field(name: str, prop: dict, required: bool, root: dict) -> Param
         enum=list(enum) if isinstance(enum, list) else None,
         minimum=prop.get("minimum"),
         maximum=prop.get("maximum"),
-        format=prop.get("format"),
+        # A list says of its items what they are.
+        format=_deref(prop.get("items") or {}, root).get("format") if ptype == "array" else prop.get("format"),
         is_file=ptype == "file",
     )
 
@@ -913,7 +947,7 @@ def _pick_primary_text(fields: list[ParamField], unions: set | frozenset = froze
     # Otherwise: first required free-text string with no enum/format; an ID is no text.
     for f in fields:
         if (f.required and f.type == "string" and not f.enum and not f.is_file and f.name not in unions
-                and _name_words(f.name)[-1] not in ("id", "ids")):
+                and name_words(f.name)[-1] not in ("id", "ids")):
             return f.name
     return None
 

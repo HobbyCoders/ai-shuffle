@@ -94,6 +94,19 @@ async def test_a_long_fal_job_is_refused_before_a_worker_that_would_lose_it(netw
     assert output["status"] == "completed"
 
 
+async def test_a_worker_says_how_it_records_the_request_it_prepared(network, monkeypatch):
+    from app.core import generation_jobs
+
+    row, _ = network
+    row["capabilities"]["fal_estimates"] = 2
+    fal = replace(ENTRY, source="fal", account="fal-ai", verified=False)
+    reply = {"version": peer.WIRE_VERSION, "candidate": asdict(fal), "priced_by": "account-a"}
+    monkeypatch.setattr(peer, "request", AsyncMock(return_value=reply))
+    assert (await peer.prepare(fal, {}, "tree", CONTEXT)).request_version is None, "an older version says nothing"
+    monkeypatch.setattr(peer, "request", AsyncMock(return_value={**reply, "request_version": generation_jobs.REQUEST_VERSION}))
+    assert (await peer.prepare(fal, {}, "tree", CONTEXT)).request_version == generation_jobs.REQUEST_VERSION
+
+
 async def test_older_protocol_request_is_refused_on_receiver():
     with pytest.raises(ValueError, match="Update that worker"):
         await peer.handle({"version": 0, "operation": "execute"}, "peer-worker")
