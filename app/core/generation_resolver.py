@@ -637,7 +637,11 @@ class Resolver:
                          "worker": approved.get("worker"), "options": approved.get("options")}
                 owner_present = _replace(unattended, unattended=False, spend_prompt=context.approved_wake_prompt,
                                          not_the_approved_call=as_unattended)
-                return await self.generate(kind, {**named, **args}, owner_present, exclude_sources=exclude_sources,
+                call = {**named, **args}
+                if call["model"] == named["model"] and isinstance(call["options"], dict):
+                    # The tools send options even when the call names none.
+                    call["options"] = {**(named["options"] or {}), **call["options"]}
+                return await self.generate(kind, call, owner_present, exclude_sources=exclude_sources,
                                            prompt_optional=prompt_optional)
         return await as_unattended()
 
@@ -832,17 +836,23 @@ class Resolver:
                               error=unpriced, choice=candidate.choice())
             if (other := await self._not_the_approved(kind, candidate, prompt, context)) is not None:
                 return other
-            fingerprint = hashlib.sha256(json.dumps(
-                [kind, prompt, context.session_id, candidate.choice(), canonical_price(candidate.price), candidate.priced_by],
-                sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            # The request, its price and who pays, apart: a receipt tells which of them changed.
+            fingerprint = ".".join(hashlib.sha256(json.dumps(part, sort_keys=True, separators=(",", ":")).encode()).hexdigest() for part in (
+                [kind, prompt, context.session_id, candidate.choice()], canonical_price(candidate.price), candidate.priced_by))
             expensive = max(total, Decimal(str(candidate.price["amount"]))) > CONFIRM_ABOVE_USD
+            # Nobody approves in an unattended run, so a receipt issued to an
+            # earlier interactive turn of this session is never spent here.
+            token = args.get("confirmation_token") if (
+                args.get("confirmed") is True and not context.unattended and context.spend_prompt is None) else None
+            if not expensive and isinstance(token, str):
+                # Cheap enough to run unasked now, but not on another account than this very run was approved for.
+                stored = await self.confirmations.take(token) if self.confirmations else self._confirmations.pop(token, None)
+                was, now = (stored or "").partition(":")[0].split("."), fingerprint.split(".")
+                if was[0] == now[0] and was[-1] != now[-1]:
+                    return other_account(kind, candidate)
             if expensive:
-                token = args.get("confirmation_token")
                 approved = False
-                # Nobody approves in an unattended run, so a receipt issued to an
-                # earlier interactive turn of this session is never spent here.
-                if (args.get("confirmed") is True and isinstance(token, str)
-                        and not context.unattended and context.spend_prompt is None):
+                if isinstance(token, str):
                     approved = (await self.confirmations.consume(token, fingerprint) if self.confirmations
                                 else self._confirmations.pop(token, None) == fingerprint)
                 if not approved and context.unattended:

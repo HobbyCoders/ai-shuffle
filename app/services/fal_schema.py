@@ -1030,10 +1030,12 @@ class FalSchemaService:
             return self.peek(endpoint_id)
         self.forget(endpoint_id)
         entry = next((m for m in entries if m["endpoint_id"] == endpoint_id), None)
-        if model is not None:
-            catalog_service.store_details(endpoint_id, entry)
-            return self._saved(endpoint_id)
         openapi = _extract_openapi(entry) if entry else None
+        if model is not None:
+            # Nothing read without the owner's key empties the catalog: it may not see all.
+            if "paths" in (openapi or {}) or catalog_service.knows(api_key):
+                catalog_service.store_details(endpoint_id, entry)
+            return self._saved(endpoint_id)
         try:
             schema = normalize_openapi(endpoint_id, openapi) if openapi else None
         except Exception as e:

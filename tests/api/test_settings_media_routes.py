@@ -297,6 +297,40 @@ def test_the_rows_on_screen_get_their_prices_first_and_only_for_the_owner(c, api
     assert c.post(url, json=body, headers=api_user).json() == {"models": {}, "reading": False, "missing": 0}
 
 
+def test_catalog_reads_of_an_api_user_never_use_the_owners_key(c, api_user, catalog, monkeypatch):
+    monkeypatch.setenv("FAL_KEY", FAL_KEY)
+    database.set_user_credential_policy("media-user", "fal_api_key", "user_provided")
+    openapi = {"paths": {"/": {"post": {"requestBody": {"content": {"application/json": {
+        "schema": {"type": "object", "properties": {"prompt": {"type": "string"}}}}}}}}}}
+    answers = [{"endpoint_id": "fal-ai/flux/dev", "openapi": openapi}]
+
+    def handler(request):
+        catalog.calls.append(request)
+        return httpx.Response(200, json={"models": answers})
+
+    monkeypatch.setattr(fal_schema, "httpx", SimpleNamespace(AsyncClient=lambda *a, **kw: mock_transport_client(handler)))
+    monkeypatch.setattr(fal_catalog, "catalog_service", catalog.service)
+    monkeypatch.setattr(catalog_api, "schema_service", fal_schema.schema_service)
+    schema = "/api/v1/catalog/schema?endpoint_id=fal-ai/flux/dev"
+
+    def sent(call, url, **kw):
+        catalog.calls.clear()
+        body = call(url, **kw).json()
+        return body, {request.headers.get("Authorization") for request in catalog.calls}
+
+    assert sent(c.post, "/api/v1/catalog/refresh")[1] == {f"Key {FAL_KEY}"}
+    assert sent(c.get, schema)[1] == {f"Key {FAL_KEY}"}
+    c.app.dependency_overrides.clear()  # from here on the request's own key decides
+    body, keys = sent(c.post, "/api/v1/catalog/refresh", headers=api_user)
+    assert body["success"] and body["changes"] == {"new": 0, "changed": 0, "removed": 0} and keys == {None}
+    body, keys = sent(c.get, schema, headers=api_user)
+    assert body["found"] and keys == set(), "already known"
+    for nothing in ([], [{"endpoint_id": "fal-ai/flux/dev"}], [{"endpoint_id": "fal-ai/flux/dev", "openapi": {"error": {"code": "x"}}}]):
+        answers[:] = nothing
+        body, keys = sent(c.get, f"{schema}&refresh=true", headers=api_user)
+        assert body["found"] and keys == {None} and catalog.service.get("fal-ai/flux/dev").unavailable is None
+
+
 def test_catalog_is_open_to_api_users_but_not_anonymous(client, api_user, catalog):
     assert client.get("/api/v1/catalog/categories", headers=api_user).status_code == 200
     assert client.get("/api/v1/catalog/categories").status_code in (401, 403)
