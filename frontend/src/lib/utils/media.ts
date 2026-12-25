@@ -13,6 +13,7 @@
 
 import { apiUrl } from '$lib/api/runtime';
 import { chatFileUrl } from './chat-files';
+import { parseCutObject } from './cut-json';
 import { escapeHtml } from './escape-html';
 
 export type MediaKind = 'image' | 'video' | 'audio';
@@ -362,8 +363,15 @@ export function retryImages(root: HTMLElement) {
 /** A generated output named by a tool result: playable media, or a plain file (3D model, other). */
 export interface ToolResultMediaItem {
 	kind: MediaKind | 'file';
+	/** '' when the run made it but nothing can be opened; the note says so. */
 	src: string;
 	filename?: string;
+	/** What it is, from the reply's own name for it: `Stems 1 audio`. */
+	label?: string;
+	/** Not saved with the chat, and why: `src` is fal's own link, which stops working. */
+	note?: string;
+	/** A further file of the reply, linked and not an output of its own. */
+	extra?: true;
 }
 
 type JsonObject = Record<string, unknown>;
@@ -410,31 +418,55 @@ function mimeKind(mime: unknown): MediaKind | 'file' | null {
 	return type ? 'file' : null;
 }
 
+const FAL_FILE_NOTE = "The other files are at fal.ai's own links, which stop working after a while.";
+
+const FORMAT_WORD = /^(?:glb|gltf|obj|fbx|stl|usdz|ply|png|jpe?g|webp|mp4|wav|mp3|zip|json)$/i;
+
+/** `stems.0.audio` as `Stems 1 audio`, `model_urls.obj` as `Model OBJ`. */
+function keyLabel(key: unknown): string | undefined {
+	const parts = (text(key) ?? '').split(/[^A-Za-z0-9]+/).filter(Boolean);
+	const words = parts.filter((word) => parts.length === 1 || !/^urls?$/i.test(word))
+		.map((word) => (/^\d+$/.test(word) ? String(Number(word) + 1) : FORMAT_WORD.test(word) ? word.toUpperCase() : word)).join(' ');
+	return words ? words[0].toUpperCase() + words.slice(1) : undefined;
+}
+
+/** A file's link text: what it is and its type, else its name. */
+export function mediaFileLabel(item: ToolResultMediaItem): string {
+	const name = item.filename ?? filenameFromMediaUrl(item.src) ?? undefined;
+	if (!item.label) return name ?? 'Download file';
+	const ext = name && extOf(name);
+	if (!ext || item.label.toLowerCase().endsWith(ext)) return item.label;
+	// The file's own type, not the one its key promised.
+	const words = item.label.split(' ');
+	while (words.length > 1 && FORMAT_WORD.test(words[words.length - 1])) words.pop();
+	return `${words.join(' ')} (${ext.toUpperCase()})`;
+}
+
 /**
  * Every generated output a successful tool result names, primary first and
  * de-duplicated. Reads both result shapes (see {@link generatedPayload}):
  * `image_url` / `video_url` / `audio_url`, inline `image_base64` /
  * `audio_base64`, an `images` list (native and old multi-image results), fal
  * `outputs` lists, and file-only results (`file_url`, `model_url`, a 3D
- * `output_url`). Returns [] for errors, non-JSON and non-success outcomes.
+ * `output_url`), then the links to its other `files` and to a reply too long to show. Returns [] for errors, non-JSON and non-success outcomes.
  */
 export function toolResultMedia(content: string | undefined): ToolResultMediaItem[] {
 	if (!content) return [];
-	let data: unknown;
-	try {
-		data = JSON.parse(content);
-	} catch {
-		return [];
-	}
-	const payload = generatedPayload(data);
+	const payload = generatedPayload(parseCutObject(content));
 	if (!payload) return [];
 
 	const items: ToolResultMediaItem[] = [];
-	const seen = new Set<string>();
-	const add = (kind: ToolResultMediaItem['kind'], src: string | undefined, filename?: unknown) => {
-		if (!src || seen.has(src) || !SAFE_SOURCE.test(src)) return;
-		seen.add(src);
-		items.push({ kind, src, filename: text(filename) });
+	const seen = new Map<string, ToolResultMediaItem>();
+	const add = (kind: ToolResultMediaItem['kind'], src: string | undefined, filename?: unknown, about: JsonObject = {}) => {
+		if (!src || !SAFE_SOURCE.test(src)) return;
+		const item: ToolResultMediaItem = seen.get(src) ?? { kind, src };
+		// The primary is named twice: under its kind, and in the list that says what it is.
+		item.filename ??= text(filename);
+		// A 3D model in its usual place has no key, and a saved copy's name is only a number.
+		item.label ??= keyLabel(about.key) ?? (/^model\//i.test(text(about.mime_type) ?? '') ? '3D model' : undefined);
+		item.note ??= text(about.note);
+		if (!seen.has(src)) items.push(item);
+		seen.set(src, item);
 	};
 	const name = payload.filename;
 	const inline = (b64: unknown, fallback: string) => {
@@ -443,9 +475,10 @@ export function toolResultMedia(content: string | undefined): ToolResultMediaIte
 		return body ? `data:${mime && mimeKind(mime) !== 'file' ? mime : fallback};base64,${body}` : undefined;
 	};
 
-	add('video', text(payload.video_url), name);
-	add('audio', text(payload.audio_url), name);
-	add('image', text(payload.image_url), name);
+	const about = { note: payload.note };
+	add('video', text(payload.video_url), name, about);
+	add('audio', text(payload.audio_url), name, about);
+	add('image', text(payload.image_url), name, about);
 	add('image', inline(payload.image_base64, 'image/png'), name);
 	add('audio', inline(payload.audio_base64, 'audio/mpeg'), name);
 
@@ -462,12 +495,28 @@ export function toolResultMedia(content: string | undefined): ToolResultMediaIte
 		for (const output of payload.outputs) {
 			if (!isObject(output)) continue;
 			const src = text(output.url);
-			if (src) add(mimeKind(output.mime_type) ?? classifyMediaUrl(src) ?? hint, src, output.filename);
+			if (src) add(mimeKind(output.mime_type) ?? classifyMediaUrl(src) ?? hint, src, output.filename, output);
+			else if (text(output.note)) items.push({ kind: hint, src: '', label: keyLabel(output.key), note: text(output.note) });
 		}
 	}
-	for (const key of ['file_url', 'model_url', 'output_url'] as const) {
+	for (const key of ['file_url', 'output_url', 'model_url'] as const) {
+		// A 3D result's model_url is fal's own, expiring link to the saved file.
+		if (key === 'model_url' && items.length > 0) continue;
 		const src = text(payload[key]);
-		if (src) add(mimeKind(payload.mime_type) ?? classifyMediaUrl(src) ?? hint, src, name);
+		if (src) add(mimeKind(payload.mime_type) ?? classifyMediaUrl(src) ?? hint, src, name, about);
+	}
+	if (Array.isArray(payload.files)) {
+		for (const file of payload.files) {
+			const src = isObject(file) ? text(file.url) : undefined;
+			if (!isObject(file) || !src || seen.has(src) || !/^https?:/i.test(src)) continue;
+			seen.set(src, { kind: 'file', src });
+			items.push({ kind: 'file', src, label: keyLabel(file.key), note: FAL_FILE_NOTE, extra: true });
+		}
+	}
+	const reply = text(payload.data_url);
+	// The row shows only the start of a long reply (bound_card_result).
+	if (payload.data_truncated === true && reply && SAFE_SOURCE.test(reply)) {
+		items.push({ kind: 'file', src: reply, filename: 'reply.json', label: 'Full reply', extra: true });
 	}
 	return items;
 }
@@ -480,7 +529,8 @@ const KIND_WORDS: Record<ToolResultMediaItem['kind'], [one: string, many: string
 };
 
 /** "Image generated", "4 images generated", "2 outputs generated" (mixed kinds). */
-export function toolResultMediaLabel(items: readonly ToolResultMediaItem[]): string {
+export function toolResultMediaLabel(all: readonly ToolResultMediaItem[]): string {
+	const items = all.filter((item) => !item.extra);
 	if (items.length === 0) return '';
 	const kinds = new Set(items.map((item) => item.kind));
 	if (kinds.size > 1) return `${items.length} outputs generated`;
@@ -494,11 +544,13 @@ const MEDIA_TOKEN = /!?\[[^\]]*\]\([^)\s]+\)/g;
 // A raw base64 image blob accidentally dumped into prose — collapse it instead
 // of rendering ~100k chars of literal text.
 const RAW_BASE64 = /"image_base64"\s*:\s*"[A-Za-z0-9+/=]{100,}"/g;
-const PLACEHOLDER = '<div class="media-placeholder my-4 p-4 bg-muted/30 rounded-lg border border-border text-center text-muted-foreground text-sm">';
+export const PLACEHOLDER_OPEN = '<div class="media-placeholder my-4 p-4 bg-muted/30 rounded-lg border border-border text-center text-muted-foreground text-sm">';
+/** What a raw blob in prose is drawn as. */
+export const PLACEHOLDER = `${PLACEHOLDER_OPEN}Image data omitted</div>`;
 
 /** Never dump a raw base64 image blob as literal text. */
 export function collapseRawBase64(text: string): string {
-	return text.includes('image_base64') ? text.replace(RAW_BASE64, `${PLACEHOLDER}Image data omitted</div>`) : text;
+	return text.includes('image_base64') ? text.replace(RAW_BASE64, PLACEHOLDER) : text;
 }
 
 /**

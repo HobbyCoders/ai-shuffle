@@ -31,6 +31,7 @@ from fluid.context.compaction import (
     CompactionConfig,
     Compactor,
     Promotion,
+    carries_request,
     is_turn_start,
     runs_between,
 )
@@ -833,7 +834,10 @@ def _person_requests(nodes: list[SessionNode], host_turns: frozenset[str]) -> li
 
 
 def _carries_persons_words(node: SessionNode) -> bool:
-    """Whether a tool result brought something the person typed mid-turn."""
+    """Whether the node brought something the person typed mid-turn: on a tool
+    result, or as a message of its own when their "Send now" cut the reply."""
+    if carries_request(node):
+        return not is_turn_start(node)
     return any(isinstance(block, ToolResultBlock) and (
         _ends_with_unrecorded_steer(block)
         or any(steer.origin == "user" and steer.sender is None and not steer.automatic
@@ -844,8 +848,8 @@ def _running_words(
     nodes: list[SessionNode], view: list[SessionNode], at: dict[int, int], request: int,
 ) -> frozenset[str]:
     """The view nodes with the words of the person whose request (stored index
-    ``request``) still runs: the request, and each tool group that brought a
-    message they sent since.
+    ``request``) still runs: the request, and each tool group (or cut reply)
+    that brought a message they sent since.
 
     The groups are read from the view, the order a fold cuts in. Claude Code
     lists a parallel group's calls before its results while the store has them

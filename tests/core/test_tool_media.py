@@ -44,9 +44,9 @@ async def test_native_image_event_roundtrips_adapter_recorder_and_artifact(tmp_p
         'content': [{'type': 'image', 'mimeType': 'image/png', 'data': base64.b64encode(data).decode()}],
     })
     loop = NativeLoop(provider=None, store=MemoryStore(), model='offline-fixture')
-    loop._emit = AsyncMock()
+    loop._emit_result = AsyncMock()
     await loop._finish_tool('ses_media', 'turn_media', name, 'image-call', outcome)
-    event = next(call.args[0] for call in loop._emit.call_args_list if isinstance(call.args[0], ToolResult))
+    event = next(call.args[0] for call in loop._emit_result.call_args_list if isinstance(call.args[0], ToolResult))
     replayed = event_from_dict(json.loads(json.dumps(event_to_dict(event))))
     assert replayed == event
     content = HarnessAdapter()._translate(replayed)[0].content[0]

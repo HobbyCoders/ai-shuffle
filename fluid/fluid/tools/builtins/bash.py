@@ -419,6 +419,14 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
         # file is written only for a finished result.
         await kill_tree(proc, job)
         job = None
+        partial_output = ctx.extra.get("partial_output")
+        if partial_output is not None:
+            # The engine may keep the turn going ("Send now"): leave it what
+            # the command had printed.
+            partial = _render(capture, ctx, timed_out=True)
+            if partial.strip():
+                partial_output.append(fence_shell_output(
+                    partial, "Bash partial output (stopped by the user; may be incomplete)"))
         raise
     except BaseException:
         # Any other abnormal exit (an exception out of the reader) must not

@@ -12,10 +12,10 @@
 		/** Small text before the id (catalog category). */
 		kind?: string;
 		badges?: string[];
+		/** Small text after the id: why the row cannot be picked. */
+		note?: string;
 		/** Right side: price, "Auto-imported", "Default"... */
 		meta?: string;
-		/** Right side as a badge instead of plain text. */
-		metaBadge?: boolean;
 		pressed: boolean;
 		disabled?: boolean;
 		/** Greyed and not pickable (no tool uses the model). */
@@ -29,8 +29,8 @@
 		id,
 		kind,
 		badges = [],
+		note,
 		meta,
-		metaBadge = false,
 		pressed,
 		disabled = false,
 		unusable = false,
@@ -60,10 +60,11 @@
 			<span class="sr-only">fal.ai</span>
 			<span class="st-mono id">{id}</span>
 			{#each badges as badge (badge)}<span class="badge">{badge}</span>{/each}
+			{#if note}<span>{note}</span>{/if}
 		</span>
 	</span>
 	{#if meta}
-		{#if metaBadge}<span class="badge">{meta}</span>{:else}<span class="pr">{meta}</span>{/if}
+		<span class="pr">{meta}</span>
 	{:else}<span></span>{/if}
 </button>
 
@@ -137,7 +138,8 @@
 		font-size: 12.5px;
 		color: var(--st-mfg);
 		font-variant-numeric: tabular-nums;
-		white-space: nowrap;
+		text-align: right;
+		max-width: min(9.5rem, 28vw);
 	}
 	.mopt:disabled,
 	.mopt.unusable {

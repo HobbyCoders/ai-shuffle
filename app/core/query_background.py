@@ -468,6 +468,7 @@ async def _run_background_query_impl(
         await apply_turn_context(state.adapter, options)
         await state.adapter.send_query(prompt if agent_prompt is None else agent_prompt)
 
+        tool_names: dict = {}
         async for message in state.adapter.receive_events():
             if isinstance(message, SystemMessage):
                 if message.subtype == "init" and "session_id" in message.data:
@@ -505,6 +506,7 @@ async def _run_background_query_impl(
                             })
 
                     elif isinstance(block, ToolUseBlock):
+                        tool_names[getattr(block, 'id', None)] = block.name
                         if recorder:
                             await recorder.on_event({
                                 "type": "tool_use",
@@ -514,7 +516,8 @@ async def _run_background_query_impl(
                             })
 
                     elif isinstance(block, ToolResultBlock):
-                        output = truncate_large_payload(block.content)
+                        output = truncate_large_payload(
+                            block.content, tool_name=tool_names.get(getattr(block, 'tool_use_id', None)))
 
                         if recorder:
                             await recorder.on_event({
@@ -553,7 +556,8 @@ async def _run_background_query_impl(
                 # UserMessage contains tool results from Claude's tool executions
                 for block in message.content:
                     if isinstance(block, ToolResultBlock):
-                        output = truncate_large_payload(block.content) if block.content else ""
+                        output = truncate_large_payload(
+                            block.content, tool_name=tool_names.get(block.tool_use_id)) if block.content else ""
                         logger.debug(f"[Background] UserMessage ToolResultBlock - tool_use_id: {block.tool_use_id}, content length: {len(str(block.content) if block.content else '')}")
 
                         if recorder:

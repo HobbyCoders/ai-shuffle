@@ -35,6 +35,7 @@ from typing import Any
 from dataclasses import dataclass, replace
 
 from fluid.codemode.kernel import HostReply, current_host_call_salvage
+from fluid.context.steering import STEER_SKIP_TEXT
 from fluid.hooks.bus import (
     HOOK_STOP_SKIP,
     POST_TOOL_USE,
@@ -176,6 +177,7 @@ class HostBridge:
         result_budget: int | None = None,
         on_stop: OnStop | None = None,
         hook_payload: Callable[..., dict[str, Any]] | None = None,
+        user_waiting: Callable[[], bool] | None = None,
     ) -> None:
         self._registry = registry
         # The engine's own tool-hook payload builder (session id, transcript
@@ -202,6 +204,10 @@ class HostBridge:
         # calls refused since.
         self._stopped_by: str | None = None
         self._skipped = 0
+        # True while the user's own mid-turn message waits to be read: like the
+        # rest of a tool batch, no further call of this cell starts then.
+        self._user_waiting = user_waiting
+        self._steer_skipped = 0
 
     def _stop(self, event: str, reason: str) -> None:
         if self._stopped_by is None:
@@ -216,7 +222,13 @@ class HostBridge:
         learn from the result itself that calls after the stop never ran.
         """
         if self._stopped_by is None:
-            return None
+            if not self._steer_skipped:
+                return None
+            return (
+                f"[host: the user sent a message during this cell; {self._steer_skipped} "
+                "later tool call(s) in it did not run. Read the message first, then "
+                "run what is still wanted.]"
+            )
         return (
             f"[host: a {self._stopped_by} hook stopped the turn during this "
             f"cell; {self._skipped} later tool call(s) in it did not run and "
@@ -240,6 +252,9 @@ class HostBridge:
         if self._stopped_by is not None:
             self._skipped += 1
             return HostReply(denied=True, message=HOOK_STOP_SKIP)
+        if self._user_waiting is not None and self._user_waiting():
+            self._steer_skipped += 1
+            return HostReply(denied=True, message=STEER_SKIP_TEXT)
 
         # Session tool surface (ruling T9), ahead of the registry lookup so the
         # answer does not depend on whether the filtered name happens to exist.

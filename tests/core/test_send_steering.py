@@ -415,7 +415,8 @@ def _messages(mock_db, session_id):
     return [(r["role"], r["content"]) for r in rows]
 
 
-async def test_receipt_records_the_message_and_absorbs_the_row(mock_db):
+@pytest.mark.parametrize("cut", [{}, {"ends_reply": True}], ids=["read mid-turn", "sent now"])
+async def test_receipt_records_the_message_and_absorbs_the_row(mock_db, cut):
     """The user message lands at the stream position the model read it, the
     queue row retires, and the pending bubble is cleared."""
     _seed_session("s5")
@@ -426,7 +427,7 @@ async def test_receipt_records_the_message_and_absorbs_the_row(mock_db):
     )
     events = [
         {"type": "tool_use", "name": "Bash"},
-        {"type": "steer_delivered", "steers": [
+        {"type": "steer_delivered", **cut, "steers": [
             {"id": queued["id"], "text": "also check the logs"},
         ]},
         {"type": "done", "metadata": {}},
@@ -440,7 +441,7 @@ async def test_receipt_records_the_message_and_absorbs_the_row(mock_db):
     # so the frontend collapses its pending bubble onto this message.
     env["recorder"].record_steered_user_message.assert_awaited_once_with(
         "also check the logs", profile_id="coder", command_id="req-7",
-        upload_paths=None, owner_receipt=owner_message_receipt(queued),
+        upload_paths=None, owner_receipt=owner_message_receipt(queued), **cut,
     )
     # ...and in the legacy store, exactly once.
     assert _messages(mock_db, "s5") == [("user", "also check the logs")]

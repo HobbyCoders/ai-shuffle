@@ -3,6 +3,7 @@ import asyncio
 
 import httpx
 
+from app.core.generation_budget import ensure_wanted
 from app.core.native_generation_settings import validate
 from app.core.provider.fluid_credentials import ProviderCredentialError, _is_grok_subscription
 from app.db import database
@@ -54,6 +55,8 @@ class SubscriptionRequests:
             self.token = await resolve_credential(self.provider_id)
         for attempt in range(2):
             headers = {"Authorization": "Bearer " + self.token, "X-XAI-Token-Auth": "xai-grok-cli"}
+            if method == "POST":  # the submission; its polls collect what is paid for
+                ensure_wanted()
             response = await client.request(method, url, headers=headers, **kwargs)
             if response.status_code != 401 or self.refresh_attempted:
                 return response

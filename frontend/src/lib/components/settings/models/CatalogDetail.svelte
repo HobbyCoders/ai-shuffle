@@ -55,6 +55,20 @@
 		void tools.catalogVersion;
 		return catalogStore.error;
 	});
+	/** What is still to come on the fal.ai tab, '' when every price is in. */
+	const falWaiting = $derived.by(() => {
+		void tools.catalogVersion;
+		const { reading, missing } = catalogStore.pricing;
+		return tab !== 'fal' || !missing ? '' : reading ? 'Reading prices' : 'Some prices missing';
+	});
+	/** What the last Refresh found, in a sentence. */
+	const falChanges = $derived.by(() => {
+		void tools.catalogVersion;
+		const c = catalogStore.changes;
+		if (!c) return '';
+		const parts = [c.new && `${c.new} new`, c.changed && `${c.changed} changed`, c.removed && `${c.removed} removed`].filter(Boolean);
+		return parts.length ? `Refreshed: ${parts.join(', ')}.` : 'Refreshed: no new or changed models.';
+	});
 	const remembered = $derived(Object.keys(generationChoices.remembered).length);
 	const pinned = $derived(ALL_TOOLS.filter((t) => !GENERATION_TOOL_KIND[t.id] && tools.modelId(t)).length);
 
@@ -81,6 +95,7 @@
 	);
 
 	const busy = $derived(tab === 'fal' ? falLoading : accounts.loading);
+	const falOff = $derived(tab === 'fal' && tools.falEnabled === false);
 	const failed = $derived(tab === 'fal' ? !!falError : !!accounts.error);
 
 	function refresh() {
@@ -96,7 +111,7 @@
 {/snippet}
 
 {#snippet banner()}
-	{#if tab === 'fal' && tools.falEnabled === false}
+	{#if falOff}
 		<InlineBanner tone="warn">
 			fal.ai is off, so these models cannot run.
 			{#snippet actions()}
@@ -105,14 +120,16 @@
 				</button>
 			{/snippet}
 		</InlineBanner>
+	{:else if tab === 'fal' && falChanges}
+		<InlineBanner tone="info">{falChanges}</InlineBanner>
 	{/if}
 {/snippet}
 
 <DetailPane
 	name="Generation catalog"
 	icon={CATALOG_ICON}
-	status={busy ? 'busy' : failed ? 'err' : 'ok'}
-	statusText={busy ? 'Refreshing' : failed ? 'Could not load' : 'Synced'}
+	status={busy ? 'busy' : failed ? 'err' : falOff ? 'warn' : falWaiting ? 'busy' : 'ok'}
+	statusText={busy ? 'Refreshing' : failed ? 'Could not load' : falOff ? 'fal.ai is off' : falWaiting || 'Synced'}
 	badge="Catalog"
 	subtitle={tab === 'fal' ? 'Pick to remember or pin a model' : 'Every account, on every worker'}
 	tabs={TABS}

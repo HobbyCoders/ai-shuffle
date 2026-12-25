@@ -9,18 +9,33 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 from dataclasses import replace
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
+from urllib.request import url2pathname
 
+from app.core.generation_budget import ensure_wanted
 from app.core.generation_confirmations import Confirmations
 from app.core.generation_resolver import Candidate, DO_NOT_RETRY, INCLUDED_PRICE, RunContext, UNKNOWN_PRICE, price_total
 from app.db.async_database import run_sync
 
+logger = logging.getLogger(__name__)
+
+# Larger files stay where they were saved, and longer reply data is cut: not copied into the chat.
+ARTIFACT_BYTES = 100 * 1024 * 1024
+FAL_LINK_NOTE = "This is fal.ai's own link, which stops working after a while: download the file soon."
+NO_LINK_NOTE = "fal.ai gave no link to it; the run is in the request history at fal.ai."
+FAL_UNAVAILABLE = "fal.ai is turned off or has no key on this worker."
+DATA_CHARS = 60_000
+
 # Only these kinds have per-account stored Native generation settings.
 NATIVE_GROUPS = ("image", "video")
+# The longest a subscription or API-key provider may take over one item.
+NATIVE_SECONDS = 600.0
 
 
 async def stored_native_group(account, kind):
@@ -38,9 +53,61 @@ async def stored_native_group(account, kind):
     return getattr(settings, kind, None) if kind in NATIVE_GROUPS else None
 
 
+def _chat_media(value, key="", files=None):
+    """Chat options with each local file checked against chat uploads and made
+    absolute: the Node worker runs elsewhere, and must read the file checked here.
+    ``files``: the model's inputs that take one (``ModelSchema.files``)."""
+    if isinstance(value, dict):
+        return {name: _chat_media(item, name, None if key else files) for name, item in value.items()}
+    if isinstance(value, list):
+        return [_chat_media(item, key, files) for item in value]
+    from app.services.fal_schema import names_local_file
+    if not isinstance(value, str) or not names_local_file(key, value, None if files is None else key in files):
+        return value
+    from app.core.config import settings
+    from app.core.session_modes import chat_mode_read_permitted
+    # A file: URL decodes to another path than the one the fence would see.
+    if value.lower().startswith("file:") or not chat_mode_read_permitted("Read", {"file_path": value}):
+        raise ValueError("Chat generation may read local media only from chat uploads.")
+    return str((settings.effective_workspace_dir / value.strip()).resolve())
+
+
+_BASE64 = re.compile(r"[A-Za-z0-9+/\s]{200,}={0,2}\s*")
+
+
+def _missing_files(value, folder, key="", files=None):
+    """``(field, value)`` of each local file of a request that cannot be read:
+    the check sendLocalFiles in tools/providers/fal-generic.ts makes when the
+    run starts, made here before anything is priced or approved."""
+    if isinstance(value, dict):
+        return [m for name, item in value.items() for m in _missing_files(item, folder, name, None if key else files)]
+    if isinstance(value, list):
+        return [m for item in value for m in _missing_files(item, folder, key, files)]
+    from app.services.fal_schema import names_local_file
+    if not isinstance(value, str) or not names_local_file(key, value, None if files is None else key in files):
+        return []
+    try:
+        path = value
+        if value.lower().startswith("file:"):
+            url = urlsplit(value)
+            if url.netloc not in ("", "localhost"):
+                raise ValueError("a file on another host")
+            path = url2pathname(url.path)
+        if not (path := Path(folder or "", path)).is_absolute():
+            return []  # a price asked outside a chat: the folder is not known yet
+        if not path.is_file():
+            raise FileNotFoundError(path)
+        with path.open("rb"):
+            return []
+    except (OSError, ValueError):
+        # Some fields also take raw base64, which is not a path.
+        return [] if _BASE64.fullmatch(value) else [(key, value)]
+
+
 class Sources:
-    def __init__(self, worker, context: RunContext, *, local_only=False, serve_peer=False):
+    def __init__(self, worker, context: RunContext, *, local_only=False, serve_peer=False, peer_job=None):
         self.node = worker
+        self.peer_job = peer_job  # generation_jobs.run options, when serving a peer
         self.context = context
         self.local_only = local_only
         # True while executing for another worker: its paths are not ours to share.
@@ -95,6 +162,23 @@ class Sources:
             return await run_sync(fal_credential.api_key)
         return None
 
+    async def submission_key(self, candidate):
+        """The key that submits a fal run priced by ``prepare``: the current
+        one, and only while it is the one that priced it. Raises when the key
+        was changed or fal turned off since. None: this worker's key does not
+        pay for ``candidate``."""
+        if candidate.source != "fal" or candidate.worker != self.local_worker():
+            return None
+        from app.services.fal_pricing import FalRates
+
+        key = await self.fal_key()
+        if not key:
+            raise ValueError(f"{FAL_UNAVAILABLE} Nothing was submitted.")
+        if FalRates._scope(key) != candidate.priced_by:
+            raise ValueError("The fal.ai key was changed after this run was priced, so another account would pay for it. "
+                             "Nothing was submitted. Make the call again to get its price on the account in use now.")
+        return key
+
     async def catalog(self, kind, *, source=None, model=None, query=None, limit=15, prompt=None, worker=None,
                       operation=None, listing_prices=True, fal=True):
         """``operation`` (``generation_operations``) picks the fal models that
@@ -139,47 +223,56 @@ class Sources:
         from app.services.fal_catalog import catalog_service
 
         op = generation_operations.resolve(kind, operation)
-        if catalog_service.is_stale:
-            await catalog_service.refresh(await self.fal_key())
+        await catalog_service.ensure()
         return [m for m in catalog_service.search(output_type=kind, q=query)
-                if generation_operations.fits(op, m.category, m.endpoint_id)]
+                if not m.unavailable and generation_operations.fits(op, m.category, m.endpoint_id)]
 
     async def fal_page(self, kind, *, operation=None, query=None, offset=0, limit=20):
-        """One page of fal models for the picker, fast: one batched rate read
-        for the page and only already cached schemas. A row without a cached
-        schema carries fal's raw rate; the card quotes the picked model.
+        """One page of fal models for the picker, from the catalog file, with
+        the reason beside each one the operation's tool cannot run. No read
+        delays it, and missing or day-old prices are read behind it. A key
+        the file's prices were not read with gets one batched rate read.
+        A row without a price carries fal's raw rate; the card quotes the
+        picked model.
 
         Returns ``(candidates, total, details)``; details hold display names.
         None means this worker does not serve fal for ``kind`` (an empty page
         is ``([], 0, {})``).
         """
+        from app.core import generation_operations
         from app.services import fal_pricing
+        from app.services.fal_catalog import catalog_service
         from app.services.fal_schema import schema_service
 
+        op = generation_operations.resolve(kind, operation)
         worker = self.local_worker()
         if not await self.fal_serves(kind):
             return None
         models = await self.fal_models(kind, operation=operation, query=query)
         page = models[offset:offset + limit]
         ids, key = [m.endpoint_id for m in page], await self.fal_key()
-        try:
-            rows = await fal_pricing.rates.rows(ids, key)
-        except fal_pricing.PricingRequestFailed:
-            rows = fal_pricing.rates.cached(ids, key)  # keep what is known
+        if stored := catalog_service.knows(key):
+            rows = {m.endpoint_id: m.rate for m in page}
+            catalog_service.price_soon(ids, key)
+        else:
+            try:
+                rows = await fal_pricing.rates.rows(ids, key)
+            except fal_pricing.PricingRequestFailed:
+                rows = fal_pricing.rates.cached(ids, key)  # keep what is known
         entries, details = [], {}
         for m in page:
             schema = schema_service.peek(m.endpoint_id)
-            options = {f.name: f.default for f in schema.fields if not f.is_primary_text and f.default is not None} if schema else {}
-            if m.endpoint_id not in rows:
+            options = schema.defaults() if schema else {}
+            if stored:
+                price = m.price_view() or fal_pricing.unknown("not_quoted", row=m.rate)
+            elif m.endpoint_id not in rows:
                 price = fal_pricing.unknown("pricing_request_failed")
-            elif schema is None:
-                price = fal_pricing.price_from_row(rows.get(m.endpoint_id), None, {}, None)
-                if price.get("reason") == "schema_unavailable":
-                    price = fal_pricing.unknown("not_quoted", row=rows.get(m.endpoint_id))
             else:
-                price = fal_pricing.price_from_row(rows.get(m.endpoint_id), schema, options, None)
+                price = self._rate_price(m.endpoint_id, rows[m.endpoint_id], schema, options)
+            problem = generation_operations.input_problem(op, schema, on_card=True) if schema else None
             entries.append(Candidate("fal", "fal-ai", worker, m.endpoint_id, kind, False, options=options,
-                                     price=price, schema=schema.to_dict() if schema else None))
+                                     price=price, schema=schema.to_dict() if schema else None,
+                                     available=problem is None, reason=problem))
             details[m.endpoint_id] = {"name": m.display_name, "category": m.category,
                                       "description": (m.description or "")[:240]}
         return entries, len(models), details
@@ -194,36 +287,57 @@ class Sources:
 
         entries = []
         worker = self.local_worker()
-        op = generation_operations.resolve(kind, operation)
+        # "text" (runFalModel only) names its model; no account or card has it.
+        op = None if kind == "text" else generation_operations.resolve(kind, operation)
         if fal and source in (None, "fal", "fal.ai", "fal-ai") and await self.fal_key():
+            key = await self.fal_key()
             if model:
-                # An exactly named model (runFalModel, a picked card row) keeps any category.
-                if catalog_service.is_stale:
-                    await catalog_service.refresh(await self.fal_key())
-                models = [m for m in catalog_service.search(output_type=kind) if m.endpoint_id == model]
+                # An exactly named model (runFalModel, a picked card row) keeps
+                # any category; one the listing lacks is looked up at fal.
+                found = await catalog_service.find(model, key)
+                models = [found] if found and found.output_type in (kind, None) else []
             else:
-                models = await self.fal_models(kind, operation=op.id, query=query)
-            models = models[:max(1, min(limit, 50))]
+                models = await self.fal_models(kind, operation=op.id, query=query) if op else []
+            limit = max(1, min(limit, 50))
+            models = models[:limit] if model or query else await self._suggestions(op, models, limit, key)
             from app.services import fal_pricing
             rows = None
-            if listing_prices:
+            stored = listing_prices and catalog_service.knows(key)
+            if stored:
+                catalog_service.price_soon([m.endpoint_id for m in models], key)
+                await catalog_service.price_now(models, key)
+            unpriced = [] if stored else [m.endpoint_id for m in models]
+            if listing_prices and unpriced:
                 try:
                     # One pricing request for the page; fal rate-limits per-model reads.
-                    rows = await fal_pricing.rates.rows([m.endpoint_id for m in models], await self.fal_key())
+                    rows = await fal_pricing.rates.rows(unpriced, key)
                 except fal_pricing.PricingRequestFailed:
                     rows = None
+            to_quote = []
             for m in models:
-                schema = await schema_service.get_schema(m.endpoint_id, await self.fal_key())
-                options = {f.name: f.default for f in schema.fields if not f.is_primary_text and f.default is not None} if schema else {}
-                if listing_prices:
+                schema = await schema_service.get_schema(m.endpoint_id, key)
+                options = schema.defaults() if schema else {}
+                # As it is now: a refresh or another key may have replaced it.
+                m = catalog_service.get(m.endpoint_id) or m
+                if schema and stored and catalog_service.knows(key):
+                    # Never the bare base rate: it is too low for many models.
+                    price = m.price_view() or fal_pricing.unknown("pricing_request_failed", row=m.rate)
+                    if prompt and price.get("reason") == "needs_prompt" and catalog_service.supports_estimate(m.endpoint_id) is False:
+                        price = fal_pricing.price_from_row(m.rate, schema, options, prompt)
+                elif listing_prices:
                     price = await self.fal_price(m.endpoint_id, options, prompt=prompt, rows=rows)
                 else:
                     # Not quoted here: prepare prices it from fal's current rate.
                     price = dict(UNKNOWN_PRICE) if schema else fal_pricing.unknown("schema_unavailable")
                 entries.append(Candidate("fal", "fal-ai", worker, m.endpoint_id, kind, False,
                                          options=options, price=price, schema=schema.to_dict() if schema else None,
-                                         available=schema is not None, reason=None if schema else "Model schema is unavailable."))
-        if not self.context.owner or not op.native:
+                                         available=schema is not None,
+                                         reason=None if schema else m.unavailable or "Model schema is unavailable."))
+                if prompt and listing_prices and price.get("reason") in ("needs_prompt", "not_quoted"):
+                    to_quote.append(entries[-1])
+            # A card shows these rows as quoted, so price them as they would run.
+            await asyncio.gather(*(self._quote_row(entry, prompt) for entry in to_quote))
+        if not self.context.owner or op is None or not op.native:
             # Subscription accounts generate from a prompt only.
             return entries
         rows = await run_sync(model_providers.list_usable_model_providers)
@@ -270,22 +384,93 @@ class Sources:
                                          available=False, reason=capability.get("reason") or "No verified media schema is available for this account."))
         return entries
 
-    async def fal_price(self, model, options, *, prompt=None, rows=None, fresh=False):
-        """Read declared provider rates and resolve quantities with its schema.
+    async def _suggestions(self, op, models, limit, key):
+        """The first ``limit`` models, in fal's order, that ``op``'s tool can run as they are."""
+        from app.core.generation_resolver import runs_as_offered
+        from app.services.fal_catalog import catalog_service
+        from app.services.fal_schema import schema_service
 
-        ``rows`` is an already fetched ``{endpoint: row}`` batch (a catalog
-        page); otherwise this endpoint's row is read through the shared cache,
-        or from fal itself when ``fresh`` (admission: a failed read is unknown).
+        found, worker = [], self.local_worker()
+        for m in models:
+            schema = await schema_service.get_schema(m.endpoint_id, key)
+            price = (m.price_view() if catalog_service.knows(key) else None) or {}
+            # A schema that cannot be read now is shown as such, not searched past.
+            if schema is None or runs_as_offered(Candidate("fal", "fal-ai", worker, m.endpoint_id, op.kind, False, options=schema.defaults(),
+                                                           price=price, schema=schema.to_dict()), op.id):
+                found.append(m)
+            if len(found) == limit:
+                break
+        return found
+
+    async def _quote_row(self, entry, prompt):
+        from app.services import fal_pricing
+
+        try:
+            entry.price = await self.fal_price(entry.model, entry.options, prompt=prompt, fresh=True)
+        except ValueError as exc:  # fal wants an option the defaults lack
+            entry.price = fal_pricing.unknown("invalid_options", str(exc))
+
+    @staticmethod
+    def _rate_price(model, row, schema, options, prompt=None):
+        """A listing price from a key's own rate: only where fal says it cannot
+        estimate the model. Any other's base rate can be far too low, so it is
+        shown as a rate until the model is quoted."""
+        from app.services import fal_pricing
+        from app.services.fal_catalog import catalog_service
+        if row is not None and (schema is None or catalog_service.supports_estimate(model) is not False):
+            return fal_pricing.unknown("not_quoted", row=row)
+        return fal_pricing.price_from_row(row, schema, options, prompt)
+
+    async def fal_price(self, model, options, *, prompt=None, rows=None, fresh=False, key=None):
+        """The price of ``options``. ``fresh`` (admission) asks fal to price
+        this exact request (``fal_pricing.quote``); a listing price comes from
+        ``rows``, an already fetched ``{endpoint: row}`` batch, or the shared
+        rate cache. ``key``: the one the run is submitted with, when it is known.
         """
         from app.services import fal_pricing
         from app.services.fal_schema import schema_service
+        key = key or await self.fal_key()
         try:
-            if fresh or rows is None or model not in rows:
-                rows = await fal_pricing.rates.rows([model], await self.fal_key(), fresh=fresh)
-            schema = await schema_service.get_schema(model, await self.fal_key())
-            return fal_pricing.price_from_row(rows.get(model), schema, options, prompt)
+            schema = await schema_service.get_schema(model, key)
+            if fresh:
+                return await self._fresh_price(model, schema, options, prompt, key)
+            if rows is None or model not in rows:
+                rows = await fal_pricing.rates.rows([model], key)
+            if schema is None:
+                return fal_pricing.unknown("schema_unavailable", row=rows.get(model))
+            return self._rate_price(model, rows.get(model), schema, options, prompt)
         except fal_pricing.PricingRequestFailed as exc:
             return fal_pricing.unknown("pricing_request_failed", str(exc))
+
+    @staticmethod
+    async def _fresh_price(model, schema, options, prompt, key):
+        from app.services import fal_pricing
+        from app.services.fal_catalog import catalog_service
+
+        if schema is None:
+            return fal_pricing.unknown("schema_unavailable")
+
+        async def read_row():
+            return (await fal_pricing.rates.rows([model], key, fresh=True)).get(model)
+
+        known = catalog_service.get(model)
+        price = await fal_pricing.quote(
+            schema, options, prompt, key, read_row, support=partial(catalog_service.supports_estimate, model),
+            learn=partial(catalog_service.learn, model, known.updated_at if known else None))
+        if price["status"] == "unknown" and price.get("rate"):
+            # What a run usually costs, for the owner deciding on one unpriced run.
+            if usual := await catalog_service.typical(model, key):
+                price["typical"] = usual
+        return price
+
+    @staticmethod
+    def _priced(candidate, price, key):
+        """``candidate`` at ``price``, bound to the account that gave it (``submission_key``)."""
+        from app.services.fal_pricing import FalRates
+
+        priced = replace(candidate, price=price)
+        priced.priced_by = FalRates._scope(key)
+        return priced
 
     async def prepare(self, candidate, options, prompt):
         if candidate.worker != self.local_worker():
@@ -293,22 +478,28 @@ class Sources:
             return await prepare(candidate, options, prompt, self.context)
         if candidate.source == "fal":
             from app.services.fal_schema import schema_service
-            schema = await schema_service.get_schema(candidate.model, await self.fal_key())
+            if not (key := await self.fal_key()):
+                raise ValueError(f"{FAL_UNAVAILABLE} Nothing was submitted.")
+            schema = await schema_service.get_schema(candidate.model, key)
             if schema is None:
                 raise ValueError("The model's declared options are unavailable.")
             values = schema.validate_options(options, prompt)
+            files = schema.files()
             if self.context.chat_mode:
-                from app.core.session_modes import chat_mode_read_permitted
-                for key, value in values.items():
-                    if (isinstance(value, str) and any(hint in key for hint in ("image", "file", "audio", "video"))
-                            and value and not value.startswith(("https://", "http://", "data:"))
-                            and not chat_mode_read_permitted("Read", {"file_path": value})):
-                        raise ValueError("Chat generation may read local media only from chat uploads.")
-            values.pop(schema.primary_text_field)
-            # Prepared prices admit runs (cap, confirmation, the peer's
-            # price-equality check), so they come from fal's current rate.
-            return replace(candidate, options=values,
-                           price=await self.fal_price(candidate.model, values, prompt=prompt, fresh=True))
+                values = _chat_media(values, files=files)
+            asked = replace(candidate, price=dict(UNKNOWN_PRICE),
+                            options={k: v for k, v in values.items() if k != schema.primary_text_field})
+            try:
+                if missing := await run_sync(_missing_files, values, getattr(self.node, "cwd", None), files=files):
+                    # A chat gets the field only: the value is this worker's own path by now.
+                    named = "; ".join(field if self.context.chat_mode else f"{field}: {value[:300]}" for field, value in missing)
+                    raise ValueError(f"Local file not found ({named}). Nothing was submitted.")
+                # Prepared prices admit runs (cap, confirmation, the peer's
+                # price-equality check), so they come from fal's current rate.
+                return self._priced(asked, await self.fal_price(candidate.model, asked.options, prompt=prompt, fresh=True, key=key), key)
+            except ValueError as exc:
+                exc.candidate = asked  # what was asked: this request may have been paid for already (Resolver._cut_off)
+                raise
         from app.core import native_generation_settings as native
         if "model" in options:
             raise ValueError("Pass the model separately, not in options.")
@@ -357,51 +548,111 @@ class Sources:
     async def execute(self, candidate, prompt, context):
         try:
             if candidate.worker != self.local_worker():
-                from app.network.generation import execute
-                return await execute(candidate, prompt, context)
-            return await self.execute_local(candidate, prompt, context)
+                from app.network import generation
+                if candidate.source == "fal":
+                    from app.core import generation_jobs
+                    if await generation.keeps_jobs(candidate.worker):
+                        return await generation_jobs.run_remote(candidate, prompt, context)
+                    return generation_jobs.portable_answer(await generation.execute(candidate, prompt, context))
+                return await generation.execute(candidate, prompt, context)
+            if candidate.source == "fal":  # its own bounds: generation_jobs
+                return await self.execute_local(candidate, prompt, context)
+            return await asyncio.wait_for(self.execute_local(candidate, prompt, context), NATIVE_SECONDS)
         except asyncio.CancelledError:
             raise
         except Exception:
-            return {"success": False, "error": "Generation did not confirm an outcome. The budget remains reserved; no fallback or automatic retry was made. " + DO_NOT_RETRY}
+            return {"success": False, "error": "Generation did not confirm an outcome. The provider may still finish and bill it. "
+                    "The budget remains reserved; no fallback or automatic retry was made. " + DO_NOT_RETRY}
 
     @staticmethod
     def _artifact_result(output, kind, session_id, with_paths=False):
+        """A paid run's result with its files as session artifacts. A file
+        that cannot be one is served from where it is saved (where paths may be
+        shown) or by fal's own link, and a reply without files is the result
+        itself: a run that was paid for is never reported as failed here."""
         from app.core.artifact_store import store_bytes
+        from app.core.query_streaming import MAX_DISPLAY_OUTPUT_SIZE
 
-        files = output.get("outputs") or [output]
+        def stored(data, mime, filename):
+            """The hash of the stored copy; None when it cannot be stored."""
+            try:
+                return store_bytes(data() if callable(data) else data, mime=mime, filename=filename,
+                                   created_by_session=session_id)["hash"]
+            except Exception:  # noqa: BLE001 - disk or database: the paid result is still returned
+                logger.warning("Could not keep a generated file with its chat", exc_info=True)
+                return None
+
+        key = {"image": "image_url", "video": "video_url", "audio": "audio_url"}.get(kind, "output_url")
+        extra = {name: output[name] for name in ("files", "model_used", "model_url", "model_urls", "thumbnail_url") if output.get(name)}
+        if output.get("data") is not None:
+            # Postgres stores no NUL, and the result is a stored row.
+            text = re.sub(r"(?<!\\)((?:\\\\)*)\\u0000", r"\1", json.dumps(output["data"], ensure_ascii=False))
+            extra |= {"data": json.loads(text)} if len(text) <= DATA_CHARS else {"data": text[:DATA_CHARS], "data_truncated": True}
+            # The chat may show only the start of it (bound_card_result). Files are kept
+            # by content for the chat that made them first, so the copy names its chat.
+            whole = json.dumps({"chat": session_id, "reply": json.loads(text)}, ensure_ascii=False).encode()
+            if len(text) > MAX_DISPLAY_OUTPUT_SIZE and (whole := stored(whole, "application/json", "reply.json")):
+                extra["data_url"] = f"/api/v1/artifacts/{whole}?" + urlencode({"session_id": session_id})
+        if not any(output.get(name) for name in ("outputs", "file_path", "provider_url")):
+            return {"success": True, **extra}
         urls = []
-        for item in files:
-            path = Path(item["file_path"])
-            if not path.is_file() or path.stat().st_size > 100 * 1024 * 1024:
-                raise ValueError("Generated media is unavailable or exceeds the artifact limit.")
-            artifact = store_bytes(path.read_bytes(), mime=item.get("mime_type"), filename=path.name, created_by_session=session_id)
-            suffix = "/video.mp4" if item.get("mime_type") == "video/mp4" else ""
-            urls.append({"url": f"/api/v1/artifacts/{artifact['hash']}{suffix}?" + urlencode({"session_id": session_id}),
-                         # Workspace paths let editImage/imageToVideo chain, as before.
-                         **({"file_path": str(path)} if with_paths else {})})
-        key = {"image": "image_url", "video": "video_url", "audio": "audio_url", "3d": "output_url"}[kind]
-        result = {"success": True, key: urls[0]["url"], "output_url": urls[0]["url"], "outputs": urls}
-        if with_paths:
-            result["file_path"] = urls[0]["file_path"]
+        for item in output.get("outputs") or [output]:
+            # ``url`` is this worker's own by-path route where the file was saved.
+            shown = {name: item[name] for name in ("key", "note", "mime_type", "filename") if item.get(name)}
+            path, url = Path(item["file_path"]) if item.get("file_path") else None, None
+            if path is not None:
+                try:
+                    size = path.stat().st_size if path.is_file() else None
+                except OSError:
+                    size = None
+                if size is None:
+                    shown["note"] = "The saved copy is missing."
+                elif size > ARTIFACT_BYTES:
+                    shown["note"] = "Too large to keep with this chat."
+                elif digest := stored(path.read_bytes, item.get("mime_type"), path.name):
+                    suffix = "/video.mp4" if item.get("mime_type") == "video/mp4" else ""
+                    url = f"/api/v1/artifacts/{digest}{suffix}?" + urlencode({"session_id": session_id})
+                else:
+                    shown["note"] = "It could not be kept with this chat."
+                if with_paths and size is not None:
+                    # Workspace paths let editImage/imageToVideo chain, as before.
+                    shown["file_path"] = str(path)
+                    url = url or item.get("url") or output.get(key) or output.get("output_url")
+            if url is None:
+                url = item.get("provider_url")
+                if path is not None or not url:  # else the executor's note says it
+                    shown["note"] = f"{shown.get('note', '')} {FAL_LINK_NOTE if url else NO_LINK_NOTE}".strip()
+            urls.append({"url": url, **shown})
+        # The first file's name, path and note stand beside its link too.
+        first = {name: value for name, value in urls[0].items() if name not in ("url", "key")}
+        result = {"success": True, key: urls[0]["url"], "output_url": urls[0]["url"], **first, "outputs": urls, **extra}
         return result
+
+    async def run_fal(self, tool, args, candidate, prompt, context, *, raw=False):
+        """Every fal job starts here: submitted, stored and collected by
+        ``generation_jobs``. ``peer_job`` says how the worker it is for asked."""
+        from app.core import generation_jobs
+
+        if (self.serve_peer or context.chat_mode) and not context.session_id:
+            # Only a session artifact may leave here; raw Node output holds
+            # this worker's paths. Refused before anything is submitted.
+            return {"success": False, "error": "A saved session is required for this generation; nothing was submitted."}
+        try:
+            key = await self.submission_key(candidate)
+        except ValueError as exc:
+            return {"success": False, "error": str(exc)}
+        job = {"wait": generation_jobs.WAIT_SECONDS if context.wait_for_result else 0, **(self.peer_job or {})}
+        return await generation_jobs.run(self.node, tool, args, credential=key, candidate=candidate, prompt=prompt, context=context, raw=raw, **job)
 
     async def execute_local(self, candidate, prompt, context):
         if candidate.source == "fal":
             from app.services.fal_schema import schema_service
             schema = await schema_service.get_schema(candidate.model, await self.fal_key())
             values = schema.validate_options(candidate.options, prompt)
-            if not await self.fal_key():
-                return {"success": False, "error": "fal.ai is disabled or its account is unavailable."}
-            if (self.serve_peer or context.chat_mode) and not context.session_id:
-                # Only a session artifact may leave here; raw Node output holds
-                # this worker's paths. Refused before anything is submitted.
-                return {"success": False, "error": "A saved session is required for this generation; nothing was submitted."}
-            output = await self.node.call("runFalModel", {"endpoint_id": candidate.model, "input": values, "output_type": candidate.kind})
-            if output.get("success") and context.session_id:
-                return await run_sync(self._artifact_result, output, candidate.kind, context.session_id,
-                                      not context.chat_mode and not self.serve_peer)
-            return output
+            files = schema.files()
+            request = {"endpoint_id": candidate.model, "input": values, "output_type": candidate.kind,
+                       **({} if files is None else {"file_inputs": sorted(files)})}
+            return await self.run_fal("runFalModel", request, candidate, prompt, context)
         # Save session-owned artifacts for native routes, including requests
         # executed on an account-holding peer. Never return a peer-local path.
         if not context.owner or not context.session_id:
@@ -456,6 +707,7 @@ class Sources:
                     tool[key] = options[key]
             items, usage = [], {}
             try:
+                ensure_wanted()
                 warning = await native_images.stream_images(client, ProviderRequest(model=text_model,
                     messages=[Message("user", [Text(prompt)])], tools=[tool], extra={"tool_choice": {"type": "image_generation"}}), items, usage)
             finally:
@@ -479,16 +731,20 @@ EDIT_TOOLS = {
                               "IMAGE_EDIT_MODEL_PARAMS", (), "image editing"),
     "imageToVideo": ("image_path", ("I2V_MODEL", "VIDEO_MODEL"), "fal-ai/kling-video/o3/pro/image-to-video", "I2V_MODEL_PARAMS",
                      ("duration", "aspect_ratio", "negative_prompt"), "image to video"),
-    "extendVideo": ("video_path", ("VIDEO_MODEL",), "fal-ai/kling-video/o3/standard/extend", None,
+    "extendVideo": ("video_path", ("VIDEO_MODEL",), "fal-ai/veo3.1/fast/extend-video", None,
                     ("negative_prompt",), None),
     "audioToAudio": ("audio_path", ("AUDIO_TO_AUDIO_MODEL",), None, "AUDIO_TO_AUDIO_MODEL_PARAMS", (), "audio to audio"),
-    "imageTo3D": ("image_path", ("IMAGE_TO_3D_MODEL", "MODEL3D_MODEL"), "fal-ai/hunyuan-3d/v2/turbo", "IMAGE_TO_3D_MODEL_PARAMS",
-                  ("topology", "enable_pbr", "wait_for_completion"), "image to 3D"),
+    "imageTo3D": ("image_path", ("IMAGE_TO_3D_MODEL", "MODEL3D_MODEL"), "fal-ai/hunyuan3d/v2/turbo", "IMAGE_TO_3D_MODEL_PARAMS",
+                  ("topology", "enable_pbr", "target_polycount"), "image to 3D"),
 }
 # Settings an edit reads from its worker's environment, fixed when the session
 # connected (query_options reconnects when one changes).
 EDIT_SETTINGS = frozenset({"VIDEO_DURATION", "VIDEO_ASPECT_RATIO"} | {
     name for _, models, _, params, *_ in EDIT_TOOLS.values() for name in (*models, params) if name})
+
+
+# As the tool says (``generateWithReference``), whatever the model would take.
+MAX_REFERENCES = 14
 
 
 def _whole_seconds(value) -> int:
@@ -529,7 +785,8 @@ class EditSource(Sources):
 
     ``prepare`` builds the one request (``run``) that is both quoted and sent
     to the tool's Node handler. The resolver keeps every rule: price, approval,
-    threshold, cap. ``env`` and ``cwd`` are the Node worker's own.
+    threshold, cap. ``env`` (the saved models and options) and ``cwd`` are the
+    Node worker's own; the fal key is read for each call, as everywhere.
     """
 
     def __init__(self, worker, context: RunContext, tool, args, *, env, cwd):
@@ -540,11 +797,17 @@ class EditSource(Sources):
         self.tool, self.env, self.cwd = tool, env, cwd
         self.args = {k: v for k, v in args.items() if v is not None and v != ""}
         self.op = generation_operations.for_tool(tool)
+        self.optional_prompt = self.op.id in ("extend-video", "audio-to-audio", "image-to-3d")
         self.media_arg, settings, self.default, self.params, self.extra, pinned = EDIT_TOOLS[tool]
         self.chosen = next((env[name] for name in settings if env.get(name)), None)
+        if tool == "generateWithReference" and len(self.args.get(self.media_arg) or ()) > 1:
+            self.default = "fal-ai/flux-pro/kontext/multi"  # the one of that family that takes several
         self.model_setting = (f"Settings > Default models > Generation catalog > fal.ai models (pin one for {pinned})"
                               if pinned else "")
         self.run: dict = {}
+        self.asked = None  # the request ``prepare`` built, which ``quoted`` prices
+        # What differs from what was asked for: a text left out, another length.
+        self.notice = self.length = None
 
     def admission(self):
         """The resolver's arguments and context for this call. The model chosen
@@ -552,16 +815,13 @@ class EditSource(Sources):
         choices belong to its text operation."""
         named = self.args.get("model")
         request = {key: self.args.get(key) for key in ("prompt", "confirmed", "confirmation_token")}
-        if not request["prompt"] and self.op.id in ("extend-video", "audio-to-audio", "image-to-3d"):
-            request["prompt"] = self.op.label  # optional there; the approval still names the job
+        if self.optional_prompt:
+            request["prompt"] = request["prompt"] or ""  # none is not any text
         if named or not self.context.unattended:
             request.update(source="fal", model=named or self.chosen or self.default)
         stored = {self.op.kind: {"source": "fal", "model": self.chosen}} if self.chosen else {}
         return request, replace(self.context, remembered_choice=None, remembered_choices=stored, choices_unreadable=False,
                                 last_choice=None, last_choices=None, job_choice=None, job_choices=None)
-
-    async def fal_key(self):
-        return self.env.get("FAL_KEY")
 
     async def catalog(self, kind, *, model=None, **_):
         accepted = ("prompt", self.media_arg, "model", *self.extra)
@@ -581,6 +841,8 @@ class EditSource(Sources):
         paths = [p.get("path") if isinstance(p, dict) else p for p in (given if isinstance(given, list) else [given])]
         if not paths or not all(isinstance(p, str) and p for p in paths):
             raise ValueError(f"{self.media_arg} is required.")
+        if len(paths) > MAX_REFERENCES:
+            raise ValueError(f"{self.tool} takes at most {MAX_REFERENCES} images; {len(paths)} were given. Nothing was submitted.")
         found = []
         for path in paths:
             if self.tool == "audioToAudio" and path.startswith("data:"):
@@ -603,53 +865,106 @@ class EditSource(Sources):
         return (f"Not started: a source file changed after this run was priced ({', '.join(names)}). Nothing was submitted. "
                 "Call again to price and approve the file as it is now.")
 
-    async def _schema(self, model):
+    async def _route(self, model, key, count):
+        """The declared inputs of the model that runs, and where the files go.
+        The model picked is the model run. Only a text model, which takes no
+        file, gives way to its own version for files, where fal has one."""
+        from app.core import generation_operations as operations
         from app.services.fal_schema import schema_service
 
-        schema = await schema_service.get_schema(model, await self.fal_key())
+        schema = await schema_service.get_schema(model, key)
         if schema is None:
             raise ValueError(f"The declared options of {model} are unavailable.")
-        return schema, {f.name for f in schema.fields} - {schema.primary_text_field}
+        if operations.takes_no_source(self.op, schema) and (other := operations.twin(self.op, model)):
+            known = await schema_service.get_schema(other, key)
+            if known is not None and not operations.takes_no_source(self.op, known):
+                schema = known
+        return schema, operations.tool_request(self.op, schema, count)
+
+    def _options(self, schema, route, model):
+        """``(options, prompt)`` of the request, as the model declares them: the
+        call's own arguments, then this tool's defaults and saved options."""
+        from app.core.generation_operations import fits_input, fitted_seconds
+
+        fields, name = {f.name: f for f in schema.fields}, schema.endpoint_id
+        declared = fields.keys() - {schema.primary_text_field, route.media}
+        call = {k: self.args[k] for k in self.extra if k in self.args}
+        if undeclared := call.keys() - declared:
+            raise ValueError(f"{name} does not declare {', '.join(sorted(undeclared))}. Nothing was submitted.")
+        prompt = self.args.get("prompt")
+        if prompt and not schema.primary_text_field:
+            if "texture_prompt" in declared:  # Meshy's image-to-3D has only this one
+                call["texture_prompt"] = prompt
+            elif self.optional_prompt:
+                raise ValueError(f"{name} does not take a prompt. Call again without one; nothing was submitted.")
+            else:
+                self.notice = f"{name} takes no text, so the prompt is not used."
+            prompt = None
+        if self.tool == "imageToVideo":
+            if "duration" in declared:
+                seconds = _whole_seconds(self.args.get("duration", self.env.get("VIDEO_DURATION") or 5))
+                if fitted := fitted_seconds(schema, "duration", seconds):
+                    call["duration"], made = fitted
+                    if made != seconds and ("duration" in self.args or self.env.get("VIDEO_DURATION")):
+                        self.length = f"{name} does not make a video of {seconds} seconds, so this one is {made:g} seconds."
+                elif "duration" in call:
+                    raise ValueError(f"{name} makes no video of {seconds} seconds. Nothing was submitted.")
+            ratio = str(self.env.get("VIDEO_ASPECT_RATIO") or "16:9")
+            if "aspect_ratio" in declared and "aspect_ratio" not in call and fits_input(schema, "aspect_ratio", ratio):
+                call["aspect_ratio"] = ratio
+        # Saved for the model chosen in Settings: another one takes what fits it.
+        # A file only ever comes from the call.
+        files = schema.files() or {}
+        saved = {k: v for k, v in self._saved_options().items() if k in declared and k not in call
+                 and k not in files and (model == self.chosen or fits_input(schema, k, v))}
+        return {**saved, **call}, prompt
+
+    async def _request(self, candidate, shown, key):
+        """The whole request as fal gets it, the files aside: checked, priced,
+        approved, recorded and sent as this. The Node tool only puts the files in."""
+        from app.core.generation_operations import input_problem
+        from app.services.fal_schema import SAMPLE_MEDIA
+
+        self.notice = self.length = None
+        count = len(shown) if isinstance(shown, list) else 1
+        schema, route = await self._route(candidate.model, key, count)
+        if isinstance(route, str):
+            raise ValueError(f"{input_problem(self.op, schema, sources=count) or route} Nothing was submitted.")
+        chosen, text = self._options(schema, route, candidate.model)
+        if problem := input_problem(self.op, schema, chosen, sources=count):
+            raise ValueError(f"{problem} Nothing was submitted.")
+        values = schema.validate_options({**chosen, route.media: route.files([SAMPLE_MEDIA] * count)}, text)
+        self.run = {self.media_arg: self.args[self.media_arg], "model": schema.endpoint_id,
+                    "source_field": route.media, "source_list": route.many,
+                    "input": {k: v for k, v in values.items() if k != route.media}}
+        self.identity = (_digest(json.dumps([self.tool, self.run], sort_keys=True).encode()), _digest(json.dumps(shown).encode()))
+        self.quoted = {k: v for k, v in values.items() if k != schema.primary_text_field}, text
+        # The approval, the receipt and the job record show every value that is sent.
+        options = {k: v for k, v in self.quoted[0].items() if k != route.media}
+        return replace(candidate, model=schema.endpoint_id, price=dict(UNKNOWN_PRICE), options={**options, self.media_arg: shown})
 
     async def prepare(self, candidate, options, prompt):
-        from app.core.generation_operations import tool_request
-
-        if not await self.fal_key():
-            raise ValueError("fal.ai is disabled or its account is unavailable.")
+        if not (key := await self.fal_key()):
+            raise ValueError(f"{FAL_UNAVAILABLE} Nothing was submitted.")
         shown = await self._sources()
         if options.get(self.media_arg, shown) != shown:  # approved for other contents
             raise ValueError(self.changed_text())
-        count = len(shown) if isinstance(shown, list) else 1
-        route = tool_request(self.op, candidate.model, None, count)
-        if route is None:
-            route = tool_request(self.op, candidate.model, (await self._schema(candidate.model))[1], count)
-        if not hasattr(route, "endpoint"):
-            raise ValueError(route)
-        schema, declared = await self._schema(route.endpoint)
-        if route.media not in declared:
-            raise ValueError(f"{route.endpoint} does not take the {route.media} {self.tool} sends.")
-        saved, kling = self._saved_options(), "kling-video" in route.endpoint
-        call = {k: self.args[k] for k in ("duration", "aspect_ratio", "negative_prompt") if k in self.args}
-        if undeclared := call.keys() - declared:
-            raise ValueError(f"{route.endpoint} does not declare {', '.join(sorted(undeclared))}.")
-        if self.tool == "imageToVideo":
-            seconds = _whole_seconds(self.args.get("duration", self.env.get("VIDEO_DURATION") or 5))
-            # Kling makes 5 or 10 seconds; the Node handler rounds the same way.
-            call |= {"duration": (5 if seconds <= 5 else 10) if kling else seconds,
-                     "aspect_ratio": str(self.args.get("aspect_ratio") or self.env.get("VIDEO_ASPECT_RATIO") or "16:9")}
-        saved = {k: v for k, v in saved.items() if k in declared and k != route.media and k not in call}
-        self.run = {**{k: v for k, v in self.args.items() if k not in ("confirmed", "confirmation_token")}, **call,
-                    "model": route.endpoint, **({"extra_params": saved} if self.params else {})}
-        chosen = {**saved, **{k: v for k, v in call.items() if k in declared}}
-        sample = "https://example.invalid/input"
-        # fal fills an unset option with its declared default, so the quote does too.
-        quoted = {**{f.name: f.default for f in schema.fields if f.name in declared and f.default is not None}, **chosen,
-                  route.media: [sample] * count if route.media.endswith("s") else sample}
-        if kling and "duration" in quoted:
-            quoted["duration"] = str(quoted["duration"])  # as the Node handler sends it
-        price = await self.fal_price(route.endpoint, quoted, prompt=self.args.get("prompt"), fresh=True)
-        self.identity = (_digest(json.dumps([self.tool, self.run], sort_keys=True).encode()), _digest(json.dumps(shown).encode()))
-        return replace(candidate, model=route.endpoint, price=price, options={**chosen, self.media_arg: shown})
+        try:
+            if self.asked is None or self.asked.choice() != candidate.choice():
+                self.asked = None
+                self.asked = await self._request(candidate, shown, key)
+                self.asked.notice = " ".join(filter(None, (self.length, self.notice))) or None
+            # Else it was approved as it is: that very request is priced again.
+            quoted, text = self.quoted
+            price = await self.fal_price(self.asked.model, quoted, prompt=text, fresh=True, key=key)
+        except ValueError as exc:
+            exc.candidate = self.asked  # as in Sources.prepare: it may have been paid for already
+            raise
+        if self.length:
+            price = {**price, "basis": "; ".join(filter(None, (self.length.rstrip("."), price.get("basis"))))}
+        priced = self._priced(self.asked, price, key)
+        priced.notice = self.asked.notice
+        return priced
 
     def _saved_options(self):
         try:
@@ -664,4 +979,4 @@ class EditSource(Sources):
         return await super().execute(candidate, prompt, context)
 
     async def execute_local(self, candidate, prompt, context):
-        return await self.node.call(self.tool, self.run)
+        return await self.run_fal(self.tool, self.run, candidate, prompt, context, raw=True)

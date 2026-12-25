@@ -15,12 +15,12 @@ import { api } from '$lib/api/client';
 
 export interface ParamField {
 	name: string;
-	type: 'string' | 'integer' | 'number' | 'boolean' | 'enum' | 'array' | 'file';
+	type: 'string' | 'integer' | 'number' | 'boolean' | 'enum' | 'array' | 'object' | 'file';
 	title: string;
 	description: string;
 	required: boolean;
 	default: unknown;
-	enum: (string | number)[] | null;
+	enum: unknown[] | null;
 	minimum: number | null;
 	maximum: number | null;
 	format: string | null;

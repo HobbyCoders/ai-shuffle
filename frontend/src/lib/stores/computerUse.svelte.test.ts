@@ -123,12 +123,25 @@ describe('computerUse emergency stop', () => {
 		expect(computerUse.active).toBe(false);
 	});
 
+	it('does not advertise an old Escape shortcut after losing contact', async () => {
+		getStatus.mockResolvedValueOnce({ ...status(true, true), active: true, escape_available: true });
+		await computerUse.refresh();
+		getStatus.mockRejectedValueOnce(new Error('offline'));
+		await computerUse.refresh();
+		expect(computerUse.escapeAvailable).toBe(false);
+	});
+
 	it('keeps control visible if Stop fails', async () => {
 		computerUse.active = true;
+		computerUse.escapeAvailable = true;
+		vi.mocked(notify).mockClear();
 		stopControl.mockRejectedValue(new Error('offline'));
 		await computerUse.halt();
 		expect(computerUse.active).toBe(true);
 		expect(computerUse.stopping).toBe(false);
+		expect(computerUse.controlError).toBe('Could not stop computer use. Use Stop in chat.');
+		expect(notify).not.toHaveBeenCalled();
+		expect(computerUse.escapeAvailable).toBe(false);
 	});
 });
 
@@ -136,6 +149,27 @@ afterEach(() => {
 	// Drain every subscriber a test may have left behind.
 	for (let i = 0; i < 5; i++) computerUse.stop();
 	vi.useRealTimers();
+});
+
+it('reschedules the unavailable timer on worker switches, and slows idle peers only', async () => {
+	getStatus.mockResolvedValue(status(false));
+	computerUse.start();
+	await tick();
+	expect(computerUse.pollIntervalMs).toBe(60_000);
+	getStatus.mockResolvedValue({ ...status(true, true), active: true, remote: true });
+	computerUse.selectSession('worker-chat');
+	await tick();
+	await vi.advanceTimersByTimeAsync(2000);
+	expect(getStatus).toHaveBeenCalledTimes(3);
+	computerUse.showPanel(true);
+	await tick();
+	expect(computerUse.pollIntervalMs).toBeLessThan(2000);
+	getStatus.mockResolvedValue({ ...status(true), remote: true });
+	computerUse.showPanel(false);
+	await tick();
+	expect(computerUse.pollIntervalMs).toBeGreaterThan(2000);
+	computerUse.selectSession(null);
+	await tick();
 });
 
 describe('computerUse toggle', () => {

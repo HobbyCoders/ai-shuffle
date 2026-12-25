@@ -949,6 +949,7 @@ class TurnRecorder:
         source: str | None = None,
         owner_receipt: Dict[str, Any] | None = None,
         upload_paths: list[str] | None = None,
+        ends_reply: bool = False,
     ) -> bool:
         """Append a ``message.user`` for a message steered into the LIVE turn.
 
@@ -966,6 +967,7 @@ class TurnRecorder:
         first, exactly as any non-delta pump event would, so log order still
         mirrors stream order. These messages have no standalone transcript
         checkpoint, so explicitly disable their independent rewind capability.
+        ``ends_reply``: the reply being written was cut for this message.
         Returns True when the append was made.
         """
         if self._closed or self._superseded or self._recording_failed:
@@ -985,6 +987,7 @@ class TurnRecorder:
                         **(owner_receipt or {}),
                         **({"source": source} if source is not None else {}),
                         **({"upload_paths": upload_paths} if upload_paths else {}),
+                        **({"ends_reply": True} if ends_reply else {}),
                     } or None,
                 ))
                 await self._append(events)

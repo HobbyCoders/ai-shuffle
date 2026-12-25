@@ -225,14 +225,13 @@ async def test_run_fal_model_keeps_non_text_models(monkeypatch):
 
 
 @pytest.mark.parametrize("unattended", [False, True])
-@pytest.mark.parametrize("invalid", ["promptless", "missing_schema", "unknown_kind", "invalid_input"])
+@pytest.mark.parametrize("invalid", ["missing_prompt", "missing_schema", "unknown_kind", "invalid_input"])
 async def test_run_fal_model_unsupported_inputs_never_use_the_raw_handler(monkeypatch, unattended, invalid):
     from app.services.fal_schema import ModelSchema, ParamField, schema_service
-    schema = ModelSchema("fal-ai/x", [ParamField("prompt", is_primary_text=True)], "prompt")
+    schema = ModelSchema("fal-ai/x", [ParamField("prompt", is_primary_text=True, required=True)], "prompt")
     args = {"endpoint_id": "fal-ai/x", "input": {"prompt": "p"}, "output_type": "image"}
-    if invalid == "promptless":
-        schema = ModelSchema("fal-ai/x", [ParamField("audio_url", type="file")], None)
-        args["input"] = {"audio_url": "https://x/a.wav"}
+    if invalid == "missing_prompt":
+        args["input"] = {}
     elif invalid == "missing_schema":
         schema = None
     elif invalid == "unknown_kind":
@@ -397,12 +396,14 @@ async def test_guarded_fal_result_keeps_workspace_path_locally(monkeypatch, tmp_
     from app.services.fal_schema import ModelSchema, ParamField, schema_service
     media = tmp_path / "out.png"
     media.write_bytes(b"\x89PNG....")
-    node = SimpleNamespace(call=AsyncMock(return_value={"success": True, "image_url": "https://fal/x.png", "file_path": str(media), "mime_type": "image/png"}))
+    node = SimpleNamespace(submit=AsyncMock(return_value={"result": {
+        "success": True, "image_url": "https://fal/x.png", "file_path": str(media), "mime_type": "image/png"}}))
     monkeypatch.setattr(schema_service, "get_schema", AsyncMock(return_value=ModelSchema("fal-ai/x", [ParamField("prompt", is_primary_text=True)], "prompt")))
     import app.core.artifact_store as store
     monkeypatch.setattr(store, "store_bytes", lambda data, **kw: {"hash": "abc"})
     context = RunContext(session_id="s", unattended=False, owner=True, chat_mode=chat_mode)
-    source = generation_sources.Sources(node, context, serve_peer=serve_peer)
+    source = generation_sources.Sources(node, context, serve_peer=serve_peer,
+                                        peer_job={"requested_by": "worker-b"} if serve_peer else None)
     source.fal_key = AsyncMock(return_value="k")
     output = await source.execute_local(replace(candidate(model="fal-ai/x"), options={}), "tree", context)
     assert output["image_url"].startswith("/api/v1/artifacts/abc")
@@ -452,14 +453,14 @@ async def test_sessionless_peer_or_chat_fal_request_returns_no_local_path(monkey
     from app.services.fal_schema import ModelSchema, ParamField, schema_service
     media = tmp_path / "out.png"
     media.write_bytes(b"x")
-    node = SimpleNamespace(call=AsyncMock(return_value={"success": True, "file_path": str(media), "mime_type": "image/png"}))
+    node = SimpleNamespace(submit=AsyncMock(return_value={"result": {"success": True, "file_path": str(media), "mime_type": "image/png"}}))
     monkeypatch.setattr(schema_service, "get_schema", AsyncMock(return_value=ModelSchema("fal-ai/x", [ParamField("prompt", is_primary_text=True)], "prompt")))
     context = RunContext(session_id=None, unattended=False, owner=True, chat_mode=chat_mode)
     source = generation_sources.Sources(node, context, serve_peer=serve_peer)
     source.fal_key = AsyncMock(return_value="k")
     output = await source.execute_local(replace(candidate(model="fal-ai/x"), options={}), "tree", context)
     assert output["success"] is False and str(tmp_path) not in json.dumps(output)
-    node.call.assert_not_awaited()  # refused before anything was submitted
+    node.submit.assert_not_awaited()  # refused before anything was submitted
 
 
 # ---- Steps 2-3 (#379): remembered choices replace the implicit Settings default ----

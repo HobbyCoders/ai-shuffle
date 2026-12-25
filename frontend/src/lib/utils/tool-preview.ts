@@ -10,6 +10,7 @@
  * Pure and dependency-free: everything here is unit-testable, and the row
  * component just renders what it returns.
  */
+import type { ChatMessage } from '$lib/stores/types';
 import { displayToolName } from './tool-icons';
 
 /** Field order used when a tool has no dedicated rule. Historical behaviour. */
@@ -191,6 +192,35 @@ function commandProgram(command: string): string | null {
 		return token.split(/[\\/]/).at(-1) || null;
 	}
 	return null;
+}
+
+/**
+ * The tool the main agent is running right now, as its card names it.
+ *
+ * Every call of a batch reads "running" from the moment it is announced, so with
+ * more than one open, or one still being written, nothing here says which it is:
+ * then null, never a guess. The one pair that does say so is a code-mode cell and
+ * the call it makes: the model writes every call of a batch, so its arguments
+ * stream onto the card, and the cell's own calls arrive whole.
+ */
+export function runningToolName(messages: readonly ChatMessage[]): string | null {
+	const open: ChatMessage[] = [];
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const message = messages[i];
+		if (message.role === 'user') break;
+		if (
+			(message.type === 'tool_use' && message.toolStatus === 'running') ||
+			(message.type === 'subagent' && message.agentStatus === 'running')
+		) open.push(message);
+	}
+	const [running, cell] = open;
+	const madeByCell =
+		cell?.toolName === 'run_python' &&
+		cell.partialToolInput !== undefined &&
+		running.partialToolInput === undefined &&
+		Object.keys(running.toolInput ?? {}).length > 0;
+	if (open.length > 2 || (cell && !madeByCell)) return null;
+	return running?.toolName && running.toolInput ? displayToolName(running.toolName) : null;
 }
 
 /** Active-call heading modelled after T3's concise "Running pnpm" row. */

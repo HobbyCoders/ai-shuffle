@@ -3,8 +3,8 @@
  * and is the SINGLE writer of `activeSession` for v2_stream sessions.
  *
  * V2 Phase 1:
- *   - `start(sessionId)` opens the SSE feed at from_seq=0 (full replay = history
- *     load) and folds reducer state into `activeSession` via ONE `update()` per
+ *   - `start(sessionId)` opens the SSE feed at from_seq=0 (history load; a long
+ *     chat opens on its newest turns, see "Newest turns first") and folds reducer state into `activeSession` via ONE `update()` per
  *     SSE batch, coalesced on requestAnimationFrame.
  *   - `stop()` aborts the feed and resets.
  *   - It sets messages / isStreaming / activeTasks / usage on `activeSession`.
@@ -20,18 +20,20 @@ import { clearCompactRetry } from '../compact-first-retry';
 import { retireSends, sendRunIn } from '../send-run';
 import {
 	reduce,
+	reduceAll,
 	parseWireEvent,
 	initialState,
 	reconcileRunningTasks,
 	releaseMessages,
 	sealState,
 	type V2SessionState,
+	type WireEvent,
 	withLogEpoch,
 } from './reducer';
 import { createSseFeed, type SseFeed } from './sse-feed';
 import type { ActiveSessionState } from '../../active-session';
 import type { SdkContextUsage } from '$lib/api/sessions';
-import type { QueuedMessage, Task } from '../../types';
+import type { ChatMessage, QueuedMessage, Task } from '../../types';
 import { browserPanel } from '../../browser-panel.svelte';
 import { pendingQueue, reconcilePendingPeerMessages, restoredDraftFields } from '../pending-queue';
 import {
@@ -70,6 +72,9 @@ export interface FeedControllerDeps {
 	 *  longer exists or this viewer may not read it. Called once, after the
 	 *  feed has stopped for good; the store leaves the session. */
 	onSessionUnavailable?: (sessionId: string, status: number) => void;
+	/** Read the session's stored output total again: turns ended, and only part
+	 *  of the chat is held here. */
+	refreshOutputTotal?: (sessionId: string) => void;
 	/** Live activity must invalidate hints before a batched reducer fold can
 	 * coalesce a continued turn's streaming transition away. Never replay history. */
 	onSessionActivity?: (event: Record<string, unknown>) => void;
@@ -156,6 +161,11 @@ let hydrationSlow = false;
 // stopped reader can still deliver an already-buffered frame; callbacks from
 // that obsolete reader must never fold or complete the replacement hydration.
 let feedGeneration = 0;
+/** How long `isOpening` holds; after it, opening the chat again starts over. */
+const OPENING_MS = 2_000;
+// Set around a restart whose reader had the whole history or was waiting for
+// it, so the reload brings all of it.
+let wholeHistory = false;
 // The `from_seq` this feed's first connect asked for (0 = full replay, >0 = a
 // cache resume). The server filter is exclusive (`seq > from_seq`), so an event
 // at or below it means the log is not the one the cache was built from.
@@ -179,6 +189,238 @@ let turnStartAnnounced = false;
 // the feed was still backfilling (#320). Applied at `caught_up`, after the
 // history it must be compared against; see `reconcileRunningTasks`.
 let pendingRegistryTasks: readonly Task[] | null = null;
+// The newest such list this feed was given, for a history loaded later.
+let lastRegistryTasks: readonly Task[] | null = null;
+
+// ─── Newest turns first ───────────────────────────────────────────────────────
+//
+// A long chat opens on its newest turns: the server names the turn the load
+// starts at (`window_start`) and sends the ordinary feed from there. THE RULE:
+// what is on screen is always ONE fold, from a turn start to the end of the
+// log. Older rows are never folded on their own and joined on, because a later
+// event can change an earlier row (a rewind, a late tool result, a background
+// agent ending). The first time the reader needs something older, the whole log
+// is folded from seq 0 next to the live feed and then takes its place
+// (`loadFullHistory`).
+
+/** First seq of the turns this feed holds; null when it opened no window. */
+let windowStart: number | null = null;
+/** The server left out a compacted prefix and put one marker row in its place. */
+let elidedPrefix = false;
+/** The chats and agents started before the window, for the lists of running
+ *  work that must be complete whatever the transcript shows. */
+let earlierLaunches: ChatMessage[] = [];
+/** The last history load could not finish; the reader may ask again. */
+let olderFailed = false;
+/** A history load that hears nothing for this long has failed. Silence, not
+ *  total time: a long log on a slow line keeps sending. */
+export const OLDER_SILENCE_MS = 15_000;
+
+interface OlderLoad {
+	/** Null until the live feed has caught up (`readOlder`). */
+	feed: SseFeed | null;
+	/** The fold of the log from its first event, never past what the live feed shows. */
+	state: V2SessionState;
+	/** Events read past that point; folded once the live feed has shown them. */
+	ahead: WireEvent[];
+	caughtUp: boolean;
+	promise: Promise<boolean>;
+	settle: (loaded: boolean) => void;
+	/** When it last made progress, and the timer that checks it. */
+	heardAt: number;
+	watch?: ReturnType<typeof setTimeout>;
+}
+let older: OlderLoad | null = null;
+
+/** Whether rows are missing in front of the ones held, so that counting from
+ *  the first row is not counting from the start of the chat. */
+function isPartial(): boolean {
+	return windowStart !== null || elidedPrefix;
+}
+
+function olderHistory(): ActiveSessionState['olderHistory'] {
+	if (older) return 'loading';
+	return windowStart === null ? null : olderFailed ? 'failed' : 'available';
+}
+
+/** What the transcript leaves out, as `activeSession` fields. */
+function coverage(): Pick<ActiveSessionState, 'olderHistory' | 'historyPartial' | 'earlierLaunches'> {
+	return { olderHistory: olderHistory(), historyPartial: isPartial(), earlierLaunches };
+}
+
+function foldLaunches(launches: unknown): ChatMessage[] {
+	if (!Array.isArray(launches)) return [];
+	const events = launches.map(e => parseWireEvent(e)).filter((e): e is WireEvent => e !== null);
+	return reduceAll(events).messages;
+}
+
+/** The row the server sends in place of a compacted prefix (`_boundary_frame`).
+ *  Asked of the frame as it came: the marker is not a stored event, and its
+ *  missing timestamp makes `parseWireEvent` drop it. */
+function isElidedMarker(frame: Record<string, unknown>): boolean {
+	return frame.type === 'system.compaction_boundary' && String(frame.id ?? '').startsWith('elided-');
+}
+
+/** The output total of a chat that is only partly here is the server's: a sum
+ *  over the turns held misses the rest, and adding to a stored total can count
+ *  an answer it already holds. */
+function askOutputTotal(): void {
+	if (currentSessionId && isPartial()) deps?.refreshOutputTotal?.(currentSessionId);
+}
+
+function endOlderLoad(loaded: boolean): void {
+	const load = older;
+	older = null;
+	clearTimeout(load?.watch);
+	load?.feed?.stop();
+	load?.settle(loaded);
+}
+
+/** A load whose feed was torn down, until the end of the current task: opening
+ *  the same chat again (start-up does, once its data is in) goes on with it. */
+let heldLoad: { sessionId: string | null; load: OlderLoad } | null = null;
+
+function dropHeldLoad(): void {
+	const held = heldLoad;
+	heldLoad = null;
+	held?.load.settle(false);
+}
+
+function holdOlderLoad(): void {
+	const load = older;
+	if (!load) return;
+	older = null;
+	clearTimeout(load.watch);
+	load.feed?.stop();
+	dropHeldLoad();
+	const held = (heldLoad = { sessionId: currentSessionId, load });
+	setTimeout(() => { if (heldLoad === held) dropHeldLoad(); }, 0);
+}
+
+/** Ask again for what the reader asked of the feed before this one. */
+function resumeHeldLoad(sessionId: string): void {
+	const held = heldLoad;
+	if (held?.sessionId !== sessionId) return dropHeldLoad();
+	heldLoad = null;
+	beginOlderLoad(held.load.promise, held.load.settle);
+}
+
+/** `caught_up` starts the read, if there is more to read. */
+function beginOlderLoad(promise: Promise<boolean>, settle: (loaded: boolean) => void): OlderLoad {
+	older = { feed: null, state: initialState(), ahead: [], caughtUp: false, promise, settle, heardAt: Date.now() };
+	olderFailed = false;
+	watchOlder(older);
+	return older;
+}
+
+/** The history cannot be completed: what is on screen stays, and says so. */
+function giveUpOlderLoad(): void {
+	olderFailed = true;
+	endOlderLoad(false);
+	deps?.update((s) => (s.sessionId === currentSessionId ? { ...s, ...coverage() } : s));
+}
+
+/** Give a load up once nothing has moved it for `OLDER_SILENCE_MS`. */
+function watchOlder(load: OlderLoad): void {
+	load.watch = setTimeout(() => {
+		if (older !== load) return;
+		if (Date.now() - load.heardAt >= OLDER_SILENCE_MS) giveUpOlderLoad();
+		else watchOlder(load);
+	}, Math.max(0, load.heardAt + OLDER_SILENCE_MS - Date.now()));
+}
+
+/** Read the log from its first event, next to the live feed. */
+function readOlder(load: OlderLoad): void {
+	const sessionId = currentSessionId;
+	if (!sessionId || load.feed) return;
+	// No side effects here: this feed only builds a transcript. Everything a
+	// live event triggers stays with the session's own feed.
+	load.feed = createSseFeed(sessionId, {
+		background: true,
+		full: true,
+		onEvent: (e) => {
+			if (older !== load) return;
+			load.heardAt = Date.now();
+			const type = (e as { type?: string }).type;
+			if (type === 'reset') {
+				load.state = initialState(); // the server goes on with the new log
+				load.ahead = [];
+				load.caughtUp = false;
+			} else if (type === 'caught_up') {
+				load.caughtUp = true;
+			} else {
+				// An older worker does not know `full=1` and left something out.
+				if (isElidedMarker(e)) return giveUpOlderLoad();
+				const ev = parseWireEvent(e);
+				if (!ev) return;
+				load.ahead.push(ev);
+			}
+			adoptOlderLoad();
+		},
+		// The live feed gets the same answer and leaves the chat.
+		onUnavailable: () => { if (older === load) giveUpOlderLoad(); },
+	});
+}
+
+/**
+ * Fold `ev` into the full history. A prompt sent from this page kept its local
+ * row id when the live feed confirmed it; give the reducer that row here too,
+ * so the swap does not remount it (an open rewind dialog lives in the row).
+ */
+function reduceOlder(state: V2SessionState, ev: WireEvent): V2SessionState {
+	if (ev.type === 'message.user' && typeof ev.command_id === 'string' && ev.command_id) {
+		const shown = reducerState.messages.find(m => m.role === 'user' && m.commandId === ev.command_id
+			&& m.id !== ev.id && reducerState.messageOriginSeq.get(m.id) === ev.seq);
+		if (shown) state = { ...state, messages: [...state.messages, { ...shown }] };
+	}
+	return reduce(state, ev);
+}
+
+/**
+ * Show the full history the moment both folds end at the same row of the same
+ * log. Nothing read by one reader is ever added to the other's fold: a replay
+ * frame can hold several rows, so the readers may have cut the same text in
+ * different places. Two folds that end at the same row hold the same rows,
+ * however each was cut, and the live feed then goes on from its own cursor.
+ */
+function adoptOlderLoad(): void {
+	const load = older;
+	if (!load?.feed || !caughtUp || sentinelPending) return;
+	const epoch = feed?.epoch ?? null;
+	if (load.feed.epoch !== epoch) {
+		// The log was replaced under the live feed too.
+		if (load.caughtUp && currentSessionId) feedController.restart(currentSessionId);
+		return;
+	}
+	let folded = 0;
+	for (const ev of load.ahead) {
+		if (typeof ev.seq === 'number' && ev.seq > reducerState.lastSeq) break;
+		load.state = reduceOlder(load.state, ev);
+		folded++;
+	}
+	if (folded) load.ahead.splice(0, folded);
+	if (load.state.lastSeq !== reducerState.lastSeq) return;
+	seedOptimistic();
+	let state = load.state;
+	const unconfirmed = reducerState.messages.filter(m => m.role === 'user' && !reducerState.messageOriginSeq.has(m.id));
+	if (unconfirmed.length) state = { ...state, messages: [...state.messages, ...unconfirmed] };
+	// The live feed's tasks were already held against the registry; carry that
+	// over. Both calls only let the newer word on a task win.
+	if (lastRegistryTasks) state = reconcileRunningTasks(state, lastRegistryTasks);
+	state = reconcileRunningTasks(state, reducerState.activeTaskSummaries);
+	reducerState = withLogEpoch(state, epoch);
+	windowStart = null;
+	elidedPrefix = false;
+	earlierLaunches = [];
+	older = null;
+	olderFailed = false;
+	clearTimeout(load.watch);
+	load.feed.stop();
+	clearScheduledFlush();
+	fold();
+	captureTranscript();
+	load.settle(true);
+}
 
 // ─── No progressive paint ─────────────────────────────────────────────────────
 //
@@ -413,6 +655,10 @@ interface CachedTranscript {
 	 *  answers with `reset`. Null when the server reports none (older servers):
 	 *  such an entry cannot be verified on resume. */
 	epoch: string | null;
+	/** What `state` leaves out (see "Newest turns first"). */
+	windowStart: number | null;
+	elidedPrefix: boolean;
+	earlierLaunches: ChatMessage[];
 	cachedAt: number;
 }
 
@@ -461,6 +707,9 @@ function captureTranscript(): void {
 		lastSeq: reducerState.lastSeq,
 		usageApplied,
 		epoch: feed?.epoch ?? null,
+		windowStart,
+		elidedPrefix,
+		earlierLaunches,
 		cachedAt: Date.now(),
 	});
 	while (transcriptCache.size > TRANSCRIPT_CACHE_MAX) {
@@ -665,14 +914,18 @@ function reconcileQueuedMessages(queued: QueuedMessage[]): QueuedMessage[] {
  */
 function transcriptPatch(
 	rs: V2SessionState,
-	opts: { hydrationComplete: boolean; appOptimistic: boolean; historyStall?: HistoryStall | null }
+	opts: {
+		hydrationComplete: boolean; appOptimistic: boolean; historyStall?: HistoryStall | null;
+		coverage: ReturnType<typeof coverage>;
+	}
 ): Partial<ActiveSessionState> {
 	const optimistic = optimisticStreaming || opts.appOptimistic;
 	const usagePatch = deriveUsageFields(rs.usage);
 	// The Output row is a session total: sum completed turns, never the latest
 	// per-call `turn.usage` output. Until a turn completes on this feed the
-	// value from `/live` (the stored session total) stays in place.
-	if ((rs.outputTokensTotal ?? 0) > 0) usagePatch.totalTokensOut = rs.outputTokensTotal;
+	// value from `/live` (the stored session total) stays in place. The sum over
+	// a window is not the session's, so there `/live` keeps the field too.
+	if (!opts.coverage.historyPartial && (rs.outputTokensTotal ?? 0) > 0) usagePatch.totalTokensOut = rs.outputTokensTotal;
 	return {
 		// Released: the array leaves the reducer here, so the next append copies
 		// instead of mutating what the view now holds (reducer.ts ownership).
@@ -692,6 +945,7 @@ function transcriptPatch(
 		// Passed through with the same "extra fields may be present" contract the
 		// /context-usage fetch uses; the mapper is what validates it.
 		liveContextUsage: (rs.contextUsage as SdkContextUsage | null) ?? null,
+		...opts.coverage,
 		...(opts.hydrationComplete
 			? {
 					isLoadingSession: false,
@@ -717,6 +971,7 @@ function fold(hydrationComplete = false): void {
 		hydrationComplete,
 		appOptimistic: deps.getState().optimisticStreaming === true,
 		historyStall,
+		coverage: coverage(),
 	});
 	// The reducer confirmed a live turn — the optimistic flip has served its
 	// purpose and must not survive into the next turn boundary.
@@ -910,6 +1165,19 @@ export interface FeedController {
 	revive: (sessionId?: string) => void;
 	/** Abort the feed and reset (caching the current transcript for resume). */
 	stop: () => void;
+	/**
+	 * Load the turns a long chat left out when it opened, and show the whole
+	 * history in one step. Resolves true once every turn is in the transcript
+	 * (at once when it already is), false when the chat was left or reloaded
+	 * first. Calls while it runs share that load; it reconnects by itself.
+	 */
+	loadFullHistory: (sessionId: string | null) => Promise<boolean>;
+	/** Whether this session's transcript holds only its newest turns, so sums
+	 *  over it are not the session's. */
+	isWindowed?: (sessionId: string) => boolean;
+	/** This session's feed was opened moments ago and its history is still on its
+	 *  way, so opening the chat again needs no second request. */
+	isOpening?: (sessionId: string) => boolean;
 	/** True when currently feeding (optionally: feeding this specific session). */
 	isFeeding: (sessionId?: string) => boolean;
 	/** This worker's prompt rows changed (a peer's question or approval was
@@ -1010,6 +1278,11 @@ function resetFeedFlags(): void {
 	usageApplied = false;
 	resumeFromSeq = 0;
 	pendingRegistryTasks = null;
+	lastRegistryTasks = null;
+	windowStart = null;
+	elidedPrefix = false;
+	earlierLaunches = [];
+	olderFailed = false;
 }
 
 /**
@@ -1026,6 +1299,7 @@ function teardown(capture: boolean): void {
 		captureTranscript();
 	}
 	feedGeneration++;
+	holdOlderLoad();
 	if (feed) {
 		feed.stop();
 		feed = null;
@@ -1072,6 +1346,35 @@ function schedulePendingResync(sessionId: string | null, generation: number, for
 	}, 0);
 }
 
+/** Load the session again from the log, all of it when `whole`. */
+function reopen(sessionId: string, whole: boolean): void {
+	if (!deps) return;
+	// Re-hydration replaces history, not a local send the log has not
+	// confirmed yet. A new mirror may still have an empty log at its
+	// opening checkpoint; dropping its echo here centres the composer
+	// until replication delivers message.user. Origin seqs distinguish
+	// pending echoes from confirmed rows (even ones with a user-* id).
+	seedOptimistic();
+	const pending = currentSessionId === sessionId
+		? reducerState.messages.filter(m => m.role === 'user' && !reducerState.messageOriginSeq.has(m.id))
+		: [];
+	// R2: an explicit re-hydration invalidates the cached transcript — the
+	// caller is saying the state it was built from is no longer trustworthy.
+	transcriptCache.delete(sessionId);
+	deps.update((s) =>
+		s.sessionId === sessionId
+			? { ...s, messages: pending, isLoadingSession: true, isHydrationSlow: false, historyStall: null }
+			: s
+	);
+	// The banner outlives the replaced log; it finds its failure in the new one.
+	const anchor = currentSessionId === sessionId && bannerAnchor ? unplaceTurnError(bannerAnchor) : null;
+	wholeHistory = whole;
+	teardown(false);
+	feedController.start(sessionId);
+	wholeHistory = false;
+	if (currentSessionId === sessionId) bannerAnchor = anchor;
+}
+
 export const feedController: FeedController = {
 	attach(d: FeedControllerDeps) {
 		deps = d;
@@ -1109,11 +1412,17 @@ export const feedController: FeedController = {
 		turnStartedSeq = -1;
 		resumeFromSeq = cached ? cached.lastSeq : 0;
 		usageApplied = cached ? cached.usageApplied : false;
+		windowStart = cached ? cached.windowStart : null;
+		elidedPrefix = cached ? cached.elidedPrefix : false;
+		earlierLaunches = cached ? cached.earlierLaunches : [];
+		resumeHeldLoad(sessionId);
 
 		pendingQueue.reset(sessionId);
 		feed = createSseFeed(sessionId, {
 			fromSeq: resumeFromSeq,
 			epoch: cached ? cached.epoch : null,
+			tail: !wholeHistory,
+			full: wholeHistory,
 			onOpen: () => {
 				if (generation !== feedGeneration) return;
 				swarms.refreshKnown(sessionId);
@@ -1136,6 +1445,7 @@ export const feedController: FeedController = {
 				};
 				// Only the feed generation that owns this hydration may mutate it.
 				if (generation !== feedGeneration || currentSessionId !== sessionId) return;
+				if (older && !older.feed) older.heardAt = Date.now(); // it waits for this feed
 				const type = (e as { type?: string }).type;
 				// History/live boundary sentinel: fold the whole backfill in one
 				// batch, then switch to the per-frame live cadence below.
@@ -1145,15 +1455,28 @@ export const feedController: FeedController = {
 					// is now confirmed, so any earlier stall is over.
 					historyStall = null;
 					caughtUp = true;
+					// However the feed got here (opened, back after a drop, or started
+					// over on a rewritten log), turns may have ended in the replay.
+					askOutputTotal();
 					everCaughtUp = true;
 					sentinelPending = false;
 					clearCatchupFallback();
+					if (older && !isPartial()) endOlderLoad(true); // it came whole
 					applyPendingRegistryTasks(false);
 					fold(true);
 					schedulePendingResync(sessionId, generation);
 					// Hydration finished on a REAL sentinel — the only state exact
 					// enough to cache (invalidation rule R1).
 					captureTranscript();
+					if (older && !older.feed) readOlder(older);
+					adoptOlderLoad();
+					return;
+				}
+				// This load starts at the newest turns; older ones were left out.
+				if (type === 'window_start') {
+					const { seq, launches } = e as { seq?: unknown; launches?: unknown };
+					if (typeof seq === 'number') windowStart = seq;
+					earlierLaunches = foldLaunches(launches);
 					return;
 				}
 				// The server rewrote this log since the epoch our resume cursor came
@@ -1175,6 +1498,7 @@ export const feedController: FeedController = {
 					if (!caughtUp) armCatchupFallback(generation);
 					return;
 				}
+				if (isElidedMarker(e)) elidedPrefix = true;
 				const ev = parseWireEvent(e);
 				if (!ev) {
 					console.warn('[feedController] Ignoring malformed session event envelope');
@@ -1249,6 +1573,17 @@ export const feedController: FeedController = {
 					}
 				}
 				reducerState = reduce(reducerState, ev);
+				if (caughtUp && (ev.type === 'turn.completed' || ev.type === 'turn.aborted')) askOutputTotal();
+				// A rewind to before the turns held took all of them. The turns
+				// to show now are older ones, so open the chat again at its end,
+				// before the emptied window can be shown or cached. A window the
+				// server has only just picked cannot be emptied this way; if one
+				// is, load everything rather than ask for a window again.
+				if (ev.type === 'transcript.rewound' && isPartial()
+					&& !reducerState.messages.some(m => m.role === 'user' && reducerState.messageOriginSeq.has(m.id))) {
+					reopen(sessionId, resumeFromSeq === 0 && !everCaughtUp);
+					return;
+				}
 				if (ev.type === 'turn.started') turnStartedSeq = reducerState.lastSeq;
 				if (bannerAnchor) bannerAnchor = followTurnError(bannerAnchor, ev);
 				// A replay can end a turn before any fold saw it live: name the unnamed
@@ -1323,12 +1658,14 @@ export const feedController: FeedController = {
 				scheduleFlush(
 					THROTTLED_EVENT_TYPES.has(String(ev.type)) ? 'throttled' : 'immediate'
 				);
+				adoptOlderLoad();
 			},
 			onUnavailable: (status) => {
 				if (generation !== feedGeneration || currentSessionId !== sessionId) return;
 				console.info(`[feedController] session ${sessionId} is unavailable (HTTP ${status}); leaving it`);
 				transcriptCache.delete(sessionId);
 				teardown(false);
+				dropHeldLoad();
 				deps?.onSessionUnavailable?.(sessionId, status);
 			},
 			onError: (err) => {
@@ -1375,29 +1712,9 @@ export const feedController: FeedController = {
 	},
 
 	restart(sessionId: string) {
-		if (!deps) return;
-		// Re-hydration replaces history, not a local send the log has not
-		// confirmed yet. A new mirror may still have an empty log at its
-		// opening checkpoint; dropping its echo here centres the composer
-		// until replication delivers message.user. Origin seqs distinguish
-		// pending echoes from confirmed rows (even ones with a user-* id).
-		seedOptimistic();
-		const pending = currentSessionId === sessionId
-			? reducerState.messages.filter(m => m.role === 'user' && !reducerState.messageOriginSeq.has(m.id))
-			: [];
-		// R2: an explicit re-hydration invalidates the cached transcript — the
-		// caller is saying the state it was built from is no longer trustworthy.
-		transcriptCache.delete(sessionId);
-		deps.update((s) =>
-			s.sessionId === sessionId
-				? { ...s, messages: pending, isLoadingSession: true, isHydrationSlow: false, historyStall: null }
-				: s
-		);
-		// The banner outlives the replaced log; it finds its failure in the new one.
-		const anchor = currentSessionId === sessionId && bannerAnchor ? unplaceTurnError(bannerAnchor) : null;
-		teardown(false);
-		this.start(sessionId);
-		if (currentSessionId === sessionId) bannerAnchor = anchor;
+		// A reader who already had every turn, or was waiting for them, gets
+		// every turn.
+		reopen(sessionId, currentSessionId === sessionId && ((everCaughtUp && !isPartial()) || older !== null));
 	},
 
 	revive(sessionId?: string) {
@@ -1408,6 +1725,29 @@ export const feedController: FeedController = {
 
 	stop() {
 		teardown(true);
+	},
+
+	loadFullHistory(sessionId: string | null) {
+		if (!sessionId || currentSessionId !== sessionId || feed === null) return Promise.resolve(false);
+		if (older) return older.promise;
+		if (caughtUp && !isPartial()) return Promise.resolve(true);
+		let settle!: (loaded: boolean) => void;
+		const promise = new Promise<boolean>((resolve) => (settle = resolve));
+		const load = beginOlderLoad(promise, settle);
+		// Still opening: its `caught_up` starts the read, if there is more to read.
+		if (caughtUp && !sentinelPending) readOlder(load);
+		deps?.update((s) => (s.sessionId === sessionId ? { ...s, ...coverage() } : s));
+		return promise;
+	},
+
+	isWindowed(sessionId: string) {
+		if (currentSessionId === sessionId) return isPartial();
+		const entry = readCachedTranscript(sessionId);
+		return entry !== null && (entry.windowStart !== null || entry.elidedPrefix);
+	},
+
+	isOpening(sessionId: string) {
+		return feed !== null && currentSessionId === sessionId && !caughtUp && Date.now() - hydrationStartedAt < OPENING_MS;
 	},
 
 	isFeeding(sessionId?: string) {
@@ -1465,7 +1805,14 @@ export const feedController: FeedController = {
 		if (!entry || !presentsSettled(entry, sessionId)) return null;
 		// The entry is sealed, so publishing its arrays is safe; `appOptimistic`
 		// is false because a switch-in has no send of its own in flight.
-		return transcriptPatch(entry.state, { hydrationComplete: true, appOptimistic: false });
+		return transcriptPatch(entry.state, {
+			hydrationComplete: true, appOptimistic: false,
+			coverage: {
+				olderHistory: entry.windowStart === null ? null : 'available',
+				historyPartial: entry.windowStart !== null || entry.elidedPrefix,
+				earlierLaunches: entry.earlierLaunches,
+			},
+		});
 	},
 
 	hasCachedTranscript(sessionId: string) {
@@ -1494,6 +1841,7 @@ export const feedController: FeedController = {
 
 	reconcileRunningTasks(sessionId: string, tasks: readonly Task[]) {
 		if (feed === null || currentSessionId !== sessionId) return false;
+		lastRegistryTasks = tasks;
 		if (!caughtUp) {
 			pendingRegistryTasks = tasks;
 			return true;

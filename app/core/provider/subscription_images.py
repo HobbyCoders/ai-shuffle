@@ -192,6 +192,7 @@ async def run(prompt: Any, configured: str, *, image_paths=(), cwd: Optional[str
                         "request. Pick a default model under Settings > Providers > OpenAI. "
                         "No other image provider was used.")
 
+    from app.core.generation_budget import ensure_wanted
     from app.core.provider.fluid_credentials import ProviderCredentialError
 
     try:
@@ -211,6 +212,7 @@ async def run(prompt: Any, configured: str, *, image_paths=(), cwd: Optional[str
     items: list = []
     usage: Dict[str, Any] = {}
     try:
+        ensure_wanted()
         warning = await native_images.stream_images(client, request, items, usage)
     finally:
         if http_client is not None:

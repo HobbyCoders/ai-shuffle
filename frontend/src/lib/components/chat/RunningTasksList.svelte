@@ -74,7 +74,7 @@
 	} from 'lucide-svelte';
 	import { activeSession, streamingSessions, type ActiveSessionState } from '$lib/stores/active-session';
 	import { sessions } from '$lib/stores/app-data.svelte';
-	import { startedChats } from '$lib/utils/background-work';
+	import { launchRows, startedChats } from '$lib/utils/background-work';
 	import { runningTasksOpen } from '$lib/stores/expansion-preferences';
 	import { swarms } from '$lib/stores/swarms';
 	import { watches } from '$lib/stores/watches';
@@ -137,7 +137,7 @@
 		sessionId: string | null | undefined;
 		variant?: 'sheet' | 'inline' | 'page';
 		/** Frozen transcript render data; mutation endpoints never read this. */
-		presentation?: Pick<ActiveSessionState, 'sessionId' | 'activeTasks' | 'messages'>;
+		presentation?: Pick<ActiveSessionState, 'sessionId' | 'activeTasks' | 'messages' | 'earlierLaunches'>;
 		/**
 		 * Close the sheet (Back, Escape, scrim). The caller unmounts it. A page
 		 * host also hears it when a row opens a transcript.
@@ -168,7 +168,7 @@
 	const renderSession = $derived(presentation ?? $activeSession);
 	const bound = $derived(!!sessionId && renderSession.sessionId === sessionId);
 	const tasks = $derived(bound ? (renderSession.activeTasks ?? []) : []);
-	const messages = $derived(bound ? renderSession.messages : []);
+	const messages = $derived(bound ? launchRows(renderSession) : []);
 	const sessionSwarms = $derived(Object.values($swarms.bySession[sessionId ?? ''] ?? {}));
 	const swarmError = $derived($swarms.errors[sessionId ?? ''] || '');
 	const defaultWorker = $derived($usageTargetDeviceName || 'This worker');

@@ -8,7 +8,7 @@ vi.mock('$lib/stores/session-cache', () => ({
 	},
 }));
 
-import { addRestoredWordsToDraft, noteRestoreFinished, noteRestoreStarted, sentRewindRowId, sentRowIdsOnScreen, takeUnfinishedRestores } from './restored-draft';
+import { addRestoredWordsToDraft, hasUnfinishedRestores, noteRestoreFinished, noteRestoreStarted, sentRewindRowId, sentRowIdsOnScreen, takeUnfinishedRestores } from './restored-draft';
 import { readDraft, writeDraft } from './draft-persistence';
 
 const doc = (text: string) => JSON.stringify({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] });
@@ -97,5 +97,17 @@ describe('sent rewind notes (#1083)', () => {
 		const [note] = takeUnfinishedRestores('s1', new Set(sentRowIdsOnScreen([user('event-0')])), 'next');
 		expect(note).toMatchObject({ prompt: 'rewound words', uploadPaths: ['/w/uploads/a.txt'] });
 		expect(takeUnfinishedRestores('s1', new Set(), 'next')).toEqual([]);
+	});
+});
+
+describe('hasUnfinishedRestores', () => {
+	beforeEach(() => sessionStorage.clear());
+
+	it('is true only for a note an earlier page left for this chat, and does not take it', () => {
+		noteRestoreStarted('chat-a', 'row', 'kept words', []);
+		expect(hasUnfinishedRestores('chat-a')).toBe(false); // this page's own restore
+		expect(hasUnfinishedRestores('chat-a', 'a-later-page')).toBe(true);
+		expect(hasUnfinishedRestores('chat-b', 'a-later-page')).toBe(false);
+		expect(takeUnfinishedRestores('chat-a', new Set(), 'a-later-page').map(n => n.prompt)).toEqual(['kept words']);
 	});
 });

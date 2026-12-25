@@ -229,6 +229,8 @@ export async function searchSessionsPaginated(
 		adminOnly?: boolean;
 		limit?: number;
 		offset?: number;
+		/** Aborting also stops the search on the server. */
+		signal?: AbortSignal;
 	} = {}
 ): Promise<PaginatedSessionSearchResults> {
 	const params = new URLSearchParams({ q: query });
@@ -238,7 +240,7 @@ export async function searchSessionsPaginated(
 	if (options.limit) params.set('limit', options.limit.toString());
 	if (options.offset) params.set('offset', options.offset.toString());
 
-	return api.get<PaginatedSessionSearchResults>(`/sessions/search/paginated?${params.toString()}`);
+	return api.get<PaginatedSessionSearchResults>(`/sessions/search/paginated?${params.toString()}`, { signal: options.signal });
 }
 
 /**

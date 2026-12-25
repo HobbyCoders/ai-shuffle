@@ -224,6 +224,11 @@
     "target_pr": 2,
     "base_settings": true
   },
+  "AI_SHUFFLE_PERF_TAIL_OPEN": {
+    "kind": "internal",
+    "reason": "Temporary default-on rollback switch for opening long chats at their newest turns",
+    "base_settings": false
+  },
   "AI_SHUFFLE_PERF_TRANSCRIPT_OP_RETENTION": {
     "kind": "internal",
     "reason": "Rollout kill switch for bounded duplicate transcript-operation retention; disables the new maintenance pass without deleting chat content",

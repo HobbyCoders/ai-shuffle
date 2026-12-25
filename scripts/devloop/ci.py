@@ -1001,7 +1001,7 @@ def selected_cases(command: list[str]) -> list[str] | None:
 class DevInstance:
     """``devloop up --ci`` as a child; its output goes to ``devloop.log``."""
 
-    def __init__(self, out: Path, ttl: int, *, fake_antigravity: bool = False) -> None:
+    def __init__(self, out: Path, ttl: int, *, fake_antigravity: bool = False, fake_fal: bool = False) -> None:
         from scripts.devloop.__main__ import FAILED_LINE, READY_LINE
 
         self.ready_line, self.failed_line = READY_LINE, FAILED_LINE
@@ -1012,7 +1012,8 @@ class DevInstance:
         self.failure: str | None = None
         self.process = subprocess.Popen(
             [sys.executable, "-m", "scripts.devloop", "up", "--ci", "--status", str(self.status),
-             "--ttl-seconds", str(ttl), *(["--fake-antigravity"] if fake_antigravity else [])],
+             "--ttl-seconds", str(ttl), *(["--fake-antigravity"] if fake_antigravity else []),
+             *(["--fake-fal"] if fake_fal else [])],
             cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
         )
         self.reader = threading.Thread(target=self._read, name="devloop-log", daemon=True)
@@ -1212,7 +1213,8 @@ def journeys(args: argparse.Namespace) -> int:
     old = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     try:
         instance = DevInstance(out, args.ttl_seconds,
-                               fake_antigravity="antigravity-usage.journey.mjs" in map(entry_file, mine))
+                               fake_antigravity="antigravity-usage.journey.mjs" in map(entry_file, mine),
+                               fake_fal=any(entry_file(entry).startswith("generation-") for entry in mine))
         problem = instance.wait_ready(args.ready_timeout)
         env = {**os.environ, "DEVLOOP_STATUS": str(instance.status),
                "DEVLOOP_PYTHON": sys.executable, "JOURNEY_OUT": str(attempt_out / "journeys")}

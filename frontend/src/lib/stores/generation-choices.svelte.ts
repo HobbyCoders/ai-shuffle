@@ -117,11 +117,15 @@ class GenerationChoices {
 		this.remembered = next;
 	}
 
-	/** Validate options against the model's declared schema and price them. */
-	quote(kind: GenerationKind, choice: GenerationChoice, prompt?: string): Promise<Quote> {
+	/**
+	 * Validate options against the model's declared schema and price them.
+	 * `operation`: what the pick is for. Its tool's file input comes with the
+	 * call, so the server prices it with a stand-in.
+	 */
+	quote(kind: GenerationKind, choice: GenerationChoice, prompt?: string, operation?: string): Promise<Quote> {
 		const { origin: _drop, ...body } = choice;
 		void _drop;
-		return api.post<Quote>('/generation/quote', { kind, choice: body, prompt: prompt || undefined });
+		return api.post<Quote>('/generation/quote', { kind, choice: body, prompt: prompt || undefined, operation });
 	}
 
 	/**
@@ -222,7 +226,7 @@ class GenerationChoices {
 		return {
 			source: option.source, account: option.account, worker: option.worker, model: option.model, kind,
 			options: { ...(option.options ?? {}) }, verified: option.verified, price: row.source === 'fal' ? row.price : option.price,
-			quick_settings: option.quick_settings, schema: option.schema, available: true, reason: null
+			quick_settings: option.quick_settings, schema: option.schema, available: true, reason: null, needs: option.needs
 		};
 	}
 

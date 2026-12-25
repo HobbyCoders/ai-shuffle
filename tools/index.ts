@@ -11,15 +11,6 @@
  * const result = await generateImage({ prompt: 'A sunset over mountains' });
  * ```
  *
- * ### Image Editing
- * ```typescript
- * import { editImage } from '/opt/ai-tools/dist/image-generation/editImage.js';
- * const result = await editImage({
- *   prompt: 'Add a rainbow in the sky',
- *   image_path: '/path/to/image.png'
- * });
- * ```
- *
  * ### Video Generation (Kling O3, Veo 3.1, Sora 2)
  * ```typescript
  * import { generateVideo } from '/opt/ai-tools/dist/video-generation/generateVideo.js';
@@ -32,18 +23,15 @@
  *
  * ### 3D Model Generation (Meshy v6, Hunyuan-3D)
  * ```typescript
- * import { textTo3D, imageTo3D } from '/opt/ai-tools/dist/model3d-generation/index.js';
+ * import { textTo3D } from '/opt/ai-tools/dist/model3d-generation/index.js';
  *
  * const model = await textTo3D({
- *   prompt: 'A medieval castle',
- *   wait_for_completion: true
- * });
- *
- * const fromImage = await imageTo3D({
- *   image_path: '/path/to/character.png',
- *   wait_for_completion: true
+ *   prompt: 'A medieval castle'
  * });
  * ```
+ *
+ * The tools that work on a file (edit, reference, animate, extend, transform)
+ * take a complete request from the app: providers/source-tool.ts.
  *
  * ## Note on TTS/STT
  *

@@ -13,12 +13,11 @@
  *   import { textTo3D } from '/opt/ai-tools/dist/model3d-generation/textTo3D.js';
  *
  *   const result = await textTo3D({
- *     prompt: 'A medieval castle with stone walls and towers',
- *     wait_for_completion: true
+ *     prompt: 'A medieval castle with stone walls and towers'
  *   });
  *
  *   if (result.success) {
- *     // result.model_url contains the URL to the GLB file
+ *     // result.model_url is the URL of the model file
  *     // result.file_path contains the local file path
  *   }
  */
@@ -26,6 +25,7 @@
 import { Model3DResponse } from './shared.js';
 import { registry } from '../providers/registry.js';
 import { parseModelParamsEnv } from '../providers/shared/fal-helpers.js';
+import { falKey } from '../providers/shared/fal-queue.js';
 
 export interface TextTo3DInput {
   /**
@@ -91,14 +91,6 @@ export interface TextTo3DInput {
    * @default ""
    */
   pose_mode?: 'a-pose' | 't-pose' | '';
-
-  /**
-   * Whether to wait for the generation to complete.
-   * - true: Poll until complete and return the model (may take 1-5 minutes)
-   * - false: Return immediately with task_id for later checking
-   * @default false
-   */
-  wait_for_completion?: boolean;
 }
 
 export type TextTo3DResponse = Model3DResponse;
@@ -107,11 +99,10 @@ export type TextTo3DResponse = Model3DResponse;
  * Generate a 3D model from a text prompt using fal.ai.
  *
  * The model is saved to disk and a URL is returned for display.
- * 3D generation is asynchronous by default - use wait_for_completion: true
- * to wait for the result, or check the task status with getTask3D.
+ * The call returns when the model is ready, which can take several minutes.
  *
  * @param input - The generation parameters
- * @returns The generated model URL and file path, or task_id for async mode
+ * @returns The generated model URL and file path, or an error
  *
  * @example
  * ```typescript
@@ -119,8 +110,7 @@ export type TextTo3DResponse = Model3DResponse;
  * const result = await textTo3D({
  *   prompt: 'A medieval sword with ornate handle',
  *   topology: 'quad',
- *   target_polycount: 50000,
- *   wait_for_completion: true
+ *   target_polycount: 50000
  * });
  *
  * if (result.success) {
@@ -130,9 +120,9 @@ export type TextTo3DResponse = Model3DResponse;
  * ```
  */
 export async function textTo3D(input: TextTo3DInput): Promise<TextTo3DResponse> {
-  // Get API key from environment
-  const falKey = process.env.FAL_KEY || '';
-  if (!falKey) {
+  // The fal.ai key of this call
+  const apiKey = falKey();
+  if (!apiKey) {
     return {
       success: false,
       error: 'FAL_KEY environment variable not set. 3D generation is not configured.'
@@ -173,7 +163,7 @@ export async function textTo3D(input: TextTo3DInput): Promise<TextTo3DResponse> 
   const falModel = input.model || process.env.MODEL3D_MODEL || provider.models[0]?.id || 'fal-ai/meshy/v6/text-to-3d';
 
   try {
-    const result = await provider.textTo3D(
+    return await provider.textTo3D(
       {
         prompt: input.prompt.trim(),
         art_style: input.art_style,
@@ -181,23 +171,9 @@ export async function textTo3D(input: TextTo3DInput): Promise<TextTo3DResponse> 
         target_polycount: input.target_polycount,
         extra_params: parseModelParamsEnv('MODEL3D_MODEL_PARAMS')
       },
-      { apiKey: falKey },
+      { apiKey },
       falModel
     );
-
-    // Map Model3DResult to Model3DResponse
-    return {
-      success: result.success,
-      task_id: result.task_id,
-      model_url: result.model_urls?.glb,
-      model_urls: result.model_urls,
-      file_path: result.file_path,
-      filename: result.filename,
-      status: result.status,
-      progress: result.progress,
-      thumbnail_url: result.thumbnail_url,
-      error: result.error,
-    };
 
   } catch (error) {
     console.error('[textTo3D] Error:', error);

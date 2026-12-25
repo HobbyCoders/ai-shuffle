@@ -10,12 +10,26 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 
 ## Next release
 
+### Chats and sessions
+
+- A message you send while an agent works is read as soon as the running step finishes, before the agent starts anything else.
+- **Send now** on a waiting message replaces **Interrupt**. It stops the current step and the agent carries on with your message in the same turn. Background work keeps running.
+
 ### Agents and providers
 
 - Your always-on agent says **Needs you**, and alerts your phone, only when it cannot go on without you: a question or permission card, an action to decide, or a duty that is stuck until you answer. Reports, the morning brief, finished tasks and questions it merely types no longer do. Deciding the last action clears it without a reply.
 - An agent can have one model of its own as a subagent, whichever provider calls it: open its **Models** tab and pick **Use one model for this agent**. Other agents keep the subagent default.
 - Editing, animating, extending and transforming media now asks before a run above USD 0.10 and counts toward the daily spending limit, like generating it.
 - A media run refused at the daily spending limit, or because its price is not known, now says why and which setting changes it.
+- fal.ai models open at once: the whole catalog is kept on the worker with inputs and prices, and only new or changed models are read again.
+- fal.ai prices follow fal's own estimate of the exact run, so resolution, sound and length are counted. Where fal cannot say in advance, you see what a run usually costs.
+- fal.ai models that need no prompt (upscalers, background removal, lip sync) and models that answer with text now run. A refused option names the field and the rule.
+- Editing, animating and image-to-3D work with many more fal.ai models (Kling 3 and 4, Seedance and other reference-to-video models, Hunyuan3D, Rodin, Ideogram remix), and always run the model you picked. A model that needs a second file, such as a mask or a sound, says which.
+- A finished fal.ai run is never lost: a file that cannot be saved is given as fal's own link. A paired worker must be updated before it runs fal.ai models for another one.
+
+### Search
+
+- An agent's search through past chats puts the right chat first more often, and no longer fails when a large history takes too long to search: it returns the best matches found so far and says they are partial.
 
 ## 1.3.10 (2026-11-26)
 

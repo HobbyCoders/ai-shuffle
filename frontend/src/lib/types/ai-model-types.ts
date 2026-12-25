@@ -5,6 +5,8 @@
  * Includes native fal.ai models and proxied providers (Veo 3.1, Sora 2, Meshy v6).
  */
 
+import type { GenerationPrice } from '$lib/utils/generation-choice';
+
 // ============================================================================
 // Provider Types
 // ============================================================================
@@ -159,6 +161,10 @@ export interface CatalogModel {
 	tool_type?: string | null;
 	output_type?: string | null;
 	updated_at?: string | null;
+	/** What a run with default options costs; null until it was read. */
+	price?: GenerationPrice | null;
+	/** Why it cannot be run. */
+	unavailable?: string | null;
 }
 
 /** Category with model count */

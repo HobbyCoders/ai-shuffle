@@ -974,6 +974,24 @@ describe('work action summaries', () => {
 		expect(summarizeWork(failedCell)).toBe('Used 1 tool and ran 1 command, 1 failed');
 	});
 
+	it('does not claim calls a mid-turn message kept from running', () => {
+		const skipped = 'Not run: the user sent a message before this call started. Read it first.';
+		const cut = 'Stopped before it finished: the user chose to send a message now. It may have partly run.';
+		const edit = (toolResult: string) => tool({ toolName: 'Edit', toolStatus: 'complete', toolResult });
+		expect(summarizeWork(workEntries([edit(skipped), edit(skipped)]))).toBe('2 calls not run');
+		expect(summarizeWorkCompact(workEntries([edit(skipped)]))).toBe('1 not run');
+
+		const mixed = workEntries([
+			tool({ toolName: 'Bash', toolStatus: 'error', toolResult: cut }),
+			edit(skipped)
+		]);
+		expect(summarizeWork(mixed)).toBe('Ran 1 command, 1 not run');
+		expect(summarizeWorkCompact(mixed)).toBe('Ran 1 · 1 not run');
+		// A subagent that was never started is not a delegated task.
+		const agent = { id: 's', role: 'assistant', type: 'subagent', agentStatus: 'completed', content: skipped } as ChatMessage;
+		expect(summarizeWorkCompact(workEntries([agent]))).toBe('1 not run');
+	});
+
 	const made = (toolName: string, output: Record<string, unknown>, over: Partial<ChatMessage> = {}) =>
 		tool({ toolName, toolResult: JSON.stringify({ success: true, ...output }), ...over });
 

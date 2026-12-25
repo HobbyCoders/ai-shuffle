@@ -29,18 +29,7 @@ def _clean_cu_state():
 
 
 def _runtime(sid="s1", tid="t1") -> SessionRuntime:
-    rt = SessionRuntime.__new__(SessionRuntime)
-    rt.session_id = sid
-    rt.turn_id = tid
-    rt._interrupt_driving = False
-    rt._interrupt_requested_at = None
-    rt._abort_reason = None
-    rt._drain_after_cancel = False
-    rt._pump_task = None
-    rt.source = "user"
-    rt.turn = {"command_id": None}
-    rt.api_user_id = None
-    return rt
+    return SessionRuntime({"session_id": sid, "id": tid, "command_id": None})
 
 
 @contextmanager

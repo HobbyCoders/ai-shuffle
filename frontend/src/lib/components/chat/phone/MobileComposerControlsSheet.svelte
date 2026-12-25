@@ -37,7 +37,7 @@
 	} from 'lucide-svelte';
 	import { activeSession, streamingSessions } from '$lib/stores/active-session';
 	import { sessions } from '$lib/stores/app-data.svelte';
-	import { startedChats } from '$lib/utils/background-work';
+	import { launchRows, startedChats } from '$lib/utils/background-work';
 	import { watches } from '$lib/stores/watches';
 	import { swarms } from '$lib/stores/swarms';
 	import { watchChats, chatAnswer } from '$lib/stores/watch-chats';
@@ -181,12 +181,13 @@
 
 	// Count the rows the running-tasks list shows: a swarm is one row, and
 	// chats this one started are rows of their own.
+	const launches = $derived(launchRows($activeSession));
 	const runRows = $derived(
 		buildRows({
 			tasks: $activeSession.activeTasks ?? [],
 			swarms: Object.values($swarms.bySession[$activeSession.sessionId ?? ''] ?? {}),
-			messages: $activeSession.messages,
-			chats: startedChats({ messages: $activeSession.messages, sessions: $sessions ?? [], streaming: $streamingSessions ?? new Set<string>() }),
+			messages: launches,
+			chats: startedChats({ messages: launches, sessions: $sessions ?? [], streaming: $streamingSessions ?? new Set<string>() }),
 			defaultWorker: ''
 		})
 	);

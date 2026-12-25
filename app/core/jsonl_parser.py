@@ -31,7 +31,7 @@ from datetime import datetime
 
 from app.core.config import settings
 from app.core.harness_reminders import strip_harness_reminders
-from app.core.query_streaming import extract_mcp_image
+from app.core.query_streaming import bound_card_result, extract_mcp_image, is_card_result_tool
 from app.core.session_title import derive_session_title
 from app.core.transcript_tags import first_tagged_text
 from app.core.system_message_filter import is_hidden_system_subtype
@@ -941,7 +941,8 @@ def transform_agent_entries(entries) -> List[Dict[str, Any]]:
                             output = raw_content if isinstance(raw_content, str) else ""
 
                         # Truncate for display
-                        output = output[:2000] if output else ""
+                        output = (bound_card_result(output) if is_card_result_tool(tool_names_by_id.get(tool_use_id))
+                                  else output[:2000]) if output else ""
 
                         # Inline screenshot (browser/computer-use image block) —
                         # rendered below the child tool card, same as top-level.
@@ -1411,6 +1412,11 @@ def _transform_entries(
                                 # Sometimes toolUseResult is just a string (error messages)
                                 output = _truncate_for_display(tool_result)
 
+                            # A generation's files are read from its whole JSON, as live.
+                            card = is_card_result_tool(tool_names_by_id.get(tool_use_id))
+                            if card:
+                                output = bound_card_result(extract_text_from_content(raw_content) or output or "")
+
                             # Check if this is a result for a Task tool (subagent)
                             if tool_use_id in task_tool_uses:
                                 # This is a subagent result - update the existing subagent message
@@ -1460,7 +1466,7 @@ def _transform_entries(
                             if msg_idx is not None and msg_idx < len(messages):
                                 msg = messages[msg_idx]
                                 if msg.get("type") == "tool_use":
-                                    msg["toolResult"] = output[:2000] if output else ""
+                                    msg["toolResult"] = output if card else output[:2000] if output else ""
                                     if screenshot:
                                         msg["toolScreenshot"] = screenshot
                                     if is_error:
@@ -1480,7 +1486,7 @@ def _transform_entries(
                                     "id": f"result-{uuid}-{tool_use_id}",
                                     "uuid": uuid,  # Raw JSONL UUID for rewind
                                     "role": "assistant",  # Display as assistant for UI consistency
-                                    "content": output[:2000] if output else "",  # Truncate like streaming
+                                    "content": output if card else output[:2000] if output else "",  # Truncate like streaming
                                     "type": "tool_result",
                                     "toolId": tool_use_id,
                                     "toolName": tool_names_by_id.get(tool_use_id),  # Match to tool_use

@@ -80,6 +80,24 @@ it.each([
 	expect(sessionStorage.getItem(NOTE_KEY)).toBeNull();
 });
 
+it('keeps a note until the whole chat has loaded, and asks for that once', async () => {
+	leaveNote();
+	const load = vi.spyOn(activeSession, 'loadFullHistory').mockResolvedValue(false);
+	openChat({ olderHistory: 'available', historyPartial: true });
+	const view = render(ChatInput);
+	await settle();
+	// The load failed: the row may be in the turns that are not here.
+	activeSession.setDraft('');
+	await settle();
+	expect(load).toHaveBeenCalledTimes(1);
+	expect(editorText(view)).toBe('');
+	expect(sessionStorage.getItem(NOTE_KEY)).not.toBeNull();
+
+	Object.assign(activeSession.current, { olderHistory: null, historyPartial: false });
+	activeSession.setDraft('');
+	await waitFor(() => expect(editorText(view)).toBe('my stopped words'));
+});
+
 it('leaves a note alone while its row is still on screen', async () => {
 	leaveNote();
 	openChat({ messages: [{ id: 'm1', role: 'user', content: 'my stopped words', metadata: { not_sent_id: 'row-1' } }] });

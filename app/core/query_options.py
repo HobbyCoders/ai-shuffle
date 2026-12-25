@@ -224,8 +224,8 @@ def computer_use_virtual_size(cfg: Any) -> tuple[int, int]:
 def _ai_tools_credential_fingerprint(tool_env: Optional[Dict[str, str]]) -> Optional[str]:
     """Return a non-secret identity for the fal credential and edit settings.
 
-    The persistent ``ai-tools`` Node worker captures its environment at spawn
-    time. A fingerprint lets the session pool detect credential rotation, first
+    The ``ai-tools`` server fixes its tools and edit models when it is built (a
+    run's fal key is read when it is priced). A fingerprint lets the session pool detect credential rotation, first
     configuration or another edit model without storing or comparing the secret.
     """
     from app.services.generation_sources import EDIT_SETTINGS
@@ -1949,7 +1949,8 @@ def build_options_from_profile(
         name
         for name in ai_tool_names_for_config(None, every=True)
         if (_fal_available or name.split("__")[-1] in _subscription_only
-            or (not api_user_id and name.split("__")[-1] in {"generateImage", "generateVideo", "generateAudio", "textTo3D", "searchModels"}))
+            or (not api_user_id and name.split("__")[-1] in {"generateImage", "generateVideo", "generateAudio", "textTo3D", "searchModels",
+                                                             "getGeneration"}))
         and tool_permitted(name, access.allowed, access.disallowed)
     ]
     if ai_tool_names:
@@ -2508,8 +2509,8 @@ def build_options_from_profile(
         claude_auth_mode.spawn_identity() if not provider_id else (None, None)
     )
     _build_part("auth_fingerprint")
-    # ``ai-tools`` owns a persistent Node worker whose FAL_KEY is fixed at
-    # spawn. Force a fresh pooled session when the configured credential moves
+    # The ``ai-tools`` server is built for the key and edit models of its time.
+    # Force a fresh pooled session when the configured credential moves
     # absent → set, rotates, or is removed; the fingerprint contains no secret.
     options.aih_ai_tools_credential_fingerprint = (
         _ai_tools_credential_fingerprint(ai_tool_env)

@@ -1,7 +1,7 @@
 // Screenshots of PendingMessages in every unsend state (#2275): no status,
 // "Cancelling…" and "Already sent", plus an earlier chip cancelling under a
 // pending last chip, and a pending chip behind an already-sent tail (which must
-// keep the only enabled Interrupt) — at desktop (1280x800) and phone (390x844), dark and light.
+// keep the only enabled Send now) — at desktop (1280x800) and phone (390x844), dark and light.
 //
 // Run from frontend/ while the fixture is serving:
 //   npx vite dev --config tests/vite.pending-messages.config.js --host 127.0.0.1 --port 6923 --strictPort
@@ -42,7 +42,7 @@ for (const mode of (process.env.THEMES || 'dark,light').split(',')) {
 			disabled: [...document.querySelectorAll('button:disabled')].map((n) => n.className.split(' ')[0]),
 			enabled: document.querySelectorAll('button:not(:disabled)').length,
 			overflow: document.documentElement.scrollWidth > window.innerWidth,
-			interrupts: [...document.querySelectorAll('section')].map((sec) =>
+			sendNow: [...document.querySelectorAll('section')].map((sec) =>
 				[...sec.querySelectorAll('.pending-action')].map((b) => (b.disabled ? 'disabled' : 'enabled')).join(',')),
 			// WCAG contrast of "Already sent" against the page, resolved through a
 			// canvas so color-mix()/oklch() come back as sRGB bytes.

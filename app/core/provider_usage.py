@@ -15,7 +15,6 @@ import functools
 import hashlib
 import logging
 import math
-import os
 import re
 import time
 from dataclasses import dataclass
@@ -937,19 +936,16 @@ FAL_USAGE_PROVIDER_ID = "fal-ai"
 FAL_USAGE_PROVIDER_TYPE = "fal"
 FAL_USAGE_PROVIDER_NAME = "fal.ai"
 FAL_KEY_SETTING = "fal_api_key"
-# Read when ``fal_api_key`` is not stored, in the media tools' order
-# (``app.mcp.ai_tools_sdk._get_fal_api_key``).
+# Read when ``fal_api_key`` is not stored (``fal_credential.env_key``).
 FAL_KEY_ENV_VARS: Tuple[str, ...] = ("FAL_KEY", "FAL_API_KEY")
 _FAL_ENV_GENERATION_PREFIX = "env:"
 
 
 def fal_env_api_key() -> Optional[str]:
     """The fal.ai key from the environment, or None. Never log the value."""
-    for name in FAL_KEY_ENV_VARS:
-        value = (os.environ.get(name) or "").strip()
-        if value:
-            return value
-    return None
+    from app.core.fal_credential import env_key
+
+    return env_key()
 
 
 def fal_env_key_generation() -> Optional[str]:

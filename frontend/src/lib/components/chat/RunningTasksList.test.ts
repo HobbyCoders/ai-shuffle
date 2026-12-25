@@ -225,6 +225,15 @@ describe('RunningTasksList chats this one started', () => {
 		expect(screen.queryByRole('status', { name: 'Stopping Clean worktrees' })).toBeNull();
 	});
 
+	it('lists and stops a chat started before the turns a long chat opens with', async () => {
+		mocks.active.set({ sessionId: 's1', activeTasks: [], messages: [], earlierLaunches: [startSession('m1', 'chat-a', 'Clean worktrees')] });
+		mocks.sessions.set([{ id: 'chat-a', title: 'Clean worktrees', remote_runtime_state: 'working' }]);
+		mocks.stopSession.mockResolvedValue({ status: 'stopped', session_id: 'chat-a' });
+		render(RunningTasksList, { sessionId: 's1', variant: 'inline' });
+		await fireEvent.click(within(rowOf('Clean worktrees')).getByRole('button', { name: 'Stop: Clean worktrees' }));
+		await waitFor(() => expect(mocks.stopSession).toHaveBeenCalledWith('chat-a'));
+	});
+
 	it('does not list a started chat twice when a subagent row already opens it', () => {
 		const card = { id: 'card', role: 'assistant', content: '', type: 'subagent', agentId: 'a', agentSessionId: 'chat-a' };
 		setTasks([task('a', { subject: 'Fix login' })], [card, startSession('m1', 'chat-a', 'Fix login chat')]);

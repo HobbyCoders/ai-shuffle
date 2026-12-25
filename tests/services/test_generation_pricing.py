@@ -8,7 +8,7 @@ import pytest
 
 from app.core.generation_resolver import Resolver, UNKNOWN_PRICE
 from app.services.fal_schema import ModelSchema, ParamField
-from tests.services.test_generation_sources import backend, CONTEXT
+from tests.services.test_generation_sources import backend, CONTEXT, not_estimated_by_fal
 
 
 def schema(*fields):
@@ -84,16 +84,17 @@ async def test_real_fal_unit_rate_prices_choose_and_confirmed_execution(backend,
     args = {"prompt": "tree", "source": "fal", "model": "fake/model"}
     confirmation = await resolver.generate("video", args, backend.context)
     assert confirmation["status"] == "needs-confirmation"
-    backend.node.call.assert_not_awaited()
+    backend.node.submit.assert_not_awaited()
     monkeypatch.setattr(backend, "reserve", AsyncMock(return_value=True))
     done = await resolver.generate("video", {**args, **confirmation["retry"]}, backend.context)
     assert done["status"] == "completed"
-    backend.node.call.assert_awaited_once()
+    backend.node.submit.assert_awaited_once()
 
 
 async def test_fal_preset_defaults_are_normalized_and_priced_like_saved_options(backend, monkeypatch):
     from app.services.fal_schema import normalize_openapi, schema_service
     monkeypatch.delattr(backend, "fal_price")
+    not_estimated_by_fal(monkeypatch)
     # The real fal input shape is an object-or-enum union, not a plain enum
     # ParamField. Exercise normalization and default resolution before quoting.
     declared = normalize_openapi("fake/model", {
@@ -156,7 +157,7 @@ async def test_named_model_is_not_ambiguous_with_unavailable_api_accounts(backen
     result = await Resolver(backend).generate("image", {"prompt": "tree", "model": "fake/model"}, replace(CONTEXT, session_id=None))
     assert result["status"] == "completed"
     assert result["choice"]["source"] == "fal"
-    backend.node.call.assert_awaited_once()
+    backend.node.submit.assert_awaited_once()
 
 
 async def test_unverified_openai_and_xai_api_images_refuse_truthfully(backend, monkeypatch):
@@ -170,4 +171,4 @@ async def test_unverified_openai_and_xai_api_images_refuse_truthfully(backend, m
         result = await Resolver(backend).generate("image", {"prompt": "tree", "source": source, "confirmed": True}, CONTEXT)
         assert result["status"] == "refused"
         assert result["price"] == UNKNOWN_PRICE
-    backend.node.call.assert_not_awaited()
+    backend.node.submit.assert_not_awaited()

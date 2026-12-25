@@ -5,6 +5,7 @@
 	import { renderChatMarkdown } from '$lib/utils/chat-markdown';
 	import { sanitizeHtml } from '$lib/utils/sanitize';
 	import { openSubagentLink, sessionHref } from '$lib/services/session-navigation';
+	import { cardSteerOutcome } from '$lib/utils/steer-outcome';
 	import { taskModel } from '$lib/utils/task-model';
 
 	let { message, runningToolIds }: {
@@ -12,14 +13,16 @@
 		runningToolIds?: Set<string>;
 	} = $props();
 
+	// The reader's own message kept it from starting: no report, no failure.
+	const steered = $derived(cardSteerOutcome(message));
 	const statusInfo = $derived({
 		isRunning: isSubagentRunning(message.agentStatus, message.toolId, runningToolIds),
 		isError: message.agentStatus === 'error',
 		// Deliberately stopped (#1806): not a failure, and the card stays put.
-		isStopped: message.agentStatus === 'stopped'
+		isStopped: message.agentStatus === 'stopped' || steered !== null
 	});
 	// A running worker whose start still waits for database pressure (#583).
-	const statusLabel = $derived(statusInfo.isRunning ? (message.agentQueued ? 'Queued' : 'Running') : statusInfo.isError ? 'Failed' : statusInfo.isStopped ? 'Stopped' : message.agentStatus === 'pending' ? 'Pending' : 'Completed');
+	const statusLabel = $derived(statusInfo.isRunning ? (message.agentQueued ? 'Queued' : 'Running') : statusInfo.isError ? 'Failed' : steered ? steered : statusInfo.isStopped ? 'Stopped' : message.agentStatus === 'pending' ? 'Pending' : 'Completed');
 	// Who stopped it, as the task registry recorded it ("Stopped by user").
 	// The model the worker runs on, named as the model pickers name it (#1827).
 	const model = $derived(taskModel(message.agentModel));
@@ -29,7 +32,7 @@
 	// behind "Full report". Only a finished or failed worker has one; a running
 	// card's content is not a report yet, and a stopped one keeps its stop note.
 	const report = $derived(
-		!statusInfo.isRunning && (message.agentStatus === 'completed' || message.agentStatus === 'error')
+		!steered && !statusInfo.isRunning && (message.agentStatus === 'completed' || message.agentStatus === 'error')
 			? reportParts(message.content)
 			: null
 	);

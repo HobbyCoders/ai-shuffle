@@ -408,14 +408,13 @@ async def test_a_gone_pointer_keeps_the_steer_and_blocks_riding_on_it(source, mo
     register_builtins(registry)
     args = {"file_path": str(source)}
 
-    class _Steering(_Scripted):
-        async def stream(self, request):
-            if len(self.requests) == 1:  # serving request 2: t2 is next
-                await loop.submit(Steer(text="Do not deploy", id="s1"))
-            async for chunk in super().stream(request):
-                yield chunk
+    async def read(call_input, ctx):
+        if ctx.extra["tool_use_id"] == "t2":  # already running, so it still finishes
+            await loop.submit(Steer(text="Do not deploy", id="s1"))
+        return await read_tool.handler(call_input, ctx)
 
-    provider = _Steering([_chunks("t1", args), _chunks("t2", args), _chunks(None)])
+    registry.register_builtin(registry.get("Read"), read)
+    provider = _Scripted([_chunks("t1", args), _chunks("t2", args), _chunks(None)])
     loop = native.NativeLoop(
         provider=provider, store=MemoryStore(), model="m", registry=registry,
         permissions=PermissionEngine("never_ask"), ctx=ToolCtx(cwd=str(source.parent)),

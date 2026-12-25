@@ -606,3 +606,20 @@ async def test_apply_turn_context_skips_missing_setters_and_options():
         ("set_rules_profile", None),
         ("set_emergency_compaction", False),
     ]
+
+
+async def test_background_turn_keeps_a_generation_result_whole(mock_db):
+    import json
+
+    sessions_db.create_session("bg-paid", "default")
+    text = json.dumps({"status": "completed", "result": {"success": True, "outputs": [{"url": "/x" * 40}] * 40}})
+    pool = StubPool(_fake_state([
+        AssistantMessage(content=[ToolUseBlock(id="t1", name="mcp__ai-tools__runFalModel", input={})], model="claude"),
+        UserMessage(content=[ToolResultBlock(tool_use_id="t1", content=text, is_error=False)]),
+        _result_message(),
+    ]))
+    with ExitStack() as stack:
+        _bg_patches(stack, pool)
+        await _run("bg-paid")
+    shown = [r["payload"]["content_preview"] for r in se.get_events("bg-paid") if r["event_type"] == "tool.result"]
+    assert shown == [text]

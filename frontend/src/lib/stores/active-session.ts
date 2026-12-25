@@ -374,6 +374,22 @@ export interface ActiveSessionState {
 	 *  feed-controller; cleared by any hydration that confirms history, a
 	 *  restart and a session switch. */
 	historyStall?: 'timeout' | 'error' | null;
+	/** A long chat opened on its newest turns: 'available' while the earlier
+	 *  ones are not in `messages`, 'loading' while they are being read, 'failed'
+	 *  when that did not work (the reader may ask again), null
+	 *  once the whole history is here. Whatever needs an earlier turn, or
+	 *  counts over the whole chat, awaits `feedController.loadFullHistory`
+	 *  first. Written only by feed-controller. */
+	olderHistory?: 'available' | 'loading' | 'failed' | null;
+	/** Whether `messages` starts later than the chat does: only the newest turns
+	 *  are open, or a compacted chat left its early part out. Counting from the
+	 *  first row is then not counting from the start of the chat. Written only
+	 *  by feed-controller. */
+	historyPartial?: boolean;
+	/** Launch rows (StartSession, subagents) from before the turns that are open.
+	 *  Never shown: they complete what is derived from `messages` about running
+	 *  work. Read both with `launchRows`. Written only by feed-controller. */
+	earlierLaunches?: ChatMessage[];
 }
 
 /** Minimal shape persisted to the backend.
@@ -489,6 +505,9 @@ function defaultState(): ActiveSessionState {
 		isRestoringSession: false,
 		isLoadingSession: false,
 		historyStall: null,
+		olderHistory: null,
+		historyPartial: false,
+		earlierLaunches: [],
 		isHydrationSlow: false,
 	};
 }
@@ -871,6 +890,7 @@ feedController.attach({
 	update: _update,
 	getState: () => _state,
 	onSessionActivity: handleMessage,
+	refreshOutputTotal: (sessionId: string) => { void switcher.refreshOutputTotal(sessionId); },
 	// Durable interaction.requested events are recovery hints. Let the existing
 	// authoritative WS relay decide whether the row is still pending; this avoids
 	// resurrecting answered/expired requests while recovering a live card.
@@ -1203,7 +1223,7 @@ export const activeSession = {
 	reserveSend: (): SendReservation => messageSender.reserveSend(),
 
 	stopGeneration: () => messageSender.stopGeneration(),
-	interruptForQueuedMessages: () => messageSender.interruptForQueuedMessages(),
+	sendQueuedMessageNow: (id: string) => messageSender.sendQueuedMessageNow(id),
 
 	// ── Permission & Question Responses (delegated to permission-handler) ──
 
@@ -1707,6 +1727,9 @@ export const activeSession = {
 	clearWorktreeError: draftManager.clearWorktreeError,
 	catchUpTranscript: draftManager.catchUpTranscript,
 	reloadSession: draftManager.reloadSession,
+	/** Bring in the turns a long chat left out when it opened (`olderHistory`).
+	 *  True once the open chat's transcript is whole. */
+	loadFullHistory: () => feedController.loadFullHistory(_state.sessionId),
 	addSystemMessage: draftManager.addSystemMessage,
 
 	// ── Execution Mode & Worktree ───────────────────────────────────

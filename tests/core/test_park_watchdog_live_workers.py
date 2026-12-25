@@ -14,6 +14,7 @@ path against the SQLite test DB; only the engine that would run the wake turn
 """
 
 import asyncio
+import threading
 import time
 from unittest.mock import patch
 
@@ -41,6 +42,7 @@ def _state(monkeypatch):
     task_registry.reset_all()
     sr._park_warned.clear()
     sr._park_deferred.clear()
+    turn_scheduler.watchdog_acted_on.clear()
     session_runtime.register_scheduler(None)
     turn_manager.register_kick(turn_scheduler.kick)
     turn_scheduler._kick_tasks.clear()
@@ -53,6 +55,7 @@ def _state(monkeypatch):
     task_registry.reset_all()
     sr._park_warned.clear()
     sr._park_deferred.clear()
+    turn_scheduler.watchdog_acted_on.clear()
 
 
 class _Engine:
@@ -135,6 +138,71 @@ def _coordinator(session_id, workers):
 
 def _turn_state(turn_id):
     return (turns_db.get_turn(turn_id) or {}).get("state")
+
+
+@pytest.mark.parametrize("report_first", [False, True])
+async def test_a_late_watchdog_kill_joins_the_wake_of_the_real_report(
+    mock_db, monkeypatch, report_first,
+):
+    """The watchdog's kill is announced twice: by the watchdog once its settle
+    frame is written, and by the chat layer once its transcript write is done.
+    The real report arrives between the two, or before both; whichever comes
+    after it must still find its wake waiting."""
+    from app.api import chat_ws_handler
+    from app.core import provider_agent_supervisor, turn_recorder
+
+    monkeypatch.setattr(turn_scheduler, "TERMINAL_BATCH_WINDOW_SECONDS", 3.0)
+    monkeypatch.setattr(turn_scheduler, "_restart_notices_due", False)
+    _coordinator("fq-coord", [("fq-worker", "fq-worker")])
+    _worker_writes("fq-worker", old=True)
+    provider_agent_supervisor.register_worker(provider_agent_supervisor.WorkerRecord(
+        parent_session_id="fq-coord", worker_session_id="fq-worker", task_id="fq-worker",
+        tool_use_id="fq-worker", background=True))
+
+    settling, settle = asyncio.Event(), asyncio.Event()
+    writing, write = threading.Event(), threading.Event()
+    settle_frame, add_message = turn_recorder.record_task_settle_frame, database.add_session_message
+
+    async def held_settle_frame(*args, **kwargs):
+        settling.set()
+        await asyncio.wait_for(settle.wait(), 10)
+        return await settle_frame(*args, **kwargs)
+
+    def held_write(*args, **kwargs):
+        if (kwargs.get("metadata") or {}).get("subtype") == "task_updated":
+            writing.set()
+            write.wait(10)
+        return add_message(*args, **kwargs)
+
+    monkeypatch.setattr(turn_recorder, "record_task_settle_frame", held_settle_frame)
+    monkeypatch.setattr(database, "add_session_message", held_write)
+    task_registry.set_terminal_notification_callback(chat_ws_handler._on_task_terminal)
+    if not report_first:
+        settle.set()
+    engine = _Engine()
+    try:
+        with patch.object(session_runtime, "execute", new=engine), _read_no_output_file():
+            sweep = asyncio.create_task(sr.sweep_stalled_parks(warn_seconds=60, force_seconds=120))
+            await asyncio.wait_for(settling.wait(), 5)
+            if not report_first:
+                assert await sweep == 1
+            await _report("fq-coord", "fq-worker", "fq-worker", "real report: all green")
+            settle.set()
+            assert await sweep == 1
+            assert await asyncio.to_thread(writing.wait, 5)
+            await asyncio.sleep(0.6)
+            write.set()
+            started = await _wait_for_starts(engine, 1, timeout=6)
+    finally:
+        settle.set()
+        write.set()
+
+    # A second wake would still be queued, waiting out a window of its own.
+    second = turn_scheduler._queued_unpark_turn("fq-coord")
+    assert second is None, second["prompt"]
+    assert len(started) == 1
+    assert "real report: all green" in started[0]["prompt"]
+    assert "no progress" not in started[0]["prompt"]
 
 
 def _read_no_output_file():

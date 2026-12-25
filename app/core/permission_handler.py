@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from enum import Enum
 
 from app.core.agent_types import PermissionResultAllow, PermissionResultDeny
+from app.core.interaction_wait import Cards
 from app.core.owner_confirm import PAYLOAD_KEY as OWNER_APPROVAL_KEY, approval_of
 
 from app.db import database
@@ -264,6 +265,7 @@ class PermissionHandler:
         skip_saved_rules: bool = False,
         assistant_confirm: Optional[Dict[str, Any]] = None,
         safety_check: bool = False,
+        cards: Optional[Cards] = None,
     ) -> Union[PermissionResultAllow, PermissionResultDeny, "_DeferSentinel"]:
         """
         Request permission for a tool use.
@@ -299,10 +301,12 @@ class PermissionHandler:
                 the row then waits ``owner_confirm.TTL_SECONDS``.
             safety_check: the claude CLI asks because of a safety check
                 only a person may pass; a switch to Bypass never releases it.
+            cards: records the prompt, so the caller can withdraw it.
 
         Returns:
             PermissionResultAllow, PermissionResultDeny, or _DeferSentinel
         """
+        cards = cards or Cards()
         key = (session_id, request_id)
         self._active_requests.add(key)
         try:
@@ -325,8 +329,10 @@ class PermissionHandler:
                 skip_saved_rules=skip_saved_rules,
                 assistant_confirm=assistant_confirm,
                 safety_check=safety_check,
+                cards=cards,
             )
         finally:
+            cards.shown()
             self._active_requests.discard(key)
 
     # ------------------------------------------------------------------
@@ -466,6 +472,7 @@ class PermissionHandler:
         skip_saved_rules: bool = False,
         assistant_confirm: Optional[Dict[str, Any]] = None,
         safety_check: bool = False,
+        cards: Optional[Cards] = None,
     ) -> Union[PermissionResultAllow, PermissionResultDeny, "_DeferSentinel"]:
         """Table-backed request_permission."""
         from app.core import interaction_wait
@@ -529,10 +536,13 @@ class PermissionHandler:
         ttl_seconds = PERMISSION_TTL_SECONDS
         if assistant_confirm is not None:
             from app.core.owner_confirm import TTL_SECONDS as ttl_seconds
-        row = await asyncio.to_thread(
+        cards = cards or Cards()
+        row = await cards.open(session_id, request_id, lambda: asyncio.to_thread(
             interactions.create_interaction,
             session_id, PERMISSION_KIND, payload, ttl_seconds,
-        )
+        ))
+        if row is None:
+            return PermissionResultDeny(message="Request cancelled")
         interaction_id = row["id"]
         from app.core.session_snooze import wake_soon
         wake_soon(session_id)  # needs the owner: a snooze ends early
@@ -570,6 +580,7 @@ class PermissionHandler:
             await interaction_events.emit_interaction_requested(
                 session_id, interaction_id, request_id, PERMISSION_KIND, payload,
             )
+            cards.shown()
 
             # Connector funnel: sessions owned by a connector conversation have
             # their prompts delivered to the platform (Discord buttons, ...) —

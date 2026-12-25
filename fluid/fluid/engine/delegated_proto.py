@@ -96,6 +96,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from fluid.context.steering import STEER_SKIP_TEXT
 from fluid.events.model import (
     BlockStart,
     BlockStop,
@@ -175,6 +176,16 @@ def stop_reason_from_subtype(subtype: str | None) -> str:
 # stopping a compaction that refills at once, so compacting and continuing
 # would restart the very loop it broke.
 CONTEXT_LIMIT_TERMINAL_REASONS = frozenset({"blocking_limit", "prompt_too_long"})
+
+
+def is_cut_result(frame: dict[str, Any]) -> bool:
+    """Whether a failed ``result`` says our interrupt ended the CLI's turn,
+    rather than an error of its own (a usage limit, a lost connection)."""
+    reason = frame.get("terminal_reason")
+    if isinstance(reason, str) and reason:
+        return reason.startswith("aborted")
+    # A CLI too old to name the reason. A provider's refusal carries a status.
+    return frame.get("subtype") == "error_during_execution" and _api_error_status(frame) is None
 
 
 def context_outcome(frame: dict[str, Any]) -> str | None:
@@ -642,6 +653,9 @@ class StreamJsonMapper:
         # peer message folded into one of their hook answers would reach the
         # subagent, not the turn the peer addressed.
         self.main_tool_use_ids: set[str] = set()
+        # The same calls by the model message that made them: one message's
+        # calls are one batch, which a user's mid-turn message can end early.
+        self.main_tool_message: dict[str, str] = {}
         self._usage_emitted = False
         # Model calls reported this turn; the last one's number is the
         # ``model_call_index`` of its Usage.
@@ -713,6 +727,8 @@ class StreamJsonMapper:
         # per-frame reset would drop the dedupe state before the sibling frames
         # arrive and every block after the first would be re-emitted whole.
         self._streamed: set[int] = set()
+        # The streamed blocks still open (a start with no stop yet).
+        self._open_blocks: set[int] = set()
         # In-flight stream_event tool_use blocks: index → accumulated args/name.
         self._se_tool: dict[int, dict[str, Any]] = {}
         # Message-level index of the next block an `assistant` frame reports.
@@ -933,6 +949,21 @@ class StreamJsonMapper:
         """True while call ``index``'s Usage has not been emitted yet."""
         return self._pending_call is not None and self._pending_call.index == index
 
+    def close_open_blocks(self) -> list[Event]:
+        """End the blocks a cut reply left open; the turn streams another one.
+        A call still being written never ran, and the CLI will not answer it."""
+        events: list[Event] = []
+        for index in sorted(self._open_blocks):
+            events.append(self._block_stop(index))
+            call = self._se_tool.get(index)
+            if call is not None and call["tool_use_id"]:
+                events.append(ToolResult(
+                    session_id=self.session_id, turn_id=self.turn_id,
+                    tool_use_id=call["tool_use_id"], name=call["name"] or "", output=STEER_SKIP_TEXT,
+                ))
+        self._open_blocks.clear()
+        return events
+
     def flush_usage(self) -> list[Event]:
         """Emit a call still held when the stream ended without a result.
 
@@ -1000,6 +1031,9 @@ class StreamJsonMapper:
         CLI holds now.
         """
         self._carried = (dict(usage), cost_usd, int(num_model_calls or 0))
+        # The next result's token counts are that request's own.
+        self._emitted_output = 0
+        self._usage_emitted = False
         self._carried_speeds = self._attempt_speeds
         self.fast_at_start = self.fast_acked
         self._fast_attempt_open = True
@@ -1237,6 +1271,8 @@ class StreamJsonMapper:
                 self.tool_inputs[tid] = inp
                 if btype == "tool_use" and tid and not frame.get("parent_tool_use_id"):
                     self.main_tool_use_ids.add(tid)
+                    if isinstance(msg.get("id"), str):
+                        self.main_tool_message[tid] = msg["id"]
                 content.append(ToolUseBlock(id=tid, name=name, input=inp))
                 if not streamed:
                     # Order mirrors NativeLoop: BlockStart, BlockStop, then ToolUse.
@@ -1371,6 +1407,7 @@ class StreamJsonMapper:
             # message_start). Deliberately NOT message_stop: the CLI may flush a
             # message's per-block assistant frames after it.
             self._streamed.clear()
+            self._open_blocks.clear()
             self._se_tool.clear()
             self._block_cursor = 0
             self._partial_seen = True
@@ -1400,6 +1437,7 @@ class StreamJsonMapper:
         elif kind == "block_start":
             index = p["index"]
             self._streamed.add(index)
+            self._open_blocks.add(index)
             btype = p.get("block_type", "text")
             if btype == "tool_use":
                 tid = p.get("tool_use_id")
@@ -1424,6 +1462,7 @@ class StreamJsonMapper:
             pass  # captured verbatim from the assistant frame for the node
         elif kind == "block_stop":
             index = p["index"]
+            self._open_blocks.discard(index)
             events.append(self._block_stop(index))
             block = self._se_tool.get(index)
             if block is not None:

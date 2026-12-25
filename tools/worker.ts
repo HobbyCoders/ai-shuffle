@@ -15,6 +15,12 @@
  *   Request:  {"id":"<uuid>","tool":"<name>","args":{...}}
  *   Response: {"id":"<uuid>","result":{...}}
  *   Error:    {"id":"<uuid>","error":"<message>"}
+ *
+ * A request with "mode":"submit" ends as soon as fal.ai accepts the job, and
+ * submits nothing after its "deadline" (epoch ms). Its "credential" is the fal.ai key
+ * that pays for the job; no other key is used. Its result is
+ * {"submitted":{endpoint,request_id,target}}, {"submit_unknown":true,"error":"..."}
+ * or {"result":{...}} when the tool refused first. falJobStatus and falJobResult then follow the job.
  */
 
 import { createInterface } from 'readline';
@@ -30,10 +36,13 @@ import { textTo3D } from './model3d-generation/textTo3D.js';
 import { imageTo3D } from './model3d-generation/imageTo3D.js';
 import { generateAudio } from './audio-generation/generateAudio.js';
 import { audioToAudio } from './audio-generation/audioToAudio.js';
-import { executeFalModel } from './providers/fal-generic.js';
+import { executeFalModel, falJobResult, falJobStatus } from './providers/fal-generic.js';
+import { submitOnly } from './providers/shared/fal-queue.js';
 
 // Tool dispatch table
 const tools: Record<string, (args: any) => Promise<any>> = {
+  falJobStatus,
+  falJobResult,
   generateImage,
   editImage,
   generateWithReference,
@@ -75,7 +84,8 @@ async function handleRequest(line: string): Promise<void> {
       return;
     }
 
-    const result = await toolFn(request.args || {});
+    const run = () => toolFn(request.args || {});
+    const result = request.mode === 'submit' ? await submitOnly(run, request.deadline, request.credential) : await run();
     sendResponse({ id, result });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

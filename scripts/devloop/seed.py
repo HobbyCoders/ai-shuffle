@@ -31,6 +31,7 @@ PROVIDER_NAME = "Fake AI (dev)"
 MAIN_PROJECT = "dev-sandbox"
 OTHER_PROJECT = "dev-other"
 SECOND_BRANCH = "feature/second"
+MANY_TURNS = 90  # past what a chat opens with (TAIL_WINDOW_TURNS), see _many_turns
 LONG_TURNS = 70  # 4 transcript rows each (prompt, text, tool card, answer) = 280
 #: The seed's own ids (chats, turns, tool calls) come from this namespace and a
 #: per-kind counter, so every run seeds the same ids (the branch session's and
@@ -48,7 +49,12 @@ def seed_id(kind: str) -> uuid.UUID:
 def ensure_dev_agent() -> str:
     """The seeded agent. Created before the access session so that session
     (and the picker) uses it; bound to the provider by :func:`seed`."""
+    from app.core.config import settings
     from app.db.profiles import create_profile, get_profile
+    from scripts.devloop import fake_fal
+
+    # Runs at every start on disposable data, before anything can call fal.
+    fake_fal.point_app(settings.effective_data_dir.resolve().parent)
 
     if get_profile(DEV_AGENT_ID) is None:
         create_profile(
@@ -199,6 +205,24 @@ def _long_transcript(transcript: Transcript) -> None:
         transcript.turn(f"Seeded request {number}: please check step {number}.",
                         reply=f"Looking at step {number} with {name}.",
                         tools=[(name, tool_input, result, is_error)], answer=answer)
+
+
+def _many_turns(transcript: Transcript) -> None:
+    """Long enough to open on its newest turns only, with a prompt that repeats
+    on both sides of where it opens."""
+    from app.contract import events as contract
+
+    for number in range(1, MANY_TURNS + 1):
+        prompt = "continue" if number % 5 == 0 else f"Turn {number}: carry on with part {number}."
+        transcript.turn(prompt, answer=f"Part {number} is done.\n\n" + "\n\n".join(
+            f"Paragraph {line} about part {number}, long enough to give the reader "
+            "something to scroll through on a phone and on a desktop." for line in range(1, 4)))
+        # The per-call usage records of a real turn, which show no row.
+        completed = transcript.events.pop()
+        for call in range(20):
+            transcript._event(contract.TurnUsage, completed["turn_id"], usage={
+                "input_tokens": 1800, "output_tokens": 240, "model_call_index": call, "cost_usd": 0})
+        transcript.events.append(completed)
 
 
 # ─── provider ───────────────────────────────────────────────────────────────
@@ -373,6 +397,15 @@ async def seed_default() -> dict:
         for prompt, answer in zip(content[::2], content[1::2]):
             boundary.turn(prompt, answer=answer)
         await run_sync(boundary.save)
+
+    # Settled, so no other journey's sidebar shows it.
+    chats["many_turns"] = str(uuid.uuid5(_ID_NAMESPACE, "chat:many_turns"))
+    await run_sync(database.create_session, session_id=chats["many_turns"],
+                   profile_id=DEV_AGENT_ID, title="Many turns (seeded)",
+                   is_active=False, model=composite)
+    many = Transcript(chats["many_turns"], DEV_AGENT_ID, model)
+    await run_sync(_many_turns, many)
+    await run_sync(many.save)
 
     from scripts.devloop.fake_agy import seed_usage
 

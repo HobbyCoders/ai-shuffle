@@ -220,6 +220,11 @@
 			"globs": ["frontend/src/lib/navigation/**", "frontend/src/lib/settings/navigation.svelte.ts", "frontend/src/lib/services/session-navigation.ts", "frontend/src/lib/components/layout/AppPage.svelte", "frontend/src/lib/components/settings/shell/SettingsShell.svelte", "frontend/src/lib/components/settings/shell/SettingsIndex.svelte", "frontend/src/lib/components/layout/view/ViewPanel.svelte", "frontend/src/lib/components/layout/view/ViewShell.svelte", "frontend/src/lib/stores/view-panel.svelte.ts", "frontend/src/lib/stores/layout.svelte.ts"]
 		},
 		{
+			"why": "The search box finds chats: typing on drops the older search, more results come without repeats, a chat found by its words opens",
+			"journeys": ["chat-search"],
+			"globs": ["frontend/src/lib/components/SpotlightSearch.svelte", "frontend/src/lib/api/search.ts"]
+		},
+		{
 			"why": "Docs: \"On this page\" on every open with unique heading anchors, a reload reopens the document, Docs adds no history entry, every search result opened marks its phrase, and a phrase match ranks first in the Docs panel and in Spotlight",
 			"journeys": ["docs-viewer"],
 			"globs": ["app/core/docs_content.py", "frontend/src/lib/components/docs/DocsCard.svelte", "frontend/src/lib/components/docs/DocsContent.svelte", "frontend/src/lib/components/docs/DocsSearch.svelte", "frontend/src/lib/docs/markdown.ts", "frontend/src/lib/docs/search.ts"]
@@ -309,6 +314,19 @@
 				"frontend/src/lib/components/chat/MessageArea.svelte",
 				"frontend/src/lib/components/chat/BoundedTranscriptRows.svelte",
 				"frontend/tests/journeys/transcript-reader.journey.mjs"
+			]
+		},
+		{
+			"why": "a long chat opens on its newest turns and brings the rest in for the reader and the rail",
+			"journeys": ["long-chat"],
+			"globs": [
+				"frontend/src/lib/components/chat/transcript-window*",
+				"frontend/src/lib/components/chat/MessageArea.svelte",
+				"frontend/src/lib/components/chat/MessageActions.svelte",
+				"frontend/src/lib/components/chat/TurnNavigator.svelte",
+				"frontend/tests/journeys/long-chat.journey.mjs",
+				"app/api/events.py",
+				"app/db/session_events.py"
 			]
 		},
 		{
@@ -625,6 +643,23 @@
 			"globs": ["frontend/tests/journeys/composer-no-empty-seat.journey.mjs", "frontend/src/lib/components/chat/composer-wrap*", "frontend/src/lib/components/chat/phone/phone-composer.css", "frontend/src/lib/components/chat/ChatInput.svelte", "frontend/src/lib/components/chat/VoiceCallButton.svelte", "frontend/src/lib/components/chat/VoiceRecorder.svelte"]
 		},
 		{
+			"why": "a message sent mid-turn: read before the agent starts its next step, or at once with Send now, in the same turn; skipped and stopped calls never read as failures",
+			"journeys": ["send-now"],
+			"globs": [
+				"frontend/tests/journeys/send-now.journey.mjs",
+				"frontend/src/lib/components/chat/PendingMessages.svelte",
+				"frontend/src/lib/components/chat/ToolUseMessage.svelte",
+				"frontend/src/lib/stores/session/message-sender.ts",
+				"frontend/src/lib/utils/steer-outcome.ts",
+				"frontend/src/lib/utils/tool-preview.ts",
+				"app/api/chat_ws_handler.py",
+				"app/core/query_session_lifecycle.py",
+				"app/core/session_runtime.py",
+				"fluid/fluid/context/steering.py",
+				"fluid/fluid/engine/native.py"
+			]
+		},
+		{
 			"why": "queued (pending) messages",
 			"journeys": ["queue-while-busy", "stop-with-queued-messages"],
 			"globs": ["frontend/src/lib/components/chat/Pending*", "frontend/src/lib/components/chat/pending-*", "frontend/src/lib/utils/not-sent-hold*"]
@@ -652,8 +687,8 @@
 			]
 		},
 		{
-			"why": "the service worker and the app-update monitor: a first visit must not reload (#908)",
-			"journeys": ["first-visit"],
+			"why": "the service worker and the app-update monitor: a first visit must not reload (#908), and a dropped search ends with the worker in control",
+			"journeys": ["first-visit", "chat-search"],
 			"globs": [
 				"frontend/static/sw.js",
 				"frontend/src/lib/stores/pwa.svelte.ts",
@@ -875,6 +910,30 @@
 				"frontend/src/lib/stores/git*",
 				"app/api/git.py",
 				"app/core/git_commit_ops.py"
+			]
+		},
+		{
+			"why": "a fal.ai job's way back to its chat: stored, collected, woken for and shown",
+			"journeys": ["generation-wake"],
+			"globs": [
+				"app/core/generation_jobs.py",
+				"app/db/generation_jobs.py",
+				"tools/providers/shared/fal-queue.ts",
+				"scripts/devloop/fake_fal*",
+				"scripts/devloop/scenarios/generation-wake.json"
+			]
+		},
+		{
+			"why": "a fal.ai run as the user meets it: catalog, price, choice card, approval, and its files or text",
+			"journeys": ["generation-files"],
+			"globs": [
+				"app/core/generation_jobs.py",
+				"app/core/generation_resolver.py",
+				"app/services/fal_*.py",
+				"app/services/generation_sources.py",
+				"tools/providers/**",
+				"scripts/devloop/fake_fal*",
+				"scripts/devloop/scenarios/generation-files.json"
 			]
 		},
 		{

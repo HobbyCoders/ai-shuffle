@@ -79,9 +79,9 @@ async def test_current_provider_request_saved_media_and_durable_inline_replay(tm
     assert len(outcome.images) == 1  # terminal response repeated the same image
     engine.record_auxiliary_usage.assert_awaited_once()
     assert engine.record_auxiliary_usage.call_args.args[0]["output_tokens"] == 5
-    engine._emit = AsyncMock()
+    engine._emit_result = AsyncMock()
     await engine._finish_tool("engine-session", "turn", SPEC.name, "image-call", outcome)
-    event = next(c.args[0] for c in engine._emit.call_args_list if isinstance(c.args[0], ToolResult))
+    event = next(c.args[0] for c in engine._emit_result.call_args_list if isinstance(c.args[0], ToolResult))
     reopened = event_from_dict(json.loads(json.dumps(event_to_dict(event))))
     block = HarnessAdapter()._translate(reopened)[0].content[0]
     assert extract_mcp_image(block.content) == "data:image/png;base64," + base64.b64encode(data).decode()

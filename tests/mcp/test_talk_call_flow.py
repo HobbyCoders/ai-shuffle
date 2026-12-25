@@ -49,7 +49,7 @@ async def test_spoken_edit_interrupts_then_corrects_in_place(desktop, monkeypatc
     monkeypatch.setattr(turn_manager, "submit_async", submit)
     monkeypatch.setattr(session_runtime.turns_db, "get_turn", rows.get)
     monkeypatch.setattr(session_runtime.turns_db, "get_queued_turns",
-                        lambda _: [r for r in rows.values() if r["state"] == "queued"])
+                        lambda _, **_kw: [r for r in rows.values() if r["state"] == "queued"])
     monkeypatch.setattr(session_runtime, "_broadcast_queue_after_start", AsyncMock())
     call = voice_stream.VoiceStream(
         SimpleNamespace(send_json=AsyncMock()), session,
@@ -182,7 +182,11 @@ async def test_native_call_keeps_target_across_two_requests(desktop, monkeypatch
                 assert "progress" in batch["parameters"]["properties"]
                 caption = f"Writing {letter}"
                 visible = []
-                desktop.keyboard.type.side_effect = lambda _: visible.append(talk_control.overlay_state()["response"])
+                def typed(char):
+                    visible.append(talk_control.overlay_state()["response"])
+                    desktop.screen.color = (ord(char), 90, 150)  # a visible edit changes the next frame
+
+                desktop.keyboard.type.side_effect = typed
                 args = {"progress": caption, "actions": [{"action": "type", "text": letter}]}
                 if not i:
                     args["app"] = "Notepad"

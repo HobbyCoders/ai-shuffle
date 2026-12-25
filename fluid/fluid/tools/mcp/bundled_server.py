@@ -64,6 +64,7 @@ import sys
 import time
 from collections.abc import Awaitable, Callable, Iterator, MutableMapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -71,7 +72,7 @@ from typing import TYPE_CHECKING, Any
 from fluid.tools.hardening import defang_harness_markers, escape_harness_markers
 from fluid.tools.mcp import bridge_child
 from fluid.tools.mrtr import resolve_input_required, unresolved_notice
-from fluid.tools.registry import InputRequired, ToolCtx, ToolOutcome, ToolRegistry
+from fluid.tools.registry import InputRequired, ToolCtx, ToolOutcome, ToolRegistry, current_step_view
 
 if TYPE_CHECKING:
     from fluid.hooks.bus import HookBus
@@ -167,6 +168,59 @@ _HTTP_REASONS = {
     413: "Content Too Large", 415: "Unsupported Media Type",
     431: "Request Header Fields Too Large",
 }
+
+
+# Whether the client of the bridge call now being answered has left (a stopped
+# CLI only closes its connection). Calls run on without it, unless they ask.
+_client_gone: ContextVar[Callable[[], bool] | None] = ContextVar("bridge_client_gone", default=None)
+_GONE_POLL_SECONDS = 0.25
+
+
+def client_gone() -> bool:
+    """True inside a bridge call whose client has left; False anywhere else."""
+    return client_check()()
+
+
+def client_check() -> Callable[[], bool]:
+    """:func:`client_gone` for the call running now, to ask from any thread: one
+    the call did not start itself does not have its context."""
+    return _client_gone.get() or (lambda: False)
+
+
+@contextmanager
+def _answering(left: Callable[[], bool]) -> Iterator[None]:
+    """While one request is answered, :func:`client_gone` asks ``left``. Not
+    after: work it started (a new chat) keeps a copy of this context for as long
+    as it lives, and the client leaving then is how every request ends."""
+    answering = True
+    token = _client_gone.set(lambda: answering and left())
+    try:
+        yield
+    finally:
+        answering = False
+        _client_gone.reset(token)
+
+
+@contextmanager
+def ends_with_client() -> Iterator[None]:
+    """Cancel the current task if this bridge call's client leaves in this block,
+    as a Stop does on the native loop. For work that must know nobody is left to
+    read its answer."""
+    task = asyncio.current_task()
+    if _client_gone.get() is None or task is None:
+        yield
+        return
+
+    async def watch() -> None:
+        while not client_gone():
+            await asyncio.sleep(_GONE_POLL_SECONDS)
+        task.cancel()
+
+    watcher = asyncio.create_task(watch())
+    try:
+        yield
+    finally:
+        watcher.cancel()
 
 
 # ─── Address scheme ──────────────────────────────────────────────────────────
@@ -279,8 +333,9 @@ async def serve_registry_socket(
                         await _serve_http(line, reader, writer, http_token, routes)
                         return
                     first = False
-                    if not await _serve_line(line, writer):
-                        return
+                    with _answering(lambda: reader.at_eof() or writer.is_closing()):
+                        if not await _serve_line(line, writer):
+                            return
         finally:
             writer.close()
 
@@ -799,12 +854,18 @@ async def _answer(
         if not _permitted(tool_filter, name):
             return _refusal(f"tool not available in this session: {name}")
         tool_use_id = req.get("tool_use_id")
-        outcome = await _gate_call(
-            registry, ctx, name, args,
-            permissions=permissions, hooks=hooks, on_stop=on_stop,
-            tool_use_id=tool_use_id if isinstance(tool_use_id, str) and tool_use_id else None,
-            on_input_required=on_input_required,
-        )
+        # A server may start inside a native dispatch, but its caller is a
+        # separate CLI process. No request belongs to the starter's step.
+        token = current_step_view.set(None)
+        try:
+            outcome = await _gate_call(
+                registry, ctx, name, args,
+                permissions=permissions, hooks=hooks, on_stop=on_stop,
+                tool_use_id=tool_use_id if isinstance(tool_use_id, str) and tool_use_id else None,
+                on_input_required=on_input_required,
+            )
+        finally:
+            current_step_view.reset(token)
         # MRTR: the tool paused on input_required (an MCP server or a
         # builtin/in-proc tool) and no ``on_input_required`` resolved it. This
         # bridge is a request/response socket with no event bus and no user on

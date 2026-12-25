@@ -1,3 +1,35 @@
+<script module lang="ts">
+	// Keep the distinguishing suffix. If the abbreviated names collide, wrap
+	// both from the start, even while only one worker is active.
+	export function workerHeading(node: HTMLElement, names: string[]) {
+		function fit() {
+			const [name, other = ''] = names;
+			const chars = Array.from(name);
+			node.title = name;
+			node.textContent = name;
+			node.style.whiteSpace = 'nowrap';
+			if (node.clientWidth && node.scrollWidth > node.clientWidth) {
+				const middle = (text: string[], n: number) => text.slice(0, n).join('') + '…' + text.slice(-n).join('');
+				let low = 0, high = Math.floor(chars.length / 2);
+				while (low < high) {
+					const n = Math.ceil((low + high) / 2);
+					node.textContent = middle(chars, n);
+					if (node.scrollWidth > node.clientWidth) high = n - 1;
+					else low = n;
+				}
+				const short = middle(chars, low);
+				node.textContent = !low || short === middle(Array.from(other), low) ? name : short;
+			}
+			node.style.whiteSpace = '';
+		}
+		fit();
+		const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
+		observer?.observe(node);
+		return { update(next: string[]) { names = next; fit(); }, destroy() { observer?.disconnect(); } };
+	}
+
+</script>
+
 <script lang="ts">
 	/**
 	 * Computer-use status bar: a compact bar shown while an agent controls the
@@ -6,24 +38,95 @@
 	 * desktop app's window controls or over the composer. Hiding it shrinks it
 	 * in place to a chip that keeps Stop within reach; it does not move.
 	 */
-	import { ChevronDown, ChevronUp, Square, X } from 'lucide-svelte';
-	import { computerUse, stopNotice } from '$lib/stores/computerUse.svelte';
+	import { onMount, untrack } from 'svelte';
+	import { ChevronDown, ChevronUp, Monitor, Square, X } from 'lucide-svelte';
+	import { sidePanel, sessionPanelKey } from '$lib/stores/side-panel.svelte';
+	import { computerUse, localComputer, stopNotice } from '$lib/stores/computerUse.svelte';
 	import { voiceCallState } from '$lib/services/voiceCall';
 	import PcSoundButton from './voice/PcSoundButton.svelte';
 	import NotificationSlot from './NotificationSlot.svelte';
 	import { DOCK_ORDER } from '$lib/stores/notification-dock.svelte';
 
-	$effect(() => {
+	onMount(() => {
 		computerUse.start();
-		return () => computerUse.stop();
+		computerUse.hostBanner = hostBanner;
+		return () => {
+			computerUse.hostBanner = null;
+			computerUse.stop();
+		};
 	});
-	let dismissed = $state(false);
-	let collapsed = $state(false);
+	const hasChat = $derived(!!computerUse.sessionId);
 	$effect(() => {
-		if (computerUse.active) dismissed = false;
-		else collapsed = false;
+		if (!hasChat) return;
+		untrack(() => localComputer.start());
+		return () => localComputer.stop();
 	});
-	const notice = $derived(stopNotice(computerUse.stopReason));
+	let collapsed = $state(false);
+	let waitExpired = $state(false);
+	$effect(() => {
+		if (computerUse.status || computerUse.connectionLost || !hasChat) return;
+		const timer = setTimeout(() => waitExpired = true, 250);
+		return () => clearTimeout(timer);
+	});
+	const chat = $derived(computerUse.showControls);
+	const local = $derived(hasChat && localComputer.showControls);
+	const peerName = $derived(computerUse.status?.remote ? computerUse.peerName : computerUse.hostName);
+	type Ended = { name: string; title: string; detail: string };
+	let chatEnded = $state<Ended | null>(null);
+	let localEnded = $state<Ended | null>(null);
+	let localFirst = $state(false);
+	let lastSession: string | null = null;
+	let lastChat = '', lastHost = '';
+	function ended(name: string, reason: string | null): Ended {
+		return { name, ...(stopNotice(reason) ?? { title: 'Computer use ended', detail: 'You have control.' }) };
+	}
+	$effect(() => {
+		if (lastSession !== computerUse.sessionId) {
+			lastSession = computerUse.sessionId;
+			lastChat = '';
+			chatEnded = null;
+			collapsed = false;
+		}
+		if (chat) {
+			lastChat = peerName;
+			chatEnded = null;
+		} else if (lastChat) {
+			if (!computerUse.active) chatEnded = ended(lastChat, computerUse.stopReason);
+			lastChat = '';
+		}
+		if (local) {
+			lastHost = computerUse.hostName;
+			localEnded = null;
+		} else if (lastHost) {
+			if (hasChat && !localComputer.active) localEnded = ended(lastHost, localComputer.stopReason);
+			lastHost = '';
+		}
+		if (!hasChat) localEnded = null;
+	});
+	// Chat first, independent of poll completion order. The one exception:
+	// once the host is visible alone, never push it down to insert a peer.
+	const showHost = $derived(local && (localComputer.status?.host_session_id === computerUse.sessionId || computerUse.status || computerUse.connectionLost || waitExpired || localFirst));
+	$effect(() => {
+		if (!local && !localEnded) localFirst = false;
+		else if (showHost && !chat && !chatEnded) localFirst = true;
+	});
+	function expire(node: HTMLElement, dismiss: () => void) {
+		const dock = node.closest('.notification-dock, section') ?? node;
+		function check() {
+			if (!dock.matches(':hover, :focus-within')) dismiss();
+		}
+		function outside() { queueMicrotask(check); }
+		const timer = setTimeout(() => {
+			dock.addEventListener('pointerleave', outside);
+			dock.addEventListener('focusout', outside);
+			check();
+		}, 5000);
+		return { destroy() {
+			clearTimeout(timer);
+			dock.removeEventListener('pointerleave', outside);
+			dock.removeEventListener('focusout', outside);
+		} };
+	}
 	const actions: Record<string, string> = {
 		screenshot: 'Looking at screen', zoom: 'Reading detail', mouse_move: 'Moving pointer',
 		left_click: 'Clicking', right_click: 'Right-clicking', middle_click: 'Middle-clicking',
@@ -36,51 +139,95 @@
 		read_clipboard: 'Reading clipboard', write_clipboard: 'Writing clipboard'
 	};
 	const detail = $derived(computerUse.connectionLost ? 'Connection lost — status may be out of date'
+		: computerUse.status?.mode === 'paused' || computerUse.status?.voice_control ? computerUse.modeText
 		: !computerUse.busy && (computerUse.secondsSince ?? 0) > 2 ? 'Thinking · computer control is still active'
 		: actions[computerUse.action ?? ''] ?? 'Using computer');
-	const hint = $derived(`${computerUse.apps.length ? `Apps: ${computerUse.apps.join(', ')} · ` : ''}Shared mouse & keyboard · ${computerUse.escapeAvailable ? 'Esc on host to stop' : 'Use Stop computer use to take control'}${!computerUse.overlayAvailable ? ' · Screen overlay unavailable' : ''}`);
+
 </script>
 
-{#if computerUse.showControls}
-	<NotificationSlot order={DOCK_ORDER.computerUse}>
-	<aside class="cu-bar" class:collapsed aria-label="Computer use controls" data-testid="computer-use-banner">
-		<span class="cu-dot" class:lost={computerUse.connectionLost} aria-hidden="true"></span>
-		{#if collapsed}
-			<strong class="cu-title">Computer use</strong>
-		{:else}
-			<div class="cu-copy" role="status">
-				<div class="cu-line">
-					<strong class="cu-title">Computer use</strong>
-					<span class="cu-target">{computerUse.displayLabel ?? 'Host desktop'}</span>
-					<span class="cu-sep" aria-hidden="true">·</span>
-					<span class="cu-action">{detail}</span>
-				</div>
-				<small class="cu-hint">{hint}</small>
+{#snippet block(host: boolean)}
+	{@const store = host ? localComputer : computerUse}
+	{@const notice = host ? localEnded : chatEnded}
+	{@const name = notice?.name ?? (host ? computerUse.hostName : peerName)}
+	{@const hide = !host && collapsed}
+	{@const dismiss = () => {
+		if (!computerUse.panelOpen && host === localFirst) (host ? computerUse : localComputer).guardStop();
+		if (host) localEnded = null; else chatEnded = null;
+	}}
+	{@const label = host ? 'Computer use on this host' : 'Computer use controls'}
+	{@const target = store.status?.chat_title || store.status?.app || (host ? 'Another chat' : store.displayLabel)}
+	<aside class="cu-bar control" class:host class:collapsed={hide} class:stopped={!!notice}
+		aria-label={notice?.title ?? label} data-testid={notice ? undefined : 'computer-use-banner'}>
+		<h3 class="worker-heading" aria-label={name} use:workerHeading={[name, host ? computerUse.peerName : computerUse.hostName]}></h3>
+		{#if notice}
+			<div class="reason" role="status" use:expire={dismiss}>
+				<strong>Stopped on {name}</strong>
+				<small>{notice.detail}</small>
 			</div>
+			<button class="cu-icon" aria-label="Dismiss computer use status" onclick={dismiss}><X size={15} /></button>
+		{:else}
+			<button class="cu-stop" aria-disabled={store.stopGuarded} onkeydown={store.stopKey}
+				aria-label={store.workerName || (host && chatEnded) ? `Stop on ${name}` : 'Stop computer use'}
+				onclick={() => !store.stopGuarded && store.halt()} disabled={store.stopping || store.pending === 'stop'}>
+				<Square size={10} fill="currentColor" aria-hidden="true" />Stop
+			</button>
+			{#if !host}
+				{#if $voiceCallState.status === 'live' && $voiceCallState.pcAudioTask}
+					<PcSoundButton />
+				{/if}
+				{#if computerUse.sessionId}
+					<button class="cu-open" onclick={() => sidePanel.open(sessionPanelKey(computerUse.sessionId!), 'computer')}>
+						<Monitor size={15} aria-hidden="true" /> Show desktop
+					</button>
+				{/if}
+				<button class="cu-icon" aria-label={hide ? 'Show computer use details' : 'Hide computer use message'} title={hide ? 'Show details' : 'Hide details (computer use continues)'} aria-expanded={!hide} onclick={() => collapsed = !collapsed}>
+					{#if hide}<ChevronDown size={15} aria-hidden="true" />{:else}<ChevronUp size={15} aria-hidden="true" />{/if}
+				</button>
+			{/if}
+			{#if !hide}
+				<div class="cu-copy" role="status">
+					<span class="cu-mode">{hasChat ? store.modeText : detail}</span>
+					<div class="cu-line">
+						<span class="cu-dot" class:lost={store.connectionLost} aria-hidden="true"></span>
+						<strong class="cu-title">Computer use</strong>
+						<span class="cu-target">{target}</span>
+					</div>
+					<small class="cu-hint">{store.escapeHint || 'Use Stop'}{store.overlayAvailable ? '' : ' · Screen overlay unavailable'}</small>
+				</div>
+			{/if}
 		{/if}
-		{#if $voiceCallState.status === 'live' && $voiceCallState.pcAudioTask}
-			<PcSoundButton />
-		{/if}
-		<button class="cu-stop" onclick={() => computerUse.halt()} disabled={computerUse.stopping}>
-			<Square size={10} fill="currentColor" aria-hidden="true" />{computerUse.stopping ? 'Stopping…' : 'Stop computer use'}
-		</button>
-		<button class="cu-icon" aria-label={collapsed ? 'Show computer use details' : 'Hide computer use message'} title={collapsed ? 'Show details' : 'Hide details (computer use continues)'} aria-expanded={!collapsed} onclick={() => collapsed = !collapsed}>
-			{#if collapsed}<ChevronDown size={15} aria-hidden="true" />{:else}<ChevronUp size={15} aria-hidden="true" />{/if}
-		</button>
 	</aside>
-	</NotificationSlot>
-{:else if !computerUse.active && notice && !dismissed}
+{/snippet}
+
+{#snippet hostBanner()}
+	{#if showHost || localEnded}<div class="computer-stack">{@render block(true)}</div>{/if}
+	{#if hasChat && localComputer.controlError}
+		{@render error(localComputer.controlError, () => localComputer.controlError = '')}
+	{/if}
+{/snippet}
+
+{#if !computerUse.panelOpen && (chat || chatEnded || showHost || localEnded || computerUse.controlError || localComputer.controlError)}
 	<NotificationSlot order={DOCK_ORDER.computerUse}>
-	<aside class="cu-bar stopped" aria-label={notice.title}>
-		<span class="cu-dot idle" aria-hidden="true"></span>
-		<div class="cu-copy" role="status">
-			<strong class="cu-title">{notice.title}</strong>
-			<small class="cu-hint">{notice.detail}</small>
+		<div class="computer-stack">
+			{#each (localFirst ? [true, false] : [false, true]) as host (host)}
+				{#if host ? showHost || localEnded : chat || chatEnded}
+					{@render block(host)}
+				{/if}
+			{/each}
+			{#each [computerUse, localComputer] as store}
+				{#if store.controlError}{@render error(store.controlError, () => store.controlError = '')}{/if}
+			{/each}
 		</div>
-		<button class="cu-icon" aria-label="Dismiss computer use status" onclick={() => dismissed = true}><X size={15} aria-hidden="true" /></button>
-	</aside>
 	</NotificationSlot>
 {/if}
+
+{#snippet error(message: string, dismiss: () => void)}
+	<div class="cu-bar" role="alert">
+		{message}
+		<button class="cu-icon" aria-label="Dismiss error" onclick={dismiss}><X size={15} /></button>
+	</div>
+{/snippet}
+
 
 <style>
 	/* Agent-control accent, shared with the on-screen overlay and agent cursor. */
@@ -101,37 +248,65 @@
 		font-size: 12px;
 		line-height: 1.3;
 	}
-	.cu-bar.collapsed { gap: 8px; padding: 4px 4px 4px 10px; border-radius: 999px; }
+
 	.cu-bar.stopped { border-color: var(--border-strong, #444); }
 
 	.cu-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--cu-accent); box-shadow: 0 0 0 0 color-mix(in oklab, var(--cu-accent) 60%, transparent); animation: cu-pulse 1.8s ease-out infinite; }
 	.cu-dot.lost { background: var(--muted-foreground, #999); animation: none; }
-	.cu-dot.idle { background: var(--muted-foreground, #999); animation: none; }
+
 	@keyframes cu-pulse { 70% { box-shadow: 0 0 0 7px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
 	@media (prefers-reduced-motion: reduce) { .cu-dot { animation: none; } }
 
 	.cu-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 	.cu-line { display: flex; align-items: baseline; gap: 6px; min-width: 0; white-space: nowrap; }
 	.cu-title { font-weight: 600; font-size: 12.5px; white-space: nowrap; }
-	.cu-target { color: var(--muted-foreground, #a1a1aa); overflow: hidden; text-overflow: ellipsis; }
-	.cu-sep { color: var(--muted-foreground, #a1a1aa); }
-	.cu-action { overflow: hidden; text-overflow: ellipsis; }
-	.cu-hint { color: var(--muted-foreground, #a1a1aa); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.cu-target { flex: 1; min-width: 0; color: var(--muted-foreground, #a1a1aa); overflow: hidden; text-overflow: ellipsis; }
+
+	.cu-hint { color: var(--muted-foreground, #a1a1aa); font-size: 11px; overflow-wrap: anywhere; }
 
 	button { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; cursor: pointer; border-radius: 8px; }
 	button:focus-visible { outline: 2px solid var(--cu-accent, #8b6cff); outline-offset: 2px; }
 	.cu-stop { gap: 6px; height: 28px; padding: 0 10px; background: #7c3aed; color: #fff; font-size: 12px; font-weight: 600; }
 	.cu-stop:hover { background: #6d28d9; }
-	.cu-stop:disabled { opacity: 0.65; cursor: wait; }
-	.collapsed .cu-stop { border-radius: 999px; }
-	.cu-icon { width: 28px; height: 28px; color: var(--muted-foreground, #a1a1aa); }
-	.cu-icon:hover { background: var(--accent, #27272a); color: var(--foreground, #f4f4f5); }
-	.collapsed .cu-icon { border-radius: 999px; }
-
-	@media (max-width: 640px) {
-		.cu-bar:not(.collapsed) { flex-wrap: wrap; row-gap: 6px; }
-		.cu-bar:not(.collapsed) .cu-copy { flex: 1 1 calc(100% - 60px); }
-		.cu-bar:not(.collapsed) .cu-line { flex-wrap: wrap; white-space: normal; }
-		.cu-bar:not(.collapsed) .cu-stop { margin-left: 18px; }
+	.cu-open { gap: 6px; padding: 6px 8px; background: var(--secondary); color: var(--secondary-foreground); }
+	.cu-open:hover { background: var(--accent); }
+	.computer-stack { container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; gap: 8px; }
+	.control {
+		display: grid;
+		width: 100%;
+		grid-template-columns: 88px minmax(0, 1fr) auto 28px;
+		/* Keep the next Stop fixed while the mode wraps above it. */
+		--copy: calc(3lh + 4px);
+		grid-template-rows: auto 36px var(--copy);
+		gap: 3px;
+		padding: 6px 10px;
+	}
+	.control.collapsed { grid-template-rows: auto 36px; }
+	.worker-heading { grid-area: 1 / 1 / 2 / -1; overflow-wrap: anywhere; font-weight: 600; }
+	.cu-stop { grid-area: 2 / 1; width: 100%; min-height: 32px; white-space: nowrap; }
+	.cu-open { grid-area: 2 / 2; justify-self: start; min-height: 32px; }
+	.cu-icon { grid-area: 2 / 4; width: 28px; height: 28px; color: var(--muted-foreground); }
+	.cu-icon:hover { background: var(--accent); }
+	.cu-copy { grid-area: 3 / 1 / 4 / -1; }
+	.cu-mode { overflow-wrap: anywhere; }
+	.cu-stop:disabled, .cu-stop[aria-disabled="true"] { opacity: 0.65; cursor: wait; }
+	.reason { grid-area: 2 / 1 / -1 / -2; min-width: 0; max-height: 100%; overflow: auto; overflow-wrap: anywhere; }
+	.reason small { display: block; }
+	@container (max-width: 420px) {
+		.cu-open { font-size: 11px; padding-inline: 3px; }
+		.control { --copy: calc(5lh + 4px); grid-template-columns: 76px minmax(0, 1fr) auto 28px; padding-inline: 6px; }
+		.cu-stop { padding-inline: 4px; font-size: 11px; }
+	}
+	@container (max-width: 260px) {
+		.control { --copy: calc(6lh + 4px); grid-template-columns: minmax(0, 1fr) auto 28px; }
+		.control:not(.host) { grid-template-rows: auto 36px 36px var(--copy); }
+		.control.collapsed { grid-template-rows: auto 36px 36px; }
+		.cu-title { display: none; }
+		.cu-icon { grid-area: 2 / 3; }
+		.cu-open { grid-area: 3 / 1 / 4 / -1; }
+		.control:not(.host) .cu-copy { grid-area: 4 / 1 / 5 / -1; }
+	}
+	@container (max-width: 180px) {
+		.control { --copy: calc(8lh + 4px); }
 	}
 </style>

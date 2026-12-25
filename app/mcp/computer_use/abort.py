@@ -54,7 +54,8 @@ def generation(session_id: str | None) -> int:
 def input_guard(session_id: str | None, token: int):
     """Check + issue one short input atomically with the stop switch."""
     with _LOCK:
-        if is_stopped(session_id) or generation(session_id) != token:
+        from app.mcp.computer_use import activity
+        if is_stopped(session_id) or generation(session_id) != token or activity.paused(session_id):
             raise Aborted()
         yield
 
@@ -166,6 +167,35 @@ def request_stop(session_id: str | None = None, *, reason: str = "stopped",
                        describe(reason), f"; evidence: {detail}" if detail else "")
 
 
+def handover(session_id: str, control_id: str | None, *, pause: bool) -> bool:
+    """Invalidate queued and held input, without stopping or rearming the turn."""
+    from app.core import talk_control
+    from app.mcp.computer_use import access, activity, safety
+
+    with _LOCK:
+        if (is_stopped(session_id) or talk_control.current(session_id) is not None
+                or talk_control.voice_activity(session_id)):
+            return False
+        # A release can race the user's click between the poll and this
+        # request. A grant still exists for the turn, so fence the next call.
+        released = pause and not activity.active_sessions() and access.is_granted(session_id)
+        if released:
+            activity.record(None, session_id=session_id)
+            activity.idle(session_id)
+        if not activity.handover(session_id, control_id, pause):
+            return False
+        if released:
+            activity.release(session_id)
+        _GENERATIONS[session_id] = generation(session_id) + 1
+        _release_controllers(session_id, cancel_drag=True)
+    # Borrow cleanup (including return of focus and pointer) runs in the
+    # worker's finally. Never wait for that worker under the abort fence.
+    if pause:
+        with safety.DESKTOP_LOCK:
+            return activity.paused(session_id)
+    return True
+
+
 def complete_turn(session_id: str, permit) -> None:
     """Drop held input and fence late workers without ending a live call."""
     from app.core import talk_control
@@ -228,11 +258,11 @@ def is_stopped(session_id: str | None = None) -> bool:
 
 
 def stop_active(reason: str = "escape", detail: str | None = None) -> int:
-    """Physical Escape and the UI stop sessions currently using this host."""
+    """Escape stops real input owners. UI Stop and disable always stop everyone."""
     from app.core import talk_control
     from app.mcp.computer_use import activity, access
     with _LOCK:
-        sessions = activity.active_sessions()
+        sessions = activity.active_sessions(escape_only=reason == "escape")
         for sid in sessions:
             request_stop(sid, reason=reason, detail=detail)
             access.revoke(sid)

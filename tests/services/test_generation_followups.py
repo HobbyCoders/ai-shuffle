@@ -13,7 +13,7 @@ from app.services.fal_schema import normalize_openapi
 from tests.api.test_generation_choices_api import IDENTITY, QuoteBackend, client, quote_backend
 from tests.core.test_generation_resolver import INTERACTIVE, FakeBackend, candidate
 from tests.mcp.test_unified_generation_tools import lane_tools, payload
-from tests.services.test_generation_sources import backend
+from tests.services.test_generation_sources import backend, not_estimated_by_fal
 
 # Re-export the fixtures pytest discovers in this module.
 __all__ = ["backend", "client", "quote_backend"]
@@ -120,7 +120,10 @@ async def test_search_card_and_generate_use_price_endpoint_defaults(backend, mon
     model = "kling/v4/text-to-video"
     monkeypatch.setattr(catalog_service, "search", lambda **kw: [CatalogModel(
         model, "Kling", "text-to-video", "", output_type="video")] if kw.get("output_type") == "video" else [])
+    monkeypatch.setattr(catalog_service, "find", AsyncMock(return_value=CatalogModel(
+        model, "Kling", "text-to-video", "", output_type="video")))
     monkeypatch.setattr(schema_service, "get_schema", AsyncMock(return_value=kling_input_schema()))
+    not_estimated_by_fal(monkeypatch, model, "video")
     original = httpx.AsyncClient
     response = {"prices": [{"endpoint_id": model, "currency": "USD", "unit": "second", "unit_price": "0.157"}]}
     requests = []
@@ -144,7 +147,7 @@ async def test_search_card_and_generate_use_price_endpoint_defaults(backend, mon
     # Default resolution is shared even when the quote caller omits options.
     assert await backend.fal_price(model, {}) == searched_price
     assert requests and all(r.url.path == "/v1/models/pricing" for r in requests)
-    backend.node.call.assert_not_awaited()
+    backend.node.submit.assert_not_awaited()
 
 
 async def test_search_schema_is_bounded_and_full_schema_is_opt_in(backend, monkeypatch):
@@ -155,6 +158,8 @@ async def test_search_schema_is_bounded_and_full_schema_is_opt_in(backend, monke
     monkeypatch.setattr(schema_service, "get_schema", AsyncMock(return_value=schema))
     monkeypatch.setattr(catalog_service, "search", lambda **kw: [CatalogModel(
         "kling/v4/text-to-video", "Kling", "text-to-video", "", output_type="video")])
+    monkeypatch.setattr(catalog_service, "find", AsyncMock(return_value=CatalogModel(
+        "kling/v4/text-to-video", "Kling", "text-to-video", "", output_type="video")))
     monkeypatch.setattr(generation_sources, "Sources", lambda *a, **kw: backend)
     tools = {t.name: t for t in sdk._create_unified_tools(None, backend.context)}
     args = {"source": "fal", "model": "kling/v4/text-to-video", "output_type": "video", "limit": 2}

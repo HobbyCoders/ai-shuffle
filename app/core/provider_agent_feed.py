@@ -51,6 +51,8 @@ import asyncio
 import logging
 from typing import Any, Dict, List, Optional
 
+from app.core.query_streaming import is_card_result_tool
+
 logger = logging.getLogger(__name__)
 
 
@@ -213,6 +215,7 @@ class WorkerFeed:
         # ``agent_type`` as a secondary detail.
         self.agent_name = agent_name
         self.prompt = prompt
+        self._tool_names: Dict[str, str] = {}
         # The model's Task tool_use_id (fluid native leg), when known. Rides the
         # subagent.started event so the reducer can absorb the launch tool_use
         # placeholder into the card; NOT a join key for settles (those stay on
@@ -561,6 +564,7 @@ class WorkerFeed:
                 if self._capped or self._frames >= MAX_PROGRESS_FRAMES:
                     await self._cap()
                     break
+                self._tool_names[payload.get("tool_use_id") or ""] = payload.get("name") or ""
                 await self._emit({
                     "type": "subagent_tool_use",
                     "agent_id": self.task_id,
@@ -582,9 +586,11 @@ class WorkerFeed:
                     "agent_id": self.task_id,
                     "tool_use_id": payload.get("tool_use_id") or "",
                     "is_error": bool(payload.get("is_error")),
-                    "output": _clip(
-                        payload.get("content_preview"), MAX_TOOL_RESULT_CHARS
-                    ),
+                    # A generation's files are read from its JSON, which the
+                    # worker's own chat already bounded.
+                    "output": payload.get("content_preview") or ""
+                    if is_card_result_tool(self._tool_names.get(payload.get("tool_use_id") or ""))
+                    else _clip(payload.get("content_preview"), MAX_TOOL_RESULT_CHARS),
                 })
                 self._frames += 1
                 emitted += 1

@@ -355,8 +355,8 @@ def ai_tools_config_from_names(names: List[str]) -> Dict[str, bool]:
     "attach the server when at least one AI tool is permitted" is expressed by
     synthesizing the map the picker's selection implies. ``runFalModel`` maps
     to every execution category, so it is skipped here rather than silently
-    turning every category on. ``searchModels`` has a catalog-only key and may
-    be attached without any generation tool.
+    turning every category on. ``searchModels`` and ``getGeneration`` have keys
+    of their own and may be attached without any generation tool.
     """
     from app.mcp.ai_tools_sdk import TOOL_CONFIG_MAP
 
@@ -397,7 +397,7 @@ def ai_tools() -> Tuple[List[Dict[str, Any]], bool]:
         row = _tool_row(f"mcp__ai-tools__{name}", described.get(name))
         # Unified entry points resolve connected accounts and peers on demand;
         # absence of a local fal key is not evidence that no source exists.
-        row["available"] = available or name in {"generateImage", "generateVideo", "generateAudio", "textTo3D", "searchModels"}
+        row["available"] = available or name in {"generateImage", "generateVideo", "generateAudio", "textTo3D", "searchModels", "getGeneration"}
         rows.append(row)
     rows.sort(key=lambda r: r["name"])
     return rows, available

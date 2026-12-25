@@ -37,6 +37,7 @@ from app.core import provider_agent_supervisor as sup
 from app.core.provider_agent import WorkerOutcome
 from app.core.session_pool import AdmissionSnapshot
 from app.core.task_registry import task_registry
+from app.core.turn_scheduler import on_task_terminal as _REAL_ON_TASK_TERMINAL
 
 
 # ---------------------------------------------------------------------------
@@ -589,6 +590,132 @@ class TestSyncHandoff:
         assert worker_env.tm.interrupts == []
 
 
+    @pytest.mark.parametrize("progress", [True, False])
+    def test_send_now_moves_the_worker_before_the_cap(
+        self, handoff_caller, worker_env, monkeypatch, progress
+    ):
+        """"Send now" ends the step that waits on the worker, not the worker."""
+        from app.core import config as cfg
+        from app.core import turn_manager as tm_mod
+
+        monkeypatch.setattr(cfg.settings, "task_worker_sync_max_seconds", 0, raising=False)
+
+        async def scenario():
+            release = asyncio.Event()
+            monkeypatch.setattr(
+                tm_mod, "wait_session_idle", self._worker(progress, release)
+            )
+            assert td.detach_sync_tasks(handoff_caller) is False
+            call = asyncio.ensure_future(self._dispatch(handoff_caller))
+            while not td.detach_sync_tasks(handoff_caller):
+                await asyncio.sleep(0.01)
+            payload = await asyncio.wait_for(call, 2)
+            assert td.detach_sync_tasks(handoff_caller) is False
+            assert worker_env.tm.interrupts == [] and worker_env.wakes == []
+            release.set()
+            await self._drain_background()
+            await asyncio.sleep(0.05)
+            return payload
+
+        payload = _run(scenario())
+        assert payload["mode"] == "background" and payload["moved_to_background"] is True
+        assert "read the message the user just sent" in payload["note"]
+        assert "End the turn" not in payload["note"]
+        assert [(sid, f["task_id"], f["status"]) for sid, f in worker_env.wakes] == [
+            (handoff_caller, payload["task_id"], "completed")
+        ]
+
+    def test_send_now_moves_a_worker_parked_on_its_own_background_work(
+        self, handoff_caller, worker_env, monkeypatch
+    ):
+        """It looks idle and is only looked at every few seconds; the user's
+        message must not wait for the next look."""
+        from app.core import config as cfg
+        from app.core import turn_manager as tm_mod
+
+        monkeypatch.setattr(cfg.settings, "task_worker_sync_max_seconds", 0, raising=False)
+        monkeypatch.setattr(pa, "PARK_RECHECK_SECONDS", 60)
+        looks, parked = [], [True]
+
+        def still_working(_sid):
+            looks.append(True)
+            return parked[0]
+
+        async def idle(_sid, timeout=300.0):
+            return True
+
+        monkeypatch.setattr(pa, "_worker_still_working", still_working)
+        monkeypatch.setattr(tm_mod, "wait_session_idle", idle)
+
+        async def scenario():
+            call = asyncio.ensure_future(self._dispatch(handoff_caller))
+            while not looks:
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.05)  # now it sleeps until the next look
+            monkeypatch.setattr(pa, "PARK_RECHECK_SECONDS", 0.05)
+            assert td.detach_sync_tasks(handoff_caller) is True
+            payload = await asyncio.wait_for(call, 2)
+            assert worker_env.tm.interrupts == [] and worker_env.wakes == []
+            parked[0] = False
+            await self._drain_background()
+            await asyncio.sleep(0.05)
+            return payload
+
+        payload = _run(scenario())
+        assert payload["mode"] == "background" and payload["moved_to_background"] is True
+        assert [(sid, f["task_id"], f["status"]) for sid, f in worker_env.wakes] == [
+            (handoff_caller, payload["task_id"], "completed")
+        ]
+
+    @pytest.mark.parametrize("started", [False, True], ids=["still queued", "just started"])
+    def test_send_now_keeps_the_queue_time_of_a_worker_that_has_not_started(
+        self, handoff_caller, worker_env, monkeypatch, started
+    ):
+        """Time in the queue is not time without an answer. Moved then, or right
+        after it left the queue, the worker still has its first-frame budget."""
+        from app.core import config as cfg
+        from app.core import turn_manager as tm_mod
+        from app.db import session_events, turns
+
+        monkeypatch.setattr(cfg.settings, "task_worker_sync_max_seconds", 0, raising=False)
+        monkeypatch.setattr(cfg.settings, "task_worker_first_frame_seconds", 0.4, raising=False)
+        monkeypatch.setattr(pa, "WAIT_SLICE_SECONDS", 0.02)
+        queued, workers = [True], []
+        monkeypatch.setattr(turns, "session_waiting_to_start", lambda sid: queued[0])
+
+        async def scenario():
+            release = asyncio.Event()
+
+            async def wait(sid, timeout=300.0):
+                workers.append(sid)
+                await release.wait()
+                return True
+
+            monkeypatch.setattr(tm_mod, "wait_session_idle", wait)
+            call = asyncio.ensure_future(self._dispatch(handoff_caller))
+            await asyncio.sleep(0.6)  # queued for longer than the budget
+            if started:
+                queued[0] = False
+                await asyncio.sleep(0.1)
+            assert td.detach_sync_tasks(handoff_caller) is True
+            payload = await asyncio.wait_for(call, 2)
+            await asyncio.sleep(0 if started else 0.1)
+            queued[0] = False
+            await asyncio.sleep(0.15)
+            assert worker_env.tm.interrupts == [], "killed as it started"
+            session_events.append_events(
+                workers[0], [{"type": "turn.provider_alive", "payload": {}}])
+            await asyncio.sleep(0.6)
+            assert worker_env.tm.interrupts == []
+            release.set()
+            await self._drain_background()
+            await asyncio.sleep(0.05)
+            return payload
+
+        payload = _run(scenario())
+        assert [(f["task_id"], f["status"]) for _sid, f in worker_env.wakes] == [
+            (payload["task_id"], "completed")]
+
     def test_a_sync_worker_that_finishes_in_time_reports_inline(
         self, handoff_caller, worker_env, monkeypatch
     ):
@@ -699,6 +826,60 @@ class TestSyncHandoff:
         assert [(sid, f["task_id"], f["status"]) for sid, f in worker_env.wakes] == [
             (handoff_caller, worker_id, "completed")
         ]
+
+    def test_a_wake_waits_for_a_dispatch_that_is_not_registered_yet(
+        self, handoff_caller, worker_env, monkeypatch
+    ):
+        """The receipt goes out while the checkout is still being made. A command
+        that ends then shares its wake with the worker, which ends at once."""
+        import threading
+
+        from app.core import turn_scheduler as ts
+        from app.db import database as db, turns as turns_db
+
+        monkeypatch.setattr(ts, "on_task_terminal", _REAL_ON_TASK_TERMINAL)
+        monkeypatch.setattr(ts, "TERMINAL_BATCH_WINDOW_SECONDS", 2.0)
+        monkeypatch.setattr(ts, "_restart_notices_due", False)
+        monkeypatch.setattr(td._await_worker_registration, "__defaults__", (0.05,))
+        kicked = []
+
+        def kick(session_id):
+            for turn in turns_db.get_queued_turns(session_id):
+                kicked.append((session_id, sorted(turn["payload"]["task_ids"])))
+                turns_db.settle_turn(turn["id"], "completed")
+
+        monkeypatch.setattr(ts, "kick", kick)
+        checkout_made = threading.Event()
+        create_session = db.create_session
+
+        def slow_create(**kwargs):
+            checkout_made.wait(10)
+            return create_session(**kwargs)
+
+        monkeypatch.setattr(db, "create_session", slow_create)
+
+        async def scenario():
+            task_registry.start_task(handoff_caller, "cmd", "shell", "cmd", tool_use_id="cmd")
+            task_registry.mark_monitor_shell_task(handoff_caller, "cmd")
+            try:
+                payload = await self._dispatch(handoff_caller, mode="background")
+                assert payload["ok"] is True, payload
+                worker_id = payload["worker_session_id"]
+                assert task_registry.get_task(handoff_caller, worker_id) is None
+                task_registry.complete_task(handoff_caller, "cmd", "completed")
+                await ts.on_task_terminal(handoff_caller, {
+                    "task_id": "cmd", "status": "completed", "kind": "shell", "summary": "done"})
+                await asyncio.sleep(0.6)
+                assert kicked == []
+            finally:
+                checkout_made.set()
+            await self._drain_background()
+            await asyncio.sleep(0.5)
+            return worker_id
+
+        worker_id = _run(scenario())
+        # Both in, nothing else to come: started well before the window's end.
+        assert kicked == [(handoff_caller, sorted(["cmd", worker_id]))]
 
     def test_stop_reaches_a_moved_job(
         self, handoff_caller, worker_env, monkeypatch

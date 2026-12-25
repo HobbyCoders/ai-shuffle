@@ -32,13 +32,18 @@ def create_schema(cursor: Any) -> None:
                    "ON turn_stop_receipts(turn_id, instance_id)")
 
 
-def publish(cursor: Any, session_id: str, receipt: dict) -> list[str]:
+def publish(cursor: Any, session_id: str, receipt: dict, *, idle_owner: str | None = None) -> list[str]:
+    """One row per install that owns work here. A chat with none, but with
+    messages this Stop names, gets one for ``idle_owner``: :func:`stopped_turns`
+    holds them back until it is consumed."""
     # All reads are non-locking snapshots. An uncommitted resume is invisible;
     # its previously committed owner still receives this Stop's authority.
     cursor.execute("SELECT id, instance_id FROM turns WHERE session_id=%s "
                    "AND state IN ('running','interrupting','draining','parked') "
                    "AND instance_id IS NOT NULL", (session_id,))
     owners = list(cursor.fetchall())
+    if not owners and idle_owner and receipt.get("queued"):
+        owners = [{"id": receipt["queued"][0], "instance_id": idle_owner}]
     if not owners:
         return []
     cursor.execute("SELECT task_id, session_id, kind, tool_use_id, status, started_at, "
@@ -85,6 +90,18 @@ def pending(instance_id: str | None, *, turn_id: str | None = None) -> list[dict
         cursor.execute("SELECT * FROM turn_stop_receipts WHERE " + " AND ".join(clauses) +
                        " ORDER BY id LIMIT 16", tuple(params))
         return _rows(cursor)
+
+
+def stopped_turns(cursor: Any, session_id: str | None = None) -> set[str]:
+    """Queued turns a Stop named and has not finished settling, in one chat or all.
+
+    None of them may run or be steered: a newer message lifts the latch that held
+    them back, and that can be long before the cleanup is done with them.
+    """
+    cursor.execute("SELECT receipt FROM turn_stop_receipts WHERE consumed_at IS NULL"
+                   + (" AND session_id=%s" if session_id is not None else ""),
+                   (session_id,) if session_id is not None else ())
+    return {turn_id for row in _rows(cursor) for turn_id in row["receipt"].get("queued") or ()}
 
 
 def get(receipt_id: str) -> dict | None:

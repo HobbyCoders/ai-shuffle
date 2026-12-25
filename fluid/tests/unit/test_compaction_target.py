@@ -10,8 +10,12 @@ from fluid.context.checkpoint_summary import CHECKPOINT_SYSTEM
 from fluid.context.compaction import MANUAL_COMPACT_REASON, CompactionConfig, Compactor, Promotion
 from fluid.context.trim import estimate_tokens_of_messages, estimate_tokens_of_text
 from fluid.engine.native import NativeLoop
-from fluid.events import ContextCompacting, ContextCompaction, ErrorEvent, Interrupt, UserTurn
+from fluid.events import (
+    ContextCompacting, ContextCompaction, ErrorEvent, Interrupt, Interrupted, SteerDelivered,
+    TurnComplete, UserTurn,
+)
 from fluid.events.model import event_from_dict, event_to_dict
+from fluid.events.ops import Steer
 from fluid.messages import Message, Text, ToolUseBlock, ToolResultBlock
 from fluid.messages.content import Image
 from fluid.store.base import SessionNode
@@ -280,5 +284,49 @@ async def test_automatic_checkpoint_activity_cleared_on_every_exit(tmp_path, out
         assert activity() == [True, False]
         main = [r for r in provider.requests if r.system != CHECKPOINT_SYSTEM]
         assert len(main) == (0 if outcome in {"stop", "cancel"} else 1)
+    finally:
+        await loop.aclose()
+
+
+@pytest.mark.parametrize("stop", [False, True])
+async def test_send_now_waits_for_an_automatic_compaction(tmp_path, stop):
+    """Cutting the compaction would only repeat it, so it finishes first. The
+    cut has told nothing to stop, and Stop still ends the turn at once."""
+    class Gated(MeasuredProvider):
+        def __init__(self):
+            super().__init__()
+            self.started, self.release = asyncio.Event(), asyncio.Event()
+
+        async def stream(self, request):
+            if request.system == CHECKPOINT_SYSTEM:
+                self.started.set()
+                await self.release.wait()
+            async for chunk in super().stream(request):
+                yield chunk
+
+    provider = Gated()
+    loop, _, _ = await seeded_loop(tmp_path, 128000, overhead=25000, provider=provider)
+    try:
+        await loop.submit(UserTurn(content="continue"))
+        await asyncio.wait_for(provider.started.wait(), 5)
+        await loop.submit(Steer(text="do B instead", id="q1"))
+        assert await loop.send_steer_now("q1")
+        await asyncio.sleep(0.05)
+        assert loop.step_cut.stopping_since is None and not loop.step_cut.ended
+        if stop:
+            await loop.submit(Interrupt())
+        else:
+            provider.release.set()
+        await asyncio.wait_for(loop.wait_turn(), 5)
+        events = loop.bus.log(loop.session_id)
+        receipts = [s["id"] for e in events if isinstance(e, SteerDelivered) for s in e.steers]
+        main = [r for r in provider.requests if r.system != CHECKPOINT_SYSTEM]
+        assert loop.step_cut.ended
+        if stop:
+            assert receipts == [] and main == [] and isinstance(events[-1], Interrupted)
+        else:
+            assert receipts == ["q1"] and isinstance(events[-1], TurnComplete)
+            read = "\n".join(m.text() for m in main[-1].messages)
+            assert read.count("do B instead") == 1 and provider.summary_calls >= 1
     finally:
         await loop.aclose()

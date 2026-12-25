@@ -70,8 +70,17 @@ Who takes what (keep this table and the code in step):
   - source cancel (``handoff.finish`` phase "cancel"): the lease and hold runs
     in one sorted lock, then the release. Locking the moving chat's lease
     first and a parent's hold run later deadlocks a family delete.
-  - export failure / begin's abandoned-attempt cleanup: ``runs.release_run``
-    one run per transaction, or ``_discard_history`` (H, holds, S).
+  - checkout guard (``handoff._hold_checkout``): R of the other chats in the
+    folder, all in one transaction (``runs.claim_runs``), each chat's expired
+    run and new claim before the next chat, by session id. ``release_runs``
+    gives them back in the same order. Neither takes any other lock here.
+  - expired-lease sweep (``turns.reap_expired``): every lapsed R, by session
+    id, before the turns it resolves.
+  - export failure: the moving chat's lease and its holds through
+    ``runs.release_runs``; if that fails, ``runs.release_run``, one run per
+    transaction.
+  - begin's abandoned-attempt cleanup: ``runs.release_run``, one run per
+    transaction, or ``_discard_history`` (H, holds, S).
   - single-session append, turn admission, park repair: R, C, S
     (``lock_session_runtime``); never G.
 

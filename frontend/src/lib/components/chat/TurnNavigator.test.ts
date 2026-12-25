@@ -43,6 +43,12 @@ describe('TurnNavigator', () => {
 		]);
 	}); // 1000 rendered ticks: the default 5 s is tight on a slow machine
 
+	it('counts loaded turns while earlier ones are not here', () => {
+		render(TurnNavigator, { props: { items, currentIndex: 0, onSelect: vi.fn(), olderTurns: 'available' } });
+		expect(screen.getByRole('button', { name: `Loaded turn 1 of ${items.length}: Set up the project` })).toBeTruthy();
+		expect(screen.queryByRole('button', { name: /^Turn 1/ })).toBeNull();
+	});
+
 	it('moves focus with Home, End and arrows so keyboard users stay on a visible tick', async () => {
 		const onSelect = vi.fn();
 		const many = Array.from({ length: 45 }, (_, i) => ({ id: String(i), label: `Prompt ${i}`, title: `Prompt ${i}`, preview: '' }));
@@ -236,6 +242,19 @@ describe('TurnNavigator', () => {
 				await fireEvent.click(tick, { detail: 1 });
 				await new Promise((resolve) => setTimeout(resolve, 0));
 			}
+			it('closing it from the earlier-turns button does not also load the chat', async () => {
+				document.addEventListener('click', closeTrigger);
+				const onOlder = vi.fn(async () => {});
+				render(TurnNavigator, { props: { items: many, currentIndex: 0, onSelect: vi.fn(), olderTurns: 'available', onOlder } });
+				const button = screen.getByRole('button', { name: 'Earlier turns' });
+				await tap(button, 0);
+				document.removeEventListener('click', closeTrigger);
+				expect(trigger.getAttribute('aria-expanded')).toBe('false');
+				expect(onOlder).not.toHaveBeenCalled();
+				// The next tap, with nothing open, is for the button.
+				await tap(button, 0);
+				expect(onOlder).toHaveBeenCalledTimes(1);
+			});
 			function renderRail() {
 				const onSelect = vi.fn();
 				const view = render(TurnNavigator, { props: { items: many, currentIndex: 0, onSelect } });

@@ -734,6 +734,26 @@ def _is_user_steer(steer: Any) -> bool:
     )
 
 
+def steer_receipts(session_id: str, since: float) -> Dict[str, Dict[str, Any]]:
+    """``steer id -> SteerDelivered`` for what chat ``session_id``'s engine has
+    receipted since ``since`` (epoch seconds; a re-queued message keeps its id)."""
+    from app.db.base import get_cursor, get_db
+
+    with get_db() as conn:
+        cursor = get_cursor(conn)
+        cursor.execute(
+            "SELECT event FROM fluid_session_events WHERE session_id = "
+            "(SELECT sdk_session_id FROM sessions WHERE id = %s) "
+            "AND event ->> '_cls' = 'SteerDelivered' ORDER BY seq",
+            (session_id,),
+        )
+        events = [_as_dict(dict(row).get("event")) for row in cursor.fetchall()]
+    return {
+        steer["id"]: event for event in events if (event.get("ts") or 0) >= since
+        for steer in event.get("steers") or [] if isinstance(steer, dict) and steer.get("id")
+    }
+
+
 def _tool_result_blocks(node: Dict[str, Any]) -> List[Dict[str, Any]]:
     blocks = _as_dict(node.get("message")).get("content") or []
     return [
@@ -770,8 +790,10 @@ def _logged_steers(
     ``SteerDelivered`` receipt, in delivery order.
 
     A receipt the nodes already account for is skipped, so a steer is never
-    shown twice: matched by id, or by text when the steer has no id. The
-    steer goes after the node holding the tool result it joined the turn on:
+    shown twice: matched by id, or by text when the steer has no id. A steer
+    in a node of its own ("Send now" cut a reply) goes at that node, whose
+    marked text is not shown. Any other goes after the node holding the tool
+    result it joined the turn on:
 
     1. the ``tool_use_id`` the receipt names (the delegated engine's hook lane);
     2. otherwise a tool result of the same turn whose text carries the steer
@@ -789,10 +811,14 @@ def _logged_steers(
     transcript.
     """
     pending: List[Tuple[int, Dict[str, Any], Dict[str, Any]]] = []
+    placed: List[Tuple[int, str]] = []
     node_index = {node.get("node_id"): i for i, node in enumerate(nodes)}
     for row in _event_rows_of_class(sdk_session_id, ["SteerDelivered"]):
         event = row["event"]
-        if event.get("node_id") and event["node_id"] in node_index:
+        own = node_index.get(event.get("node_id")) if event.get("node_id") else None
+        if own is not None and not is_harness_note(
+            {"message": _as_dict(nodes[own].get("message"))}
+        ):
             continue  # delivered as a node of its own: already an entry
         for steer in event.get("steers") or []:
             if not _is_user_steer(steer):
@@ -805,9 +831,12 @@ def _logged_steers(
             elif recorded_texts.get(steer["text"]):
                 recorded_texts[steer["text"]] -= 1
                 continue
+            if own is not None:
+                placed.append((own, steer["text"]))
+                continue
             pending.append((row["seq"] or 0, event, steer))
     if not pending:
-        return []
+        return placed
 
     result_index: Dict[str, int] = {}
     result_text: Dict[str, str] = {}
@@ -836,7 +865,6 @@ def _logged_steers(
         elif row.get("node_id") in node_index:
             turn_start[turn] = node_index[row["node_id"]]
 
-    placed: List[Tuple[int, str]] = []
     for seq, event, steer in pending:
         text = steer["text"]
         named = steer.get("tool_use_id")

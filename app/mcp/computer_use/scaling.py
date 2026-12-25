@@ -14,7 +14,7 @@ Key facts that make the math correct:
 * On Windows we make the process **per-monitor DPI aware** once at startup, so
   ``mss`` (capture) and ``pynput`` (input) share that same physical-pixel space.
   Without this, clicks land in the wrong place on any non-100%-scaled monitor.
-  Once DPI-aware, DPI never enters the math again.
+  DPI affects the caret check, not the coordinate mapping.
 
 Each screenshot is an observation with an id (``screenshot_id``). Coordinates
 belong to one observation: input is mapped through the current screenshot of
@@ -333,6 +333,108 @@ def foreground_display(displays: list["DisplayInfo"]) -> "DisplayInfo | None":
         return None
 
 
+def _dpi_scale(region) -> float:
+    """Scale the caret allowance, never the screenshot coordinate mapping."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        try:
+            center = wintypes.POINT(region["left"] + region["width"] // 2,
+                                    region["top"] + region["height"] // 2)
+            monitor_at = ctypes.WinDLL("user32").MonitorFromPoint
+            monitor_at.restype = wintypes.HANDLE
+            monitor = monitor_at(center, 2)  # MONITOR_DEFAULTTONEAREST
+            x, y = wintypes.UINT(), wintypes.UINT()
+            dpi = ctypes.WinDLL("shcore").GetDpiForMonitor
+            if not dpi(wintypes.HANDLE(monitor), 0, ctypes.byref(x), ctypes.byref(y)) and x.value:
+                return x.value / 96
+        except (OSError, AttributeError):
+            pass  # Older Windows without per-monitor DPI.
+    return 1.0
+
+
+def _reacted(before, current, width: int, dpi_scale=1.0) -> bool:
+    """Ignore a single solid caret, not every edit inside a caret-sized box."""
+    if before == current:
+        return False
+    stride = width * 4
+    expected = None
+    for pos in range(0, len(current), stride):
+        a, b = before[pos:pos + stride], current[pos:pos + stride]
+        if a == b:
+            continue
+        if expected is None:
+            col = next(i for i, (x, y) in enumerate(zip(a, b)) if x != y) // 4 * 4
+            old, new = a[col:col + 4], b[col:col + 4]
+            end = col + 4
+            while end < stride and a[end:end + 4] == old and b[end:end + 4] == new:
+                end += 4
+                if end - col > 4 * 16 * dpi_scale:
+                    return True
+            # A bar or block may round up to the next pixel at fractional DPI.
+            span = (end - col) // 4
+            if span <= math.ceil(3 * dpi_scale):
+                height = 32  # bar
+            elif span <= math.ceil(10 * dpi_scale):
+                height = 20  # block
+            else:
+                height = 3  # underline
+            limit = pos + height * dpi_scale * stride
+            old_run, new_run = a[col:end], b[col:end]
+            expected = pos
+        # The same run must repeat on consecutive rows and be the only
+        # difference. A glyph with a gap or a varying stroke is an edit.
+        if (pos != expected or pos >= limit or a[:col] != b[:col] or a[end:] != b[end:]
+                or a[col:end] != old_run or b[col:end] != new_run):
+            return True
+        expected += stride
+    return False
+
+
+def _thumbnail(raw, width):
+    from PIL import Image
+
+    size = width, len(raw) // (width * 4)
+    img = Image.frombuffer("RGBA", size, raw, "raw", "RGBA", 0, 1)
+    return img.resize((96, 54), Image.Resampling.NEAREST).tobytes()
+
+
+def settle(sample, sleep, reference, width, clock=time.monotonic, *, geometry_changed=False, dpi_scale=1.0):
+    """Wait at least 600 ms: even a large repaint can precede a dialog."""
+    started = clock()
+    quiet = None
+    previous = None
+    changed = geometry_changed
+    for _ in range(22):
+        frame = sample()
+        if reference is None:
+            reference = frame
+        if not changed:
+            changed = _reacted(reference, frame, width, dpi_scale)
+        if changed:
+            # Compare against the original view until a substantial repaint.
+            # Only then start the quiet timer and track subsequent motion.
+            if previous is None and not geometry_changed:
+                previous = _thumbnail(reference, width)
+            current = _thumbnail(frame, width)
+            if previous is None or sum(a != b for a, b in zip(previous, current)) > len(current) // 100:
+                quiet, previous = clock(), current
+        now = clock()
+        elapsed = now - started
+        if quiet is None:
+            # A delayed sample can cross both deadlines at once. Without
+            # coarse motion the 600 ms observation window still applies.
+            if elapsed >= .6:
+                return changed, changed
+        elif now - quiet >= .099 and .6 <= elapsed <= 1.0:
+            return True, True
+        if elapsed >= 1.0:
+            break
+        sleep(min(.05, 1.0 - elapsed))
+    return changed, False
+
+
 def window_crop(display: "DisplayInfo",
                 bounds: "Optional[tuple[int, int, int, int]]") -> "Optional[tuple[int, int, int, int]]":
     """The part of a window's visible frame on ``display``, as physical
@@ -436,8 +538,45 @@ class DisplayManager:
 
     # ----- capture -----------------------------------------------------------
 
+    def _probe_region(self, window):
+        geo = self._selected_geometry()
+        rect = (geo.left, geo.top, geo.width, geo.height)
+        if window is not None:
+            rect = window_crop(geo, window.bounds)
+            if not rect:
+                raise ValueError("Window is off screen")
+        return dict(zip(("left", "top", "width", "height"), rect))
+
+    window_source = None  # installed only for ordinary Windows chat
+
+    def reference(self, window):
+        import mss
+        region = self._probe_region(window)
+        if window and self.window_source:
+            return region, self.window_source(window, region).tobytes("raw", "BGRX")
+        with mss.mss() as sct:
+            # MSS excludes the cursor. This private sample never gets a
+            # screenshot id, enters the capture feed or reaches the model.
+            return region, sct.grab(region).raw
+
+    def wait_for_view(self, window, check, sleep, before):
+        import mss
+        region = self._probe_region(window)
+        with mss.mss() as sct:
+            def sample():
+                check()
+                if window and self.window_source:
+                    return self.window_source(window, region).tobytes("raw", "BGRX")
+                return sct.grab(region).raw
+
+            # A move, resize or change of observation region is visible even
+            # when the thumbnail itself is identical (e.g. a blank editor).
+            moved = before is not None and before[0] != region
+            return settle(sample, sleep, before[1] if before else None, region["width"],
+                          geometry_changed=moved, dpi_scale=_dpi_scale(region))
+
     def capture(self, crop: "Optional[tuple[int, int, int, int]]" = None, *,
-                window=None, feed=None) -> tuple[bytes, dict]:
+                window=None, feed=None, automatic=False) -> tuple[bytes, dict]:
         """Capture the selected display, downscaled to the virtual size.
 
         Returns ``(png_bytes, info)`` where info has the virtual + physical size
@@ -464,7 +603,10 @@ class DisplayManager:
         # A slow or saturated recorder may return no frame. In that case the
         # checked SDK grab below is still newer than the last input.
         frame = feed.next_frame() if feed is not None and geo.left == geo.top == 0 else None
-        if frame is not None:
+        if window and self.window_source:
+            img = self.window_source(window, region)
+            captured_at = time.time()
+        elif frame is not None:
             from app.mcp.computer_use.errors import stale
 
             raw, captured_at = frame
@@ -497,14 +639,20 @@ class DisplayManager:
         shot_id = f"shot-{next(_OBSERVATION_SEQ)}"
         # left/top/pw/ph describe the captured area (the whole display, or the
         # crop); display_rect is the monitor, for the layout-change check.
-        self._map[self.selected_index] = {
+        mapping = {
             "scale": scale, "pw": pw, "ph": ph,
             "left": region["left"], "top": region["top"], "vw": vw, "vh": vh,
             "display_rect": (geo.left, geo.top, geo.width, geo.height),
             "id": shot_id, "at": captured_at,
             "window_id": window.id if window is not None else None,
             "window_bounds": tuple(window.bounds) if window is not None else None,
+            "window_pid": window.pid if window and self.window_source else None,
         }
+        old = self._map.get(self.selected_index)
+        if automatic and old and all(old.get(k) == v for k, v in mapping.items() if k not in ("id", "at")):
+            # Reuse the id, not the old timestamp. Explicit shots always replace it.
+            mapping["id"] = shot_id = old["id"]
+        self._map[self.selected_index] = mapping
         info = {
             "screenshot_id": shot_id,
             "captured_at_ms": round(captured_at * 1000),
@@ -556,10 +704,12 @@ class DisplayManager:
                 and (self._checked_windows is None or m["id"] not in self._checked_windows)):
             from app.mcp.computer_use import windows
             try:
-                win = windows.find_window(m["window_id"], [geo])
+                lookup = windows.find_surface if self.window_source else windows.find_window
+                win = lookup(m["window_id"], [geo])
             except ValueError:
                 win = None
-            if win is None or win.bounds != m["window_bounds"] or win.display != self.selected_index:
+            if (win is None or win.bounds != m["window_bounds"] or win.display != self.selected_index
+                    or (m.get("window_pid") and m["window_pid"] != win.pid)):
                 self._map.pop(self.selected_index, None)
                 raise stale("The window moved, resized or disappeared since the screenshot. "
                             "Take a fresh screenshot before acting.")
@@ -567,17 +717,20 @@ class DisplayManager:
                 self._checked_windows.add(m["id"])
         return m
 
-    @staticmethod
-    def _grab_zoomed(left: int, top: int, width: int, height: int):
+    def _grab_zoomed(self, left: int, top: int, width: int, height: int, window=None):
         """Grab a physical rect and size it for reading: native pixels, scaled
         down to fit ZOOM_MAX_SIDE or up (at most ZOOM_MAX_UPSCALE) so small
         crops reach ZOOM_MIN_SIDE on their long side."""
         import mss as _mss
         from PIL import Image
 
-        with _mss.mss() as sct:
-            raw = sct.grab({"left": left, "top": top, "width": width, "height": height})
-        img = Image.frombytes("RGB", (raw.width, raw.height), raw.rgb)
+        region = {"left": left, "top": top, "width": width, "height": height}
+        if window and self.window_source:
+            img = self.window_source(window, region)
+        else:
+            with _mss.mss() as sct:
+                raw = sct.grab(region)
+            img = Image.frombytes("RGB", (raw.width, raw.height), raw.rgb)
         long_side = max(img.width, img.height)
         if long_side > ZOOM_MAX_SIDE:
             ratio = ZOOM_MAX_SIDE / long_side
@@ -610,7 +763,7 @@ class DisplayManager:
         y1 = min(m["vh"], math.ceil((bottom - m["top"]) * s))
         return [x0, y0, x1, y1] if x1 > x0 and y1 > y0 else None
 
-    def capture_rect(self, left: int, top: int, width: int, height: int) -> tuple[bytes, dict]:
+    def capture_rect(self, left: int, top: int, width: int, height: int, *, window=None) -> tuple[bytes, dict]:
         """Zoomed capture of a physical desktop rect (e.g. one window), on any
         display. Does not change the click mapping of the last screenshot."""
         displays = self.list_displays()
@@ -624,7 +777,7 @@ class DisplayManager:
         x1, y1 = min(int(left + width), ux1), min(int(top + height), uy1)
         if x1 <= x0 or y1 <= y0:
             raise ValueError("that area is not on any display")
-        png, iw, ih = self._grab_zoomed(x0, y0, x1 - x0, y1 - y0)
+        png, iw, ih = self._grab_zoomed(x0, y0, x1 - x0, y1 - y0, window)
         shot = self.screenshot_rect(x0, y0, x1, y1)
         m = self._map.get(self.selected_index)
         info = {"region": [x0, y0, x1 - x0, y1 - y0], "display": self.selected_index,
@@ -665,7 +818,7 @@ class DisplayManager:
         gw = min(max(1, round((x1 - x0) / scale)), m["left"] + m["pw"] - gx0)
         gh = min(max(1, round((y1 - y0) / scale)), m["top"] + m["ph"] - gy0)
 
-        png, iw, ih = self._grab_zoomed(gx0, gy0, gw, gh)
+        png, iw, ih = self._grab_zoomed(gx0, gy0, gw, gh, m.get("window_id"))
         return png, {"region": [gx0, gy0, gw, gh], "display": self.selected_index,
                      "image_width": iw, "image_height": ih,
                      "coordinate_space": "full_screenshot",

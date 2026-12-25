@@ -346,16 +346,7 @@ async def test_the_owning_runner_honours_the_durable_stop_background_bit():
     """
     from app.core.session_runtime import SessionRuntime
 
-    rt = SessionRuntime.__new__(SessionRuntime)
-    rt.session_id = "cross-runner"
-    rt.turn_id = "t-1"
-    rt._interrupt_driving = False
-    rt._interrupt_requested_at = None
-    rt._abort_reason = None
-    rt._drain_after_cancel = False
-    rt._pump_task = None
-    rt.source = "user"
-    rt.turn = {"command_id": None}
+    rt = SessionRuntime({"session_id": "cross-runner", "id": "t-1", "command_id": None})
 
     from app.core.session_runtime import permission_handler as _ph
 
@@ -382,16 +373,7 @@ async def test_send_now_never_stops_background_work():
     """Typing mid-stream is a steer, not a Stop — semantics unchanged."""
     from app.core.session_runtime import SessionRuntime
 
-    rt = SessionRuntime.__new__(SessionRuntime)
-    rt.session_id = "steered"
-    rt.turn_id = "t-1"
-    rt._interrupt_driving = False
-    rt._interrupt_requested_at = None
-    rt._abort_reason = None
-    rt._drain_after_cancel = False
-    rt._pump_task = None
-    rt.source = "user"
-    rt.turn = {"command_id": None}
+    rt = SessionRuntime({"session_id": "steered", "id": "t-1", "command_id": None})
 
     from app.core.session_runtime import permission_handler as _ph
 
