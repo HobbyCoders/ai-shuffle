@@ -95,7 +95,7 @@ class ComputerUseStore {
 	active = $state(false);
 	#handledByCall = $state(false);
 	get showControls(): boolean {
-		if (this.hostOnly && (!this.status || this.status.host_session_id === computerUse.sessionId)) return false;
+		if (this.hostOnly && (!this.status || (computerUse.status && this.status.host_session_id === computerUse.sessionId))) return false;
 		return this.active && (!!this.sessionId || this.hostOnly || !this.#handledByCall || this.connectionLost);
 	}
 	display = $state<number | null>(null);
@@ -136,14 +136,6 @@ class ComputerUseStore {
 		}
 	}
 
-	get bannerMode(): string {
-		if (!this.workerName) return this.modeText;
-		if (!this.connectionLost && !this.status?.voice_control && !this.status?.approved_task && this.status?.mode === 'working' && this.status.app) {
-			return `Working in ${this.status.app} on ${this.workerName}`;
-		}
-		return `${this.workerName}: ${this.modeText}`;
-	}
-
 	// The floating dock can overlap a narrow or expanded panel. While open,
 	// the panel renders the same local safety switch below its own controls.
 	hostBanner = $state.raw<Snippet | null>(null);
@@ -159,6 +151,10 @@ class ComputerUseStore {
 		this.hostName = hostName;
 		if (id === this.sessionId) return;
 		this.sessionId = id;
+		// A stalled peer must not hold up the next chat. Its old revision
+		// owns neither the status nor the timer after the switch.
+		this.#inFlight = null;
+		this.#refreshAgain = false;
 		this.#commandId++;
 		this.status = null;
 		this.active = false;
@@ -181,7 +177,7 @@ class ComputerUseStore {
 	#changed() {
 		this.#revision++;
 		this.#clearTimer();
-		if (this.#inFlight) this.#refreshAgain = true;
+		if (this.#inFlight !== null) this.#refreshAgain = true;
 		else if ((this.#polling || this.panelOpen) && !pageHidden()) void this.refresh();
 	}
 
@@ -218,7 +214,7 @@ class ComputerUseStore {
 	static #hostActive = false;
 	#wasActive = false;
 	#polling = false;
-	#inFlight = false;
+	#inFlight: number | null = null;
 	#visibilityHandler: (() => void) | null = null;
 
 	/** Current poll interval, derived from the last known availability. */
@@ -236,9 +232,9 @@ class ComputerUseStore {
 	async refresh() {
 		// One request in flight at a time: a slow backend must not let the
 		// timer stack requests on top of each other.
-		if (this.#inFlight) return;
-		this.#inFlight = true;
+		if (this.#inFlight !== null) return;
 		const revision = this.#revision;
+		this.#inFlight = revision;
 		try {
 			const previous = this.status;
 			const known = previous?.image ? previous.frame_id ?? undefined : undefined;
@@ -293,11 +289,13 @@ class ComputerUseStore {
 				this.#acknowledged = false;
 				this.pending = null;
 			}
-			this.#inFlight = false;
-			if (this.#refreshAgain) {
-				this.#refreshAgain = false;
-				if (!pageHidden()) await this.refresh();
-			} else this.#schedule();
+			if (this.#inFlight === revision) {
+				this.#inFlight = null;
+				if (this.#refreshAgain) {
+					this.#refreshAgain = false;
+					if (!pageHidden()) await this.refresh();
+				} else this.#schedule();
+			}
 		}
 	}
 

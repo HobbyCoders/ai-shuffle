@@ -24,7 +24,8 @@
 		const timer = setTimeout(() => guarding = false, 600);
 		return () => clearTimeout(timer);
 	});
-	const blocked = $derived(guarding || !!desktop.pending || (paused && (!status?.can_authorize || desktop.connectionLost)));
+	const blocked = $derived(guarding || (paused ? busy || !status?.can_authorize
+		: desktop.pending === 'pause' || desktop.pending === 'resume' || desktop.pending === 'stop'));
 	const pointer = $derived.by(() => {
 		if (!status?.region || !status.cursor) return null;
 		const [left, top, width, height] = status.region;
@@ -54,7 +55,7 @@
 <section aria-label="Computer use">
 	<header>
 		<Monitor size={17} aria-hidden="true" />
-		<strong use:workerHeading={[status?.app || status?.display_label || 'Computer use']}></strong>
+		<strong>{status?.app || status?.display_label || 'Computer use'}</strong>
 		{@render panelActions?.()}
 	</header>
 	<h3 class="worker-heading" aria-label={name} use:workerHeading={[name, desktop.hostName]}></h3>
@@ -70,7 +71,7 @@
 					{:else}<Hand size={15} aria-hidden="true" />Take over{/if}
 				</button>
 			{/if}
-			<button class="stop" use:protectStop={'chat'} aria-label={desktop.workerName ? `Stop on ${name}` : 'Stop'}
+			<button class="stop" use:protectStop={{ key: 'chat' }} aria-label={desktop.workerName ? `Stop on ${name}` : 'Stop'}
 				disabled={desktop.pending === 'stop'} onclick={() => desktop.control('stop')}>
 				<Square size={12} fill="currentColor" aria-hidden="true" />Stop
 			</button>

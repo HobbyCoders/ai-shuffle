@@ -125,6 +125,56 @@ describe('desktop panel', () => {
 		expect(screen.getAllByRole('heading').map(node => node.textContent)).toEqual(['Desk', 'Laptop']);
 		expect(screen.getAllByText('Stop')).toHaveLength(2);
 	});
+	it('keeps host Stop while switching from a stalled peer to the controlling chat', async () => {
+		let finish!: (state: ComputerUseStatus) => void;
+		const peer = new Promise<ComputerUseStatus>(resolve => { finish = resolve; });
+		let answer!: (state: ComputerUseStatus) => void;
+		const own = new Promise<ComputerUseStatus>(resolve => { answer = resolve; });
+		getStatus.mockImplementation(async id => id === 'peer' ? peer : id === 'chat' ? own : base);
+		try {
+			store.selectSession('peer');
+			render(ComputerUseBanner);
+			const stop = await screen.findByRole('button', { name: 'Stop computer use' });
+			store.selectSession('chat');
+			await Promise.resolve();
+			expect(screen.getByRole('button', { name: 'Stop computer use' })).toBe(stop);
+			expect(getStatus.mock.calls.some(([id]) => id === 'chat')).toBe(true);
+			answer(base);
+			await screen.findByText('Show desktop');
+			finish({ ...base, remote: true, active: false });
+			await peer;
+			await fireEvent.click(screen.getByRole('button', { name: 'Stop computer use' }));
+			expect(command).toHaveBeenCalledWith('chat', null, 'stop');
+		} finally {
+			answer(base);
+			finish(base);
+		}
+	});
+	it('offers host Stop if status for the controlling chat fails', async () => {
+		getStatus.mockImplementation(async id => {
+			if (id) throw new Error('offline');
+			return base;
+		});
+		store.selectSession('chat');
+		render(ComputerUseBanner);
+		await waitFor(() => expect(store.connectionLost).toBe(true));
+		await fireEvent.click(screen.getByRole('button', { name: 'Stop computer use' }));
+		expect(stopComputerUse).toHaveBeenCalledOnce();
+	});
+	it('takes over immediately during a five-second Bring window to front', async () => {
+		open({ mode: 'working' });
+		const front = await screen.findByText('Bring window to front');
+		vi.useFakeTimers();
+		try {
+			command.mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve({ ok: true }), 5000)));
+			await fireEvent.click(front);
+			await fireEvent.click(screen.getByText('Take over'));
+			expect(command.mock.calls.map(call => call[2])).toEqual(['front', 'pause']);
+		} finally {
+			await vi.advanceTimersByTimeAsync(5000);
+			vi.useRealTimers();
+		}
+	});
 	it('shows local Stop within 300 ms even if the remote worker never answers', async () => {
 		vi.useFakeTimers();
 		let answer!: (state: ComputerUseStatus) => void;

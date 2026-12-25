@@ -35,7 +35,7 @@
 //   attachment-during-call (#1265) a file sent while a call is live goes as fields beside the words
 //               and shows as a chip on the message
 import { runJourney } from './runner.mjs';
-import { PROJECT, composer, countUserRows, expect, gotoApp, openNewChat, pickAccess, typeAndSend, uniq, waitTurnSettled } from './lib/app.mjs';
+import { PROJECT, composer, countUserRows, expect, gotoApp, openNewChat, pickAccess, seededChatId, typeAndSend, uniq, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 import {
 	VOICE_REPLY_SPOKEN,
@@ -217,6 +217,56 @@ const computerControl = {
 	}
 };
 
+const pairedStop = {
+	name: 'computer-stop-two-workers',
+	viewports: ['desktop'], throttles: ['fast'],
+	async setup(ctx) {
+		const { page, status } = ctx;
+		const id = seededChatId(status, 'no_project');
+		const commands = ctx.commands = [];
+		let paired = false;
+		await page.context().route(url => url.pathname === '/api/v1/computer-use/status', route => {
+			const session = new URL(route.request().url()).searchParams.get('session_id');
+			const remote = session === id;
+			if (remote) paired = true;
+			const active = remote ? !commands.includes(id) : !session && paired && !commands.includes('host');
+			return route.fulfill({ json: { available: true, enabled: true, active, remote, mode: 'working', host_session_id: session ? null : 'other' } });
+		});
+		await page.context().route('**/api/v1/computer-use/control', route => {
+			const body = route.request().postDataJSON();
+			commands.push(body.command === 'stop' ? body.session_id : body.command);
+			return route.fulfill({ json: { ok: true } });
+		});
+		await page.context().route('**/api/v1/computer-use/stop', route => {
+			commands.push('host');
+			return route.fulfill({ json: { stopped: 1 } });
+		});
+		await gotoApp(page, status, `/?session=${id}`);
+	},
+	async act({ page, commands, status, mark }) {
+		await mark('retry Stop on the chat computer without stopping this computer');
+		const peer = page.getByLabel('Computer use controls', { exact: true }).getByRole('button', { name: /^Stop/ });
+		const local = page.getByLabel('Computer use on this host').getByRole('button', { name: /^Stop/ });
+		await local.waitFor();
+		const box = await peer.boundingBox();
+		const before = await local.boundingBox();
+		expect(box.y < before.y, 'chat computer first');
+		const tap = () => page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+		await tap();
+		await peer.waitFor({ state: 'detached' });
+		await page.waitForTimeout(90);
+		await tap();
+		expect((await local.boundingBox()).y === before.y, 'host Stop stays put');
+		await page.setViewportSize({ ...page.viewportSize(), width: page.viewportSize().width + 200 });
+		await page.waitForTimeout(1000);
+		expect((await local.boundingBox()).x !== before.x, 'host Stop moved sideways');
+		expect(commands.length === 1 && commands[0] === seededChatId(status, 'no_project'), 'only the chat stopped');
+		await local.click();
+		await local.waitFor({ state: 'detached' });
+		expect(commands.length === 2 && commands[1] === 'host', 'first click stopped the host');
+	}
+};
+
 const startEnd = {
 	name: 'start-end',
 	viewports: ['desktop'],
@@ -320,6 +370,6 @@ const attachmentDuringCall = {
 await runJourney({
 	name: 'voice-call',
 	browser: voiceBrowser,
-	cases: [startEnd, relay, attachmentDuringCall, computerControl, controlVoiceOff, controlUnavailable],
+	cases: [startEnd, relay, attachmentDuringCall, computerControl, pairedStop, controlVoiceOff, controlUnavailable],
 	allow: [...DEV_INSTANCE_NOISE]
 });

@@ -220,6 +220,49 @@ async function paired(width, peer, host, { localFirst = false, offline = false }
 	return { page, refresh, commands, chat, local, peerStop, hostStop, release };
 }
 
+// A position-only shift can go unnoticed until the user acts. A late first
+// click or Enter must still work, even after an unrelated dock resize.
+const missed = [];
+for (const panel of [false, true]) {
+	const { page, peerStop, local, refresh } = await paired(1440, 'Desk', 'Laptop');
+	const sent = [];
+	await page.route('**/api/v1/computer-use/control', route => {
+		sent.push(route.request().postDataJSON().command);
+		return route.fulfill({ json: { ok: true } });
+	});
+	if (panel) await page.getByText('Show desktop').click();
+	await peerStop.waitFor();
+	for (const key of ['click', 'Enter']) {
+		for (const change of ['sidebar', 'panel', 'resize']) {
+			await page.evaluate(() => { window.__dock.setPanel(false); window.__dock.setSidebar(false); });
+			await page.setViewportSize({ width: 1440, height: 915 });
+			await page.waitForTimeout(100);
+			const before = await peerStop.boundingBox();
+			if (change === 'resize') await page.setViewportSize({ width: 1660, height: 915 });
+			else await page.evaluate(side => side ? window.__dock.setSidebar(true) : window.__dock.setPanel(true), change === 'sidebar');
+			await page.waitForTimeout(3000);
+			if (!panel || change === 'resize') assert.notEqual((await peerStop.boundingBox()).x, before.x);
+			if (change === 'resize') { local.active = true; await refresh(); }
+			sent.length = 0;
+			if (key === 'Enter') await peerStop.press(key);
+			else await peerStop.click();
+			await page.waitForTimeout(150);
+			if (sent.length !== 1 || sent[0] !== 'stop') missed.push({ panel, change, key, sent: [...sent] });
+		}
+	}
+	if (panel) {
+		sent.length = 0;
+		await page.getByRole('button', { name: 'Close side panel' }).click();
+		await page.getByText('Show desktop').waitFor();
+		await peerStop.press('Enter');
+		await page.waitForTimeout(150);
+		assert.deepEqual(sent, [], 'the newly moved banner Stop was guarded');
+	}
+	await page.close();
+}
+assert.deepEqual(missed, [], 'first Stop after a three-second-old shift');
+console.log('ok  first click and Enter after sidebar, side panel and window changes');
+
 const prefix = 'Shared desktop display name '.repeat(5);
 for (const width of [206, 412, 860, 1440]) {
 	for (const [peer, host] of [['Dev worker', 'Office'], [prefix + 'A', prefix + 'B'], ['X'.repeat(120)+'1', 'X'.repeat(120)+'2']]) {

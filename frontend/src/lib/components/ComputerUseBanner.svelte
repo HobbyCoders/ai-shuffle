@@ -28,34 +28,28 @@
 		return { update(next: string[]) { names = next; fit(); }, destroy() { observer?.disconnect(); } };
 	}
 
-	// Remember positions across the dock/panel switch. A stationary emergency
-	// Stop remains immediate, including when its neighbour just disappeared.
+	// Measure on row changes and dock/panel switches, before the next event.
+	// A late press or unrelated resize must never start the guard.
 	const targets = new Map<string, { node: HTMLElement; left: number; top: number; until: number }>();
-	export function protectStop(node: HTMLButtonElement, key: string) {
+	export function protectStop(node: HTMLButtonElement, { key }: { key: string; paired?: boolean; collapsed?: boolean }) {
 		function measure() {
 			if (!node.isConnected) return;
 			const { left, top } = node.getBoundingClientRect();
 			const last = targets.get(key);
-			const moved = last && (last.left !== left || last.top !== top);
-			const until = moved ? performance.now() + 600 : last?.until ?? 0;
-			targets.set(key, { node, left, top, until });
-			return performance.now() < until;
+			const moved = last && (last.top !== top || (last.node !== node && last.left !== left));
+			targets.set(key, { node, left, top, until: moved ? performance.now() + 600 : last?.until ?? 0 });
 		}
 		function guard(e: MouseEvent | KeyboardEvent) {
 			if ('key' in e && e.key !== 'Enter' && e.key !== ' ') return;
-			if (measure() || ('repeat' in e && e.repeat)) {
+			if (performance.now() < (targets.get(key)?.until ?? 0) || ('repeat' in e && e.repeat)) {
 				e.preventDefault();
 				e.stopImmediatePropagation();
 			}
 		}
-		const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
-		observer?.observe(node.closest('.dock-stack, section') ?? node);
-		observer?.observe(node);
 		queueMicrotask(measure);
 		node.addEventListener('click', guard, true);
 		node.addEventListener('keydown', guard, true);
-		return { destroy() {
-			observer?.disconnect();
+		return { update() { queueMicrotask(measure); }, destroy() {
 			node.removeEventListener('click', guard, true);
 			node.removeEventListener('keydown', guard, true);
 			requestAnimationFrame(() => { if (targets.get(key)?.node === node) targets.delete(key); });
@@ -141,7 +135,7 @@
 	});
 	// Chat first, independent of poll completion order. The one exception:
 	// once the host is visible alone, never push it down to insert a peer.
-	const showHost = $derived(local && (computerUse.status || computerUse.connectionLost || waitExpired || localFirst));
+	const showHost = $derived(local && (localComputer.status?.host_session_id === computerUse.sessionId || computerUse.status || computerUse.connectionLost || waitExpired || localFirst));
 	$effect(() => {
 		if (!local && !localEnded) localFirst = false;
 		else if (showHost && !chat && !chatEnded) localFirst = true;
@@ -199,7 +193,7 @@
 			</div>
 			<button class="cu-icon" aria-label="Dismiss computer use status" onclick={dismiss}><X size={15} /></button>
 		{:else}
-			<button class="cu-stop" use:protectStop={host ? 'host' : 'chat'}
+			<button class="cu-stop" use:protectStop={{ key: host ? 'host' : 'chat', paired: !!(chat || chatEnded) && !!(showHost || localEnded), collapsed }}
 				aria-label={store.workerName || (host && chatEnded) ? `Stop on ${name}` : 'Stop computer use'}
 				onclick={() => store.halt()} disabled={store.stopping || store.pending === 'stop'}>
 				<Square size={10} fill="currentColor" aria-hidden="true" />Stop
@@ -223,7 +217,7 @@
 					<div class="cu-line">
 						<span class="cu-dot" class:lost={store.connectionLost} aria-hidden="true"></span>
 						<strong class="cu-title">Computer use</strong>
-						<span class="cu-target" use:workerHeading={[target ?? '']}></span>
+						<span class="cu-target">{target}</span>
 					</div>
 					<small class="cu-hint">{safety(store.escapeAvailable, store.overlayAvailable)}</small>
 				</div>
@@ -333,9 +327,8 @@
 		.control { grid-template-columns: minmax(0, 1fr) 28px; grid-template-rows: auto 36px 36px 78px; }
 		.control.collapsed { grid-template-rows: auto 36px 36px; }
 		.control.host { grid-template-rows: auto 36px 78px; }
-		.host .cu-copy { grid-area: 3 / 1 / 4 / -1; }
 		.cu-icon { grid-area: 2 / 2; }
 		.cu-open { grid-area: 3 / 1; }
-		.cu-copy { grid-area: 4 / 1 / 5 / -1; }
+		.control:not(.host) .cu-copy { grid-area: 4 / 1 / 5 / -1; }
 	}
 </style>
