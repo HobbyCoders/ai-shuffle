@@ -1165,6 +1165,30 @@ def get_turn_db() -> Iterator[_PgDictConnection]:
         _pool_acquire_wait.reset(token)
 
 
+@contextmanager
+def get_brief_db(deadline: float) -> Iterator[_PgDictConnection]:
+    """For a read whose answer is worthless after ``deadline`` (time.monotonic).
+
+    Waits for a connection no longer than that. Call :func:`limit_statements`
+    before each statement, so that one the caller gave up on ends by itself.
+    """
+    token = _pool_acquire_wait.set(deadline - time.monotonic())
+    try:
+        with get_db() as conn:
+            yield conn
+    finally:
+        _pool_acquire_wait.reset(token)
+
+
+def limit_statements(cursor, deadline: float) -> None:
+    """Statements of this transaction end by ``deadline``; raises when it passed."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("no time left for this read")
+    if isinstance(cursor, psycopg2.extensions.cursor):  # not the SQLite test shim
+        cursor.execute(f"SET LOCAL statement_timeout = '{max(1, int(left * 1000))}ms'")
+
+
 def skip_flush_wait(conn) -> None:
     """Let this transaction's commit return before its WAL reaches the disk.
 

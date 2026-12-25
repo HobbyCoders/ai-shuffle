@@ -288,7 +288,10 @@ def _on_task_terminal(session_id: str, task: Dict[str, Any]) -> None:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
+    from app.core import turn_scheduler
+
     t = loop.create_task(_surface_terminal_notification(session_id, task))
+    turn_scheduler.notice_on_its_way(session_id, t)
     t.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
 
 
