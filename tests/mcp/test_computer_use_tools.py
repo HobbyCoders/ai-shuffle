@@ -226,7 +226,7 @@ def desktop(monkeypatch, request):
                 return native.popup
             return next((w for w in open_windows if w.id == hwnd), None)
 
-        def foreground(hwnd, *, return_by=None, expected=None):
+        def foreground(hwnd, *, return_by=None, expected=None, can_retry=None):
             if hwnd in native.refuse or not surface(hwnd):
                 return False
             result = fake_focus(hwnd, None)

@@ -411,8 +411,12 @@ class Borrow:
         deadline = self.started + (.5 if self.sequence else .15)
         if not self.active or (not self.deadline and now >= deadline):
             deadline = now + .05
+        def can_retry(front):
+            return (self.active and front in (hwnd, self.owner) and windows.owner_pid(front) == pid
+                    and windows.owner_pid(self.front) == self.pid and self.inputs.borrow_stamp == safety._physical)
+
         if (not self.pid or windows.owner_pid(self.front) != self.pid
-                or not windows.foreground(self.front, return_by=deadline, expected=current)):
+                or not windows.foreground(self.front, return_by=deadline, expected=current, can_retry=can_retry)):
             raise ActionError("FOCUS_BLOCKED", "Input ended but Windows could not return focus. "
                               "Tell the user and do not retry the action.", outcome="partial")
 

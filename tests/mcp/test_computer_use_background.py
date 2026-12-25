@@ -302,19 +302,22 @@ def test_return_probes_only_after_refusal(monkeypatch, direct, busy):
     assert api.AttachThreadInput.called == (not direct and not busy)
 
 
-@pytest.mark.parametrize("destination,sequence", [(202, False), (202, True), (303, False), (None, False)])
-def test_pending_handback_never_reactivates(monkeypatch, destination, sequence):
+@pytest.mark.parametrize("destination,sequence,takeover", [
+    (202, False, False), (202, True, False), (303, False, False),
+    (None, False, False), (101, False, False), (101, False, True),
+])
+def test_retry_only_after_owner_reactivation(monkeypatch, destination, sequence, takeover):
     from unittest.mock import Mock
     windows = bg.windows
     current = [101]  # Owner reactivated when the dialog was destroyed.
     elapsed = [.04 if not sequence else .39]
     limit = .5 if sequence else .15
     def request(hwnd):
-        current[0] = None  # Windows accepted, but hasn't processed activation.
+        current[0] = None if api.SetForegroundWindow.call_count == 1 else hwnd
         return True
     def sleep(seconds):
         elapsed[0] += seconds
-        if elapsed[0] >= limit - .02:
+        if elapsed[0] >= limit - .02 and current[0] is None:
             current[0] = destination
     api = Mock()
     api.SetForegroundWindow.side_effect = request
@@ -324,16 +327,17 @@ def test_pending_handback_never_reactivates(monkeypatch, destination, sequence):
     monkeypatch.setattr(windows, "foreground_window", lambda: current[0])
     monkeypatch.setattr(windows, "owner_pid", {101: 1, 202: 2, 303: 3}.get)
     monkeypatch.setattr(windows, "_api", lambda: (None, None, api, Mock()))
-    loan = bg.Borrow(None, None)
+    loan = bg.Borrow(SimpleNamespace(borrow_stamp=None if takeover else safety._physical), None)
     loan.active, loan.started, loan.sequence, loan.deadline = True, 0, sequence, limit - .05
     loan.front, loan.pid, loan.target, loan.owner = 202, 2, (404, 1), 101
-    if destination == 202:
+    retry = destination == 101 and not takeover
+    if destination == 202 or retry:
         loan.restore_focus()
     else:
         with pytest.raises(ActionError, match="could not return focus"):
             loan.restore_focus()
-    assert elapsed[0] <= limit and current[0] == destination
-    api.SetForegroundWindow.assert_called_once_with(202)
+    assert elapsed[0] <= limit and current[0] == (202 if retry else destination)
+    assert [c.args for c in api.SetForegroundWindow.call_args_list] == [(202,)] * (2 if retry else 1)
     api.AttachThreadInput.assert_not_called()
 
 
@@ -667,7 +671,7 @@ def test_message_checks_again_before_every_character(desktop, monkeypatch):
 async def test_borrow_is_shared_for_gesture(desktop, monkeypatch):
     from app.mcp.computer_use import windows
     d = desktop
-    def activate(wid, *, return_by=None, expected=None):
+    def activate(wid, *, return_by=None, expected=None, can_retry=None):
         d.native.focused.append(wid)
         for window in d.windows:
             window.foreground = window.id == wid
