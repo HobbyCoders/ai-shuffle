@@ -132,19 +132,19 @@ const text = {
 			await typeAndSend(page, `describe the picture ${fakeAiTag(variant, 'generation-files')}`);
 			await waitTurnSettled(page, { text: 'The run has ended.' });
 		};
-		/** The reply as the opened tool row shows it, and the links beside it. */
-		const shown = async () => {
-			const row = transcript(page).getByText('runFalModel').last();
-			if (!(await row.isVisible())) await transcript(page).getByText(/^Worked for/).last().click();
+		/** The reply as the tool row of the `nth` answer shows it, and the links beside it. */
+		const shown = async (nth) => {
+			const row = transcript(page).getByText('runFalModel').nth(nth);
+			if (!(await row.isVisible())) await transcript(page).getByText(/^Worked for/).nth(nth).click();
 			await row.click();
-			const text = transcript(page).getByText('A small red robot stands on a wooden table.').last();
+			const text = transcript(page).getByText('A small red robot stands on a wooden table.').nth(nth);
 			await text.waitFor({ timeout: 10_000 });
 			return { length: /table\.+/.exec(await text.innerText())[0].length + CAPTION_START, link: transcript(page).getByRole('link', { name: 'Full reply' }) };
 		};
 		await mark('ask what a picture shows');
 		await ask(4_000);
 		await mark('open the tool call');
-		const live = await shown();
+		const live = await shown(0);
 		expect(live.length === 4_000, `the whole reply shows (${live.length} characters)`);
 		expect((await live.link.count()) === 0, 'a whole reply needs no link');
 
@@ -153,12 +153,12 @@ const text = {
 		await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 		await mark('page reloaded');
 		await waitTurnSettled(page, { text: 'The run has ended.' });
-		expect((await shown()).length === 4_000, 'the whole reply shows after a reload');
+		expect((await shown(0)).length === 4_000, 'the whole reply shows after a reload');
 
 		await mark('ask for a very long text');
 		await ask(90_000);
 		await mark('open the second tool call');
-		const cut = await shown();
+		const cut = await shown(1);
 		expect(cut.length > 50_000 && cut.length < 65_536, `the row is filled (${cut.length} characters)`);
 		const whole = await page.evaluate(async (href) => (await (await fetch(href)).json()).reply.results.length, await cut.link.last().getAttribute('href'));
 		expect(whole === 90_000, `its link has the whole reply (${whole} characters)`);
