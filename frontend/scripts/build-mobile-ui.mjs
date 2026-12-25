@@ -12,6 +12,8 @@
  *   node scripts/build-mobile-ui.mjs                  build mobile/, then copy it
  *   node scripts/build-mobile-ui.mjs --with-frontend  `npm run build`: the desktop
  *        UI's `vite build`, then the mobile build
+ *        --cached  `npm run build:cached`, for developer builds: reuse compiled
+ *                  components from earlier builds (scripts/compile-cache.mjs)
  *   node scripts/build-mobile-ui.mjs --copy           `postbuild`: copy the
  *        finished mobile/build into build/mobile
  *
@@ -67,6 +69,16 @@ export async function buildUIs(frontend, mobile) {
 	await mobile();
 }
 
+/**
+ * Only an explicit developer build may use the cache. Releases run `npm run
+ * build`; a workflow that named the wrong command would be slow, never cached.
+ * @param {string[]} args
+ * @param {NodeJS.ProcessEnv} env
+ */
+export function usesCache(args, env) {
+	return args.includes('--cached') && !env.CI;
+}
+
 function requireMobile() {
 	if (!existsSync(join(mobileRoot, 'package.json'))) {
 		console.error(`[build-mobile-ui] ${mobileRoot} is missing. The phone apps load their UI from the worker's /mobile/,`);
@@ -85,10 +97,13 @@ function copy() {
 	console.log('[build-mobile-ui] copied mobile/build -> frontend/build/mobile');
 }
 
-/** @param {string} mode */
-async function main(mode) {
+/**
+ * @param {string} mode
+ * @param {boolean} cached
+ */
+async function main(mode, cached) {
 	const skip = process.env.SHUFFLE_SKIP_MOBILE_UI === '1';
-	const frontend = () => run(process.execPath, [join(frontendRoot, 'node_modules', 'vite', 'bin', 'vite.js'), 'build'], frontendRoot);
+	const frontend = () => run(process.execPath, [join(frontendRoot, 'node_modules', 'vite', 'bin', 'vite.js'), 'build', ...(cached ? ['--config', 'vite.cached.config.js'] : [])], frontendRoot);
 	if (skip) {
 		console.warn('[build-mobile-ui] SHUFFLE_SKIP_MOBILE_UI=1 — skipped; this build has no /mobile/ for the phone apps.');
 		if (mode === 'with-frontend') await frontend();
@@ -99,7 +114,7 @@ async function main(mode) {
 	// Links mobile/node_modules to this package's node_modules: one Svelte runtime.
 	await run(npm, ['run', 'deps'], mobileRoot);
 	console.log('[build-mobile-ui] building mobile/ (served by the worker at /mobile/)');
-	const mobile = () => run(npm, ['run', 'build'], mobileRoot);
+	const mobile = () => run(npm, ['run', 'build', ...(cached ? ['--', '--config', '../frontend/vite.cached.config.js'] : [])], mobileRoot);
 	if (mode !== 'with-frontend') {
 		await mobile();
 		return copy();
@@ -111,7 +126,11 @@ async function main(mode) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
 	const args = process.argv.slice(2);
 	const mode = args.includes('--with-frontend') ? 'with-frontend' : args.includes('--copy') ? 'copy' : 'mobile';
-	main(mode).catch((error) => {
+	const cached = usesCache(args, process.env);
+	if (args.includes('--cached') && !cached) console.warn('[build-mobile-ui] CI is set: compiling everything, without the cache.');
+	main(mode, cached).then(async () => {
+		if (cached) (await import('./compile-cache.mjs')).pruneCache();
+	}).catch((error) => {
 		console.error(`[build-mobile-ui] ${error.message}`);
 		process.exit(1);
 	});

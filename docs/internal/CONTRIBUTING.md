@@ -171,7 +171,7 @@ PYTHONPATH=fluid pytest tests/core/test_example.py -q
 cd frontend
 npm run check
 npm run test
-npm run build
+npm run build:cached   # `npm run build` without recompiling unchanged components
 cd ..
 
 # Tools build
