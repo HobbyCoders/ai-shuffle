@@ -55,6 +55,11 @@ _PRIMARY_TEXT_FIELDS = (
     "text_input",
     "input",
     "query",
+    "instruction",
+    "motion_prompt",
+    "text_prompt",
+    "scene_description",
+    "additional_prompt",
 )
 
 # Property names / formats that indicate a file-or-URL input the user should
@@ -351,7 +356,7 @@ class ModelSchema:
                 valid = (math.isfinite(value) and (f.minimum is None or value >= f.minimum)
                          and (f.maximum is None or value <= f.maximum))
             if not valid:
-                raise ValueError(f"Invalid model option: {name}.")
+                raise ValueError(f"Invalid model option: {name}" + (f" must be one of {', '.join(map(str, f.enum[:20]))}." if f.enum else "."))
         return values
 
     @property
@@ -848,7 +853,7 @@ def _normalize_field(name: str, prop: dict, required: bool, root: dict) -> Param
     )
 
 
-def _pick_primary_text(fields: list[ParamField], unions: set) -> Optional[str]:
+def _pick_primary_text(fields: list[ParamField], unions: set | frozenset = frozenset()) -> Optional[str]:
     """Choose the field the user's main prompt text should populate.
     ``unions``: inputs that also take something other than text (an image size
     by name or by pixels), so never the prompt."""

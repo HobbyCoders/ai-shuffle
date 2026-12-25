@@ -7,7 +7,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeFalModel, falJobResult, falJobStatus } from '../dist/providers/fal-generic.js';
 import { submitOnly } from '../dist/providers/shared/fal-queue.js';
-import { falImageProvider } from '../dist/providers/image/fal-ai.js';
 import { imageTo3D } from '../dist/model3d-generation/imageTo3D.js';
 import { textTo3D } from '../dist/model3d-generation/textTo3D.js';
 import { generateImage } from '../dist/image-generation/generateImage.js';
@@ -77,7 +76,7 @@ test('a submission returns the request ID without waiting for the job', async ()
 test('a tool handler that turns errors into results still hands back its submission', async () => {
   const image = join(dir, 'in.png');
   writeFileSync(image, PNG);
-  const { submitted } = await submitOnly(() => imageTo3D({ image_path: image, model: MODEL, topology: 'quad' }), soon(), 'k');
+  const { submitted } = await submitOnly(() => imageTo3D({ image_path: image, model: MODEL, source_field: 'image_url', input: { topology: 'quad' } }), soon(), 'k');
   assert.equal(submitted.request_id, 'req-1');
 });
 
@@ -85,14 +84,14 @@ test('a tool handler that turns errors into results still hands back its submiss
 const PAID = {
   runFalModel: () => executeFalModel({ endpoint_id: 'x/any', input: { video_url: join(dir, 'big.mp4') }, output_type: 'video' }),
   generateImage: () => generateImage({ prompt: 'x', model: 'fal-ai/flux/schnell' }),
-  editImage: () => editImage({ image_path: join(dir, 'in.png'), prompt: 'x', model: 'fal-ai/flux-pro/kontext' }),
-  generateWithReference: () => generateWithReference({ reference_images: [join(dir, 'in.png')], prompt: 'x', model: 'fal-ai/flux-pro/kontext' }),
+  editImage: () => editImage({ image_path: join(dir, 'in.png'), model: 'fal-ai/flux-pro/kontext', source_field: 'image_url' }),
+  generateWithReference: () => generateWithReference({ reference_images: [join(dir, 'in.png')], model: 'fal-ai/flux-pro/kontext', source_field: 'image_url' }),
   generateVideo: () => generateVideo({ prompt: 'x', model: 'fal-ai/veo3.1' }),
-  imageToVideo: () => imageToVideo({ image_path: join(dir, 'in.png'), prompt: 'x', model: 'fal-ai/example/image-to-video' }),
-  extendVideo: () => extendVideo({ video_path: join(dir, 'in.mp4'), model: 'fal-ai/example/extend' }),
+  imageToVideo: () => imageToVideo({ image_path: join(dir, 'in.png'), model: 'fal-ai/example/image-to-video', source_field: 'image_url' }),
+  extendVideo: () => extendVideo({ video_path: join(dir, 'in.mp4'), model: 'fal-ai/example/extend', source_field: 'video_url' }),
   textTo3D: () => textTo3D({ prompt: 'x', model: 'fal-ai/meshy/text-to-3d' }),
-  imageTo3D: () => imageTo3D({ image_path: join(dir, 'in.png'), model: MODEL }),
-  audioToAudio: () => audioToAudio({ audio_path: join(dir, 'in.wav'), model: 'fal-ai/demucs' }),
+  imageTo3D: () => imageTo3D({ image_path: join(dir, 'in.png'), model: MODEL, source_field: 'image_url' }),
+  audioToAudio: () => audioToAudio({ audio_path: join(dir, 'in.wav'), model: 'fal-ai/demucs', source_field: 'audio_url' }),
 };
 for (const [tool, run] of Object.entries(PAID)) {
   test(`${tool} is paid by the key its submission carries, never the one in the environment`, async () => {
@@ -133,20 +132,18 @@ test('nothing is submitted once the deadline has passed, however the time was sp
   assert.match(late.result.error, /nothing was submitted/);
   assert.deepEqual(requests, []);
 
-  // editImage looks the model's schema up first; here that takes longer than there is.
-  const image = join(dir, 'in.png');
-  writeFileSync(image, PNG);
-  const openapi = { components: { schemas: { Input: { properties: { image_url: {} } } } } };
+  // generateImage looks an unknown model up first; here that takes longer than there is.
+  const openapi = { components: { schemas: { Input: { properties: { prompt: {} } } } } };
   respond = async ({ url }) => {
     if (!url.startsWith('https://api.fal.ai/')) return json({ request_id: 'req-1' });
     await new Promise((done) => setTimeout(done, 80));
-    return json({ models: [{ endpoint_id: 'x/slow-edit', openapi }] });
+    return json({ models: [{ endpoint_id: 'x/slow-image', openapi }] });
   };
-  const edit = () => falImageProvider.edit({ prompt: 'red', source_image: image }, { apiKey: 'k' }, 'x/slow-edit');
-  const slow = await submitOnly(edit, soon(40), 'k');
+  const generate = () => generateImage({ prompt: 'red', model: 'x/slow-image' });
+  const slow = await submitOnly(generate, soon(40), 'k');
   assert.match(slow.result.error, /nothing was submitted/);
   assert.deepEqual(requests.map((r) => r.method), ['GET']);
-  assert.equal((await submitOnly(edit, soon(), 'k')).submitted.request_id, 'req-1');
+  assert.equal((await submitOnly(generate, soon(), 'k')).submitted.request_id, 'req-1');
 });
 
 test('the submit request itself ends at the deadline, as an unknown outcome', async () => {

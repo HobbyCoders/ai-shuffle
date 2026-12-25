@@ -456,7 +456,8 @@ async def test_agent_job_pin_refuses_a_model_its_tool_cannot_feed(fal_quotes: An
     # The job-pin PUT refuses this (422); the agent's pin is the same writer.
     result = await call(pin(fal_pick("fal-ai/flux-pro/kontext")))
     assert result["success"] is False and result["pinned"] is False
-    assert result["error"] == ("This model needs image_url, which generateImage does not send. "
+    assert result["error"] == ("This model needs an image (image_url), which generateImage does not send. "
+                               "Ask for it in a chat to run it with runFalModel. "
                                "It was not pinned. The job keeps its current pick.")
     assert choices.load_job(OWNER, JOB) == {}
     assert not any(call[0] == "prepare" for call in fal_quotes.calls)

@@ -72,11 +72,11 @@ def client(mock_db, monkeypatch):
 
 @pytest.mark.parametrize("kind,operation,expected", [
     ("video", None, ["fal-ai/t2v-a", "fal-ai/t2v-b", "fal-ai/t2v-c"]),
-    # Reference endpoints share fal's image-to-video category but are not single-image.
-    ("video", "image-to-video", ["fal-ai/i2v-a"]),
+    # Reference endpoints share the category: one image is a reference too.
+    ("video", "image-to-video", ["fal-ai/i2v-a", "kling/v4/reference-to-video"]),
     ("video", "reference-to-video", ["kling/v4/reference-to-video"]),
     ("video", "extend-video", ["fal-ai/pixverse/extend"]),
-    ("image", "edit-image", ["fal-ai/flux/edit"]),
+    ("image", "edit-image", ["fal-ai/flux/edit", "fal-ai/vidu/reference-to-image"]),
     ("image", "reference-to-image", ["fal-ai/flux/edit", "fal-ai/vidu/reference-to-image"]),
     # Every prompt-only audio category, as the text-to-* rule always took.
     ("audio", None, ["fal-ai/tts", "fal-ai/music"]),
@@ -168,7 +168,7 @@ def test_providers_list_fal_and_accounts_with_unavailable_reasons(client, monkey
     monkeypatch.setattr(generation, "catalog", AsyncMock(return_value=[]))
     data = client.get("/api/v1/generation/providers/video?operation=image-to-video").json()
     assert [p["source"] for p in data["providers"]] == ["fal"]
-    assert data["providers"][0]["model_count"] == 1
+    assert data["providers"][0]["model_count"] == 2
 
 
 def test_native_account_models_and_plan_image_rule(client, monkeypatch):
@@ -339,13 +339,15 @@ def _edit_schema(endpoint, *fields, required=()):
      None),
     # Needs at least two images: editImage sends one.
     (_edit_schema("fal-ai/flux/edit", ParamField("image_urls", type="array", required=True, minimum=2),
-                  required=["image_urls"]), "This model's image_urls does not accept the one input editImage sends."),
+                  required=["image_urls"]), "This model needs at least 2 images (image_urls), and 1 was given. "
+     "Ask for it in a chat to run it with runFalModel."),
     # A required field editImage never fills.
     (_edit_schema("fal-ai/flux/edit", ParamField("image_url", type="string", required=True),
                   ParamField("mask_url", type="string", required=True), required=["image_url", "mask_url"]),
-     "This model needs mask_url, which editImage does not send."),
+     "This model also needs a mask image (mask_url), which editImage does not send. "
+     "Ask for it in a chat to run it with runFalModel."),
     # No image input at all.
-    (_edit_schema("fal-ai/flux/edit"), "This model does not take a source image, which editImage sends."),
+    (_edit_schema("fal-ai/flux/edit"), "This model takes no source image. Ask for it in a chat to run it with runFalModel."),
 ])
 def test_a_browsed_models_inputs_must_fit_the_tool(client, schema, problem):
     client.schema_reads.return_value = schema

@@ -151,11 +151,23 @@ def _media_of(schema, field) -> str | None:
     words = _words(field.name)
     if field.type == "array":
         # A list of addresses, not of labels, sizes or objects that hold one.
-        if not words & {"urls", "images", "videos", "audios", "photos", "frames"} or not _fits(schema, field.name, [SAMPLE_MEDIA], count=False):
+        if not words & {"urls", "images", "videos", "audios", "photos", "frames"} or not fits_input(schema, field.name, [SAMPLE_MEDIA], count=False):
             return None
     elif not field.is_file and not _file_input(field.name) or "id" in words:
         return None
     return next((media for media, names in _MEDIA_WORDS.items() if words & names), None)
+
+
+def _plain(op: Operation, schema) -> list:
+    """The inputs that take ``op``'s source media, those for another file aside."""
+    media = _SOURCES[op.id][0]
+    return [f for f in schema.fields if _media_of(schema, f) == media and not _words(f.name) & _OTHER_FILE.keys()
+            and not _STYLE_ONLY.search(f.description)]
+
+
+def takes_no_source(op: Operation, schema) -> bool:
+    """A text model, given to a tool that works on a file."""
+    return not _plain(op, schema)
 
 
 def tool_request(op: Operation, schema, sources: int = 1) -> ToolRequest | str:
@@ -172,8 +184,7 @@ def tool_request(op: Operation, schema, sources: int = 1) -> ToolRequest | str:
     if op.id not in _SOURCES:
         return ToolRequest()
     media, usual = _SOURCES[op.id]
-    plain = [f for f in schema.fields if _media_of(schema, f) == media and not _words(f.name) & _OTHER_FILE.keys()
-             and not _STYLE_ONLY.search(f.description)]
+    plain = _plain(op, schema)
     required = [f for f in plain if f.name in _required(schema)]
     if sources > 1 and plain and (not any(f.type == "array" for f in plain) or any(f.type != "array" for f in required)):
         return f"This model takes one source {media}; {sources} were given."
@@ -203,7 +214,7 @@ def _required(schema) -> set:
     return {f.name for f in schema.fields if f.required}
 
 
-def _fits(schema, name: str, value, *, count: bool = True) -> bool:
+def fits_input(schema, name: str, value, *, count: bool = True) -> bool:
     """Whether ``value`` satisfies that input's own declaration (``count``
     False: whatever number of items a list needs)."""
     prop = _property(schema, name)
@@ -229,7 +240,7 @@ def fitted_seconds(schema, name: str, seconds: int):
     offered = sorted((float(m[1]), i) for i, item in enumerate(field.enum or ()) if (m := re.fullmatch(r"(\d+(?:\.\d+)?)s?", str(item))))
     if offered:
         return field.enum[next((i for size, i in offered if size >= seconds), offered[-1][1])]
-    return next((value for value in (seconds, str(seconds), f"{seconds}s") if _fits(schema, name, value)), None)
+    return next((value for value in (seconds, str(seconds), f"{seconds}s") if fits_input(schema, name, value)), None)
 
 
 def _card_takes(schema, name: str) -> bool:
@@ -282,7 +293,7 @@ def input_problem(op: Operation, schema, options: dict | None = None, *, on_card
         return f"This model {'also ' if getattr(route, 'media', None) else ''}needs {listed}, which {tool} does not send. {_ELSEWHERE}"
     if isinstance(route, str):
         return f"{route} {_ELSEWHERE}"
-    if route.media and not _fits(schema, route.media, route.files([SAMPLE_MEDIA] * sources)):
+    if route.media and not fits_input(schema, route.media, route.files([SAMPLE_MEDIA] * sources)):
         prop, media = _property(schema, route.media), _SOURCES[op.id][0]
         if route.many and sources < (least := prop.get("minItems") or 0):
             return f"This model needs at least {least} {media}s ({route.media}), and {sources} {'was' if sources == 1 else 'were'} given. {_ELSEWHERE}"

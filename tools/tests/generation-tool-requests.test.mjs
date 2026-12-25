@@ -1,8 +1,7 @@
-// The request each media tool really sends to fal for a picked endpoint,
-// pinned against tests/fixtures/generation-tool-requests.json. The Python
-// compatibility check (app/core/generation_operations.tool_request) is pinned
-// to the same file, so the two cannot drift. No network: fal.subscribe and
-// fetch are stubbed.
+// The request each tool that works on a file sends to fal, pinned against
+// tests/fixtures/generation-tool-requests.json. Python decides that request and
+// is held to the same file (tests/core/test_generation_tool_requests.py), so
+// the two cannot drift. No network: fal.subscribe and fetch are stubbed.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -16,51 +15,44 @@ import { extendVideo } from '../dist/video-generation/extendVideo.js';
 import { audioToAudio } from '../dist/audio-generation/audioToAudio.js';
 import { imageTo3D } from '../dist/model3d-generation/imageTo3D.js';
 
-const { cases, arguments: used } = JSON.parse(readFileSync(new URL('./fixtures/generation-tool-requests.json', import.meta.url), 'utf8'));
+const { cases } = JSON.parse(readFileSync(new URL('./fixtures/generation-tool-requests.json', import.meta.url), 'utf8'));
 
 const dir = mkdtempSync(join(tmpdir(), 'tool-requests-test-'));
-const image = join(dir, 'in.png');
-const video = join(dir, 'in.mp4');
-const audio = join(dir, 'in.wav');
-writeFileSync(image, Buffer.from('89504e470d0a1a0a', 'hex'));
-writeFileSync(video, Buffer.from('000000186674797069736f6d', 'hex'));
-writeFileSync(audio, Buffer.from('52494646', 'hex'));
+const bytes = { 'in.png': '89504e470d0a1a0a', 'two.png': '89504e470d0a1a0b', 'in.mp4': '000000186674797069736f6d', 'in.wav': '52494646' };
+for (const [name, hex] of Object.entries(bytes)) writeFileSync(join(dir, name), Buffer.from(hex, 'hex'));
+const uri = (name, mime) => `data:${mime};base64,${Buffer.from(bytes[name], 'hex').toString('base64')}`;
+const PNG = [uri('in.png', 'image/png'), uri('two.png', 'image/png')];
 
-const RUN = {
-  editImage: (model) => editImage({ image_path: image, prompt: 'make it blue', model }),
-  generateWithReference: (model, count = 1) => generateWithReference({ prompt: 'the same cat', reference_images: Array(count).fill(image), model }),
-  imageToVideo: (model) => imageToVideo({ image_path: image, prompt: 'it moves', model }),
-  extendVideo: (model) => extendVideo({ video_path: video, model }),
-  audioToAudio: (model) => audioToAudio({ audio_path: audio, model }),
-  imageTo3D: (model) => imageTo3D({ image_path: image, model }),
+const image = { image_path: join(dir, 'in.png') };
+/** tool: how it is called with that request, and the files as fal must get them. */
+const TOOLS = {
+  editImage: [(request) => editImage({ ...image, ...request }), PNG],
+  generateWithReference: [(request, count = 1) => generateWithReference({
+    reference_images: [join(dir, 'in.png'), { path: join(dir, 'two.png'), label: 'hero' }].slice(0, count), ...request }), PNG],
+  imageToVideo: [(request) => imageToVideo({ ...image, ...request }), PNG],
+  extendVideo: [(request) => extendVideo({ video_path: join(dir, 'in.mp4'), ...request }), [uri('in.mp4', 'video/mp4')]],
+  audioToAudio: [(request) => audioToAudio({ audio_path: join(dir, 'in.wav'), ...request }), [uri('in.wav', 'audio/wav')]],
+  imageTo3D: [(request) => imageTo3D({ ...image, ...request }), PNG],
 };
+const SETTINGS = ['IMAGE_EDIT_MODEL', 'IMAGE_MODEL', 'I2V_MODEL', 'VIDEO_MODEL', 'AUDIO_TO_AUDIO_MODEL', 'IMAGE_TO_3D_MODEL', 'MODEL3D_MODEL'];
 
 let calls;
-let current;
 const realFetch = globalThis.fetch;
 const realSubscribe = fal.subscribe;
 const env = { ...process.env };
 
 beforeEach(() => {
   calls = [];
-  process.env.FAL_KEY = 'test-key';
-  process.env.GENERATED_IMAGES_DIR = dir;
-  process.env.GENERATED_MODELS_DIR = dir;
-  for (const name of ['IMAGE_EDIT_MODEL', 'IMAGE_MODEL', 'IMAGE_EDIT_MODEL_PARAMS', 'I2V_MODEL_PARAMS',
-    'AUDIO_TO_AUDIO_MODEL_PARAMS', 'IMAGE_TO_3D_MODEL_PARAMS', 'VIDEO_ASPECT_RATIO', 'VIDEO_DURATION', 'VIDEO_RESOLUTION']) {
-    delete process.env[name];
-  }
+  Object.assign(process.env, { FAL_KEY: 'test-key', GENERATED_IMAGES_DIR: dir, GENERATED_VIDEOS_DIR: dir, GENERATED_AUDIO_DIR: dir, GENERATED_MODELS_DIR: dir });
+  // The app decided already: neither the saved settings nor fal's catalog has a say here.
+  for (const name of SETTINGS) process.env[name] = 'fal-ai/not-this-one';
+  for (const name of ['IMAGE_EDIT', 'I2V', 'AUDIO_TO_AUDIO', 'IMAGE_TO_3D']) process.env[`${name}_MODEL_PARAMS`] = '{"seed":1,"num_images":4}';
+  Object.assign(process.env, { VIDEO_DURATION: '10', VIDEO_ASPECT_RATIO: '1:1', VIDEO_RESOLUTION: '4k' });
   fal.subscribe = async (endpoint, options) => {
     calls.push({ endpoint, input: options.input });
     throw new Error('stubbed: nothing is submitted');
   };
-  // The published schema of the endpoint under test, as catalogOpenapi reads it.
-  globalThis.fetch = async (url) => {
-    const model = new URL(String(url)).searchParams.get('endpoint_id');
-    const props = Object.fromEntries(current.declared.map((name) => [name, {}]));
-    const schemas = { TestInput: { properties: props, required: current.required } };
-    return new Response(JSON.stringify({ models: [{ endpoint_id: model, openapi: { components: { schemas } } }] }), { status: 200 });
-  };
+  globalThis.fetch = async (url) => { throw new Error(`asked ${url}`); };
 });
 
 afterEach(() => {
@@ -69,88 +61,37 @@ afterEach(() => {
   process.env = { ...env };
 });
 
-for (const c of cases) {
-  test(`${c.tool} sends ${c.refused ? 'nothing' : c.sends.join(', ')} for ${c.model}`, async () => {
-    current = c;
-    await RUN[c.tool](c.model, c.references);
-    if (c.refused) {
-      assert.deepEqual(calls, []);
-      return;
-    }
-    // The worker passes the endpoint it priced: naming it must run the same one.
-    if (c.references) await RUN[c.tool](c.endpoint, c.references);
-    assert.equal(calls.length, c.references ? 2 : 1);
-    for (const { endpoint, input } of calls) {
-      assert.equal(endpoint, c.endpoint);
-      assert.deepEqual(Object.keys(input).sort(), [...c.sends].sort());
-      if (c.references) assert.equal(input.image_urls.length, c.references);
-    }
+for (const { rule, tool, request, sources } of cases.filter((c) => c.request)) {
+  test(`${tool} sends the request as it was priced: ${rule}`, async () => {
+    const [run, files] = TOOLS[tool];
+    const result = await run(request, sources);
+    assert.match(result.error, /stubbed/);
+    assert.deepEqual(calls, [{
+      endpoint: request.model,
+      input: { ...request.input, [request.source_field]: request.source_list ? files.slice(0, sources ?? 1) : files[0] },
+    }]);
   });
 }
 
-test('the options the caller priced replace the saved ones', async () => {
-  current = { declared: ['prompt', 'image_url'], required: ['image_url'] };
-  const saved = JSON.stringify({ seed: 1, num_images: 4 });
-  for (const name of ['IMAGE_EDIT_MODEL_PARAMS', 'I2V_MODEL_PARAMS', 'AUDIO_TO_AUDIO_MODEL_PARAMS', 'IMAGE_TO_3D_MODEL_PARAMS']) {
-    process.env[name] = saved;
-  }
-  for (const extra_params of [{ seed: 2 }, {}]) {
-    calls = [];
-    await editImage({ image_path: image, prompt: 'x', model: 'fal-ai/flux-pro/kontext', extra_params });
-    await generateWithReference({ reference_images: [image], prompt: 'x', model: 'fal-ai/flux-pro/kontext', extra_params });
-    await imageToVideo({ image_path: image, prompt: 'x', model: 'fal-ai/example/image-to-video', extra_params });
-    await audioToAudio({ audio_path: audio, model: 'fal-ai/demucs', extra_params });
-    await imageTo3D({ image_path: image, model: 'fal-ai/trellis', extra_params });
-    assert.deepEqual(calls.map(({ input }) => [input.seed, input.num_images]), Array(5).fill([extra_params.seed, undefined]));
-  }
-});
-
-// Every argument a handler or provider type has ever named, tried one at a time.
-const LEGACY = {
-  aspect_ratio: '9:16', duration: 10, negative_prompt: 'blurry', resolution: '1080p', seed: 7, person_generation: 'allow_all',
-  image_size: '4K', number_of_images: 4, mask_path: image, topology: 'quad', target_polycount: 5000, enable_pbr: true,
-  art_style: 'realistic', wait_for_completion: true, generate_audio: true, output_format: 'png', provider: 'fal-ai',
-};
-const FULL = {
-  editImage: (more) => editImage({ image_path: image, prompt: 'x', model: 'fal-ai/flux-pro/kontext', ...more }),
-  generateWithReference: (more) => generateWithReference({ reference_images: [image], prompt: 'x', model: 'fal-ai/flux-pro/kontext', ...more }),
-  imageToVideo: (more) => imageToVideo({ image_path: image, prompt: 'x', model: 'fal-ai/example/image-to-video', ...more }),
-  extendVideo: (more) => extendVideo({ video_path: video, prompt: 'x', model: 'fal-ai/example/extend', ...more }),
-  audioToAudio: (more) => audioToAudio({ audio_path: audio, prompt: 'x', model: 'fal-ai/demucs', ...more }),
-  imageTo3D: (more) => imageTo3D({ image_path: image, prompt: 'x', model: 'fal-ai/meshy/image-to-3d', ...more }),
-};
-for (const [tool, run] of Object.entries(FULL)) {
-  test(`${tool} passes on ${used[tool].join(', ') || 'no further argument'}`, async () => {
-    current = { declared: ['prompt', 'image_url'], required: ['image_url'] };
-    await run({});
-    const found = [];
-    for (const [name, value] of Object.entries(LEGACY)) {
-      await run({ [name]: value });
-      const [plain, changed] = [calls[0], calls.at(-1)];
-      if (JSON.stringify(plain) !== JSON.stringify(changed)) found.push(name);
+test('a request without a model, an input for the file or the file itself sends nothing', async () => {
+  const request = { model: 'x/y', source_field: 'image_url', input: {} };
+  for (const [tool, [run]] of Object.entries(TOOLS)) {
+    for (const broken of [{ ...request, model: undefined }, { ...request, source_field: undefined }]) {
+      assert.match((await run(broken)).error, /Nothing was submitted/, tool);
     }
-    assert.equal(calls.length, Object.keys(LEGACY).length + 1);
-    assert.deepEqual(found.sort(), used[tool]);
-  });
-}
-
-test('a negative prompt in the call reaches fal over the saved one', async () => {
-  current = { declared: ['prompt', 'image_url'], required: ['image_url'] };
-  await FULL.imageToVideo({ negative_prompt: 'blurry', extra_params: { negative_prompt: 'saved' } });
-  await FULL.extendVideo({ negative_prompt: 'blurry' });
-  assert.deepEqual(calls.map(({ input }) => input.negative_prompt), ['blurry', 'blurry']);
-});
-
-test('imageToVideo sends Kling the length that was priced', async () => {
-  current = { declared: ['prompt', 'image_url', 'duration'], required: ['image_url'] };
-  for (const duration of [5, 10]) {
-    await imageToVideo({ image_path: image, prompt: 'x', model: 'fal-ai/kling-video/v3/image-to-video', duration });
   }
-  assert.deepEqual(calls.map(({ input }) => input.duration), ['5', '10']);
+  assert.match((await imageTo3D({ ...request, image_path: join(dir, 'gone.png') })).error, /not found/);
+  assert.match((await generateWithReference({ ...request, reference_images: [] })).error, /source file is required/);
+  assert.deepEqual(calls, []);
 });
+
+const REQUEST = {
+  editImage: { model: 'fal-ai/flux-pro/kontext', source_field: 'image_url' }, generateWithReference: { model: 'fal-ai/flux-pro/kontext', source_field: 'image_url' },
+  imageToVideo: { model: 'fal-ai/example/image-to-video', source_field: 'image_url' }, extendVideo: { model: 'fal-ai/example/extend', source_field: 'video_url' },
+  audioToAudio: { model: 'fal-ai/demucs', source_field: 'audio_url' }, imageTo3D: { model: 'fal-ai/meshy/image-to-3d', source_field: 'image_url' },
+};
 
 test('a 3D result hands back the model it was paid for, whatever its format, and never mislabels one', async () => {
-  current = { declared: ['prompt', 'image_url'], required: ['image_url'] };
   const link = (name) => `https://fal.test/${name}`;
   const cases = [
     // The model comes from one key, the other formats from another.
@@ -169,7 +110,7 @@ test('a 3D result hands back the model it was paid for, whatever its format, and
     globalThis.fetch = async (url) => (String(url).startsWith('https://fal.test/') ? new Response('mesh bytes', { status }) : schemaFetch(url));
     for (const [data, primary, urls] of cases) {
       fal.subscribe = async () => ({ data });
-      const result = await FULL.imageTo3D({});
+      const result = await TOOLS.imageTo3D[0](REQUEST.imageTo3D);
       assert.equal(result.success, true, result.error);
       assert.equal(result.model_url, link(primary));
       if (urls) assert.deepEqual(result.model_urls, Object.fromEntries(Object.entries(urls).map(([format, name]) => [format, link(name)])));
@@ -179,7 +120,6 @@ test('a 3D result hands back the model it was paid for, whatever its format, and
 });
 
 test("a finished run whose file cannot be saved is a success with fal's link, for every handler", async () => {
-  current = { declared: ['prompt', 'image_url'], required: ['image_url'] };
   const link = 'https://fal.test/out';
   const replies = {
     editImage: ['image_url', { images: [{ url: link }] }], generateWithReference: ['image_url', { image: { url: link } }],
@@ -190,7 +130,7 @@ test("a finished run whose file cannot be saved is a success with fal's link, fo
   globalThis.fetch = async (url) => (String(url) === link ? new Response('', { status: 500 }) : schemaFetch(url));
   for (const [tool, [field, data]] of Object.entries(replies)) {
     fal.subscribe = async () => ({ data });
-    const result = await FULL[tool]({});
+    const result = await TOOLS[tool][0](REQUEST[tool]);
     assert.equal(result.success, true, `${tool}: ${result.error}`);
     assert.equal(result[field], link, tool);
     assert.match(result.note, /could not be saved here/, tool);

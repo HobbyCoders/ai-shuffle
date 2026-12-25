@@ -25,7 +25,7 @@ from app.core.generation_resolver import RunContext, bind_turn_context, clear_tu
 from app.core.provider.fluid_tool_bridge import acp_bridge_deferred, register_recorded_sdk_servers
 from app.mcp import ai_tools_sdk as sdk
 from app.services import fal_pricing
-from app.services.fal_schema import ModelSchema, ParamField, schema_service
+from app.services.fal_schema import ModelSchema, ParamField, schema_from_input, schema_service
 from app.services.generation_sources import EDIT_TOOLS
 from tests.shared_fixtures import end_generation_jobs, own_generation_tasks, seed_session
 
@@ -48,8 +48,15 @@ EDITS = {
 REAL_API_KEY = fal_credential.api_key  # the rig replaces it
 
 
+# Models that make something from a prompt alone; each has a version for files.
+TEXT_MODELS = {"fal-ai/nano-banana-2": "fal-ai/nano-banana-2/edit", "vendor/text-to-video": "vendor/image-to-video",
+               "vendor/text-to-3d": "vendor/image-to-3d"}
+
+
 def model_schema(endpoint, *extra):
     fields = [ParamField("prompt", is_primary_text=True)]
+    if endpoint in TEXT_MODELS:
+        return ModelSchema(endpoint, [*fields, *extra], "prompt")
     for name in ("image_url", "image_urls", "video_url", "audio_url"):
         if name in {media for *_, model, media in EDITS.values() if model == endpoint} or endpoint not in {
                 model for *_, model, _ in EDITS.values()}:
@@ -225,7 +232,9 @@ async def test_an_approved_edit_runs_once_on_the_chosen_model(rig, tool):
     given, _, model, _ = EDITS[tool]
     # One provider call, with the call's own arguments and the owner's model.
     assert len(rig.sent) == 1 and rig.sent[0][0] == tool
-    assert {**given, "model": model}.items() <= rig.sent[0][1].items()
+    sent = rig.sent[0][1]
+    assert sent["input"].get("prompt") == given.get("prompt") and sent["model"] == model
+    assert all(sent[name] == value for name, value in given.items() if name != "prompt")
     assert output["status"] == "completed" and output["choice"]["model"] == model
     assert output["result"]["image_url"] and spent() == Decimal("0.25"), "reserved once, not twice"
 
@@ -352,15 +361,39 @@ async def test_a_cancelled_edit_is_counted_once_and_blocks_nothing(rig):
     assert other["status"] == "completed" and len(rig.sent) == 2 and spent() == Decimal("0.08")
 
 
-@pytest.mark.parametrize("tool,configured,runs", [
-    ("generateWithReference", "fal-ai/flux-pro/kontext", "fal-ai/flux-pro/kontext/multi"),
-    ("editImage", "fal-ai/nano-banana-2", "fal-ai/nano-banana-2/edit"),
-    ("imageToVideo", "vendor/text-to-video", "vendor/image-to-video"),
-    ("imageTo3D", "vendor/text-to-3d", "vendor/image-to-3d"),
-])
-async def test_the_price_is_for_the_endpoint_the_tool_really_calls(rig, tool, configured, runs):
+@pytest.mark.parametrize("tool,configured", [("editImage", "fal-ai/nano-banana-2"), ("imageToVideo", "vendor/text-to-video"),
+                                             ("imageTo3D", "vendor/text-to-3d")])
+async def test_a_text_models_version_for_files_is_priced_shown_and_run(rig, tool, configured):
+    rig.rate["unit_price"] = "0.25"
     output = await rig.call(tool, env={EDITS[tool][1]: configured})
-    assert output["choice"]["model"] == runs and rig.sent[0][1]["model"] == runs
+    _, candidate, _ = rig.asked.await_args.args
+    assert candidate.model == output["choice"]["model"] == rig.sent[0][1]["model"] == TEXT_MODELS[configured]
+
+
+@pytest.mark.parametrize("field,used", [("scale", False), ("instruction", True)])
+async def test_a_prompt_the_model_cannot_take_is_said_to_be_unused(rig, monkeypatch, field, used):
+    schema = schema_from_input("vendor/edit", {"type": "object", "properties": {"image_url": {"type": "string"}, field: {"type": "string" if used else "integer"}}})
+    monkeypatch.setattr(schema_service, "get_schema", AsyncMock(return_value=schema))
+    output = await rig.call("editImage")
+    assert output["status"] == "completed" and rig.sent[0][1]["input"] == ({field: "add a hat"} if used else {})
+    assert ("the prompt is not used" in (output.get("message") or "")) is not used
+
+
+async def test_several_references_need_a_model_that_takes_them(rig, monkeypatch):
+    fields = {"fal-ai/flux-pro/kontext": ParamField("image_url", type="file", is_file=True),
+              "fal-ai/flux-pro/kontext/multi": ParamField("image_urls", type="array")}
+
+    async def get_schema(endpoint, key=None, force=False):
+        return ModelSchema(endpoint, [ParamField("prompt", is_primary_text=True), fields[endpoint]], "prompt")
+
+    monkeypatch.setattr(schema_service, "get_schema", get_schema)
+    # Nobody chose a model: the tool's own default follows the call.
+    await rig.call("generateWithReference", env={})
+    await rig.call("generateWithReference", {"reference_images": ["in.png"]}, env={})
+    assert [args["model"] for _, args in rig.sent] == ["fal-ai/flux-pro/kontext/multi", "fal-ai/flux-pro/kontext"]
+    # A chosen one is never swapped for another.
+    output = await rig.call("generateWithReference", env={"IMAGE_EDIT_MODEL": "fal-ai/flux-pro/kontext"})
+    assert output["status"] == "refused" and "takes one source image; 2 were given" in output["error"] and len(rig.sent) == 2
 
 
 async def test_an_unset_length_is_priced_at_the_models_default(rig):
@@ -389,17 +422,17 @@ async def test_an_edit_on_the_chatgpt_plan_is_free_and_never_asks(rig, monkeypat
 # ---- One normalized request is both quoted and submitted ----
 
 KLING = "fal-ai/kling-video/v3/image-to-video"
-DURATION = ParamField("duration", type="string", default="5", description="Duration of the video in seconds")
+DURATION = ParamField("duration", type="enum", enum=["5", "10"], default="5", description="Duration of the video in seconds")
 
 
-@pytest.mark.parametrize("given,total,sent", [({}, "0.60", 5), ({"duration": 3}, "0.60", 5), ({"duration": 7}, "1.20", 10),
-                                              ({"duration": "10"}, "1.20", 10), ({"duration": 6.0}, "1.20", 10)])
+@pytest.mark.parametrize("given,total,sent", [({}, "0.60", "5"), ({"duration": 3}, "0.60", "5"), ({"duration": 7}, "1.20", "10"),
+                                              ({"duration": "10"}, "1.20", "10"), ({"duration": 6.0}, "1.20", "10")])
 async def test_the_length_quoted_is_the_length_submitted(rig, given, total, sent):
     rig.rate = {"unit_price": "0.12", "unit": "second", "currency": "USD"}
     rig.extra_fields = (DURATION, ParamField("aspect_ratio", default="16:9"))
     output = await rig.call("imageToVideo", given, env={"I2V_MODEL": KLING})
     assert Decimal(output["price"]["total"]) == Decimal(total) == spent()
-    assert rig.sent[0][1]["duration"] == sent == output["choice"]["options"]["duration"]
+    assert rig.sent[0][1]["input"]["duration"] == sent == output["choice"]["options"]["duration"]
 
 
 @pytest.mark.parametrize("duration", [5.5, "5.5", 0, -5, True, "long", [5], float("nan")])
@@ -431,7 +464,7 @@ async def test_3d_options_the_model_declares_are_approved_and_sent(rig):
     output = await rig.call("imageTo3D", given)
     _, candidate, _ = rig.asked.await_args.args
     assert output["status"] == "completed"
-    assert given.items() <= candidate.options.items() and given.items() <= rig.sent[0][1].items()
+    assert given.items() <= candidate.options.items() and given.items() <= rig.sent[0][1]["input"].items()
     refused = await rig.call("imageTo3D", {"topology": "hexagon"})
     assert refused["status"] == "refused" and "quad, triangle" in refused["error"] and len(rig.sent) == 1
 
@@ -451,8 +484,7 @@ async def test_saved_options_are_quoted_and_only_the_quoted_ones_are_sent(rig):
     env = {"IMAGE_EDIT_MODEL": "vendor/edit", "IMAGE_EDIT_MODEL_PARAMS": json.dumps({"num_images": 2, "undeclared": "4K"})}
     output = await rig.call("editImage", env=env)
     assert output["price"]["total"] == "0.08"
-    # Sent in the call, so the Node worker's own copy of the settings is not read.
-    assert rig.sent[0][1]["extra_params"] == {"num_images": 2}
+    assert rig.sent[0][1]["input"] == {"prompt": "add a hat", "num_images": 2}
 
 
 # ---- Approval is for the file's contents ----
@@ -530,24 +562,7 @@ async def test_a_warm_session_is_rebuilt_when_the_media_settings_change(rig, mon
     monkeypatch.setitem(EDITS, "imageToVideo", (EDITS["imageToVideo"][0], "I2V_MODEL", saved["i2v_model"], "image_url"))
     await rig.call("imageToVideo", env=media)
     assert rig.sent[0][1]["model"] == saved["i2v_model"]
-    assert rig.sent[0][1]["duration"] == int(saved.get("video_duration", 5))
-
-
-# ---- Only the endpoint that runs needs a schema ----
-
-@pytest.mark.parametrize("tool,configured,runs", [
-    ("imageToVideo", "vendor/text-to-video", "vendor/image-to-video"),
-    ("imageTo3D", "vendor/text-to-3d", "vendor/image-to-3d"),
-    ("editImage", "fal-ai/nano-banana-pro", "fal-ai/nano-banana-pro/edit"),
-    ("generateWithReference", "fal-ai/flux-pro/kontext", "fal-ai/flux-pro/kontext/multi"),
-])
-async def test_a_redirected_model_needs_no_schema_of_its_own(rig, monkeypatch, tool, configured, runs):
-    async def only_the_twin(endpoint, key=None, force=False):
-        return model_schema(endpoint) if endpoint == runs else None
-
-    monkeypatch.setattr(schema_service, "get_schema", only_the_twin)
-    output = await rig.call(tool, env={EDITS[tool][1]: configured})
-    assert output["status"] == "completed" and rig.sent[0][1]["model"] == runs
+    assert rig.sent[0][1]["input"]["duration"] == int(saved.get("video_duration", 5))
 
 
 # ---- Inline media stays out of every result ----
@@ -663,7 +678,7 @@ async def test_a_negative_prompt_is_approved_and_sent(rig, tool, engine):
     _, candidate, _ = rig.asked.await_args.args
     assert output["status"] == "completed"
     assert candidate.options["negative_prompt"] == output["choice"]["options"]["negative_prompt"] == "blurry, watermark"
-    assert rig.sent[0][1]["negative_prompt"] == "blurry, watermark"
+    assert rig.sent[0][1]["input"]["negative_prompt"] == "blurry, watermark"
     assert "saved" not in json.dumps(rig.sent[0][1])
 
 
@@ -671,7 +686,7 @@ async def test_a_saved_negative_prompt_is_used_when_the_call_has_none(rig):
     rig.extra_fields = (NEGATIVE,)
     env = {"I2V_MODEL": "vendor/image-to-video", "I2V_MODEL_PARAMS": json.dumps({"negative_prompt": "saved"})}
     output = await rig.call("imageToVideo", env=env)
-    assert rig.sent[0][1]["extra_params"] == {"negative_prompt": "saved"}
+    assert rig.sent[0][1]["input"]["negative_prompt"] == "saved"
     assert output["choice"]["options"]["negative_prompt"] == "saved"
 
 

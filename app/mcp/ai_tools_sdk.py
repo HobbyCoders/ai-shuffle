@@ -66,6 +66,8 @@ class _GuardedEditWorker:
             output["message"] = (f"{tool_name} skipped: an unattended run uses only a saved model, and none is saved. "
                                  "Nothing was submitted. Tell the user to " + (
                                      f"choose one in {edit.model_setting}." if edit.model_setting else "ask for it in a chat."))
+        if edit.notice and edit.run:
+            output["message"] = " ".join(filter(None, (output.get("message"), edit.notice)))
         if retry := output.get("retry"):  # only what this tool takes, so it can be sent back whole
             output["retry"] = {key: retry[key] for key in ("model", "confirmed", "confirmation_token")}
         return output
@@ -97,8 +99,8 @@ _LARGE_RESULT_ANNOTATIONS = ToolAnnotations(maxResultSizeChars=200_000)
 # Each tool is defined with the @tool decorator. The worker instance is
 # captured via closure at server creation time.
 
-# Defaults the Node tools fall back to when Settings names no image model
-# (tools/image-generation/generateImage.ts, editImage.ts).
+# What runs when Settings names no image model (generateImage.ts in
+# tools/image-generation, EDIT_TOOLS in app/services/generation_sources.py).
 _DEFAULT_IMAGE_MODEL = "fal-ai/flux-pro/v1.1-ultra"
 _DEFAULT_IMAGE_EDIT_MODEL = "fal-ai/flux-pro/kontext"
 
@@ -328,7 +330,7 @@ def _create_video_tools(worker: NodeWorker) -> list:
         "properties": {
             "video_path": {"type": "string", "description": "Path to the video file to extend"},
             "prompt": {"type": "string", "description": "Optional text description of what should happen next in the video"},
-            "model": {"type": "string", "description": "fal.ai model ID for extension (e.g., fal-ai/kling-video/o3/standard/extend)"}
+            "model": {"type": "string", "description": "fal.ai model ID for extension (e.g., fal-ai/veo3.1/fast/extend-video)"}
         },
         "required": ["video_path"]
     }, annotations=_LARGE_RESULT_ANNOTATIONS)
@@ -354,7 +356,7 @@ def _create_3d_tools(worker: NodeWorker) -> list:
         "properties": {
             "prompt": {"type": "string", "description": "Text description of the 3D model to generate"},
             "art_style": {"type": "string", "description": "Art style (e.g., realistic, sculpture)"},
-            "model": {"type": "string", "description": "fal.ai model ID (e.g., fal-ai/meshy/text-to-3d, fal-ai/hunyuan-3d/v2/turbo)"},
+            "model": {"type": "string", "description": "fal.ai model ID (e.g., fal-ai/meshy/v6/text-to-3d, fal-ai/hunyuan3d-v3/text-to-3d)"},
             "topology": {"type": "string", "description": "Mesh topology type"},
             "target_polycount": {"type": "integer", "description": "Target polygon count"},
             "wait_for_completion": {"type": "boolean", "description": _WAIT_DESCRIPTION}
@@ -372,7 +374,7 @@ def _create_3d_tools(worker: NodeWorker) -> list:
         "properties": {
             "image_path": {"type": "string", "description": "Path to the reference image"},
             "prompt": {"type": "string", "description": "Optional text description to guide generation"},
-            "model": {"type": "string", "description": "fal.ai model ID (e.g., fal-ai/meshy/image-to-3d, fal-ai/hunyuan-3d/v2/turbo)"},
+            "model": {"type": "string", "description": "fal.ai model ID (e.g., fal-ai/hunyuan3d-v3/image-to-3d, fal-ai/trellis-2)"},
             "topology": {"type": "string", "description": "Mesh topology, e.g. quad or triangle; only for a model that declares it"},
             "enable_pbr": {"type": "boolean", "description": "PBR materials; only for a model that declares it"},
             "target_polycount": {"type": "integer", "description": "Target polygon count; only for a model that declares it"},

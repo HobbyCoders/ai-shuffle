@@ -724,17 +724,20 @@ URL, TEXT = {"type": "string", "format": "uri"}, {"type": "string"}
 LISTED = {
     "video": [
         ("veed/fabric-1.0/text", {"text": TEXT, "image_url": URL, "resolution": {"type": "string", "enum": ["720p", "480p"]}},
-         ("image_url", "text", "resolution"), "This model needs image_url, which generateVideo does not send."),
+         ("image_url", "text", "resolution"), "This model needs an image (image_url), which generateVideo does not send. "
+         "Ask for it in a chat to run it with runFalModel."),
         ("veed/avatars/text-to-video", {"text": TEXT, "avatar_id": {"type": "string", "enum": ["emily", "marcus"]}}, ("avatar_id", "text"), ["avatar_id"]),
         ("fal-ai/kling-video/v1/standard/effects", {"effect_scene": {"type": "string", "enum": ["hug", "kiss"]}}, ("effect_scene",),
-         "This model takes no text, and generateVideo always sends the prompt."),
+         "This model takes no text, and generateVideo always sends the prompt. "
+         "Ask for it in a chat to run it with runFalModel."),
         ("vendor/zebra", {"prompt": TEXT, "duration": {"type": "string", "default": "5"}}, ("prompt",), []),
         ("vendor/apple", {"prompt": TEXT}, ("prompt",), [])],
     "audio": [
         ("async/tts-pro/v1.0", {"transcript": TEXT, "voice": {"type": "object", "properties": {"name": {"type": "string", "enum": ["Max", "Cleo"]}}}},
          ("transcript", "voice"), ["voice"]),
         ("fal-ai/heygen/tts", {"prompt": TEXT, "voice": {"type": "object", "properties": {"id": TEXT, "speed": {"type": "number"}}}},
-         ("prompt", "voice"), "This model needs voice, which generateAudio does not send."),
+         ("prompt", "voice"), "This model needs voice, which generateAudio does not send. "
+         "Ask for it in a chat to run it with runFalModel."),
         ("cassetteai/music-generator", {"prompt": TEXT, "duration": {"type": "integer", "minimum": 10, "maximum": 180}}, ("prompt", "duration"), ["duration"]),
         # Only the type decides whether the card can take it, never whether some sample value fits.
         ("vendor/dub", {"prompt": TEXT, "language_code": {"type": "string", "minLength": 2, "maxLength": 2}}, ("prompt", "language_code"),
