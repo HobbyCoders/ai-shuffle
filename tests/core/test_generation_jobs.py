@@ -867,6 +867,15 @@ async def test_a_chat_started_by_a_call_that_ended_can_still_wait_for_a_job(fal,
     assert (await asyncio.wait_for(chats[0], 5))["success"]
 
 
+@pytest.mark.timeout(10)
+async def test_teardown_ends_when_a_job_task_has_only_just_finished(fal):
+    just_done = jobs._spawn(asyncio.sleep(0, "x"), "just-done")
+    while not just_done.done():
+        await asyncio.sleep(0)
+    assert just_done in jobs._tasks  # its done callback has not run yet
+    await end_generation_jobs()
+
+
 async def test_another_providers_image_is_still_saved_after_its_client_left(fal, bridge, monkeypatch):
     import base64
 
