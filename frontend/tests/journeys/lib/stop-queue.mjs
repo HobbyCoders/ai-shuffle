@@ -1,5 +1,5 @@
 // What the journeys about Stop with queued messages share.
-import { SLOW_REPLY, expect, gotoApp, openNewChat, pickAgent, scriptTag, typeAndSend, uniq, waitChat } from './app.mjs';
+import { SLOW_REPLY, expect, gotoApp, openNewChat, pickAgent, scriptTag, startPhoneChat, typeAndSend, uniq, waitChat } from './app.mjs';
 
 // Hosted journeys build shared desktop UI only. Explicitly opt into the native
 // phone shell locally, matching transcript-reader's --mobile-shell convention.
@@ -9,6 +9,7 @@ export async function openStopChat(ctx) {
 	if (!mobileShell || ctx.variant.viewport !== 'phone') return openNewChat(ctx);
 	const { page, status } = ctx;
 	await gotoApp(page, status, '/mobile/');
+	await startPhoneChat(page);
 	await waitChat(page, { surface: 'new' }, { timeout: 90_000 });
 	const hero = page.getByRole('region', { name: 'New chat' });
 	await hero.waitFor();

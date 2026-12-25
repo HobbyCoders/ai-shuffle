@@ -2,7 +2,7 @@
 
 The phone UI the Android and iOS apps show. A SvelteKit static app that shares
 `$lib` with `../frontend` (`kit.files.lib = '../frontend/src/lib'`) and adds
-the mobile shell on top: `src/shell/` (AppTopBar, PageHeader, the composer's
+the mobile shell on top: `src/shell/` (home with the bar at the thumb, AppTopBar, the composer's
 collapse / gesture / controls sheet) and `src/mobile.css`.
 
 Every worker serves it at `/mobile/`: the frontend build builds this app into

@@ -102,7 +102,7 @@
 	/** The swipe already moved the page off: nothing else has to. */
 	let swept = false;
 	const rowTitle = (id: string | null | undefined) =>
-		id ? homeRef?.querySelector<HTMLElement>(`[data-session-card="${CSS.escape(id)}"] .title`) ?? null : null;
+		(id && [...(homeRef?.querySelectorAll<HTMLElement>('[data-session-card]') ?? [])].find((row) => row.dataset.sessionCard === id)?.querySelector<HTMLElement>('.title')) || null;
 	const barTitle = () => pageRef?.querySelector<HTMLElement>('.chev-title') ?? null;
 	const inView = (el: HTMLElement | null) => {
 		const at = el?.getBoundingClientRect();
@@ -359,5 +359,5 @@
 	.page-layer.dragging { box-shadow: 0 0 40px color-mix(in oklab, black 18%, transparent); }
 	.page-dock { flex: none; padding-top: 8px; background: var(--background); }
 	.home-alerts { position: absolute; inset: env(safe-area-inset-top, 0px) 0 0; z-index: 9; pointer-events: none; }
-	.worker-note { display: block; min-height: 44px; margin: 4px 0 -14px; padding: 0; border: 0; background: none; color: color-mix(in oklab, var(--warning) 62%, var(--foreground)); font: inherit; font-size: 15px; text-align: left; }
+	.worker-note { display: block; min-height: 44px; margin: 4px 0 -14px; padding: 0; border: 0; background: none; color: var(--foreground); font: inherit; font-size: 15px; text-align: left; }
 </style>

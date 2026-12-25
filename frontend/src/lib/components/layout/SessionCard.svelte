@@ -1370,6 +1370,10 @@
 		--line-1: 24px;
 		--line-2: 22px;
 	}
+	/* Lines grow with the phone's own text size. */
+	.scard-frame.phone :is(.l1, .l2) { height: auto; }
+	.scard-frame.phone .l1 { min-height: var(--line-1); line-height: 1.41; }
+	.scard-frame.phone .l2 { min-height: var(--line-2); line-height: 1.46; }
 	.scard-frame.phone .check { justify-self: center; width: 22px; height: 22px; margin-top: 1px; }
 	.scard-frame.phone .title,
 	.scard-frame.phone .scard.compact .title { font-size: 17px; font-weight: 450; letter-spacing: -0.012em; color: var(--foreground); }

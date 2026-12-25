@@ -6,7 +6,7 @@ import { platform } from '$lib/stores/platform.svelte';
 import { archivedChats } from '$lib/stores/archived-chats';
 import { subagentChats } from '$lib/stores/subagent-chats';
 import type { Session } from '$lib/api/client';
-import { appHistory, asFollower, baseHistoryState, leaveOverlays, type HistoryState, type OverlayEntry } from '$lib/navigation/app-history.svelte';
+import { appHistory, asFollower, baseHistoryState, leaveOverlays, type OverlayEntry } from '$lib/navigation/app-history.svelte';
 import { noteHomeEntry, phoneHome, stepsToHome } from '$lib/navigation/phone-home.svelte';
 import { get } from 'svelte/store';
 
@@ -175,9 +175,9 @@ export function nameLoadedPlace(): void {
 	void appHistory.push(() => place);
 }
 
-/** Phone: the state naming home, which Settings opens over from an address. */
-export function placeUnderSettings(): HistoryState {
-	return { ...HOME };
+/** Phone: Settings opens from an address, so the loaded entry becomes home's, under it. */
+export function placeUnderSettings(): void {
+	void appHistory.replace(() => ({ ...HOME }), noteHomeEntry);
 }
 
 /**
@@ -197,7 +197,7 @@ export function recordPlace(left: ActiveView | null, view: ActiveView | null, se
 	const toSettings = view?.type === 'settings';
 	const toPage = phonePage(view);
 	// Settings keeps its entries under a page opened from it (Cloud's docs link),
-	// so Back returns to it; for a chat it closes, as from the drawer.
+	// so Back returns to it; for a chat it closes, as from the sidebar.
 	const overSettings = left?.type === 'settings' && !!toPage;
 	leaveOverlays(overSettings ? settings : undefined);
 	if (overSettings) settings.covered();
@@ -208,7 +208,8 @@ export function recordPlace(left: ActiveView | null, view: ActiveView | null, se
 		void appHistory.replace(() => {
 			const base = baseHistoryState() as ChatHistoryState;
 			// A page's entry already names it; a chat's may name the New chat it was started from.
-			return base.featurePage || samePlace(base, from) || (!toSettings && samePlace(base, target)) ? null : { ...from };
+			// A Settings link has put home under it already (placeUnderSettings).
+			return base.featurePage || (toSettings && base.home) || samePlace(base, from) || (!toSettings && samePlace(base, target)) ? null : { ...from };
 		}, fromHome ? noteHomeEntry : undefined);
 	}
 	if (toSettings) return;
@@ -332,7 +333,7 @@ export function followChatHistory(state: unknown): void {
 }
 
 /**
- * A chat picked from a chat list (the sidebar, the phone drawer): one Back
+ * A chat picked from a chat list (the sidebar, the phone's home): one Back
  * step returns to the chat being left, Forward opens the pick again (#953).
  * The first pick from New chat puts New chat's entry under it, so Back
  * returns to New chat. Picking the chat already open adds no entry.

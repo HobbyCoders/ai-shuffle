@@ -237,6 +237,16 @@ describe("Back from the phone's pages", () => {
 		expect(await unwind()).toEqual(['linked', 'home']);
 	});
 
+	it('returns home from a Settings page opened by link', async () => {
+		load();
+		openOnHome('?settings=');
+		loadedBy('navigate');
+		openSettingsAddress('?settings=');
+		await settled();
+		expect(shown()).toBe('settings');
+		expect(await unwind()).toEqual(['home']);
+	});
+
 	it('keeps working after a reload of the page', async () => {
 		await pick('a');
 		await open('build');

@@ -131,13 +131,11 @@ async function openHeldSource(ctx, source = 'no_project') {
 }
 
 async function openSwitchChat(page, key, beforeNavigate) {
-	if (new URL(page.url()).pathname.startsWith('/mobile/')) {
-		await page.getByRole('button', { name: /^Open menu/ }).click();
-	} else await showSidebar(page);
+	await showSidebar(page);
 	const group = page.getByRole('group', { name: `${SEEDED[key]} session`, exact: true });
 	const button = group.getByRole('button').first();
 	if (beforeNavigate) {
-		// Both desktop scrolling/actionability and the phone drawer still belong
+		// Both desktop scrolling/actionability and the phone list still belong
 		// to the previous load. Mark only at the actionable navigation row.
 		await button.click({ trial: true });
 		await beforeNavigate();

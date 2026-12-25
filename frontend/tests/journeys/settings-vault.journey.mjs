@@ -6,7 +6,7 @@
 // as the disposable dev instance's loopback owner (as settings-learned-behaviour
 // does). Adding a sign-in contacts nothing and grants nothing.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, openRailPlace, settleServiceWorker } from './lib/app.mjs';
+import { expect, gotoApp, openRailPlace, settleServiceWorker, showSidebar } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const mobileShell = process.argv.includes('--mobile-shell');
@@ -62,12 +62,12 @@ await runJourney({
 			const field = (name) => page.getByRole('textbox', { name, exact: true }).filter({ visible: true });
 			const row = page.getByRole('button', { name: new RegExp(`^${label}`) }).filter({ visible: true }).first();
 			const emptyDetail = page.getByText('Select a sign-in, or add one.').filter({ visible: true });
-			const bar = page.locator('.topbar');
+			// The phone app's Back is in the bar at the thumb.
+			const bar = page.locator(mobileShell ? '.page-dock' : '.topbar');
 			const synced = page.getByText(/Encrypted, and synced to your other workers\./).filter({ visible: true });
 
 			await mark('open Settings > Vault');
-			const nav = page.getByRole('navigation', { name: 'Workspace', exact: true });
-			if (!await nav.isVisible()) await page.getByRole('button', { name: /^(Open menu|Chats)( \(|$)/ }).first().click();
+			await showSidebar(page);
 			await openRailPlace(page, 'Settings');
 			await page.getByRole('navigation', { name: 'Settings', exact: true })
 				.getByRole('button', { name: /^Vault\b/ }).filter({ visible: true }).first().click();

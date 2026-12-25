@@ -45,6 +45,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	cleanup();
+	localStorage.clear();
 	vi.useRealTimers();
 	vi.restoreAllMocks();
 	Object.defineProperty(window, 'location', { configurable: true, value: realLocation });
@@ -113,7 +114,22 @@ describe('ConnectedWorkerBar status', () => {
 		workers.installs[0].online = false;
 		vi.mocked(listInstalls).mockResolvedValue(workers);
 		render(ConnectedWorkerBar);
-		expect((await chip()).querySelector('.dot:not(.off)')).toBeTruthy();
+		expect((await chip()).textContent).toBe('Connected to DesktopWorker');
+	});
+
+	it('is worth a line of its own only when offline or not the usual worker', async () => {
+		const said = { notable: null as string | null };
+		const props = { get notable() { return said.notable; }, set notable(v) { said.notable = v; } };
+		render(ConnectedWorkerBar, { props });
+		await chip();
+		expect(said.notable).toBeNull();
+		await fireEvent(window, new Event('offline'));
+		expect(said.notable).toBe('DesktopWorker out of reach');
+		cleanup();
+		localStorage.setItem('ai-shuffle:usual-worker', 'another');
+		render(ConnectedWorkerBar, { props });
+		await chip();
+		await waitFor(() => expect(said.notable).toBe('On DesktopWorker'));
 	});
 
 	it('marks a browser offline immediately and refreshes when it comes back online', async () => {

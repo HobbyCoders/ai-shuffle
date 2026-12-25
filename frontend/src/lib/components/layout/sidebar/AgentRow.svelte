@@ -139,8 +139,8 @@
 	.agent-row.phone { grid-template-columns: 30px minmax(0, 1fr) auto; align-items: start; column-gap: 14px; margin: 0; padding: 11px 24px; border: 0; border-radius: 0; background: none; }
 	.agent-row.phone:active { background: var(--row-hover); }
 	.agent-row.phone > :global(.state-line) { margin-top: 4px; }
-	.agent-row.phone .nm { font-size: 17px; font-weight: 550; line-height: 24px; letter-spacing: -0.012em; }
-	.agent-row.phone .st { font-size: 15px; line-height: 22px; }
+	.agent-row.phone .nm { font-size: 17px; font-weight: 550; line-height: 1.41; letter-spacing: -0.012em; }
+	.agent-row.phone .st { font-size: 15px; line-height: 1.46; }
 	.agent-row.phone .st.needs { color: color-mix(in oklab, var(--warning) 62%, var(--foreground)); }
-	.agent-row.phone .count { min-width: 0; height: 24px; padding: 0; background: none; color: color-mix(in oklab, var(--warning) 62%, var(--foreground)); font-size: 15px; line-height: 24px; }
+	.agent-row.phone .count { min-width: 0; height: auto; padding: 0; background: none; color: color-mix(in oklab, var(--warning) 62%, var(--foreground)); font-size: 15px; line-height: 1.6; }
 </style>

@@ -146,7 +146,7 @@
 	import { byPlace, placeRows } from './sidebar/lanes';
 	import { movedPlaces } from './sidebar/chat-order';
 	import { glideRows, reordered, RowMove } from './sidebar/row-move.svelte';
-	import { glideFrom, placesIn, SelectionGlide } from './sidebar/list-glide';
+	import { endGlide, glideFrom, placesIn, SelectionGlide } from './sidebar/list-glide';
 	import { sidebarChatPlaces } from '$lib/stores/sidebar-chat-places';
 	import AgentRow from './sidebar/AgentRow.svelte';
 	import { agentRowState } from './sidebar/agent-row';
@@ -1500,6 +1500,7 @@
 	function rowAnchor(id: string): SheetAnchor | null {
 		const row = [...(listRef?.querySelectorAll<HTMLElement>('[data-session-card]') ?? [])].find((el) => el.dataset.sessionCard === id);
 		if (!row || !colRef) return null;
+		endGlide(row);
 		const col = colRef.getBoundingClientRect();
 		const r = row.getBoundingClientRect();
 		return { top: r.top - col.top, bottom: r.bottom - col.top, height: col.height };
@@ -2422,7 +2423,7 @@
 
 	/* ── Phone home ─────────────────────────────────────────────────────── */
 	.sidebar.phone, .home { background: var(--background); color: var(--foreground); }
-	.home .list { padding: env(safe-area-inset-top, 0px) 0 calc(120px + env(safe-area-inset-bottom, 0px)); scrollbar-width: none; overscroll-behavior: contain; }
+	.home .list { padding: env(safe-area-inset-top, 0px) 0 calc(120px + env(safe-area-inset-bottom, 0px)); scroll-padding-bottom: calc(100px + env(safe-area-inset-bottom, 0px)); scrollbar-width: none; overscroll-behavior: contain; }
 	.home .list::-webkit-scrollbar { display: none; }
 	/* Rows pass under the status bar, never through its clock. */
 	.home::before { content: ''; position: absolute; inset: 0 0 auto; z-index: 7; height: env(safe-area-inset-top, 0px); background: var(--background); }

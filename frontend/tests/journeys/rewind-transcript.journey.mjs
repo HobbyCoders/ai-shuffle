@@ -22,6 +22,7 @@ import {
 	gotoApp,
 	pick,
 	scriptTag,
+	startPhoneChat,
 	typeAndSend,
 	uniq,
 	waitChat,
@@ -40,6 +41,7 @@ async function startClaudeChat({ page, status, variant }) {
 	if (mobileShell && variant.viewport === 'phone') {
 		await page.goto(new URL('/mobile/', status.urls.ui).toString());
 		expect(new URL(page.url()).pathname === '/mobile/', 'the opt-in case must exercise the real mobile shell');
+		await startPhoneChat(page);
 	} else {
 		await gotoApp(page, status);
 	}

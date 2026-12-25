@@ -22,6 +22,12 @@ const keyOf = (el: HTMLElement) => el.dataset.sessionCard ?? el.dataset.glide ??
 /** Glides under way: a new one starts from where the row is drawn, so the old one ends. */
 const gliding = new WeakMap<HTMLElement, Animation>();
 
+/** End a row's glide, so what opens beside it measures where the row rests. */
+export function endGlide(el: HTMLElement): void {
+	gliding.get(el)?.cancel();
+	gliding.delete(el);
+}
+
 export type Places = Map<string, number>;
 
 /** Where each marked element in sight is drawn, by its key. Null when the list is not on screen. */
@@ -40,10 +46,7 @@ export function glideFrom(list: HTMLElement, before: Places): void {
 	const view = list.getBoundingClientRect();
 	const moved: [HTMLElement, number][] = [];
 	const fresh: HTMLElement[] = [];
-	for (const el of marked(list)) {
-		gliding.get(el)?.cancel();
-		gliding.delete(el);
-	}
+	for (const el of marked(list)) endGlide(el);
 	for (const el of marked(list)) {
 		const { top, bottom } = el.getBoundingClientRect();
 		if (bottom <= view.top || top >= view.bottom) continue;

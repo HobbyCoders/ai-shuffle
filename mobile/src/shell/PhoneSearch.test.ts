@@ -1,4 +1,4 @@
-/** The phone's search: chats first, no keyboard hints, and it leaves the drawer under it alone. */
+/** The phone's search: chats first, no keyboard hints, and it leaves the screen under it alone. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';

@@ -1,11 +1,11 @@
-/** Actual sidebar clicks (including the real phone drawer), or cached dispatch. */
+/** Actual sidebar clicks (on the phone, from its home screen), or cached dispatch. */
 import { arm, snapshot, waitUsable } from './chat-journeys.mjs';
 
 export async function switchJourney(p, id, { sidebar = true } = {}) {
 	if (sidebar) {
 		if (p.platform === 'mobile') {
-			const menu = p.page.getByRole('button', { name: /Open menu/i }).first();
-			if (await menu.count() && await menu.getAttribute('aria-expanded') !== 'true') await menu.click();
+			const back = p.page.locator('.tb-home');
+			if (await back.isVisible()) await back.click();
 		}
 		const row = p.page.locator(`[data-session-card="${id}"] .scard`);
 		await row.waitFor({ state: 'visible', timeout: 10000 });

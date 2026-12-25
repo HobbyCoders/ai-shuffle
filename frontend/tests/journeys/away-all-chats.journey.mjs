@@ -33,13 +33,14 @@ async function leavingItOff(page, body) {
 
 /**
  * The switch lives in the sidebar: the rail from 768px, the drawer below that
- * (the phone bars do not carry it). Open the drawer when it is closed, run
- * `body`, and close it again so the page is left the way it was found.
+ * (the phone bars do not carry it), the phone app's home. Open the drawer when
+ * it is closed, run `body`, and close it again so the page is left the way it
+ * was found.
  */
 async function withSwitch(page, body) {
 	const sidebar = page.getByRole('complementary', { name: 'Chats', exact: true });
-	// The phone bar's ☰ (web: "Chats", the phone app: "Open menu"); desktop has none.
-	const opener = page.locator('header.topbar').getByRole('button', { name: /^(Chats|Open menu)\b/ });
+	// The phone-width bar's ☰; desktop and the phone app's home have none.
+	const opener = page.locator('header.topbar').getByRole('button', { name: /^Chats\b/ });
 	// Wait for the page to draw either the sidebar (the rail) or the way to the drawer.
 	await sidebar.or(opener).first().waitFor({ timeout: TIMEOUT });
 	const opened = !(await sidebar.isVisible());
@@ -51,10 +52,7 @@ async function withSwitch(page, body) {
 		return await body();
 	} finally {
 		if (opened) {
-			// The web drawer closes on its scrim; the phone app's on its own Close.
-			const scrim = page.locator('.sidebar-scrim');
-			if (await scrim.isVisible()) await scrim.click({ position: { x: page.viewportSize().width - 8, y: 300 } });
-			else await page.locator('.drawer-close').click();
+			await page.locator('.sidebar-scrim').click({ position: { x: page.viewportSize().width - 8, y: 300 } });
 			await sidebar.waitFor({ state: 'hidden', timeout: TIMEOUT });
 		}
 	}
@@ -171,7 +169,7 @@ await runJourney({
 						async setup({ page, status }) {
 							await page.goto(new URL('/mobile/', status.urls.preview_listener).href);
 							expect(new URL(page.url()).pathname === '/mobile/', 'native evidence uses the real phone bundle');
-							await page.getByRole('button', { name: /^Open menu\b/ }).waitFor({ timeout: 90_000 });
+							await page.getByRole('button', { name: 'Open menu', exact: true }).waitFor({ timeout: 90_000 });
 							await setGlobal(page, false);
 							await waitSwitch(page, false);
 						},

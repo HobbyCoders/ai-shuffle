@@ -1,6 +1,6 @@
 // Real picker DOM with a controlled registry; no provider credentials or calls.
 import { runJourney } from './runner.mjs';
-import { expect, gotoApp, openPopup, showSidebar } from './lib/app.mjs';
+import { expect, gotoApp, openPopup, showSidebar, startPhoneChat } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
 
 const opusProviders = [['Antigravity', 'antigravity'], ['Claude', 'claude'], ['Private Gateway', 'custom']];
@@ -35,7 +35,7 @@ async function load({ page, status }, native = false) {
 	if (native) {
 		await page.goto(new URL('/mobile/', status.urls.preview_listener).href);
 		expect(new URL(page.url()).pathname === '/mobile/', 'native evidence uses the real phone bundle');
-		await page.getByRole('button', { name: /^Model: / }).first().waitFor();
+		await startPhoneChat(page);
 	} else await gotoApp(page, status);
 }
 

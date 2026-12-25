@@ -66,10 +66,11 @@ import {
 	pickAccess,
 	pickProject,
 	scriptTag,
-	showSidebar as showDesktopSidebar,
+	showSidebar,
 	stopButton,
 	typeAndSend,
 	uniq,
+	waitApp,
 	waitChat,
 	waitTurnSettled,
 	withChatSetup
@@ -85,20 +86,11 @@ const inMobileShell = (variant) => mobileShell && variant.viewport === 'phone';
 
 const CARD = (id) => `[data-session-card="${id}"]`;
 
-/** The list of chats, open: the shared UI's sidebar, or the /mobile/ shell's menu holding the same one. */
-async function showSidebar(page) {
-	if (!new URL(page.url()).pathname.startsWith('/mobile/')) return showDesktopSidebar(page);
-	const sessions = page.getByRole('complementary', { name: 'Chats' });
-	if (await sessions.isVisible()) return sessions;
-	await page.getByRole('button', { name: /^Open menu/ }).click();
-	await sessions.waitFor({ timeout: 10_000 });
-	return sessions;
-}
 const laneOf = (page, id) => page.evaluate((selector) => document.querySelector(selector)?.closest('[data-group]')?.getAttribute('data-group') ?? null, CARD(id));
 
 async function waitLane(page, id, lane, timeout = 30_000) {
 	await page.getByRole('complementary', { name: 'Chats' })
-		.or(page.getByRole('button', { name: /^(Show sidebar|Chats|Open menu)/ }))
+		.or(page.getByRole('button', { name: /^(Show sidebar|Chats|Back to chats)/ }))
 		.first().waitFor({ timeout: 60_000 });
 	await showSidebar(page);
 	if (lane === 'settled') {
@@ -204,14 +196,14 @@ async function expectFailedRow({ page, mark, log, variant }, id, { open = false 
 	} else {
 		await waitLane(page, id, 'needs-you');
 	}
-	await expectDangerColour(page.locator(`${CARD(id)} .lead .glyph.failed`), 'the row\'s sign', log);
+	await expectDangerColour(page.locator(`${CARD(id)} .lead [data-state="failed"]`), 'the row\'s sign', log);
 	await mark('reload');
 	await page.reload({ waitUntil: 'domcontentloaded' });
 	// A new step once the recorder has seen the old page go: the reload itself
 	// is not the app going backwards.
 	await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 	await mark('page reloaded: the list read says the same');
-	await page.locator('[data-ui-state="chat"]').waitFor({ timeout: 90_000 });
+	await waitApp(page);
 	await waitStatus(page, id, 'Failed');
 	await waitLane(page, id, 'needs-you');
 	if (inMobileShell(variant)) log('real /mobile/ shell');
@@ -268,7 +260,8 @@ const ANSWER_OPEN = {
 		}
 		await waitTurnSettled(page, { text: 'Thanks. I received:', messagesAtLeast: 4 });
 		await waitLane(page, id, 'active', 5000);
-		expect(await page.locator(`${CARD(id)} [aria-current="true"]`).isVisible(), 'the answered chat is still selected');
+		// The phone app's home is a list of its own: no chat is open there.
+		if (!inMobileShell(variant)) expect(await page.locator(`${CARD(id)} [aria-current="true"]`).isVisible(), 'the answered chat is still selected');
 	}
 };
 
