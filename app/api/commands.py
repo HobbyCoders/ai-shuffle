@@ -12,7 +12,7 @@ Rewind uses persisted transcript/checkpoint services rather than terminal parsin
 import asyncio
 import logging
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Depends, Request
 from pydantic import BaseModel
@@ -39,6 +39,8 @@ from app.core.rewind_db_sync import (
     resolve_rewind_anchor,
     apply_rewind_delete,
     delete_all_session_rows,
+    delete_session_rows,
+    rows_without_an_event,
 )
 from app.core.jsonl_parser import invalidate_parse_cache, _is_task_notification
 from app.core.sync_engine import sync_engine
@@ -480,11 +482,6 @@ def _may_have_given(row: dict, text: str) -> bool:
     return re.fullmatch(".*".join(map(re.escape, parts)), text, re.DOTALL) is not None
 
 
-#: How far a transcript entry may seem older than the message it belongs to:
-#: the two times can come from different clocks.
-_CLOCK_SLACK = timedelta(seconds=5)
-
-
 def _time(value: Any) -> Optional[datetime]:
     """A stored time, seconds or ISO text, at the microsecond both keep."""
     try:
@@ -514,12 +511,13 @@ class _PromptProof:
     1. the engine's own id, recorded in the event;
     2. the same agent text and the same receipt, once on each side. The engine
        stores the time the event recorded for an owner's message
-       (``stamped``), so two "continue" never look alike. An owner's message
-       whose time is on no prompt of its text has no match;
-    3. without a time to compare (another agent's message, an older chat): a
-       text that occurs exactly once on each side.
+       (``stamped``), so two "continue" never look alike;
+    3. when neither side has a send time (an older Claude Code transcript): an
+       owner's typed text that occurs exactly once on each side.
 
-    Anything else has no answer and the caller refuses. Nothing is counted.
+    Anything else has no answer and the caller refuses. Nothing is counted, and
+    an equal text alone is no proof: a call wraps what the agent gets, so the
+    only prompt with this text can be another message.
     """
 
     def __init__(self, rows: List[dict], prompts: List[Any], *, stamped: bool) -> None:
@@ -548,26 +546,18 @@ class _PromptProof:
         text = _agent_text(row)
         rows, prompts = self._by_text.get(text, []), self._prompts.get(text, [])
         sent = _receipt(row)
-        found: Optional[Any] = None
-        if self._stamped and sent is not None:
-            same = [prompt for prompt in prompts if _time(prompt.timestamp) == sent]
-            if same:
-                if len(same) != 1 or sum(_receipt(other) == sent for other in rows) != 1:
-                    return None
-                found = same[0]
-            elif payload.get("source") in (None, "user", "queue"):
-                return None
-        if found is None:
-            if not text or len(rows) != 1 or len(prompts) != 1:
-                return None
-            if any(_may_have_given(other, text) for other in self._rows if other is not row):
-                return None
-            found = prompts[0]
-            stored = _time(found.timestamp)
-            if sent is not None and stored is not None and stored < sent - _CLOCK_SLACK:
-                return None  # stored before the message was sent: another one's
+        if self._stamped != (sent is not None):
+            return None  # only one side has a send time
+        if sent is not None:
+            rows = [other for other in rows if _receipt(other) == sent]
+            prompts = [prompt for prompt in prompts if _time(prompt.timestamp) == sent]
+        elif payload.get("source") not in (None, "user", "queue") or any(
+                _may_have_given(other, text) for other in self._rows if other is not row):
+            return None
+        if not text or len(rows) != 1 or len(prompts) != 1:
+            return None
         # Another event that carries this id is that prompt.
-        return None if self._uuids.get(found.uuid) else found.uuid
+        return None if self._uuids.get(prompts[0].uuid) else prompts[0].uuid
 
     def message_of(self, checkpoint_uuid: str) -> Optional[str]:
         """The id of the event this engine prompt is, or None without proof."""
@@ -885,10 +875,10 @@ async def _execute_rewind(
         )
 
     def _keeps_its_own_history() -> bool:
-        from app.core.provider.fluid_transcript import get_cli_session_id, last_turn_provider
+        from app.core.provider.fluid_transcript import last_turn_provider
 
-        return bool(get_cli_session_id(sdk_session_id)
-                    and last_turn_provider(sdk_session_id) in ("antigravity", "acp"))
+        # Not the resume handle: a move to another worker drops that.
+        return last_turn_provider(sdk_session_id) in ("antigravity", "acp")
 
     # An ACP agent (Antigravity) resumes a conversation it stores itself. The
     # app can neither shorten that nor write a shorter one the agent can open:
@@ -965,14 +955,42 @@ async def _execute_rewind(
             contract_events.TranscriptRewound, session_id, from_seq=rewound_from_seq,
         ))
 
+    def _legacy_rows_to_drop() -> Optional[List[int]]:
+        """The older message rows that must go when this rewind leaves the agent
+        nothing, or None when they cannot be told apart."""
+        from app.db import session_events as session_events_db
+
+        rows = database.get_session_messages(session_id)
+        if not (v2_session and rows):
+            return [row["id"] for row in rows]
+        return rows_without_an_event(
+            rows,
+            kept=[row for row in _load_message_events(session_id)
+                  if rewound_from_seq is None or row["seq"] < rewound_from_seq],
+            ever=session_events_db.read_events(
+                session_id, event_types=("message.user", "message.assistant")),
+        )
+
+    def _empties_the_chat() -> bool:
+        first = next((cp for cp in _get_checkpoints(sdk_session_id, working_dir) if cp.role == "user"), None)
+        return bool(first and first.uuid == request.target_uuid and not request.include_response)
+
+    # The empty-transcript fallback shows those rows, so they must match what the
+    # chat keeps (a first message that never reached the agent, say).
+    if request.restore_chat and fluid_session and await asyncio.to_thread(
+            lambda: _empties_the_chat() and _legacy_rows_to_drop() is None):
+        return RewindResponseV2(
+            success=False,
+            message="Rewind refused",
+            error=("Rewind refused: the chat's older saved messages do not match its history, so the "
+                   "app cannot tell which ones to keep. Nothing was removed."),
+        )
+
     # Track what was rewound
     chat_rewound = False
     files_rewound = False
     messages_removed = 0
     errors = []
-    # Set by the fluid branch below: the outcome of re-seeding the
-    # delegated CLI from fluid's post-rewind context. None = never attempted.
-    reseed_result = None
 
     # CRITICAL: evict any live pooled CLI subprocess for this session BEFORE we
     # touch the transcript. A pooled adapter's CLI subprocess keeps the JSONL
@@ -1088,18 +1106,15 @@ async def _execute_rewind(
             errors.append(f"Chat rewind failed: {fluid_result.error}")
 
         if chat_rewound:
-            def _nothing_left() -> bool:
-                """The chat is empty now, so a leftover legacy row would bring a
-                removed message back through the empty-transcript fallback."""
-                return fluid_result.remaining_user_turns == 0 and not (
-                    v2_session and any(map(_is_prompt_event, _load_message_events(session_id)))
-                )
-
+            # The agent has nothing left, so a leftover legacy row would bring a
+            # removed message back through the empty-transcript fallback.
             purged_legacy = False
             try:
-                if await asyncio.to_thread(_nothing_left):
-                    await asyncio.to_thread(delete_all_session_rows, session_id)
-                    purged_legacy = True
+                if fluid_result.remaining_user_turns == 0:
+                    doomed = await asyncio.to_thread(_legacy_rows_to_drop)
+                    if doomed is not None:
+                        await asyncio.to_thread(delete_session_rows, session_id, doomed)
+                        purged_legacy = True
             except Exception as purge_err:
                 logger.error(
                     f"Fluid rewind legacy purge failed for session {session_id}: {purge_err}",
@@ -1132,17 +1147,17 @@ async def _execute_rewind(
                     f"Fluid rewind DB sync skipped: no anchor row resolved for "
                     f"session={session_id} target={request.target_uuid}"
                 )
-            # Fluid owns the context, so the DELEGATED (claude CLI)
-            # engine must not be left resuming its own pre-rewind history.
-            # Materialize the post-rewind path as a CLI session file under a
-            # fresh uuid and store it as the session's --resume handle; the
-            # adapter's _resolve_cli_session_id picks it up on the next turn
-            # with no further plumbing. A no-op for native-engine sessions
-            # (nothing stored to re-seed). Best-effort: a failure downgrades to
-            # the divergence warning below, it never fails the rewind.
+            # Fluid owns the context, so the DELEGATED (claude CLI) engine must
+            # not resume its own pre-rewind history: the rewind dropped that
+            # handle with the cut. Materialize the post-rewind path as a CLI
+            # session file under a fresh uuid and store it as the session's
+            # --resume handle. A no-op for native-engine sessions. Best-effort:
+            # without it the next connect does the same
+            # (``HarnessAdapter._cli_reseed_reason``).
             reseed_result = await asyncio.to_thread(
                 reseed_delegated_cli_session, sdk_session_id, working_dir,
                 generation=fluid_result.writer_generation,
+                force=fluid_result.dropped_cli_session,
             )
             logger.info(
                 f"Fluid rewind CLI re-seed: session={session_id}, "
@@ -1309,9 +1324,13 @@ async def _execute_rewind(
                     # Isolated single write: `current_turns` comes from the
                     # session dict already loaded above, not a fresh read, so
                     # there is no read-decide-write pair to keep together here.
-                    await run_sync(
-                        database.update_session, session_id, turn_increment=turn_diff
-                    )
+                    try:
+                        await run_sync(
+                            database.update_session, session_id, turn_increment=turn_diff
+                        )
+                    except Exception as count_err:
+                        # The rewind is committed; only the sidebar's count is behind.
+                        logger.error(f"Rewind turn count failed for session {session_id}: {count_err}")
 
         # Overall chat-rewind success: the store is the chat.
         chat_rewound = store_truncated
@@ -1376,27 +1395,6 @@ async def _execute_rewind(
     warning = None
     if partial_success:
         warning = "Chat rewound successfully. File restore isn't supported, so files were not changed."
-
-    # Honesty guard for fluid sessions running the DELEGATED (claude CLI) engine.
-    # The CLI keeps its OWN conversation history and fluid cannot truncate it
-    # (``DelegatedLoop.caps`` declares rewind=False; ``--resume`` is its only
-    # history control), so without the re-seed above the model could still
-    # recall the removed turns.
-    #
-    # The re-seed removes that divergence at the source: the session's
-    # ``--resume`` handle points at a freshly materialized transcript that ends
-    # at the checkpoint (or is dropped entirely when the rewind emptied the
-    # conversation), and a native-engine session never had CLI history to begin
-    # with. The warning is therefore reserved for the one case where the context
-    # really can still diverge: the re-seed itself failed.
-    if fluid_session and chat_rewound and reseed_result is not None:
-        if not reseed_result.context_is_authoritative:
-            divergence = (
-                "Transcript rewound, but the delegated claude-CLI history could "
-                "not be re-seeded, so the model may still recall the removed "
-                "turns."
-            )
-            warning = f"{warning} {divergence}" if warning else divergence
 
     # Build result message
     if success and not partial_success:
@@ -1483,37 +1481,7 @@ async def execute_rewind_legacy(session_id: str, request: RewindRequest, http_re
 
     Maintained for backwards compatibility with older frontends.
     """
-    session = await _load_session_for_rewind(session_id, http_request)
-    if request.restore_option in (1, 2):
-        # An index is a position in a list this page read earlier, not a message.
-        return RewindExecuteResponse(
-            success=False, message="Rewind refused", checkpoint_index=request.checkpoint_index,
-            restore_option=request.restore_option, error=_NAMELESS_REWIND,
-        )
-
-    # Get checkpoints to find UUID for the index. The project resolution and the
-    # JSONL transcript parse are contiguous and synchronous — ONE hop covers both.
-    def _load_checkpoints():
-        working_dir = get_working_dir_for_project(
-            session.get("project_id"), session.get("worktree_id"), session_id
-        )
-        return _get_checkpoints(session.get("sdk_session_id"), working_dir)
-
-    checkpoints = await run_sync(_load_checkpoints)
-
-    if request.checkpoint_index >= len(checkpoints):
-        return RewindExecuteResponse(
-            success=False,
-            message="Invalid checkpoint index",
-            error=f"Index {request.checkpoint_index} out of range (max {len(checkpoints) - 1})"
-        )
-
-    target_uuid = checkpoints[request.checkpoint_index].uuid
-
-    # Map legacy restore_option to V2 flags
-    restore_chat = request.restore_option in [1, 2]
-    restore_code = request.restore_option in [1, 3]
-
+    await _load_session_for_rewind(session_id, http_request)
     if request.restore_option == 4:
         return RewindExecuteResponse(
             success=True,
@@ -1521,21 +1489,8 @@ async def execute_rewind_legacy(session_id: str, request: RewindRequest, http_re
             checkpoint_index=request.checkpoint_index,
             restore_option=4
         )
-
-    # Execute V2 rewind
-    v2_request = RewindRequestV2(
-        target_uuid=target_uuid,
-        restore_chat=restore_chat,
-        restore_files=restore_code,
-        include_response=True
-    )
-
-    v2_response = await execute_rewind(session_id, v2_request, http_request)
-
+    # An index is a position in a list this page read earlier, not a message.
     return RewindExecuteResponse(
-        success=v2_response.success,
-        message=v2_response.message,
-        checkpoint_index=request.checkpoint_index,
-        restore_option=request.restore_option,
-        error=v2_response.error
+        success=False, message="Rewind refused", checkpoint_index=request.checkpoint_index,
+        restore_option=request.restore_option, error=_NAMELESS_REWIND,
     )

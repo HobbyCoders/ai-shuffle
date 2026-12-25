@@ -10,6 +10,7 @@ Everything is driven directly (no ASGITransport); the event log rides the
 autouse SQLite shim.
 """
 
+import asyncio
 import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -331,7 +332,8 @@ async def test_neighbours_prove_nothing_about_a_message_without_a_receipt(mock_d
     _patch_checkpoints(monkeypatch, [
         _cp("a", "go on", at=1990.0), _cp("typed-cp", "typed", at=2000.0), _cp("b", "go on", at=2010.0),
         _cp("c", "once", at=2020.0)])
-    assert [_checkpoint_named(i)[0] for i in range(5)] == [None, None, "typed-cp", None, "c"]
+    # Not even the only "once": the chat did not record when the engine got it.
+    assert [_checkpoint_named(i)[0] for i in range(5)] == [None, None, "typed-cp", None, None]
 
 
 @pytest.mark.parametrize("where", ["log", "engine"])
@@ -346,7 +348,9 @@ async def test_a_text_that_was_rewound_before_is_not_unique(mock_db, monkeypatch
 
 
 async def test_any_loss_on_either_side_gives_the_right_message_or_none(mock_db):
-    """Known truth, then random entries go missing on both sides."""
+    """Known truth, then random entries go missing on both sides. Some messages
+    reach the engine with another text than the chat shows (a call), and some
+    have no send time in the chat (an older chat)."""
     import random
 
     from app.api.commands import _PromptProof
@@ -356,9 +360,13 @@ async def test_any_loss_on_either_side_gives_the_right_message_or_none(mock_db):
         clock, rows, prompts, truth = 1000.0, [], [], {}
         for i in range(rng.randint(1, 9)):
             clock += rng.choice([0.000001, 0.0004, 0.001, 1, 7, 900])
-            text, owner = rng.choice(["continue", "go on", "yes"]), rng.random() < 0.7
+            text, owner = rng.choice(["continue", "go on", "yes", "call: yes"]), rng.random() < 0.7
+            given = "call: " + text if not owner and rng.random() < 0.4 else text
             steer = rng.random() < 0.15
-            payload = {"content": text, "owner_message_at": clock, "source": "user" if owner else "agent_message"}
+            payload = {"content": text, "source": "user" if owner else "typed" if given != text else "agent_message"}
+            dated = given == text and rng.random() < 0.9
+            if dated:
+                payload["owner_message_at"] = clock
             if steer:
                 payload["checkpoint_backed"] = False
             row = {"id": f"e{i}", "event_type": "message.user", "payload": payload}
@@ -366,26 +374,43 @@ async def test_any_loss_on_either_side_gives_the_right_message_or_none(mock_db):
             if ran and (not steer or rng.random() < 0.4):
                 truth[f"u{i}"] = f"e{i}"
                 # An agent's message is stamped when it is written, not when sent.
-                prompts.append(_cp(f"u{i}", text, at=clock if owner else clock + rng.random()))
+                prompts.append(_cp(f"u{i}", given, at=clock if owner and dated else clock + rng.random()))
             if logged:
                 rows.append(row)
         proof = _PromptProof(rows, prompts, stamped=True)
         for row in rows:
             got = proof.checkpoint_of(row)
-            if row["payload"]["source"] != "user" and got and truth[got] != row["id"]:
-                # The one case nothing stored can show: this message never ran,
-                # and the only equal one that did has lost its event.
-                assert row["id"] not in truth.values() and truth[got] not in {r["id"] for r in rows}
-            if row["payload"]["source"] == "user":
-                assert got is None or truth[got] == row["id"], (rows, prompts)
+            assert got is None or truth[got] == row["id"], (rows, prompts)
+            if row["payload"]["source"] == "user" and "owner_message_at" in row["payload"]:
                 complete = row["id"] in truth.values()
                 assert (got is not None) == complete, "an owner's message that ran is always found"
                 answered += complete
         for prompt in prompts:
-            event = proof.message_of(prompt.uuid)
-            if event and next(r for r in rows if r["id"] == event)["payload"]["source"] == "user":
-                assert truth[prompt.uuid] == event
+            assert proof.message_of(prompt.uuid) in (None, truth[prompt.uuid])
     assert answered > 3000
+
+
+async def test_a_call_that_quotes_itself_is_refused(rewind_env, monkeypatch):
+    """A call wraps what the agent gets, so typing the first request's wrapped
+    text into it leaves one event and one prompt of that text: of two messages."""
+    from app.core.voice_prompts import LIVE_CONTEXT_OPENER, TYPED_MESSAGE_PREFIX
+    from app.db.base import get_db
+
+    first = f"{LIVE_CONTEXT_OPENER}user: {TYPED_MESSAGE_PREFIX}hello"
+    second = f"{LIVE_CONTEXT_OPENER}user: {TYPED_MESSAGE_PREFIX}{first}"
+    sdk = _fluid_chat(rewind_env, [first, second])
+    with get_db() as conn:  # what the call records: its own words, no send time
+        for turn, words in (("t0", "hello"), ("t1", first)):
+            conn.cursor().execute("UPDATE session_events SET payload = %s WHERE session_id = %s AND turn_id = %s",
+                                  (json.dumps({"content": words, "kind": "text", "source": "typed"}), SID, turn))
+    before = se.get_events(SID)
+    for index in (0, 1):
+        resp = await execute_rewind_and_wait(SID, _message(index))
+        assert not resp.success and "Nothing was removed" in resp.error
+    for checkpoint in ("q0", "q1"):
+        resp = await execute_rewind_and_wait(SID, RewindRequestV2(target_uuid=checkpoint, include_response=False))
+        assert not resp.success and "Nothing was removed" in resp.error
+    assert _on_path(sdk) == ["q0", "r0", "q1", "r1"] and se.get_events(SID) == before
 
 
 async def test_an_entry_older_than_the_message_is_never_its_checkpoint(mock_db, monkeypatch):
@@ -478,6 +503,8 @@ async def test_load_message_events_drops_rewound_rows(mock_db):
 @pytest.fixture
 def rewind_env(mock_db, monkeypatch):
     """Stub every collaborator of execute_rewind except the event log."""
+    from app.db import database as real_database
+
     state = SimpleNamespace(
         truncate_calls=[], evicted=[], update_calls=[],
         remaining_user_turns=None,
@@ -490,7 +517,7 @@ def rewind_env(mock_db, monkeypatch):
     monkeypatch.setattr(cmd, "database", SimpleNamespace(
         get_session=lambda sid: dict(state.session_row),
         update_session=lambda *a, **k: state.update_calls.append((a, k)),
-        get_session_messages=lambda sid: [],
+        get_session_messages=real_database.get_session_messages,
     ))
     monkeypatch.setattr(cmd, "get_working_dir_for_project", lambda pid, worktree_id=None, session_id=None: WD)
 
@@ -514,7 +541,7 @@ def rewind_env(mock_db, monkeypatch):
     # report a still-populated transcript.
     async def _store_truncate(**kw):
         if kw["log_events"]:
-            se.append_events(kw["reset_session_id"], kw["log_events"])
+            await asyncio.to_thread(se.append_events_with_lock_retry, kw["reset_session_id"], kw["log_events"])
         return 2
     monkeypatch.setattr(cmd, "truncate_session_store_to_checkpoint", _store_truncate)
 
@@ -877,9 +904,9 @@ async def _produce_checkpoint_and_steer_turns(session_id, sdk_session_id, tmp_pa
                 await recorder.on_event({"type": "done", "metadata": {"stop_reason": event.stop_reason}})
 
     try:
-        await recorder.start(prompt)
+        await recorder.start(prompt, source="user", owner_receipt={"owner_message_at": 1000.0})
         database.add_session_message(session_id, "user", prompt)
-        await loop.submit(UserTurn(content=prompt))
+        await loop.submit(UserTurn(content=prompt, source="user", accepted_at=1000.0))
         await asyncio.wait_for(loop.wait_turn(), 10)
         events = await store.events_since(sdk_session_id, 0)
         result = next(e for e in events if isinstance(e, ToolResult))
@@ -1058,9 +1085,9 @@ async def test_assistant_checkpoint_boundary_skips_same_turn_steer(mock_db, monk
     assert _resolve_rewind_from_seq(SID, SDK, WD, "a-1", False, "assistant") == (5, None)
 
 
-@pytest.mark.parametrize("target_index", [0, 1])
+@pytest.mark.parametrize("target_index", [0, 2])
 @pytest.mark.parametrize("include_response", [None, True, False])
-async def test_real_standalone_peer_rewind_native_and_logical_boundaries(
+async def test_a_rewind_around_a_real_standalone_peer_cuts_both_histories_alike(
     mock_db, monkeypatch, tmp_path, target_index, include_response,
 ):
     import asyncio
@@ -1111,9 +1138,14 @@ async def test_real_standalone_peer_rewind_native_and_logical_boundaries(
         assert turns.start_turn(row["id"])
         recorder = TurnRecorder(sid, row["command_id"], row["id"], None, "test")
         recorder.turn_id = row["id"]
-        await recorder.start(row["prompt"], profile_id=profile, source=row["source"])
+        # The event records when a message was accepted; the engine only gets
+        # that time with an owner's turn (HarnessAdapter.query).
+        accepted = 1000.0 + len(prompts)
+        await recorder.start(row["prompt"], profile_id=profile, source=row["source"],
+                             owner_receipt={"owner_message_at": accepted})
         database.add_session_message(sid, "user", row["prompt"])
-        await loop.submit(UserTurn(content=row["prompt"]))
+        await loop.submit(UserTurn(
+            content=row["prompt"], accepted_at=accepted if row["source"] == "user" else None))
         await asyncio.wait_for(loop.wait_turn(), 10)
         events = await store.events_since(sdk, cursor)
         for event in events:
@@ -1144,14 +1176,18 @@ async def test_real_standalone_peer_rewind_native_and_logical_boundaries(
     assert [row["turn_id"] for row in users] == row_ids
     assert [cp.full_message for cp in checkpoints] == prompts
     assert users[1]["payload"].get("checkpoint_backed") is not False  # Real standalone SDK boundary.
-    assert _resolve_rewind_message(sid, sdk, str(tmp_path), RewindRequestV2(
-        target_event_id=users[1]["id"], target_content=prompts[1])) == ((users[1]["id"], checkpoints[1].uuid), None)
+    named = lambda i: _resolve_rewind_message(sid, sdk, str(tmp_path), RewindRequestV2(  # noqa: E731
+        target_event_id=users[i]["id"], target_content=prompts[i]))
+    assert named(0) == ((users[0]["id"], checkpoints[0].uuid), None)
+    assert named(2) == ((users[2]["id"], checkpoints[2].uuid), None)
+    # The peer's message has no send time in the engine, so it has no proof.
+    assert named(1)[0] is None and "Nothing was removed" in named(1)[1]
     request_fields = {"target_uuid": checkpoints[target_index].uuid}
     if include_response is not None:
         request_fields["include_response"] = include_response
     request = RewindRequestV2(**request_fields)
     retained = target_index + (1 if request.include_response else 0)
-    cut = users[retained]["seq"]
+    cut = users[retained]["seq"] if retained < len(users) else None  # None: the tail stays
     assert _resolve_rewind_from_seq(sid, sdk, str(tmp_path), request.target_uuid,
                                     request.include_response, "user") == (cut, None)
     monkeypatch.setattr(cmd, "get_working_dir_for_project", lambda *a, **kw: str(tmp_path))
@@ -1161,13 +1197,14 @@ async def test_real_standalone_peer_rewind_native_and_logical_boundaries(
     monkeypatch.setattr(cmd, "get_session_pool", lambda: Pool())
     result = await execute_rewind_and_wait(sid, request)
     assert result.success and result.chat_rewound
-    assert se.get_events(sid)[-1]["payload"]["from_seq"] == cut
+    cuts = [row["payload"]["from_seq"] for row in se.get_events(sid) if row["event_type"] == "transcript.rewound"]
+    assert cuts == ([cut] if cut else [])
     native, _ = fluid_live_messages(sdk, str(tmp_path))
     replay = _load_message_events(sid)
     assert [m["content"] for m in native if m["role"] == "user"] == prompts[:retained]
     assert [r["payload"]["content"] for r in replay if r["event_type"] == "message.user"] == prompts[:retained]
     assert [m["content"] for m in native if m["role"] == "assistant"] == [f"Reply {i+1}" for i in range(retained)]
-    kept = [row for row in se.get_events(sid) if row["seq"] < cut]
+    kept = [row for row in se.get_events(sid) if cut is None or row["seq"] < cut]
     assert "".join(row["payload"]["text"] for row in kept if row["event_type"] == "assistant.text_delta") == "".join(f"Reply {i+1}" for i in range(retained))
 
 
@@ -1270,7 +1307,8 @@ def _fluid_chat(rewind_env, texts, *, stopped=(), cli=None, provider=None):
     seed_session(SID)
     nodes, parent = [], None
     for i, text in enumerate(texts):
-        event = _user_ev(text, at=1000.0 + 2 * i)  # insert_fluid_nodes stamps 1000 + n
+        # insert_fluid_nodes stamps its nth node 1000 + n.
+        event = _user_ev(text, at=900.0 + i if i in stopped else 1000.0 + len(nodes))
         event["turn_id"] = f"t{i}"
         se.append_events(SID, [event])
         database.add_session_message(SID, "user", text)
@@ -1344,15 +1382,67 @@ async def test_a_stopped_repeat_leaves_no_legacy_row_after_a_full_rewind(rewind_
     assert database.get_session_messages(SID) == []
 
 
+async def test_a_stopped_first_message_outlives_the_rewind_of_its_repeat(rewind_env, monkeypatch):
+    """The agent has nothing left, but the chat still shows the first message:
+    its row stays, the removed one goes, and the checkpoint list says the same."""
+    from app.core import rewind_db_sync
+    from app.db import database
+
+    monkeypatch.setattr(cmd, "resolve_rewind_anchor", rewind_db_sync.resolve_rewind_anchor)
+    monkeypatch.setattr(cmd, "apply_rewind_delete", rewind_db_sync.apply_rewind_delete)
+    sdk = _fluid_chat(rewind_env, ["continue", "continue", "after"], stopped={0})
+    first = database.get_session_messages(SID)[0]["id"]
+    done = await execute_rewind_and_wait(SID, _message(1))
+    assert done.success, done.error
+    assert _on_path(sdk) == [] and [r["payload"]["content"] for r in _prompts()] == ["continue"]
+    assert [r["id"] for r in database.get_session_messages(SID)] == [first]
+    listed = await cmd.get_rewind_checkpoints(SID)
+    assert [cp.uuid for cp in listed.checkpoints] == [f"db-{first}"]
+
+
+async def test_rows_that_match_no_event_refuse_a_rewind_that_must_keep_some(rewind_env, monkeypatch):
+    from app.db import database
+
+    sdk = _fluid_chat(rewind_env, ["stopped", "ran"], stopped={0})
+    database.add_session_message(SID, "user", "in no event")
+    before, rows = se.get_events(SID), database.get_session_messages(SID)
+    resp = await execute_rewind_and_wait(SID, _message(1))
+    assert not resp.success and "Nothing was removed" in resp.error
+    assert _on_path(sdk) == ["q1", "r1"] and se.get_events(SID) == before
+    assert database.get_session_messages(SID) == rows
+
+
+async def test_a_failed_message_count_does_not_fail_a_finished_rewind(rewind_env, monkeypatch):
+    """The older store-backed chat: its cut is committed before the count."""
+
+    seed_session(SID)
+    se.append_events(SID, [_user_ev("one", uuid="u1"), _user_ev("two", uuid="u2")])
+    _patch_checkpoints(monkeypatch, [_cp("u1", "one"), _cp("u2", "two")])
+    monkeypatch.setattr(cmd.jsonl_rewind_service, "truncate_to_checkpoint", lambda **k: SimpleNamespace(
+        success=True, messages_removed=2, remaining_user_turns=1, error=None))
+    rewind_env.session_row["turn_count"] = 2
+    tried = []
+
+    def broken(session_id, **fields):
+        tried.append(fields)
+        raise RuntimeError("count away")
+
+    monkeypatch.setattr(cmd.database, "update_session", broken)
+    done = await execute_rewind_and_wait(SID, _message(1))
+    assert tried == [{"turn_increment": -1}]
+    assert done.success and done.chat_rewound and done.messages_removed == 2 and not done.error
+
+
 @pytest.mark.parametrize("provider,cli,allowed", [
     ("antigravity", "agent-conversation", False), ("acp", "agent-conversation", False),
+    ("antigravity", None, False),  # moved here from another worker
     ("claude-cli", "cli-conversation", True), ("openai_responses", None, True),
 ])
 async def test_an_agent_that_keeps_its_own_history_is_not_rewound(rewind_env, monkeypatch, provider, cli, allowed):
     from app.core.provider import fluid_transcript
 
     monkeypatch.setattr(fluid_transcript, "reseed_delegated_cli_session", lambda *a, **k: SimpleNamespace(
-        status="reseeded", entries_written=2, error=None, context_is_authoritative=True))
+        status="reseeded", entries_written=2, error=None))
     sdk = _fluid_chat(rewind_env, ["one", "two"], cli=cli, provider=provider)
     before = se.get_events(SID)
     resp = await execute_rewind_and_wait(SID, _message(1))

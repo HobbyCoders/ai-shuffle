@@ -986,7 +986,9 @@ def rewind_fluid_session(
     rewind lands on the same message under fluid as it does on the legacy path.
 
     ``log_events`` are the chat's own record of the cut, for the event log of
-    ``reset_session_id``. They commit with the head, or neither does.
+    ``reset_session_id``. They commit with the head, or neither does. So does
+    dropping the Claude Code resume handle, whose conversation still holds the
+    removed messages; ``dropped_cli_session`` tells the caller to re-seed.
 
     ``stop`` says the request was cancelled. A claim from then on must not land:
     the chat is free again, and it would take the session from a newer engine.
@@ -1023,6 +1025,8 @@ def rewind_fluid_session(
         )
 
     new_head = path[keep_count - 1]["node_id"] if keep_count > 0 else None
+    # The claim above keeps every other writer off this handle until the move.
+    had_cli_session = bool(get_cli_session_id(sdk_session_id))
     if not _set_head(sdk_session_id, new_head, generation, reset_session_id=reset_session_id,
                      log_events=log_events):
         return RewindResult(
@@ -1038,6 +1042,7 @@ def rewind_fluid_session(
         messages_removed=len(entries) - keep_count,
         remaining_user_turns=_count_user_prompts(entries[:keep_count]),
         writer_generation=generation,
+        dropped_cli_session=had_cli_session,
     )
 
 
@@ -1068,8 +1073,11 @@ def _set_head_once(
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            "UPDATE fluid_sessions SET head_node_id = %s "
-            "WHERE session_id = %s AND writer_generation = %s",
+            # The Claude Code conversation behind the old handle still holds what
+            # is removed here. Without a handle the next connect writes a new one
+            # from the kept path, whatever becomes of the re-seed after this.
+            "UPDATE fluid_sessions SET head_node_id = %s, cli_session_id = NULL, "
+            "cli_resume_recovery = NULL WHERE session_id = %s AND writer_generation = %s",
             (node_id, session_id, generation),
         )
         moved = bool(cursor.rowcount)
@@ -1162,8 +1170,9 @@ class ReseedResult:
     * ``"skipped"``  — the session has no delegated CLI conversation to diverge
       from (native engine, or delegated but never spawned), so there is nothing
       to re-seed and nothing to warn about.
-    * ``"failed"``   — the materialization or the store write failed; the CLI
-      still holds the old history and the caller must keep the #815 warning.
+    * ``"failed"``   — the materialization or the store write failed and the
+      stored handle is unchanged. A rewind has dropped it by then, so the next
+      connect re-seeds.
     * ``"superseded"`` — another writer claimed the session during the re-seed.
       Its handle and event numbers stand: this re-seed stored nothing more.
     """
@@ -1173,11 +1182,6 @@ class ReseedResult:
     entries_written: int = 0
     path: Optional[str] = None
     error: Optional[str] = None
-
-    @property
-    def context_is_authoritative(self) -> bool:
-        """True when the CLI can no longer replay the rewound-away turns."""
-        return self.status in ("reseeded", "cleared", "skipped")
 
 
 def get_cli_session_id(sdk_session_id: str) -> Optional[str]:
@@ -2480,7 +2484,8 @@ def reseed_delegated_cli_session(
     this materializes is whatever ``load_path`` returns now.
 
     ``force=True`` writes even when this session has no stored CLI handle.
-    Fork uses that: the new fluid session is empty of a handle, but the parent
+    A rewind that dropped the handle uses it (``dropped_cli_session``), and so
+    does a fork: the new fluid session is empty of a handle, but the parent
     was delegated, so the fork must mint its own CLI conversation from the
     copied path or the next turn starts with empty model context. A delegated
     connect uses it too (``HarnessAdapter._resolve_cli_session_id``), when the
@@ -2502,9 +2507,8 @@ def reseed_delegated_cli_session(
     ``recovery`` (a delegated recovery re-seed) is stored with the new handle
     as its ``cli_resume_recovery`` (:func:`_set_cli_session_id`).
 
-    Never raises: a failed re-seed is a degraded rewind (the store is still
-    correct, only the CLI's own history is stale), and the caller reports that
-    to the user rather than failing an operation the user explicitly asked for.
+    Never raises: after a failed re-seed the store is still correct, and the
+    next connect writes the CLI's copy.
     """
     if not looks_like_fluid_session_id(sdk_session_id):
         return ReseedResult(status="skipped")

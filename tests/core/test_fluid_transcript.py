@@ -967,11 +967,13 @@ def test_rewind_then_reseed_writes_the_post_rewind_transcript(mock_db, tmp_path)
     session_id = _seed()
     _set_cli(session_id, "stale-cli-uuid")
 
-    rewind_fluid_session(session_id, "n1", include_response=True)
-    result = reseed_delegated_cli_session(session_id, "/workspace", tmp_path)
+    rewound = rewind_fluid_session(session_id, "n1", include_response=True)
+    # The old conversation went with the cut, whatever happens to the re-seed.
+    assert rewound.dropped_cli_session and get_cli_session_id(session_id) is None
+    result = reseed_delegated_cli_session(
+        session_id, "/workspace", tmp_path, force=rewound.dropped_cli_session)
 
     assert result.status == "reseeded"
-    assert result.context_is_authoritative is True
     new_handle = result.cli_session_id
     assert new_handle and new_handle != "stale-cli-uuid"
     # Stored where the adapter's _resolve_cli_session_id reads it, so the next
@@ -1014,9 +1016,8 @@ def test_reseed_is_skipped_without_a_delegated_cli_conversation(mock_db, tmp_pat
     session_id = _seed()  # native engine: cli_session_id stays NULL
     result = reseed_delegated_cli_session(session_id, "/workspace", tmp_path)
 
-    # Nothing to diverge from, so nothing is written and no warning is owed.
+    # Nothing to diverge from, so nothing is written.
     assert result.status == "skipped"
-    assert result.context_is_authoritative is True
     assert list(tmp_path.iterdir()) == []
 
 
@@ -1035,18 +1036,18 @@ def test_reseed_drops_the_handle_when_the_rewind_emptied_the_session(
     _set_cli(session_id, "stale-cli-uuid")
 
     # Rewinding past the first prompt leaves a NULL head / empty path.
-    rewind_fluid_session(session_id, "n1", include_response=False)
-    result = reseed_delegated_cli_session(session_id, "/workspace", tmp_path)
+    rewound = rewind_fluid_session(session_id, "n1", include_response=False)
+    result = reseed_delegated_cli_session(
+        session_id, "/workspace", tmp_path, force=rewound.dropped_cli_session)
 
     # An empty context IS a fresh CLI conversation — clear the handle rather
     # than write a file the CLI would refuse to resume.
     assert result.status == "cleared"
-    assert result.context_is_authoritative is True
     assert get_cli_session_id(session_id) is None
     assert list(tmp_path.iterdir()) == []
 
 
-def test_reseed_failure_leaves_the_old_handle_in_place(mock_db, tmp_path, monkeypatch):
+def test_reseed_failure_leaves_no_handle_to_the_removed_messages(mock_db, tmp_path, monkeypatch):
     from app.core.provider import fluid_transcript
 
     session_id = _seed()
@@ -1058,15 +1059,13 @@ def test_reseed_failure_leaves_the_old_handle_in_place(mock_db, tmp_path, monkey
 
     monkeypatch.setattr(fluid_transcript, "_write_cli_transcript", boom)
     result = fluid_transcript.reseed_delegated_cli_session(
-        session_id, "/workspace", tmp_path
+        session_id, "/workspace", tmp_path, force=True
     )
 
-    # The rewind itself still stands; only the CLI's own history is stale, and
-    # the caller keeps the divergence warning (context_is_authoritative False).
+    # The rewind stands, and the next connect writes the kept history.
     assert result.status == "failed"
-    assert result.context_is_authoritative is False
     assert "disk full" in result.error
-    assert fluid_transcript.get_cli_session_id(session_id) == "stale-cli-uuid"
+    assert fluid_transcript.get_cli_session_id(session_id) is None
 
 
 # ─ re-seed after a Claude Code compaction (#1820) ─

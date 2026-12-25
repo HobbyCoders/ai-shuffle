@@ -206,6 +206,45 @@ async def test_native_history_is_written_for_the_cli_and_resumed(mock_db, monkey
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("after_the_cut", ["restart", "file-write-fails"])
+@pytest.mark.parametrize("target,kept", [("n3", ["My codename is PELICAN"]), ("n1", [])])
+async def test_a_rewound_message_never_comes_back_through_the_cli(
+    mock_db, monkeypatch, tmp_path, after_the_cut, target, kept,
+):
+    """The rewind committed, but its own re-seed never finished. The old CLI
+    conversation, still on disk with every turn, is not what a connect resumes."""
+    from app.core.provider.fluid_pg_store import PgFluidStore
+
+    await _seed(PgFluidStore(), PELICAN + EXTRA_NATIVE_TURN, handle="old-handle")
+    options = _options(tmp_path)
+    old = _write_cli_jsonl(tmp_path, "old-handle", [
+        (_user if role == "user" else _assistant)(text) for _, _, role, text in PELICAN + EXTRA_NATIVE_TURN])
+
+    rewound = fluid_transcript.rewind_fluid_session(SID, target, include_response=False)
+    assert rewound.success and rewound.dropped_cli_session
+    if after_the_cut == "file-write-fails":
+        with monkeypatch.context() as broken:
+            broken.setattr(fluid_transcript, "_write_cli_transcript",
+                           lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+            failed = fluid_transcript.reseed_delegated_cli_session(
+                SID, options.cwd, _projects(tmp_path), force=True, generation=rewound.writer_generation)
+        assert failed.status == ("failed" if kept else "cleared")  # nothing kept, no file to write
+
+    captured = await _connect(monkeypatch, PgFluidStore(), options)
+
+    handle = captured["cli_session_id"]
+    assert old.is_file() and handle != "old-handle"
+    if not kept:
+        assert handle is None  # a new conversation, with nothing in it
+        return
+    lines = [json.loads(line) for line in (
+        _projects(tmp_path) / cli_project_dir_name(os.path.abspath(options.cwd)) / f"{handle}.jsonl"
+    ).read_text(encoding="utf-8").splitlines()]
+    assert [line["message"]["content"] for line in lines if line["type"] == "user"] == kept
+    assert "teal" not in json.dumps(lines).lower()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("from_preview", [False, True])
 async def test_caller_lane_change_reseeds_in_the_produced_runtime_cwd(mock_db, monkeypatch, tmp_path, from_preview):
     from unittest.mock import AsyncMock
