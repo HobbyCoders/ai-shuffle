@@ -817,8 +817,8 @@
 	}
 
 	/**
-	 * An effort pick: a level pins it, null goes back to Auto. The sheet closes
-	 * either way, also when the tap changes nothing.
+	 * An effort pick closes the sheet, also when it lands on the level that
+	 * already runs and changes nothing.
 	 */
 	function pickEffort(value: string) {
 		if (value !== (effortOptions.find((o) => o.value === effortValue)?.value ?? effortDefaultValue)) onEffortSelect(value);
@@ -1399,13 +1399,15 @@
 
 	/* Stacked rows: label over a segmented control */
 	.mcp-stack { padding: 12px 14px 14px; }
+	.mcp-stack[data-row='effort'] { padding: 10px 14px 12px; }
+	.mcp-stack[data-row='effort'] .mcp-rowhead { margin-bottom: 8px; }
 	.mcp-rowhead { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; font-size: 15px; }
 	.mcp-val { flex: none; font-size: 14px; color: var(--muted-foreground); }
 	.mcp-val.level { font-weight: 550; color: var(--foreground); }
 	/* Reserve the intrinsic height of both the choices and their full explanations.
 	   visibility (not display:none) keeps the slot stable at narrow widths/text zoom. */
 	.mcp-effort-body { --slider-height: 38px; display: grid; min-height: 38px; }
-	.mcp-effort-body > * { grid-area: 1 / 1; }
+	.mcp-effort-body > :global(*) { grid-area: 1 / 1; }
 	.mcp-effort-note { align-self: center; margin: 0; font-size: 12.5px; line-height: 16px; color: var(--muted-foreground); visibility: hidden; }
 	.mcp-effort-note.current { visibility: visible; }
 	.mcp-seg {

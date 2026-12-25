@@ -9,6 +9,7 @@
 		scopeLabel,
 		type RememberScope
 	} from './permission-scope';
+	import { segmentThumb } from '$lib/components/ui/segment-thumb';
 	import { guardrailView } from '$lib/utils/guardrail';
 	import { approvalSummary, shownScope } from './permission-summary';
 
@@ -482,9 +483,10 @@
 	{#if !guardrail && scopes.length > 1}
 		<fieldset class="scope-picker" data-scope={effectiveScope}>
 			<legend class="sr-only">Remember this answer</legend>
-			<div class="scope-options">
+			<div class="scope-options" use:segmentThumb>
 				{#each scopes as option (option)}
-					<label class="scope-option" data-option={option}>
+					<!-- `on` moves the thumb when the choice is reset for the next request. -->
+					<label class="scope-option" class:on={scope === option} data-option={option}>
 						<input
 							type="radio"
 							name="scope-{request.request_id}"
@@ -568,39 +570,42 @@
 		}
 	}
 
-	/* How long the answer lasts: plain words, the chosen one underlined. Each is
-	   a 44px target. "Always" is amber: the press beside it is a lasting decision. */
+	/* How long the answer lasts: a small segmented control whose thumb slides
+	   (ui/segment-thumb.ts). Each choice is a 44px target. "Always" tints the
+	   thumb: the press beside it is a lasting decision. */
 	.scope-picker { flex: 1 1 260px; min-width: 0; margin: 0; padding: 0; border: 0; }
-	.scope-options { display: flex; flex-wrap: wrap; gap: 0 22px; }
+	.scope-options {
+		--seg-r: calc(var(--radius-composer) * 0.5);
+		display: inline-flex;
+		flex-wrap: wrap;
+		padding: 4px;
+		border-radius: calc(var(--seg-r) + 4px);
+		background: var(--ctl-track);
+	}
+	.scope-picker[data-scope='profile'] .scope-options {
+		--seg-fill: color-mix(in oklab, var(--warning) 10%, var(--card));
+		--seg-shadow: 0 0 0 1px color-mix(in oklab, var(--warning) 45%, var(--border));
+	}
 	.scope-option {
 		position: relative;
 		display: flex;
 		align-items: center;
-		min-height: 44px;
-		font-size: 0.9375rem;
+		min-height: 36px;
+		padding: 0 14px;
+		border-radius: var(--seg-r);
+		font-size: 0.875rem;
+		font-weight: 500;
 		color: var(--muted-foreground);
 		cursor: pointer;
 		-webkit-tap-highlight-color: transparent;
 	}
 	/* The radio stays in the accessibility tree and takes keyboard focus. */
-	.scope-option input { position: absolute; inset: 0 -8px; margin: 0; opacity: 0; cursor: pointer; }
-	.scope-option span { position: relative; padding: 3px 0; }
-	.scope-option span::after {
-		content: '';
-		position: absolute;
-		inset: auto 0 -2px;
-		height: 2px;
-		border-radius: 1px;
-		background: currentColor;
-		transform: scaleX(0);
-		transition: transform var(--dur-move) var(--spring-move);
-	}
+	.scope-option input { position: absolute; inset: -4px 0; width: auto; height: auto; margin: 0; opacity: 0; cursor: pointer; }
 	.scope-option:hover, .scope-option:has(input:checked) { color: var(--foreground); }
-	.scope-option:has(input:checked) { font-weight: 550; }
-	.scope-option:has(input:checked) span::after { transform: none; }
+	.scope-option:has(input:checked) { background: var(--segment-selected); }
 	.scope-option[data-option='profile']:has(input:checked) { color: color-mix(in oklab, var(--warning) 80%, var(--foreground)); }
-	.scope-option:has(input:focus-visible) span { outline: 2px solid var(--ring); outline-offset: 4px; border-radius: 2px; }
-	.scope-hint { margin: 0 0 4px; max-width: 46ch; font-size: 0.8125rem; line-height: 1.45; color: var(--muted-foreground); }
+	.scope-option:has(input:focus-visible) { outline: 2px solid var(--ring); outline-offset: -2px; }
+	.scope-hint { margin: 8px 0 4px; max-width: 46ch; font-size: 0.8125rem; line-height: 1.45; color: var(--muted-foreground); }
 
 	.answer-error {
 		margin: 12px 20px 0;
@@ -891,7 +896,7 @@
 	}
 
 	@media (prefers-reduced-motion: reduce) {
-		.scope-option span::after, .deny-btn, .allow-btn { transition: none; }
+		.deny-btn, .allow-btn { transition: none; }
 		.animate-expand { animation: none; }
 	}
 

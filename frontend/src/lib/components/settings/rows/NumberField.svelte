@@ -3,10 +3,9 @@
 	 * NumberField: a number with its unit between a minus and a plus. Typing
 	 * commits on blur or Enter, clamped to [min, max]; an empty or invalid entry,
 	 * or one `accept` rejects, reverts to the current value. The buttons change
-	 * the value at once and report it once they rest, so a run of clicks is one
-	 * save. They stay out of the tab order: the arrow keys do the same job.
+	 * and report the value at once. They stay out of the tab order: the arrow keys
+	 * do the same job.
 	 */
-	import { onDestroy } from 'svelte';
 	import { getSettingsAccess } from '$lib/settings/access.svelte';
 	import { controlAria, getRowContext } from './row-context';
 
@@ -34,6 +33,8 @@
 	const shown = $derived(editing ? draft : String(value));
 
 	function commit() {
+		// Focus came and went: an old draft must not undo a later step.
+		if (!editing) return;
 		editing = false;
 		const n = Number(draft);
 		if (draft.trim() === '' || !Number.isFinite(n)) return;
@@ -43,24 +44,12 @@
 		if (max !== undefined) next = Math.min(max, next);
 		if (next === value) return;
 		value = next;
-		cancelReport();
 		onchange?.(next);
 	}
 
 	const off = $derived(disabled || access.readOnly);
 	const current = $derived(editing && draft.trim() !== '' && Number.isFinite(Number(draft)) ? Number(draft) : value);
 	let input = $state<HTMLInputElement | null>(null);
-	let report: ReturnType<typeof setTimeout> | undefined;
-	function cancelReport() {
-		clearTimeout(report);
-		report = undefined;
-	}
-	function flush() {
-		if (report === undefined) return;
-		cancelReport();
-		onchange?.(value);
-	}
-	onDestroy(flush);
 
 	function stepBy(direction: 1 | -1) {
 		if (off) return;
@@ -70,8 +59,7 @@
 		editing = false;
 		if (next === value || (accept && !accept(next))) return;
 		value = next;
-		cancelReport();
-		report = setTimeout(flush, 400);
+		onchange?.(next);
 		if (typeof input?.animate === 'function' && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
 			input.animate([{ transform: `translateY(${direction * 45}%)`, opacity: 0.2 }, { transform: 'none', opacity: 1 }], { duration: 170, easing: 'cubic-bezier(0.3, 1.32, 0.5, 1)' });
 		}

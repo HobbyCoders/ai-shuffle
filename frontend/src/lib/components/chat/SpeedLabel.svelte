@@ -40,6 +40,8 @@
 
 	.speed-text {
 		min-width: 0;
+		/* The chip's own line is only as tall as its type, which cut off a descender. */
+		line-height: 1.35;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;

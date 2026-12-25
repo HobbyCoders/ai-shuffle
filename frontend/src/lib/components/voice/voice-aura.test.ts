@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { callAuraMode, createVoiceAura, levelFromBands, type AuraContext, type AuraInput } from './voice-aura';
+import { auraShades, callAuraMode, createVoiceAura, levelFromBands, type AuraContext, type AuraInput, type AuraTheme } from './voice-aura';
 
 const INPUT: AuraInput = { width: 700, height: 110, mode: 'listening', level: 0, pointer: null, origin: null, still: false };
+const THEME: AuraTheme = { primary: [0, 180, 160], foreground: [235, 235, 235], card: [35, 36, 40], muted: [165, 166, 170] };
 const aura = () => createVoiceAura(() => 0.5);
 
 /** Run for `seconds` at 60 frames a second; the last step's answer. */
@@ -28,6 +29,23 @@ function recorder() {
 	} as unknown as AuraContext;
 	return { ctx, dots, lines: () => lines };
 }
+
+describe('voice aura colours', () => {
+	it('are shades of the theme accent, from the surface to the text colour', () => {
+		const shades = auraShades(THEME);
+		expect(shades[shades.length >> 1]).toEqual(THEME.primary);
+		for (const [red, green, blue] of shades) {
+			expect(green).toBeGreaterThanOrEqual(blue);
+			expect(blue).toBeGreaterThan(red);
+		}
+	});
+
+	it('stay neutral on a grey theme and turn to the muted colour with a dead microphone', () => {
+		const grey: AuraTheme = { ...THEME, primary: [160, 160, 160], card: [26, 26, 26] };
+		for (const [red, green, blue] of auraShades(grey)) expect([green, blue]).toEqual([red, red]);
+		for (const shade of auraShades(THEME, 1)) expect(shade).toEqual(THEME.muted);
+	});
+});
 
 describe('voice aura', () => {
 	it('rises with the voice and settles when it stops', () => {
@@ -73,7 +91,7 @@ describe('voice aura', () => {
 		expect(engine.flights).toBeGreaterThan(0);
 		run(engine, 0.3, { mode: 'off' });
 		const { ctx, lines } = recorder();
-		engine.draw(ctx, true);
+		engine.draw(ctx, THEME);
 		expect(lines()).toBeGreaterThan(0);
 		expect(run(engine, 2, { mode: 'off' })).toBe(false);
 	});
@@ -83,10 +101,10 @@ describe('voice aura', () => {
 		run(engine, 1);
 		const above = (dots: { y: number }[]) => dots.filter((dot) => dot.y < 80).length;
 		const before = recorder();
-		engine.draw(before.ctx, true);
+		engine.draw(before.ctx, THEME);
 		run(engine, 1, { pointer: { x: 200, y: 40 } });
 		const after = recorder();
-		engine.draw(after.ctx, true);
+		engine.draw(after.ctx, THEME);
 		expect(above(before.dots)).toBe(0);
 		expect(above(after.dots)).toBeGreaterThan(0);
 	});
