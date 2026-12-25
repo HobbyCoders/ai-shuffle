@@ -178,6 +178,11 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             intervals.append(round((time.perf_counter()-began)*1000, 1))
         elapsed = max(intervals, default=0)
         info = json.loads(response["content"][0]["text"])
+        # Reopening the same dialog can produce identical pixels. The host
+        # then returns the new window metadata without a duplicate PNG.
+        if tool == "key" and len(response["content"]) == 2 and response["content"][-1]["type"] == "text":
+            info["view"] = json.loads(response["content"][-1]["text"])
+            assert info["view"]["unchanged"], info
         if len(response["content"]) > 1 and response["content"][-1]["type"] == "image":
             from PIL import Image
             if len(response["content"]) > 2:
