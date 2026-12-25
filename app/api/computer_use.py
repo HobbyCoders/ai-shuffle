@@ -149,7 +149,7 @@ async def get_status(token: str = Depends(require_auth)) -> StatusResponse:
         display_label=label,
         action=snap["action"], busy=snap["busy"], cursor=snap["cursor"], geometry=snap["geometry"],
         apps=apps, seconds_since=snap["seconds_since"], stop_reason=snap["stop_reason"],
-        escape_available=safety.escape_available(), overlay_available=overlay.status()["available"],
+        escape_available=safety.escape_armed(snap), overlay_available=overlay.status()["available"],
         input_mode=await run_sync(get_computer_use_input_mode),
     )
 

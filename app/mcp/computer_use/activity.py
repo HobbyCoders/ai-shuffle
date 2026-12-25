@@ -49,6 +49,9 @@ def idle(session_id: str | None) -> None:
         state = _sessions.get(session_id or "_global")
         if state:
             state["busy"] = False
+            # Cancellation can invalidate the final guarded status update.
+            if state["mode"] in ("waiting", "borrowing"):
+                state.update(mode="working", waiting_reason=None)
 
 
 def finish(session_id: str | None = None, *, reason: str | None = None) -> None:
@@ -61,9 +64,15 @@ def finish(session_id: str | None = None, *, reason: str | None = None) -> None:
     safety.stop_idle_watch(session_id)
 
 
-def active_sessions() -> list[str]:
+def uses_real_input(state: dict) -> bool:
+    # Only background Windows sessions lend the desktop intermittently.
+    # Live and promoted tasks can own it before their first action (mode None).
+    return state.get("mode") in (None, "foreground", "borrowing")
+
+
+def active_sessions(*, escape_only: bool = False) -> list[str]:
     with _LOCK:
-        return list(_sessions)
+        return [sid for sid, state in _sessions.items() if not escape_only or uses_real_input(state)]
 
 
 def snapshot() -> dict:

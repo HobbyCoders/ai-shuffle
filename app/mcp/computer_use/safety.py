@@ -289,6 +289,15 @@ def escape_available() -> bool:
     return _listener is not None and _listener.is_alive()
 
 
+def escape_armed(snap: dict) -> bool:
+    """Whether physical Esc can stop this activity now, not just listener health."""
+    from app.mcp.computer_use import activity
+
+    if not snap["active"] or not activity.uses_real_input(snap):
+        return False
+    return hooks_ready() if snap.get("mode") == "borrowing" else escape_available()
+
+
 class SafeInput:
     """Track only agent-held inputs; release them even between tool calls."""
 

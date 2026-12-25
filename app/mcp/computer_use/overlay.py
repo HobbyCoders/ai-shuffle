@@ -186,7 +186,7 @@ class _OverlayManager:
         left, top, width, _, dpi = _primary_work_area()
         scale = min(dpi, width / 480, 1 if self._call else dpi)
         label = chat_label(snap.get("mode"), snap.get("app") or name)
-        stop = "Esc to stop" if safety.escape_available() else "Stop in AI Shuffle"
+        stop = "Esc to stop" if safety.escape_armed(snap) else "Stop in AI Shuffle"
         frame = round(480 * scale), round(46 * scale), scale, label, stop, ""
         key = left, top, width, frame
         if key != self._pill._painted:

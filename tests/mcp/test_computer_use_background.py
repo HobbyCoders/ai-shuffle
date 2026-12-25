@@ -105,6 +105,53 @@ async def test_late_change_never_replays(desktop, monkeypatch, change):
     d.mouse.press.assert_not_called()
 
 
+@pytest.mark.parametrize("mode", ["working", "waiting", "paused", "borrowing", "foreground"])
+async def test_escape_follows_real_input_only(desktop, monkeypatch, mode):
+    from app.api import computer_use as api
+    from app.mcp.computer_use import abort, access, activity
+
+    monkeypatch.setattr(api, "computer_use_available", lambda: (True, "ok"))
+    monkeypatch.setattr(api, "get_computer_use_input_mode", lambda: "shared_desktop")
+    activity.record(None, session_id="test", mode=mode)
+    armed = mode in ("foreground", "borrowing")
+    event = SimpleNamespace(time=1, flags=16, vkCode=27)
+    assert safety._win32_event_filter(0x100, event)  # injected, never a stop
+    assert not abort.is_stopped("test")
+    assert (await api.get_status()).escape_available is armed
+    with monkeypatch.context() as hooks:
+        hooks.setattr(safety, "escape_available", lambda: False)
+        assert not (await api.get_status()).escape_available
+    event.flags = 0
+    assert safety._win32_event_filter(0x100, event)  # the app receives it too
+    assert abort.is_stopped("test") is armed
+    assert access.is_granted("test") is not armed
+    if not armed:
+        assert activity.snapshot()["mode"] == mode
+        assert abort.stop_active("user") == 1
+        assert abort.is_stopped("test")
+
+
+def test_cancelled_borrow_does_not_leave_escape_armed(desktop):
+    from app.mcp.computer_use import abort, activity
+
+    activity.record(1, session_id="test", mode="borrowing")
+    activity.idle("test")  # cleanup after cancellation can no longer record an action
+    assert not safety.escape_armed(activity.snapshot())
+    assert safety._win32_event_filter(0x100, SimpleNamespace(time=1, flags=0, vkCode=27))
+    assert not abort.is_stopped("test")
+
+
+def test_escape_stops_only_the_borrower(desktop, monkeypatch):
+    from app.mcp.computer_use import abort, activity
+
+    monkeypatch.setattr(activity, "_sessions", {})
+    activity.record(1, session_id="test", mode="borrowing")
+    activity.record(1, session_id="other", mode="working")
+    assert safety._win32_event_filter(0x100, SimpleNamespace(time=1, flags=0, vkCode=27))
+    assert abort.stop_reason("test") == "escape"
+    assert activity.active_sessions() == ["other"]
+
+
 @pytest.mark.parametrize("stop", ["user", "escape", "physical", "idle", "busy", "missing"])
 @pytest.mark.parametrize("during", ["wait", "borrow"])
 def test_loan(monkeypatch, desktop, stop, during):
@@ -128,8 +175,10 @@ def test_loan(monkeypatch, desktop, stop, during):
     if during == "wait" and stop in ("user", "escape", "busy", "missing"):
         original = inputs.sleep
         monkeypatch.setattr(inputs, "sleep", lambda seconds: (disturb(), original(seconds)))
-        with pytest.raises(abort.Aborted if stop in ("user", "escape") else ActionError):
+        with pytest.raises(abort.Aborted if stop == "user" else ActionError) as exc:
             loan.begin()
+        if stop == "escape":
+            assert exc.value.code == "USER_BUSY" and not abort.is_stopped("test")
         assert not inputs.sent
         return
     loan.begin()
@@ -139,6 +188,11 @@ def test_loan(monkeypatch, desktop, stop, during):
     inputs.press(d.keyboard, "a")
     d.mouse.position = (30, 30)
     disturb()
+    if stop == "escape":
+        with pytest.raises(abort.Aborted):
+            inputs.press(d.keyboard, "b")
+        d.keyboard.press.assert_called_once_with("a")
+        d.keyboard.release.assert_called_once_with("a")
     if stop in ("user", "escape", "physical", "missing"):
         with pytest.raises(abort.Aborted if stop in ("user", "escape") else ActionError):
             loan.finish()
@@ -712,6 +766,9 @@ def test_guidance(monkeypatch, desktop):
     assert len(guidance.split("\n- ")) == len(set(guidance.split("\n- ")))
     assert len(guidance) <= 1990
     assert "USER_BUSY" in guidance and "Not confirmed" in guidance
+    assert "Esc" in guidance and "borrow" in guidance
+    assert "borrow" in sdk.capabilities(escape_available=True)["stop"]
+    assert "Esc" not in sdk.capabilities(escape_available=False)["stop"]
     assert "`click_element` for dialogs" in guidance and "`set_value` fills fields" in guidance
 
 async def test_system_keys_and_old_grants_still_apply(desktop):

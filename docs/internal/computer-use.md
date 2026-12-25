@@ -5,16 +5,21 @@ at the top of the primary display shows the app, when the agent is waiting for
 the mouse and when it is using it. The Agent pointer sits just above the
 target window. Cover the window and you cover the pointer too.
 
-Press **Esc on the host** to stop desktop tools for the current turn, even when
-AI Shuffle is not focused. The agent's own Escape key still closes menus and
-dialogs. **Stop computer use** in the app has the same effect on desktop control.
+**Stop computer use** works throughout the turn. When the keyboard hook is
+running, physical **Esc on the host** stops foreground control at any time,
+including live tasks, promoted chats and control on macOS or Linux. During
+ordinary Windows background work, Esc stops only the chat currently borrowing
+the real mouse or keyboard, including held gestures. Between borrows, while
+waiting for idle or paused by Take over, Esc belongs to your app. It neither
+ends the pause nor stops the chat. The hook never swallows the key. The
+agent's own Escape still closes menus and dialogs without stopping control.
 The chat's existing Stop button also stops the agent. Starting another turn
 re-arms that chat. Stop releases agent-held mouse buttons and modifier keys.
 
 ### What stops control, and what does not
 
 Only these latch a stop for the rest of the turn, and each records its reason
-(`abort.stop_reason`): physical Esc on the host (`escape`), **Stop computer
+(`abort.stop_reason`): physical Esc during real input control (`escape`), **Stop computer
 use** in the app (`user`), the chat's Stop or another turn interrupt
 (`stopped`, or `interrupt:<source>` when the caller passes the turn's interrupt
 source), turning the setting off (`disabled`), and the turn ending
@@ -61,8 +66,8 @@ chat receives a busy error and can continue other work. There is no queue that
 silently takes over the desktop after the user presses Esc. Concurrent tool
 calls are also rejected; use `computer_batch` for an ordered sequence.
 
-Ownership ends on `release_control`, turn completion/failure, chat Stop, physical
-Esc, or disabling computer use. Release invalidates screenshot mappings; a new
+Ownership ends on `release_control`, turn completion/failure, chat Stop,
+an armed physical Esc, or disabling computer use. Release invalidates screenshot mappings; a new
 owner/turn must capture a fresh image before clicking. Use one native backend
 process per desktop: these ownership and status controls are process-local.
 
@@ -308,8 +313,9 @@ A `wait` ends the borrow. A full-screen app, presentation or full-screen game
 reported by Windows prevents borrowing. Keep menu picks and gestures together
 in one batch. Right-click followed by key navigation shares a 500 ms budget.
 If no popup or focused web menu appears, no navigation key is sent. A slow
-menu may still open. Observe again before deciding what to do. Physical Esc
-and Stop work in every mode.
+menu may still open and stay open. Observe again before deciding what to do.
+The pill and status field `escape_available` report when Esc can stop the
+current task. Use Stop in any mode.
 
 A successful send alone doesn't prove an effect. The tool checks the relevant
 control property or waits for a change in the target window. A lasting focus
@@ -492,7 +498,9 @@ Hardware smoke checks for a native Windows installation:
    displays, capture, and click a known target; pill and pointer must match.
 2. Inspect screenshots and zoom crops. Verify the overlay is excluded on a
    supported Windows build, and screen edges remain correctly mapped.
-3. Start a long type, hold, drag, or batch. Press physical Esc from another app.
+3. Press Esc in your app between Windows borrows and while waiting for idle.
+   Confirm it reaches your app without stopping the chat. During a long type,
+   hold or drag, press physical Esc while the agent is using real input.
    Confirm no remaining input, no held buttons/modifiers, and a stopped status.
 4. Have the agent send Escape to a menu. Confirm it closes without stopping.
 5. Start desktop tools in another chat while one owns control. Confirm a busy

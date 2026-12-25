@@ -1647,6 +1647,8 @@ Lets agents see and control this computer's screen. Available only where AI Shuf
 
 On Windows, `mode` shows whether the agent is `working`, `waiting` for an idle moment, `borrowing` real input or using `foreground` control. `app` names the target. `route` identifies the last input method (`uia`, `message` or `borrowed`). `waiting_reason` is `user_active` while the agent waits. These fields can be `null`.
 
+`escape_available` means pressing Esc on the host can stop this task at the time of the snapshot. It requires a working keyboard hook. Foreground tasks keep Esc throughout control. In Windows background mode it applies only during a real mouse or keyboard borrow, never between borrows, while waiting or while paused. The Stop controls work regardless of this field.
+
 ### GET /api/v1/computer-use/enabled
 
 Returns `{"enabled": false}`, the global switch.
