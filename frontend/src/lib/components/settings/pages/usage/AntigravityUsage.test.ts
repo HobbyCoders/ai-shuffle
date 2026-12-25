@@ -42,7 +42,7 @@ it('says why when Refresh cannot read usage, then clears it on a successful Refr
 	await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
 	await flush();
 	expect(mocks.getUsageLimits).toHaveBeenCalledWith(true);
-	expect(screen.getByRole('alert').textContent).toBe('Refresh failed: Failed to fetch');
+	expect(screen.getByRole('alert').textContent).toBe('Refresh failed: Could not reach this worker.');
 	expect((screen.getByRole('button', { name: 'Refresh' }) as HTMLButtonElement).disabled).toBe(false);
 
 	mocks.getUsageLimits.mockResolvedValueOnce(READING);

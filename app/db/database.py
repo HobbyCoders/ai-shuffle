@@ -4248,6 +4248,7 @@ from app.db.sessions import (  # noqa: F401
     set_message_jsonl_uuid,
     search_sessions,
     search_sessions_paginated,
+    SearchStop,
     add_sync_log,
     get_sync_logs,
     get_latest_sync_id,
