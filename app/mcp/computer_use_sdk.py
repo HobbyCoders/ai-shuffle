@@ -1268,8 +1268,21 @@ def create_computer_use_server(
                 if windows.class_name(hit) != "#32768" or windows.owner_pid(hit) != pid:
                     raise bg.changed()
 
+            dialog_key = action == "key" and cls == "#32770" and win and win.modal
+            if dialog_key:
+                # The foreground HWND alone doesn't prove this thread has
+                # handed keyboard focus to the dialog. Keep the original
+                # single-key budget, including the delivery check below.
+                loan.deadline = loan.started + .1
+                while not bg.dialog_focused(target, pid):
+                    validate()
+                    loan.check_deadline()
+                    inputs.sleep(.005)
+
             def real_target():
                 validate()
+                if dialog_key and not bg.dialog_focused(target, pid):
+                    raise bg.changed()
                 if keyboard_action and loan.popups is not None:
                     if not loan.menu_open():
                         raise bg.changed()

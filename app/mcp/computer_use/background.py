@@ -168,6 +168,14 @@ def focused_child(hwnd):
         return info.focus
 
 
+def dialog_focused(hwnd, pid):
+    # SetForegroundWindow can succeed before a modal loop receives focus.
+    # The GUI thread may still report a control in the disabled owner.
+    child = focused_child(hwnd)
+    return bool(child and windows.owner_pid(child) == pid
+                and (child == hwnd or windows._api()[2].GetAncestor(child, 2) == hwnd))
+
+
 class EditDelivery:
     """For a real click followed by keys: only inspect the exact clicked edit."""
     def __init__(self, hwnd, runtime, child, backend):

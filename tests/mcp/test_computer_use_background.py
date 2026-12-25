@@ -263,7 +263,8 @@ async def test_delivered_click_before_takeover_keeps_completion(desktop, monkeyp
     assert not d.keyboard.press.called and d.windows[1].foreground and d.mouse.position != (20,20)
 
 
-async def test_owned_dialog_view_and_keys(desktop):
+@pytest.mark.parametrize("focus", ["late", "wrong"])
+async def test_owned_dialog_view_and_keys(desktop, monkeypatch, focus):
     from dataclasses import replace
     d = desktop
     await call(d, "focus_window", window_id=101, view=False)
@@ -276,9 +277,16 @@ async def test_owned_dialog_view_and_keys(desktop):
     d.uia.window_hit = 404
     d.windows[1].foreground = False
     d.windows[0].foreground = True
+    monkeypatch.setattr(bg.windows, "class_name", lambda hwnd: "#32770" if hwnd == 404 else "Frame")
+    monkeypatch.setattr(bg.windows, "_api", lambda: (None, None, SimpleNamespace(GetAncestor=lambda hwnd, _: hwnd)))
+    samples = iter([None, 202])  # first no keyboard focus, then a foreign control
+    monkeypatch.setattr(bg, "focused_child", lambda hwnd: next(samples, 404 if focus == "late" else 202))
     result = await call(d, "key", text="Return", view=False)
-    assert result["success"] and not result["confirmed"], result
-    d.keyboard.press.assert_called_once()
+    if focus == "wrong":
+        assert result["code"] == "TARGET_CHANGED" and not d.keyboard.press.called
+    else:
+        assert result["success"] and not result["confirmed"], result
+        d.keyboard.press.assert_called_once()
 
 
 async def test_owned_palette_preserves_main_and_its_own_keyboard_target(desktop):
