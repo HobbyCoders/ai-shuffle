@@ -196,7 +196,7 @@ def _open_service_card():
 
 def _service_answer_on_its_way():
     task = asyncio.get_running_loop().create_task(asyncio.sleep(WINDOW))
-    vault_access.broker._service_answers.add(task)
+    vault_access.broker._notifications.add(task)
 
 
 @pytest.mark.parametrize("source", [
