@@ -202,7 +202,7 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
                 print("BACKGROUND observed", kind, tool, win32gui.GetWindowText(win.id),
                       "visible ms", round(1000*(visible[-1]-visible[0])) if visible else 0,
                       [s for s in state.get("elements", []) if "CheckBox" in s or " Edit " in s][:5])
-        assert not response.get("isError"), info
+        assert not response.get("isError"), response["content"][-1]["text"]
         if tool == "computer_batch":
             info["steps"] = [json.loads(i["text"]) for i in response["content"] if i["type"] == "text"]
         return info

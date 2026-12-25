@@ -61,13 +61,28 @@ class BackgroundWindow {
             pad.MouseLeftButtonDown += (s,e) => down=e.GetPosition(pad).X;
             pad.MouseLeftButtonUp += (s,e) => { if (down>=0 && e.GetPosition(pad).X-down>25) outcome=":dragged"; };
             var window = new W.Window { Top=100, Left=100, Width=450, Height=360, Content=layout };
+            // Distinguish an undelivered click from a missed shortcut or
+            // typed input when a cold dispatcher misses the timing budget.
+            var elapsed = new System.Diagnostics.Stopwatch();
+            string trace="";
+            Action<string> mark = stage => {
+                if (elapsed.IsRunning && trace.Length<160) trace += " " + stage + elapsed.ElapsedMilliseconds;
+            };
+            window.PreviewMouseDown += (s,e) => {
+                if (!elapsed.IsRunning) elapsed.Start();
+                mark("down");
+            };
+            edit.GotKeyboardFocus += (s,e) => mark("focus");
+            edit.PreviewTextInput += (s,e) => mark("text");
+            window.Deactivated += (s,e) => mark("inactive");
             window.PreviewKeyDown += (s,e) => {
+                mark(edit.IsKeyboardFocused ? "edit-key" : "other-key");
                 if (e.Key==W.Input.Key.F8) {
                     W.MessageBox.Show(window,"Answer","Question"); outcome=":answered";
                 }
             };
             var timer = new System.Windows.Threading.DispatcherTimer { Interval=TimeSpan.FromMilliseconds(20) };
-            timer.Tick += delegate { window.Title=Report(check.IsChecked==true, edit.Text, scroll.VerticalOffset); };
+            timer.Tick += delegate { window.Title=Report(check.IsChecked==true, edit.Text, scroll.VerticalOffset)+trace; };
             timer.Start(); new W.Application().Run(window); return;
         }
         var form = new F.Form { Width=450, Height=360, Location=new Point(100,100),

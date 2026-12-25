@@ -322,13 +322,7 @@ class Borrow:
                 # A click followed by typing/menu navigation can still be
                 # draining a key chord when activation changes. Give that
                 # sequence two dispatch slices before returning focus.
-                delay = .032 if self.sequence else .016
-                if (self.sequence and not self.deadline and self.target
-                        and windows.class_name(self.target[0]).startswith("HwndWrapper")):
-                    # A cold WPF dispatcher missed typed text in both 16 and
-                    # 32 ms handoffs. Bound the extra delivery time to 32 ms.
-                    delay = .064
-                inputs.sleep(delay)
+                inputs.sleep(.032 if self.sequence else .016)
                 if inputs.mouse.position != self.pointer:
                     inputs.move(self.pointer)
             finally:
