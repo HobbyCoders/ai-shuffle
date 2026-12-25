@@ -78,7 +78,7 @@ async def test_rendered_reaction(desktop, monkeypatch, effect):
         reacted = effect not in ("blink", "none")
         assert info["changed"] is info["settled"] is reacted, info
         if effect == "late":
-            assert time.monotonic() - acted[0] >= .39
+            assert time.monotonic() - acted[0] >= .6
 
 
 async def test_guidance_and_search(desktop):
@@ -229,56 +229,67 @@ async def test_tree_without_shot_and_forged_lines(desktop):
         assert payload(await t["click_element"]({"element_id": element}))["success"]
 
 
-@pytest.mark.parametrize("repaint, expected_time, state", [
-    (0, .1, (True, True)), (.3, .4, (True, True)), (2, .6, (False, False)),
+@pytest.mark.parametrize("repaint, state", [
+    (0, (True, True)), (.3, (True, True)), (2, (False, False)),
 ])
-def test_settle_delayed_repaint(repaint, expected_time, state):
+def test_settle_delayed_repaint(repaint, state):
     clock = [0.0]
     def sleep(seconds):
         clock[0] += seconds
     def sample():
         return bytes([int(clock[0] * 100) % 256] * 8 + [int(clock[0] >= repaint)] * 4992)
     assert scaling.settle(sample, sleep, bytes(5000), 50, lambda: clock[0]) == state
-    assert expected_time - .01 <= clock[0] < expected_time + .06
+    assert clock[0] == pytest.approx(.6)
 
 
-@pytest.mark.parametrize("effect, dialog", [("highlight", True), ("clock", True),
-                                           ("highlight", False), ("hello", False)])
-def test_small_reaction_waits_for_dialog(effect, dialog):
+@pytest.mark.parametrize("effect, size, paint_at", [
+    ("highlight", (1920, 1080), .3), ("clock", (1920, 1080), .3),
+    ("highlight", (1920, 1080), None), ("hello", (1920, 1080), None),
+    ("menu", (1920, 1080), .3), ("menu", (1100, 650), .3),
+    ("highlight", (400, 300), .3), ("geometry", (1100, 650), .3),
+    ("menu", (1100, 650), .55),
+])
+def test_settle_waits_for_later_paint(effect, size, paint_at):
     from PIL import Image, ImageDraw
 
-    image = Image.new("RGB", (1920, 1080), "white")
-    reference = image.tobytes("raw", "BGRX")
+    image = Image.new("RGB", size, "white")
     draw = ImageDraw.Draw(image)
+    if effect == "menu":
+        draw.rectangle((0, 0, 279, 329), fill="gray")
+    reference = image.tobytes("raw", "BGRX")
+    if effect == "menu":
+        image.paste("white", (0, 0, *size))
     if effect == "highlight":
         draw.rectangle((100, 100, 189, 129), fill="blue")
     elif effect == "clock":
         draw.text((1830, 1040), "2:01", fill="black")
-    else:
+    elif effect == "hello":
         draw.text((100, 100), "hello", fill="black")
-    small = image.tobytes("raw", "BGRX")
-    draw.rectangle((600, 375, 1320, 705), fill="gray")
-    large = image.tobytes("raw", "BGRX")
+    first = image.tobytes("raw", "BGRX")
+    w, h = size
+    draw.rectangle((w // 4, h // 4, 3 * w // 4, 3 * h // 4), fill="gray")
+    painted = image.tobytes("raw", "BGRX")
     elapsed = 0
     last = None
 
     def sample():
         nonlocal last
-        last = large if dialog and elapsed >= .3 else small
+        last = painted if paint_at is not None and elapsed >= paint_at else first
         return last
 
     def sleep(duration):
         nonlocal elapsed
-        elapsed += duration
+        elapsed = round(elapsed + duration, 3)
 
-    assert scaling.settle(sample, sleep, reference, image.width, lambda: elapsed) == (True, True)
-    assert last is (large if dialog else small)
-    assert elapsed == pytest.approx(.4 if dialog else .6)
+    assert scaling.settle(sample, sleep, reference, w, lambda: elapsed,
+                          geometry_changed=effect == "geometry") == (True, True)
+    assert last is (painted if paint_at is not None else first)
+    assert elapsed == pytest.approx(.65 if paint_at == .55 else .6)
 
 
 @pytest.mark.parametrize("dpi_scale, caret", [
     (1, (1, 20)), (2, (2, 40)), (1.5, (3, 31)), (1, (8, 16)), (1, (12, 2)),
-    (1, None), (2, None),
+    (1.25, (4, 40)), (1.75, (18, 35)), (1, None), (2, None),
 ])
 def test_settle_caret_or_character(dpi_scale, caret):
     from PIL import Image, ImageDraw

@@ -95,13 +95,13 @@ native pixels about every 50 ms, ignoring a single solid caret (bar, block or
 underline). On Windows the size allowance scales with the display's DPI.
 Without a reference, `changed` is omitted.
 
-A small change, such as typing “hello” or highlighting a button, leaves the
-full 600 ms for a dialog or suggestion list to appear. If only small changes
-appear, the result is `changed=true`, `settled=true`. If nothing reacts, both
-are false: observe again, don't click twice. A geometry change or a repaint
-that changes more than 1% of a 96-by-54 thumbnail's byte samples lets the
-host return after 100 ms of quiet. At one second it stops sampling even if the
-screen is still changing (`settled=false`). Stop interrupts either wait. If the
+The host waits at least 600 ms, even if a menu closes right away. A dialog
+may still be opening. If only small changes appear, such as typing “hello”,
+the result is `changed=true`, `settled=true`. If nothing reacts, both are
+false: observe again, don't click twice. After a geometry change or a repaint
+that changes more than 1% of a 96-by-54 thumbnail's byte samples, the host
+also needs 100 ms of quiet. At one second it stops sampling even if the
+screen is still changing (`settled=false`). Stop interrupts the wait. If the
 image matches the last one exactly, the result says `unchanged` instead of
 sending those pixels again. An automatic view keeps the same `screenshot_id`
 only while the display, crop, window and bounds still match. An explicit
