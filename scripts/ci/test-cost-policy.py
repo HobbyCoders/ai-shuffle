@@ -245,6 +245,10 @@ class CostPolicyTests(unittest.TestCase):
         self.assertEqual(len(runs), 1)
         self.assertIn('--phone "$PHONE_PLAN"', runs[0])
         self.assertFalse(any("SHUFFLE_SKIP_MOBILE_UI" in (step.get("env") or {}) for step in phone["steps"]))
+        # generation-wake runs the real Node worker, which starts from tools/dist.
+        for job in (journeys, phone):
+            builds = [step["if"] for step in job["steps"] if "npm run build --prefix tools" in step.get("run", "")]
+            self.assertEqual(builds, ["contains(steps.plan.outputs.files, 'generation-wake')"])
         self.assertLessEqual({"journey-plan", "journeys", "phone-journeys"}, set(gate["needs"]))
         check = gate["steps"][0]["run"]
         expected = json.loads(check.split("const expected = ", 1)[1].split(";", 1)[0])
