@@ -532,10 +532,8 @@
 		const next = blocks.map((block) => {
 			const from = start;
 			start = block.end;
-			// Only a block with a picture or player, or one that had it hidden, can change with `hide`.
-			const hideStands = block.hide.join('\n') === hide.join('\n') ||
-				(!block.hide.length && !/<img|generated-media-container/.test(block.html));
-			if (hideStands && block.highlightGen === highlightGenerationFor(block.html) && idsRegistered(block.html)) return block;
+			// What the sanitiser left does not say whether a block had hidden media: render each again.
+			if (block.hide.join('\n') === hide.join('\n') && block.highlightGen === highlightGenerationFor(block.html) && idsRegistered(block.html)) return block;
 			const again = renderSettled(text, from, block.end, hide);
 			if (again.html === block.html) return Object.assign(block, again);
 			changed = true;

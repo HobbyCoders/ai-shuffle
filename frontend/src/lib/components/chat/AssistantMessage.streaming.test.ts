@@ -210,21 +210,13 @@ describe('a streamed reply', () => {
 		expect(markup(show({ content, streaming: false }))).toBe(html);
 	}, 30_000);
 
-	// A hidden picture renders as nothing, so what follows it can end up first in
-	// its piece, and the sanitiser drops a <title> that comes first (#1627).
-	it.each([
-		['a title', '<title style="display:block">Visible caption</title>\n\nEnd.'],
-		['a template', '<template>x</template>\n\nEnd.'],
-		['a comment and a title', '<!-- c -->\n\n<title>Caption</title>\n\nEnd.'],
-		...documents
-	])('ends as the reply opened later when the gallery takes the pictures before %s', async (_name, rest) => {
-		const pictures = ['/api/generated-images/a1.png', '/api/generated-images/b1.png'];
+	const pictures = ['/api/generated-images/a1.png', '/api/generated-images/b1.png'];
+	/** Streamed, with the gallery taking the pictures at the end of the reply and some time after it. */
+	async function endsAsOpenedWithGallery(content: string) {
 		const gallerySources = new Set(pictures);
-		const content = `# Heading\n\n${pictures.map((src) => `![p](${src})\n\n`).join('')}${rest}`;
 		const expected = opened(content, gallerySources);
 		for (const size of [9, 1000]) {
 			finishedMessageCache.clear();
-			// The gallery comes with the end of the reply, or some time after it.
 			for (const late of [false, true]) {
 				const view = show({ content: content.slice(0, size), streaming: true });
 				for (let n = size; n < content.length; n += size) await view.rerender({ content: content.slice(0, n + size), streaming: true });
@@ -237,6 +229,29 @@ describe('a streamed reply', () => {
 			expect(markup(again), 'opened again').toBe(expected);
 			again.unmount();
 		}
+	}
+
+	// A hidden picture renders as nothing, so what follows it can end up first in
+	// its piece, and the sanitiser drops a <title> that comes first (#1627).
+	it.each([
+		['a title', '<title style="display:block">Visible caption</title>\n\nEnd.'],
+		['a template', '<template>x</template>\n\nEnd.'],
+		['a comment and a title', '<!-- c -->\n\n<title>Caption</title>\n\nEnd.'],
+		...documents
+	])('ends as the reply opened later when the gallery takes the pictures before %s', async (_name, rest) => {
+		await endsAsOpenedWithGallery(`# Heading\n\n${pictures.map((src) => `![p](${src})\n\n`).join('')}${rest}`);
+	}, 60_000);
+
+	// The sanitiser can drop the picture and leave its controls and caption, so
+	// the markup on screen does not say that a hidden picture was in it.
+	it.each([
+		['a button', `View <button>![Pic](${pictures[0]}) Caption</button>`],
+		['a link', `See <a href="/docs">![Pic](${pictures[0]}) Caption</a> here.`],
+		['a summary', `<details><summary>\n\n![Pic](${pictures[0]}) Caption\n\n</summary>\n\nBody\n\n</details>`],
+		['a table cell', `<table><tr><td>\n\n![Pic](${pictures[0]}) Caption\n\n</td></tr></table>`],
+		['a cell of a markdown table', `| A | B |\n| - | - |\n| <button>![Pic](${pictures[0]}) Caption</button> | ![Pic](${pictures[1]}) |`]
+	])('ends as the reply opened later when the gallery takes a picture inside %s', async (_name, raw) => {
+		for (const content of [raw, `One.\n\n- two\n\n${raw}\n\nEnd.`]) await endsAsOpenedWithGallery(content);
 	}, 60_000);
 
 	it.each([9, 60, 1000])('replaces only the block whose picture the gallery takes when the reply ends (chunks of %s)', async (size) => {
