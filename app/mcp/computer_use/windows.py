@@ -835,22 +835,19 @@ def foreground(hwnd, *, return_by=None, expected=None, can_retry=None):
     direct = _api()[2].SetForegroundWindow(hwnd)
     if not direct and return_by - time.perf_counter() > .025:
         _set_foreground(hwnd, expected=previous)
-    pending = False
     # Windows can accept activation while GetForegroundWindow still returns
     # NULL. Check until delivery, without reactivating over a user's choice.
     while (current := foreground_window()) != hwnd:
         remaining = return_by - time.perf_counter()
         if remaining <= 0:
             return False
-        if not current:
-            pending = True
-        elif direct and pending and can_retry and can_retry(current) and foreground_window() == current:
-            # A closing dialog can reactivate its owner *after* Windows
-            # accepted our return (NULL -> owner). One direct retry only.
+        if current and direct and can_retry and can_retry(current) and foreground_window() == current:
+            # A closing dialog can reactivate its owner before our first
+            # check or later. Retry once on that target, never on NULL.
             direct = False
             previous = current
             _api()[2].SetForegroundWindow(hwnd)
-        elif current != previous:
+        elif current and current != previous:
             return False
         time.sleep(min(.003, remaining))
     return True

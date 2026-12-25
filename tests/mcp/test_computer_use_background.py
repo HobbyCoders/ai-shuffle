@@ -304,7 +304,7 @@ def test_return_probes_only_after_refusal(monkeypatch, direct, busy):
 
 @pytest.mark.parametrize("destination,sequence,takeover", [
     (202, False, False), (202, True, False), (303, False, False),
-    (None, False, False), (101, False, False), (101, False, True),
+    (None, False, False), (101, False, False), (101, False, True), (101, True, False),
 ])
 def test_retry_only_after_owner_reactivation(monkeypatch, destination, sequence, takeover):
     from unittest.mock import Mock
@@ -313,7 +313,8 @@ def test_retry_only_after_owner_reactivation(monkeypatch, destination, sequence,
     elapsed = [.04 if not sequence else .39]
     limit = .5 if sequence else .15
     def request(hwnd):
-        current[0] = None if api.SetForegroundWindow.call_count == 1 else hwnd
+        immediate = sequence and destination == 101
+        current[0] = (101 if immediate else None) if api.SetForegroundWindow.call_count == 1 else hwnd
         return True
     def sleep(seconds):
         elapsed[0] += seconds
