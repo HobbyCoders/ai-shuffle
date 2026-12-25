@@ -1030,7 +1030,7 @@ function refreshStaleCapabilities(providers: RegistryProviderPayload[]) {
 			const batch = pending.slice(offset, offset + 4);
 			const controller = new AbortController();
 			const timeout = setTimeout(() => controller.abort(), 45_000);
-			let result: { refreshed: string[]; failed: string[]; revisions?: Record<string, string | null>; usable?: string[] } | null = null;
+			let result: { refreshed: string[]; failed: string[]; revisions?: Record<string, string | null>; usable?: string[] | null } | null = null;
 			try {
 				result = await api.post('/model-providers/refresh-capabilities', {
 					provider_ids: batch.map(([id]) => id)

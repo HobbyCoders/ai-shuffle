@@ -1463,16 +1463,13 @@ async def refresh_capabilities(body: RefreshCapabilitiesRequest, token: str = De
         (refreshed if success else failed).append(provider_id)
     # Lets a client whose catalog already says the same skip reading it again. A
     # refresh can find a key refused or accepted, which changes no revision.
-    from app.core.credential_gate import usable_provider_rows
+    # Exactly what /models tells this caller about these providers, no more.
+    from app.core.model_registry import listed_provider_rows
 
-    ready = {row.get("id") for row in await run_sync(usable_provider_rows)}
-    revisions = {}
-    for provider_id in ids:
-        row = await run_sync(db.get_model_provider, provider_id)
-        if row and row.get("enabled"):
-            revisions[provider_id] = row.get("revision")
-    return {"refreshed": refreshed, "failed": failed, "revisions": revisions,
-            "usable": [provider_id for provider_id in ids if provider_id in ready]}
+    rows, usable_ids = await run_sync(listed_provider_rows)
+    listed = {row.get("id"): row.get("revision") for row in rows if row.get("id") in ids}
+    return {"refreshed": refreshed, "failed": failed, "revisions": listed,
+            "usable": None if usable_ids is None else [i for i in listed if i in usable_ids]}
 
 
 async def _fetch_gemini_models(provider_id: str, row: dict, client) -> List[Dict[str, Any]]:

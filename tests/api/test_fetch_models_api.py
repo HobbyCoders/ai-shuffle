@@ -45,6 +45,51 @@ def test_refresh_reports_a_refused_key_that_changes_no_revision(authenticated_cl
         assert body["usable"] == usable
 
 
+def _refresh_against_catalog(client, ids, **kwargs):
+    """What ``/models`` lists for this caller, and what a refresh of ``ids`` answers."""
+    mp_api._capability_results.clear()
+    mp_api._capability_locks.clear()
+    listed = {row["id"]: row for row in client.get("/api/v1/models", **kwargs).json()["providers"]}
+    response = client.post(ROOT + "/refresh-capabilities", json={"provider_ids": ids}, **kwargs)
+    assert response.status_code == 200, response.text
+    return listed, response.json()
+
+
+def test_refresh_tells_a_non_owner_only_about_providers_the_catalog_lists(client, mock_db, monkeypatch):
+    """A newer worker can sync a provider type this one does not support; ``/models`` hides it."""
+    from app.api.auth import hash_api_key
+
+    unlock_encryption(mock_db)
+    db.create_api_user("reader", "Reader", hash_api_key("aih_reader_key"))
+    _make_provider(auth_token=encryption.encrypt_value(RAW_TOKEN))
+    db.create_model_provider(provider_id="from-newer-worker", name="Future", provider_type="future-ai",
+                             base_url="https://future.example", enabled=True,
+                             auth_token=encryption.encrypt_value(RAW_TOKEN))
+    for provider_id in (PROVIDER_ID, "from-newer-worker"):
+        db.update_model_provider(provider_id, models_json=[{"id": "m", "label": "M"}])
+    # It has a working key, so only the shared selection keeps it out.
+    assert "from-newer-worker" in {row["id"] for row in db.list_usable_model_providers()}
+    _install_mock_transport(monkeypatch, lambda request: httpx.Response(200, json={"data": []}))
+    listed, body = _refresh_against_catalog(
+        client, [PROVIDER_ID, "from-newer-worker"], headers={"Authorization": "Bearer aih_reader_key"})
+    assert set(listed) == {PROVIDER_ID}
+    assert body["revisions"] == {PROVIDER_ID: listed[PROVIDER_ID]["capability_generation"]}
+    assert body["usable"] == [PROVIDER_ID]
+
+
+def test_refresh_answers_for_the_saved_claude_api_key(authenticated_client, mock_db, monkeypatch):
+    """That provider has no stored row, but the catalog lists it."""
+    from app.core import claude_auth_mode
+    from app.core.claude_api_provider import CLAUDE_API_PROVIDER_ID
+
+    monkeypatch.setattr(claude_auth_mode, "stored_api_key", lambda: "sk-ant-test-key")
+    listed, body = _refresh_against_catalog(authenticated_client, [CLAUDE_API_PROVIDER_ID])
+    row = listed[CLAUDE_API_PROVIDER_ID]
+    assert row["capability_generation"] and row["usable"] is True
+    assert body["revisions"] == {CLAUDE_API_PROVIDER_ID: row["capability_generation"]}
+    assert body["usable"] == [CLAUDE_API_PROVIDER_ID]
+
+
 def test_codex_refresh_repairs_v1_null_despite_missing_curated_model(
     authenticated_client, mock_db, monkeypatch,
 ):

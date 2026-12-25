@@ -68,6 +68,15 @@ describe('capability migration hydration', () => {
   await hydrateModelRegistry();
   expect(mocks.post).toHaveBeenCalledOnce();
  });
+ it('reads the catalog once at launch with a saved Claude API key, whose capabilities cannot be refreshed', async () => {
+  const catalog = payload('claude-api', [{ id: 'claude-live-1', effort_metadata_version: 0 }]);
+  mocks.get.mockClear().mockResolvedValue({ ...catalog, providers: [{ ...catalog.providers[0], provider_type: 'anthropic', capability_generation: 'key-1', usable: true }] });
+  mocks.post.mockClear().mockResolvedValue({ refreshed: [], failed: ['claude-api'], revisions: { 'claude-api': 'key-1' }, usable: ['claude-api'] });
+  await hydrateModelRegistry();
+  await vi.waitFor(() => expect(mocks.post).toHaveBeenCalledOnce());
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(mocks.get).toHaveBeenCalledOnce();
+ });
  it('uses the next settings reconcile for retries instead of polling a hidden tab', async () => {
   vi.useFakeTimers();
   mocks.post.mockClear().mockRejectedValue(new Error('offline'));
