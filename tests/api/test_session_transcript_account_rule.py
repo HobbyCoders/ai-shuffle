@@ -85,9 +85,11 @@ def client(mock_db, monkeypatch):
     def authenticate(request: Request):
         who = request.headers.get("x-fixture-caller", "admin")
         request.state.api_user = None
-        if who == "admin":
-            request.state.is_admin = True
+        if who in ("admin", "api-key"):
+            request.state.is_admin = who == "admin"
             request.state.paired_client = None
+            if who == "api-key":
+                request.state.api_user = {"id": "key-1", "project_id": None, "profile_ids": None}
         else:
             owner_admin = who == "owner-phone"
             request.state.is_admin = owner_admin
@@ -141,6 +143,59 @@ def test_transcript_routes_follow_the_image_rule(client, method, route):
                 assert response.status_code == 403, (who, sid, response.status_code)
                 assert response.json()["detail"] == "Access denied to this session"
                 assert "secret" not in response.text
+
+
+#: Requests to rewind a chat: a text it has, one it has not, a message id, the old index.
+REWINDS = [
+    ("/execute/{sid}", {"target_content": "secret words", "target_occurrence": 0}),
+    ("/execute/{sid}", {"target_content": "never said", "target_occurrence": 0}),
+    ("/execute/{sid}", {"target_uuid": "some-message"}),
+    ("/execute/{sid}", {"target_not_sent_id": "some-row"}),
+    ("/execute/{sid}/legacy", {"checkpoint_index": 0, "restore_option": 2}),
+    ("/execute/{sid}/legacy", {"checkpoint_index": 99, "restore_option": 2}),
+]
+
+
+@pytest.mark.parametrize("runs_here", [True, False])
+def test_rewind_follows_the_same_rule_as_reading(client, monkeypatch, runs_here):
+    """One rule on the worker that runs the chat and on one that mirrors it, and
+    it is checked before the request is resolved or passed on."""
+    from app.api import rewind_owner
+    from app.db import session_events
+
+    reached = []
+
+    async def forward(session, operation, params=None):
+        reached.append(session["id"])
+        return None if runs_here else commands.RewindResponseV2(success=True, message="owner").model_dump()
+
+    monkeypatch.setattr(rewind_owner, "forward_rewind", forward)
+    monkeypatch.setattr(commands, "_get_checkpoints", lambda *_: reached.append("checkpoints") or [])
+    for sid in ("owner-chat", "member-chat", "direct-chat"):
+        session_events.append_events(sid, [{"type": "message.user", "payload": {"content": "secret words"}}])
+    before = {sid: session_events.get_events(sid) for sid in ("owner-chat", "member-chat", "direct-chat")}
+    for who, readable in READABLE.items():
+        for sid in before:
+            reached.clear()
+            answers = [client.post("/api/v1/commands/rewind" + path.format(sid=sid), json=body,
+                                   headers={"x-fixture-caller": who}) for path, body in REWINDS]
+            if sid in readable:
+                assert all(a.status_code == 200 for a in answers), (who, sid)
+                assert sid in reached
+            else:
+                assert {(a.status_code, a.text) for a in answers} == {
+                    (403, '{"detail":"Access denied to this session"}')}, (who, sid)
+                assert reached == []
+    assert {sid: session_events.get_events(sid) for sid in before} == before
+
+
+def test_an_api_key_rewinds_only_its_own_chats(client):
+    database.create_api_user(user_id="key-1", name="Key", api_key_hash="fixture")
+    database.create_session(session_id="key-chat", profile_id="default", title="Key chat", api_user_id="key-1")
+    for sid, status in (("key-chat", 200), ("owner-chat", 403)):
+        response = client.post(f"/api/v1/commands/rewind/execute/{sid}", json={"target_uuid": "x"},
+                               headers={"x-fixture-caller": "api-key"})
+        assert response.status_code == status, response.text
 
 
 @pytest.mark.parametrize("path", ["/api/v1/sessions/search/query?q=secret",

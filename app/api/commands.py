@@ -22,7 +22,7 @@ from app.core.provider import session_admission
 from app.db import database
 from app.db.async_database import run_maintenance, run_sync
 from app.api.auth import require_auth
-from app.api.sessions import check_session_access, check_transcript_access
+from app.api.sessions import check_transcript_access
 from app.api.common import resolve_project_path
 from app.api.command_context import command_context, command_provider_kind, command_setting_sources
 from app.core.slash_commands import (
@@ -293,12 +293,7 @@ async def get_rewind_checkpoints(session_id: str, http_request: Request = None):
 
     Uses JSONL rewind service to parse checkpoints directly from JSONL file.
     """
-    session = await run_sync(database.get_session, session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found")
-    if http_request is not None:
-        # Checkpoints quote every user message: the transcript rule (#1877).
-        await check_transcript_access(http_request, session)
+    session = await _load_session_for_rewind(session_id, http_request)
     from app.api.rewind_owner import forward_rewind
     remote = await forward_rewind(session, "checkpoints")
     if remote is not None:
@@ -778,7 +773,7 @@ async def execute_rewind(session_id: str, request: RewindRequestV2, http_request
     # Authorize and route before inspecting local provider state or resolving a
     # checkout. A mirrored session intentionally has no local resume pointer, and
     # this install runs nothing for it, so a forwarded rewind holds no lease here.
-    session = await run_sync(_load_session_for_rewind, session_id, http_request)
+    session = await _load_session_for_rewind(session_id, http_request)
     from app.api.rewind_owner import forward_rewind
     remote = await forward_rewind(session, "execute", request.model_dump())
     if remote is not None:
@@ -803,12 +798,13 @@ async def execute_rewind(session_id: str, request: RewindRequestV2, http_request
     return await session_admission.finish_unattended(rewind())
 
 
-def _load_session_for_rewind(session_id: str, http_request: Optional[Request]) -> dict:
-    session = database.get_session(session_id)
+async def _load_session_for_rewind(session_id: str, http_request: Optional[Request]) -> dict:
+    """The chat, if this caller may read it: the rule every rewind route follows."""
+    session = await run_sync(database.get_session, session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
     if http_request is not None:
-        check_session_access(http_request, session)
+        await check_transcript_access(http_request, session)
     return session
 
 
@@ -819,7 +815,7 @@ async def _execute_rewind(
     lease: session_admission.Lease,
 ):
     # Read again: an earlier rewind may have finished while this one waited.
-    session = await run_sync(_load_session_for_rewind, session_id, http_request)
+    session = await _load_session_for_rewind(session_id, http_request)
 
     if request.target_not_sent_id:
         return await run_sync(_restore_unsent_message, session_id, request.target_not_sent_id)
@@ -1462,17 +1458,11 @@ async def execute_rewind_legacy(session_id: str, request: RewindRequest, http_re
 
     Maintained for backwards compatibility with older frontends.
     """
-    # Get checkpoints to find UUID for the index. The session read, the project
-    # resolution and the JSONL transcript parse are contiguous and synchronous —
-    # ONE hop covers all three.
+    session = await _load_session_for_rewind(session_id, http_request)
+
+    # Get checkpoints to find UUID for the index. The project resolution and the
+    # JSONL transcript parse are contiguous and synchronous — ONE hop covers both.
     def _load_checkpoints():
-        session = database.get_session(session_id)
-        if not session:
-            raise HTTPException(status_code=404, detail="Session not found")
-
-        if http_request is not None:
-            check_session_access(http_request, session)
-
         working_dir = get_working_dir_for_project(
             session.get("project_id"), session.get("worktree_id"), session_id
         )
