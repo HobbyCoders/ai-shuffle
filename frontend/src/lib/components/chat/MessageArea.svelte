@@ -55,6 +55,7 @@
 	import { profiles, sessions } from '$lib/stores/app-data.svelte';
 	import type { ChatMessage, TodoItem } from '$lib/stores/types';
 	import { chatPreferences } from '$lib/stores/chatPreferences.svelte';
+	import { platform } from '$lib/stores/platform.svelte';
 	import { STREAM_DEBUG } from '$lib/utils/debug-log';
 	import UserMessage from './UserMessage.svelte';
 	import { agentDelivery, agentSender, agentSenderNames } from '$lib/utils/agent-delivery';
@@ -1945,6 +1946,36 @@
 		scheduleReadingAnchorCapture();
 	}
 
+	/**
+	 * Phone: a prompt card above the composer opened, folded or went, so the pane
+	 * is shorter or taller by the card's height. A follower keeps the end in view:
+	 * the floor taken in the taller pane is cut to the view that is left, or the
+	 * bottom would lie past the last message in room nobody reads. A reader who is
+	 * not following can be moved when the taller pane reaches the end; the place
+	 * they had is given back when the pane shrinks again, unless they moved since.
+	 */
+	let placeBeforeTaller: { sessionId: string | null; version: number; top: number; movedTo: number } | null = null;
+	/** The taller pane ran out of transcript and the browser moved the reader: runs before the new position is recorded. */
+	function notePlaceBeforeTaller() {
+		const before = lastScrollMetrics;
+		if (!platform.isMobile || !containerRef || !before || shouldAutoScroll || currentTurnAnchorId) return;
+		const { scrollTop, clientHeight, scrollHeight } = containerRef;
+		if (clientHeight - before.clientHeight < 1 || before.scrollTop - scrollTop <= 1 || scrollHeight - clientHeight - scrollTop > 1) return;
+		placeBeforeTaller = { sessionId: $activeSession.sessionId, version: windowShiftVersion, top: before.scrollTop, movedTo: scrollTop };
+	}
+	function keepPlaceAcrossPaneHeight(from: number, to: number) {
+		if (!platform.isMobile || !containerRef || !from || !to) return;
+		if (to > from) return notePlaceBeforeTaller();
+		const place = placeBeforeTaller;
+		placeBeforeTaller = null;
+		if (place && place.sessionId === $activeSession.sessionId && place.version === windowShiftVersion && Math.abs(containerRef.scrollTop - place.movedTo) <= 1) {
+			disengageAutoScroll();
+			setProgrammaticScrollTop(place.top);
+			return;
+		}
+		if (shouldAutoScroll) followedViewportEnd = Math.min(followedViewportEnd, containerRef.scrollTop + containerRef.clientHeight);
+	}
+
 	// Retained space is outside the mounted history. Reader paging approaches
 	// that content edge, not document zero; use it for scroll and intent fallbacks.
 	function olderEdgeDistance(scrollTop: number) {
@@ -1954,6 +1985,7 @@
 	function handleScroll() {
 		if (!containerRef) return;
 		if (anchorRounding && containerRef.scrollTop !== anchorRounding.scrollTop) anchorRounding = null;
+		notePlaceBeforeTaller();
 		scheduleReadingAnchorCapture();
 		if (programmaticScrollDepth > 0) {
 			// Scroll event triggered by (or racing with) a programmatic scroll or a
@@ -2446,6 +2478,7 @@
 			// observer's root margin has to be rebuilt when the container resizes.
 			const height = entries[0]?.contentRect.height;
 			if (typeof height === 'number' && Math.abs(height - viewportHeight) >= 1) {
+				keepPlaceAcrossPaneHeight(viewportHeight, height);
 				viewportHeight = height;
 			}
 			updateCurrentTurnIndex();

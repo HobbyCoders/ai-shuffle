@@ -29,6 +29,7 @@ const code = transformSync([
 	between("\tlet layoutBoundary = '';", '\t// Rendered geometry has one lifecycle'),
 	between("\t// Give a queue handoff's held slot back", '\t// Keep a freshly-sent pending bubble in view'),
 	between('\tfunction handleScroll() {', '\t/**\n\t * Release stick-to-bottom'),
+	between('\tlet placeBeforeTaller', '\t// Retained space is outside'),
 	`const onMutation = () => {${observer.slice(observerStart.length, observer.lastIndexOf('});'))}};`,
 	`const onResize = (entries) => {${resize.slice(resizeStart.length, resize.lastIndexOf('});'))}};`,
 	`const onFollow = () => {${follow.slice('$effect(() => {'.length, follow.lastIndexOf('});'))}};`
@@ -44,9 +45,9 @@ type Layout = {
 type Session = { sessionId: string; messages: unknown[]; isStreaming: boolean; liveTurnId: string | null;
 	error: string | null; queuedMessages: { id: string }[]; stopRequestedTurnId?: string | null };
 
-function view(layout: Layout, anchored: boolean) {
+function view(layout: Layout, anchored: boolean, isMobile = false) {
 	const store: Record<string, unknown> = {
-		...autoScroll, landedFromQueue, layout, anchored,
+		...autoScroll, landedFromQueue, layout, anchored, platform: { isMobile },
 		handoffPainted: false, heldBlankPx: 0, handoffHold: 0, tailErrorBaselinePx: 0, tailErrorWidthPx: 0, tailErrorDockedPx: 0, tailErrorPaintedDockedPx: 0, tailErrorDockedAt: '', handoffExcessFreed: false, transcriptChangedSinceFrame: false,
 		// handleScroll's surroundings: a fully mounted window, no rail jump or selection.
 		scrollRafPending: false, lastScrollMetrics: null, anchorRounding: null, manualNavigationReleaseUntil: 0,
@@ -161,6 +162,16 @@ function view(layout: Layout, anchored: boolean) {
 				onResize([{ contentRect: { height } }]);
 				for (let i = 0; i < 6; i++) await Promise.resolve();
 			},
+			/** The pane grows; the browser reports any move it made with a scroll event, on either side of the resize report. */
+			async grownTo(height, scrollFirst) {
+				layout.clientHeight = height;
+				clamp();
+				const moved = () => { handleScroll(); frames.splice(0).forEach(fn => fn()); };
+				if (scrollFirst) moved();
+				onResize([{ contentRect: { height } }]);
+				if (!scrollFirst) moved();
+				for (let i = 0; i < 6; i++) await Promise.resolve();
+			},
 			/** The reader scrolls by px (negative: up), which sets following as handleScroll would. */
 			scroll(px) {
 				const was = shouldAutoScroll;
@@ -195,6 +206,7 @@ function view(layout: Layout, anchored: boolean) {
 		grow(px: number): Promise<void>;
 		frame(): Promise<void>;
 		resize(height: number): Promise<void>;
+		grownTo(height: number, scrollFirst: boolean): Promise<void>;
 		scroll(px: number): void;
 		drag(px: number): Promise<void>;
 		dismiss(): void;
@@ -484,5 +496,59 @@ describe('queue handoff hold geometry', () => {
 					expect(drained.banner.bottom).toBeLessThanOrEqual(layout.clientHeight);
 				});
 		});
+	});
+});
+
+// The phone's question card folds to its header and opens again above the
+// composer, so the pane grows and shrinks by the card's height.
+describe('a phone prompt card that folds and opens', () => {
+	const TALL = 564, SHORT = 187;
+	async function settle(v: ReturnType<typeof view>) {
+		for (let i = 0; i < 3; i++) { await v.frame(); await v.grow(0); }
+	}
+
+	it('keeps the end of the transcript in view for a reader at the end', async () => {
+		const layout: Layout = { clientHeight: TALL, scrollTop: 0, proseEnd: 1149, anchorTop: 906, bubbles: [], banner: 0 };
+		const v = view(layout, false, true);
+		// At the scroll bottom, where a passive follow pins the reader (pinBelowCurrentReserve).
+		const pinned = async (height: number) => {
+			await v.resize(height);
+			await settle(v);
+			v.scroll(layout.proseEnd);
+		};
+		await v.update(turn(2, 0));
+		await pinned(TALL);
+		for (let i = 0; i < 3; i++) {
+			// A row lands while the pane is tall: the follower is owed the whole view, blank room included.
+			await v.update(turn(3 + i, 0));
+			await pinned(SHORT);
+			// The last line, with only its usual breathing room below.
+			expect(v.read().replyEnd).toBe(SHORT - autoScroll.MIN_TRANSCRIPT_TAIL_RESERVE);
+			await pinned(TALL);
+		}
+	});
+
+	it.each([['before', true], ['after', false]])('gives a reader further up their place back, unless they moved meanwhile (scroll event %s the resize)', async (_name, scrollFirst) => {
+		const layout: Layout = { clientHeight: SHORT, scrollTop: 0, proseEnd: 1149, anchorTop: 200, bubbles: [], banner: 0 };
+		const v = view(layout, false, true);
+		await v.update(turn(2, 0));
+		await v.resize(SHORT);
+		await settle(v);
+		await v.drag(-200);
+		const place = v.read().scrollTop;
+		await v.grownTo(TALL, scrollFirst);
+		await settle(v);
+		expect(v.read().scrollTop).toBeLessThan(place);
+		await v.resize(SHORT);
+		await settle(v);
+		expect(v.read().scrollTop).toBe(place);
+
+		await v.grownTo(TALL, scrollFirst);
+		await settle(v);
+		await v.drag(-100);
+		const moved = v.read().scrollTop;
+		await v.resize(SHORT);
+		await settle(v);
+		expect(v.read().scrollTop).toBe(moved);
 	});
 });
