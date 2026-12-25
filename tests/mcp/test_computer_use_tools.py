@@ -251,6 +251,7 @@ def desktop(monkeypatch, request):
         monkeypatch.setattr(safety, "_physical", 0.)
         monkeypatch.setattr(windows, "start_search_focused", lambda: False)
         monkeypatch.setattr(windows, "foreground", foreground)
+        monkeypatch.setattr(windows, "disabled", lambda hwnd: False)
         monkeypatch.setattr(windows, "foreground_window", lambda: native.popup.id
                             if native.popup and native.popup.foreground else
                             next((w.id for w in open_windows if w.foreground), None))

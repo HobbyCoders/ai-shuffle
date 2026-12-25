@@ -159,7 +159,7 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
     def named(prefix):
         return next((w for w in windows.list_windows(displays) if w.title.startswith(prefix)), None)
 
-    async def run(tool, *, cold_menu=False, **params):
+    async def run(tool, *, cold_menu=False, dialog_key=False, **params):
         start = time.perf_counter()
         baseline = windows.foreground_window(), mouse.position
         first = len(samples)
@@ -206,6 +206,11 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
                 print("BACKGROUND observed", kind, tool, win32gui.GetWindowText(win.id),
                       "visible ms", round(1000*(visible[-1]-visible[0])) if visible else 0,
                       [s for s in state.get("elements", []) if "CheckBox" in s or " Edit " in s][:5])
+        if dialog_key and response.get("isError"):
+            assert info["code"] == "TARGET_CHANGED" and info["outcome"] == "rejected", info
+            assert "Question" in info["error"] and "click_element" in info["error"], info
+            assert "No key sent" in info["error"] and info["route"] == "borrowed", info
+            return info
         if cold_menu and response.get("isError"):
             error = json.loads(response["content"][-1]["text"])
             assert error["code"] == "NOT_CONFIRMED" and error["confirmed"] is False, error
@@ -463,8 +468,39 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
         restored()
         if not web:
             assert opened["view"]["dialog"] and opened["view"]["window_id"] != win.id, opened
-        await run("key", text="Return", view=False)
-        wait(lambda: ":answered" in win32gui.GetWindowText(win.id))
+        if kind == "win32":
+            # Windows may reactivate the MessageBox without any focused
+            # control. A lost Return is always a failure; the only other
+            # truthful outcome is refusal before the key goes out. The UIA
+            # button must work every time, regardless of keyboard focus.
+            dialog = opened["view"]["window_id"]
+            start = len(calls)
+            answer = await run("key", text="Return", view=False, dialog_key=True)
+            restored()
+            presses = [event for _, event in calls[start:] if event.startswith("press:")]
+            if answer.get("code"):
+                assert answer["dialog"] == dialog and not presses
+                assert win32gui.IsWindowVisible(dialog) and not win32gui.IsWindowEnabled(win.id)
+            else:
+                assert presses == ["press:Key.enter"]
+                wait(lambda: not win32gui.IsWindow(dialog) and ":answered" in win32gui.GetWindowText(win.id))
+                opened = await run("key", text="F8")
+                assert opened["view"]["dialog"], opened
+                dialog = opened["view"]["window_id"]
+                restored()
+            changes.clear()
+            tree = await run("ui_tree", window_id=win.id)
+            assert tree["window_id"] == dialog
+            ok = next(line.split()[0] for line in tree["elements"] if ' Button "OK"' in line)
+            clicked = await run("click_element", element_id=ok, view=False)
+            assert clicked["route"] == "uia", clicked
+            wait(lambda: not win32gui.IsWindow(dialog) and ":answered" in win32gui.GetWindowText(win.id))
+            assert not changes
+            with capsys.disabled():
+                print("BACKGROUND evidence", kind, "Return", "closed" if presses else "refused", "UIA OK closed")
+        else:
+            await run("key", text="Return", view=False)
+            wait(lambda: ":answered" in win32gui.GetWindowText(win.id))
         restored()
         shot = await run("screenshot", window_id=win.id)
         with capsys.disabled():

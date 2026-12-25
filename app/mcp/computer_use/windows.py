@@ -591,6 +591,10 @@ def owned_surfaces(parent, displays):
     return children
 
 
+def disabled(hwnd):
+    return not _api()[2].IsWindowEnabled(hwnd)
+
+
 def popup_for(parent, displays):
     return next((item for item in owned_surfaces(parent, displays) if item.modal or item.menu), None)
 

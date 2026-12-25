@@ -451,6 +451,18 @@ class Borrow:
             if exc.code != "USER_INTERRUPTED":
                 raise
 
+    def wait_for_dialog_focus(self):
+        # Don't deactivate an owner while its modal dialog is acquiring
+        # keyboard focus. Leave 30 ms of the single-key budget for return.
+        hwnd, pid = self.target
+        while time.perf_counter() < self.started + .12 and windows.disabled(hwnd):
+            front = windows.foreground_window()
+            if windows.owner_pid(front) != pid:
+                return
+            if front != hwnd and (not windows.owned_by(hwnd, front) or dialog_focused(front, pid)):
+                return
+            self.inputs.sleep(.005)
+
     def finish(self, *, completed=False):
         inputs = self.inputs
         inputs.before_send = None
@@ -467,6 +479,8 @@ class Borrow:
                     if self.deadline:
                         delay = min(delay, max(0., self.deadline - time.perf_counter()))
                     inputs.sleep(delay)
+                    if completed and self.surface and not self.deadline and self.pid != self.target[1]:
+                        self.wait_for_dialog_focus()
                 if inputs.mouse.position != self.pointer:
                     inputs.move(self.pointer)
             finally:

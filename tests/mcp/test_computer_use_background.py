@@ -263,6 +263,21 @@ async def test_delivered_click_before_takeover_keeps_completion(desktop, monkeyp
     assert not d.keyboard.press.called and d.windows[1].foreground and d.mouse.position != (20,20)
 
 
+def test_newly_disabled_owner_waits_only_until_dialog_focused(monkeypatch):
+    seen = []
+    loan = bg.Borrow(SimpleNamespace(sleep=seen.append), lambda state: None)
+    loan.started = bg.time.perf_counter()
+    loan.target = 101, 1
+    front = iter([101, 404, 404])
+    monkeypatch.setattr(bg.windows, "disabled", lambda hwnd: True)
+    monkeypatch.setattr(bg.windows, "foreground_window", lambda: next(front))
+    monkeypatch.setattr(bg.windows, "owner_pid", lambda hwnd: 1)
+    monkeypatch.setattr(bg.windows, "owned_by", lambda parent, hwnd: hwnd == 404)
+    monkeypatch.setattr(bg, "focused_child", lambda hwnd: 404 if len(seen) == 2 else None)
+    loan.wait_for_dialog_focus()
+    assert len(seen) == 2
+
+
 @pytest.mark.parametrize("focus", ["late", "wrong"])
 async def test_owned_dialog_view_and_keys(desktop, monkeypatch, focus):
     from dataclasses import replace
@@ -284,6 +299,8 @@ async def test_owned_dialog_view_and_keys(desktop, monkeypatch, focus):
     result = await call(d, "key", text="Return", view=False)
     if focus == "wrong":
         assert result["code"] == "TARGET_CHANGED" and not d.keyboard.press.called
+        assert result["dialog"] == 404 and "click_element" in result["error"]
+        assert result["outcome"] == "rejected" and d.native.popup.title in result["error"]
     else:
         assert result["success"] and not result["confirmed"], result
         d.keyboard.press.assert_called_once()
@@ -471,6 +488,7 @@ def test_guidance(monkeypatch, desktop):
     assert len(guidance.split("\n- ")) == len(set(guidance.split("\n- ")))
     assert len(guidance) <= 1990
     assert "USER_BUSY" in guidance and "Not confirmed" in guidance
+    assert "`click_element` for dialogs" in guidance and "`set_value` fills fields" in guidance
 
 async def test_system_keys_and_old_grants_still_apply(desktop):
     d = desktop

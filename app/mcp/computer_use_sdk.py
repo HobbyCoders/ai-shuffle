@@ -29,7 +29,7 @@ import logging
 import math
 import subprocess
 import sys
-from time import monotonic
+from time import monotonic, perf_counter
 from typing import Any, List, Optional
 
 from fluid.tools.child_env import scrub_child_env
@@ -247,9 +247,9 @@ def system_guidance() -> str:
     linux = not windows_ok and _linux()
     target = ("- `list_windows`, then `focus_window` by window_id to pin. `open_application` only if absent. "
               "Never hunt through Start or the taskbar. Background by default; foreground if hooks fail.\n"
-              "- `ui_tree(window_id)` then `click_element` by element_id. Prefer `set_value` to replace text; "
-              "`type` inserts. Batch real mouse steps. "
-              "USER_BUSY: step not sent; do other work or tell the user. Not confirmed: observe, don't repeat.\n"
+              "- `ui_tree(window_id)`: `click_element` for dialogs, `set_value` fills fields; `type` inserts. "
+              "Keys only if no element. Batch mouse steps. "
+              "USER_BUSY: unsent; do other work or tell user. Not confirmed: observe, don't repeat.\n"
               ) if windows_ok else ""
     if linux:
         target = ("- Linux (X11): no window tools or `open_application`. Switch apps by clicking "
@@ -1276,7 +1276,10 @@ def create_computer_use_server(
                 loan.deadline = loan.started + .1
                 while not bg.dialog_focused(target, pid):
                     validate()
-                    loan.check_deadline()
+                    if perf_counter() >= loan.deadline:
+                        raise ActionError("TARGET_CHANGED", f"No control has focus in dialog {win.title!r}. "
+                                          "No key sent. Use ui_tree and click_element on its button.",
+                                          route=route, dialog=target)
                     inputs.sleep(.005)
 
             def real_target():

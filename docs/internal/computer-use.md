@@ -277,6 +277,11 @@ whole field. WPF can take longer to focus than the handoff allows. The host
 refuses a borrowed WPF click followed by a key or typing before sending the
 click. Separate clicks, keys, menu navigation and `set_value` still work.
 
+Answer a dialog with `click_element` on its button, and fill fields with
+`set_value`. Use keys when no element is available. Windows can put a native
+dialog in front without focusing a control. In that case the host refuses
+the key without sending it and names the dialog.
+
 A step that needs the real mouse or keyboard (`borrowed`) waits up to three
 seconds for one second without physical input. `USER_BUSY` means that step
 sent nothing. Do other work or tell the user. Physical input during a borrow

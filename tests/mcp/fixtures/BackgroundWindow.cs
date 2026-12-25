@@ -59,6 +59,7 @@ class BackgroundWindow {
                 palette.Close(); outcome=":closed"; return true;
             }
             if (msg.WParam.ToInt32()!=(int)F.Keys.F8) return false;
+            outcome=":question";
             F.MessageBox.Show(Owner,"Answer","Question"); outcome=":answered";
             return true;
         }
