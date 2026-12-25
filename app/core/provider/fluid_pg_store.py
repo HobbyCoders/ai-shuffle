@@ -691,20 +691,22 @@ def _accumulate(
     ts: float,
     terms: List[str],
     finding: Optional[List[str]] = None,
+    stop=None,
 ) -> None:
     """Score one row's texts into the per-session accumulator."""
     for text in texts:
-        _score_text(acc, session_id, role, text, terms, finding, lambda _start: ts)
+        _score_text(acc, session_id, role, text, terms, finding, lambda _start: ts, stop=stop)
 
 
 def _score_text(acc: Dict[str, Dict[str, Any]], session_id: str, role: str, text: str, terms: List[str],
-                finding: Optional[List[str]], when, joins: Iterable[int] = ()) -> None:
+                finding: Optional[List[str]], when, joins: Iterable[int] = (), stop=None) -> None:
     """Score one text (fluid's contract: score = total term hits, best = most
     terms in one passage, spread = how many characters that passage takes,
     last_ts = newest matched row). The texts kept are the ones with the best
     passages, the newest first among equals.
 
-    ``when(start)`` gives the time of the passage at that character.
+    ``when(start)`` gives the time of the passage at that character. ``stop()``
+    may end the look through one huge text early.
     """
     lowered = text.lower()
     n_hit = sum(1 for t in terms if t in lowered)
@@ -714,7 +716,7 @@ def _score_text(acc: Dict[str, Dict[str, Any]], session_id: str, role: str, text
     kept = slot["texts"] if slot else []  # best first: (terms, -characters, time) of the passage, role, text, time
     found, spread, start = 0, 0, 0
     if len(kept) < _SEARCH_TEXTS_PER_SESSION or n_hit >= kept[-1][0][0]:
-        found, spread, start = session_recall.best_passage(lowered, terms, finding, joins)
+        found, spread, start = session_recall.best_passage(lowered, terms, finding, joins, stop)
         if not found:
             return
     elif finding and not any(t in lowered for t in finding):
@@ -732,18 +734,21 @@ def _score_text(acc: Dict[str, Dict[str, Any]], session_id: str, role: str, text
 
 
 def _accumulate_events(acc: Dict[str, Dict[str, Any]], session_id: str, events: List[Dict[str, Any]],
-                       terms: List[str], finding: List[str]) -> None:
+                       terms: List[str], finding: List[str], stop=None) -> None:
     """Score the message these events of a remote chat hold. A word chooses the
     chat only when one event holds it whole: the index knows no other."""
     parts: Dict[int, List[tuple]] = {}
     for message in _fold_events(events, parts):
         starts, sources = zip(*parts.get(id(message)) or [(0, 0)])
+        if len(message.text.lower()) != len(message.text):  # "İ" becomes two characters
+            cut = [message.text[a:b] for a, b in zip((0, *starts), (*starts, None))]
+            starts = tuple(itertools.accumulate(len(piece.lower()) for piece in cut[:-1]))
 
         def when(start: int) -> float:
             event = events[sources[bisect.bisect_right(starts, start) - 1]]
             return _event_ts(_as_dict(event["payload"] or {}), event["created_at"])
 
-        _score_text(acc, session_id, message.role, message.text, terms, finding, when, starts[1:])
+        _score_text(acc, session_id, message.role, message.text, terms, finding, when, starts[1:], stop)
 
 
 def _titles_for(cur, session_ids: List[str]) -> Dict[str, str]:
@@ -811,6 +816,10 @@ _EVENT_VIEW_TYPES = _EVENT_TEXT_TYPES + ("tool.use", "tool.result")
 # note that takes back what the model was writing.
 _EVENT_BREAK_SQL = ("(event_type = 'turn.started' OR (event_type = 'system.note' "
                     f"AND payload->>'subtype' IN {ATTEMPT_NOTES}))")
+# The rows ``_fold_events`` needs for a chat's words, and their payload: a tool call
+# or result only parts the text around it, and holds most of a chat's bytes.
+_EVENT_WORDS_SQL = f"(event_type IN {_EVENT_VIEW_TYPES} OR {_EVENT_BREAK_SQL})"
+_EVENT_WORDS_PAYLOAD = "CASE WHEN event_type IN ('tool.use', 'tool.result') THEN NULL ELSE payload END AS payload"
 _WORKER_ID_CHARS = 12
 
 
@@ -1446,12 +1455,13 @@ class _SearchArm:
 # The text events of remote chat ``c.sid`` and the number of the message that
 # ``_fold_events`` puts each one in.
 _FOLD_SQL = (
-    "SELECT seq, event_type = 'message.user' AS asked, CASE WHEN payload->'not_sent' = 'true'::jsonb THEN NULL "
+    "SELECT seq, event_type = 'message.user' AS asked, CASE WHEN event_type NOT IN "
+    f"{_EVENT_TEXT_TYPES} OR payload->'not_sent' = 'true'::jsonb THEN NULL "
     "ELSE recall_event_raw(event_type, payload) END AS body, "
     "COUNT(*) FILTER (WHERE (event_type = 'message.user' AND payload->'not_sent' IS DISTINCT FROM 'true'::jsonb) "
-    "OR event_type = 'turn.started' OR (event_type = 'system.note' AND (payload->>'subtype' = 'attempt_discarded' "
+    "OR event_type IN ('turn.started', 'tool.result') OR (event_type = 'system.note' AND (payload->>'subtype' = 'attempt_discarded' "
     "OR payload #>> '{data,cause}' = 'connection_dropped'))) OVER (ORDER BY seq) AS message "
-    f"FROM session_events WHERE session_id = c.sid AND (event_type IN {_EVENT_TEXT_TYPES} OR {_EVENT_BREAK_SQL})"
+    f"FROM session_events WHERE session_id = c.sid AND {_EVENT_WORDS_SQL}"
 )
 
 
@@ -1492,13 +1502,14 @@ class _IndexedSearch:
         self.remote: Dict[str, int] = {}
         self.joined: set = set()  # remote chats whose messages are known
         self.scored: set = set()
-        self.elsewhere: set = set()  # chats of other projects with a recent match
+        self.elsewhere: set = set()  # chats of other projects that may match; not read
 
     def _keep(self, source: str, rows: Iterable[tuple]) -> None:
         for sid, key, ts, hits, before, after in rows:
             bucket = self.found.bucket(sid)
             if bucket == _ELSEWHERE:
-                self.elsewhere.add(sid)
+                if hits is not None:
+                    self.elsewhere.add(sid)
                 continue
             if hits is None:  # waiting to be indexed, and too much text to read now
                 self.clock.partial = True
@@ -1594,16 +1605,16 @@ class _IndexedSearch:
             keys = [[m[0] for m in messages], [m[1] for m in messages]]
             if source == session_recall.EVENT:
                 rows = self.clock.fetch(
-                    "SELECT w.n, e.seq, e.event_type, e.payload, e.created_at "
+                    f"SELECT w.n, e.seq, e.event_type, {_EVENT_WORDS_PAYLOAD}, e.created_at "
                     "FROM unnest(%s::text[], %s::bigint[], %s::bigint[]) WITH ORDINALITY w(sid, first, last, n) "
                     "JOIN session_events e ON e.session_id = w.sid AND e.seq BETWEEN w.first AND w.last "
-                    f"WHERE e.event_type IN {_EVENT_TEXT_TYPES} ORDER BY w.n, e.seq",
+                    f"WHERE {_EVENT_WORDS_SQL} ORDER BY w.n, e.seq",
                     [keys[0], *map(list, zip(*keys[1]))])
                 if rows is None:
                     return False
                 for n, events in itertools.groupby(rows, key=lambda row: row[0]):
                     events = [dict(zip(("seq", "event_type", "payload", "created_at"), row[1:])) for row in events]
-                    _accumulate_events(acc, keys[0][n - 1], events, terms, finding)
+                    _accumulate_events(acc, keys[0][n - 1], events, terms, finding, self.clock.over)
             elif source == session_recall.NATIVE:
                 rows = self.clock.fetch(
                     "SELECT d.session_id, d.ts, d.message FROM unnest(%s::text[], %s::text[]) w(sid, k) "
@@ -1612,7 +1623,8 @@ class _IndexedSearch:
                     return False
                 for sid, ts, message in rows:
                     message = _as_dict(message)
-                    _accumulate(acc, sid, recall_role(message), message_texts(message), float(ts or 0.0), terms, finding)
+                    _accumulate(acc, sid, recall_role(message), message_texts(message), float(ts or 0.0), terms,
+                                finding, self.clock.over)
             else:
                 rows = self.clock.fetch(
                     "SELECT d.session_id, d.created_at, d.entry FROM unnest(%s::bigint[]) w(k) "
@@ -1622,7 +1634,7 @@ class _IndexedSearch:
                 for sid, created, entry in rows:
                     entry = _as_dict(entry)
                     _accumulate(acc, sid, str(entry.get("type") or "?"), _sse_entry_texts(entry), _entry_ts(created),
-                                terms, finding)
+                                terms, finding, self.clock.over)
         return True
 
     def run(self, arms: List[_SearchArm]) -> None:
@@ -1761,27 +1773,40 @@ def _keep_found(cur, path: Dict[str, bool]) -> Iterator[None]:
     execute_savepoint(cur, "RELEASE SAVEPOINT session_search")
 
 
+def _in_time(rows: Iterable[Any], path: Dict[str, bool]) -> Iterator[tuple]:
+    """Each row to score and a ``stop`` for its texts, within a search's time."""
+    clock = _SearchClock(_SEARCH_SECONDS)
+    for row in rows:
+        if clock.over():
+            break
+        yield row, clock.over
+    if clock.partial:
+        path["partial"] = True
+
+
 def _raw_search(cur, terms: List[str], not_excluded: str, excluded: List[str], me: Optional[str],
-                cached: bool, acc: Dict[str, Dict[str, Any]]) -> Dict[str, str]:
+                cached: bool, acc: Dict[str, Dict[str, Any]], path: Dict[str, bool]) -> Dict[str, str]:
     """The legacy raw-JSON queries, used until the projection is ready."""
     # Each local arm anti-joins moved chats with an existing event mirror
     # before ranking/caps. Until any events arrive, keep the local fallback.
     patterns = [f"%{t}%" for t in terms]
     # Arm A — this store's own native session node tree.
-    for row in _top_rows(cur, "fluid_session_nodes", "recall_text" if cached else "message::text", "ts",
-                         not_excluded, excluded, "session_id, ts, message", patterns, me):
+    rows = _top_rows(cur, "fluid_session_nodes", "recall_text" if cached else "message::text", "ts",
+                     not_excluded, excluded, "session_id, ts, message", patterns, me)
+    for row, stop in _in_time(rows, path):
         message = _as_dict(row["message"])
         _accumulate(acc, row["session_id"], recall_role(message),
-                    message_texts(message), float(row["ts"] or 0.0), terms)
+                    message_texts(message), float(row["ts"] or 0.0), terms, stop=stop)
 
     # Arm B — the Claude-format transcript (subpath IS NULL = the main
     # transcript; sidechain files live under a subpath and are not recall).
-    for row in _top_rows(cur, "session_store_entries", "recall_text" if cached else "entry::text", "created_at",
-                         f"subpath IS NULL AND {not_excluded}", excluded,
-                         "session_id, created_at, entry", patterns, me):
+    rows = _top_rows(cur, "session_store_entries", "recall_text" if cached else "entry::text", "created_at",
+                     f"subpath IS NULL AND {not_excluded}", excluded,
+                     "session_id, created_at, entry", patterns, me)
+    for row, stop in _in_time(rows, path):
         entry = _as_dict(row["entry"])
         _accumulate(acc, row["session_id"], str(entry.get("type") or "?"),
-                    _sse_entry_texts(entry), _entry_ts(row["created_at"]), terms)
+                    _sse_entry_texts(entry), _entry_ts(row["created_at"]), terms, stop=stop)
 
     # Arm C — sessions another worker runs, from their mirrored events.
     # A match inside one streamed delta selects the session; the whole
@@ -1806,17 +1831,16 @@ def _raw_search(cur, terms: List[str], not_excluded: str, excluded: List[str], m
     if not found:
         return {}
     cur.execute(
-        "SELECT session_id, event_type, payload, created_at FROM session_events "
-        f"WHERE session_id IN ({_in([r['session_id'] for r in found])}) "
-        f"AND (event_type IN ({_in(types)}) OR {_EVENT_BREAK_SQL}) ORDER BY session_id, seq",
-        [r["session_id"] for r in found] + types,
+        f"SELECT session_id, event_type, {_EVENT_WORDS_PAYLOAD}, created_at FROM session_events "
+        f"WHERE session_id IN ({_in([r['session_id'] for r in found])}) AND {_EVENT_WORDS_SQL} ORDER BY session_id, seq",
+        [r["session_id"] for r in found],
     )
     by_session: Dict[str, List[Dict[str, Any]]] = {}
     for row in cur.fetchall():
         by_session.setdefault(row["session_id"], []).append(dict(row))
-    for sid, rows in by_session.items():
+    for (sid, rows), stop in _in_time(by_session.items(), path):
         for message in _fold_events(rows):
-            _accumulate(acc, sid, message.role, [message.text], message.ts, terms)
+            _accumulate(acc, sid, message.role, [message.text], message.ts, terms, stop=stop)
     return {r["session_id"]: r["owner"] for r in found}
 
 
@@ -1921,7 +1945,7 @@ def _run_search(terms: List[str], limit: int, exclude_session_id: Optional[str],
                 )
             not_excluded = f"session_id NOT IN ({_in(excluded)})" if excluded else "TRUE"
             with _keep_found(cur, path):
-                workers = _raw_search(cur, terms, not_excluded, excluded, me, cached, acc)
+                workers = _raw_search(cur, terms, not_excluded, excluded, me, cached, acc, path)
 
     hits = SessionSearchHits()
     if search is not None:
@@ -1930,7 +1954,9 @@ def _run_search(terms: List[str], limit: int, exclude_session_id: Optional[str],
         search.run([arm for _source, arms, *_ in sources for arm in arms])
         hits.partial = search.clock.partial
         hits.newest_only = words.newest_only and search.since is not None
-        hits.elsewhere = len(readable(sorted(search.elsewhere)[:_SEARCH_SESSION_CAP]))
+        others = sorted(search.elsewhere)
+        hits.elsewhere = any(readable(others[at:at + _SEARCH_PREFILTER_SESSIONS])
+                             for at in range(0, len(others), _SEARCH_PREFILTER_SESSIONS))
         hits.elsewhere_newest_only = bool(project) and search.since is not None
     else:
         hits.partial = bool(path.get("partial"))

@@ -297,8 +297,9 @@ async def test_session_search_says_what_the_backend_did_not_search(found) -> Non
     # Not finding a common word in recent history says nothing about older sessions.
     recent = await first_line(_limited(kept, newest_only=True))
     assert "[only recent history was searched" in recent and "no stored session matched" not in recent
-    others = await first_line(_limited(kept, elsewhere=3, elsewhere_newest_only=True))
-    assert "[3 sessions in other projects hidden" in others
+    # Their text was not read, so no number of matches is claimed.
+    others = await first_line(_limited(kept, elsewhere=True, elsewhere_newest_only=True))
+    assert '[sessions in other projects may match too — pass scope="all"' in others
     unsearched = await first_line(_limited(kept, elsewhere_newest_only=True))
     assert "other projects' older sessions were not searched" in unsearched
     for complete in (_limited(kept), list(kept)):

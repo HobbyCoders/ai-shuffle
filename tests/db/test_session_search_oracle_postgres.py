@@ -2,12 +2,17 @@
 
 The indexed search skips every piece it can prove irrelevant. Here a slow scorer
 reads every message of a small history and tries every passage, straight from the
-definition of the ranking; the two must name the same best ten chats, in the same
-order, whenever the search does not call its answer partial.
+definition of the ranking; the two must name the same best chats, in the same
+order, whenever the search does not call its answer partial. The scorer shares no
+code with the search: the rules for words, replies and passages are written again.
+
+The random histories use pieces and passages of a dozen characters, and words that
+lie inside each other, so that every edge turns up in most of them.
 """
 # ruff: noqa: F811 - the imported fixtures are used by name
 import os
 import random
+import re
 
 import pytest
 from psycopg2.extras import Json, execute_values
@@ -19,14 +24,80 @@ from tests.db.test_session_recall_postgres import (  # noqa: F401
 pytestmark = requires_real_pg
 
 HERE, THERE = os.path.abspath(os.sep + "rp-here"), os.path.abspath(os.sep + "rp-there")
-TOP = 10
+
+TOOL_CALL = ("tool.use", {"tool_use_id": "t", "name": "Bash", "input": {"command": "cab log"}})
+TOOL_RESULT = ("tool.result", {"tool_use_id": "t", "content_preview": "cab log"})
+NEW_RUN = ("turn.started", {})
+DISCARDED = ("system.note", {"subtype": "attempt_discarded"})
+DROPPED = ("system.note", {"subtype": "provider_retry", "data": {"cause": "connection_dropped"}})
+RETRY = ("system.note", {"subtype": "provider_retry", "data": {"cause": "overloaded"}})
+THINKING = ("message.assistant", {"kind": "thinking", "content": "cab log catalog"})
+
+
+def _said(text, **more):
+    return "message.user", {"content": text, **more}
+
+
+def _choosing(terms, most):
+    """(the words that choose chats, whether the whole history is searched for them)."""
+    rare = [t for t in terms if t not in ("a", "the", "why") and re.search("[a-z0-9]{3}", t)]
+    if rare:
+        return sorted(rare, key=lambda t: (-len(t), t))[:most], True
+    return terms[:most], False
+
+
+def _messages(events):
+    """The messages of a remote chat, each as its stored parts: [(text, time)]."""
+    parts, streaming = [], False
+    for _seq, kind, payload, ts in events:
+        if kind == "message.user" and payload.get("not_sent"):
+            continue  # the model never saw it
+        text = payload.get("text") if kind == "assistant.text_delta" else (
+            payload.get("content") if kind == "message.assistant" and payload.get("kind", "text") == "text" else None)
+        if text:
+            if parts and not (streaming and kind == "assistant.text_delta"):
+                parts.append(("\n", ts))
+            parts.append((text, ts))
+            streaming = kind == "assistant.text_delta"
+        elif kind == "tool.use":
+            streaming = False
+        elif kind in ("message.user", "turn.started", "tool.result") or (kind == "system.note" and (
+                payload["subtype"] == "attempt_discarded" or payload["data"]["cause"] == "connection_dropped")):
+            yield parts
+            parts, streaming = [], False
+            if kind == "message.user":
+                yield [(payload["content"], ts)]
+    yield parts
+
+
+@pytest.fixture(autouse=True)
+def only_these_chats(monkeypatch, recall):
+    """Other suites leave chats in this database that hold everyday words."""
+    from app.db import base
+
+    with base.get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT DISTINCT session_id FROM session_recall_text WHERE session_id NOT LIKE %s "
+                    "UNION SELECT session_id FROM fluid_session_nodes WHERE session_id NOT LIKE %s "
+                    "UNION SELECT session_id FROM session_store_entries WHERE session_id NOT LIKE %s "
+                    "UNION SELECT id FROM sessions WHERE id NOT LIKE %s", [PREFIX + "%"] * 4)
+        others = {row["session_id"] for row in cur.fetchall()}
+    monkeypatch.setattr(recall, "_private_recall_ids", lambda _viewer: set(others))
+
+
+@pytest.fixture(autouse=True)
+def nothing_but_the_proof(monkeypatch, recall):
+    """After the proof a search reads more chats to list. In a small history that is
+    all of them, which would hide every chat the proof had wrongly skipped."""
+    monkeypatch.setattr(recall, "_SEARCH_SESSION_CAP", recall._SEARCH_PROVEN)
+    monkeypatch.setattr(recall, "_SEARCH_ROWS_PER_SESSION", 0)
 
 
 class History:
     """Chats as the product stores them, kept in memory for the exhaustive scorer."""
 
-    def __init__(self):
-        self.roots, self.native, self.stored, self.remote = {}, [], [], {}
+    def __init__(self, passage=1000):
+        self.roots, self.native, self.stored, self.remote, self.passage = {}, [], [], {}, passage
 
     def chat(self, name, *texts, ts, root=None):
         """A native chat; its messages one second apart."""
@@ -66,49 +137,41 @@ class History:
                     template="(%s,%s,%s,%s,%s,to_timestamp(%s))")
         _backfill_all()
 
-    def messages(self):
-        """(chat, text, where stored rows join in it, time of the character) of every message."""
-        for sid, _key, ts, text in self.native:
-            yield sid, text, [], lambda _at, ts=ts: ts
-        for sid, ts, text in self.stored:
-            yield sid, text, [], lambda _at, ts=ts: ts
+    def ranked(self, terms, since=None, find_terms=12):
+        """Every chat with a match, by the definition of the ranking: chat -> (words, characters, time)."""
+        choosing, everywhere = _choosing(terms, find_terms)
+        recent = 0.0 if everywhere or since is None else since
+        found = {}
+        chats = [(sid, [[(text, ts)]]) for sid, ts, text in
+                 [*((sid, ts, text) for sid, _key, ts, text in self.native), *self.stored] if ts >= recent]
         for sid, events in self.remote.items():
-            reply = []
-            for _seq, kind, payload, ts in [*events, (0, "turn.started", {}, 0.0)]:
-                if kind == "assistant.text_delta":
-                    reply.append((payload["text"], ts))
-                    continue
-                if payload.get("not_sent"):
-                    continue
-                if reply:
-                    starts = [sum(len(t) for t, _ in reply[:i]) for i in range(len(reply))]
-                    yield (sid, "".join(t for t, _ in reply), starts[1:],
-                           lambda at, starts=starts, reply=reply: max(ts for s, (_, ts) in zip(starts, reply) if s <= at))
-                reply = []
-                if kind == "message.user":
-                    yield sid, payload["content"], [], lambda _at, ts=ts: ts
-
-    def best(self, recall, query, project=None):
-        """The ranking by its definition: (chat, words, characters) of the best ten."""
-        terms = list(dict.fromkeys(query.split()))
-        finding = recall._finding_terms(terms)
-        ranked = {}
-        for sid, text, joins, when in self.messages():
-            root = self.roots.get(sid)
-            if project and root not in (None, project):
-                continue
-            words, chars, start = _best_run(text, terms, finding, joins)
-            if words:
-                key = (bool(project) and root is None, -words, chars, -when(start), sid)
-                ranked[sid] = min(ranked.get(sid, key), key)
-        return [(key[-1], -key[1], key[2]) for key in sorted(ranked.values())[:TOP]]
+            # Without a word to look up, a chat is found by a recent event that holds one whole.
+            if any(ts >= recent and word in str(payload.get("text") or payload.get("content") or "").lower()
+                   for _seq, kind, payload, ts in events for word in choosing if payload.get("kind", "text") == "text"):
+                chats.append((sid, _messages(events)))
+        for sid, messages in chats:
+            for parts in messages:
+                parts = [(text.lower(), ts) for text, ts in parts]
+                starts = [sum(len(t) for t, _ in parts[:i]) for i in range(len(parts))]
+                words, chars, start = _best_run("".join(t for t, _ in parts), terms, choosing, starts[1:], self.passage)
+                if words:
+                    when = [ts for at, (_, ts) in zip(starts, parts) if at <= start][-1]
+                    found[sid] = max(found.get(sid, (0,)), (words, -chars, when))
+        return found
 
 
-def _check(recall, history, query, project=None):
-    hits = recall._search_sync(query.split(), 5, None, project)
+def _check(recall, history, query, project=None, since=None, top=10, find_terms=12):
+    hits = recall._search_sync(query.split(), 1, None, project)
     assert not hits.partial
-    want = history.best(recall, query, project)
-    assert [(h.session_id, h.best, h.spread) for h in hits[:TOP]] == want, query
+    found = history.ranked(list(dict.fromkeys(query.split())), since, find_terms)
+    order = {sid: (bool(project) and history.roots.get(sid) is None, *(-x for x in key), sid)
+             for sid, key in found.items() if not project or history.roots.get(sid) in (None, project)}
+    want = [(sid, found[sid][0], -found[sid][1]) for sid in sorted(order, key=order.get)[:top]]
+    assert [(h.session_id, h.best, h.spread) for h in hits[:top]] == want, query
+    assert hits.newest_only == (since is not None and not _choosing(query.split(), 1)[1])
+    # The note about other projects may be too careful, but never leaves out a match that was read.
+    if any(history.roots.get(sid) == THERE and key[2] >= (since or 0) for sid, key in found.items()):
+        assert hits.elsewhere or not project
     return [h.session_id.removeprefix(PREFIX) for h in hits]
 
 
@@ -131,13 +194,16 @@ def test_words_past_the_lookup_cap_can_lift_an_old_chat_to_the_top(recall, monke
     history.chat("old", "longerword quokka lemur", ts=1.0)
     history.store()
     _newest_since(monkeypatch, 200.0)
-    assert _check(recall, history, "longestword longerword quokka lemur")[0] == "old"
+    assert _check(recall, history, "longestword longerword quokka lemur", find_terms=2)[0] == "old"
 
 
 def test_a_passage_across_two_pieces_is_found(recall, monkeypatch):
     history = History()
     for i in range(10):
         history.chat(f"new{i}", "alpha" + " " * 700 + "beta", ts=300.0 + i)
+    for i in range(30):  # so that looking up both words together is cheapest, and wrong
+        history.chat(f"one{i}", "alpha", " " * 5, "beta", ts=250.0)
+    monkeypatch.setattr(recall, "_SEARCH_SCAN_ROWS", 0)
     history.chat("old", " " * 890 + "alpha" + " " * 107 + "beta" + " " * 500, ts=1.0)
     history.store()
     _newest_since(monkeypatch, 200.0)
@@ -154,14 +220,14 @@ def test_chats_of_other_projects_do_not_set_the_bar(recall, monkeypatch):
     _newest_since(monkeypatch, 200.0)
     assert _check(recall, history, "alpha beta", HERE) == ["here", "rootless"]
     hits = recall._search_sync(["alpha", "beta"], 5, None, HERE)
-    assert hits.elsewhere == 12 and hits.elsewhere_newest_only
+    assert hits.elsewhere and hits.elsewhere_newest_only
     assert _check(recall, history, "alpha beta")[0] == "there11"
 
 
 def test_words_the_model_never_saw_do_not_set_the_bar(recall, monkeypatch):
     history = History()
     for i in range(12):
-        history.mirrored(f"stopped{i}", ("message.user", {"content": "alpha beta", "not_sent": True}), ts=300.0 + i)
+        history.mirrored(f"stopped{i}", _said("alpha beta", not_sent=True), ts=300.0 + i)
     history.chat("old", "alpha", ts=1.0)
     history.store()
     _newest_since(monkeypatch, 200.0)
@@ -183,55 +249,147 @@ def test_matches_far_apart_in_one_streamed_reply_are_one_passage(recall):
     history = History()
     deltas = ["alpha", *["abc "] * 88, "beta"]
     history.mirrored("reply", *deltas, ts=1.0)
-    history.mirrored("cut", *deltas[:40], ("turn.started", {}), *deltas[40:], ts=500.0)
-    history.mirrored("asked", *deltas[:40], ("message.user", {"content": "go on"}), *deltas[40:], ts=900.0)
+    history.mirrored("cut", *deltas[:40], NEW_RUN, *deltas[40:], ts=500.0)
+    history.mirrored("asked", *deltas[:40], _said("go on"), *deltas[40:], ts=900.0)
+    history.mirrored("tool", *deltas[:40], TOOL_CALL, TOOL_RESULT, *deltas[40:], ts=1300.0)
     history.store()
     hits = recall._search_sync(["alpha", "beta"], 5, None)
-    assert [(h.session_id.removeprefix(PREFIX), h.best) for h in hits] == [("reply", 2), ("asked", 1), ("cut", 1)]
+    assert [(h.session_id.removeprefix(PREFIX), h.best) for h in hits] == [
+        ("reply", 2), ("tool", 1), ("asked", 1), ("cut", 1)]
     _check(recall, history, "alpha beta")
 
 
-WORDS = ["deploy", "cache", "socket", "lemur", "quokka", "deployed"]
-SCORING = ["the", "v2", "42", "why"]
-
-
-def _text(rng):
-    """Words and runs of filler around the sizes where pieces and passages end."""
-    parts = []
-    for _ in range(rng.choice((1, 2, 3, 5))):
-        parts.append(rng.choice(WORDS if rng.random() < 0.6 else SCORING))
-        parts.append(" " * rng.choice((1, 1, 2, 30, 95, 101, 400, 780, 890, 990, 1100)))
-    return " " * rng.choice((0, 0, 1, 850, 899)) + "".join(parts)
-
-
-def _random_history(rng):
+def test_a_word_inside_a_longer_one_counts_at_the_edge_of_a_passage(recall, monkeypatch):
     history = History()
-    for i in range(rng.randint(12, 30)):
-        history.chat(f"n{i}", *[_text(rng) for _ in range(rng.randint(1, 3))], ts=float(rng.randint(1, 400)),
+    for i in range(10):
+        history.chat(f"new{i}", "api log", ts=300.0 + i)
+    history.chat("old", "api log ".ljust(992) + "precachefailed", ts=1.0)
+    history.store()
+    _newest_since(monkeypatch, 200.0)
+    assert _check(recall, history, "api log cache precachefailed")[0] == "old"
+
+
+def test_a_word_is_counted_however_often_it_came_before(recall, monkeypatch):
+    history = History()
+    for i in range(10):
+        history.chat(f"new{i}", "cache", ts=300.0 + i)
+    history.chat("old", "cache " * 5000 + " " * 1000 + "cache deploy", ts=1.0)
+    history.store()
+    _newest_since(monkeypatch, 200.0)
+    hits = recall._search_sync(["cache", "deploy"], 5, None)
+    assert (hits[0].session_id, hits[0].best) == (PREFIX + "old", 2) and not hits.partial
+
+
+def test_unread_text_of_other_projects_is_not_called_a_match(recall):
+    history = History()
+    history.chat("there", "catalog/" + "x" * 100 + "/other", ts=2.0, root=THERE)
+    history.chat("here", "nothing", ts=1.0, root=HERE)
+    history.store()
+    # Only the start of a long word is looked up, so this chat may match; it does not.
+    long_word = "catalog/" + "x" * 100 + "/page"
+    assert not recall._search_sync([long_word], 5, None)
+    hits = recall._search_sync([long_word], 5, None, HERE)
+    assert not hits and hits.elsewhere is True
+
+
+# (characters of a piece and of a passage, how far pieces overlap); the last is the real one.
+SIZES = [(12, 4), (20, 4), (28, 8), (1000, 100)]
+# "catal" is all that the index can look up of the longer ones when pieces overlap by 4.
+LOOKED_UP = ["cab", "log", "catalog", "catalogcablog", "abab"]
+SCORING = ["a", "ab", "the", "42"]
+
+
+@pytest.fixture
+def cut(monkeypatch):
+    """``cut(chars, overlap)`` makes pieces and passages that small."""
+    from app.db import base, session_recall
+
+    with base.get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT pg_get_functiondef('recall_pieces(text)'::regprocedure) AS sql")
+        real = cur.fetchone()["sql"]
+
+    def cut(chars, overlap):
+        sizes = {"1000": chars, "225": (chars - overlap) // 4, "100": overlap}
+        assert sizes.keys() <= set(re.findall(r"\d+", real))
+        with base.get_db() as conn:
+            conn.cursor().execute(re.sub(r"\d+", lambda n: str(sizes.get(n[0], n[0])), real))
+        for name, value in (("CHUNK_CHARS", chars), ("PASSAGE_CHARS", chars), ("CHUNK_OVERLAP", overlap)):
+            monkeypatch.setattr(session_recall, name, value)
+
+    yield cut
+    with base.get_db() as conn:
+        conn.cursor().execute(real)
+
+
+def _text(rng, chars, overlap, most):
+    """Words with and without a gap, some again and again, and gaps around the
+    sizes where pieces and passages end."""
+    gaps = (0, 0, 0, 1, 1, 2, overlap - 1, overlap, overlap + 1, chars - overlap, chars - 9, chars - 3, chars)
+    parts = [" " * rng.choice(gaps)]
+    for _ in range(rng.randint(1, most)):
+        word = rng.choice(rng.choice((LOOKED_UP, SCORING, ["catalyst", "log\u0130", "c", "b"])))
+        parts.append((word + " " * rng.choice((0, 0, 1))) * rng.choice((1, 1, 1, 1, 2, 9)))
+        parts.append(" " * rng.choice(gaps))
+    return "".join(parts)
+
+
+def _remote_events(rng, text, chars):
+    events = []
+    for _ in range(rng.randint(1, 8)):
+        said, size = text(), rng.choice((1, 2, 3, 5, 9, 5000) if chars < 100 else (7, 90, 5000))
+        reply = [said[at:at + size] for at in range(0, len(said), size)]
+        for _ in range(rng.choice((0, 1, 1, 3))):  # in the middle of a reply, even of a word
+            reply.insert(rng.randint(0, len(reply)), rng.choice((
+                TOOL_CALL, TOOL_RESULT, TOOL_RESULT, NEW_RUN, DISCARDED, DROPPED, RETRY, THINKING, "",
+                _said(text(), not_sent=True), ("message.assistant", {"kind": "text", "content": text()}))))
+        events += reply
+        events += rng.choice(([], [TOOL_CALL], [TOOL_CALL, TOOL_RESULT], [TOOL_CALL, TOOL_RESULT], [NEW_RUN], [_said(text())]))
+    return events
+
+
+def _random_history(rng, chars, overlap):
+    # With a word or two in each message, only what lies next to it can add another.
+    most = rng.choice((1, 1, 2, 8))
+
+    def text():
+        return _text(rng, chars, overlap, most)
+
+    history = History(chars)
+    # Sometimes mostly chats of one kind, or the others would always win.
+    for i in range(rng.choice((0, 2, 8, 24))):
+        history.chat(f"n{i}", *[text() for _ in range(rng.randint(1, 3))], ts=float(rng.randint(1, 400)),
                      root=rng.choice((None, HERE, HERE, THERE)))
-    for i in range(rng.randint(0, 6)):
-        history.delegated(f"d{i}", *[_text(rng) for _ in range(rng.randint(1, 2))], ts=float(rng.randint(1, 400)))
-    for i in range(rng.randint(0, 6)):
-        events = []
-        for _ in range(rng.randint(1, 3)):
-            text, size = _text(rng), rng.choice((3, 7, 40, 5000))
-            events += [text[at:at + size] for at in range(0, len(text), size)]
-            events += rng.choice(([], [("turn.started", {})], [("message.user", {"content": _text(rng)})],
-                                  [("message.user", {"content": _text(rng), "not_sent": True})]))
-        history.mirrored(f"r{i}", *events, ts=float(rng.randint(1, 400)))
+    for i in range(rng.choice((0, 0, 3, 12))):
+        history.delegated(f"d{i}", *[text() for _ in range(rng.randint(1, 2))], ts=float(rng.randint(1, 400)))
+    for i in range(rng.choice((4, 20, 20))):
+        history.mirrored(f"r{i}", *_remote_events(rng, text, chars), ts=float(rng.randint(1, 400)))
     return history
 
 
-@pytest.mark.parametrize("seed", range(12))
-def test_the_best_ten_are_those_of_an_exhaustive_search(recall, monkeypatch, seed):
+@pytest.mark.parametrize("seed", range(32))
+def test_the_best_chats_are_those_of_an_exhaustive_search(recall, monkeypatch, cut, seed):
+    from app.db import session_recall
+
     rng = random.Random(seed)
-    history = _random_history(rng)
+    size = SIZES[seed % len(SIZES)]
+    cut(*size)
+    history = _random_history(rng, *size)
     history.store()
-    # Small batches: every lookup and every scoring round is a chance to stop too early.
-    monkeypatch.setattr(recall, "_SEARCH_LOOKUP_ROWS", rng.choice((1, 20_000)))
-    monkeypatch.setattr(recall, "_SEARCH_SCORE_ROWS", rng.choice((1, 7, 100)))
-    monkeypatch.setattr(recall, "_SEARCH_SCAN_ROWS", rng.choice((0, 1_500)))
+    monkeypatch.setattr(session_recall, "_PASSAGE_STEPS", 3)
     for _ in range(12):
-        query = rng.sample(WORDS, rng.randint(1, 4)) + rng.sample(SCORING, rng.randint(0, 3))
-        _newest_since(monkeypatch, rng.choice((None, 100.0, 300.0, 390.0)))
-        _check(recall, history, " ".join(query), rng.choice((None, HERE)))
+        # Small batches and few chats to prove: every step is a chance to stop too early.
+        for name, values in (("_SEARCH_LOOKUP_ROWS", (1, 20_000)), ("_SEARCH_SCORE_ROWS", (1, 7, 100)),
+                             ("_SEARCH_SCAN_ROWS", (0, 1_500)), ("_SEARCH_JOIN_CHATS", (1, 200)),
+                             ("_SEARCH_SCORING_TERMS", (0, 1, 12)), ("_SEARCH_FIND_TERMS", (1, 2, 12, 12)),
+                             ("_SEARCH_PROVEN", (1, 3, 10))):
+            monkeypatch.setattr(recall, name, rng.choice(values))
+        monkeypatch.setattr(recall, "_SEARCH_SESSION_CAP", recall._SEARCH_PROVEN)
+        # Words that only score make it skip less, so half of the queries have none.
+        only_score = rng.sample(SCORING, rng.choice((0, 0, 0, 1, 2, 3)))
+        query = rng.sample(LOOKED_UP, rng.choice((0, 1, 2, 3, 4) if only_score else (1, 2, 3, 4))) + only_score
+        rng.shuffle(query)
+        since = rng.choice((None, 100.0, 300.0, 390.0))
+        _newest_since(monkeypatch, since)
+        _check(recall, history, " ".join(query), rng.choice((None, HERE)), since,
+               recall._SEARCH_PROVEN, recall._SEARCH_FIND_TERMS)

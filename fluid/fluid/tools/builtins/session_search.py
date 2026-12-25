@@ -184,7 +184,9 @@ def _scoped(rows: list[Any], here: str | None, scope: str) -> tuple[list[Any], i
     return [row for _, row in kept], len(ranked) - len(kept)
 
 
-def _elsewhere_note(hidden: int, newest_only: bool = False) -> str:
+def _elsewhere_note(hidden: int, may_match: bool = False, newest_only: bool = False) -> str:
+    if not hidden and may_match:
+        return ' [sessions in other projects may match too — pass scope="all" to include them]'
     if not hidden:
         return (" [other projects' older sessions were not searched — "
                 'pass scope="all" to include them]') if newest_only else ""
@@ -319,7 +321,7 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
     hits, hidden = _scoped(hits, here, scope)
     elsewhere = _elsewhere_note(hidden)
     if answer is not None and scope != "all":
-        elsewhere = _elsewhere_note(hidden + answer.elsewhere, answer.elsewhere_newest_only)
+        elsewhere = _elsewhere_note(hidden, answer.elsewhere, answer.elsewhere_newest_only)
     if not hits:
         # A one-line "nothing matched" is already shorter than any pointer at
         # it, so the repeat case just says so and returns the same line.

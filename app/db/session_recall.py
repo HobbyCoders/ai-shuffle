@@ -66,10 +66,11 @@ stays the real match. They cannot raise on any JSON shape.
 from __future__ import annotations
 
 import bisect
-import collections
+import heapq
 import itertools
 import json
 import logging
+import math
 import time
 from typing import Callable, Iterable, Iterator
 
@@ -594,57 +595,55 @@ def ready(cursor) -> bool:
 
 # Words count as found together when they lie within about one stored piece.
 PASSAGE_CHARS = CHUNK_CHARS
-# Places of one word looked at in one text: only a huge log holds more.
-_PASSAGE_PLACES = 5_000
+# Places of words looked at in one text between two calls of ``stop``.
+_PASSAGE_STEPS = 5_000
 
 
 def best_passage(text: str, terms: Iterable[str], finding: Iterable[str] | None = None,
-                 joins: Iterable[int] = ()) -> tuple[int, int, int]:
+                 joins: Iterable[int] = (), stop: Callable[[], bool] | None = None) -> tuple[int, int, int]:
     """``(terms, chars, start)`` of a lowercased text's best passage: the most
     distinct terms any ``PASSAGE_CHARS`` characters hold, the fewest characters
     that hold that many, and where the last such passage starts. A paragraph
     about the question beats a long tool output with the same words strewn
-    through it.
+    through it. A term longer than that is a passage of its own.
 
     With ``finding`` only a passage that holds one of those terms counts, and
-    not one that runs across a character in ``joins``.
+    not one that runs across a character in ``joins``. Every place of every term
+    is looked at; a huge text takes seconds, so ``stop`` can end it early.
     """
     choosing = None if finding is None else set(finding)
     joins = sorted(joins)
 
-    def places(term: str) -> Iterator[int]:
+    def places(index: int, term: str) -> Iterator[tuple[int, int, int, bool]]:
         at = text.find(term)
         while at >= 0:
-            yield at
+            end = at + len(term)
+            yield end, at, index, choosing is None or (
+                term in choosing and bisect.bisect_right(joins, at) == bisect.bisect_left(joins, end))
             at = text.find(term, at + 1)
 
-    def finds(term: str, at: int) -> bool:
-        if choosing is None:
-            return True
-        return term in choosing and bisect.bisect_right(joins, at) == bisect.bisect_left(joins, at + len(term))
-
-    found = sorted((at, at + len(term), i, finds(term, at)) for i, term in enumerate(dict.fromkeys(terms)) if term
-                   for at in itertools.islice(places(term), _PASSAGE_PLACES))
-    held: collections.Counter = collections.Counter()
+    words = [t for t in dict.fromkeys(terms) if t]
+    # By where they END: a word may lie inside a longer one that starts before it.
+    # The best passage up to an end holds the last place of every term near enough.
+    last = [-math.inf] * len(words)
+    chosen = -math.inf
     best, chars, begin = 0, 0, 0
-    together, chosen, first, end = 0, 0, 0, 0
-    for index, (_start, stop, i, chooses) in enumerate(found):
-        held[i] += 1
-        together += held[i] == 1
-        chosen += chooses
-        end = max(end, stop)
-        # Leave out what is too far back, and a word that comes again later.
-        while first < index:
-            at, _stop, word, chose = found[first]
-            if end - at <= PASSAGE_CHARS and (held[word] == 1 or (chose and chosen == 1)):
-                break
-            held[word] -= 1
-            together -= held[word] == 0
-            chosen -= chose
-            first += 1
-        span = end - found[first][0]
-        if chosen and (together > best or (together == best and span <= chars)):
-            best, chars, begin = together, span, found[first][0]
+    for step, (end, at, index, chooses) in enumerate(heapq.merge(*itertools.starmap(places, enumerate(words))), 1):
+        if stop is not None and step % _PASSAGE_STEPS == 0 and stop():
+            break
+        if end - at > PASSAGE_CHARS:
+            if chooses and (best == 0 or (best == 1 and end - at <= chars)):
+                best, chars, begin = 1, end - at, at
+            continue
+        last[index] = at
+        if chooses:
+            chosen = max(chosen, at)
+        if chosen < end - PASSAGE_CHARS:
+            continue
+        near = [start for start in last if start >= end - PASSAGE_CHARS]
+        first = min(chosen, *near)
+        if len(near) > best or (len(near) == best and end - first <= chars):
+            best, chars, begin = len(near), end - first, first
     return best, chars, begin
 
 

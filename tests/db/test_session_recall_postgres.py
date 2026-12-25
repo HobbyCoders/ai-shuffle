@@ -698,6 +698,30 @@ def test_a_search_out_of_time_returns_what_it_found(recall, monkeypatch, found):
             recall._search_sync(["quokkaneedle"], 5, None)
 
 
+@pytest.mark.parametrize("indexed", [True, False])
+def test_the_time_limit_reaches_into_one_long_text(recall, monkeypatch, indexed):
+    from app.db import base, session_recall
+
+    with base.get_db() as conn:
+        conn.cursor().execute(
+            "INSERT INTO fluid_session_nodes(session_id,node_id,ts,message) VALUES (%s,'0',1.0,%s)",
+            (PREFIX + "log", _node("user", [{"kind": "text", "text": "quokkaneedle " * 50 + "lemurneedle"}])))
+    if indexed:
+        _backfill_all()
+    best_passage = session_recall.best_passage
+
+    def slow(*args):
+        time.sleep(0.7)
+        return best_passage(*args)
+
+    monkeypatch.setattr(session_recall, "best_passage", slow)
+    monkeypatch.setattr(session_recall, "_PASSAGE_STEPS", 5)
+    monkeypatch.setattr(recall, "_SEARCH_FIND_SECONDS", 0.5)
+    monkeypatch.setattr(recall, "_SEARCH_SECONDS", 0.6)
+    hits = recall._search_sync(["quokkaneedle", "lemurneedle"], 5, None)
+    assert hits.partial and [(h.session_id, h.best) for h in hits] == [(PREFIX + "log", 1)]
+
+
 def test_a_search_ends_its_transactions_without_its_own_time_limit(recall, monkeypatch):
     """COMMIT cut off by it would hand the pool a connection in an aborted transaction."""
     from contextlib import contextmanager
@@ -815,13 +839,15 @@ def test_raw_transcript_search_out_of_time_keeps_the_finished_part(recall, monke
 
 def _best_run(text, terms, finding=None, joins=(), longest=1000):
     """``best_passage`` by its definition: every run of characters is looked at."""
-    places = [(at, at + len(t), t) for t in set(terms) for at in range(len(text)) if text.startswith(t, at)]
-    choose = [p for p in places if finding is None or (p[2] in finding and not any(p[0] < j < p[1] for j in joins))]
-    runs = [(0, 0, 0)]
+    places = sorted((at, at + len(t), t) for t in set(terms) for at in range(len(text)) if text.startswith(t, at))
+    choose = {p for p in places if finding is None or (p[2] in finding and not any(p[0] < j < p[1] for j in joins))}
+    runs = [(0, 0, 0), *((1, a - b, a) for a, b, _ in choose if b - a > longest)]
     for a in {p[0] for p in places}:
-        for b in {p[1] for p in places if a < p[1] <= a + longest}:
-            if any(a <= p[0] and p[1] <= b for p in choose):
-                runs.append((len({p[2] for p in places if a <= p[0] and p[1] <= b}), a - b, a))
+        near = [p for p in places if a <= p[0] and p[1] <= a + longest]
+        for b in {p[1] for p in near}:
+            held = [p for p in near if p[1] <= b]
+            if choose.intersection(held):
+                runs.append((len({p[2] for p in held}), a - b, a))
     words, chars, start = max(runs)
     return words, -chars, start
 
@@ -837,13 +863,28 @@ def test_best_passage_counts_words_close_together():
     assert best_passage("quokka leaf " + far + "eats quokka quokka leaf" + far + "eats",
                         ["quokka", "eats", "leaf"]) [:2] == (3, len("eats quokka quokka leaf"))
 
-    # Against the definition: the best run between any two places in the text.
+    # A word inside a longer one that ends past the passage; and a word that is there very often.
+    nested = "api log ".ljust(PASSAGE_CHARS - 8) + "precachefailed"
+    assert best_passage(nested, ["api", "log", "cache", "precachefailed"]) == (3, PASSAGE_CHARS, 0)
+    often = "cache " * 20_000 + far + "cache deploy"
+    assert best_passage(often, ["cache", "deploy"])[:2] == (2, len("cache deploy"))
+    # A word longer than a passage is found by itself; ``stop`` ends the look early.
+    assert best_passage("a " + "y" * 1500 + " quokka", ["y" * 1500, "x"]) == (1, 1500, 2)
+    assert best_passage(often, ["cache", "deploy"], stop=lambda: True)[0] == 1
+
+
+def test_best_passage_is_the_best_of_all_runs(monkeypatch):
+    from app.db import session_recall
+
     rng = random.Random(5)
-    for _ in range(300):
-        terms = rng.sample(["ab", "bc", "abc", "d", "ca"], 3)
-        text = "".join(rng.choice("abcd ") for _ in range(40))
-        finding, joins = rng.choice([(None, []), (terms[:1], []), (terms[:2], sorted(rng.sample(range(1, 40), 9)))])
-        assert best_passage(text, terms, finding, joins) == _best_run(text, terms, finding, joins), (text, terms)
+    for _ in range(3000):
+        terms = rng.sample(["a", "ab", "cab", "log", "catalog", "bc"], 3)
+        text = "".join(rng.choice(["a", "b", "c", " ", "log", "catalog"]) for _ in range(rng.randint(1, 25)))
+        finding, joins = rng.choice([(None, []), (terms[:1], []), (terms[:2], rng.sample(range(1, 40), 9))])
+        chars = rng.choice((4, 6, 9, 15, 40))
+        monkeypatch.setattr(session_recall, "PASSAGE_CHARS", chars)
+        assert session_recall.best_passage(text, terms, finding, joins) == _best_run(
+            text, terms, finding, joins, chars), (text, terms, finding, joins, chars)
 
 
 def test_a_paragraph_beats_a_long_output_with_the_words_strewn_through_it(recall):

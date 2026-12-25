@@ -330,9 +330,9 @@ class SessionSearchHits(list[SessionSearchHit]):
     partial: bool = False
     # Only the newest history was searched, the query having no word to look up.
     newest_only: bool = False
-    # Chats of other projects that matched and were left out (``project`` given),
-    # and whether only the newest history of those projects was searched.
-    elsewhere: int = 0
+    # Chats of other projects were left out (``project`` given) that may match:
+    # their text was not read. And whether only their newest history was searched.
+    elsewhere: bool = False
     elsewhere_newest_only: bool = False
 
 
