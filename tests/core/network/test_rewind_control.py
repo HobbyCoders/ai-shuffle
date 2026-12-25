@@ -27,10 +27,11 @@ async def pair(workers, monkeypatch):
         database.update_session("s-rewind", sdk_session_id=sdk, v2_stream=True)
         # Real catalog producer mirrors the session and events but deliberately
         # omits the provider id and node tree. Do not seed a NULL id on mirror.
+        # The send times are the ones _seed's prompt nodes carry.
         session_events.append_events("s-rewind", [
-            {"type": "message.user", "payload": {"content": "first prompt"}},
+            {"type": "message.user", "payload": {"content": "first prompt", "owner_message_at": 1000.0}},
             {"type": "message.assistant", "payload": {"content": "first reply", "kind": "text"}},
-            {"type": "message.user", "payload": {"content": "second prompt"}},
+            {"type": "message.user", "payload": {"content": "second prompt", "owner_message_at": 1005.0}},
             {"type": "message.assistant", "payload": {"content": "second reply", "kind": "text"}},
         ])
         catalog.publish_owned()

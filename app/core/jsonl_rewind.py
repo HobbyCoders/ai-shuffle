@@ -57,6 +57,8 @@ class RewindResult:
     error: Optional[str] = None
     # A fluid rewind's claim on the session, for the re-seed that completes it.
     writer_generation: Optional[int] = None
+    # The rewind dropped a Claude Code resume handle, so that re-seed is due.
+    dropped_cli_session: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

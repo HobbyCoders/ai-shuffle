@@ -53,17 +53,20 @@
 	let initialized = $state(false);
 	const currentPath = $derived<string>(page.url.pathname);
 	let mounted = $state(false);
-	// The signed-in preparation (model registry, notification history): runs
-	// once, at boot or at the first sign-in after a signed-out boot. The page
-	// waits for it at most PREPARATION_DEADLINE_MS; a read still pending then
-	// finishes in the background and its store updates the page.
+	// The signed-in preparation: runs once, at boot or at the first sign-in
+	// after a signed-out boot. The page waits for the model registry, because a
+	// new chat's model, effort and context window come from it, at most
+	// PREPARATION_DEADLINE_MS; a read still pending then finishes in the
+	// background and its store updates the page. The notification history
+	// decides nothing about a send, so the page never waits for it.
 	const PREPARATION_DEADLINE_MS = 4_000;
 	let bootstrapPreparation: Promise<unknown> | undefined;
 	let prepared = $state(false);
 	function prepareSignedIn(): Promise<void> {
 		let deadline: ReturnType<typeof setTimeout> | undefined;
+		void Promise.resolve(notify.loadHistory()).catch(() => {});
 		return Promise.race([
-			Promise.allSettled([ensureModelRegistryHydrated(), notify.loadHistory()]),
+			ensureModelRegistryHydrated().catch(() => {}),
 			new Promise((done) => { deadline = setTimeout(done, PREPARATION_DEADLINE_MS); })
 		]).then(() => { clearTimeout(deadline); prepared = true; });
 	}
@@ -141,7 +144,7 @@
 		// Reuse this work so that confirmation cannot restart failing requests.
 		// The sidebar's session list does not wait for the model registry: the
 		// app page's boot load joins this request (see prefetchSessions).
-		if (status.authenticated && !mobileApp && currentPath === '/' && !status.setup_required
+		if (status.authenticated && (mobileApp || currentPath === '/') && !status.setup_required
 			&& status.onboarding_complete !== false && !ownerPasswordBlocking) appData.prefetchSessions();
 		const preparation = status.authenticated
 			? (bootstrapPreparation ??= prepareSignedIn())

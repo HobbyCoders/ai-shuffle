@@ -64,7 +64,7 @@ async def test_sent_upload_round_trip(staged_upload, rewind_env, monkeypatch,
     assert len(sent) == 1
     assert sent[0]["payload"].get("upload_paths", []) == paths
     session_events.append_events(SID, [_asst_ev("answer", uuid="answer-id")])
-    _patch_checkpoints(monkeypatch, [_cp("user-id", prompt)])
+    _patch_checkpoints(monkeypatch, [_cp("user-id", prompt, at=sent[0]["payload"]["owner_message_at"])])
     result = await execute_rewind_and_wait(SID, commands.RewindRequestV2(
         target_uuid="user-id" if target_role == "user" else "answer-id",
         target_role=target_role, include_response=include_response,
@@ -403,7 +403,8 @@ async def test_remote_materialization_records_the_local_paths(staged_upload, rew
     assert users[0]["payload"]["upload_paths"] == [str(local_path)]
     persisted = database.get_session_messages(SID)
     assert persisted[-1]["metadata"]["upload_paths"] == [str(local_path)]
-    _patch_checkpoints(monkeypatch, [_cp("remote-user", f"inspect @{local_path}")])
+    _patch_checkpoints(monkeypatch, [
+        _cp("remote-user", f"inspect @{local_path}", at=users[0]["payload"]["owner_message_at"])])
     result = await execute_rewind_and_wait(SID, commands.RewindRequestV2(target_uuid="remote-user", include_response=False))
     assert result.success, result.error
     assert result.restored_upload_paths == [str(local_path)]

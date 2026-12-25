@@ -71,7 +71,7 @@ async def test_a_sent_note_reference_rewinds(chat, rewind_env, monkeypatch, tmp_
     [user] = [row for row in session_events.get_events(SID) if row["event_type"] == "message.user"]
     assert user["payload"]["content"] == SHOWN  # the chat shows what was typed
     session_events.append_events(SID, [_asst_ev("answer")])
-    _patch_checkpoints(monkeypatch, [_cp("user-id", sent)])
+    _patch_checkpoints(monkeypatch, [_cp("user-id", sent, at=user["payload"]["owner_message_at"])])
     # The note changes afterwards: the rewind does not read it again.
     database.update_note(NOTE, content="something else")
     if by_uuid:
@@ -101,7 +101,8 @@ async def test_the_same_reference_sent_twice_rewinds_to_the_one_picked(chat, rew
     database.update_note(NOTE, content="Secret word: heron")
     second = await _send(SHOWN, tmp_path)
     assert first != second
-    _patch_checkpoints(monkeypatch, [_cp("first-id", first), _cp("second-id", second, index=1)])
+    times = [row["payload"]["owner_message_at"] for row in _prompt_rows()]
+    _patch_checkpoints(monkeypatch, [_cp("first-id", first, at=times[0]), _cp("second-id", second, index=1, at=times[1])])
     seen = []
     monkeypatch.setattr(commands, "_resolve_rewind_from_seq", lambda *a, **k: (seen.append(a[3]), (None, None))[1])
     result = await execute_rewind_and_wait(SID, commands.RewindRequestV2(

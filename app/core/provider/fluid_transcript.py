@@ -59,7 +59,7 @@ import uuid as _uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Collection, Dict, List, Optional, Sequence, Tuple
 
 from app.core.jsonl_rewind import (
     HARNESS_NOTE_ENTRY_FLAG,
@@ -941,20 +941,19 @@ def get_all_fluid_prompts(sdk_session_id: str) -> List[Checkpoint]:
     ) if cp.role == "user"]
 
 
-def last_turn_provider(sdk_session_id: str) -> Optional[str]:
-    """The ``provider`` of the session's latest ``TurnStarted``, if any."""
+def has_acp_turn(sdk_session_id: str) -> bool:
+    """Whether any turn of the session ran on an ACP agent (Antigravity)."""
     from app.db.base import get_cursor, get_db
 
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            "SELECT event ->> 'provider' AS provider FROM fluid_session_events "
-            "WHERE session_id = %s AND event ->> '_cls' = 'TurnStarted' "
-            "ORDER BY seq DESC LIMIT 1",
+            "SELECT 1 FROM fluid_session_events WHERE session_id = %s "
+            "AND event ->> '_cls' = 'TurnStarted' "
+            "AND event ->> 'provider' IN ('antigravity', 'acp') LIMIT 1",
             (sdk_session_id,),
         )
-        row = cursor.fetchone()
-    return row["provider"] if row is not None else None
+        return cursor.fetchone() is not None
 
 
 # ─── Rewind ──────────────────────────────────────────────────────────────────
@@ -986,7 +985,9 @@ def rewind_fluid_session(
     rewind lands on the same message under fluid as it does on the legacy path.
 
     ``log_events`` are the chat's own record of the cut, for the event log of
-    ``reset_session_id``. They commit with the head, or neither does.
+    ``reset_session_id``. They commit with the head, or neither does. So does
+    dropping the Claude Code resume handle, whose conversation still holds the
+    removed messages; ``dropped_cli_session`` tells the caller to re-seed.
 
     ``stop`` says the request was cancelled. A claim from then on must not land:
     the chat is free again, and it would take the session from a newer engine.
@@ -1023,6 +1024,8 @@ def rewind_fluid_session(
         )
 
     new_head = path[keep_count - 1]["node_id"] if keep_count > 0 else None
+    # The claim above keeps every other writer off this handle until the move.
+    had_cli_session = bool(get_cli_session_id(sdk_session_id))
     if not _set_head(sdk_session_id, new_head, generation, reset_session_id=reset_session_id,
                      log_events=log_events):
         return RewindResult(
@@ -1038,6 +1041,7 @@ def rewind_fluid_session(
         messages_removed=len(entries) - keep_count,
         remaining_user_turns=_count_user_prompts(entries[:keep_count]),
         writer_generation=generation,
+        dropped_cli_session=had_cli_session,
     )
 
 
@@ -1068,8 +1072,11 @@ def _set_head_once(
     with get_db() as conn:
         cursor = get_cursor(conn)
         cursor.execute(
-            "UPDATE fluid_sessions SET head_node_id = %s "
-            "WHERE session_id = %s AND writer_generation = %s",
+            # The Claude Code conversation behind the old handle still holds what
+            # is removed here. Without a handle the next connect writes a new one
+            # from the kept path, whatever becomes of the re-seed after this.
+            "UPDATE fluid_sessions SET head_node_id = %s, cli_session_id = NULL, "
+            "cli_resume_recovery = NULL WHERE session_id = %s AND writer_generation = %s",
             (node_id, session_id, generation),
         )
         moved = bool(cursor.rowcount)
@@ -1162,8 +1169,9 @@ class ReseedResult:
     * ``"skipped"``  — the session has no delegated CLI conversation to diverge
       from (native engine, or delegated but never spawned), so there is nothing
       to re-seed and nothing to warn about.
-    * ``"failed"``   — the materialization or the store write failed; the CLI
-      still holds the old history and the caller must keep the #815 warning.
+    * ``"failed"``   — the materialization or the store write failed and the
+      stored handle is unchanged. A rewind has dropped it by then, so the next
+      connect re-seeds.
     * ``"superseded"`` — another writer claimed the session during the re-seed.
       Its handle and event numbers stand: this re-seed stored nothing more.
     """
@@ -1173,11 +1181,6 @@ class ReseedResult:
     entries_written: int = 0
     path: Optional[str] = None
     error: Optional[str] = None
-
-    @property
-    def context_is_authoritative(self) -> bool:
-        """True when the CLI can no longer replay the rewound-away turns."""
-        return self.status in ("reseeded", "cleared", "skipped")
 
 
 def get_cli_session_id(sdk_session_id: str) -> Optional[str]:
@@ -2021,6 +2024,31 @@ def _native_view(
     return out
 
 
+def _covers_only(sdk_session_id: str, event: Dict[str, Any], kept: Collection[str]) -> bool:
+    """False for a Claude Code summary, recorded between turns (no node), that
+    may hold a message which is not among the ``kept`` nodes.
+
+    It covers whatever Claude Code had by then, so every node stored up to its
+    time must be kept. A rewind leaves the nodes it removes in the store, and a
+    move takes them along, so the answer stays the same on every later re-seed.
+    """
+    if not _is_cli_compaction(event) or event.get("node_id"):
+        return True
+    from app.db.base import get_cursor, get_db
+
+    try:
+        with get_db() as conn:
+            cursor = get_cursor(conn)
+            cursor.execute(
+                "SELECT node_id FROM fluid_session_nodes WHERE session_id = %s "
+                "AND (ts IS NULL OR ts <= %s)", (sdk_session_id, float(event.get("ts") or 0.0)),
+            )
+            return all(row["node_id"] in kept for row in cursor.fetchall())
+    except Exception:  # noqa: BLE001 — without an answer, replay the messages
+        logger.warning("could not place a compaction summary of %s", sdk_session_id, exc_info=True)
+        return False
+
+
 def _after_compaction(
     sdk_session_id: str,
     entries: List[Dict[str, Any]],
@@ -2038,7 +2066,8 @@ def _after_compaction(
     * the CLI's own summary (a ``cli_*`` ``ContextCompaction`` with its
       summary and the node it compacted after): that summary (flagged
       ``isCompactSummary``, as the CLI flags its own) and the entries after
-      that node. One recorded between turns (no node) is placed by its time;
+      that node. One recorded between turns (no node) is placed by its time,
+      and skipped when it may hold a rewound message (:func:`_covers_only`);
     * Fluid's mechanical compaction of Claude Code's rows, which persists a
       ``CompactionCheckpoint`` (#685): its rows (the first flagged like a
       summary, since the prompts before it are not in the file) and the
@@ -2122,7 +2151,7 @@ def _after_compaction(
                 at = float(event.get("ts") or 0.0)
             except (TypeError, ValueError):
                 at = 0.0
-            if at <= 0:
+            if at <= 0 or not _covers_only(sdk_session_id, event, index):
                 continue
             cut = next(
                 (
@@ -2480,7 +2509,8 @@ def reseed_delegated_cli_session(
     this materializes is whatever ``load_path`` returns now.
 
     ``force=True`` writes even when this session has no stored CLI handle.
-    Fork uses that: the new fluid session is empty of a handle, but the parent
+    A rewind that dropped the handle uses it (``dropped_cli_session``), and so
+    does a fork: the new fluid session is empty of a handle, but the parent
     was delegated, so the fork must mint its own CLI conversation from the
     copied path or the next turn starts with empty model context. A delegated
     connect uses it too (``HarnessAdapter._resolve_cli_session_id``), when the
@@ -2502,9 +2532,8 @@ def reseed_delegated_cli_session(
     ``recovery`` (a delegated recovery re-seed) is stored with the new handle
     as its ``cli_resume_recovery`` (:func:`_set_cli_session_id`).
 
-    Never raises: a failed re-seed is a degraded rewind (the store is still
-    correct, only the CLI's own history is stale), and the caller reports that
-    to the user rather than failing an operation the user explicitly asked for.
+    Never raises: after a failed re-seed the store is still correct, and the
+    next connect writes the CLI's copy.
     """
     if not looks_like_fluid_session_id(sdk_session_id):
         return ReseedResult(status="skipped")
@@ -2712,9 +2741,14 @@ def fork_fluid_session(
     new_id = new_sdk_session_id or new_fluid_session_id()
     prefix_ids = {node["node_id"] for node in prefix}
     at_head = index == len(path) - 1
-    kept_events = _events_for_prefix(
-        _event_rows(source_sdk_session_id), prefix_ids, at_head=at_head
-    )
+    # The copy has only the prefix's nodes, so it could not tell any more that a
+    # summary holds a message left out of it.
+    kept_events = [
+        row for row in _events_for_prefix(
+            _event_rows(source_sdk_session_id), prefix_ids, at_head=at_head
+        ) if _as_dict(row.get("event")).get("_cls") != "ContextCompaction"
+        or _covers_only(source_sdk_session_id, _as_dict(row.get("event")), prefix_ids)
+    ]
     source_had_cli = bool(get_cli_session_id(source_sdk_session_id))
 
     from psycopg2.extras import Json

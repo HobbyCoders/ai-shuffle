@@ -375,6 +375,20 @@ def _load_events(session_id):
     return [_as_dict(row["event"]) for row in _event_rows(session_id)]
 
 
+def _append_nodes(session_id, nodes):
+    from psycopg2.extras import Json
+
+    from app.db.base import get_cursor, get_db
+
+    with get_db() as conn:
+        cursor = get_cursor(conn)
+        for node_id, parent_id, message, ts in nodes:
+            cursor.execute(
+                "INSERT INTO fluid_session_nodes (session_id, node_id, parent_id, ts, message) "
+                "VALUES (%s, %s, %s, %s, %s)", (session_id, node_id, parent_id, ts, Json(message)))
+        cursor.execute("UPDATE fluid_sessions SET head_node_id = %s WHERE session_id = %s", (nodes[-1][0], session_id))
+
+
 def _evt(cls, **fields):
     event = {"_cls": cls, "node_id": None, "turn_id": "t1"}
     event.update(fields)
@@ -967,11 +981,13 @@ def test_rewind_then_reseed_writes_the_post_rewind_transcript(mock_db, tmp_path)
     session_id = _seed()
     _set_cli(session_id, "stale-cli-uuid")
 
-    rewind_fluid_session(session_id, "n1", include_response=True)
-    result = reseed_delegated_cli_session(session_id, "/workspace", tmp_path)
+    rewound = rewind_fluid_session(session_id, "n1", include_response=True)
+    # The old conversation went with the cut, whatever happens to the re-seed.
+    assert rewound.dropped_cli_session and get_cli_session_id(session_id) is None
+    result = reseed_delegated_cli_session(
+        session_id, "/workspace", tmp_path, force=rewound.dropped_cli_session)
 
     assert result.status == "reseeded"
-    assert result.context_is_authoritative is True
     new_handle = result.cli_session_id
     assert new_handle and new_handle != "stale-cli-uuid"
     # Stored where the adapter's _resolve_cli_session_id reads it, so the next
@@ -1014,9 +1030,8 @@ def test_reseed_is_skipped_without_a_delegated_cli_conversation(mock_db, tmp_pat
     session_id = _seed()  # native engine: cli_session_id stays NULL
     result = reseed_delegated_cli_session(session_id, "/workspace", tmp_path)
 
-    # Nothing to diverge from, so nothing is written and no warning is owed.
+    # Nothing to diverge from, so nothing is written.
     assert result.status == "skipped"
-    assert result.context_is_authoritative is True
     assert list(tmp_path.iterdir()) == []
 
 
@@ -1035,18 +1050,18 @@ def test_reseed_drops_the_handle_when_the_rewind_emptied_the_session(
     _set_cli(session_id, "stale-cli-uuid")
 
     # Rewinding past the first prompt leaves a NULL head / empty path.
-    rewind_fluid_session(session_id, "n1", include_response=False)
-    result = reseed_delegated_cli_session(session_id, "/workspace", tmp_path)
+    rewound = rewind_fluid_session(session_id, "n1", include_response=False)
+    result = reseed_delegated_cli_session(
+        session_id, "/workspace", tmp_path, force=rewound.dropped_cli_session)
 
     # An empty context IS a fresh CLI conversation — clear the handle rather
     # than write a file the CLI would refuse to resume.
     assert result.status == "cleared"
-    assert result.context_is_authoritative is True
     assert get_cli_session_id(session_id) is None
     assert list(tmp_path.iterdir()) == []
 
 
-def test_reseed_failure_leaves_the_old_handle_in_place(mock_db, tmp_path, monkeypatch):
+def test_reseed_failure_leaves_no_handle_to_the_removed_messages(mock_db, tmp_path, monkeypatch):
     from app.core.provider import fluid_transcript
 
     session_id = _seed()
@@ -1058,15 +1073,13 @@ def test_reseed_failure_leaves_the_old_handle_in_place(mock_db, tmp_path, monkey
 
     monkeypatch.setattr(fluid_transcript, "_write_cli_transcript", boom)
     result = fluid_transcript.reseed_delegated_cli_session(
-        session_id, "/workspace", tmp_path
+        session_id, "/workspace", tmp_path, force=True
     )
 
-    # The rewind itself still stands; only the CLI's own history is stale, and
-    # the caller keeps the divergence warning (context_is_authoritative False).
+    # The rewind stands, and the next connect writes the kept history.
     assert result.status == "failed"
-    assert result.context_is_authoritative is False
     assert "disk full" in result.error
-    assert fluid_transcript.get_cli_session_id(session_id) == "stale-cli-uuid"
+    assert fluid_transcript.get_cli_session_id(session_id) is None
 
 
 # ─ re-seed after a Claude Code compaction (#1820) ─
@@ -1155,6 +1168,61 @@ def test_reseed_places_a_between_turn_compaction_by_its_time(mock_db, tmp_path):
     assert [line["message"]["content"] for line in lines][:2] == [
         "IDLE summary", "second prompt",
     ]
+
+
+def _texts(lines):
+    return "".join(json.dumps(line) for line in lines)
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_rewound_message_does_not_return_through_an_idle_summary(mock_db, tmp_path, moved):
+    """Claude Code compacted between turns, after both prompts; the second is
+    then rewound. Its summary holds that prompt, so the kept messages are written
+    instead: right after the rewind, once the chat went on, and after a move."""
+    from app.db import database
+    from app.network import handoff
+
+    session_id = _seed()  # node ts 1000.0 (n1) .. 1006.0 (n7)
+    _insert_events(session_id, [_cli_compaction(summary="SUMMARY with second prompt", ts=1010.0)])
+    _set_cli(session_id, "old-cli")
+    rewound = rewind_fluid_session(session_id, "n6", include_response=False)
+    assert rewound.success and rewound.dropped_cli_session
+    if moved:
+        database.create_session("moved-chat", "default")
+        database.update_session("moved-chat", sdk_session_id=session_id)
+        handoff.install_history("moved-chat", {
+            "sdk_session_id": session_id, "history": handoff._history(database.get_session("moved-chat")),
+        }, ".")
+        session_id = database.get_session("moved-chat")["sdk_session_id"] or session_id
+
+    lines = _reseeded_lines(session_id, tmp_path)
+    assert lines[0]["message"]["content"] == "first prompt"
+    assert "second" not in _texts(lines) and "SUMMARY" not in _texts(lines)
+
+    _append_nodes(session_id, [("n8", "n5", _user("after the rewind"), 1020.0), ("n9", "n8", _assistant("ok"), 1021.0)])
+    lines = _reseeded_lines(session_id, tmp_path)
+    assert "after the rewind" in _texts(lines) and "after tool" in _texts(lines)
+    assert "second" not in _texts(lines) and "SUMMARY" not in _texts(lines)
+
+
+def test_an_idle_summary_from_before_the_removed_message_still_applies(mock_db, tmp_path):
+    session_id = _seed()
+    _insert_events(session_id, [_cli_compaction(summary="SUMMARY of the first turn", ts=1004.5)])
+    assert rewind_fluid_session(session_id, "n6", include_response=False).success
+    lines = _reseeded_lines(session_id, tmp_path)
+    assert lines[0]["message"]["content"] == "SUMMARY of the first turn"
+    assert "second prompt" not in _texts(lines)
+
+
+@pytest.mark.parametrize("rewound_first", [False, True])
+def test_a_fork_leaves_out_an_idle_summary_of_messages_it_does_not_have(mock_db, tmp_path, rewound_first):
+    session_id = _seed()
+    _insert_events(session_id, [_cli_compaction(summary="SUMMARY with second prompt", ts=1010.0)])
+    if rewound_first:
+        assert rewind_fluid_session(session_id, "n6", include_response=False).success
+    new_id, _ = fork_fluid_session(session_id, "n5")
+    assert _load_events(new_id) == []
+    assert "second" not in _texts(_reseeded_lines(new_id, tmp_path))
 
 
 def _checkpoint(through="n5", **fields):
