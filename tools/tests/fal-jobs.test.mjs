@@ -16,6 +16,14 @@ import { generateVideo } from '../dist/video-generation/generateVideo.js';
 import { imageToVideo } from '../dist/video-generation/imageToVideo.js';
 import { extendVideo } from '../dist/video-generation/extendVideo.js';
 import { audioToAudio } from '../dist/audio-generation/audioToAudio.js';
+import { textTo3D } from '../dist/model3d-generation/textTo3D.js';
+import { generateImage } from '../dist/image-generation/generateImage.js';
+import { editImage } from '../dist/image-generation/editImage.js';
+import { generateWithReference } from '../dist/image-generation/generateWithReference.js';
+import { generateVideo } from '../dist/video-generation/generateVideo.js';
+import { imageToVideo } from '../dist/video-generation/imageToVideo.js';
+import { extendVideo } from '../dist/video-generation/extendVideo.js';
+import { audioToAudio } from '../dist/audio-generation/audioToAudio.js';
 
 const GLB = Buffer.concat([Buffer.from('glTF'), Buffer.alloc(16)]);
 const PNG = Buffer.from('89504e470d0a1a0a0000000000000000', 'hex');
@@ -92,6 +100,37 @@ const PAID = {
   textTo3D: () => textTo3D({ prompt: 'x', model: 'fal-ai/meshy/text-to-3d' }),
   imageTo3D: () => imageTo3D({ image_path: join(dir, 'in.png'), model: MODEL, source_field: 'image_url' }),
   audioToAudio: () => audioToAudio({ audio_path: join(dir, 'in.wav'), model: 'fal-ai/demucs', source_field: 'audio_url' }),
+};
+for (const [tool, run] of Object.entries(PAID)) {
+  test(`${tool} is paid by the key its submission carries, never the one in the environment`, async () => {
+    process.env.FAL_KEY = 'started-with';
+    for (const [name, size] of [['in.png', 16], ['in.mp4', 16], ['in.wav', 16], ['big.mp4', 11 * 1024 * 1024]]) writeFileSync(join(dir, name), Buffer.alloc(size));
+    respond = ({ url }) => json(url.includes('/storage/upload/') ? { upload_url: 'https://storage.test/up', file_url: link('up') } : { request_id: 'req-1' });
+    const answers = await Promise.all(['one', 'two'].map((key) => submitOnly(run, soon(), key)));
+    assert.deepEqual(answers.map((answer) => answer.submitted?.request_id), ['req-1', 'req-1'], JSON.stringify(answers));
+    const jobs = requests.filter((r) => r.url.startsWith('https://queue.fal.run/'));
+    assert.deepEqual(jobs.map((r) => r.key).sort(), ['Key one', 'Key two']);
+    assert.ok(!requests.some((r) => r.key?.includes('started-with')), JSON.stringify(requests));
+
+    requests = [];
+    const none = await submitOnly(run, soon(), undefined);
+    assert.equal(none.result.success, false, 'without a key nothing is sent');
+    assert.deepEqual(requests.filter((r) => r.method === 'POST'), []);
+  });
+}
+
+// The process outlives a change of the key, so what it was started with must never pay.
+const PAID = {
+  runFalModel: () => executeFalModel({ endpoint_id: 'x/any', input: { video_url: join(dir, 'big.mp4') }, output_type: 'video' }),
+  generateImage: () => generateImage({ prompt: 'x', model: 'fal-ai/flux/schnell' }),
+  editImage: () => editImage({ image_path: join(dir, 'in.png'), prompt: 'x', model: 'fal-ai/flux-pro/kontext' }),
+  generateWithReference: () => generateWithReference({ reference_images: [join(dir, 'in.png')], prompt: 'x', model: 'fal-ai/flux-pro/kontext' }),
+  generateVideo: () => generateVideo({ prompt: 'x', model: 'fal-ai/veo3.1' }),
+  imageToVideo: () => imageToVideo({ image_path: join(dir, 'in.png'), prompt: 'x', model: 'fal-ai/example/image-to-video' }),
+  extendVideo: () => extendVideo({ video_path: join(dir, 'in.mp4'), model: 'fal-ai/example/extend' }),
+  textTo3D: () => textTo3D({ prompt: 'x', model: 'fal-ai/meshy/text-to-3d' }),
+  imageTo3D: () => imageTo3D({ image_path: join(dir, 'in.png'), model: MODEL }),
+  audioToAudio: () => audioToAudio({ audio_path: join(dir, 'in.wav'), model: 'fal-ai/demucs' }),
 };
 for (const [tool, run] of Object.entries(PAID)) {
   test(`${tool} is paid by the key its submission carries, never the one in the environment`, async () => {
@@ -432,6 +471,52 @@ test('a model that is also listed as a low-poly copy is still the model, in eith
     assert.equal((await falJobResult(job())).output.model_url, link('m.glb'));
   }
 });
+
+test('a lone file of unknown format under a usual key is still the model, and a lone picture is not', async () => {
+  respond = () => json({ model_mesh: { url: link('blob') } });
+  assert.match((await falJobResult(job())).output.filename, /\.glb$/);
+  respond = () => json({ output_url: link('view.png') });
+  const { output } = await falJobResult(job());
+  assert.equal(output.success, false);
+  assert.deepEqual(output.source_urls, [link('view.png')]);
+});
+
+// A dedicated tool promises its own kind as the output; what else fal made is kept beside it, as runFalModel keeps it.
+for (const [type, reply, main, extra] of [
+  ['video', { video: file('clip.mp4', 'video/mp4'), last_frame: file('last.png', 'image/png') }, 'video_url', 'last_frame'],
+  ['image', { images: [file('a.png', 'image/png')], mask: file('mask.png', 'image/png') }, 'image_url', 'mask'],
+]) {
+  test(`a tool that promises ${type} also saves the ${extra}, or hands back its link`, async () => {
+    const target = { type, dir, prefix: 'fal-x', only: true };
+    respond = () => json(reply);
+    const { output } = await falJobResult(job({ target }));
+    assert.equal(output[main], output.outputs[0].url);
+    assert.deepEqual(output.outputs.map((item) => item.key), [undefined, extra]);
+    assert.ok(output.outputs.every((item) => item.file_path) && !output.files && !output.data);
+
+    const answer = globalThis.fetch;
+    globalThis.fetch = async (url, init) => (String(url) === reply[extra].url ? new Response('', { status: 503 }) : answer(url, init));
+    const lost = (await falJobResult(job({ target }))).output;
+    assert.equal(lost.success, true);
+    assert.deepEqual([lost.outputs, lost.files], [undefined, [{ key: extra, url: reply[extra].url }]]);
+  });
+}
+
+// One rule picks the model, whatever key it is under and wherever that key stands.
+for (const [name, other] of [['another format', 'm.obj'], ['a picture', 'view.png'], ['a file of unknown format', 'blob']]) {
+  test(`the finished GLB is the model, not ${name} under a usual key`, async () => {
+    const reply = { output_url: link(other), model_urls: { glb: link('m.glb') } };
+    for (const data of [reply, Object.fromEntries(Object.entries(reply).reverse())]) {
+      for (const only of [true, undefined]) {
+        respond = () => json(data);
+        const { output } = await falJobResult(job({ target: { type: '3d', dir, prefix: 'fal-3d', only } }));
+        assert.equal(output.model_url, link('m.glb'), JSON.stringify(output));
+        assert.match(output.filename, /\.glb$/);
+        assert.equal(output.outputs?.length ?? 1, only ? 1 : 2, 'a 3D tool hands back one model');
+      }
+    }
+  });
+}
 
 test('a lone file of unknown format under a usual key is still the model, and a lone picture is not', async () => {
   respond = () => json({ model_mesh: { url: link('blob') } });
