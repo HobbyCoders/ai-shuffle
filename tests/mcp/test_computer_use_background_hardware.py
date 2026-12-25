@@ -585,6 +585,14 @@ async def _covered(monkeypatch, tmp_path, capsys, fixture, kind, full, *, pressu
             wait(lambda: ":validation:1" in win32gui.GetWindowText(win.id))
             await command(dialog, "Cancel")
             assert win32gui.GetWindowText(win.id).endswith(":validation:1")
+
+            # Without Apply, the fixture hides immediately but keeps the
+            # dialog HWND alive for 150 ms. Require actual destruction too.
+            await run("screenshot", window_id=win.id)
+            delayed = await run("key", text="F9")
+            assert delayed["view"]["dialog"], delayed
+            restored()
+            await command(delayed["view"]["window_id"], "Cancel")
         else:
             await run("key", text="Return", view=False)
             wait(lambda: ":answered" in win32gui.GetWindowText(win.id))

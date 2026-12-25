@@ -622,6 +622,50 @@ def test_native_dialog_dispatch(monkeypatch, desktop, case):
     assert sent == ([(404, 0x111, 7, 55)] if case in ("send", "post_failed") else [])
 
 
+@pytest.mark.parametrize("state", ["closing", "hidden", "visible", "stop", "takeover"])
+async def test_button_waits_only_for_hidden_dialog(desktop, monkeypatch, state):
+    from app.mcp import computer_use_sdk as sdk
+    from app.mcp.computer_use import scaling
+    tree = await call(desktop, "ui_tree", window_id=101)
+    button = next(line.split()[0] for line in tree["elements"] if ' Button "Submit"' in line)
+    sent, sleeps = [], []
+    def command(backend, win, element, inputs, validate):
+        validate()
+        sent.append(win.id)
+        if state != "visible":
+            desktop.windows.remove(win)  # Hidden HWND drops out of the granted window list.
+        return True
+    def sleep(inputs, delay):
+        sleeps.append(delay)
+        if state == "stop":
+            safety.abort.request_stop("test", reason="user")
+        if state == "takeover":
+            raise ActionError("USER_INTERRUPTED", "Take over")
+        inputs.check()
+    user = SimpleNamespace(IsWindow=lambda hwnd: state != "closing" or sum(sleeps) < .12,
+                           IsWindowVisible=lambda hwnd: state == "visible")
+    monkeypatch.setattr(bg.windows, "class_name", lambda hwnd: "#32770")
+    monkeypatch.setattr(bg.windows, "_api", lambda: (None, None, user))
+    monkeypatch.setattr(bg, "dialog_button", command)
+    monkeypatch.setattr(scaling.DisplayManager, "wait_for_view", lambda *args: (False, True))
+    monkeypatch.setattr(safety.SafeInput, "sleep", sleep)
+    monkeypatch.setattr(sdk, "monotonic", lambda: 1 + sum(sleeps))
+    result = await call(desktop, "click_element", element_id=button, view=False)
+    assert sent == [101] and not desktop.native.focused and not desktop.uia.performed
+    if state in ("stop", "takeover"):
+        assert result["code"] == "USER_INTERRUPTED" and len(sleeps) == 1
+        return
+    assert result["route"] == "message"
+    if state == "closing":
+        assert result["confirmed"] and result["dialog_closed"] and .12 <= sum(sleeps) < .15
+    else:
+        assert not result["confirmed"] and not result.get("dialog_closed")
+        if state == "hidden":
+            assert "no longer visible" in result["note"] and sum(sleeps) == pytest.approx(.25)
+        else:
+            assert "still open" in result["note"] and not sleeps
+
+
 def test_drag_never_posts_to_canvas():
     assert not bg.message_allowed("Frame", "Static", "left_click_drag")
     assert not bg.message_allowed("Frame", "Canvas", "left_click_drag")

@@ -1427,8 +1427,21 @@ def create_computer_use_server(
                 # It may have closed. Never fall back to the whole desktop.
                 inputs.check()
         if cls == "#32770" and route == "message" and action in ("left_click", "click_element"):
-            if not windows._api()[2].IsWindow(win.id):
+            # EndDialog can hide the window before the modal loop destroys
+            # its HWND. Only wait in that gap; a visible validation stays open.
+            user = windows._api()[2]
+            until = monotonic() + .25
+            while user.IsWindow(win.id) and not user.IsWindowVisible(win.id):
+                remaining = until - monotonic()
+                if remaining <= 0:
+                    break
+                inputs.sleep(min(.01, remaining))
+                inputs.check()
+            if not user.IsWindow(win.id):
                 out.update(confirmed=True, dialog_closed=True)
+            elif not user.IsWindowVisible(win.id):
+                out.update(confirmed=False, note="Button command sent; dialog no longer visible. "
+                           "Closure not confirmed. Observe before continuing.")
             elif not out.get("confirmed"):
                 out["note"] = "Button command sent; dialog still open. Not confirmed. Observe before continuing."
         if confirmed is False or stale_browser:

@@ -36,6 +36,7 @@ class BackgroundWindow {
     [DllImport("user32.dll")] static extern bool EndDialog(IntPtr hwnd,IntPtr result);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     static extern bool SetWindowText(IntPtr hwnd,string text);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd,int mode);
     static void ValidationDialog(IntPtr owner) {
         int count=0;
         IntPtr apply=IntPtr.Zero, label=IntPtr.Zero, custom=IntPtr.Zero;
@@ -62,6 +63,13 @@ class BackgroundWindow {
                 return (IntPtr)1;
             }
             if (wp==(IntPtr)2) {
+                if (count==0) { // Cancel without Apply: simulate a slow modal teardown.
+                    ShowWindow(h,0);
+                    var close = new F.Timer { Interval=150 };
+                    close.Tick += delegate { close.Dispose(); EndDialog(h,IntPtr.Zero); };
+                    close.Start();
+                    return (IntPtr)1;
+                }
                 EndDialog(h,IntPtr.Zero);
                 return (IntPtr)1;
             }
