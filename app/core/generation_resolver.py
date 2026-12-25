@@ -280,6 +280,12 @@ class Candidate:
     # No field: any copy is unpriced again, and ``asdict`` stays readable to an
     # older worker, so a peer sends it beside the candidate.
     priced_by = None
+    # How the worker that prepared it records a request
+    # (generation_jobs.REQUEST_VERSION); None: it did not say.
+    request_version = None
+    # Set by an edit (EditSource.prepare): what the owner must know of the
+    # request before approving it.
+    notice = None
 
     @classmethod
     def from_wire(cls, value):
@@ -649,11 +655,12 @@ class Resolver:
                        prompt_optional=False) -> dict:
         """``exclude_sources``: sources the caller's policy forbids for this call.
         ``prompt_optional`` (runFalModel): an exactly named fal model may run
-        without a prompt; ``prepare`` still refuses one that needs it."""
+        without a prompt, as may an edit whose tool needs none (EditSource);
+        ``prepare`` still refuses a model that needs it."""
         if not context.active_turn:
             return no_active_turn_result()
-        promptless = (prompt_optional and args.get("prompt") == "" and bool(args.get("model"))
-                      and normalize_source(args.get("source")) == "fal")
+        promptless = args.get("prompt") == "" and (getattr(self.backend, "optional_prompt", False) or (
+            prompt_optional and bool(args.get("model")) and normalize_source(args.get("source")) == "fal"))
         if kind not in KINDS and not (kind == TEXT and prompt_optional):
             return result("refused", error="Unknown generation kind.")
         prompt = args.get("prompt")

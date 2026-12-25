@@ -38,6 +38,8 @@ def spend_request(kind, candidate, prompt) -> dict:
                "price": str(price.get("total") or price.get("amount") or "?")}
     if candidate.priced_by:  # "fal-ai" names whichever account the key is for now
         request["fal_account"] = candidate.priced_by
+    if candidate.notice:
+        request["note"] = candidate.notice
     rate = price.get("rate") if price.get("total") is None else None
     if isinstance(rate, dict):
         # An unpriced run (generation_resolver.INTERACTIVE_UNPRICED_APPROVAL).
@@ -107,6 +109,7 @@ async def ask_on_prompt(session_id, profile_id, kind, candidate, prompt):
     cost = f"${amount}" if price.get("currency") == "USD" else f"{amount} {price.get('currency') or ''}".strip()
     question = (unpriced_question(kind, candidate) if tool_input["price"] == "not bounded"
                 else f"Spend about {cost} in total to generate this {kind} with {candidate.model}?")
+    question = " ".join(filter(None, (question, candidate.notice)))
     decision = await provider_agent_approvals.route_permission({
         "request_id": f"generation-{uuid.uuid4()}",
         "session_id": session_id,

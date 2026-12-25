@@ -35,6 +35,8 @@ export interface RunFalModelInput {
   endpoint_id: string;
   /** Input parameters for the model */
   input: Record<string, any>;
+  /** The model's inputs that take a file; without it their names tell. */
+  file_inputs?: string[];
   /** Expected output type for proper file handling; 'text' returns the reply without downloading */
   output_type?: FalOutputType;
 }
@@ -488,19 +490,26 @@ function settleMediaType(
 // Local files in the input
 // ============================================================================
 
-// Which input values name a local file, at any depth. `Sources.prepare` in
-// app/services/generation_sources.py holds chat calls to this same rule:
-// change both together, or a chat could read files outside its uploads.
+// Which input values name a local file. The app says which of a model's inputs
+// take one (`file_inputs`), whatever their names; inside a list of objects, or
+// without that, the name tells. `Sources.prepare` in
+// app/services/generation_sources.py holds chat calls to this same rule
+// (`names_local_file` in fal_schema.py): change both together, or a chat could
+// read files outside its uploads.
 // tools/tests/fixtures/local-file-rule.json holds both to the same answers.
-const FILE_KEY = /(?:^|_)(?:ur[li]s?|images?|audios?|videos?|files?|masks?|mesh|meshes|frames?|keyframes?|image_source)$/i;
+const NAME_WORD = /[A-Z]+s(?![a-z])|[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+/g;
+const FILE_KEY = /(?:ur[li]s?|(?:^|_)(?:images?|img|photos?|pictures?|audios?|videos?|files?|masks?|mesh|meshes|(?:key)?frames?|image_source))$/;
 /** These also take a name ("owner/repo", "v2", "canny"): only an explicit path is a file. */
-const NAME_OR_PATH_KEY = /(?:^|_)(?:paths?|checkpoint|control_method_url)$/i;
+const NAME_OR_PATH_KEY = /(?:^|_)(?:paths?|checkpoint|control_method_url)$/;
 const EXPLICIT_PATH = /^(?:file:|[/\\~]|\.\.?[/\\]|[a-z]:[/\\])/i;
 const REMOTE_VALUE = /^(?:data:|(?!file:)[a-z][a-z0-9+.-]+:\/\/)/i;
 
-export function namesLocalFile(key: string, value: string): boolean {
+export function namesLocalFile(key: string, value: string, isFile?: boolean): boolean {
   if (!value || REMOTE_VALUE.test(value)) return false;
-  return NAME_OR_PATH_KEY.test(key) ? EXPLICIT_PATH.test(value) : FILE_KEY.test(key);
+  if (isFile) return true;
+  // image_url, imageUrl, image-url and imageURL2 are one name, as in fal_schema.name_words.
+  const name = (key.match(NAME_WORD) ?? []).join('_').toLowerCase().replace(/(?<=[^_])(?:_\d+)+$/, '');
+  return NAME_OR_PATH_KEY.test(name) ? EXPLICIT_PATH.test(value) : isFile === undefined && FILE_KEY.test(name);
 }
 
 /** Some fields also take raw base64, which is not a path. */
@@ -509,12 +518,12 @@ const looksBase64 = (value: string) => value.length >= 200 && /^[A-Za-z0-9+/\s]+
 /** Local files up to this many bytes per call travel inside the request; the rest are uploaded to fal. */
 const INLINE_BYTES = 10 * 1024 * 1024;
 
-/** `value` with every string mapped by `change`; list items keep their list's key. */
-function mapStrings(value: any, change: (key: string, text: string) => string, key = ''): any {
-  if (typeof value === 'string') return change(key, value);
-  if (Array.isArray(value)) return value.map((item) => mapStrings(item, change, key));
+/** `value` with every string mapped by `change`; list items keep their list's key. `top`: an input of the model itself. */
+function mapStrings(value: any, change: (key: string, text: string, top: boolean) => string, key = '', top = true): any {
+  if (typeof value === 'string') return change(key, value, top);
+  if (Array.isArray(value)) return value.map((item) => mapStrings(item, change, key, top));
   if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, mapStrings(item, change, name)]));
+    return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, mapStrings(item, change, name, top && !key)]));
   }
   return value;
 }
@@ -540,16 +549,15 @@ async function upload(file: File): Promise<string> {
 }
 
 /**
- * Replace local files anywhere in the input with something fal can read: a
- * data URI, or an upload for large files. Every file is checked before the
- * first one is sent.
+ * What fal can read in place of each local file, by its path: a data URI, or an
+ * upload for large files. Every file is checked before the first one is sent.
  */
-async function sendLocalFiles(input: Record<string, any>): Promise<{ input: Record<string, any> } | { error: string }> {
+async function sendFiles(files: Array<{ key: string; value: string }>): Promise<{ sent: Map<string, string> } | { error: string }> {
   const sent = new Map<string, string>();
   const local: Array<{ value: string; path: string; size: number }> = [];
   const missing: string[] = [];
-  mapStrings(input, (key, value) => {
-    if (!namesLocalFile(key, value) || sent.has(value)) return value;
+  for (const { key, value } of files) {
+    if (sent.has(value)) continue;
     sent.set(value, value);
     try {
       const path = /^file:/i.test(value) ? fileURLToPath(value) : value;
@@ -559,8 +567,7 @@ async function sendLocalFiles(input: Record<string, any>): Promise<{ input: Reco
     } catch {
       if (!looksBase64(value)) missing.push(`${key}: ${value.slice(0, 300)}`);
     }
-    return value;
-  });
+  }
   if (missing.length > 0) {
     return { error: `Local file not found (${missing.join('; ')}). Nothing was submitted.` };
   }
@@ -582,7 +589,27 @@ async function sendLocalFiles(input: Record<string, any>): Promise<{ input: Reco
       return { error: `Could not send local file ${basename(path)}: ${handleFalError(error)} Nothing was submitted.` };
     }
   }
-  return { input: mapStrings(input, (key, value) => (namesLocalFile(key, value) ? sent.get(value) ?? value : value)) };
+  return { sent };
+}
+
+/** The input with every local file in it replaced (`sendFiles`). */
+async function sendLocalFiles(input: Record<string, any>, fileInputs?: string[]): Promise<{ input: Record<string, any> } | { error: string }> {
+  const isLocal = (key: string, value: string, top: boolean) =>
+    namesLocalFile(key, value, top && fileInputs ? fileInputs.includes(key) : undefined);
+  const files: Array<{ key: string; value: string }> = [];
+  mapStrings(input, (key, value, top) => {
+    if (isLocal(key, value, top)) files.push({ key, value });
+    return value;
+  });
+  const done = await sendFiles(files);
+  if ('error' in done) return done;
+  return { input: mapStrings(input, (key, value, top) => (isLocal(key, value, top) ? done.sent.get(value) ?? value : value)) };
+}
+
+/** The source files of a call for the one input the app named: a web address or inline data stays as it is. */
+export async function sendSources(field: string, sources: string[]): Promise<{ files: string[] } | { error: string }> {
+  const done = await sendFiles(sources.filter((value) => !REMOTE_VALUE.test(value)).map((value) => ({ key: field, value })));
+  return 'error' in done ? done : { files: sources.map((value) => done.sent.get(value) ?? value) };
 }
 
 // ============================================================================
@@ -824,7 +851,7 @@ export async function executeFalModel(input: RunFalModelInput): Promise<GenericR
   try {
     fal.config({ credentials: apiKey });
 
-    const prepared = await sendLocalFiles(modelInput ?? {});
+    const prepared = await sendLocalFiles(modelInput ?? {}, input.file_inputs);
     if ('error' in prepared) {
       return { success: false, error: prepared.error, model_used: endpoint_id };
     }

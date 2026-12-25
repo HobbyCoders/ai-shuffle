@@ -195,13 +195,19 @@ and `worker` asks only that worker (the picker reads a browsed row's options fro
 the worker that listed it). A lookup that names a `model` is a detail read that is
 quoted next: it reads no listing price, so it never waits on a listing rate read.
 With `operation`, a fal model whose declared inputs that operation's tool cannot
-fill is `available: false` with the reason, so it cannot be picked. The check
-models the request the tool really builds: the endpoint it calls (a base
-`nano-banana` id is sent to its `/edit` endpoint, a `text-to-video` id to its
-`image-to-video` twin), the field its one source goes in (`kontext` edits send
-`image_url`, so `kontext/max/multi`, which needs `image_urls`, is refused) and
-the fields it never sends (such as `mask_url`). Every picker sends an operation: the chat card sends
-the tool call's, and Settings and the automation picker send the one the browsed
+fill is `available: false` with the reason, so it cannot be picked. The check is
+the one that builds the request: the source file goes in the input the model
+declares for it, under its own name (`image_url`, `image_urls`,
+`start_image_url`, `input_image_url` and so on), read from the schema: the one
+required input of that kind, else the one for a reference, else the usual name,
+else the only one there is, else the start image. A list input gets a list. A file for another purpose (a
+mask, a last frame, a garment, a voice sample, a style image) is never taken for
+the source: a model that requires one says so, and `runFalModel` runs it. Nor is
+a text about a file: a description, a prompt, a label, an ID or a size. One rule
+(type, format, name and description) decides that for the picker, the price, the
+local file check and the run. It reads `image_url`, `imageUrl` and `image-url` as
+one name, and an input declared with `format: uri` is a file whatever its name. Every
+picker sends an operation: the chat card sends the tool call's, and Settings and the automation picker send the one the browsed
 list was for (the kind's text operation). When only a plain choice, number or text
 without a default is missing, the model stays available and `needs` names those
 inputs: the card asks for them before it prices or runs the model.
@@ -591,13 +597,23 @@ threshold, your approval and the daily spending limit. They keep their own
 handlers and run the model the call names, else the one chosen in Settings >
 Default models. A remembered or last-used generation pick never changes it.
 
-- The price is fal's current rate for the endpoint the tool really calls, which
-  can be the edit or image-to-video version of the chosen model.
+- The model you pick is the model that runs. Only a text model, which takes no
+  file, gives way to its own version for files (`text-to-video` to
+  `image-to-video`, `nano-banana-pro` to `nano-banana-pro/edit`), if fal has
+  one. The price, the approval and the result name that version.
+- Several references need a model that takes a list; a model for one image is
+  refused with the reason. `generateWithReference` takes at most 14 images, or
+  fewer where the model says so.
 - The call that is priced is the call that is sent. An argument the tool does
   not take, or a length the model does not declare, is refused rather than
-  dropped. `imageToVideo` takes whole seconds; Kling runs 5 or 10, and the price
-  is for that length. `imageToVideo` and `extendVideo` also take
+  dropped. A prompt for a model without a text input (an upscaler) is not sent.
+  `imageToVideo` takes whole seconds and runs the next length the model offers,
+  or its longest; the price is for that length. The approval and the result say
+  when either happens.
+  `imageToVideo` and `extendVideo` also take
   `negative_prompt`, which replaces a saved one.
+- The approval shows every option that is sent, the model's defaults included,
+  and that very request runs.
 - Approval covers the contents of local source files. If one changes before the
   run starts, the run is refused and must be priced again. For a web address,
   approval covers the address only, not what it serves. Inline audio is shown as
@@ -640,6 +656,13 @@ is never submitted twice.
 - If a call is cut off before it could answer (an app restart, **Stop**) and the
   chat then makes the identical request, that call returns the job already paid
   for, without a new price approval. Asking once more after that starts another.
+- A job another version of the app recorded cannot be compared like that. If one of
+  the same kind (image, video, audio, 3D) was cut off and never shown in this chat,
+  a call is `refused` once with `reason: "interrupted_job"`: nothing is submitted,
+  no approval is used, and `jobs` and `error` name each such job, its model, options
+  and state. After `getGeneration` has shown it, the same call runs. This happens
+  after an update, or for an account on a worker with another version. Without
+  `getGeneration`, a call is refused at most twice for each such job.
 - `textTo3D` and `imageTo3D` accept `wait_for_completion: false`, which returns
   `submitted` right away. The result still comes by itself.
 - **`getGeneration`** returns a job of this chat by `job_id` (or fal's request

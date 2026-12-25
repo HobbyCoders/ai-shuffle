@@ -24,7 +24,7 @@ import httpx
 
 from app.core.generation_resolver import UNKNOWN_PRICE
 from app.services.fal_schema import (
-    SAMPLE_MEDIA, FalRequestFailed, PricingUnknown, _TOKEN_MARGIN, is_media_name, names_local_file,
+    SAMPLE_MEDIA, FalRequestFailed, PricingUnknown, _TOKEN_MARGIN, file_kind, names_local_file, takes_file,
     retry_after as _retry_after,
 )
 
@@ -115,7 +115,7 @@ def price_from_row(row: dict | None, schema, options: dict | None, prompt: str |
 _INLINE = re.compile(r"\s*data:(?!\s)[^,]*,", re.I)
 
 
-def _public(value, name: str, is_file: bool = False):
+def _public(value, name: str, is_file: bool | None = None):
     """``value`` with every file that is not on the web (the executor's own
     rule) replaced by a sample address: fal needs the shape of the request,
     never our paths or bytes."""
@@ -125,7 +125,7 @@ def _public(value, name: str, is_file: bool = False):
         return [_public(item, name, is_file) for item in value]
     if not isinstance(value, str) or not value or value.lower().startswith(("https://", "http://")):
         return value
-    if is_file or names_local_file(name, value) or _INLINE.match(value) and names_local_file(name, "/file"):
+    if is_file or names_local_file(name, value, is_file) or _INLINE.match(value) and names_local_file(name, "/file", is_file):
         return SAMPLE_MEDIA
     # In any other field it may be text billed by its length, so its stand-in is as long.
     return SAMPLE_MEDIA.ljust(len(value), "x") if _INLINE.match(value) else value
@@ -133,8 +133,8 @@ def _public(value, name: str, is_file: bool = False):
 
 def estimate_input(schema, options: dict, prompt: str | None) -> tuple[dict, set]:
     """The request as fal prices it, and the fields holding a sample file."""
-    files = {f.name for f in schema.fields if f.is_file}
-    body = {name: _public(value, name, name in files) for name, value in options.items()}
+    files = schema.files()
+    body = {name: _public(value, name, None if files is None else name in files) for name, value in options.items()}
     sampled = {name for name, value in body.items() if value != options[name] or SAMPLE_MEDIA in str(value)}
     if prompt and (primary := schema.primary_text_field):
         # Text can be billed by its length, so a stand-in for inline data keeps it.
@@ -268,7 +268,8 @@ def settle(price: dict | str, body: dict, *replies: dict) -> dict:
     mean fal does not know how much the run will use, never the base rate. The
     most any reply could price is the least the run costs (``at_least``)."""
     if isinstance(price, str):
-        by_media = any(is_media_name(name) and any(m in name for m in ("video", "audio")) for name in body)
+        by_media = any(value and isinstance(value, (str, list)) and takes_file(name) and file_kind(name) in ("video", "audio")
+                       for name, value in body.items())
         price = unknown("depends_on_input" if by_media else "billed_by_usage")
     least = max(map(_part_cost, replies), default=Decimal(0))
     if not least or price["status"] != "unknown" and Decimal(price["total"]) >= least:

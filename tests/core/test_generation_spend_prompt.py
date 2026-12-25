@@ -27,7 +27,7 @@ from tests.core.test_media_edit_spend_gate import EDITS, generating as generatin
 
 CANDIDATE = SimpleNamespace(
     price={"currency": "USD", "total": "0.25"}, model="model-a", account="account-a",
-    worker="worker-a", options={"size": "square"}, priced_by=None,
+    worker="worker-a", options={"size": "square"}, priced_by=None, notice=None,
 )
 
 
@@ -127,6 +127,36 @@ async def test_a_generation_approved_after_its_turn_ended_runs_exactly_once(
     again = await asyncio.wait_for(resolver.generate("image", args, wake_context), 5.0)
     assert again["status"] == "skipped" and _executed(backend) == 1
     assert confirm.pending_requests(home_id) == []
+
+
+@pytest.mark.parametrize("approved,other", [({}, {"prompt": "Extend video"}), ({"prompt": "Extend video"}, {})],
+                         ids=["none approved", "the label approved"])
+async def test_a_parked_approval_tells_no_prompt_from_the_tools_label(
+    home: Home, monkeypatch: pytest.MonkeyPatch, rig, approved, other,  # noqa: F811
+) -> None:
+    home_id, _ = home
+    _steers(monkeypatch)
+    rig.rate["unit_price"] = "0.25"
+
+    def call(args, overrides):
+        context = _context_for(home_id, overrides)
+        bind_turn_context(SimpleNamespace(aih_generation_context=context), session_id=home_id)
+        return rig.call("extendVideo", args, context=context, bind=False)
+
+    first = asyncio.create_task(call(approved, {"turn_source": "user"}))
+    [request] = await _pending(home_id)
+    assert request["tool_input"]["prompt"] == approved.get("prompt", "")
+    await owner_says(home_id, "and also check CI")
+    assert (await asyncio.wait_for(first, 12.0))["reason"] == "declined"
+    await decide(home_id, request, "allow")
+    [wake] = _wakes(home_id)
+    assert confirm.arm_pass(home_id, wake["payload"], wake["id"])
+    woken = {"turn_source": "wakeup", "continues_approved_generation": continues_approved_generation(wake["payload"])}
+
+    assert (await call(other, woken))["status"] == "skipped" and rig.sent == []
+    assert (await call(approved, woken))["status"] == "completed"
+    assert [args["input"].get("prompt") for _, args in rig.sent] == [approved.get("prompt")]
+    clear_turn_context(home_id, expected=turn_context(home_id))
 
 
 @pytest.mark.parametrize("later", ["0.25", "0.30"], ids=["same price", "other price"])

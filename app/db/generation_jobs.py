@@ -232,12 +232,12 @@ def for_session(session_id: str, limit: int = 10, *, api_user_id: Any = ...) -> 
         return [parse(row) for row in cursor.fetchall() or []]
 
 
-def untold(session_id: str, asked: Optional[str], api_user_id: Optional[str]) -> list[dict[str, Any]]:
-    """Every job of a chat bought with this same request that it never heard of, newest first."""
+def untold(session_id: str, api_user_id: Optional[str]) -> list[dict[str, Any]]:
+    """Every job of a chat that it never heard of, newest first."""
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM generation_jobs WHERE session_id = %s AND requested_by IS NULL AND told = FALSE "
-                       "AND spec ->> 'asked' = %s AND api_user_id IS NOT DISTINCT FROM %s ORDER BY created_at DESC", (session_id, asked, api_user_id))
+                       "AND api_user_id IS NOT DISTINCT FROM %s ORDER BY created_at DESC", (session_id, api_user_id))
         return [parse(row) for row in cursor.fetchall() or []]
 
 

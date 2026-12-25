@@ -55,22 +55,11 @@ _PRIMARY_TEXT_FIELDS = (
     "text_input",
     "input",
     "query",
-)
-
-# Property names / formats that indicate a file-or-URL input the user should
-# upload rather than type (reference image, source audio, etc.).
-_FILE_NAME_HINTS = (
-    "image_url",
-    "audio_url",
-    "video_url",
-    "reference_audio_url",
-    "ref_audio_url",
-    "image",
-    "audio",
-    "video",
-    "file_url",
-    "source_url",
-    "mask_url",
+    "instruction",
+    "motion_prompt",
+    "text_prompt",
+    "scene_description",
+    "additional_prompt",
 )
 
 
@@ -160,27 +149,105 @@ _LENGTH_FIELDS = ("duration", "duration_seconds", "duration_sec", "duration_minu
 SAMPLE_MEDIA = "https://example.invalid/input"
 
 
-def is_media_name(name: str, is_file: bool = False) -> bool:
-    """Whether a field takes a file (or a list of files) by URL."""
-    return is_file or name.lower().endswith(("_url", "_urls"))
+# What an input takes, from how it is declared (``takes_file``, ``file_kind``).
+_MEDIA_WORDS = {
+    "image": {"image", "images", "img", "photo", "photos", "picture", "pictures", "frame", "frames", "keyframe", "keyframes"},
+    "video": {"video", "videos"},
+    "audio": {"audio", "audios", "voice", "song", "speech", "sound"},
+}
+_ANY_MEDIA = set().union(*_MEDIA_WORDS.values())
+_MASK_WORDS = {"mask", "masks"}
+# A name that ends in one of these names the file itself; "voice" may be a
+# preset and "source" a word, so those need the description to say so.
+_FILE_NOUNS = (_ANY_MEDIA - {"voice", "song", "speech", "sound"}) | _MASK_WORDS | {
+    "file", "files", "mesh", "meshes"}
+# A name that ends in one of these is about a file: a text, a label, an ID, a setting.
+_ABOUT_A_FILE = {word + end for end in ("", "s") for word in (
+    "description", "prompt", "caption", "text", "label", "name", "id", "title", "size", "type", "format", "style", "mode",
+    "quality", "strength", "scale", "weight", "count", "number", "ratio", "index", "language", "duration", "resolution",
+    "position", "location", "subfolder", "instruction", "setting")}
+_SAYS_ADDRESS = re.compile(r"\b(?:ur[li]s?|base64)\b", re.I)
+# "A language code, or a reference audio URL" is no plain file input: it opens so.
+_IS_ADDRESS = re.compile(r"\W*(?:(?:an?|the|optional|public|https?)\s+)*(?:ur[li]s?|base64)\b", re.I)
+_SAYS_TEXT = re.compile(r"\W*(?:(?:an?|the|optional|short|brief|detailed)\s+)*(?:text\w*|description|prompt|caption|name|label|id)\b", re.I)
+_SAYS_KIND = re.compile(r"\bur[li]s? (?:of|to|for) (?:(?:an?|the|your|input|source|original|reference|main)\s+)*(image|photo|video|audio)", re.I)
 
 
-# Which option values name a local file, at any depth. tools/providers/fal-generic.ts
+# A name's words, however it joins them: image_url, imageUrl, image-url, imageURLs2.
+_NAME_WORD = re.compile(r"[A-Z]+s(?![a-z])|[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+
+
+def spelled(name: str) -> str:
+    """``name`` in snake case. Every rule here and in ``generation_operations``
+    that reads an input's name reads it so, and so does fal-generic.ts."""
+    return "_".join(_NAME_WORD.findall(name)).lower()
+
+
+def name_words(name: str) -> list[str]:
+    words = spelled(name).split("_")
+    while len(words) > 1 and words[-1].isdigit():  # image_url_2
+        words.pop()
+    return words
+
+
+def _names_an_address(words: list[str]) -> bool:
+    return words[-1].endswith(("url", "urls", "uri", "uris"))
+
+
+def _name_or_path(words: list[str]) -> bool:
+    """An input that also takes a name ("owner/repo", "v2", "canny")."""
+    return words[-1] in ("path", "paths", "checkpoint") or words[-3:] == ["control", "method", "url"]
+
+
+def takes_file(name: str, description: str = "", fmt: str | None = None) -> bool:
+    """Whether an input that takes text takes the address of a file, not words
+    about one. The one rule for the router, the choice card, the file guard and
+    the price; ``ModelSchema.files`` applies it to a model's inputs."""
+    if fmt == "uri":
+        return True
+    words = name_words(name)
+    if _name_or_path(words):  # the path of a model or its weights is no file here
+        return bool(_IS_ADDRESS.match(description)) and not _ANY_MEDIA.isdisjoint(words[-2:-1])
+    if _names_an_address(words):
+        return True
+    if words[-1] in _ABOUT_A_FILE:
+        return False
+    if words[-1] in _FILE_NOUNS or words[-2:] == ["image", "source"]:
+        return bool(_SAYS_ADDRESS.search(description)) or not _SAYS_TEXT.match(description)
+    return bool(_IS_ADDRESS.match(description)) and not _ANY_MEDIA.isdisjoint(words)
+
+
+def file_kind(name: str, description: str = "") -> str | None:
+    """What a file input takes, by its name or else its description: image (a
+    mask is one), video or audio. None: another file, or it does not say."""
+    words = set(name_words(name))
+    kind = next((kind for kind, names in _MEDIA_WORDS.items() if words & names), None)
+    if kind or words & _MASK_WORDS:
+        return kind or "image"
+    said = _SAYS_KIND.search(description)
+    return said and said[1].lower().replace("photo", "image")
+
+
+# Which option values name a local file. ``is_file`` is what the model declares
+# of a top-level input (``ModelSchema.files``, which also goes to the executor):
+# a declared file is one whatever its name. Inside a list of objects, or for a
+# model that declares nothing, only the name tells. tools/providers/fal-generic.ts
 # reads local files by this same rule: change both together, or a chat could read
 # files outside its uploads and a price request could carry a path.
 # tools/tests/fixtures/local-file-rule.json holds both to the same answers.
-_FILE_KEY = re.compile(r"(?:.*_)?(?:ur[li]s?|images?|audios?|videos?|files?|masks?|mesh|meshes|frames?|keyframes?"
-                       r"|image_source)", re.I | re.S)
-# These also take a name ("owner/repo", "v2", "canny"): only an explicit path is a file.
-_NAME_OR_PATH_KEY = re.compile(r"(?:.*_)?(?:paths?|checkpoint|control_method_url)", re.I | re.S)
 _EXPLICIT_PATH = re.compile(r"file:|[/\\~]|\.\.?[/\\]|[a-z]:[/\\]", re.I)
 _REMOTE_VALUE = re.compile(r"data:|(?!file:)[a-z][a-z0-9+.-]+://", re.I | re.A)
 
 
-def names_local_file(key: str, value: str) -> bool:
+def names_local_file(key: str, value: str, is_file: bool | None = None) -> bool:
     if not value or _REMOTE_VALUE.match(value):
         return False
-    return bool(_EXPLICIT_PATH.match(value) if _NAME_OR_PATH_KEY.fullmatch(key) else _FILE_KEY.fullmatch(key))
+    if is_file:
+        return True
+    words = name_words(key)
+    if _name_or_path(words):
+        return bool(_EXPLICIT_PATH.match(value))
+    return is_file is None and (_names_an_address(words) or words[-1] in _FILE_NOUNS or words[-2:] == ["image", "source"])
 
 
 def _size_of(value) -> Decimal | None:
@@ -351,8 +418,17 @@ class ModelSchema:
                 valid = (math.isfinite(value) and (f.minimum is None or value >= f.minimum)
                          and (f.maximum is None or value <= f.maximum))
             if not valid:
-                raise ValueError(f"Invalid model option: {name}.")
+                raise ValueError(f"Invalid model option: {name}" + (f" must be one of {', '.join(map(str, f.enum[:20]))}." if f.enum else "."))
         return values
+
+    def files(self) -> dict[str, str | None] | None:
+        """The inputs that take a file, or a list of them, with its kind
+        (``file_kind``). None for a model that declares no inputs."""
+        if not self.fields:
+            return None
+        return {f.name: file_kind(f.name, f.description) for f in self.fields
+                if f.is_file or f.type not in ("boolean", "integer", "number") and not f.enum
+                and takes_file(f.name, f.description, f.format)}
 
     @property
     def needs_prompt(self) -> bool:
@@ -369,11 +445,12 @@ class ModelSchema:
         real call). ``media``: also fill the main input of that kind when it
         is optional, as fal still refuses an edit without its image."""
         values = self.defaults()
-        main = next((n for n in (f"{media}_urls", f"{media}_url") if any(f.name == n for f in self.fields)), None) if media else None
+        files = self.files() or {}
+        main = next((f.name for n in (f"{media}_urls", f"{media}_url") for f in self.fields if spelled(f.name) == n), None) if media else None
         for f in self.fields:
             if f.is_primary_text or f.name in values and f.name != main:
                 continue
-            if f.name == main or (f.required and is_media_name(f.name, f.is_file)):
+            if f.name == main or (f.required and f.name in files):
                 values[f.name] = [SAMPLE_MEDIA] if f.type == "array" else SAMPLE_MEDIA
             elif f.required:
                 declared = ((self.input_schema or {}).get("properties") or {}).get(f.name) or {}
@@ -618,8 +695,7 @@ class ModelSchema:
         if len(durations) != 1:
             if any(f.name in ("duration", "duration_seconds", "seconds") for f in self.fields):
                 raise PricingUnknown("needs_option", "Priced per second, but the model does not declare its length in seconds.")
-            if any(f.is_file or (f.type == "array" and any(m in f.name for m in ("audio", "video")))
-                   for f in self.fields if any(m in f.name for m in ("audio", "video", "image"))):
+            if any((self.files() or {}).values()):
                 raise PricingUnknown("depends_on_input", "Priced per second of output, and the length follows the input media.")
             raise PricingUnknown("length_not_declared", "Priced per second, and the model sets its own length without a declared limit.")
         return durations[0]
@@ -650,11 +726,18 @@ class ModelSchema:
         return seconds
 
     def _has_media_input(self, options: dict, media: str) -> bool:
-        for name, value in options.items():
-            lname = name.lower()
-            if media in lname and ("url" in lname or name in (media, media + "s")) and value not in (None, "", []):
-                return True
-        return False
+        files = self.files()
+        if files is None:
+            files = {name: file_kind(name) for name in options if takes_file(name)}
+
+        def given(value, name, kind) -> bool:
+            if isinstance(value, dict):
+                return any(given(item, key, file_kind(key) or kind) for key, item in value.items())
+            if isinstance(value, list):
+                return any(given(item, name, kind) for item in value)
+            return kind == media and isinstance(value, str) and bool(value) and (
+                name in files or names_local_file(name, "/file"))
+        return any(given(value, name, files.get(name)) for name, value in options.items())
 
     def _video_tokens(self, options: dict, notes: list) -> Decimal:
         """fal's documented ByteDance formula: width * height * seconds * 24 / 1024."""
@@ -773,12 +856,12 @@ def _find_input_schema(openapi: dict) -> Optional[dict]:
 
 
 def _is_file_field(name: str, prop: dict) -> bool:
-    """Heuristic: does this property expect an uploaded file / URL?"""
+    """Whether this property takes one file, by its address."""
     # Media-related names also occur on switches (generate_audio), counts
     # and arrays. Only strings can be a single file/URL input, or a file
     # object, which fal takes as its URL alone too.
     if prop.get("type") == "object" and "url" in (prop.get("properties") or {}):
-        return any(hint in name.lower() for hint in _FILE_NAME_HINTS)
+        return takes_file(name, prop.get("description") or "")
     if prop.get("type") not in (None, "string"):
         return False
     variants = [v for v in (prop.get("anyOf") or prop.get("oneOf") or []) if isinstance(v, dict)]
@@ -786,26 +869,28 @@ def _is_file_field(name: str, prop: dict) -> bool:
         # A union such as image_size (preset name or {width, height}) is a
         # setting, not an upload.
         return False
-    fmt = prop.get("format")
-    lname = name.lower()
-    if any(hint in lname for hint in _FILE_NAME_HINTS):
-        # Plain "audio"/"image" could be a non-file enum (e.g. output format);
-        # only treat as a file when it's a string/uri, not an enum.
-        if prop.get("enum"):
-            return False
-        return True
-    return fmt == "uri" or (is_media_name(name) and not prop.get("enum"))
+    # Plain "audio"/"image" could be an enum (an output format), not a file.
+    return not prop.get("enum") and takes_file(name, prop.get("description") or "", prop.get("format"))
+
+
+def _choices(prop: dict) -> list:
+    """The values a declaration offers; a constant is the only one."""
+    if isinstance(prop.get("enum"), list) and prop["enum"]:
+        return prop["enum"]
+    return [prop["const"]] if prop.get("const") is not None and prop.get("type") != "boolean" else []
 
 
 def _normalize_field(name: str, prop: dict, required: bool, root: dict) -> ParamField:
     prop = _deref(prop, root)
-    variants = [v for v in (prop.get("anyOf") or prop.get("oneOf") or []) if isinstance(v, dict)]
+    variants = [_deref(v, root) for v in (prop.get("anyOf") or prop.get("oneOf") or []) if isinstance(v, dict)]
     concrete = [v for v in variants if v.get("type") != "null"]
-    if len(concrete) == 1 and len(variants) == 2 and "$ref" not in concrete[0]:
-        # An optional value ("number or null") keeps its real type and bounds.
+    if len(concrete) == 1 and len(variants) == 2 and concrete[0].get("type") != "object":
+        # An optional value ("number or null") keeps its real type, bounds and choices.
         prop = {**concrete[0], **{k: v for k, v in prop.items() if k not in ("anyOf", "oneOf")}}
     json_type = prop.get("type")
-    enum = prop.get("enum")
+    enum = _choices(prop) or None
+    if not enum and len(concrete) > 1 and all(map(_choices, concrete)):
+        enum = [item for variant in concrete for item in _choices(variant)]
 
     if json_type == "boolean":
         ptype = "boolean"
@@ -843,22 +928,26 @@ def _normalize_field(name: str, prop: dict, required: bool, root: dict) -> Param
         enum=list(enum) if isinstance(enum, list) else None,
         minimum=prop.get("minimum"),
         maximum=prop.get("maximum"),
-        format=prop.get("format"),
+        # A list says of its items what they are.
+        format=_deref(prop.get("items") or {}, root).get("format") if ptype == "array" else prop.get("format"),
         is_file=ptype == "file",
     )
 
 
-def _pick_primary_text(fields: list[ParamField]) -> Optional[str]:
-    """Choose the field the user's main prompt text should populate."""
+def _pick_primary_text(fields: list[ParamField], unions: set | frozenset = frozenset()) -> Optional[str]:
+    """Choose the field the user's main prompt text should populate.
+    ``unions``: inputs that also take something other than text (an image size
+    by name or by pixels), so never the prompt."""
     by_name = {f.name: f for f in fields}
     named = [f for n in _PRIMARY_TEXT_FIELDS if (f := by_name.get(n)) and f.type == "string" and not f.is_file]
     if named:
         # A speech model's required "text" is what it says; its optional
         # "prompt" beside it is only a style hint.
         return next((f for f in named if f.required), named[0]).name
-    # Otherwise: first required free-text string with no enum/format.
+    # Otherwise: first required free-text string with no enum/format; an ID is no text.
     for f in fields:
-        if f.required and f.type == "string" and not f.enum and not f.is_file:
+        if (f.required and f.type == "string" and not f.enum and not f.is_file and f.name not in unions
+                and name_words(f.name)[-1] not in ("id", "ids")):
             return f.name
     return None
 
@@ -908,7 +997,9 @@ def schema_from_input(endpoint_id: str, input_schema: dict) -> ModelSchema:
     required_names = set(input_schema.get("required", []) or [])
     fields = [_normalize_field(name, prop, name in required_names, input_schema)
               for name, prop in (input_schema.get("properties") or {}).items() if isinstance(prop, dict)]
-    primary = _pick_primary_text(fields)
+    unions = {name for name, prop in (input_schema.get("properties") or {}).items() if isinstance(prop, dict)
+              and sum(v.get("type") != "null" for v in prop.get("anyOf") or prop.get("oneOf") or () if isinstance(v, dict)) > 1}
+    primary = _pick_primary_text(fields, unions)
     for f in fields:
         f.is_primary_text = f.name == primary
     return ModelSchema(endpoint_id=endpoint_id, fields=fields, primary_text_field=primary, input_schema=input_schema)

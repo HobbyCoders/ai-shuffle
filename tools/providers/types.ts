@@ -105,27 +105,6 @@ export interface UnifiedImageInput {
 }
 
 /**
- * Input for editing an existing image
- */
-export interface UnifiedEditInput extends UnifiedImageInput {
-  /** Path to the source image */
-  source_image: string;
-  /** Optional mask image for inpainting */
-  mask_image?: string;
-}
-
-/**
- * Input for generating with reference images
- */
-export interface UnifiedReferenceInput extends UnifiedImageInput {
-  /** Reference images for style/character consistency */
-  reference_images: Array<{
-    path: string;
-    label?: string;
-  }>;
-}
-
-/**
  * Single generated image
  */
 export interface GeneratedImage {
@@ -189,24 +168,6 @@ export interface ImageProvider {
   ): Promise<ImageResult>;
 
   /**
-   * Edit an existing image (optional capability)
-   */
-  edit?(
-    input: UnifiedEditInput,
-    credentials: ProviderCredentials,
-    model: string
-  ): Promise<ImageResult>;
-
-  /**
-   * Generate with reference images for consistency (optional capability)
-   */
-  generateWithReference?(
-    input: UnifiedReferenceInput,
-    credentials: ProviderCredentials,
-    model: string
-  ): Promise<ImageResult>;
-
-  /**
    * Validate provider credentials
    */
   validateCredentials(
@@ -238,32 +199,6 @@ export interface UnifiedVideoInput {
   person_generation?: 'allow_all' | 'allow_adult';
   /** Schema-driven params for the selected model (merged into the fal input) */
   extra_params?: Record<string, unknown>;
-  /** Provider-specific options */
-  [key: string]: any;
-}
-
-/**
- * Input for converting an image to video
- */
-export interface UnifiedI2VInput extends UnifiedVideoInput {
-  /** Path to the source image */
-  image_path: string;
-}
-
-/**
- * Input for extending an existing video
- */
-export interface UnifiedExtendInput {
-  /** Video reference (URI from previous generation or path) */
-  video_reference: string;
-  /** Optional prompt for continuation */
-  prompt?: string;
-  /** Elements to exclude */
-  negative_prompt?: string;
-  /** Seed for reproducibility */
-  seed?: number;
-  /** Control generation of people */
-  person_generation?: 'allow_all' | 'allow_adult';
   /** Provider-specific options */
   [key: string]: any;
 }
@@ -321,24 +256,6 @@ export interface VideoProvider {
    */
   generate(
     input: UnifiedVideoInput,
-    credentials: ProviderCredentials,
-    model: string
-  ): Promise<VideoResult>;
-
-  /**
-   * Convert an image to video (optional capability)
-   */
-  imageToVideo?(
-    input: UnifiedI2VInput,
-    credentials: ProviderCredentials,
-    model: string
-  ): Promise<VideoResult>;
-
-  /**
-   * Extend an existing video (optional capability)
-   */
-  extend?(
-    input: UnifiedExtendInput,
     credentials: ProviderCredentials,
     model: string
   ): Promise<VideoResult>;
@@ -517,26 +434,6 @@ export interface Unified3DInput {
 }
 
 /**
- * Input for generating a 3D model from an image
- */
-export interface UnifiedImage3DInput extends Unified3DInput {
-  /** Path to the source image */
-  image_path: string;
-  /** Symmetry mode for the model */
-  symmetry_mode?: 'off' | 'auto' | 'on';
-  /** Whether to remesh the model */
-  should_remesh?: boolean;
-  /** Whether to apply texturing */
-  should_texture?: boolean;
-  /** Enable PBR (Physically Based Rendering) textures */
-  enable_pbr?: boolean;
-  /** Pose mode for humanoid models */
-  pose_mode?: 'a-pose' | 't-pose' | '';
-  /** Additional prompt for texturing */
-  texture_prompt?: string;
-}
-
-/**
  * Input for retexturing a 3D model
  */
 export interface UnifiedRetextureInput {
@@ -640,15 +537,6 @@ export interface Model3DProvider {
    */
   textTo3D(
     input: Unified3DInput,
-    credentials: ProviderCredentials,
-    model: string
-  ): Promise<Model3DResult>;
-
-  /**
-   * Generate a 3D model from an image (optional capability)
-   */
-  imageTo3D?(
-    input: UnifiedImage3DInput,
     credentials: ProviderCredentials,
     model: string
   ): Promise<Model3DResult>;

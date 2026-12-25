@@ -6,13 +6,10 @@
  */
 
 import { fal } from '@fal-ai/client';
-import { readFileSync, existsSync } from 'fs';
 import {
   VideoProvider,
   VideoResult,
   UnifiedVideoInput,
-  UnifiedI2VInput,
-  UnifiedExtendInput,
   ProviderCredentials,
 } from '../types.js';
 import {
@@ -22,26 +19,6 @@ import {
 } from '../shared/fal-helpers.js';
 import { runFal, type FalTarget } from '../shared/fal-queue.js';
 import { saveFalResult } from '../fal-generic.js';
-
-// ============================================================================
-// Helpers
-// ============================================================================
-
-function imageToDataUri(imagePath: string): string | null {
-  try {
-    if (!existsSync(imagePath)) return null;
-    const buffer = readFileSync(imagePath);
-    const ext = imagePath.toLowerCase().split('.').pop();
-    const mimeTypes: Record<string, string> = {
-      'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'png': 'image/png',
-      'gif': 'image/gif', 'webp': 'image/webp',
-    };
-    const mimeType = mimeTypes[ext || ''] || 'image/jpeg';
-    return `data:${mimeType};base64,${buffer.toString('base64')}`;
-  } catch {
-    return null;
-  }
-}
 
 // ============================================================================
 // Provider Implementation
@@ -200,84 +177,6 @@ export const falVideoProvider: VideoProvider = {
       }
 
       const target: FalTarget = { type: 'video', dir: getGeneratedVideosDir(), prefix: 'fal-video', only: true, extra: { duration_seconds: duration } };
-      return await saveFalResult(await runFal(model, applyExtraParams(falInput, input.extra_params), target), target, model);
-    } catch (error) {
-      return { success: false, error: handleFalError(error) };
-    }
-  },
-
-  async imageToVideo(
-    input: UnifiedI2VInput,
-    credentials: ProviderCredentials,
-    model: string
-  ): Promise<VideoResult> {
-    if (!input.image_path) {
-      return { success: false, error: 'Image path is required' };
-    }
-
-    const dataUri = imageToDataUri(input.image_path);
-    if (!dataUri) {
-      return { success: false, error: `Image file not found: ${input.image_path}` };
-    }
-
-    try {
-      fal.config({ credentials: credentials.apiKey });
-
-      const duration = input.duration || 5;
-
-      // Use the image-to-video model variant if available
-      let i2vModel = model;
-      if (!model.includes('image-to-video')) {
-        i2vModel = model.replace('text-to-video', 'image-to-video');
-      }
-
-      const falInput: Record<string, any> = {
-        prompt: input.prompt || '',
-        image_url: dataUri,
-        aspect_ratio: input.aspect_ratio || '16:9',
-      };
-
-      if (model.includes('kling-video')) {
-        falInput.duration = String(duration <= 5 ? 5 : 10);
-      } else {
-        falInput.duration = duration;
-      }
-
-      if (input.negative_prompt) {
-        falInput.negative_prompt = input.negative_prompt;
-      }
-
-      const target: FalTarget = { type: 'video', dir: getGeneratedVideosDir(), prefix: 'fal-i2v', only: true, extra: { duration_seconds: duration } };
-      return await saveFalResult(await runFal(i2vModel, applyExtraParams(falInput, input.extra_params), target), target, i2vModel);
-    } catch (error) {
-      return { success: false, error: handleFalError(error) };
-    }
-  },
-
-  async extend(
-    input: UnifiedExtendInput,
-    credentials: ProviderCredentials,
-    model: string
-  ): Promise<VideoResult> {
-    if (!input.video_reference) {
-      return { success: false, error: 'Video reference (file path or data URI) is required' };
-    }
-
-    try {
-      fal.config({ credentials: credentials.apiKey });
-
-      const falInput: Record<string, any> = {
-        video_url: input.video_reference,
-      };
-
-      if (input.prompt) {
-        falInput.prompt = input.prompt.trim();
-      }
-      if (input.negative_prompt) {
-        falInput.negative_prompt = input.negative_prompt;
-      }
-
-      const target: FalTarget = { type: 'video', dir: getGeneratedVideosDir(), prefix: 'fal-extend', only: true };
       return await saveFalResult(await runFal(model, applyExtraParams(falInput, input.extra_params), target), target, model);
     } catch (error) {
       return { success: false, error: handleFalError(error) };

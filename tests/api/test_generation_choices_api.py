@@ -303,6 +303,10 @@ def fal_backend(monkeypatch):
     return backend
 
 
+NEEDS_IMAGE = ("This model needs an image (image_url), which generateImage does not send. "
+               "Ask for it in a chat to run it with runFalModel.")
+
+
 def _pick(model):
     return {"source": "fal", "account": "fal-ai", "worker": "worker-a", "model": model}
 
@@ -312,7 +316,7 @@ def test_a_pick_whose_inputs_do_not_fit_its_operation_is_refused_and_not_saved(c
     response = client.put("/api/v1/generation/choices/image?operation=edit-image",
                           json={"choice": _pick("fal-ai/text-only"), "remember": False})
     assert response.status_code == 422
-    assert response.json()["detail"] == ("This model does not take a source image, which editImage sends. "
+    assert response.json()["detail"] == ("This model takes no source image. Ask for it in a chat to run it with runFalModel. "
                                          "It was not saved.")
     assert client.get("/api/v1/generation/choices").json()["last"] == {}
     assert not any(call[0] == "prepare" for call in fal_backend.calls)
@@ -342,7 +346,7 @@ def test_remembering_needs_the_text_operation_that_reuses_the_pick(client, fal_b
     kept = client.put("/api/v1/generation/choices/image?operation=edit-image",
                       json={"choice": _pick("fal-ai/needs-image"), "remember": True})
     assert kept.status_code == 422
-    assert kept.json()["detail"] == "This model needs image_url, which generateImage does not send. It was not saved."
+    assert kept.json()["detail"] == NEEDS_IMAGE + " It was not saved."
     listed = client.get("/api/v1/generation/choices").json()
     assert listed["remembered"] == {} and listed["last"]["image"]["model"] == "fal-ai/needs-image"
     assert client.put("/api/v1/generation/choices/image?operation=edit-video",
@@ -356,13 +360,13 @@ def test_an_unfit_job_pin_is_refused_but_an_identical_stored_pin_stays(client, f
     route = "/api/v1/generation/jobs/auto-12345678/choices/image"
     refused = client.put(route, json=_pick("fal-ai/needs-image"))
     assert refused.status_code == 422
-    assert refused.json()["detail"] == "This model needs image_url, which generateImage does not send. It was not pinned."
+    assert refused.json()["detail"] == NEEDS_IMAGE + " It was not pinned."
     assert generation_choices.load_job(IDENTITY, "auto-12345678") == {}
     # A pin stored before this check (older data) still loads and is kept as is.
     generation_choices.save_job(IDENTITY, "auto-12345678", "image", _pick("fal-ai/needs-image"))
     kept = client.put(route, json=_pick("fal-ai/needs-image"))
     assert kept.status_code == 200 and kept.json()["unchanged"] is True
-    assert kept.json()["incompatible"] == "This model needs image_url, which generateImage does not send."
+    assert kept.json()["incompatible"] == NEEDS_IMAGE
     assert client.put(route, json=_pick("fal-ai/text-only")).status_code == 200
     assert generation_choices.load_job(IDENTITY, "auto-12345678")["image"]["model"] == "fal-ai/text-only"
 
@@ -379,8 +383,8 @@ def test_an_unchanged_legacy_pin_says_what_its_runs_will_really_do(client, fal_b
     generation_choices.save_job(IDENTITY, "auto-12345678", "image", legacy)
     kept = client.put(route, json=legacy).json()
     assert kept["unchanged"] is True and kept["priced"] is True and kept["unattended_skip_reason"] is None
-    assert kept["warning"] == ("This model needs image_url, which generateImage does not send. "
-                               "It would be refused as a new pin; this job keeps the one it already has.")
+    assert kept["warning"] == (NEEDS_IMAGE +
+                               " It would be refused as a new pin; this job keeps the one it already has.")
     # Only a pin its runs really refuse (no verified price) is said to be skipped.
     fal_backend.entries = [replace(e, price=dict(UNKNOWN_PRICE)) for e in fal_backend.entries]
     unpriced = client.put(route, json=legacy).json()
@@ -413,7 +417,7 @@ def test_an_unchanged_legacy_pin_without_its_source_image_is_not_said_to_be_skip
     generation_choices.save_job(IDENTITY, "auto-12345678", "image", _pick("fal-ai/needs-image"))
     kept = client.put(route, json=_pick("fal-ai/needs-image")).json()
     assert kept["unchanged"] is True and kept["priced"] is False and kept["unattended_skip_reason"] is None
-    assert kept["warning"] == ("This model needs image_url, which generateImage does not send. "
-                               "It would be refused as a new pin; this job keeps the one it already has. "
+    assert kept["warning"] == (NEEDS_IMAGE +
+                               " It would be refused as a new pin; this job keeps the one it already has. "
                                "A run works only if the call supplies image_url.")
     assert generation_choices.load_job(IDENTITY, "auto-12345678")["image"]["model"] == "fal-ai/needs-image"

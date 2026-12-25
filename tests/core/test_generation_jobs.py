@@ -222,6 +222,59 @@ async def test_a_cut_off_job_is_found_however_many_came_after_it(fal):
     assert (await jobs.cut_off(now, "a robot", OWNER))["job"]["request_id"] == "req-1"
 
 
+async def recorded_before(fal, prompt="a robot", pick=PICK):
+    """An interrupted job whose row has no version, as every row had before."""
+    row = await jobs._new_row("imageTo3D", pick, prompt, OWNER, raw=True)
+    await jobs._submit(row, lambda: fal.submit("imageTo3D", {}, 1, credential="fal-key"))
+    with database.get_db() as conn:
+        conn.cursor().execute("UPDATE generation_jobs SET spec = %s WHERE id = %s", (
+            json.dumps({key: value for key, value in row["spec"].items() if key != "version"}), row["id"]))
+    return row["id"]
+
+
+async def test_a_turn_that_dies_after_it_was_shown_an_old_job_is_shown_it_again(fal):
+    turn = turns.enqueue_turn(SID, "user", prompt="make a robot")
+    with database.get_db() as conn:
+        conn.cursor().execute("UPDATE turns SET created_at = %s WHERE id = %s", ("2026-01-01T00:00:00+00:00", turn["id"]))
+    job_id = await recorded_before(fal)
+    store.update(job_id, created_at=1.0)  # bought by an older turn
+    assert (await jobs.cut_off(PICK, "a robot", OWNER))["reason"] == "interrupted_job"
+    await jobs.fetch(OWNER, job_id)
+    assert await jobs.cut_off(PICK, "a robot", OWNER) is None
+    _crash(turn)
+    assert (await jobs.cut_off(PICK, "a robot", OWNER))["reason"] == "interrupted_job"
+
+
+async def test_two_calls_at_once_are_both_held_back_for_the_two_jobs_they_may_be(fal):
+    for _ in range(2):
+        await recorded_before(fal)
+    held = await asyncio.gather(*(jobs.cut_off(PICK, "a robot", OWNER) for _ in range(2)))
+    assert [answer["reason"] for answer in held] == ["interrupted_job"] * 2 and len(fal.submitted) == 2
+
+
+@pytest.mark.parametrize("then,now,exact", [
+    (jobs.REQUEST_VERSION, jobs.REQUEST_VERSION, True), (None, None, False),
+    (jobs.REQUEST_VERSION + 1, jobs.REQUEST_VERSION + 1, False),
+    (jobs.REQUEST_VERSION, None, False), (None, jobs.REQUEST_VERSION, False),  # that worker was rolled back, or updated
+])
+async def test_a_request_another_worker_prepared_is_compared_only_if_both_record_it_alike(fal, monkeypatch, then, now, exact):
+    from app.network import generation as peer
+
+    monkeypatch.setattr(peer, "execute", AsyncMock(side_effect=lambda *a, job_id: {"job": {"job_id": job_id, "request_id": "req-r"}}))
+    monkeypatch.setattr(peer, "collect", AsyncMock(return_value={"state": "running", "request_id": "req-r"}))
+    remote = replace(PICK, worker="worker-b")
+    remote.request_version = then
+    call = asyncio.create_task(jobs.run_remote(remote, "tree", OWNER))
+    await until(lambda: (row := store.for_session(SID)) and row[0]["request_id"])
+    call.cancel()
+    await asyncio.gather(call, return_exceptions=True)
+    # Another version may write the same request down another way.
+    remote = replace(remote, options=remote.options if then == now else {**remote.options, "steps": 4})
+    remote.request_version = now
+    found = await jobs.cut_off(remote, "tree", OWNER)
+    assert (found["status"] == "submitted" and "exact request" in found["message"]) if exact else found["reason"] == "interrupted_job"
+
+
 async def test_a_free_lookup_does_not_let_the_same_request_buy_again(fal, monkeypatch):
     call = asyncio.create_task(start(fal, wait=30))
     await until(lambda: (row := store.for_session(SID)) and row[0]["status"] == "running")
@@ -1182,6 +1235,7 @@ async def test_the_same_request_for_another_workers_account_is_another_job(fal, 
     row = await jobs._new_row("imageTo3D", PICK, "a robot", OWNER, raw=True)
     await jobs._submit(row, lambda: fal.submit("imageTo3D", {}, 1, credential="fal-key"))
     other = replace(PICK, worker="worker-b")
+    other.request_version = jobs.REQUEST_VERSION
     assert await jobs.cut_off(other, "a robot", OWNER) is None
     # A restart brings this worker its device ID: the row, stored as "local", is still its own.
     monkeypatch.setattr(runners, "own_device_id", lambda: "dev_1")
