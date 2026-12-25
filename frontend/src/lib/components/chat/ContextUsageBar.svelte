@@ -363,18 +363,13 @@
 		currentController?.abort();
 		currentController = null;
 	}
-	/** The partly loaded chat whose measured snapshot this copy has shown. Its short
-	 *  first load can land before the opening read, which must not replace it: in
-	 *  a chat loaded whole the snapshot lands last. */
-	let measuredFor: string | null = null;
-	async function fetchBreakdown(sid: string, opening = false) {
+	async function fetchBreakdown(sid: string) {
 		cancelFetch();
 		const controller = new AbortController();
 		currentController = controller;
 		try {
 			const res = await getContextUsage(sid, { signal: controller.signal });
 			if (controller.signal.aborted) return;
-			if (opening && measuredFor === sid && untrack(() => $contextReading?.sessionId) === sid) return;
 			if (res.available) {
 				contextReading.set({
 					sessionId: sid,
@@ -417,7 +412,7 @@
 				cancelFetch();
 				// A copy that mounts beside one with this chat's reading shows that
 				// one; a chat switched to is always read again.
-				if (!sharesReading) fetchBreakdown(next.sessionId!, true);
+				if (!sharesReading) fetchBreakdown(next.sessionId!);
 				break;
 			case 'open-fetch':
 				// Only fetch if nothing is loaded/in-flight for this session already.
@@ -447,7 +442,6 @@
 		// snapshot per call. It is applied once across every mounted copy, so a
 		// copy mounted after the turn-end read cannot put the old snapshot back.
 		if (!claimSnapshot(live)) return;
-		measuredFor = untrack(() => $activeSession.historyPartial) ? sid : null;
 		contextReading.set({ sessionId: sid, breakdown: mapSdkContextUsage(live), fromRunningTurn: true });
 	});
 
