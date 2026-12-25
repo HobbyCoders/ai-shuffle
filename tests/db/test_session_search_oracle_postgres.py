@@ -44,8 +44,8 @@ def _lower(text):
 
 
 def _asked(query):
-    """The words of a question, as the tool and then the search read them."""
-    return list(dict.fromkeys(_lower(t).replace("i\u0307", "\u0130") for t in query.lower().split()))
+    """The words of a question, read like the texts."""
+    return list(dict.fromkeys(map(_lower, query.split())))
 
 
 def _choosing(terms, most, two_ways="σς"):
@@ -173,7 +173,7 @@ class History:
 def _check(recall, history, query, project=None, since=None, top=10, find_terms=12):
     from app.db import base
 
-    hits = recall._search_sync(query.lower().split(), 1, None, project)
+    hits = recall._search_sync(query.split(), 1, None, project)
     assert not hits.partial
     with base.get_db() as conn:
         cur = conn.cursor()
@@ -298,7 +298,7 @@ def test_a_word_is_counted_however_often_it_came_before(recall, monkeypatch):
 
 
 @pytest.mark.parametrize("word, written", [
-    ("résumé", "RÉSUMÉ"), ("école", "École"), ("привет", "ПРИВЕТ"), ("οδος", "ΟΔΟΣ"), ("i\u0307stanbul", "İstanbul")])
+    ("résumé", "RÉSUMÉ"), ("école", "École"), ("привет", "ПРИВЕТ"), ("οδος", "ΟΔΟΣ")])
 def test_a_capital_letter_the_database_left_alone_is_found(recall, monkeypatch, word, written):
     """``lower()`` changes only A to Z in the C locale, which is the one shipped."""
     history = History()
@@ -309,6 +309,33 @@ def test_a_capital_letter_the_database_left_alone_is_found(recall, monkeypatch, 
     _newest_since(monkeypatch, 200.0)
     hits = recall._search_sync(["cache", word], 5, None)
     assert (hits[0].session_id, hits[0].best) == (PREFIX + "old", 2) and not hits.partial
+
+
+# One character, or a letter and a mark; and the Kelvin sign, which looks like a K.
+DOTTED, MARKED, KELVIN = "\u0130stanbul", "I\u0307stanbul", "300\u212a"
+
+
+@pytest.mark.parametrize("query, found", [
+    (DOTTED, "dotted"), (MARKED, "marked"), (MARKED.lower(), "marked"), (KELVIN, "kelvin"), ("300K", "plain"), ("300k", "plain")])
+async def test_a_letter_is_found_as_it_is_spelled(recall, monkeypatch, query, found):
+    """Each spelling finds itself and no other, like the two of an é."""
+    from fluid.tools.builtins.session_search import handler
+    from fluid.tools.registry import ToolCtx
+
+    history = History()
+    for i in range(10):
+        history.chat(f"new{i}", "cache", ts=300.0 + i)
+    for name, word in (("dotted", DOTTED), ("marked", MARKED), ("kelvin", KELVIN), ("plain", "300K")):
+        history.chat(name, "cache " + "x " * 300 + f"cache {word} end", ts=1.0)
+    history.store()
+    _newest_since(monkeypatch, 200.0)
+    ctx = ToolCtx(extra={"session_search": recall.PgFluidStore().search})
+    outcome = await handler({"query": f"CACHE cache {query}", "scope": "all"}, ctx)
+    lines = outcome.text.splitlines()
+    assert lines[1].startswith(f"session {PREFIX}{found} "), outcome.text
+    assert "score 2" in lines[1] and "score 2" not in "".join(lines[2:])  # a repeated word counts once
+    alone = await handler({"query": query, "scope": "all"}, ctx)
+    assert "1 session(s) matched" in alone.text and alone.text.endswith(" end"), alone.text
 
 
 def test_unread_text_of_other_projects_is_not_called_a_match(recall):
@@ -427,11 +454,8 @@ def test_sql_finds_whatever_python_counts_in_any_locale(collation):
         for _ in range(1_500):
             text = "".join(rng.choices(letters, k=rng.randint(1, 12)))
             read, at = session_recall.searchable(text), rng.randrange(len(text))
-            term = session_recall.search_term(read[at:at + rng.randint(1, 6)])
-            if term in read:
-                texts.append(text)
-                tests.append(session_recall.term_test(term, *known))
-        assert len(texts) > 1_000
+            texts.append(text)
+            tests.append(session_recall.term_test(read[at:at + rng.randint(1, 6)], *known))
         for test in {test for test, _pattern, _indexed in tests}:
             some = [(text, pattern) for text, (kind, pattern, _indexed) in zip(texts, tests) if kind == test]
             cur.execute("SELECT c, p FROM (SELECT x.c AS raw, x.p, lower(c) AS c FROM unnest(%s::text[], %s::text[]) x(c, p) OFFSET 0) t "
@@ -444,7 +468,7 @@ SIZES = [(12, 4), (20, 4), (28, 8), (1000, 100)]
 # "catal" is all that the index can look up of the longer ones when pieces overlap by 4.
 LOOKED_UP = ["cab", "log", "catalog", "catalogcablog", "abab"]
 # Letters with a capital outside ASCII; the last three have no three plain letters in a row.
-CASED = ["résumé", "log\u0130", "abé", "привет", "οδος"]
+CASED = ["résumé", "log\u0130", "logi\u0307", "cab\u212a", "abé", "привет", "οδος"]
 SCORING = ["a", "ab", "the", "42"]
 
 
@@ -477,7 +501,7 @@ def _text(rng, chars, overlap, most):
     gaps = (0, 0, 0, 1, 1, 2, overlap - 1, overlap, overlap + 1, chars - overlap, chars - 9, chars - 3, chars)
     parts = [" " * rng.choice(gaps)]
     for _ in range(rng.randint(1, most)):
-        word = rng.choice(rng.choice((LOOKED_UP, SCORING, CASED, ["catalyst", "log\u0130", "c", "b", "\u212a"])))
+        word = rng.choice(rng.choice((LOOKED_UP, SCORING, CASED, ["catalyst", "logi", "cabk", "c", "b", "\u212a"])))
         word = rng.choice((word, word, word.upper(), word.capitalize()))
         parts.append((word + " " * rng.choice((0, 0, 1))) * rng.choice((1, 1, 1, 1, 2, 9)))
         parts.append(" " * rng.choice(gaps))

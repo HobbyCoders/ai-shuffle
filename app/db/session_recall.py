@@ -78,6 +78,7 @@ import unicodedata
 from typing import Callable, Iterable, Iterator
 
 import psycopg2.errors
+from fluid.store.base import searchable
 
 from app.db.base import get_db, table_exists
 
@@ -602,23 +603,6 @@ def ready(cursor) -> bool:
 # has to find every word that Python counts. Python therefore lowercases letter by
 # letter (``searchable``), and a pattern accepts for each letter of a word whatever
 # this database makes of the letters that Python reads as it (``stored_forms``).
-
-# Lowercased, the first becomes two characters and the second (the Kelvin sign) an
-# ASCII k, which no index lookup for a word with a k would expect. Both stay as they are.
-_KEPT = re.compile("([\u0130\u212a])")
-
-
-def searchable(text: str) -> str:
-    """``text`` lowercased, each character by exactly one."""
-    if "\u0130" not in text and "\u212a" not in text:
-        return text.lower()
-    return "".join(part if _KEPT.match(part) else part.lower() for part in _KEPT.split(text))
-
-
-def search_term(term: str) -> str:
-    """A word of a query as ``searchable`` writes it in a text."""
-    return searchable(term).replace("i\u0307", "\u0130")
-
 
 @functools.lru_cache(maxsize=1)
 def _written_as() -> dict[str, list[str]]:

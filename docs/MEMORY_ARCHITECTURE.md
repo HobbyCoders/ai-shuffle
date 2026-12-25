@@ -762,6 +762,10 @@ withdrawn attempt ends a reply. A word can choose such a chat only
 when one fragment holds it whole, because the index knows only fragments: a reply in
 which every word of the question is cut in two is not found.
 
+Questions and texts are lowercased alike, one character for one, so two characters stay
+as they were written: "İ" and the Kelvin sign. "İ" finds "İ", and "I" with a combining dot
+finds that; neither finds the other, as with the two spellings of "é".
+
 The proof needs SQL to find every word that Python counts. PostgreSQL lowercases the
 stored text by its locale, and AI Shuffle creates its databases with the C locale, where
 only A to Z change: "RÉSUMÉ" is stored as "rÉsumÉ". So each search asks the database what

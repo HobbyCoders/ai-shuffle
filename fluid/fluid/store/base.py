@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 import uuid
 from collections.abc import Mapping
@@ -336,6 +337,19 @@ class SessionSearchHits(list[SessionSearchHit]):
     elsewhere_newest_only: bool = False
 
 
+# Lowercased, the first becomes two characters and the second (the Kelvin sign) an
+# ASCII k, which no index lookup for a word with a k would expect. Both stay as they are.
+_KEPT = re.compile("([\u0130\u212a])")
+
+
+def searchable(text: str) -> str:
+    """``text`` lowercased, each character by exactly one: how a backend that takes
+    ``typed`` reads its texts and the words of a query alike."""
+    if "\u0130" not in text and "\u212a" not in text:
+        return text.lower()
+    return "".join(part if _KEPT.match(part) else part.lower() for part in _KEPT.split(text))
+
+
 @dataclass
 class SessionSummary:
     """One row of the recent-sessions listing — see ``recent_sessions`` below."""
@@ -492,6 +506,7 @@ class SessionStore(Protocol):
     #         limit: int = 5,
     #         exclude_session_id: str | None = None,
     #         project: str | None = None,  # optional, see below
+    #         typed: list[str] | None = None,  # optional, see below
     #     ) -> list[SessionSearchHit]: ...
     #
     #     async def recent_sessions(
@@ -528,6 +543,9 @@ class SessionStore(Protocol):
     # in order. It must then know which chats the tool will show, so it takes
     # ``project``: that root's chats come first, those without a root next, and
     # those of other projects not at all. None means every project alike.
+    # Lowercasing loses which letter was typed ("K" or the Kelvin sign, for one). A
+    # backend that takes ``typed`` gets the same words as they were written; it
+    # matches ``searchable(word)`` in ``searchable(text)``, and so do the snippets.
     #
     # ``recent_sessions`` contract: newest first by last activity, own session
     # excluded, ``limit`` a hint like above.

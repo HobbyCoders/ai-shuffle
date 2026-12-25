@@ -1914,7 +1914,7 @@ def _run_search(terms: List[str], limit: int, exclude_session_id: Optional[str],
                 project: Optional[str] = None) -> SessionSearchHits:
     acc: Dict[str, Dict[str, Any]] = {}
     workers: Dict[str, str] = {}
-    terms = [session_recall.search_term(t) for t in terms]
+    terms = [session_recall.searchable(t) for t in terms]
     me = _my_device_id()
     # An API key's session recalls only its own sessions; the owner, all. A
     # chat a member's device started recalls only what that device may read
@@ -2891,12 +2891,13 @@ class PgFluidStore:
         limit: int = 5,
         exclude_session_id: Optional[str] = None,
         project: Optional[str] = None,
+        typed: Optional[List[str]] = None,
     ) -> SessionSearchHits:
         """fluid's optional SessionStore recall hook (see
         ``fluid/fluid/store/base.py``) — backs the SessionSearch builtin
         over both the native fluid node tree and the Claude transcript store.
         """
-        return await run_sync(_search_sync, list(terms), int(limit), exclude_session_id, project)
+        return await run_sync(_search_sync, list(typed or terms), int(limit), exclude_session_id, project)
 
     async def recent_sessions(
         self,

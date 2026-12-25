@@ -25,11 +25,12 @@ from __future__ import annotations
 import asyncio
 import inspect
 import re
+from collections.abc import Callable
 from fluid.context.time_awareness import absolute_time
 from fluid.tools.time_context import history_zone
 from typing import Any
 
-from fluid.store.base import SessionSearchHits, project_root_for, same_project
+from fluid.store.base import SessionSearchHits, project_root_for, same_project, searchable
 from fluid.tools.builtins._util import repeat_search_pointer, result_digest
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolSpec
 from fluid.tools.spill import cut
@@ -120,8 +121,8 @@ def _label(session_id: str, title: str | None, worker: str | None = None) -> str
     return f"{label} [on {worker}]" if worker else label
 
 
-def _snippet(text: str, term: str) -> str:
-    at = text.lower().find(term)
+def _snippet(text: str, term: str, lower: Callable[[str], str] = str.lower) -> str:
+    at = lower(text).find(term)
     start = max(0, at - _SNIPPET_RADIUS)
     end = min(len(text), at + len(term) + _SNIPPET_RADIUS)
     flat = " ".join(text[start:end].split())
@@ -130,7 +131,8 @@ def _snippet(text: str, term: str) -> str:
     return f"{prefix}{flat}{suffix}"
 
 
-def _snippet_lines(texts: list[tuple[str, str]], terms: list[str], times=(), zone="UTC") -> list[str]:
+def _snippet_lines(texts: list[tuple[str, str]], terms: list[str], times=(), zone="UTC",
+                   lower: Callable[[str], str] = str.lower) -> list[str]:
     """Up to ``_MAX_MATCHES_PER_SESSION`` *distinct* snippets for one session.
 
     A session that says the same thing in every matching message — a repeated
@@ -142,8 +144,8 @@ def _snippet_lines(texts: list[tuple[str, str]], terms: list[str], times=(), zon
     lines: list[str] = []
     seen: set[str] = set()
     for index, (role, text) in enumerate(texts):
-        term = next((t for t in terms if t in text.lower()), "")
-        snippet = _snippet(text, term)
+        term = next((t for t in terms if t in lower(text)), "")
+        snippet = _snippet(text, term, lower)
         if snippet in seen:
             continue
         seen.add(snippet)
@@ -291,7 +293,8 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
             is_error=True,
         )
     query = str(input.get("query", "") or "").strip()
-    terms = [t.lower() for t in re.split(r"\s+", query) if t]
+    typed = [t for t in re.split(r"\s+", query) if t]
+    terms = [t.lower() for t in typed]
     if not terms:
         return await _list_recent(input, ctx)
     limit = max(1, int(input.get("limit") or 5))
@@ -299,8 +302,11 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
 
     here = project_root_for(ctx.cwd)
     options: dict[str, Any] = {"limit": limit, "exclude_session_id": ctx.session_id}
-    if scope != "all" and "project" in inspect.signature(search).parameters:
+    takes, lower = inspect.signature(search).parameters, str.lower
+    if scope != "all" and "project" in takes:
         options["project"] = here
+    if "typed" in takes:
+        options["typed"], lower = typed, searchable
     hits = await asyncio.to_thread(search, terms, **options)
     if inspect.isawaitable(hits):
         hits = await hits
@@ -322,6 +328,7 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
     elsewhere = _elsewhere_note(hidden)
     if answer is not None and scope != "all":
         elsewhere = _elsewhere_note(hidden, answer.elsewhere, answer.elsewhere_newest_only)
+    terms = [lower(t) for t in typed]
     if not hits:
         # A one-line "nothing matched" is already shorter than any pointer at
         # it, so the repeat case just says so and returns the same line.
@@ -350,7 +357,7 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
             f"{_label(hit.session_id, hit.title, getattr(hit, 'worker', None))} "
             f"({_stamp(hit.last_ts, zone)}, score {hit.score}):"
         )
-        lines.extend(_snippet_lines(hit.texts, terms, getattr(hit, "text_times", ()), zone))
+        lines.extend(_snippet_lines(hit.texts, terms, getattr(hit, "text_times", ()), zone, lower))
     text = "\n".join(lines)
     text = _capped(text, ctx)
     if _is_repeat(terms, limit, scope, text, ctx):

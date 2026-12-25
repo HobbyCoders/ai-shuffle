@@ -323,6 +323,29 @@ async def test_session_search_tells_the_backend_its_project_and_keeps_its_order(
     assert asked == [project_root_for(tmp_path), None]
 
 
+async def test_session_search_hands_over_the_words_as_typed_only_when_asked() -> None:
+    asked = []
+
+    def hits(text):
+        return [SessionSearchHit(session_id="ses_a", score=1, best=1, texts=[("user", text)])]
+
+    def lowercased(terms, *, limit=5, exclude_session_id=None):
+        asked.append(terms)
+        return hits("I\u0307stanbul " + "x " * 300 + "\u0130stanbul end")
+
+    def as_typed(terms, *, limit=5, exclude_session_id=None, typed=None):
+        asked.append((terms, typed))
+        return hits("i\u0307stanbul " + "x " * 300 + "\u0130stanbul end")
+
+    registry = ToolRegistry()
+    register_builtins(registry)
+    for search, shown in ((lowercased, "I\u0307stanbul x"), (as_typed, "\u0130stanbul end")):
+        outcome = await registry.dispatch("SessionSearch", {"query": "\u0130stanbul Tibo"},
+                                          ToolCtx(extra={"session_search": search}))
+        assert shown in outcome.text
+    assert asked == [["i\u0307stanbul", "tibo"], (["i\u0307stanbul", "tibo"], ["\u0130stanbul", "Tibo"])]
+
+
 def _long_slice(total: int, text_len: int = 600, *, dated: bool = False):
     def fake_slice(session_id, *, start=-10, count=10):
         messages = [
