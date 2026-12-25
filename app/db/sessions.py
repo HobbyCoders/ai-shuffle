@@ -3133,6 +3133,10 @@ _SEARCH_NEAR_CHATS = 150
 # Characters of a query the index is asked for. With the opening of a harness note
 # behind them they still fit the part of a stored piece that overlaps the next one.
 _SEARCH_HEAD_CHARS = 80
+# Chats per statement when each is searched by itself: the first batch and the largest.
+# A batch that takes a second or more is followed by a smaller one, so that none comes
+# near the 30 seconds a statement may take.
+_SEARCH_BATCH_CHATS = (50, 400)
 
 
 def _search_scope(
@@ -3184,6 +3188,7 @@ def _search_piece_patterns(query: str) -> tuple[str, List[str], bool]:
 
 def _search_content_page(
     cursor: Any, query: str, scope: str, params: Dict[str, Any], limit: int, offset: int,
+    stop: Optional[SearchStop] = None,
 ) -> Optional[List[Any]]:
     """The chats whose messages, but not title, hold ``query``: newest first, from ``offset``.
 
@@ -3195,9 +3200,10 @@ def _search_content_page(
     Each source lists its candidates from an index, up to ``_SEARCH_LIST_ROWS``.
     One that has more, or whose words no index holds, is searched within each
     chat instead, and so are all when a page is sure to fill within the newest
-    ``_SEARCH_NEAR_CHATS``. Either way every message that can match is tested, so
-    these limits change the time and never the answer. Rows the projection holds
-    only in part are always candidates.
+    ``_SEARCH_NEAR_CHATS``. Chats searched like that are taken in batches, newest
+    first; the caller's snapshot makes the statements one search. Either way every
+    message that can match is tested, so these limits change the time and never the
+    answer. Rows the projection holds only in part are always candidates.
     """
     from app.db import session_recall
     from app.db.history_indexing import search_table
@@ -3221,7 +3227,7 @@ def _search_content_page(
 
     def listed(source: str) -> str:
         arms = [f"r.part >= 0 AND ({holds[source]})", f"r.part = {session_recall.PENDING}",
-                f"r.part >= {session_recall.NATIVE_CAPPED_PART}"] if indexed else ["FALSE"]
+                f"r.part >= {session_recall.NATIVE_CAPPED_PART}"]
         return " UNION ALL ".join(
             f"SELECT r.session_id, r.row_key, r.ts FROM {pieces} WHERE r.source = '{source}' AND {arm}" for arm in arms)
 
@@ -3234,12 +3240,25 @@ def _search_content_page(
                 OFFSET 0
             ) r WHERE {every_piece} OR (r.part >= 0 AND ({holds[source]})) OR {partial}"""
 
-    # MATERIALIZED: planned as if read to the end. With the LIMIT in view PostgreSQL
-    # may choose to read the whole table for a word it wrongly expects to be common.
-    sql = f"""
+    untitled = f"FROM sessions s WHERE (s.title ILIKE %(literal)s) IS NOT TRUE{scope}"
+    first, largest = _SEARCH_BATCH_CHATS
+    params = {
+        **params, "query": query, "phrase": phrase,
+        **{f"cut{i}": cut for i, cut in enumerate(cuts)},
+        "listed": _SEARCH_LIST_ROWS, "near": _SEARCH_NEAR_CHATS, "largest": largest,
+    }
+
+    def page(wanted: int, batch: Optional[List[str]] = None) -> tuple[List[Any], bool]:
+        """The first ``wanted`` matches among all chats, or in ``batch`` with each chat searched
+        by itself; and whether the search ended after the ``largest`` newest chats."""
+        by_chat = batch is not None
+        # MATERIALIZED: planned as if read to the end. With the LIMIT in view PostgreSQL
+        # may choose to read the whole table for a word it wrongly expects to be common.
+        cursor.execute(f"""
         WITH chats AS MATERIALIZED (
-            SELECT s.id, s.sdk_session_id, s.updated_at FROM sessions s
-            WHERE (s.title ILIKE %(literal)s) IS NOT TRUE{scope}
+            SELECT s.id, s.sdk_session_id, s.updated_at,
+                ROW_NUMBER() OVER (ORDER BY s.updated_at DESC, s.id DESC) AS place
+            {untitled}{" AND s.id = ANY(%(batch)s)" if by_chat else ""}
         ),
         message_words AS MATERIALIZED (
             SELECT sm.session_id FROM {messages}
@@ -3257,10 +3276,10 @@ def _search_content_page(
         last_known AS (
             SELECT c.updated_at, c.id FROM chats c
             WHERE c.id IN (SELECT session_id FROM mw) OR c.sdk_session_id IN (SELECT session_id FROM ew)
-            ORDER BY c.updated_at DESC, c.id DESC LIMIT 1 OFFSET %(last)s
+            ORDER BY c.updated_at DESC, c.id DESC LIMIT 1 OFFSET %(wanted)s - 1
         ),
         near AS MATERIALIZED (
-            SELECT COUNT(*) BETWEEN 1 AND %(near)s AS yes
+            SELECT {by_chat} OR COUNT(*) BETWEEN 1 AND %(near)s AS yes
             FROM chats c INNER JOIN last_known k ON (c.updated_at, c.id) >= (k.updated_at, k.id)
         ),
         message_literal AS MATERIALIZED (
@@ -3273,11 +3292,15 @@ def _search_content_page(
         ep AS MATERIALIZED (SELECT * FROM entry_pieces WHERE NOT (SELECT yes FROM near) LIMIT %(listed)s),
         np AS MATERIALIZED (SELECT * FROM node_pieces WHERE NOT (SELECT yes FROM near) LIMIT %(listed)s),
         in_each_chat AS MATERIALIZED (
-            SELECT (SELECT COUNT(*) FROM ew) = %(listed)s AS entries,
-                {not indexed} OR near.yes OR (SELECT COUNT(*) FROM ep) = %(listed)s AS entry_pieces,
-                {not indexed} OR near.yes OR (SELECT COUNT(*) FROM np) = %(listed)s AS node_pieces,
-                near.yes OR (SELECT COUNT(*) FROM mw) = %(listed)s OR (SELECT COUNT(*) FROM ml) = %(listed)s AS messages
-            FROM near
+            SELECT entries OR entry_pieces OR node_pieces OR messages AS some, w.*
+            FROM (
+                SELECT (SELECT COUNT(*) FROM ew) = %(listed)s AS entries,
+                    near.yes OR (SELECT COUNT(*) FROM ep) = %(listed)s AS entry_pieces,
+                    near.yes OR (SELECT COUNT(*) FROM np) = %(listed)s AS node_pieces,
+                    near.yes OR (SELECT COUNT(*) FROM mw) = %(listed)s
+                        OR (SELECT COUNT(*) FROM ml) = %(listed)s AS messages
+                FROM near
+            ) w
         ),
         ranked AS (
             SELECT c.*, entries.keys AS entry_keys, entries.times AS entry_times,
@@ -3288,9 +3311,9 @@ def _search_content_page(
             ) entries ON entries.session_id = c.sdk_session_id
             LEFT JOIN (SELECT session_id, array_agg(row_key) AS keys, array_agg(ts) AS times
                        FROM np GROUP BY session_id) nodes ON nodes.session_id = c.sdk_session_id
-            WHERE each.entries OR each.entry_pieces OR each.node_pieces OR each.messages
-                OR entries.keys IS NOT NULL OR nodes.keys IS NOT NULL
-                OR c.id IN (SELECT session_id FROM mw UNION ALL SELECT session_id FROM ml)
+            WHERE CASE WHEN each.some THEN c.place <= %(largest)s
+                ELSE entries.keys IS NOT NULL OR nodes.keys IS NOT NULL
+                    OR c.id IN (SELECT session_id FROM mw UNION ALL SELECT session_id FROM ml) END
         ),
         page AS MATERIALIZED (
             SELECT c.id, c.updated_at, hit.match_snippet, hit.match_time
@@ -3340,19 +3363,33 @@ def _search_content_page(
                 LIMIT 1
             ) hit
             ORDER BY c.updated_at DESC, c.id DESC
-            LIMIT %(limit)s OFFSET %(offset)s
+            LIMIT %(wanted)s
         )
-        SELECT s.*, 'content' AS match_type, page.match_snippet, page.match_time
-        FROM page INNER JOIN sessions s ON s.id = page.id
+        SELECT s.*, 'content' AS match_type, page.match_snippet, page.match_time, each.some AS ended_early
+        FROM in_each_chat each LEFT JOIN page ON TRUE LEFT JOIN sessions s ON s.id = page.id
         ORDER BY page.updated_at DESC, page.id DESC
-    """
-    cursor.execute(sql, {
-        **params, "query": query, "phrase": phrase,
-        **{f"cut{i}": cut for i, cut in enumerate(cuts)},
-        "listed": _SEARCH_LIST_ROWS, "near": _SEARCH_NEAR_CHATS,
-        "limit": limit, "offset": offset, "last": offset + limit - 1,
-    })
-    return rows_to_list(cursor.fetchall())
+        """, {**params, "wanted": wanted, "batch": batch})
+        found = rows_to_list(cursor.fetchall())
+        ended_early = [row.pop("ended_early") for row in found][0]
+        return [row for row in found if row["id"]], ended_early
+
+    wanted = offset + limit
+    rows: List[Any] = []
+    if indexed:
+        rows, ended_early = page(wanted)
+        if len(rows) == wanted or not ended_early:
+            return rows[offset:]
+    cursor.execute(f"SELECT s.id {untitled} ORDER BY s.updated_at DESC, s.id DESC", params)
+    chats = [row["id"] for row in cursor.fetchall()][largest if indexed else 0:]
+    size = first
+    while chats and len(rows) < wanted:
+        if stop:
+            stop.check()
+        started = time.monotonic()
+        rows += page(wanted - len(rows), chats[:size])[0]
+        del chats[:size]
+        size = min(size * 2, largest) if time.monotonic() - started < 1 else max(size // 2, 1)
+    return rows[offset:]
 
 
 def _search_page_unindexed(
@@ -3436,14 +3473,17 @@ class SearchStop:
     def watching(self, conn: Any) -> Iterator[None]:
         """While the search has ``conn``, :meth:`stop` cancels what runs on it."""
         with self._lock:
-            if self._stopped:
-                raise InterruptedError("The search was stopped before it began")
+            self.check()
             self._conn = conn
         try:
             yield
         finally:
             with self._lock:
                 self._conn = None
+
+    def check(self) -> None:
+        if self._stopped:
+            raise InterruptedError("The search was stopped")
 
     def stop(self) -> None:
         """Returns at once; a thread cancels the query until the search has given its connection back."""
@@ -3494,6 +3534,9 @@ def search_sessions_paginated(
 
     with get_db() as conn, (stop.watching(conn) if stop else nullcontext()):
         cursor = get_cursor(conn)
+        # One snapshot for all statements: a chat that changes meanwhile is neither
+        # returned twice nor missed. Readers in it block no writer.
+        cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         _search_without_jit(cursor)
         titled = f"FROM sessions s WHERE s.title ILIKE %(literal)s{scope}"
         params["literal"] = literal
@@ -3507,7 +3550,7 @@ def search_sessions_paginated(
             if offset and not rows:
                 cursor.execute(f"SELECT COUNT(*) AS n {titled}", params)
                 skip = offset - cursor.fetchone()["n"]
-            more = _search_content_page(cursor, query, scope, params, wanted - len(rows), skip)
+            more = _search_content_page(cursor, query, scope, params, wanted - len(rows), skip, stop)
             if more is None:
                 scope, params = _search_scope(lambda _name: ph(), *scope_args)
                 rows = _search_page_unindexed(cursor, query, literal, scope, list(params.values()), wanted, offset)

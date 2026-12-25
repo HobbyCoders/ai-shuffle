@@ -845,6 +845,13 @@ Claude Code transcripts as well, and stops at a full page:
   (fewer than three plain letters or digits in a row), its messages are tested chat by
   chat instead. So they are for all sources when the full-text matches already show that
   the newest 150 chats fill the page. These limits decide the time, never the answer.
+- Chats tested one by one are taken in batches, newest first, until the page is full. A
+  batch has at most 400 chats, and fewer when the last one took a second or more, so no
+  statement comes near the 30 seconds one may take. A word that few or no chats hold can
+  still take long in all, because every chat is read.
+- All statements of a request read one snapshot (`REPEATABLE READ, READ ONLY`), so chats
+  that change meanwhile are neither returned twice nor missed. It blocks no writer. Like
+  one long query, it does hold back vacuum and concurrent index builds until it ends.
 - `_search_piece_patterns` states how a piece differs from the text a person sees: other
   separators between text blocks, no empty blocks, and the harness notes still in place.
   Markers and rows cut off at the cap are always candidates.
@@ -853,7 +860,7 @@ Claude Code transcripts as well, and stops at a full page:
   two on random histories. Change the projection's text only together with that test.
 
 A client that closes its request, as the search box does with each letter typed, also
-ends the query in PostgreSQL.
+ends the query in PostgreSQL, or the search before its next batch.
 
 The background recall task retires the six legacy raw-JSON and stored-
 `recall_text` trigram GINs (including history `_h0`/`_h2` variants) with

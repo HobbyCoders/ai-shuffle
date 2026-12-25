@@ -188,7 +188,7 @@
     {/each}
     <!-- Below the rows, so the results replacing it move nothing above (#1600). -->
     {#if searching}<p role="status" class="px-4 py-3 text-sm text-muted-foreground">Searching…</p>{/if}
-    {#if trimmed && !searching && !items.length}<p class="px-4 py-8 text-center text-muted-foreground">No results found.</p>{/if}
+    {#if trimmed && !searching && !items.length && !failures.length}<p class="px-4 py-8 text-center text-muted-foreground">No results found.</p>{/if}
     {#if failures.length}<p role="status" class="px-4 py-3 text-sm text-muted-foreground">Could not search: {failures.join(', ')}. Try again.</p>{/if}
    </div>
    <div class="px-4 py-2 border-t border-border text-xs text-muted-foreground">↑ ↓ navigate · Enter open · Esc close</div>

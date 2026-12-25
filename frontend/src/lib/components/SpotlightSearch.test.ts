@@ -104,6 +104,21 @@ describe('universal search', () => {
    expect(screen.queryByText(/Could not search/)).toBeNull();
   });
  });
+ it.each([
+  ['fails', () => Promise.reject(Object.assign(new Error('Gateway timeout'), { status: 504 }))],
+  ['is answered without a page', () => Promise.resolve(undefined)] // 204: the server saw the client leave
+ ])('does not call it "no results" when the chat search %s', async (_name, answer) => {
+  mocks.get.mockImplementation(async (path: string) => path.startsWith('/documentation/') ? { results: [] } : []);
+  mocks.sessions.mockImplementation(answer);
+  render(SpotlightSearch, { props: props() });
+  await search('qzx');
+  expect(screen.getByRole('status').textContent).toBe('Could not search: Chats. Try again.');
+  expect(screen.queryByText('No results found.')).toBeNull();
+  mocks.sessions.mockResolvedValue({ items: [], total: 0, offset: 0, limit: 20, has_more: false });
+  await search('qzxy');
+  expect(screen.getByText('No results found.')).toBeTruthy();
+  expect(screen.queryByText(/Could not search/)).toBeNull();
+ });
  it('groups only matching results and opens content-only sessions', async () => {
   const p = props(); render(SpotlightSearch, { props: p });
   await search('orchid');

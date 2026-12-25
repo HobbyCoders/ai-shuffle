@@ -9,7 +9,8 @@ from app.db import session_recall, sessions
 def _statements(search, *, deferred: bool, indexed: bool) -> list[tuple[str, object]]:
     """The statements ``search`` sends, without the look at the schema and the JIT switch."""
     cursor = MagicMock()
-    cursor.fetchall.return_value = []
+    # The search of messages always answers with a row: this one says that it saw all chats.
+    cursor.fetchall.side_effect = lambda: [{"id": None, "ended_early": False}] if "ended_early" in captured[-1][0] else []
     captured: list[tuple[str, object]] = []
     cursor.execute.side_effect = lambda sql, params=(): captured.append((sql, params))
 
@@ -27,6 +28,8 @@ def _statements(search, *, deferred: bool, indexed: bool) -> list[tuple[str, obj
                       side_effect=lambda placeholder, _prefix: (f" AND s.instance_id = {placeholder}", ["install"])):
         search('50%_complete', project_id='project', api_user_id='owner')
     jit_off = "SELECT set_config('jit', 'off', true) AS jit"
+    if captured[0][0].startswith("SET TRANSACTION "):  # allowed only before the first query
+        assert captured.pop(0)[0] == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
     assert [sql for sql, _ in captured].count(jit_off) == 1
     sent = []
     for sql, params in captured:

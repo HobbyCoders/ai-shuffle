@@ -235,6 +235,7 @@ def test_every_page_is_the_page_of_the_full_scan(small, monkeypatch, seed):
     for _ in range(60):
         monkeypatch.setattr(sessions, "_SEARCH_LIST_ROWS", rng.choice((1, 3, 10, 20_000, 20_000, 20_000)))
         monkeypatch.setattr(sessions, "_SEARCH_NEAR_CHATS", rng.choice((0, 0, 0, 2, 150)))
+        monkeypatch.setattr(sessions, "_SEARCH_BATCH_CHATS", rng.choice(((1, 1), (1, 2), (2, 2), (50, 400))))
         filters = rng.choice(({}, {}, {"admin_only": True}, {"api_user_id": PREFIX + "user"}))
         found += _check(history.query(), rng.choice((1, 2, 5, 20)), rng.choice((0, 0, 1, 3, 10)), quotable, **filters)
     assert found
@@ -345,6 +346,146 @@ def test_a_list_that_is_cut_off_is_not_the_answer(monkeypatch, source, query):
         assert _check(query, 2, 3) == 3
 
 
+def _row_of_chats(times, title=lambda i: "Untitled"):
+    """A chat for each of ``times`` (days), all with the same words; every third has none of them."""
+    history = History.__new__(History)
+    history.sessions, history.messages, history.entries, history.nodes = [], [], [], []
+    for i, day in enumerate(times):
+        sid = f"{PREFIX}row{i:02}"
+        history.sessions.append((sid, title(i), sid, START + timedelta(days=day), "active", None, None, None, None))
+        history.messages.append((sid, "assistant", "nothing" if i % 3 == 2 else "the zebra", START))
+    history.store()
+    return history
+
+
+# Looked up nowhere; and listed by the index, but in more rows than a list may have.
+BY_CHAT = ["eb", "zebra"]
+
+
+@pytest.mark.parametrize("query", BY_CHAT)
+@pytest.mark.parametrize("batches", [(1, 1), (1, 2), (2, 2), (3, 3)])
+def test_a_page_may_end_anywhere_in_a_batch(monkeypatch, batches, query):
+    from app.db import sessions
+
+    # Three chats at each time, and titles that match: neither shifts a border.
+    _row_of_chats([i // 3 for i in range(12)], title=lambda i: "eb zebra" if i in (4, 7) else "Untitled")
+    monkeypatch.setattr(sessions, "_SEARCH_BATCH_CHATS", batches)
+    monkeypatch.setattr(sessions, "_SEARCH_LIST_ROWS", 1)
+    monkeypatch.setattr(sessions, "_SEARCH_NEAR_CHATS", 0)
+    for limit in (1, 2, 20):
+        for offset in range(9):
+            assert _check(query, limit, offset) == max(0, min(limit + 1, 8 - offset))
+
+
+@pytest.fixture
+def between_batches(monkeypatch):
+    """``between_batches(act)`` searches chat by chat; ``act(n)`` runs before batch ``n``. Returns the ids."""
+    from app.db import sessions
+
+    class Stop(sessions.SearchStop):
+        batch = -1
+
+        def check(self):
+            super().check()
+            self.batch += 1  # the first check is that of the connection
+            if self.batch:
+                self.act(self.batch)
+                super().check()
+
+    def search(query, act, **page):
+        stop.act = act
+        return [row["id"] for row in sessions.search_sessions_paginated(query, stop=stop, **page)[0]]
+
+    stop = search.stop = Stop()
+    monkeypatch.setattr(sessions, "_SEARCH_BATCH_CHATS", (1, 1))
+    monkeypatch.setattr(sessions, "_SEARCH_LIST_ROWS", 1)
+    monkeypatch.setattr(sessions, "_SEARCH_NEAR_CHATS", 0)
+    return search
+
+
+@pytest.mark.parametrize("query", BY_CHAT)
+def test_chats_that_change_between_two_batches(between_batches, query):
+    """The page is that of the moment the search began."""
+    from app.db import base
+
+    _row_of_chats(range(9))
+    want = [row["id"] for row in _full_scan(query, 20, 0)]
+    changes = {
+        1: ("UPDATE sessions SET updated_at = now() WHERE id = %s", "row00"),  # from the end to the front
+        2: ("UPDATE sessions SET updated_at = '2020-01-01' WHERE id = %s", "row07"),  # and the other way
+        3: ("UPDATE sessions SET title = 'eb zebra' WHERE id = %s", "row03"),
+        4: ("INSERT INTO sessions(id, title, updated_at) VALUES (%s, 'eb zebra', '2020-01-01')", "new"),
+        5: ("DELETE FROM sessions WHERE id = %s", "row01"),
+    }
+    done = []
+
+    def change(batch):
+        if batch in changes:
+            sql, sid = changes[batch]
+            with base.get_db() as conn:
+                conn.cursor().execute("SET LOCAL lock_timeout = '2s'")  # the search holds up no writer
+                conn.cursor().execute(sql, (PREFIX + sid,))
+            done.append(batch)
+
+    assert between_batches(query, change) == want
+    assert done == list(changes)
+    with base.get_db() as conn:  # nothing of the snapshot stays with the connection
+        cur = conn.cursor()
+        cur.execute("SELECT current_setting('transaction_isolation') || current_setting('transaction_read_only') AS mode")
+        assert cur.fetchone()["mode"] == "read committedoff"
+
+
+@pytest.mark.parametrize("query", BY_CHAT)
+def test_a_search_stops_between_two_batches(between_batches, query):
+    from app.db import base
+
+    _row_of_chats(range(9))
+    batches = []
+
+    def leave(batch):
+        batches.append(batch)
+        if batch == 3:
+            between_batches.stop._stopped = True  # what stop() does first
+
+    with pytest.raises(InterruptedError):
+        between_batches(query, leave)
+    assert batches == [1, 2, 3]
+    with base.get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() "
+                    "AND state LIKE 'idle in transaction%'")
+        assert cur.fetchone()["n"] == 0
+
+
+def test_a_slow_batch_is_followed_by_a_smaller_one(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.db import sessions
+
+    _row_of_chats([0] * 40)
+    seconds, now, sizes = iter([0.1, 0.1, 0.1, 5, 5, 0.5, 9, 9, 9, 9]), [0.0], []
+
+    class Cursor:
+        def __init__(self, cursor):
+            self.cursor = cursor
+
+        def __getattr__(self, name):
+            return getattr(self.cursor, name)
+
+        def execute(self, sql, params=None):
+            self.cursor.execute(sql, params)
+            if params and "batch" in params:
+                sizes.append(len(params["batch"]))
+                now[0] += next(seconds, 0.1)
+
+    get_cursor = sessions.get_cursor
+    monkeypatch.setattr(sessions, "get_cursor", lambda conn: Cursor(get_cursor(conn)))
+    monkeypatch.setattr(sessions, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(sessions, "_SEARCH_BATCH_CHATS", (2, 8))
+    assert sessions.search_sessions_paginated("qx") == ([], 0)
+    assert sizes == [2, 4, 8, 8, 4, 2, 4, 2, 1, 1, 1, 2, 1]
+
+
 def test_messages_imported_but_not_indexed_yet(small, monkeypatch):
     """Messages of a hand-off wait outside the word indexes: the full scan leaves them out.
 
@@ -384,6 +525,7 @@ def test_messages_imported_but_not_indexed_yet(small, monkeypatch):
         for page, want in zip(asked, found):
             monkeypatch.setattr(sessions, "_SEARCH_LIST_ROWS", rng.choice((1, 10, 20_000)))
             monkeypatch.setattr(sessions, "_SEARCH_NEAR_CHATS", rng.choice((0, 150)))
+            monkeypatch.setattr(sessions, "_SEARCH_BATCH_CHATS", rng.choice(((1, 2), (50, 400))))
             _check(*page, want=want)
         # An older build promoted a message before its pieces: the pieces still count.
         with base.get_db() as conn:
