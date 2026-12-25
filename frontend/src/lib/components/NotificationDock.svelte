@@ -94,13 +94,19 @@
 	/* Under the page header, centred on the chat column. */
 	.notification-dock.anchored {
 		position: absolute;
-		top: var(--dock-gap);
+		top: var(--dock-top, var(--dock-gap));
 		left: 0;
 		width: var(--dock-span, 100%);
 		max-width: 100%;
-		max-height: calc(100% - var(--dock-gap));
+		max-height: calc(100% - var(--dock-top, var(--dock-gap)));
 		/* Above the phone drawer (100), so an Undo after archiving from it shows. */
 		z-index: 150;
+	}
+
+	/* Full-width panels share the chat column. Leave their two toolbar
+	   rows and the Close button clear, including at phone zoom. */
+	:global(.side-panel:is(.mobile, .expanded)) ~ .notification-dock.anchored {
+		--dock-top: calc(6rem + env(safe-area-inset-top, 0px));
 	}
 
 	/* Pages without the main panel: under the title-bar strip. */

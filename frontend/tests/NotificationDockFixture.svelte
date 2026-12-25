@@ -5,7 +5,15 @@
 	import Banner from '../src/lib/components/Banner.svelte';
 	import ComputerUseBanner from '../src/lib/components/ComputerUseBanner.svelte';
 	import StudioTopBar from '../src/lib/components/layout/StudioTopBar.svelte';
-	import { computerUse } from '../src/lib/stores/computerUse.svelte';
+	import { computerUse, localComputer } from '../src/lib/stores/computerUse.svelte';
+	import ComputerUsePanel from '../src/lib/components/ComputerUsePanel.svelte';
+	import SessionSidePanel from '../src/lib/components/layout/SessionSidePanel.svelte';
+	import BrowserPanel from '../src/lib/components/browser/BrowserPanel.svelte';
+	import TerminalPanel from '../src/lib/components/terminal/TerminalPanel.svelte';
+	import HtmlArtifactPanel from '../src/lib/components/chat/HtmlArtifactPanel.svelte';
+	import ReviewDiffPanel from '../src/lib/components/git/ReviewDiffPanel.svelte';
+	import { sidePanel, sessionPanelKey, type SidePanelView } from '../src/lib/stores/side-panel.svelte';
+	import { MediaQuery } from 'svelte/reactivity';
 	import { DOCK_ORDER } from '../src/lib/stores/notification-dock.svelte';
 	import { notify } from '../src/lib/stores/notifications';
 
@@ -22,21 +30,32 @@
 
 	let sidebarOpen = $state(!phone && params.get('sidebar') !== '0');
 	let panelOpen = $state(params.get('panel') === '1');
+	let panelWidth = $state(420);
 	let offline = $state(true);
 	let span = $state(0);
 
-	computerUse.start = () => {};
-	computerUse.stop = () => {};
-	computerUse.halt = async () => { Object.assign(computerUse, { active: false, stopReason: 'user' }); };
-	Object.assign(computerUse, {
-		active: true, stopReason: null, displayLabel: 'Display 2', action: 'left_click', busy: true,
-		secondsSince: 0, escapeAvailable: true, overlayAvailable: true, stopping: false, connectionLost: false
-	});
+	const computer = params.has('computer');
+	const small = new MediaQuery('(max-width: 700px)');
+	const key = sessionPanelKey('example');
+	const panel = $derived(sidePanel.forScope(key));
+	if (computer) {
+		offline = false;
+		computerUse.selectSession('example', params.get('worker') || 'Desk', params.get('host') || 'Laptop');
+	} else {
+		computerUse.start = () => {};
+		computerUse.stop = () => {};
+		computerUse.halt = async () => { Object.assign(computerUse, { active: false, stopReason: 'user' }); };
+		Object.assign(computerUse, {
+			active: true, stopReason: null, displayLabel: 'Display 2', action: 'left_click', busy: true,
+			secondsSince: 0, escapeAvailable: true, overlayAvailable: true, stopping: false, connectionLost: false
+		});
+	}
 
 	const w = window as unknown as { __dock: Record<string, unknown> };
 	w.__dock = {
 		undo: 0,
 		reconnect: 0,
+		refresh: () => Promise.all([computerUse.refresh(), localComputer.refresh()]),
 		show(message = 'Archived 1 session') {
 			const id = notify.banner(message, {
 				severity: 'info', persist: false, duration_ms: 0,
@@ -46,10 +65,15 @@
 		},
 		setSidebar(open: boolean) { sidebarOpen = open; },
 		setPanel(open: boolean) { panelOpen = open; },
+		openPanel(view: SidePanelView, expanded = false, width = 420) {
+			panelWidth = width;
+			sidePanel.open(key, view);
+			sidePanel.setExpanded(key, expanded);
+		},
 		setOffline(value: boolean) { offline = value; },
 		setComputerUse(active: boolean) { Object.assign(computerUse, { active, stopReason: active ? null : 'user' }); },
 	};
-	(w.__dock.show as () => string)();
+	if (!computer) (w.__dock.show as () => string)();
 </script>
 
 <BannerHost />
@@ -75,6 +99,25 @@
 					<footer class="composer">Message the agent…</footer>
 				</div>
 				{#if panelOpen}<aside class="side-panel">Live browser</aside>{/if}
+				{#if panel.active}
+					<SessionSidePanel active={panel.active} expanded={panel.expanded} width={panelWidth} mobile={small.current}
+						onClose={() => sidePanel.close(key)} onResize={() => {}} onExpand={() => sidePanel.setExpanded(key, !panel.expanded)}>
+						{#snippet children(panelActions)}
+							{#if panel.active === 'computer'}
+								<ComputerUsePanel sessionId="example" {panelActions} />
+							{:else if panel.active === 'browser'}
+								<BrowserPanel sessionId="example" embedded {panelActions} />
+							{:else if panel.active === 'terminal'}
+								<TerminalPanel sessionId="example" mobile={small.current} {panelActions} />
+							{:else if panel.active === 'artifact'}
+								<HtmlArtifactPanel href="example.html" filename="example.html" sessionId="example" mobile={small.current} {panelActions} />
+							{:else if panel.active === 'changes'}
+								<ReviewDiffPanel projectId="example" files={[]} loading={false} selected={null} embedded
+									onSelect={() => {}} onClose={() => sidePanel.close(key)} {panelActions} />
+							{/if}
+						{/snippet}
+					</SessionSidePanel>
+				{/if}
 				<NotificationDock {span} />
 			</div>
 		</div>

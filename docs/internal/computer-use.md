@@ -66,8 +66,8 @@ chat receives a busy error and can continue other work. There is no queue that
 silently takes over the desktop after the user presses Esc. Concurrent tool
 calls are also rejected; use `computer_batch` for an ordered sequence.
 
-Ownership ends on `release_control`, turn completion/failure, chat Stop,
-an armed physical Esc, or disabling computer use. Release invalidates screenshot mappings; a new
+Ownership ends on turn completion/failure, chat Stop, an armed physical Esc, or disabling
+computer use. `release_control` ends it unless the user has taken over. Release invalidates screenshot mappings; a new
 owner/turn must capture a fresh image before clicking. Use one native backend
 process per desktop: these ownership and status controls are process-local.
 
@@ -337,10 +337,41 @@ new focus with a screenshot or `ui_tree` before trying again. Value checks
 compare the full contents on the UI Automation thread, not the clipped preview.
 
 The ordinary Windows mouse hook runs from the first granted desktop action
-until release or turn end. A held button or key prevents borrowing. The
-status fields `mode`, `app`, `route` and `waiting_reason` are also for the
-next chat panel change. They come from the existing activity snapshot, not
-another desktop poll.
+until release or turn end. A held button or key prevents borrowing.
+
+### Watching and taking over
+
+Choose **Show desktop** in the chat banner. The panel uses the same status
+poll as the banner. It asks the chat's worker for the latest window image
+only while open. The worker keeps one encoded view in memory, never captures
+for the panel and never includes action arguments in the history. Both the
+transcript access check and the worker's ownership check apply. Peer requests
+use the authenticated HTTPS control channel. Preview sessions and API keys
+cannot use the panel.
+
+The panel never saves its own copy of a frame. Screenshots and automatic
+views returned by desktop tools are saved with the chat transcript, like
+other tool images.
+
+**Take over** fences pending input, releases held keys and buttons and waits
+for any borrowed pointer and foreground to return. Desktop tools, including
+screenshots, return `USER_IN_CONTROL` without a tool error. The turn continues.
+**Hand back** requires a new observation before input. Neither button replays
+a step. **Use the mouse now** skips only the idle delay for one borrow within
+three seconds. New physical input still interrupts it. **Stop** ends desktop
+control for this chat. While paused, Esc belongs to you.
+
+A pause belongs to the user. While paused, `release_control` still releases
+input and clears observations, but leaves the pause and grants in place.
+After a release, **Hand back** frees the desktop for other chats instead of
+resuming the agent. `request_access` cannot lift the pause. Only the owner's **Hand back**, Stop, turn
+end or restart clears it. Disabling computer use stops active sessions.
+
+The host banner keeps Stop available even in another chat. The viewer must
+be able to read the controlling chat to see its name. A Control computer call
+or approved Live task keeps Stop but uses its own controls and video path.
+An active open panel refreshes every half second. An idle remote chat with
+the panel closed polls every ten seconds, independently of the host banner.
 
 - `list_windows` lists the windows a user could Alt+Tab to, front to back, with
   id, title, app, process, state, foreground, display, physical `bounds`, the

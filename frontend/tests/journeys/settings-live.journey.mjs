@@ -37,7 +37,7 @@ await runJourney({
 				}
 				await route.fulfill({ json: live });
 			});
-			await page.route('**/api/v1/computer-use/status', route => route.fulfill({ json: {
+			await page.route(url => url.pathname === '/api/v1/computer-use/status', route => route.fulfill({ json: {
 				available: true, reason: 'ok', enabled: true, active: false, display: null, display_label: null, input_mode: 'shared_desktop'
 			} }));
 			await gotoApp(page, status);

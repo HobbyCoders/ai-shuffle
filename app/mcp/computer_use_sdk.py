@@ -314,7 +314,15 @@ def _err(message: str, **extra: Any) -> dict:
 
 
 def _fail(payload: dict) -> dict:
-    return {"isError": True, "content": [_text_item({"success": False, **payload})]}
+    # A human handover is normal flow, not an MCP error streak.
+    return {"isError": payload.get("code") != "USER_IN_CONTROL",
+            "content": [_text_item({"success": False, **payload})]}
+
+
+def _paused(outcome="rejected"):
+    return {"code": "USER_IN_CONTROL", "outcome": outcome,
+            "error": "The user has control. Do other work or end your turn. Do not retry. "
+                     "After the user hands back, look again before acting. Never replay input."}
 
 
 def _halt_payload(session_id: Optional[str], outcome: str = "rejected") -> dict:
@@ -538,6 +546,8 @@ def create_computer_use_server(
             if denial:
                 return _err(denial, code="PERMISSION_REQUIRED", outcome="rejected")
             return None
+        if activity.paused(session_id):
+            return _fail(_paused())
         if is_stopped(session_id):
             return _fail(_halt_payload(session_id))
         from app.api.computer_use import get_computer_use_enabled
@@ -626,7 +636,7 @@ def create_computer_use_server(
             frame = None
         nonlocal working_app, indicator, route
         working_app = indicator = route = None
-        if frame and background():
+        if frame:
             frame["pid"] = win.pid
         pinned["window"] = frame
         geo = None
@@ -1032,7 +1042,17 @@ def create_computer_use_server(
         mgr.begin_action(defer_window_check=continuing_drag)
         try:
             previous = mgr.current_observation()
+            if (action_lease is None and activity.needs_view(session_id)
+                    and action in _INPUT_ACTIONS | {"write_clipboard"}):
+                raise stale("The user handed back control. Take a new screenshot or read the UI tree first.")
+            started = perf_counter()
             result = _execute_action(action, p, automatic=automatic, following=following)
+            if action_lease is None and not automatic and action in _INPUT_ACTIONS:
+                activity.completed(session_id, action, round((perf_counter() - started) * 1000),
+                                   (route or "background") if background() else "foreground")
+            if action == "ui_tree" and action_lease is None:
+                with abort.input_guard(session_id, inputs.token):
+                    activity.observed(session_id)
             if background() and not automatic and action in ("screenshot", "ui_tree"):
                 pending_focus.clear()
             if not quiet and action_lease is None and sys.platform == "win32" and action in _VIEW_ACTIONS:
@@ -1055,6 +1075,12 @@ def create_computer_use_server(
                 # PNG output is deterministic for the same dimensions and RGB pixels.
                 import hashlib
                 digest = hashlib.sha256(result[1]["data"].encode("ascii")).digest()
+                if action == "screenshot" and action_lease is None:
+                    info = json.loads(result[0]["text"])
+                    if overlay.capture_unreliable:
+                        info["possibly_stale"] = True
+                    with abort.input_guard(session_id, inputs.token):
+                        activity.observed(session_id, info, result[1]["data"], digest)
                 if automatic and digest == last_image:
                     result = [_text_item({**json.loads(result[0]["text"]), "unchanged": True})]
                 last_image = digest
@@ -1152,6 +1178,8 @@ def create_computer_use_server(
             _pin(win, action)
         working_app = win.app if win else "Windows"
         indicator = windows.frame(win) if win else None
+        if indicator:
+            indicator["pid"] = win.pid
         pid = windows.owner_pid(target)
 
         def validate():
@@ -2282,6 +2310,8 @@ def create_computer_use_server(
 
     def _aborted_payload(sent_before: int) -> dict:
         outcome = "partial" if inputs.sent > sent_before else "rejected"
+        if activity.paused(session_id):
+            return _paused(outcome)
         if is_stopped(session_id):
             return _halt_payload(session_id, outcome)
         return {"error": "The action was cancelled before it finished. Take a screenshot "
@@ -2578,6 +2608,8 @@ def create_computer_use_server(
         },
     )
     async def request_access(args: dict) -> dict:
+        if activity.paused(session_id):
+            return _fail(_paused())
         lease = talk_control.current(session_id)
         if lease is not None:
             return await _grant_live(lease, args)
@@ -2588,6 +2620,8 @@ def create_computer_use_server(
         # itself the decision. The session's first grant additionally needs
         # a person's allow (_confirm_first_use), whatever let the call in.
         approved = access.consume_request_approval(session_id) or _bypass_mode()
+        if activity.paused(session_id):
+            return _fail(_paused())
         if is_stopped(session_id):
             return _fail(_halt_payload(session_id))
         if not approved:
@@ -2600,6 +2634,8 @@ def create_computer_use_server(
                             "do not control the screen without it.")
             if is_stopped(session_id):
                 return _fail(_halt_payload(session_id))
+        if activity.paused(session_id):
+            return _fail(_paused())
         if talk_control.current(session_id) is not None:
             return _err("The desktop session changed. Request access again.")
         from app.core import chat_control
@@ -2632,6 +2668,8 @@ def create_computer_use_server(
           "List this session's granted apps and grant flags, plus host capabilities.",
           {"type": "object", "properties": {}})
     async def list_granted_applications(args: dict) -> dict:
+        if activity.paused(session_id):
+            return _fail(_paused())
         lease = talk_control.current(session_id)
         if lease is not None:
             err = await _guard(lease, "list_granted_applications", args)
@@ -2681,6 +2719,8 @@ def create_computer_use_server(
     @tool("list_displays", "List monitors: index, physical size and position, which is selected.",
           {"type": "object", "properties": {}})
     async def list_displays(args: dict) -> dict:
+        if activity.paused(session_id):
+            return _fail(_paused())
         token = abort.generation(session_id)
         lease = talk_control.current(session_id)
         try:
@@ -2966,7 +3006,8 @@ def create_computer_use_server(
             try:
                 inputs.release_all()
                 nonlocal last_image
-                activity.finish(session_id)
+                with abort._LOCK:
+                    activity.release(session_id)
                 if step := current_step_view.get():
                     step.capture = None
                 last_image = None
@@ -3177,7 +3218,7 @@ def create_computer_use_server(
                 out.append(_text_item({"success": False, **failure, "action_index": i,
                                        "completed_actions": done,
                                        "not_run": list(range(next_index, len(actions)))}))
-                return {"content": out, "isError": True}
+                return {"content": out, "isError": failure.get("code") != "USER_IN_CONTROL"}
             if quiet and not lease and inputs.held:
                 raise ActionError("ACTION_FAILED", "Unpaired hold released. Pair down and up in one batch.",
                                   outcome="partial")

@@ -636,6 +636,38 @@ async def _covered(monkeypatch, tmp_path, capsys, fixture, kind, full, *, pressu
                 print("BACKGROUND evidence", kind, attempt, "picked" if picked else "no navigation, no popup")
             if kind == "win32" and picked:
                 break  # A real pick is required, as before.
+
+        if kind == "forms":
+            # Simulate recent activity, not the borrow or drag: the real HWND,
+            # hooks, physical button state and foreground must all agree.
+            import asyncio
+            from app.api.computer_use import PanelCommand, _change
+            from app.mcp.computer_use import activity
+
+            def panel(command):
+                return _change(PanelCommand(session_id=sid, control_id=activity.snapshot(sid)["control_id"],
+                                            command=command))
+
+            with monkeypatch.context() as patch:
+                patch.setattr(bg, "QUIET", 30.)
+                patch.setattr(safety, "_physical", time.monotonic())
+                drag = asyncio.create_task(tools["left_click_drag"]({"start_coordinate": client(327, 135),
+                    "coordinate": client(384, 135), "duration": 1., "view": False}))
+                await asyncio.to_thread(wait, lambda: activity.snapshot(sid).get("mode") == "waiting")
+                assert panel("borrow")
+                await asyncio.to_thread(wait, lambda: ctypes.windll.user32.GetAsyncKeyState(1) & 0x8000)
+                assert await asyncio.to_thread(panel, "pause")
+                assert not (ctypes.windll.user32.GetAsyncKeyState(1) & 0x8000)
+                restored()
+                assert json.loads((await drag)["content"][0]["text"])["code"] == "USER_IN_CONTROL"
+                assert json.loads((await tools["screenshot"]({}))["content"][0]["text"])["code"] == "USER_IN_CONTROL"
+                assert panel("resume")
+                fresh = await run("screenshot", window_id=win.id)
+                assert fresh["screenshot_id"] != shot["screenshot_id"]
+                shot = fresh
+            with capsys.disabled():
+                print("BACKGROUND evidence", kind, "one borrow, pause during drag, restored, fresh view")
+
         # Injected input from a second process is ignored by design. Simulate
         # physical movement in the hook while the real runner button is held.
         from types import SimpleNamespace

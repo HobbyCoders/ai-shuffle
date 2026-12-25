@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from app.mcp.computer_use import safety, uia, windows
+from app.mcp.computer_use import activity, safety, uia, windows
 from app.mcp.computer_use.errors import ActionError
 
 # A pause longer than the slow gestures in the runner probe, but stop waiting
@@ -372,8 +372,9 @@ class Borrow:
             stamp = safety._physical
             if not safety.hooks_ready():
                 raise ActionError("USER_BUSY", "Input hooks stopped. No real input sent.")
-            if (time.monotonic() - stamp >= QUIET and not safety.physical_held()
-                    and not safety.presentation_busy()):
+            if (not safety.physical_held() and not safety.presentation_busy()
+                    and (activity.consume_borrow(inputs.session_id, stamp)
+                         or time.monotonic() - stamp >= QUIET)):
                 if not safety.hooks_current(QUIET):
                     raise ActionError("USER_BUSY", "Recent input outside the hooks. No real input sent.")
                 break
@@ -420,7 +421,8 @@ class Borrow:
             deadline = now + .05
         def can_retry(front):
             return (self.active and front in (hwnd, self.owner) and windows.owner_pid(front) == pid
-                    and windows.owner_pid(self.front) == self.pid and self.inputs.borrow_stamp == safety._physical)
+                    and windows.owner_pid(self.front) == self.pid and self.inputs.borrow_stamp == safety._physical
+                    and self.inputs.token == safety.abort.generation(self.inputs.session_id))
 
         if (not self.pid or windows.owner_pid(self.front) != self.pid
                 or not windows.foreground(self.front, return_by=deadline, expected=current, can_retry=can_retry)):
