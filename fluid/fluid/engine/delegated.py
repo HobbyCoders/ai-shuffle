@@ -1984,7 +1984,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
         one piece of work: a turn cancelled in between would leave the CLI with a
         message its host still holds as unsent, and would send again. Returns why
         the CLI did not take the frame, or None."""
-        sid, turn_id = self.session_id, self._active_turn_id
+        turn_id = self._active_turn_id
         taken = False
 
         async def write() -> Exception | None:
@@ -2002,7 +2002,7 @@ class DelegatedLoop(BackgroundLifecycleMixin):
                 self._forget_boundary(carried)
                 raise
             if node is not None:
-                await self.store.append(sid, node)
+                await self.store.append(self.session_id, node)
             if carried:
                 await self._receipt_boundary(
                     carried, tool_use_id, turn_id, node_id=node.node_id if node else None)
