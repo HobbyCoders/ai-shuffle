@@ -603,9 +603,12 @@ For a fal account on another worker, that worker runs and stores the job and thi
 one collects it (`generation_jobs: 1` in its presence). Through a worker on an
 older version, video and 3D are refused before anything is priced or submitted,
 and the error names the worker to update; images and audio are waited for as
-before, at most 5 minutes. If a chat moves to another worker, a job started
-before the move is handed over when it ends, and `getGeneration` there finds it
-from then on. A worker that is offline then gets it when it returns, for up to 48
-hours. A finished job the chat has not looked at yet moves together with the chat,
-unless one of the two workers is on an older version. If a chat is deleted, its open jobs
+before, at most 5 minutes.
+
+Jobs stay on the worker they were started on. A chat therefore cannot move to
+another worker while one of its jobs runs, or while a finished one has not been
+shown in the chat: the move answers `409` and says which of the two it is. Jobs
+that failed, or that the app stopped looking for, do not hold the chat. They stay
+behind, `getGeneration` on the new worker does not find them, and asking for the
+same thing there starts and charges a new job. If a chat is deleted, its open jobs
 are still saved to disk.

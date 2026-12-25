@@ -183,6 +183,20 @@ def client_gone() -> bool:
 
 
 @contextmanager
+def _answering(left: Callable[[], bool]) -> Iterator[None]:
+    """While one request is answered, :func:`client_gone` asks ``left``. Not
+    after: work it started (a new chat) keeps a copy of this context for as long
+    as it lives, and the client leaving then is how every request ends."""
+    answering = True
+    token = _client_gone.set(lambda: answering and left())
+    try:
+        yield
+    finally:
+        answering = False
+        _client_gone.reset(token)
+
+
+@contextmanager
 def ends_with_client() -> Iterator[None]:
     """Cancel the current task if this bridge call's client leaves in this block,
     as a Stop does on the native loop. For work that must know nobody is left to
@@ -314,9 +328,9 @@ async def serve_registry_socket(
                         await _serve_http(line, reader, writer, http_token, routes)
                         return
                     first = False
-                    _client_gone.set(lambda: reader.at_eof() or writer.is_closing())
-                    if not await _serve_line(line, writer):
-                        return
+                    with _answering(lambda: reader.at_eof() or writer.is_closing()):
+                        if not await _serve_line(line, writer):
+                            return
         finally:
             writer.close()
 

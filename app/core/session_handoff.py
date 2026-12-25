@@ -1070,7 +1070,8 @@ def busy_state(session_id: str) -> Dict[str, Any]:
 
     ``{"running", "tasks", "queued", "wake"}``: ``running`` is a live turn or
     one waiting in the turn queue; ``tasks`` names its running background
-    tasks (subagents, Monitors, background shells); ``queued`` counts the
+    tasks (subagents, Monitors, background shells) and a media generation that
+    will still come to the chat by itself; ``queued`` counts the
     turns waiting in the queue (they run before the move); ``wake`` is True
     when a scheduled wake-up is due within WAKE_SOON_S (overdue wakes must
     still have a live timer here). Wake diagnostics add ``wake_due_at``,
@@ -1082,19 +1083,22 @@ def busy_state(session_id: str) -> Dict[str, Any]:
     from app.db import turns as turns_db
     from app.db import wakeups
 
-    from app.network.handoff import task_subject
+    from app.db import generation_jobs
+    from app.db.base import get_db
+    from app.network.handoff import _live_tasks, task_subject
 
     tasks = [task_subject(task.get("subject") or task.get("agent")) or "Background task"
              for task in task_registry.get_active(session_id)]
-    if not tasks:
-        # Match the transfer's idle gate: pending local launches and durable
-        # remote tasks are work too, even when get_active's running-only view
-        # is empty (notably after a restart). Wait rather than start and fail.
-        from app.db.base import get_db
-        from app.network.handoff import _live_tasks
-
-        with get_db() as conn:
+    with get_db() as conn:
+        if not tasks:
+            # Match the transfer's idle gate: pending local launches and durable
+            # remote tasks are work too, even when get_active's running-only view
+            # is empty (notably after a restart). Wait rather than start and fail.
             tasks = _live_tasks(conn.cursor(), session_id)
+        # Not one the person has to ask for: their message would be held here
+        # until the move, so that move is refused at once and says so.
+        if generation_jobs.holding(conn.cursor(), session_id) in ("running", "coming"):
+            tasks = [*tasks, "A media generation"]
     try:
         # One SELECT over queued/running/interrupting/draining, so a turn
         # flipping from queued to running is never missed between two reads.

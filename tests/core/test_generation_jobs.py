@@ -278,6 +278,7 @@ async def test_a_call_cancelled_while_it_marks_its_answer_leaves_the_end_to_the_
     assert len(await until(wakes)) == 1
     row = store.for_session(SID)[0]
     assert row["status"] == "completed" and row["delivered"] and not row["told"], "delivered by the wake, answered by nobody"
+    assert not row["shown"], "so the chat may not move away from it yet"
 
 
 async def test_a_request_id_that_arrives_late_reopens_its_settled_row(fal):
@@ -319,6 +320,17 @@ async def test_stop_keeps_the_file_and_leaves_the_chat_alone(fal, monkeypatch):
     notes = [e for e in session_events.get_events(SID, 0) if "stopped waiting for has finished" in json.dumps(e["payload"])]
     assert len(notes) == 1 and len(tries) == 3, "a note that failed to be written does not count as delivered"
     assert (await jobs.fetch(OWNER, row["id"]))["status"] == "completed"
+
+
+async def test_a_stop_the_person_has_answered_no_longer_keeps_the_chat_quiet(fal):
+    await start(fal)
+    with database.get_db() as conn:  # a while ago: SQLite keeps whole seconds
+        conn.cursor().execute("INSERT INTO session_stops (session_id, stop_seq, stopped_at) VALUES (%s, 1, %s)",
+                              (SID, "2026-01-01T00:00:00+00:00"))
+    assert store.stopped(SID, 0) and not store.stopped(SID, 1)
+    turns.enqueue_turn(SID, "user", prompt="go on", payload={turns.PERSON_INPUT_KEY: True})
+    fal.finish()
+    assert len(await until(wakes)) == 1
 
 
 async def test_a_message_from_the_person_does_not_drop_the_wake(fal):
@@ -542,6 +554,29 @@ async def test_a_call_whose_client_left_leaves_its_job_to_be_found_or_submits_no
     assert (await jobs.cut_off(PICK, "a robot", OWNER))["status"] == "completed"
 
 
+async def test_a_chat_started_by_a_call_that_ended_can_still_wait_for_a_job(fal, bridge):
+    """StartSession wakes the new chat inside the request, so all of that chat's work inherits its context."""
+    chats, go = [], asyncio.Event()
+
+    async def works_later():
+        await go.wait()
+        return await start(fal, wait=30)
+
+    async def start_session():
+        chats.append(asyncio.create_task(works_later()))
+        return "started"
+
+    client = await bridge.begin(start_session)
+    await until(lambda: bridge.ended == ["started"])
+    client.close()  # answered: how every request ends
+    await asyncio.sleep(0.1)
+    go.set()
+    await until(lambda: (row := store.for_session(SID)) and row[0]["status"] == "running")
+    await asyncio.sleep(0.4)  # longer than the bridge waits between two looks for its client
+    fal.finish()
+    assert (await asyncio.wait_for(chats[0], 5))["success"]
+
+
 async def test_another_providers_image_is_still_saved_after_its_client_left(fal, bridge, monkeypatch):
     import base64
 
@@ -615,6 +650,7 @@ async def test_the_holding_worker_answers_only_the_worker_and_chat_it_ran_for(fa
     answer = await jobs.collected("job-1", SID, "worker-b")
     assert answer["state"] == "completed" and answer["result"]["output_url"].startswith("/api/v1/artifacts/")
     assert wakes() == [], "that worker tells its own chat"
+    assert await jobs.cut_off(PICK, "a robot", OWNER) is None, "nor is it an interrupted call of a chat here"
 
 
 async def test_a_peers_immediate_answer_is_collected_like_any_other(fal, monkeypatch, tmp_path):
@@ -666,211 +702,34 @@ async def test_a_file_the_tool_brought_at_once_survives_its_cancelled_call(fal, 
     assert (await jobs.fetch(OWNER, store.for_session(SID)[0]["id"]))["result"]["file_path"] == str(path)
 
 
-# ---- A chat that moves ----
-
-BASE = {"session_id": SID, "tool": "imageTo3D", "kind": "3d", "endpoint": MODEL, "created_at": 1.0}
-
-
-@pytest.fixture
-def moved(monkeypatch):
-    """Where the chat runs now, and what was handed to other workers."""
+async def test_a_chat_another_worker_took_over_is_not_told_and_its_file_stays(fal, monkeypatch, tmp_path):
     from app.core import session_handoff
-    from app.network import generation as peer
 
-    state = SimpleNamespace(owner=None, sent=[], offline=0)
-
-    async def deliver(owner, job):
-        if state.offline:
-            state.offline -= 1
-            raise ValueError("offline")
-        state.sent.append((owner, json.loads(json.dumps(job))))
-
-    real = asyncio.sleep
-    monkeypatch.setattr(jobs.asyncio, "sleep", lambda seconds: real(min(seconds, 0.001)))
-    monkeypatch.setattr(session_handoff, "_owner_now", lambda sid: state.owner)
-    monkeypatch.setattr(peer, "deliver", deliver)
-    return state
-
-
-async def test_a_job_follows_its_chat_without_paths_and_keeps_what_was_told(fal, tmp_path, moved):
-    source = str(tmp_path / "in.png")
-    pick = replace(PICK, options={"topology": "quad", "image_path": f"{source} sha256:ab", "reference_images": [f"{source} sha256:cd"]})
-    output = await jobs.run(fal, "imageTo3D", {}, candidate=pick, prompt="a robot", context=OWNER, raw=True, wait=0)
-    moved.owner = "worker-b"
+    job_id = (await start(fal))["job"]["job_id"]
+    monkeypatch.setattr(session_handoff, "_owner_now", lambda sid: "worker-b")
     fal.finish()
-    owner, job = await until(lambda: moved.sent and moved.sent[0])
-    assert owner == "worker-b" and job["told"] is True and job["result"]["output_url"].startswith("/api/v1/artifacts/")
-    assert job["spec"]["choice"]["options"] == {"topology": "quad"} and job["spec"]["choice"]["model"] == MODEL
-    assert str(tmp_path) not in json.dumps(job)
-    row = await until(lambda: (r := store.get(output["job"]["job_id"]))["delivered"] and r)
-    assert row["requested_by"] == "worker-b" and wakes() == []
+    row = await until(lambda: (row := store.get(job_id))["delivered"] and row)
+    assert row["status"] == "completed" and not row["shown"] and (tmp_path / "req-1.glb").is_file()
+    assert wakes() == [] and store.unsettled(jobs._instance()) == [], "settled: a restart does not try again"
 
 
-async def test_a_moved_job_whose_file_is_gone_names_no_path(fal, tmp_path, moved):
-    store.create({**BASE, "id": "gone", "instance_id": jobs._instance(), "status": "completed", "spec": {}, "finished_at": time.time(),
-                  "result": {"success": True, "file_path": str(tmp_path / "gone.glb"), "filename": "gone.glb", "source_urls": [LINK],
-                             "output_url": f"/api/files/by-path?path={tmp_path}/gone.glb"}})
-    moved.owner = "worker-b"
-    await jobs._deliver("gone")
-    result = moved.sent[0][1]["result"]
-    assert result["output_url"] == LINK and "no longer" in result["note"] and str(tmp_path) not in json.dumps(moved.sent)
-
-
-async def test_an_offline_destination_is_tried_past_eight_times_and_the_owner_read_again(fal, moved):
-    await start(fal)
-    moved.owner, moved.offline = "worker-b", 12
-    fal.finish()
-    await until(lambda: moved.offline == 2)
-    moved.owner = "worker-c"
-    await until(lambda: moved.sent)
-    assert [owner for owner, _ in moved.sent] == ["worker-c"] and wakes() == []
-
-
-async def test_a_chat_that_comes_back_is_told_here(fal, moved):
-    await start(fal)
-    moved.owner, moved.offline = "worker-b", 10 ** 6
-    fal.finish()
-    await until(lambda: moved.offline < 10 ** 6 - 3)
-    moved.owner = None
-    assert len(await until(wakes)) == 1 and moved.sent == []
-
-
-async def test_a_chat_that_moves_to_the_worker_that_ran_its_job_is_told_there(fal):
-    fal.fast = True
-    await start(fal, wait=5, raw=False, requested_by="worker-b", job_id="job-1")
-    await jobs.collected("job-1", SID, "worker-b")
-    sent = {**{key: store.get("job-1")[key] for key in jobs._MOVES}, "told": False}
-    await jobs.receive(sent, "worker-b")
-    assert "job-1" in (await until(wakes))[0]["prompt"]
-    await jobs.receive(sent, "worker-b")  # its first reply was lost
-    await asyncio.sleep(0.05)
-    assert len(wakes()) == 1
-    shown = await jobs.fetch(OWNER, "job-1")
-    assert shown["status"] == "completed" and shown["collected"] is False and len(fal.submitted) == 1
-
-
-async def test_a_chat_on_the_worker_that_runs_its_open_job_is_told_there_without_the_other(fal, moved):
-    moved.owner = "worker-b"
-    answer = await jobs.run(fal, "textTo3D", {}, candidate=PICK, prompt="a robot", context=OWNER, wait=0,
-                            requested_by="worker-b", job_id="job-1")
-    assert answer["status"] == "submitted" and store.get("job-1")["told"] is False, "that answered a worker, not the chat"
-    moved.owner = None  # the chat moves here, and worker-b is never heard from again until much later
-    fal.finish()
-    assert "job-1" in (await until(wakes))[0]["prompt"] and moved.sent == []
-    row = store.get("job-1")
-    assert row["delivered"] and row["requested_by"] is None
-    assert await jobs.collected("job-1", SID, "worker-b") == {"state": "absent"}
-    assert store.take_over("job-1", "worker-b") is False, "decided once, even if it was read before"
-    # That worker comes back and hands over what it knows.
-    await jobs.receive({**{key: row[key] for key in jobs._MOVES}, "status": "gave_up", "result": None, "told": True}, "worker-b")
-    await asyncio.sleep(0.05)
-    assert len(wakes()) == 1 and store.get("job-1")["status"] == "completed"
-    assert (await jobs.fetch(OWNER, "job-1"))["status"] == "completed" and store.get("job-1")["told"]
-
-
-async def test_the_other_worker_asking_first_does_not_take_the_end_from_a_chat_that_is_here(fal, moved):
-    fal.fast = True
-    moved.owner = "worker-b"
-    await start(fal, wait=0, raw=False, requested_by="worker-b", job_id="job-1")
-    await until(lambda: store.get("job-1")["status"] == "completed")
-    store.update("job-1", delivered=False)
-    moved.owner = None
-    assert (await jobs.collected("job-1", SID, "worker-b"))["state"] == "completed"
-    assert len(await until(wakes)) == 1
-    await jobs.receive({**{key: store.get("job-1")[key] for key in jobs._MOVES}}, "worker-b")
-    await asyncio.sleep(0.05)
-    assert len(wakes()) == 1
-
-
-async def test_a_chat_that_comes_back_brings_the_result_its_first_worker_never_got(fal, moved):
-    job = {**BASE, "id": "back", "finished_at": time.time(), "spec": {}}
-    store.create({**job, "instance_id": jobs._instance(), "status": "gave_up", "requested_by": "worker-b", "run_by": "worker-b",
-                  "delivered": True, "error": "no record"})
-    await jobs.receive({**job, "status": "completed", "result": {"success": True, "model_url": LINK}, "told": True}, "worker-b")
-    await until(wakes)
-    row = store.get("back")
-    assert row["status"] == "completed" and row["result"]["model_url"] == LINK and row["error"] is None
-
-
-async def test_a_large_file_keeps_fals_link_for_a_move_and_never_shows_it(fal, monkeypatch, moved, tmp_path):
-    monkeypatch.setattr("app.services.generation_sources.ARTIFACT_BYTES", 3)
-    fal.fast = True
-    output = await start(fal, wait=5, raw=False)
-    assert output["file_path"].endswith("req-1.glb") and "source_urls" not in json.dumps(output)
-    job_id = store.for_session(SID)[0]["id"]
-    shown = await jobs.fetch(OWNER, job_id)
-    assert "source_urls" not in json.dumps(shown) and "file_links" not in json.dumps(shown)
-    store.update(job_id, delivered=False)
-    moved.owner = "worker-b"
-    await jobs._deliver(job_id)
-    result = moved.sent[0][1]["result"]
-    assert result["output_url"] == LINK and str(tmp_path) not in json.dumps(moved.sent)
-
-
-@pytest.mark.parametrize("ran_here", [True, False])
-@pytest.mark.parametrize("answered", [True, False])
-async def test_a_chat_stopped_before_it_moved_here_is_left_alone_until_the_person_writes(fal, moved, ran_here, answered):
-    from app.db import session_events
-
-    moved.owner = "worker-b"
-    if ran_here:
-        await start(fal, raw=False, requested_by="worker-b", job_id="job-1")
-    with database.get_db() as conn:
-        store.carry_stop(conn.cursor(), SID, time.time() - 5)  # the move
-    moved.owner = None
-    if answered:
-        turns.enqueue_turn(SID, "user", prompt="go on", payload={turns.PERSON_INPUT_KEY: True})
-    if ran_here:
-        fal.finish()
-    else:
-        await jobs.receive({**BASE, "id": "job-1", "status": "completed", "finished_at": time.time(), "spec": {},
-                            "result": {"success": True, "model_url": LINK}}, "worker-b")
-    await until(lambda: store.get("job-1")["delivered"])
-    notes = [e for e in session_events.get_events(SID, 0) if "stopped waiting for has finished" in json.dumps(e["payload"])]
-    assert (len(wakes()), len(notes)) == ((1, 0) if answered else (0, 1))
-
-
-async def test_what_another_worker_says_about_a_job_is_only_data(fal, tmp_path, moved, monkeypatch):
+async def test_what_another_worker_says_about_a_job_is_only_data(fal, tmp_path, monkeypatch):
     secret = tmp_path / "secret.txt"
-    secret.write_text("private")
-    copied = []
-    monkeypatch.setattr(Sources, "_artifact_result", staticmethod(lambda *args: copied.append(args)))
     bad = {"success": True, "file_path": str(secret), "output_url": f"/api/files/by-path?path={secret}", "image_url": "javascript:x",
            "video_url": "/api/v1/artifacts/../files/by-path?path=x", "model_url": LINK, "filename": f"{tmp_path}/m.glb", "surprise": str(secret),
            "outputs": [{"url": f"/api/files/by-path?path={secret}", "file_path": str(secret), "filename": "m.glb"}]}
-    job = {**BASE, "id": "theirs", "status": "completed", "finished_at": time.time(), "result": bad, "delivered": True,
-           "spec": {"choice": {"options": {"image_path": str(secret)}}, "raw": True}}
-    await jobs.receive(job, "worker-b")
-    await until(wakes)
-    row = store.get("theirs")
     clean = {"success": True, "model_url": LINK, "filename": "m.glb", "outputs": [{"url": None, "filename": "m.glb"}]}
-    assert row["result"] == clean and row["run_by"] == "worker-b"
-    assert str(tmp_path) not in json.dumps([row, wakes()], default=str)
-    # The same for a job that worker ran for this one, and when the job moves on.
-    store.create({**BASE, "id": "ran", "instance_id": jobs._instance(), "status": "running", "spec": {}, "run_by": "worker-b"})
+    store.create({"id": "ran", "session_id": SID, "tool": "imageTo3D", "kind": "3d", "endpoint": MODEL, "created_at": 1.0,
+                  "instance_id": jobs._instance(), "status": "running", "spec": {}, "run_by": "worker-b"})
     monkeypatch.setattr("app.network.generation.collect", AsyncMock(return_value={"state": "completed", "result": bad}))
     assert await jobs._look_at_peer(store.get("ran")) and store.get("ran")["result"] == clean
-    moved.owner = "worker-c"
-    await jobs._forward(store.get("theirs"))
-    assert moved.sent[0][1]["result"] == clean and copied == []
-
-
-async def test_a_job_is_taken_over_only_for_its_own_chat_and_worker(fal, moved):
-    job = {**BASE, "id": "mine", "status": "completed", "finished_at": time.time(), "spec": {}, "result": {"success": True}}
-    store.create({**job, "instance_id": jobs._instance(), "requested_by": "worker-b", "delivered": True})
-    for change, sender in (({"session_id": "other"}, "worker-b"), ({}, "worker-c"), ({"session_id": "nowhere", "id": "new"}, "worker-b"),
-                           ({"status": "running"}, "worker-b"), ({"kind": "/etc"}, "worker-b"), ({"result": "x"}, "worker-b")):
-        with pytest.raises(ValueError):
-            await jobs.receive({**job, **change}, sender)
-    moved.owner = "worker-d"
-    with pytest.raises(ValueError, match="not on this worker"):
-        await jobs.receive({**job, "id": "new"}, "worker-b")
-    assert store.get("new") is None and store.get("mine")["requested_by"] == "worker-b" and wakes() == []
+    await until(wakes)
+    assert str(tmp_path) not in json.dumps([store.get("ran"), wakes()], default=str)
 
 
 # ---- Which account a job was bought with ----
 
-async def test_the_same_request_for_another_workers_account_is_another_job(fal, moved, monkeypatch):
+async def test_the_same_request_for_another_workers_account_is_another_job(fal, monkeypatch):
     from app.network import runners
 
     monkeypatch.setattr(runners, "own_device_id", lambda: None)
@@ -882,13 +741,6 @@ async def test_the_same_request_for_another_workers_account_is_another_job(fal, 
     monkeypatch.setattr(runners, "own_device_id", lambda: "dev_1")
     assert await jobs.cut_off(other, "a robot", OWNER) is None
     assert (await jobs.cut_off(replace(PICK, worker="dev_1"), "a robot", OWNER))["job"]["request_id"] == "req-1"
-    # "local" in a job that arrives is the worker it comes from.
-    job = {**{key: store.get(row["id"])[key] for key in jobs._MOVES}, "id": "came", "status": "completed", "told": False,
-           "finished_at": time.time(), "result": {"success": True, "model_url": LINK}}
-    store.delete(row["id"])
-    await jobs.receive(job, "worker-b")
-    assert await jobs.cut_off(replace(PICK, worker="dev_1"), "a robot", OWNER) is None
-    assert (await jobs.cut_off(other, "a robot", OWNER))["status"] == "completed"
 
 
 # ---- The wake that tells the chat ----

@@ -33,8 +33,8 @@ class Unconfirmed(ValueError):
 
 
 async def keeps_jobs(worker) -> bool:
-    """Whether that worker stores its fal jobs and answers "collect" and
-    "deliver" (capability ``generation_jobs``); an older one only waits."""
+    """Whether that worker stores its fal jobs and answers "collect"
+    (capability ``generation_jobs``); an older one only waits."""
     peer = await run_sync(runners.find, worker)
     return bool(((peer or {}).get("capabilities") or {}).get("generation_jobs"))
 
@@ -247,13 +247,6 @@ async def collect(worker, job_id, session_id):
     return response["job"]
 
 
-async def deliver(worker, job):
-    """Hand an ended job to the worker its chat moved to."""
-    if not await keeps_jobs(worker):
-        raise ValueError("The worker this chat moved to cannot take a generation job; update it.")
-    await request(worker, "deliver", job=job)
-
-
 def claim(command_id):
     # Durable at-most-once claim before provider submission. A crash or dropped
     # response leaves it claimed, not eligible to submit the paid request again.
@@ -293,11 +286,6 @@ async def handle(body, from_device):
     if operation == "collect":
         return {"version": WIRE_VERSION,
                 "job": await generation_jobs.collected(str(body.get("job_id")), body.get("session_id"), from_device)}
-    if operation == "deliver":
-        if not isinstance(body.get("job"), dict):
-            raise ValueError("Invalid generation job.")
-        await generation_jobs.receive(body["job"], from_device)
-        return {"version": WIRE_VERSION}
     kind = body.get("kind")
     if kind not in KINDS:
         raise ValueError("Unknown generation kind.")
