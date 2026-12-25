@@ -6,6 +6,9 @@
 	 * the current step's label, and an n/total counter — enough to read progress
 	 * without opening anything. Expanding gives the full checklist.
 	 */
+	import RollingText from '$lib/components/ui/RollingText.svelte';
+	import StateIcon from '$lib/components/ui/StateIcon.svelte';
+	import { workState } from '$lib/utils/work-state';
 	import type { TodoItem } from '$lib/stores/types';
 	import { chatPreferences } from '$lib/stores/chatPreferences.svelte';
 
@@ -63,7 +66,7 @@
 				{/if}
 			</span>
 
-			<span class="todo-count mono">{stats.completed}/{stats.total}</span>
+			<span class="todo-count mono"><RollingText text={stats.completed} />/{stats.total}</span>
 
 			<svg
 				class="todo-chev"
@@ -86,19 +89,7 @@
 			<ul class="todo-items">
 				{#each todos as todo, index (index)}
 					<li class="todo-item" class:is-current={todo.status === 'in_progress'}>
-						{#if todo.status === 'completed'}
-							<svg class="glyph is-done" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-								<path d="M20 6 9 17l-5-5" />
-							</svg>
-						{:else if todo.status === 'in_progress'}
-							<svg class="glyph is-current" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
-								<circle cx="12" cy="12" r="4.5" fill="currentColor" />
-							</svg>
-						{:else}
-							<svg class="glyph is-pending" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-								<circle cx="12" cy="12" r="5" />
-							</svg>
-						{/if}
+						<StateIcon state={workState(todo.status)} size={14} />
 						<span class="todo-text" class:is-done={todo.status === 'completed'}>
 							{todo.status === 'in_progress' ? todo.activeForm : todo.content}
 						</span>
@@ -218,22 +209,6 @@
 
 	.todo-item.is-current {
 		background: var(--scrim);
-	}
-
-	.glyph {
-		flex: none;
-	}
-
-	.glyph.is-done {
-		color: var(--emerald);
-	}
-
-	.glyph.is-current {
-		color: var(--blue);
-	}
-
-	.glyph.is-pending {
-		color: var(--border-strong);
 	}
 
 	.todo-text {

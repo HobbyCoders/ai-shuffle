@@ -13,6 +13,7 @@
 	 * completed generation made) follows the same rule (#784).
 	 *
 	 */
+	import StateIcon, { type WorkState } from '$lib/components/ui/StateIcon.svelte';
 	import { untrack } from 'svelte';
 	import { chatPreferences } from '$lib/stores/chatPreferences.svelte';
 	import ToolScreenshot from './ToolScreenshot.svelte';
@@ -128,6 +129,14 @@
 	// top-level shape and the unified tools' nested `result` count. A refused,
 	// skipped, needs-confirmation, failed or still-running call has none, so it
 	// stays a text row. (Persisted history also spells a finished call "completed".)
+	const mark = $derived.by((): { state: WorkState; id: string } => {
+		if (dismissedQuestion || steered) return { state: 'cancelled', id: 'tool-dismissed-icon' };
+		if (waiting) return { state: 'attention', id: 'tool-status-waiting' };
+		if (status === 'queued') return { state: 'idle', id: 'tool-status-queued' };
+		if (status === 'running') return { state: 'active', id: 'tool-status-running' };
+		if (status === 'error') return { state: 'failed', id: 'tool-status-error' };
+		return { state: 'done', id: 'tool-status-ok' };
+	});
 	const finished = $derived(status === 'complete' || (rawStatus as string) === 'completed');
 	const generated = $derived(finished && !streaming ? toolResultMedia(shownResult) : []);
 	const generatedLabel = $derived(toolResultMediaLabel(generated));
@@ -235,34 +244,7 @@
 			<svg class="wl-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 				<path d="m6 9 6 6 6-6" />
 			</svg>
-			{#if dismissedQuestion || steered}
-				<svg class="wl-glyph is-muted" data-testid="tool-dismissed-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-					<circle cx="12" cy="12" r="9" />
-					<path stroke-linecap="round" d="M8.5 12h7" />
-				</svg>
-			{:else if waiting}
-				<svg class="wl-glyph is-muted" data-testid="tool-status-waiting" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-					<circle cx="12" cy="12" r="9" />
-					<path d="M12 7v5l3 2" />
-				</svg>
-			{:else if status === 'queued'}
-				<svg class="wl-glyph is-muted" data-testid="tool-status-queued" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-					<circle cx="12" cy="12" r="9" />
-					<path d="M12 7v5l3 2" />
-				</svg>
-			{:else if status === 'running'}
-				<svg class="wl-glyph is-running" data-testid="tool-status-running" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
-					<path d="M12 3a9 9 0 1 0 9 9" />
-				</svg>
-			{:else if status === 'error'}
-				<svg class="wl-glyph is-error" data-testid="tool-status-error" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
-					<path d="M18 6 6 18M6 6l12 12" />
-				</svg>
-			{:else}
-				<svg class="wl-glyph is-ok" data-testid="tool-status-ok" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-					<path d="M20 6 9 17l-5-5" />
-				</svg>
-			{/if}
+			<StateIcon state={mark.state} size={15} data-testid={mark.id} />
 		</span>
 	</button>
 	</div>
@@ -443,31 +425,7 @@
 		transform: rotate(180deg);
 	}
 
-	.wl-glyph.is-ok {
-		color: var(--emerald);
-	}
-
-	.wl-glyph.is-error {
-		color: var(--rose);
-	}
-
-	.wl-glyph.is-muted {
-		color: var(--subtle-foreground);
-	}
-
-	.wl-glyph.is-running {
-		color: var(--primary);
-		animation: wl-spin 0.9s linear infinite;
-	}
-
-	@keyframes wl-spin {
-		to {
-			transform: rotate(360deg);
-		}
-	}
-
 	@media (prefers-reduced-motion: reduce) {
-		.wl-glyph.is-running,
 		.wl-caret {
 			animation: none;
 		}

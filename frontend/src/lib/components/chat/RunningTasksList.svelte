@@ -49,6 +49,8 @@
 	 * rows the user stopped here (so they read "Stopped" and name the worker
 	 * until the list closes).
 	 */
+	import StateIcon from '$lib/components/ui/StateIcon.svelte';
+	import { workState } from '$lib/utils/work-state';
 	import { getContext, onDestroy, tick, untrack, type Snippet } from 'svelte';
 	import { readable } from 'svelte/store';
 	import { TRANSCRIPT_ACTIONS, type TranscriptActions } from './TranscriptHydrationBoundary.svelte';
@@ -951,7 +953,7 @@
 				{#each row.members as member (member.key)}
 					{@const memberStopping = stopping.has(member.key) && member.status === 'running'}
 					<li class="member size-{size}" data-status={member.status}>
-						<span class="member-dot" aria-hidden="true"></span>
+						<StateIcon state={workState(member.status)} size={14} />
 						<span class="row-name" title={member.agent ? `${member.title} · ${member.agent}` : member.title}>
 							<span class="name-text">{member.title}</span>
 							{#if member.agent}<span class="member-agent">{member.agent}</span>{/if}
@@ -1396,7 +1398,7 @@
 			<button type="button" class="inline-toggle" onclick={toggleInline} aria-expanded={inlineOpen}
 				data-testid="tasks-toggle" title={inlineOpen ? 'Collapse task list' : 'Show running tasks'}>
 				{#if hasRunning}
-					<span class="spinner" aria-hidden="true"></span>
+					<StateIcon state="active" size={14} />
 				{:else}
 					<span class="watch-mark" aria-hidden="true"><Eye size={12} strokeWidth={2} /></span>
 				{/if}
@@ -1556,11 +1558,6 @@
 
 	/* Members of a swarm */
 	.members { border-left: 1px solid var(--border); }
-	.member-dot { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--muted-foreground); justify-self: center; }
-	.member[data-status='running'] .member-dot { border-color: var(--primary); border-top-color: transparent; animation: rt-spin 0.9s linear infinite; }
-	.member[data-status='completed'] .member-dot { border-color: var(--success); background: var(--success); }
-	.member[data-status='failed'] .member-dot { border-color: var(--destructive); background: var(--destructive); }
-	.member[data-status='cancelled'] .member-dot, .member[data-status='interrupted'] .member-dot { border-color: var(--muted-foreground); background: var(--muted-foreground); opacity: 0.6; }
 	.member[data-status='failed'] .meta-time { color: var(--destructive); }
 	.member:not([data-status='running']) .meta-time { font-weight: 500; color: var(--muted-foreground); }
 	/* The model a subagent runs on (#1827). Inline on the name line, so the
@@ -1642,15 +1639,6 @@
 	.inline-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 	.inline :global(.inline-chev) { flex: none; opacity: 0.7; transform: rotate(-90deg); transition: transform 0.15s ease; }
 	.inline :global(.inline-chev.open) { transform: none; }
-	.spinner {
-		flex: none;
-		width: 10px;
-		height: 10px;
-		border-radius: 50%;
-		border: 1.5px solid color-mix(in srgb, var(--primary) 30%, transparent);
-		border-top-color: var(--primary);
-		animation: rt-spin 0.8s linear infinite;
-	}
 	.inline-tools { display: flex; align-items: center; gap: 2px; margin-left: auto; flex: none; }
 	.text-btn {
 		border: 0;
@@ -2312,7 +2300,7 @@
 	@media (prefers-reduced-motion: reduce) {
 		.rt-scrim, .rt-sheet, .rt-layer.mobile .rt-sheet { animation: none; }
 		.size-roomy .row-inner, .inline-toggle, .icon-btn, .row :global(.swarm-chev), .inline :global(.inline-chev) { transition: none; }
-		.spinner, .icon-btn :global(.spin), .member[data-status='running'] .member-dot { animation-duration: 2.4s; }
+		.icon-btn :global(.spin) { animation-duration: 2.4s; }
 		.lane i { animation: none; }
 		.place-move, .pref-btn :global(.pref-chev) { transition: none; }
 	}
