@@ -364,23 +364,33 @@ describe('git store — initial owner failure recovery', () => {
 });
 
 describe('git store — owner stops answering a hydrated chat', () => {
-	it('shows the retryable error on a failed poll, keeps backoff, and clears on the next good poll', async () => {
+	it.each([
+		['the owner does not answer', { status: 503, detail: 'The owning worker did not answer this Git read.' }, 'The owning worker did not answer this Git read.'],
+		['this worker cannot be reached', new TypeError('Failed to fetch'), 'Could not reach this worker.'],
+	])('shows the retryable error on a failed poll, keeps backoff, and clears on the next good poll: %s', async (_why, failure, message) => {
 		git.setRemoteSession('remote-session', true);
 		await git.loadRepository('p1', false, 'remote-session');
 		expect(git.current).toMatchObject({ hydrated: true, error: null });
 
-		mocks.getGitStatus.mockRejectedValueOnce({ status: 503, detail: 'The owning worker did not answer this Git read.' });
+		mocks.getGitStatus.mockRejectedValueOnce(failure);
 		await git.refreshStatus();
 
 		// The header swaps its write actions for "Git unavailable · Retry".
-		expect(git.current.error).toBe('The owning worker did not answer this Git read.');
+		expect(git.current.error).toBe(message);
 		// A missing answer is not a verdict: the checkout stays a repository.
 		expect(git.current.hydrated).toBe(true);
 		expect(git.current.status?.is_git_repo).toBe(true);
 		expect(git.current.status?.current_branch).toBe('feat/x');
 		expect(git.current.branches).toHaveLength(1);
 
+		// A Retry that fails the same way says the same.
+		mocks.getGitStatus.mockRejectedValueOnce(failure);
+		await git.retryLoad();
+		expect(git.current.error).toBe(message);
+
 		// The next cycle inside the backoff window does not ask again.
+		mocks.getGitStatus.mockRejectedValueOnce(failure);
+		await git.refreshStatus();
 		const calls = mocks.getGitStatus.mock.calls.length;
 		await git.refreshStatus();
 		expect(mocks.getGitStatus).toHaveBeenCalledTimes(calls);

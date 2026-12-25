@@ -44,7 +44,7 @@
 
 import { untrack } from 'svelte';
 import * as gitApi from '$lib/api/git';
-import { isApiError } from '$lib/api/client';
+import { getErrorMessage, isApiError, isUnreachable } from '$lib/api/client';
 import { github } from './github.svelte';
 import { createSubscribers } from './store-utils';
 
@@ -265,10 +265,11 @@ let _operationInProgress = false;
 // Reset when the store loads a new repository/worktree context.
 let _worktreeGone = false;
 
-// Exponential backoff for server errors (5xx). When the backend is down or
-// overloaded, hammering it every 2-5s with poll requests saturates the
-// browser's connection pool (6 per host) and blocks user-initiated actions.
-// Tracks consecutive 5xx errors and delays retries exponentially.
+// Exponential backoff for server errors (5xx) and requests without an answer.
+// When the backend is down or overloaded, hammering it every 2-5s with poll
+// requests saturates the browser's connection pool (6 per host) and blocks
+// user-initiated actions.
+// Tracks consecutive errors and delays retries exponentially.
 const _BACKOFF_BASE_MS = 2_000;
 const _BACKOFF_MAX_MS = 60_000;
 let _serverErrorCount = 0;
@@ -294,7 +295,7 @@ function _isBackingOff(): boolean {
 }
 
 function _isServerError(e: unknown): boolean {
-	return isApiError(e) && e.status !== undefined && e.status >= 500;
+	return isUnreachable(e) || (isApiError(e) && e.status !== undefined && e.status >= 500);
 }
 
 /** How soon to look again while the chat's checkout is absent or still being
@@ -907,8 +908,7 @@ async function _loadCore(
 		}
 		const errObj = e as { detail?: string; message?: string; status?: number };
 		console.error('Failed to load git repository:', errObj.detail || errObj.message || e, errObj.status ?? '');
-		const error = e as { detail?: string; message?: string };
-		const message = error.detail || error.message || 'Failed to load repository';
+		const message = getErrorMessage(e, '') || 'Failed to load repository';
 		_noteStatusFailure(key, message);
 		// Keep whatever is on screen (stale) rather than blanking on a transient
 		// failure — the next poll cycle revalidates.
@@ -1415,7 +1415,7 @@ export const git = {
 				// the error swaps them for "Git unavailable · Retry". The last status
 				// stays, so a silent owner never reads as "not a Git repository".
 				_recordServerError();
-				const message = (e as { detail?: string }).detail || 'Failed to refresh status';
+				const message = getErrorMessage(e) || 'Failed to refresh status';
 				_noteStatusFailure(key, message);
 				_update((s) => ({ ...s, error: message }));
 				return;
@@ -1989,7 +1989,7 @@ export const git = {
 	},
 
 	/**
-	 * Whether the store is in exponential backoff due to server errors (5xx).
+	 * Whether the store is in exponential backoff due to server errors (5xx) or no answer.
 	 * When true, polling methods silently skip to avoid flooding a down server.
 	 */
 	get serverBackoff() {
