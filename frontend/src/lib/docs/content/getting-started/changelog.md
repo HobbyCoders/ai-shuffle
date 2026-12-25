@@ -19,7 +19,7 @@ Newest release first. Each release lists what changes for you, grouped by area. 
 
 ### Search
 
-- An agent's search through past chats answers in a few seconds on a large history instead of often timing out. If it does run out of time, it returns the best matches found so far and says they are partial.
+- An agent's search through past chats puts the right chat first more often, and no longer fails when a large history takes too long to search: it returns the best matches found so far and says they are partial.
 
 ## 1.3.10 (2026-11-26)
 
