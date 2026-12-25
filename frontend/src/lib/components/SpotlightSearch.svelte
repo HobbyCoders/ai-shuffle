@@ -1,9 +1,10 @@
 <script lang="ts">
 	import '$lib/components/ui/surfaces.css';
+	import { growFromField, shrinkToField } from '$lib/components/layout/search-motion';
  import '$lib/components/ui/phone-sheet.css';
  import { onDestroy, tick, untrack } from 'svelte';
  import {
-  Search, ArrowUpRight, SlidersHorizontal, BarChart3, BookOpen, Bot, Cable, CalendarClock, CircleX, Files, Folder,
+  Search, SlidersHorizontal, BarChart3, BookOpen, Bot, Cable, CalendarClock, CircleX, Files, Folder,
   GitPullRequest, Import, Megaphone, Notebook, Puzzle, Settings, SquarePen, SquareTerminal, Tag, Webhook
  } from 'lucide-svelte';
  import type { Session } from '$lib/api/client';
@@ -74,6 +75,13 @@
  });
  onDestroy(() => { if (visible) entry?.dismissed(); entry?.release(); });
 
+ // The desktop dialog grows out of the sidebar's field and shrinks back into it.
+ let overlay = $state<HTMLElement>();
+ let picked = false;
+ $effect.pre(() => {
+  if (!visible) untrack(() => { if (overlay) shrinkToField(overlay, picked); });
+ });
+
  const chatItem = (session: Session): SearchItem => ({ id: session.id, label: chatTitle(session), session });
  const phoneStart = $derived.by<SearchGroup[]>(() => {
   if (!phone || !visible || trimmed) return [];
@@ -101,11 +109,11 @@
  const iconOf = (group: SearchGroup, item: SearchItem) =>
   (group.id === 'actions' ? ACTION_ICONS[item.id] : item.view && VIEW_ICONS[item.view]) ?? SlidersHorizontal;
  const actions = $derived<SearchItem[]>([
-  { id: 'new', label: phone ? 'New chat' : 'New conversation', action: onNewChat },
+  { id: 'new', label: 'New chat', action: onNewChat },
   { id: 'settings', label: 'Open settings', action: onOpenSettings },
   ...(onMessageAllActive ? [{ id: 'message-all', label: 'Message all active chats', action: onMessageAllActive }] : []),
-  ...(onImportSession ? [{ id: 'import', label: phone ? 'Import chat' : 'Import session', action: onImportSession }] : []),
-  ...(onManageTags ? [{ id: 'tags', label: phone ? 'Manage chat tags' : 'Manage session tags', action: onManageTags }] : [])
+  ...(onImportSession ? [{ id: 'import', label: 'Import chat', action: onImportSession }] : []),
+  ...(onManageTags ? [{ id: 'tags', label: 'Manage chat tags', action: onManageTags }] : [])
  ]);
  // The worker's terminal probe is the only gate for the Terminal page.
  const pages = $derived(terminalAccess(terminals.capability).kind === 'ready' ? [...searchPages, terminalPage] : searchPages);
@@ -131,6 +139,7 @@
   if (!visible) return;
   // Untracked: the probe's answer must not reset the query.
   untrack(() => void terminals.ensureCapability());
+  picked = false;
   sources = createSearchSources(currentProjectId);
   if (onOpenSetting) {
    void import('$lib/settings/search').then(module => {
@@ -203,6 +212,7 @@
  function select(item: SearchItem) {
   // Off the history first, so what the pick opens is stacked on the page below.
   entry?.dismissed();
+  picked = true;
   onPicked?.();
   if (item.session) onSelectSession(item.session);
   else if (item.action) item.action();
@@ -279,32 +289,32 @@
   </div>
  </div>
 {:else if visible}
- <div class="ui-overlay ui-surface spotlight-overlay" role="dialog" aria-modal="true" aria-label="Search everything" tabindex="-1" use:focusTrap={{ initial: 'input' }}>
+ <div class="ui-overlay ui-surface spotlight-overlay" role="dialog" aria-modal="true" aria-label="Search everything" tabindex="-1" bind:this={overlay} use:growFromField use:focusTrap={{ initial: 'input' }}>
   <button class="ui-scrim" onclick={onClose} tabindex="-1" aria-label="Close search"></button>
   <div class="ui-dialog">
-   <div class="spotlight-search flex items-center gap-3 px-4 py-3 border-b border-border">
+   <div class="spotlight-search flex items-center gap-3 px-5 py-4">
     <Search size={20} class="text-muted-foreground shrink-0" />
-    <input bind:this={input} bind:value={query} aria-label="Search everything" placeholder="Search everything" class="min-w-0 flex-1 bg-transparent text-foreground placeholder-muted-foreground focus:outline-hidden text-base" />
+    <input bind:this={input} bind:value={query} aria-label="Search everything" placeholder="Search everything" class="min-w-0 flex-1 bg-transparent text-foreground placeholder-muted-foreground focus:outline-hidden" />
     <kbd class="text-xs text-muted-foreground">esc</kbd>
    </div>
    <div bind:this={list} class="spotlight-results max-h-[65vh] overflow-y-auto" aria-busy={searching}>
-    {#if !trimmed}<p class="px-4 py-3 text-sm text-muted-foreground">Find settings, session messages, agents, MCP servers, plugins, notes and docs.</p>{/if}
+    {#if !trimmed}<p class="px-5 pb-3 text-sm text-muted-foreground">Find settings, chats, agents, MCP servers, plugins, notes and docs.</p>{/if}
     {#each groups as group, groupIndex (group.id)}
      <section aria-label={group.label}>
-      <h3 class="px-4 py-2 text-xs font-medium text-muted-foreground border-t border-border">{group.label} <span class="opacity-60">{group.total ?? group.items.length}{group.hasMore ? '+' : ''}</span></h3>
+      <h3 class="px-5 pt-3 pb-1 text-xs font-medium text-muted-foreground">{group.label} <span class="opacity-60">{group.total ?? group.items.length}{group.hasMore ? '+' : ''}</span></h3>
       {#each group.items as item, index (item.id)}
        {@const globalIndex = indexOf(groupIndex, index)}
-       <button type="button" data-index={globalIndex} class="spotlight-item w-full px-4 py-2.5 flex items-start gap-3 text-left transition-colors {selectedIndex === globalIndex ? 'selected' : ''}" onmouseenter={() => selectedIndex = globalIndex} onclick={() => select(item)}>
-        {#if group.id === 'settings'}<SlidersHorizontal size={16} class="mt-1 text-muted-foreground shrink-0" />{:else}<Search size={16} class="mt-1 text-muted-foreground shrink-0" />{/if}
+       {@const Icon = item.session ? null : iconOf(group, item)}
+       <button type="button" data-index={globalIndex} class="spotlight-item px-3 py-2.5 flex items-start gap-3 text-left transition-colors {selectedIndex === globalIndex ? 'selected' : ''}" onmouseenter={() => selectedIndex = globalIndex} onclick={() => select(item)}>
+        <span class="mt-0.5 w-4 shrink-0 text-muted-foreground">{#if Icon}<Icon size={16} />{/if}</span>
         <span class="flex-1 min-w-0">
          <span class="block text-sm text-foreground truncate">{item.label}</span>
          {#if item.description}<span class="block text-xs text-muted-foreground line-clamp-2 mt-0.5">{item.description}</span>{/if}
         </span>
-        <ArrowUpRight size={14} class="mt-1 text-muted-foreground shrink-0" />
        </button>
       {/each}
       {#if group.hasMore}
-       <button type="button" class="spotlight-item w-full px-4 py-2.5 text-left text-sm text-muted-foreground" disabled={loadingMore} onclick={() => moreChats(group)}>{loadingMore ? 'Loading chats…' : 'More chat results'}</button>
+       <button type="button" class="spotlight-item px-3 py-2.5 text-left text-sm text-muted-foreground" disabled={loadingMore} onclick={() => moreChats(group)}>{loadingMore ? 'Loading chats…' : 'More chat results'}</button>
       {/if}
      </section>
     {/each}
@@ -313,13 +323,14 @@
     {#if trimmed && !searching && !items.length && !failures.length}<p class="px-4 py-8 text-center text-muted-foreground">No results found.</p>{/if}
     {#if failures.length}<p role="status" class="px-4 py-3 text-sm text-muted-foreground">Could not search: {failures.join(', ')}. Try again.</p>{/if}
    </div>
-   <div class="px-4 py-2 border-t border-border text-xs text-muted-foreground">↑ ↓ navigate · Enter open · Esc close</div>
+   <div class="px-5 pt-2 pb-3 text-xs text-muted-foreground">↑ ↓ to move, Enter to open</div>
   </div>
  </div>
 {/if}
 
 <style>
- .spotlight-search:focus-within { outline: 2px solid var(--ring); outline-offset: -2px; }
+ .spotlight-search input { font-size: 1.1875rem; letter-spacing: -0.01em; }
+ .spotlight-item { width: calc(100% - 16px); margin: 0 8px; border-radius: var(--radius); }
  .spotlight-search input, .spotlight-search input:focus, .spotlight-search input:focus-visible { border: 0; outline: none; box-shadow: none; }
  .spotlight-overlay { align-items: start; padding-top: 10dvh; }
  /* The phone sheet is bottom-anchored, so a sheet that grew with its results

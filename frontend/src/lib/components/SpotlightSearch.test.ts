@@ -148,13 +148,13 @@ describe('universal search', () => {
   let resolve!: (result: unknown) => void;
   mocks.sessions.mockReturnValueOnce(new Promise(r => { resolve = r; }));
   render(SpotlightSearch, { props: props() }); await search('new');
-  const action = screen.getByText('New conversation').closest('button')!;
+  const action = screen.getByText('New chat').closest('button')!;
   const status = screen.getByRole('status');
   expect(status.textContent).toBe('Searching…');
   expect(action.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   resolve({ items: [{ id: 'chat', title: 'A new chat' }] }); await vi.advanceTimersByTimeAsync(1); await tick();
   const chat = screen.getByText('A new chat');
-  expect(screen.getByText('New conversation').closest('button')).toBe(action);
+  expect(screen.getByText('New chat').closest('button')).toBe(action);
   expect(action.compareDocumentPosition(chat) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(action.getAttribute('data-index')).toBe('0');
  });
