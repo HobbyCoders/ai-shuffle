@@ -375,7 +375,11 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             {"action":"click_element", "element_id":control("Edit"), "route":"mouse"},
             {"action":"key", "text":"Home"}, {"action":"key", "text":"shift+End"},
             {"action":"type", "text":"typed"}], view=False)
-        wait(lambda: ":typed:Y" in win32gui.GetWindowText(win.id))
+        try:
+            wait(lambda: ":typed:Y" in win32gui.GetWindowText(win.id))
+        except AssertionError as exc:
+            raise AssertionError((kind, "typing", win32gui.GetWindowText(win.id),
+                                  win32gui.GetWindowText(front.id))) from exc
         restored()
         if kind in ("win32", "forms"):
             # The inactive thread can report no keyboard focus. Never guess

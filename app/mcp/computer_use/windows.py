@@ -806,9 +806,18 @@ def foreground(hwnd):
     """Borrow the foreground thread for activation only. Never nudge Alt."""
     if not hwnd:
         return False
-    if hwnd != foreground_window():
+    front = foreground_window()
+    if front == hwnd:
+        return True
+    user32 = _api()[2]
+    # After SendInput the caller may already have foreground rights. Avoid
+    # attaching to a queue still processing keyboard input: attachment resets
+    # key state. Only use the checked handoff when Windows refused the request.
+    if not user32.SetForegroundWindow(hwnd) and foreground_window() == front:
         _set_foreground(hwnd)
-    return _wait(lambda: foreground_window() == hwnd, time.sleep, .2)
+    # Cross-thread activation is asynchronous. The normal 50 ms poll used
+    # for layout changes can consume most of a short input handoff.
+    return _wait(lambda: foreground_window() == hwnd, lambda _: time.sleep(.005), .2)
 
 
 def window_at(point) -> Optional[int]:

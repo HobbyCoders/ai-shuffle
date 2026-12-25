@@ -7,6 +7,29 @@ from app.mcp.computer_use import background as bg, safety, uia
 from app.mcp.computer_use.errors import ActionError
 
 
+@pytest.mark.parametrize("case", ["allowed", "refused", "user_switched"])
+def test_checked_foreground_transfer(monkeypatch, case):
+    from app.mcp.computer_use import windows
+    front = [202]
+    attached = []
+    def request(hwnd):
+        if case == "allowed":
+            front[0] = hwnd
+            return True
+        if case == "user_switched":
+            front[0] = 303
+        return False
+    def transfer(hwnd):
+        attached.append(hwnd)
+        front[0] = hwnd
+    monkeypatch.setattr(windows, "_api", lambda: (None, None, SimpleNamespace(SetForegroundWindow=request)))
+    monkeypatch.setattr(windows, "foreground_window", lambda: front[0])
+    monkeypatch.setattr(windows, "_set_foreground", transfer)
+    assert windows.foreground(101) == (case != "user_switched")
+    assert attached == ([101] if case == "refused" else [])
+    assert front[0] == (303 if case == "user_switched" else 101)
+
+
 def test_routes():
     button = uia.Element((1,), 'Button', 'OK', actions=('invoke',))
     assert bg.pattern('Chrome_WidgetWin_1', button) == 'invoke'
