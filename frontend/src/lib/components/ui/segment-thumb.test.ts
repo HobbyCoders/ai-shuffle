@@ -34,6 +34,15 @@ describe('segmentThumb', () => {
 		expect(x(row)).toBe('52px');
 	});
 
+	it('follows a choice made in code, which fires no event, by its class', async () => {
+		const row = mount('<label class="on"><input type="radio" name="r" checked></label><label><input type="radio" name="r"></label>');
+		row.querySelectorAll('input')[1].checked = true;
+		row.children[0].classList.remove('on');
+		row.children[1].classList.add('on');
+		await Promise.resolve();
+		expect(x(row)).toBe('52px');
+	});
+
 	it('draws no thumb when nothing is chosen', async () => {
 		const row = mount('<button aria-pressed="true">A</button>');
 		expect(row.hasAttribute('data-seg-thumb')).toBe(true);
