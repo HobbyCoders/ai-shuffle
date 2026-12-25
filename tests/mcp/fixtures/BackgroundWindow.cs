@@ -44,7 +44,9 @@ class BackgroundWindow {
             base.WndProc(ref msg);
         }
     }
-    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint relation);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    delegate bool Visit(IntPtr window, IntPtr arg);
+    [DllImport("user32.dll")] static extern bool EnumThreadWindows(uint thread,Visit visit,IntPtr arg);
     [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr dialog, int id);
     [DllImport("user32.dll")] static extern IntPtr GetActiveWindow();
     sealed class MessageWatch : F.NativeWindow {
@@ -153,11 +155,17 @@ class BackgroundWindow {
             MessageWatch box=null, button=null;
             tick.Tick += delegate {
                 if (outcome==":question" && (box==null || box.Handle==IntPtr.Zero)) {
-                    IntPtr popup=GetWindow(form.Handle,6); // GW_ENABLEDPOPUP
-                    if (popup!=IntPtr.Zero && popup!=form.Handle && GetDlgItem(popup,1)!=IntPtr.Zero) {
+                    EnumThreadWindows(GetCurrentThreadId(),delegate(IntPtr popup, IntPtr arg) {
+                        var title=new System.Text.StringBuilder(64);
+                        GetWindowText(popup,title,64);
+                        if (title.ToString()!="Question") return true;
+                        var ok=GetDlgItem(popup,1);
+                        Mark("dialog-found:"+popup+":ok:"+ok);
+                        if (ok==IntPtr.Zero) return true;
                         box=new MessageWatch("dialog",popup);
-                        button=new MessageWatch("button",GetDlgItem(popup,1));
-                    }
+                        button=new MessageWatch("button",ok);
+                        return false;
+                    }, IntPtr.Zero);
                 }
                 Flush(); GC.KeepAlive(watch); GC.KeepAlive(button);
             };

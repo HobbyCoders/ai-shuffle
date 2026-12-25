@@ -497,6 +497,7 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             tree = await run("ui_tree", window_id=win.id)
             assert tree["window_id"] == dialog
             ok = next(line.split()[0] for line in tree["elements"] if ' Button "OK"' in line)
+            wait(lambda: "dialog:watch:" + str(dialog) + ":" in logfile.read_text(encoding="utf-8-sig"))
             clicked = await run("click_element", element_id=ok, view=False)
             with capsys.disabled():
                 print("BACKGROUND evidence", kind, "MessageBox", dialog, clicked, "front", windows.foreground_window())
