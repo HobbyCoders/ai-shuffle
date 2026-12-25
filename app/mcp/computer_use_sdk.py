@@ -247,8 +247,8 @@ def system_guidance() -> str:
     linux = not windows_ok and _linux()
     target = ("- `list_windows`, then `focus_window` by window_id to pin. `open_application` only if absent. "
               "Never hunt through Start or the taskbar. Background by default; foreground if hooks fail.\n"
-              "- Prefer `ui_tree(window_id)` then `click_element` or `set_value` by element_id. "
-              "Use coordinates if unsupported. Batch real mouse steps together. "
+              "- `ui_tree(window_id)` then `click_element` by element_id. Prefer `set_value` to replace text; "
+              "`type` inserts. Batch real mouse steps. "
               "USER_BUSY: step not sent; do other work or tell the user. Not confirmed: observe, don't repeat.\n"
               ) if windows_ok else ""
     if linux:
@@ -1151,9 +1151,10 @@ def create_computer_use_server(
         if element:
             out["element_id"] = p.get("element_id")
         confirmed = None
+        hit = []  # reuse the resolved edit for a following real keyboard step
         if win and not loan.active and not bg.unsafe_patterns(cls) and (
                 not p.get("text") or action == "type") and action != "window_control":
-            result = _quiet_pattern(action, p, win, cls, point, element, validate)
+            result = _quiet_pattern(action, p, win, cls, point, element, validate, hit)
             if result:
                 route = "uia"
                 if action in ("left_click", "click_element"):
@@ -1205,7 +1206,19 @@ def create_computer_use_server(
             _user_mouse_wait()
             wake_scroll = (win and action == "scroll" and bg.chromium(cls)
                            and window_capture.possibly_stale(win))
+            delivery = None
+            if hit and following in ("key", "type"):
+                _check_saved("ui_tree", {"window_id": target})
+                child = None
+                if not bg.chromium(cls) and not cls.startswith("HwndWrapper"):
+                    candidate = bg.child_at(target, point)
+                    if candidate and candidate != target and bg.message_allowed(cls, windows.class_name(candidate), "type"):
+                        child = candidate
+                delivery = bg.EditDelivery(target, hit[0].runtime_id, child, _uia_backend())
             loan.begin()
+            if delivery:
+                loan.edit = delivery
+                loan.deadline = loan.started + .43
             loan.target = target, pid
             loan.owner = win.owner if win else None
             loan.surface = win
@@ -1236,6 +1249,11 @@ def create_computer_use_server(
                     if front != target and not (win and win.menu and win.owner == front and windows.owner_pid(front) == pid):
                         raise bg.changed()
 
+            if keyboard_action and loan.edit:
+                if (target != loan.edit.hwnd or
+                        not loan.edit.observe(loan, validate)):
+                    raise ActionError("TARGET_CHANGED", "The clicked field did not gain focus. "
+                                      "No key sent. Observe again or use set_value to replace the field.")
             inputs.before_send = real_target
             try:
                 _ready(action)
@@ -1257,6 +1275,17 @@ def create_computer_use_server(
                         native_edit[target, pid] = child
             elif action == "key" and "tab" in str(p.get("text", "")).lower():
                 native_edit.pop((target, pid), None)
+                loan.edit = None
+            elif action == "type" and loan.edit:
+                # A late read is not grounds to repeat a delivered packet.
+                try:
+                    delivered = loan.edit.observe(loan, validate, text=str(p.get("text") or ""))
+                except ActionError:
+                    delivered = False
+                loan.read_back = delivered
+                out["confirmed"] = delivered
+                if not delivered:
+                    out["note"] = "Input sent; insertion not confirmed. Observe before continuing."
             if action == "mouse_move":
                 _check_pointer(point, action)
             if action == "window_control" or action.endswith(("_down", "_up")) or action == "mouse_move":
@@ -1304,7 +1333,7 @@ def create_computer_use_server(
         delta = 1 if direction in ("left", "up") else 3
         return (delta, 2, count) if direction in ("left", "right") else (2, delta, count)
 
-    def _quiet_pattern(action, p, win, cls, point, el, validate):
+    def _quiet_pattern(action, p, win, cls, point, el, validate, hit):
         if action not in ("click_element", "set_value", "left_click", "scroll"):
             return None
         value = None
@@ -1325,6 +1354,8 @@ def create_computer_use_server(
                         int(value[0] == 2) if value else None)
             if not el:
                 return None
+        if action in ("click_element", "left_click") and el.control_type == "Edit":
+            hit.append(el)
         if action == "set_value":
             if p.get("value") is None or isinstance(p.get("value"), (dict, list)):
                 raise ActionError("INVALID_ARGUMENT", "value must be text")
@@ -2968,8 +2999,8 @@ def create_computer_use_server(
                         prior = actions[i-1].get("action")
                         if prior == "right_click":
                             inputs.sleep(.05)
-                        elif prior in (*_CLICKS, "click_element"):
-                            inputs.sleep(.032)  # establish in-app focus before shortcuts
+                        elif loan.edit and prior in (*_CLICKS, "click_element"):
+                            inputs.check()  # the focused edit gates the first key
                         else:
                             inputs.sleep(.011)
                         loan.check_deadline()

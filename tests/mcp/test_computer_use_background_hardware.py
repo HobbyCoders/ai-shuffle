@@ -390,7 +390,7 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
         assert [step["route"] for step in updated["steps"]] == ["borrowed", "uia"]
         wait(lambda: ":changed:Y" in win32gui.GetWindowText(win.id))
         restored()
-        await run("computer_batch", actions=[
+        typed = await run("computer_batch", actions=[
             {"action":"click_element", "element_id":control("Edit"), "route":"mouse"},
             {"action":"key", "text":"Home"}, {"action":"key", "text":"shift+End"},
             {"action":"type", "text":"typed"}], view=False)
@@ -400,6 +400,7 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             raise AssertionError((kind, "typing", win32gui.GetWindowText(win.id),
                                   win32gui.GetWindowText(front.id))) from exc
         restored()
+        assert typed["steps"][-1]["route"] == "borrowed" and typed["steps"][-1]["confirmed"], typed
         if kind in ("win32", "forms"):
             # The inactive thread can report no keyboard focus. Never guess
             # which edit to send a WM_CHAR to; require covered typing to work.

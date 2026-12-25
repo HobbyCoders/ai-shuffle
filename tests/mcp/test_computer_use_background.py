@@ -178,6 +178,39 @@ async def test_real_focus_boundaries(monkeypatch, desktop, case):
         assert d.keyboard.press.called == (case == "failed_restore")
 
 
+@pytest.mark.parametrize("state", ["late", "lost", "unchanged"])
+async def test_clicked_edit_waits_for_focus_and_consumption(desktop, monkeypatch, state):
+    import json
+    from app.mcp.computer_use import windows
+    d = desktop
+    tree = await call(d, "ui_tree", window_id=101)
+    eid = tree["elements"][0].split()[0]
+    sent, seen = [], []
+    def focused(expected):
+        assert windows.foreground_window() == 101
+        seen.append(len(sent))
+        if len(seen) < 3 or state == "lost":
+            return None
+        return expected, "inserted" if state == "late" and seen.count(1) > 1 else ""
+    def send(text):
+        assert len(seen) >= 3 and windows.foreground_window() == 101
+        sent.append(text)
+        return len(text)*2
+    d.uia.focused_value = focused
+    monkeypatch.setattr(windows, "unicode_available", lambda: True)
+    monkeypatch.setattr(windows, "send_text", send)
+    result = await d.tools["computer_batch"]({"actions":[
+        {"action":"click_element", "element_id":eid, "route":"mouse"},
+        {"action":"type", "text":"inserted"}], "view":False})
+    last = json.loads(result["content"][-1]["text"])
+    assert windows.foreground_window() == 202 and d.mouse.position == (20,20)
+    if state == "lost":
+        assert not sent and last["code"] == "TARGET_CHANGED" and last["completed_actions"] == [0]
+    else:
+        assert sent == ["inserted"] and not result.get("isError"), result
+        assert last["confirmed"] is (state == "late")
+
+
 async def test_delivered_click_before_takeover_keeps_completion(desktop, monkeypatch):
     import json
     d = desktop

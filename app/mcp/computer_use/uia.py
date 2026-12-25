@@ -267,9 +267,12 @@ class Backend:
         """Run ``fn(provider)`` on the worker; poll ``check`` (the stop
         switch) while waiting. Past the budget the worker is abandoned and
         ``on_timeout()`` (or a default UNSUPPORTED_CAPABILITY) is raised."""
+        deadline = time.monotonic() + budget if budget is not None else None
         worker = self._current()
         if not worker.ready.is_set():
             end = time.monotonic() + self.init_budget
+            if deadline is not None:
+                end = min(end, deadline)
             while not worker.ready.wait(_POLL_S):
                 check()
                 if time.monotonic() >= end:
@@ -281,7 +284,7 @@ class Backend:
             raise self._init_failure(worker.init_error)
         fut: Future = Future()
         worker.tasks.put((fn, fut))
-        end = time.monotonic() + (self.budget if budget is None else budget)
+        end = deadline if deadline is not None else time.monotonic() + self.budget
         while True:
             try:
                 return fut.result(timeout=_POLL_S)
@@ -577,17 +580,17 @@ class ComProvider:
         name = "password field" if current.password else clip(current.name)
         return current.runtime_id, f"{current.control_type} {name}".strip()
 
-    def focused_value(self):
-        """Best-effort readable field evidence for paste verification; never passwords."""
+    def focused_value(self, expected=None):
+        """Only read the intended field. A password's focus is observable, its text isn't."""
         el = self.auto.GetFocusedElement()
         if not el:
             return None
         get = el.GetCurrentPropertyValue
-        if get(_P_PASSWORD) or not get(_P_HAS_VALUE):
-            return None
-        # Do not use _element: its display-oriented clipping would reject a
-        # successful long paste merely because the inserted text was truncated.
         runtime = tuple(int(v) for v in (get(_P_RUNTIME_ID) or ()))
+        if expected is not None and expected != runtime:
+            return None
+        if get(_P_PASSWORD) or not get(_P_HAS_VALUE):
+            return (runtime, None) if expected is not None else None
         return runtime, str(get(_P_VALUE) or "")
 
     def window_at(self, x, y):

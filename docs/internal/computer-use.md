@@ -278,9 +278,12 @@ whole field.
 A step that needs the real mouse or keyboard (`borrowed`) waits up to three
 seconds for one second without physical input. `USER_BUSY` means that step
 sent nothing. Do other work or tell the user. Physical input during a borrow
-interrupts it and releases held inputs. Otherwise the host waits at least 16 ms
-for delivery and tries to restore the pointer and foreground before checking
-for a response. A `wait` ends the borrow. A full-screen app, presentation
+interrupts it and releases held inputs. After a real click on a known edit,
+Windows must report focus on that field before the batch sends keys. When
+inserting text, the host checks the native selection or focused UIA value for
+delivery, reserving time to return input within 500 ms. A missing read-back
+means `confirmed: false`, not permission to resend. Other actions get a short
+delivery interval. The host returns the pointer and foreground before settling. A `wait` ends the borrow. A full-screen app, presentation
 or full-screen game reported by Windows prevents borrowing. Keep menu picks
 and gestures together in one batch. Physical Esc and Stop work in every mode.
 

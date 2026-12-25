@@ -168,6 +168,64 @@ def focused_child(hwnd):
         return info.focus
 
 
+class EditDelivery:
+    """For a real click followed by keys: only inspect the exact clicked edit."""
+    def __init__(self, hwnd, runtime, child, backend):
+        self.hwnd, self.runtime = hwnd, runtime
+        self.child, self.backend = child, backend
+        self.before = None
+
+    def _sample(self, budget, validate):
+        validate()
+        if windows.foreground_window() != self.hwnd:
+            raise changed()
+        if self.child:
+            if focused_child(self.hwnd) != self.child:
+                return None
+            if windows.owner_pid(self.child) != windows.owner_pid(self.hwnd):
+                raise changed()
+            # EM_GETSEL: packed selection endpoints. No text or pointers cross
+            # the process boundary. Bound even a stalled edit's response.
+            c, w, u = windows._api()[:3]
+            sel = c.c_size_t()
+            ok = u.SendMessageTimeoutW(w.HWND(self.child), 0xB0, 0, 0, 2, 10, c.byref(sel))
+            return (self.child, sel.value if ok and sel.value < 0xffffffff else None)
+
+        def focused(provider):
+            validate()
+            if windows.foreground_window() != self.hwnd:
+                raise changed()
+            return provider.focused_value(self.runtime)
+        return self.backend.call(focused, validate, budget=budget)
+
+    def observe(self, loan, validate, *, text=None):
+        # Reserve the last 70 ms of 500 for thread scheduling and restoration.
+        while (remaining := loan.deadline - time.perf_counter()) > 0:
+            try:
+                sample = self._sample(remaining, validate)
+            except ActionError as exc:
+                if exc.code == "UNSUPPORTED_CAPABILITY":
+                    break
+                raise
+            if sample is not None:
+                _, value = sample
+                if text is None:
+                    self.before = value
+                    return True
+                if value is None or self.before is None:
+                    return False
+                if self.child:
+                    # Wait for the caret to reach the end of the inserted text,
+                    # not merely the first character of a queued packet.
+                    end = (self.before & 65535) + len(text.encode("utf-16-le")) // 2
+                    if value != self.before and value == packed(end, end):
+                        return True
+                elif value != self.before and text in value:
+                    return True
+            loan.inputs.sleep(min(.008, remaining))
+        return False
+
+
 def packed(x, y):
     return (x & 65535) | ((y & 65535) << 16)
 
@@ -265,6 +323,8 @@ class Borrow:
         self.pid = windows.owner_pid(self.front)
         self.target = self.owner = self.surface = self.deadline = None
         self.sequence = False
+        self.edit = None
+        self.read_back = False
         self.started = time.perf_counter()
         self.active = True
         inputs.borrow_stamp = stamp
@@ -290,12 +350,13 @@ class Borrow:
         # Launch polling isn't a borrow. Remember the old foreground, but
         # physical input after dispatch must no longer interrupt this call.
         self.inputs.borrow_stamp = None
+        self.edit = None  # never retain a prior field value between calls
         self.active = False
         self.status("working")
 
     def check_deadline(self):
         if self.deadline and time.perf_counter() >= self.deadline:
-            raise ActionError("TARGET_CHANGED", "Menu hold expired. Observe again.")
+            raise ActionError("TARGET_CHANGED", "Input handoff expired. Observe again.")
 
     def continues(self, action, following):
         if (action in ("click_element", "left_click", "double_click", "right_click")
@@ -322,7 +383,11 @@ class Borrow:
                 # A click followed by typing/menu navigation can still be
                 # draining a key chord when activation changes. Give that
                 # sequence two dispatch slices before returning focus.
-                inputs.sleep(.032 if self.sequence else .016)
+                if not self.read_back:
+                    delay = .032 if self.sequence else .016
+                    if self.deadline:
+                        delay = min(delay, max(0., self.deadline - time.perf_counter()))
+                    inputs.sleep(delay)
                 if inputs.mouse.position != self.pointer:
                     inputs.move(self.pointer)
             finally:
