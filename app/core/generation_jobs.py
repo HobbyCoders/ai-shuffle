@@ -232,6 +232,8 @@ async def cut_off(candidate, prompt: str, context) -> Optional[dict]:
             # Asked for again now, by this turn: if that is run again too, the job is still its own (turn_runs_again).
             await run_sync(store.update, row["id"], created_at=time.time())
             answer = await fetch(context, row["id"])
+            if answer["status"] == "refused":
+                continue  # deleted since it was read: it is no answer to this request, and must not refuse it
             answer["message"] = " ".join(filter(None, (
                 "Nothing new was submitted: this chat already made this exact request, but that call was cut off before it "
                 "could answer. This is its job.", answer.get("message"),

@@ -20,7 +20,7 @@ from app.db import database
 from app.db import generation_jobs as store
 from app.db import turns, wakeups
 from app.services.generation_sources import Sources
-from tests.shared_fixtures import clean_task_registry  # noqa: F401
+from tests.shared_fixtures import clean_task_registry, end_generation_jobs  # noqa: F401
 
 SID = "chat"
 MODEL = "meshy/v7.5/image-to-3d"
@@ -81,12 +81,7 @@ async def fal(mock_db, tmp_path, monkeypatch):
     monkeypatch.setattr(store, "on_undelivered", None)
     jobs._listen()
     yield fake
-    for task in list(jobs._tasks):
-        task.cancel()
-    await asyncio.gather(*jobs._tasks, return_exceptions=True)
-    jobs._showing.clear()
-    for state in (jobs._buying, jobs._following, jobs._waiting, jobs._look_now, jobs._submitting):
-        state.clear()
+    await end_generation_jobs()
 
 
 async def start(fal, *, wait=0.0, context=OWNER, raw=True, **job):
@@ -494,6 +489,20 @@ async def test_a_result_without_a_known_file_is_not_called_a_failure(fal):
     assert all(fact in said for fact in ("req-1", LINK, "mystery, seed", "fal.ai finished it", "Do not submit it again"))
     assert "failed" not in said and jobs.output_of(row)["status"] == "submitted"
     assert (await jobs.fetch(OWNER, job_id))["status"] == "completed", "a later version of the app may read it"
+
+
+async def test_an_interrupted_job_deleted_while_it_is_looked_up_does_not_refuse_the_request(fal, monkeypatch):
+    row = await jobs._new_row("imageTo3D", PICK, "a robot", OWNER, raw=True)
+    await jobs._submit(row, lambda: fal.submit("imageTo3D", {}, 1))
+    untold = store.untold
+
+    def then_deleted(*args):
+        rows = untold(*args)
+        store.delete(row["id"])
+        return rows
+
+    monkeypatch.setattr(store, "untold", then_deleted)
+    assert await jobs.cut_off(PICK, "a robot", OWNER) is None
 
 
 async def test_a_database_outage_does_not_end_the_collector(fal, monkeypatch):

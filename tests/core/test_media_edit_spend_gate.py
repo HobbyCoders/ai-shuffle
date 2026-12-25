@@ -26,6 +26,7 @@ from app.mcp import ai_tools_sdk as sdk
 from app.services import fal_pricing
 from app.services.fal_schema import ModelSchema, ParamField, schema_service
 from app.services.generation_sources import EDIT_TOOLS
+from tests.shared_fixtures import end_generation_jobs, own_generation_tasks, seed_session
 
 SID = "media-edit-gate"
 ALL_TOOLS = {key: True for row in sdk.TOOL_CONFIG_MAP.values() for key in row.get("config_keys", [row.get("config_key")])}
@@ -123,8 +124,10 @@ class Rig:
 
 
 @pytest.fixture
-def rig(monkeypatch, tmp_path):
+async def rig(monkeypatch, tmp_path):
+    monkeypatch.setattr("app.core.wakeup_service._arm", lambda row, delay: None)  # a job's wake starts no turn here
     yield Rig(monkeypatch, tmp_path)
+    await end_generation_jobs()
     from app.core.generation_resolver import turn_context
 
     clear_turn_context(SID, expected=turn_context(SID))
@@ -279,8 +282,7 @@ async def test_a_failed_edit_keeps_its_reservation_like_a_failed_generation(rig,
 
 
 async def test_a_cancelled_edit_is_counted_once_and_blocks_nothing(rig):
-    from app.core import generation_jobs
-
+    seed_session(SID)  # a job whose chat is gone is dropped
     rig.held = asyncio.Event()
     call = asyncio.create_task(rig.call("editImage"))
     while not rig.sent:
@@ -290,8 +292,13 @@ async def test_a_cancelled_edit_is_counted_once_and_blocks_nothing(rig):
         await call
     assert spent() == Decimal("0.04")
     rig.held.set()  # the submission itself was not cancelled
-    await asyncio.gather(*generation_jobs._tasks)
-    assert (await rig.call("editImage"))["status"] == "completed" and len(rig.sent) == 2
+    while own := own_generation_tasks():  # until the job has ended and the chat was told
+        await asyncio.gather(*own)
+    again = await rig.call("editImage")
+    assert again["status"] == "completed" and "Nothing new was submitted" in again["message"]
+    assert len(rig.sent) == 1 and spent() == Decimal("0.04"), "the same edit is the one already paid for"
+    other = await rig.call("editImage", {"prompt": "add a scarf"})
+    assert other["status"] == "completed" and len(rig.sent) == 2 and spent() == Decimal("0.08")
 
 
 @pytest.mark.parametrize("tool,configured,runs", [
