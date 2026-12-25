@@ -28,33 +28,6 @@
 		return { update(next: string[]) { names = next; fit(); }, destroy() { observer?.disconnect(); } };
 	}
 
-	// Measure on row changes and dock/panel switches, before the next event.
-	// A late press or unrelated resize must never start the guard.
-	const targets = new Map<string, { node: HTMLElement; left: number; top: number; until: number }>();
-	export function protectStop(node: HTMLButtonElement, { key }: { key: string; paired?: boolean; collapsed?: boolean }) {
-		function measure() {
-			if (!node.isConnected) return;
-			const { left, top } = node.getBoundingClientRect();
-			const last = targets.get(key);
-			const moved = last && (last.top !== top || (last.node !== node && last.left !== left));
-			targets.set(key, { node, left, top, until: moved ? performance.now() + 600 : last?.until ?? 0 });
-		}
-		function guard(e: MouseEvent | KeyboardEvent) {
-			if ('key' in e && e.key !== 'Enter' && e.key !== ' ') return;
-			if (performance.now() < (targets.get(key)?.until ?? 0) || ('repeat' in e && e.repeat)) {
-				e.preventDefault();
-				e.stopImmediatePropagation();
-			}
-		}
-		queueMicrotask(measure);
-		node.addEventListener('click', guard, true);
-		node.addEventListener('keydown', guard, true);
-		return { update() { queueMicrotask(measure); }, destroy() {
-			node.removeEventListener('click', guard, true);
-			node.removeEventListener('keydown', guard, true);
-			requestAnimationFrame(() => { if (targets.get(key)?.node === node) targets.delete(key); });
-		} };
-	}
 </script>
 
 <script lang="ts">
@@ -180,7 +153,10 @@
 	{@const notice = host ? localEnded : chatEnded}
 	{@const name = notice?.name ?? (host ? computerUse.hostName : peerName)}
 	{@const hide = !host && collapsed}
-	{@const dismiss = () => { if (host) localEnded = null; else chatEnded = null; }}
+	{@const dismiss = () => {
+		if (!computerUse.panelOpen && host === localFirst) (host ? computerUse : localComputer).guardStop();
+		if (host) localEnded = null; else chatEnded = null;
+	}}
 	{@const label = host ? 'Computer use on this host' : 'Computer use controls'}
 	{@const target = store.status?.chat_title || store.status?.app || (host ? 'Another chat' : store.displayLabel)}
 	<aside class="cu-bar control" class:host class:collapsed={hide} class:stopped={!!notice}
@@ -193,9 +169,9 @@
 			</div>
 			<button class="cu-icon" aria-label="Dismiss computer use status" onclick={dismiss}><X size={15} /></button>
 		{:else}
-			<button class="cu-stop" use:protectStop={{ key: host ? 'host' : 'chat', paired: !!(chat || chatEnded) && !!(showHost || localEnded), collapsed }}
+			<button class="cu-stop" aria-disabled={store.stopGuarded} onkeydown={store.stopKey}
 				aria-label={store.workerName || (host && chatEnded) ? `Stop on ${name}` : 'Stop computer use'}
-				onclick={() => store.halt()} disabled={store.stopping || store.pending === 'stop'}>
+				onclick={() => !store.stopGuarded && store.halt()} disabled={store.stopping || store.pending === 'stop'}>
 				<Square size={10} fill="currentColor" aria-hidden="true" />Stop
 			</button>
 			{#if !host}
@@ -227,7 +203,7 @@
 {/snippet}
 
 {#snippet hostBanner()}
-	{#if showHost || localEnded}{@render block(true)}{/if}
+	{#if showHost || localEnded}<div class="computer-stack">{@render block(true)}</div>{/if}
 	{#if hasChat && localComputer.controlError}
 		{@render error(localComputer.controlError, () => localComputer.controlError = '')}
 	{/if}
@@ -297,12 +273,14 @@
 	.cu-stop:hover { background: #6d28d9; }
 	.cu-open { gap: 6px; padding: 6px 8px; background: var(--secondary); color: var(--secondary-foreground); }
 	.cu-open:hover { background: var(--accent); }
-	.computer-stack { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; gap: 8px; }
+	.computer-stack { container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; gap: 8px; }
 	.control {
 		display: grid;
 		width: 100%;
 		grid-template-columns: 88px minmax(0, 1fr) auto 28px;
-		grid-template-rows: auto 36px 58px;
+		/* Keep the next Stop fixed while the mode wraps above it. */
+		--copy: calc(3lh + 4px);
+		grid-template-rows: auto 36px var(--copy);
 		gap: 3px;
 		padding: 6px 10px;
 	}
@@ -314,21 +292,24 @@
 	.cu-icon:hover { background: var(--accent); }
 	.cu-copy { grid-area: 3 / 1 / 4 / -1; }
 	.cu-mode { overflow-wrap: anywhere; }
-	.cu-hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-	.cu-stop:disabled { opacity: 0.65; cursor: wait; }
+	.cu-stop:disabled, .cu-stop[aria-disabled="true"] { opacity: 0.65; cursor: wait; }
 	.reason { grid-area: 2 / 1 / -1 / -2; min-width: 0; max-height: 100%; overflow: auto; overflow-wrap: anywhere; }
 	.reason small { display: block; }
-	@media (max-width: 390px) {
+	@container (max-width: 420px) {
 		.cu-open { font-size: 11px; padding-inline: 3px; }
-		.control { grid-template-columns: 76px minmax(0, 1fr) auto 28px; padding-inline: 6px; }
+		.control { --copy: calc(5lh + 4px); grid-template-columns: 76px minmax(0, 1fr) auto 28px; padding-inline: 6px; }
 		.cu-stop { padding-inline: 4px; font-size: 11px; }
 	}
-	@media (max-width: 340px) {
-		.control { grid-template-columns: minmax(0, 1fr) 28px; grid-template-rows: auto 36px 36px 78px; }
+	@container (max-width: 260px) {
+		.control { --copy: calc(6lh + 4px); grid-template-columns: minmax(0, 1fr) auto 28px; }
+		.control:not(.host) { grid-template-rows: auto 36px 36px var(--copy); }
 		.control.collapsed { grid-template-rows: auto 36px 36px; }
-		.control.host { grid-template-rows: auto 36px 78px; }
-		.cu-icon { grid-area: 2 / 2; }
-		.cu-open { grid-area: 3 / 1; }
+		.cu-title { display: none; }
+		.cu-icon { grid-area: 2 / 3; }
+		.cu-open { grid-area: 3 / 1 / 4 / -1; }
 		.control:not(.host) .cu-copy { grid-area: 4 / 1 / 5 / -1; }
+	}
+	@container (max-width: 180px) {
+		.control { --copy: calc(8lh + 4px); }
 	}
 </style>

@@ -2,7 +2,7 @@
 	import { onMount, type Snippet } from 'svelte';
 	import { Hand, Monitor, MousePointer2, PanelTop, Play, Square } from 'lucide-svelte';
 	import { computerUse as desktop, stopNotice } from '$lib/stores/computerUse.svelte';
-	import { workerHeading, protectStop } from './ComputerUseBanner.svelte';
+	import { workerHeading } from './ComputerUseBanner.svelte';
 
 	let { sessionId, panelActions }: { sessionId: string; panelActions?: Snippet } = $props();
 	onMount(() => {
@@ -71,8 +71,8 @@
 					{:else}<Hand size={15} aria-hidden="true" />Take over{/if}
 				</button>
 			{/if}
-			<button class="stop" use:protectStop={{ key: 'chat' }} aria-label={desktop.workerName ? `Stop on ${name}` : 'Stop'}
-				disabled={desktop.pending === 'stop'} onclick={() => desktop.control('stop')}>
+			<button class="stop" aria-disabled={desktop.stopGuarded} onkeydown={desktop.stopKey} aria-label={desktop.workerName ? `Stop on ${name}` : 'Stop'}
+				disabled={desktop.pending === 'stop'} onclick={() => !desktop.stopGuarded && desktop.control('stop')}>
 				<Square size={12} fill="currentColor" aria-hidden="true" />Stop
 			</button>
 		{:else if status}
@@ -154,7 +154,7 @@
 	li { flex-wrap: wrap; }
 	button { justify-content: center; min-height: 38px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; font-size: 13px; font-weight: 500; }
 	button:hover { background: var(--muted); }
-	button:disabled { opacity: .6; cursor: wait; }
+	button:disabled, .stop[aria-disabled="true"] { opacity: .6; cursor: wait; }
 	button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 	button.primary { flex: 1; background: var(--primary); color: var(--primary-foreground); }
 	button.primary[aria-disabled="true"] { cursor: wait; filter: saturate(.5); }

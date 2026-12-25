@@ -186,8 +186,8 @@ for (const s of scenarios) {
 }
 
 // Exercise actual hit targets and routing, including a late local or peer reply.
-async function paired(width, peer, host, { localFirst = false, offline = false } = {}) {
-	const page = await browser.newPage({ viewport: { width, height: 915 }, reducedMotion: 'reduce' });
+async function paired(width, peer, host, { localFirst = false, offline = false, touch = false } = {}) {
+	const page = await browser.newPage({ viewport: { width, height: 915 }, reducedMotion: 'reduce', hasTouch: touch });
 	page.setDefaultTimeout(3500);
 	page.setDefaultNavigationTimeout(30000);
 	const commands = [];
@@ -219,6 +219,40 @@ async function paired(width, peer, host, { localFirst = false, offline = false }
 	const hostStop = page.getByLabel('Computer use on this host').getByRole('button');
 	return { page, refresh, commands, chat, local, peerStop, hostStop, release };
 }
+
+// Moving the dock for another panel is not a handoff. A later status
+// refresh must not start a fresh 600 ms lockout on either Stop.
+const dropped = [];
+for (const rapid of [false, true]) {
+	for (const touch of [true, false]) {
+		const { page, chat, local, refresh, peerStop, hostStop, commands } = await paired(412, 'Desk', 'Laptop', { touch });
+		await peerStop.waitFor();
+		local.active = true;
+		await refresh();
+		await hostStop.waitFor();
+		const target = touch ? peerStop : hostStop;
+		const before = await target.boundingBox();
+		await page.route('**/api/v1/terminal/**', r => r.fulfill({ status: 404, json: {} }));
+		await page.evaluate(() => window.__dock.openPanel('terminal'));
+		await page.getByRole('button', { name: 'Close side panel' }).waitFor();
+		const box = await target.boundingBox();
+		assert.ok(box.y > before.y);
+		for (let i = 0; i < (rapid ? 4 : 1); i++) {
+			await page.waitForTimeout(rapid ? 100 : 960);
+			chat.mode = i % 2 ? 'paused' : 'waiting';
+			await refresh();
+		}
+		await page.waitForTimeout(rapid ? 30 : 450);
+		if (touch) await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+		else { await target.focus(); await page.keyboard.press('Enter'); }
+		await page.waitForTimeout(150);
+		if (!commands.length) dropped.push({ rapid, touch });
+		else assert.deepEqual(commands, [[touch ? 'example' : 'local', 'stop']]);
+		await page.close();
+	}
+}
+assert.deepEqual(dropped, [], 'polls never delay Stop');
+console.log('ok  first Stop by touch and Enter after delayed and rapid polls');
 
 // Render each real header. Body services are unnecessary for hit-testing.
 for (const width of [412, 206, 860]) {
@@ -295,6 +329,7 @@ for (const panel of [false, true]) {
 		sent.length = 0;
 		await page.getByRole('button', { name: 'Close side panel' }).click();
 		await page.getByText('Show desktop').waitFor();
+		assert.equal(await peerStop.getAttribute('aria-disabled'), 'true');
 		await peerStop.press('Enter');
 		await page.waitForTimeout(150);
 		assert.deepEqual(sent, [], 'the newly moved banner Stop was guarded');
@@ -305,6 +340,51 @@ assert.deepEqual(missed, [], 'first Stop after a three-second-old shift');
 console.log('ok  first click and Enter after sidebar, side panel and window changes');
 
 const prefix = 'Shared desktop display name '.repeat(5);
+// The viewport stays desktop-sized even when the sidebar and a tool leave
+// one very narrow chat column. Measure the actual dock, including its gutters.
+for (const width of [162, 160, 206, 300, 480, 640]) {
+	const viewport = width === 162 ? 860 : width + 640;
+	const { page, chat, local, refresh, peerStop, hostStop } = await paired(viewport, prefix + 'A', prefix + 'B');
+	await peerStop.waitFor();
+	await page.routeWebSocket('**/api/**', () => {});
+	await page.evaluate(w => {
+		window.__dock.setSidebar(true);
+		window.__dock.openPanel('browser', false, w === 162 ? 420 : 320);
+	}, width);
+	await page.getByRole('button', { name: 'Close side panel' }).waitFor();
+	await page.waitForFunction(w => document.querySelector('.notification-dock')?.clientWidth === w, width);
+	await page.evaluate(() => document.fonts.ready);
+	const boxes = [];
+	for (const two of [false, true]) {
+		local.active = two;
+		for (const mode of ['working', 'waiting', 'borrowing', 'foreground', 'paused', 'call', 'approved']) {
+			for (const state of [chat, local]) Object.assign(state, { mode, voice_control: mode === 'call', approved_task: mode === 'approved' });
+			await refresh();
+			if (two) await hostStop.waitFor();
+			const tag = `${width}px ${mode} two=${two}`;
+			const stops = await page.locator('.cu-stop').evaluateAll(buttons => buttons.map(button => {
+				const card = button.closest('aside');
+				const b = card.getBoundingClientRect(), s = button.getBoundingClientRect();
+				const escapes = [...card.querySelectorAll('*')].filter(el => [...el.getClientRects()].some(r =>
+					r.left < b.left || r.top < b.top || r.right > b.right || r.bottom > b.bottom ||
+					(el !== button && !button.contains(el) && r.right > s.left && r.left < s.right && r.bottom > s.top && r.top < s.bottom)
+				));
+				if (escapes.length) throw new Error('Escaped block or covered Stop: ' + escapes.map(el => el.className));
+				for (const el of card.querySelectorAll('.cu-mode, .cu-hint, .worker-heading, button')) {
+					if (!el.clientWidth || !el.clientHeight || el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth) throw new Error('Clipped: ' + el.className);
+				}
+				if (!button.contains(document.elementFromPoint(s.x + s.width / 2, s.y + s.height / 2))) throw new Error('Stop covered');
+				return s.toJSON();
+			}));
+			assert.equal(stops.length, two ? 2 : 1, tag);
+			stops.forEach((box, i) => assert.deepEqual(box, boxes[i] ??= box, tag));
+			if (shots && mode === 'working') await page.screenshot({ path: join(shots, `dock-${width}-${stops.length}.png`) });
+		}
+	}
+	await page.close();
+	console.log(`ok  stable Stop and unclipped labels in ${width}px dock`);
+}
+
 for (const width of [206, 412, 860, 1440]) {
 	for (const [peer, host] of [['Dev worker', 'Office'], [prefix + 'A', prefix + 'B'], ['X'.repeat(120)+'1', 'X'.repeat(120)+'2']]) {
 		const { page, refresh, local, peerStop, hostStop } = await paired(width, peer, host);
@@ -366,6 +446,8 @@ for (const panel of [false, true]) {
 		if (panel) {
 			await page.getByText('Show desktop').click();
 			await page.locator('.controls .stop').waitFor();
+			assert.equal(await peerStop.getAttribute('aria-disabled'), 'true');
+			assert.equal(await hostStop.getAttribute('aria-disabled'), 'true');
 			await peerStop.press('Enter');
 			await page.waitForTimeout(650);
 			assert.deepEqual(commands, [], 'the newly moved panel Stop was guarded');
@@ -406,6 +488,7 @@ for (const panel of [false, true]) {
 			await hostStop.evaluate(el => el.blur());
 			await page.getByText('Stopped on Desk').waitFor({ state: 'detached' });
 			commands.length = 0;
+			assert.equal(await hostStop.getAttribute('aria-disabled'), 'true');
 			await hostStop.press('Enter');
 			await page.waitForTimeout(650);
 			assert.deepEqual(commands, [], 'the moved Stop is guarded');

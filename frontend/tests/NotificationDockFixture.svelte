@@ -30,6 +30,7 @@
 
 	let sidebarOpen = $state(!phone && params.get('sidebar') !== '0');
 	let panelOpen = $state(params.get('panel') === '1');
+	let panelWidth = $state(420);
 	let offline = $state(true);
 	let span = $state(0);
 
@@ -64,7 +65,8 @@
 		},
 		setSidebar(open: boolean) { sidebarOpen = open; },
 		setPanel(open: boolean) { panelOpen = open; },
-		openPanel(view: SidePanelView, expanded = false) {
+		openPanel(view: SidePanelView, expanded = false, width = 420) {
+			panelWidth = width;
 			sidePanel.open(key, view);
 			sidePanel.setExpanded(key, expanded);
 		},
@@ -98,7 +100,7 @@
 				</div>
 				{#if panelOpen}<aside class="side-panel">Live browser</aside>{/if}
 				{#if panel.active}
-					<SessionSidePanel active={panel.active} expanded={panel.expanded} width={420} mobile={small.current}
+					<SessionSidePanel active={panel.active} expanded={panel.expanded} width={panelWidth} mobile={small.current}
 						onClose={() => sidePanel.close(key)} onResize={() => {}} onExpand={() => sidePanel.setExpanded(key, !panel.expanded)}>
 						{#snippet children(panelActions)}
 							{#if panel.active === 'computer'}

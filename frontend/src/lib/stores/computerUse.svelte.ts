@@ -151,6 +151,7 @@ class ComputerUseStore {
 		this.hostName = hostName;
 		if (id === this.sessionId) return;
 		this.sessionId = id;
+		this.stopGuarded = false;
 		// A stalled peer must not hold up the next chat. Its old revision
 		// owns neither the status nor the timer after the switch.
 		this.#inFlight = null;
@@ -166,7 +167,26 @@ class ComputerUseStore {
 		this.#changed();
 	}
 
+	stopGuarded = $state(false);
+	#stopTimer?: ReturnType<typeof setTimeout>;
+
+	// Only switching surfaces or removing the row above Stop can arm this.
+	guardStop() {
+		if (!this.#polling || !this.showControls) return;
+		clearTimeout(this.#stopTimer);
+		this.stopGuarded = true;
+		this.#stopTimer = setTimeout(() => this.stopGuarded = false, 600);
+	}
+
+	stopKey = (e: KeyboardEvent) => {
+		if ((e.key === 'Enter' || e.key === ' ') && (e.repeat || this.stopGuarded)) e.preventDefault();
+	};
+
 	showPanel(open: boolean) {
+		if (open !== this.panelOpen) {
+			this.guardStop();
+			localComputer.guardStop();
+		}
 		this.panelOpen = open;
 		if (!open && this.status) this.status = { ...this.status, image: null, frame_id: null };
 		this.#changed();
@@ -338,6 +358,8 @@ class ComputerUseStore {
 		this.#subscribers = Math.max(0, this.#subscribers - 1);
 		if (this.#subscribers > 0) return;
 		this.#polling = false;
+		clearTimeout(this.#stopTimer);
+		this.stopGuarded = false;
 		if (!this.hostOnly) ComputerUseStore.#hostActive = false;
 		this.#clearTimer();
 		this.#removeVisibilityListener();
