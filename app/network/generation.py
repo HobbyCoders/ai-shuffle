@@ -11,6 +11,7 @@ import time
 from dataclasses import asdict
 from uuid import UUID, uuid4
 
+from app.core import generation_budget
 from app.core.generation_resolver import DAILY_CAP_MESSAGE, Candidate, RunContext, price_total, same_price
 from app.db.async_database import run_sync
 from app.network import control, engine, runners
@@ -51,6 +52,8 @@ async def request(worker, operation, **body):
         raise ValueError("The account-holding worker is unavailable. No other worker was used.")
     require_version(peer)
     try:
+        if operation == "execute":
+            generation_budget.ensure_wanted()
         timeout = {"execute": 300, "catalog": CATALOG_TIMEOUT}.get(operation, 60)
         response = await control.call(worker, ACTION, {"version": WIRE_VERSION, "operation": operation, **body}, timeout=timeout)
     except control.RunnerUnreachable:  # maybe-applied: "did not confirm"; never retried
@@ -196,15 +199,22 @@ async def reserve(amount):
     if ctx is not None and ctx.founder_device_id != ctx.device_id:
         response = await request(ctx.founder_device_id, "reserve", amount=str(amount))
         return response.get("reserved") is True
-    from app.core import generation_budget
     return await run_sync(generation_budget.reserve, amount)
+
+
+async def release(amount, since):
+    """Give back a reservation of :func:`reserve`; an older founder refuses, and keeps it."""
+    ctx = await run_sync(engine.load_context)
+    if ctx is not None and ctx.founder_device_id != ctx.device_id:
+        await request(ctx.founder_device_id, "release", amount=str(amount), since=since)
+        return
+    await run_sync(generation_budget.release, amount, since)
 
 
 async def cap_refusal(estimate=None):
     """Why ``reserve`` refused, from the worker whose limit it checked."""
     ctx = await run_sync(engine.load_context)
     if ctx is None or ctx.founder_device_id == ctx.device_id:
-        from app.core import generation_budget
         return await run_sync(generation_budget.refusal, estimate)
     peer = await run_sync(runners.find, ctx.founder_device_id) or {}
     kept = f" That limit is kept on the worker {peer.get('device_name') or ctx.founder_device_id}; change it there."
@@ -224,7 +234,6 @@ async def record_overrun(amount):
         if response.get("recorded") is not True:
             raise ValueError("The network founder did not confirm reported generation cost accounting.")
         return
-    from app.core import generation_budget
     await run_sync(generation_budget.record_overrun, amount)
 
 
@@ -273,13 +282,16 @@ async def handle(body, from_device):
     if type(body.get("version")) is not int or body["version"] != WIRE_VERSION:
         raise ValueError("Update that worker before using unified generation; generation protocol version 2 is required.")
     operation = body.get("operation")
-    if operation in ("reserve", "record-overrun", "cap-refusal"):
+    if operation in ("reserve", "release", "record-overrun", "cap-refusal"):
         ctx = await run_sync(engine.load_context)
         if ctx and ctx.founder_device_id != ctx.device_id:
             raise ValueError("Generation budget requests must go to the network founder.")
         if operation == "record-overrun":
             await record_overrun(body.get("amount"))
             return {"version": WIRE_VERSION, "recorded": True}
+        if operation == "release":
+            await release(body.get("amount"), float(body.get("since")))
+            return {"version": WIRE_VERSION}
         if operation == "cap-refusal":
             return {"version": WIRE_VERSION, "text": await cap_refusal(body.get("estimate"))}
         return {"version": WIRE_VERSION, "reserved": await reserve(body.get("amount"))}

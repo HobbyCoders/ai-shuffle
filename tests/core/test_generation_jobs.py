@@ -1091,3 +1091,173 @@ def test_only_a_paid_tool_has_no_host_limit(monkeypatch):
     bridge.register_recorded_sdk_servers(SimpleNamespace(), {"ai-tools": {"type": "sdk"}})
     assert seen["imageTo3D"] is None and seen["runFalModel"] is None
     assert "searchModels" not in seen and "getGeneration" not in seen
+
+
+# ---- A call that ends before its paid request leaves (#523's "Send now", Stop) ----
+
+RATE = {"currency": "USD", "unit": "item", "amount": "0.02", "total": "0.02", "status": "estimated"}
+UNPRICED = {"currency": "USD", "unit": "second", "amount": None, "total": None, "status": "unknown",
+            "reason": "conditional", "rate": {"amount": "0.02", "unit": "second"}}
+
+
+class Shop:
+    """The real admission and submission of one $0.02 offer; ``cut`` names the step the call's client leaves in."""
+
+    def __init__(self, fal, monkeypatch, lane, cut):
+        import base64
+
+        import httpx
+
+        from app.core import generation_resolver
+        from app.core.native_generation_settings import NativeImageSettings
+        from app.core.provider import api_images, fluid_credentials, native_images
+        from app.network import control, runners
+        from app.network import generation as peer
+        from app.services import fal_schema, generation_sources
+
+        self.fal, self.left, self.posts, fal.fast = fal, [], [], True
+        monkeypatch.setattr(generation_resolver, "UNPRICED_APPROVABLE_REASONS", {"conditional"})
+        image = {"size": "1k", "quality": None, "format": "jpeg"}
+        if lane.startswith("xai"):
+            self.pick = Candidate("xai", "account", "worker-b" if "worker" in lane else "local", "grok-imagine-image", "image",
+                                  True, options=image, price=RATE)
+        else:
+            self.pick = replace(PICK, price=UNPRICED if "unpriced" in lane else RATE, worker="worker-b" if "worker" in lane else "local")
+
+        def at(step, real):
+            def wrapped(*args, **kwargs):
+                if cut and cut == step:
+                    self.left.append(step)
+                return real(*args, **kwargs)
+            return wrapped
+
+        def post(request):
+            self.posts.append(request)
+            return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(b"jpeg").decode()}]})
+
+        async def worker(device, action, body, timeout):
+            self.posts.append(body)
+            return {"version": peer.WIRE_VERSION, "result": {"success": True, "image_url": "/there"}}
+
+        monkeypatch.setattr(peer, "reserve", at("reserve", peer.reserve))
+        monkeypatch.setattr(store, "create", at("last step" if self.pick.worker == "local" else None, store.create))
+        monkeypatch.setattr(control, "call", worker)
+        lookups = []
+
+        def find(device):  # the last before a request to it; a fal job's first one (``keeps_jobs``) comes before its row
+            lookups.append(device)
+            if cut == "last step" and len(lookups) == (2 if self.pick.source == "fal" else 1):
+                self.left.append(cut)
+            return {"online": True, "capabilities": {"generation": peer.WIRE_VERSION, "generation_jobs": True}}
+
+        monkeypatch.setattr(runners, "find", find)
+        monkeypatch.setattr(database, "resolve_model_provider", at("last step", lambda *a, **kw: {
+            "id": "account", "provider_type": "xai", "enabled": True, "base_url": "https://api.x.ai/v1"}))
+        monkeypatch.setattr(fluid_credentials, "_decrypt_auth_token", lambda row: "key")
+        monkeypatch.setattr(api_images, "http_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(post)))
+        monkeypatch.setattr(native_images, "_save_artifacts", lambda sid, items: [("digest", None)])
+        monkeypatch.setattr(generation_sources, "stored_native_group",
+                            AsyncMock(return_value=NativeImageSettings(model="grok-imagine-image", **image)))
+        monkeypatch.setattr(fal_schema.schema_service, "get_schema",
+                            AsyncMock(return_value=SimpleNamespace(validate_options=lambda options, prompt: options)))
+        shop = self
+
+        class Backend(Sources):
+            async def fal_key(self):
+                return "fal-key"
+
+            async def catalog(self, kind, **kwargs):
+                return [shop.pick]
+
+            async def prepare(self, candidate, options, prompt):
+                await asyncio.sleep(0.01)
+                if cut == "prepare":
+                    shop.left.append(cut)
+                return candidate
+
+        self.backend = Backend(fal, OWNER)
+
+    @property
+    def bought(self):
+        return len(self.posts) + len(self.fal.submitted)
+
+    async def generate(self):
+        from app.core.generation_resolver import Resolver
+        from fluid.tools.mcp.bundled_server import _answering
+
+        with _answering(lambda: bool(self.left)):
+            return await Resolver(self.backend).generate(
+                self.pick.kind, {"prompt": "a robot", "source": self.pick.source, "model": self.pick.model},
+                replace(OWNER, spend_prompt=AsyncMock(return_value=None)))
+
+
+def spent():
+    from app.core import spending_limits
+
+    return spending_limits.status()["spent_today_usd"]
+
+
+@pytest.mark.parametrize("cut", ["prepare", "reserve", "last step", None])
+@pytest.mark.parametrize("lane", ["xai", "fal", "fal unpriced", "xai on another worker", "fal on another worker"])
+async def test_a_call_that_ended_before_its_request_left_buys_nothing(fal, monkeypatch, lane, cut):
+    """$0.02 is below what anybody is asked about, so no question stands between the cut and the purchase."""
+    shop = Shop(fal, monkeypatch, lane, cut)
+    here = 0.0 if "another worker" in lane else 0.02
+    if cut == "reserve" and not here:
+        pytest.skip("the worker with the account reserves")
+    calling = asyncio.create_task(shop.generate())
+    await asyncio.wait([calling], timeout=10)
+    await asyncio.gather(*jobs._tasks)
+    if cut is None:
+        assert calling.result()["success"], calling.result()
+        assert (shop.bought, spent()) == (1, here)
+    else:
+        assert calling.cancelled()
+        assert (shop.bought, spent(), store.for_session(SID)) == (0, 0.0, [])
+
+
+async def test_a_call_cancelled_while_reserving_gets_its_reservation_back(fal, monkeypatch):
+    """The native engine cancels the call; the reservation it waited for is still made."""
+    from app.core import generation_budget
+
+    shop, go, real = Shop(fal, monkeypatch, "xai", None), threading.Event(), generation_budget.reserve
+    reserving, made = threading.Event(), []
+
+    def slow(amount):
+        reserving.set()
+        go.wait(5)
+        made.append(real(amount))
+        return made[0]
+
+    monkeypatch.setattr(generation_budget, "reserve", slow)
+    calling = asyncio.create_task(shop.generate())
+    await until(reserving.is_set)
+    calling.cancel()
+    await asyncio.wait([calling], timeout=5)
+    go.set()
+    await until(lambda: made)
+    await asyncio.gather(*jobs._tasks)
+    assert made == [True] and calling.cancelled() and (shop.bought, spent()) == (0, 0.0)
+
+
+async def test_only_what_was_reserved_that_day_is_given_back(fal, monkeypatch):
+    from app.core import generation_budget
+    from app.network import control
+    from app.network import generation as peer
+
+    assert generation_budget.reserve("0.05")
+    body = {"version": peer.WIRE_VERSION, "operation": "release", "amount": "0.02", "since": time.time()}
+    await peer.handle({**body, "since": time.time() - 2 * 86400}, "worker-b")
+    assert spent() == 0.05
+    await peer.handle(body, "worker-b")
+    assert spent() == 0.03
+    with pytest.raises(ValueError):
+        await peer.handle({**body, "amount": "-1"}, "worker-b")
+    # A founder that is too old to know the request refuses it: the amount stays reserved.
+    shop = Shop(fal, monkeypatch, "xai", "prepare")
+    monkeypatch.setattr(peer.engine, "load_context", lambda: SimpleNamespace(device_id="me", founder_device_id="founder"))
+    monkeypatch.setattr(peer, "reserve", AsyncMock(return_value=True))
+    monkeypatch.setattr(control, "call", AsyncMock(side_effect=control.ControlRefused("unknown")))
+    with pytest.raises(asyncio.CancelledError):
+        await shop.generate()
+    assert shop.bought == 0

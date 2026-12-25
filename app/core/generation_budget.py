@@ -2,14 +2,29 @@
 
 Reservations survive process crashes and unknown provider outcomes. They remain
 charged until the day rolls over; generation errors must not authorize retries
-that could spend the same budget twice. Networked callers reserve on the founder.
+that could spend the same budget twice. Only a request that never left gives its
+reservation back (:func:`release`). Networked callers reserve on the founder.
 """
-from decimal import Decimal
+import asyncio
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 import json
 
 from app.db.base import get_db
+from fluid.tools.mcp.bundled_server import client_gone
 
 PREFIX = "network_generation_spend:"
+
+
+class NotSent(asyncio.CancelledError):
+    """The call ended before its paid request left: nothing was bought."""
+
+
+def ensure_wanted():
+    """The last look before a paid request leaves. Every step before it can take
+    long enough for "Send now" or Stop to end the call that wanted it."""
+    if client_gone():
+        raise NotSent
 
 
 def reserved(cursor, day):
@@ -30,10 +45,24 @@ def record_overrun(amount):
     return _record(amount, enforce_limit=False)
 
 
+def release(amount, since):
+    """Give back what a request that was never sent reserved at ``since`` (epoch)."""
+    from app.core import spending_limits
+
+    amount = _amount(amount)
+    key = PREFIX + spending_limits.day_window(datetime.fromtimestamp(since, timezone.utc))[0]
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT value FROM system_settings WHERE key=%s FOR UPDATE", (key,))
+        row = cursor.fetchone()
+        if row:
+            left = max(Decimal(0), Decimal(json.loads(row["value"])["reserved"]) - amount)
+            cursor.execute("UPDATE system_settings SET value=%s WHERE key=%s", (json.dumps({"reserved": str(left)}), key))
+
+
 def refusal(estimate=None):
     """What to tell the agent when ``reserve`` refused a run. ``estimate`` is
     its price in USD, None when the total is not known in advance."""
-    from datetime import datetime
     from zoneinfo import ZoneInfo
 
     from app.core import spending_limits
@@ -48,16 +77,20 @@ def refusal(estimate=None):
             "Limit per day in Settings > Usage > Spending. Do not call again before then unless they say the limit was changed.")
 
 
-def _record(amount, *, enforce_limit):
-    from app.core import spending_limits
-
-    from decimal import InvalidOperation
+def _amount(amount):
     try:
         amount = Decimal(str(amount))
     except (InvalidOperation, ValueError):
         raise ValueError("Invalid generation reservation.") from None
     if not amount.is_finite() or amount < 0:
         raise ValueError("Invalid generation reservation.")
+    return amount
+
+
+def _record(amount, *, enforce_limit):
+    from app.core import spending_limits
+
+    amount = _amount(amount)
     day = spending_limits.day_window()[0]
     key = PREFIX + day
     with get_db() as conn:

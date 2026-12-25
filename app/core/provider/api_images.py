@@ -4,6 +4,7 @@ import asyncio
 import httpx
 
 from app.core import native_generation_settings as native
+from app.core.generation_budget import ensure_wanted
 from app.core.native_image_verification import ENDPOINTS, verified
 from app.db import database
 from app.db.async_database import run_sync
@@ -42,6 +43,7 @@ async def generate(
         else:
             payload.update(resolution=options.size, aspect_ratio="1:1", response_format="b64_json")
         async with http_client() as client:
+            ensure_wanted()
             response = await client.post(
                 endpoint, headers={"Authorization": "Bearer " + token}, json=payload,
             )

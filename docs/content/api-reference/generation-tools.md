@@ -455,8 +455,10 @@ when the next one is issued.
 ## Spending and worker protocol
 
 A durable reservation applies the existing daily spending limit (Settings >
-Usage) before submission. Reservations remain counted after errors, cancellations or unknown
-outcomes, until the next day; they are conservative estimates, not invoices.
+Usage) before submission. A call that "Send now" or Stop ends before its request
+was sent buys nothing, and its reservation is given back. Otherwise reservations remain
+counted after errors, cancellations or unknown outcomes, until the next day; they are
+conservative estimates, not invoices.
 A run that would pass the limit returns `reason: "daily_cap"`. Its `error` gives
 the estimate, what the day has used, when the limit resets (midnight in the
 owner's time zone) and the setting: **Limit per day** in **Settings > Usage >

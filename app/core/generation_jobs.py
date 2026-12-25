@@ -49,6 +49,7 @@ from typing import Optional
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
+from app.core.generation_budget import NotSent, ensure_wanted
 from app.db import generation_jobs as store
 from app.db.async_database import run_sync
 from fluid.tools.mcp.bundled_server import client_gone, ends_with_client
@@ -248,8 +249,7 @@ async def _new_row(tool: str, candidate, prompt: str, context, *, raw: bool, job
     (cancelled, or its client left) leaves no row and submits nothing."""
     from app.db.wakeups import current_stop_seq
 
-    if client_gone():
-        raise asyncio.CancelledError
+    ensure_wanted()
     job = {
         "id": job_id or str(uuid4()), "instance_id": _instance(), "session_id": context.session_id,
         "api_user_id": context.api_user_id, "chat_mode": context.chat_mode, "requested_by": requested_by, "run_by": run_by,
@@ -260,10 +260,12 @@ async def _new_row(tool: str, candidate, prompt: str, context, *, raw: bool, job
     }
     stored = _spawn(run_sync(store.create, job), f"generation-record-{job['id']}")
     try:
-        return await asyncio.shield(stored)
+        row = await asyncio.shield(stored)
+        ensure_wanted()
+        return row
     except asyncio.CancelledError:
         _spawn(_unrecord(stored, job["id"]), f"generation-unrecord-{job['id']}")
-        raise
+        raise NotSent from None
 
 
 async def _unrecord(stored: asyncio.Task, job_id: str) -> None:
@@ -296,6 +298,9 @@ async def _submit(row: dict, submission, node_to_close=None) -> Optional[dict]:
     try:
         try:
             outcome = await submission()
+        except NotSent:
+            await run_sync(store.delete, job_id)
+            raise
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - the process never started, so nothing left it
