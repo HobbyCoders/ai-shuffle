@@ -44,26 +44,39 @@ class BackgroundWindow {
             base.WndProc(ref msg);
         }
     }
-    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
-    delegate bool Visit(IntPtr window, IntPtr arg);
-    [DllImport("user32.dll")] static extern bool EnumThreadWindows(uint thread,Visit visit,IntPtr arg);
+    // DLGTEMPLATE for a custom modal #32770. Reject Apply so the test can
+    // distinguish one command from a duplicate, with the window still open.
+    delegate IntPtr DialogProc(IntPtr hwnd,uint msg,IntPtr wp,IntPtr lp);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
-    static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
-    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr child);
-    [DllImport("user32.dll")] static extern IntPtr GetActiveWindow();
-    sealed class MessageWatch : F.NativeWindow {
-        string kind;
-        public MessageWatch(string name, IntPtr handle) {
-            kind=name; AssignHandle(handle); Mark(name+":watch:"+handle+":active:"+GetActiveWindow());
-        }
-        protected override void WndProc(ref F.Message msg) {
-            switch(msg.Msg) {
-                case 6: case 0x111: case 0x201: case 0x202: case 0xF5: case 0x82:
-                    Mark(kind+":"+msg.Msg.ToString("X")+":"+msg.WParam+":active:"+GetActiveWindow());
-                    break;
+    static extern IntPtr DialogBoxIndirectParamW(IntPtr module,ushort[] template,IntPtr owner,DialogProc proc,IntPtr data);
+    [DllImport("user32.dll")] static extern bool EndDialog(IntPtr hwnd,IntPtr result);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    static extern bool SetWindowText(IntPtr hwnd,string text);
+    static void ValidationDialog(IntPtr owner) {
+        int count=0;
+        IntPtr apply=IntPtr.Zero, label=IntPtr.Zero;
+        // WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME, no resources.
+        ushort[] template={0x80,0x80c8, 0,0, 0, 40,40,170,80, 0,0,0};
+        DialogBoxIndirectParamW(IntPtr.Zero,template,owner,delegate(IntPtr h,uint msg,IntPtr wp,IntPtr lp) {
+            if (msg==0x110) { // WM_INITDIALOG
+                SetWindowText(h,"Validation");
+                label=CreateWindowEx(0,"Static","",0x50000000,10,10,200,25,h,(IntPtr)55,IntPtr.Zero,IntPtr.Zero);
+                apply=CreateWindowEx(0,"Button","Apply",0x50010001,10,50,80,30,h,(IntPtr)42,IntPtr.Zero,IntPtr.Zero);
+                CreateWindowEx(0,"Button","Cancel",0x50010000,110,50,80,30,h,(IntPtr)2,IntPtr.Zero,IntPtr.Zero);
+                return (IntPtr)1;
             }
-            base.WndProc(ref msg);
-        }
+            if (msg!=0x111) return IntPtr.Zero;
+            if (wp==(IntPtr)42 && lp==apply) {
+                outcome=":validation:"+(++count);
+                SetWindowText(label,"Enter a name first");
+                return (IntPtr)1;
+            }
+            if (wp==(IntPtr)2) {
+                EndDialog(h,IntPtr.Zero);
+                return (IntPtr)1;
+            }
+            return IntPtr.Zero;
+        },IntPtr.Zero);
     }
     sealed class Shortcuts : F.IMessageFilter {
         public F.Form Owner;
@@ -78,6 +91,9 @@ class BackgroundWindow {
             }
             if (msg.WParam.ToInt32()==(int)F.Keys.F6) {
                 palette.Close(); outcome=":closed"; return true;
+            }
+            if (msg.WParam.ToInt32()==(int)F.Keys.F9) {
+                ValidationDialog(Owner.Handle); return true;
             }
             if (msg.WParam.ToInt32()!=(int)F.Keys.F8) return false;
             outcome=":question";
@@ -154,23 +170,13 @@ class BackgroundWindow {
             var watch=new Watch(e);
             form.Activated += (sender,ev)=>Mark("active");
             form.Deactivate += (sender,ev)=>Mark("inactive");
-            MessageWatch box=null, button=null;
-            tick.Tick += delegate {
-                if (outcome==":question" && (box==null || box.Handle==IntPtr.Zero)) {
-                    EnumThreadWindows(GetCurrentThreadId(),delegate(IntPtr popup, IntPtr arg) {
-                        var title=new System.Text.StringBuilder(64);
-                        GetWindowText(popup,title,64);
-                        if (title.ToString()!="Question") return true;
-                        var ok=FindWindowEx(popup,IntPtr.Zero,"Button",null);
-                        if (ok==IntPtr.Zero) return true;
-                        Mark("dialog-found:"+popup+":ok:"+ok+":id:"+GetDlgCtrlID(ok));
-                        box=new MessageWatch("dialog",popup);
-                        button=new MessageWatch("button",ok);
-                        return false;
-                    }, IntPtr.Zero);
-                }
-                Flush(); GC.KeepAlive(watch); GC.KeepAlive(button);
+            tick.Tick += delegate { Flush(); GC.KeepAlive(watch); };
+            var ask=new F.Button { Text="Ask", Left=300, Top=12, Width=90, Height=36 };
+            ask.Click += delegate {
+                var result=F.MessageBox.Show(form,"Choose","Answer",F.MessageBoxButtons.YesNoCancel);
+                outcome=":choice:"+result;
             };
+            form.Controls.Add(ask);
             for (int i=0;i<100;i++) SendMessage(s,0x180,0,"Row "+i);
             tick.Tick += delegate {
                 var t=new System.Text.StringBuilder(64); GetWindowText(e,t,64);

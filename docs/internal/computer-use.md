@@ -271,7 +271,10 @@ bounds within the target. Visible points must agree with the control under
 the pointer. Covered points must match one chain of controls. Otherwise it
 borrows a click. It avoids Tk patterns and legacy menu Invoke. Some classic
 controls can receive a posted scroll, canvas drag or text in a focused edit
-(`message`). Right-clicks borrow so the menu and the pick share focus. If an
+(`message`). A native dialog's standard push button gets its `BN_CLICKED`
+command instead of Invoke. Invoke can repaint an inactive dialog without
+clicking the button. Checkboxes and radio buttons keep their UIA patterns.
+Right-clicks borrow so the menu and the pick share focus. If an
 edit loses focus, batch the click and typing together. Use `set_value` for a
 whole field. WPF can take longer to focus than the handoff allows. The host
 refuses a borrowed WPF click followed by a key or typing before sending the

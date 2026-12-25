@@ -455,6 +455,49 @@ def test_match_hit_path(desktop, visible, overlap):
         assert found.runtime_id == (2,)
 
 
+@pytest.mark.parametrize("case", ["send", "check", "radio", "hidden", "disabled", "missing_id",
+                                  "grant", "process", "owner", "elevated", "stop", "post_failed"])
+def test_native_dialog_dispatch(monkeypatch, desktop, case):
+    sent = []
+    el = uia.Element((3, 55), "Button", "No", actions=("invoke",))
+    handle = SimpleNamespace(GetCurrentPropertyValue=lambda prop: 55 if prop == 30020 else None)
+    backend = SimpleNamespace(call=lambda fn, check: fn(SimpleNamespace(find=lambda h, rid: (el, handle))))
+    window = SimpleNamespace(id=404, pid=5, owner=101)
+    inputs = safety.SafeInput("test", desktop.mouse, desktop.keyboard)
+    style = 0x50000000 | {"check": 3, "radio": 9}.get(case, 1)
+    user = SimpleNamespace(
+        GetWindowLongW=lambda child, i: style, GetAncestor=lambda child, mode: 404,
+        GetDlgCtrlID=lambda child: 0 if case == "missing_id" else 7, GetDlgItem=lambda hwnd, ctrl: 55,
+        IsWindowVisible=lambda child: case != "hidden", IsWindowEnabled=lambda child: case != "disabled",
+        PostMessageW=lambda *args: sent.append(args) or case != "post_failed")
+    monkeypatch.setattr(bg.windows, "_api", lambda: (None, None, user))
+    monkeypatch.setattr(bg.windows, "class_name", lambda h: "Button" if h == 55 else "#32770")
+    monkeypatch.setattr(bg.windows, "window_blocks_input", lambda h: case == "elevated")
+    monkeypatch.setattr(bg.windows, "owned_by", lambda owner, hwnd: case != "owner")
+    owners = {55:5, 101:5, 404:5}
+    monkeypatch.setattr(bg.windows, "owner_pid", owners.get)
+    checks = []
+    def validate():
+        checks.append(1)
+        if len(checks) == 2:
+            if case == "grant":
+                raise bg.changed()
+            if case == "process":
+                owners[55] = 8
+            if case == "stop":
+                safety.abort.request_stop("test")
+    def dispatch():
+        return bg.dialog_button(backend, window, el, inputs, validate)
+    if case in ("check", "radio"):
+        assert not dispatch()
+    elif case == "send":
+        assert dispatch()
+    else:
+        with pytest.raises(safety.abort.Aborted if case == "stop" else ActionError):
+            dispatch()
+    assert sent == ([(404, 0x111, 7, 55)] if case in ("send", "post_failed") else [])
+
+
 @pytest.mark.parametrize("recycled", [False, True])
 def test_stop_drag_always_releases_same_owner(monkeypatch, desktop, recycled):
     from app.mcp.computer_use import windows

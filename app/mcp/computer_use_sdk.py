@@ -1159,10 +1159,11 @@ def create_computer_use_server(
                 not p.get("text") or action == "type") and action != "window_control":
             result = _quiet_pattern(action, p, win, cls, point, element, validate, hit)
             if result:
-                route = "uia"
+                route = "message" if result.route == "button_command" else "uia"
                 if action in ("left_click", "click_element"):
                     pending_focus[(target, pid)] = result.element.runtime_id
-                out["pattern"] = result.route
+                if route == "uia":
+                    out["pattern"] = result.route
                 if result.after and result.after.toggle_state:
                     out["toggle_state"] = result.after.toggle_state
                 value = _scroll(p) if action == "scroll" else str(p.get("value", ""))
@@ -1371,6 +1372,11 @@ def create_computer_use_server(
             except (ValueError, OSError):
                 # It may have closed. Never fall back to the whole desktop.
                 inputs.check()
+        if cls == "#32770" and route == "message" and action in ("left_click", "click_element"):
+            if not windows._api()[2].IsWindow(win.id):
+                out.update(confirmed=True, dialog_closed=True)
+            elif not out.get("confirmed"):
+                out["note"] = "Button command sent; dialog still open. Not confirmed. Observe before continuing."
         if confirmed is False or stale_browser:
             raise ActionError("NOT_CONFIRMED", "Action sent but not confirmed. Do not repeat. "
                               "Take a new screenshot once the window is visible.",
@@ -1426,6 +1432,9 @@ def create_computer_use_server(
                 return None
             if action == "left_click" and pattern not in ("invoke", "toggle"):
                 return None
+            if (cls == "#32770" and el.control_type == "Button" and pattern == "invoke"
+                    and bg.dialog_button(_uia_backend(), win, el, inputs, validate)):
+                return uia.ActResult("button_command", el, None)
 
         def select(current):
             if (current.rect != el.rect or (pattern != "scroll" and pattern not in current.actions)

@@ -493,19 +493,44 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
                 assert opened["view"]["dialog"], opened
                 dialog = opened["view"]["window_id"]
                 restored()
-            changes.clear()
+            async def command(dialog, name, *, close=True):
+                changes.clear()
+                buttons = await run("ui_tree", window_id=win.id)
+                assert buttons["window_id"] == dialog, buttons
+                item = next(line.split()[0] for line in buttons["elements"]
+                            if f' Button "{name}"' in line.replace("&", ""))
+                clicked = await run("click_element", element_id=item, view=False)
+                with capsys.disabled():
+                    print("BACKGROUND evidence", kind, name, clicked, "front", windows.foreground_window())
+                assert clicked["route"] == "message" and clicked["confirmed"], clicked
+                if close:
+                    assert clicked["dialog_closed"] and not win32gui.IsWindow(dialog), clicked
+                else:
+                    assert win32gui.IsWindowVisible(dialog) and not clicked.get("dialog_closed")
+                restored()
+                assert not changes
+
+            await command(dialog, "OK")
+            wait(lambda: ":answered" in win32gui.GetWindowText(win.id))
+            with capsys.disabled():
+                print("BACKGROUND evidence", kind, "Return", "closed" if presses else "refused", "message OK closed")
+
             tree = await run("ui_tree", window_id=win.id)
-            assert tree["window_id"] == dialog
-            ok = next(line.split()[0] for line in tree["elements"] if ' Button "OK"' in line)
-            wait(lambda: "dialog:watch:" + str(dialog) + ":" in logfile.read_text(encoding="utf-8-sig"))
-            clicked = await run("click_element", element_id=ok, view=False)
-            with capsys.disabled():
-                print("BACKGROUND evidence", kind, "MessageBox", dialog, clicked, "front", windows.foreground_window())
-            assert clicked["route"] == "uia", clicked
-            wait(lambda: not win32gui.IsWindow(dialog) and ":answered" in win32gui.GetWindowText(win.id))
-            assert not changes
-            with capsys.disabled():
-                print("BACKGROUND evidence", kind, "Return", "closed" if presses else "refused", "UIA OK closed")
+            ask = next(line.split()[0] for line in tree["elements"] if ' Button "Ask"' in line)
+            choice = await run("click_element", element_id=ask, route="mouse")
+            assert choice["route"] == "borrowed" and choice["view"]["dialog"], choice
+            restored()
+            await command(choice["view"]["window_id"], "No")
+            wait(lambda: ":choice:No" in win32gui.GetWindowText(win.id))
+
+            validation = await run("key", text="F9")
+            assert validation["view"]["dialog"], validation
+            restored()
+            dialog = validation["view"]["window_id"]
+            await command(dialog, "Apply", close=False)
+            wait(lambda: ":validation:1" in win32gui.GetWindowText(win.id))
+            await command(dialog, "Cancel")
+            assert win32gui.GetWindowText(win.id).endswith(":validation:1")
         else:
             await run("key", text="Return", view=False)
             wait(lambda: ":answered" in win32gui.GetWindowText(win.id))

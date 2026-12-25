@@ -35,6 +35,48 @@ def pattern(cls, el, mode="auto"):
     return None if route == "mouse" else route
 
 
+def dialog_button(backend, win, el, inputs, validate):
+    """Choose a direct BN_CLICKED before Invoke. Never send both.
+
+    The Windows proxy uses BM_CLICK, which can activate an inactive dialog
+    and change its frame without notifying the dialog of the click.
+    """
+    def resolve(provider):
+        validate()
+        found = provider.find(win.id, el.runtime_id)
+        if not found or not uia.same_target(el, found[0]) or found[0].rect != el.rect:
+            raise changed()
+        current, handle = found
+        if not current.enabled or current.offscreen:
+            raise changed()
+        # UIA_NativeWindowHandlePropertyId. Never infer the HWND from
+        # a point, ordinal or localized button label.
+        return int(handle.GetCurrentPropertyValue(30020) or 0)
+
+    child = backend.call(resolve, inputs.check)
+    if not child or windows.class_name(child) != "Button":
+        return False
+    u = windows._api()[2]
+    style = u.GetWindowLongW(child, -16)  # GWL_STYLE
+    if not style & 0x40000000 or style & 0xf not in (0, 1):  # WS_CHILD, push or default push
+        return False
+    control = u.GetDlgCtrlID(child)
+    validate()
+    if (not 0 < control < 0xffff or u.GetDlgItem(win.id, control) != child
+            or u.GetAncestor(child, 1) != win.id or u.GetWindowLongW(child, -16) != style
+            or not u.IsWindowVisible(child) or not u.IsWindowEnabled(child) or not u.IsWindowEnabled(win.id)
+            or not u.IsWindowVisible(win.id) or windows.class_name(win.id) != "#32770"
+            or windows.owner_pid(win.id) != win.pid or windows.owner_pid(child) != win.pid
+            or (win.owner and (not windows.owned_by(win.owner, win.id) or windows.owner_pid(win.owner) != win.pid))
+            or windows.window_blocks_input(child) is True or windows.class_name(child) != "Button"):
+        raise changed()
+    # WM_COMMAND: the high word (BN_CLICKED) is zero. SafeInput checks
+    # Stop under the dispatch lock; a rejected post is not retried.
+    if not inputs.call(u.PostMessageW, win.id, 0x111, control, child):
+        raise ActionError("ACTION_FAILED", "Dialog rejected the button command.")
+    return True
+
+
 def hit(backend, hwnd, point, check, axis=None):
     """Only use a point pattern when the actual hit or its ancestry agrees."""
     def lookup(provider):
