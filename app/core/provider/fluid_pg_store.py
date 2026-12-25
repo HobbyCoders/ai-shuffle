@@ -1281,9 +1281,10 @@ def _recall_matches(source: str, where: str, where_params: List[Any], words: _Se
              f"WHERE source = %s AND part >= 0{' AND ' + where if where else ''}{narrow}")
     if not groups:
         # OFFSET 0 keeps the words from being tested a second time in the filter. A
-        # lookup needs no filter, and could not use parallel workers with it.
+        # lookup needs no filter: its groups hold finding words only.
         found = f"SELECT * FROM ({found} OFFSET 0) f WHERE hits & {finding} <> 0"
-    if len(words.patterns) == 1:  # nothing to gain from the pieces next to it
+    if len(words.patterns) == 1 or source == session_recall.EVENT:
+        # Nothing to gain from the pieces next to it; events are joined by chat instead.
         return f"SELECT session_id, row_key, ts, hits, 0, 0 FROM ({found}) p", params
 
     def neighbour(name: str, part: str) -> str:
@@ -1330,14 +1331,17 @@ class _SearchClock:
 
     def fetch(self, sql: str, params: List[Any], **settings: str) -> Optional[List[tuple]]:
         """The rows, or None when time ran out."""
-        left = (self.deadline - time.monotonic()) / 2  # never all of it, so later statements get a turn
+        left = self.deadline - time.monotonic()
         if self.over() or left < 0.05:
             self.partial = True
             return None
         # JIT compiles hundreds of functions for these index-driven statements, for no
         # gain. The memory keeps sorts off disk without lowering an operator's setting.
         # Rows not in memory are read many at a time where the platform can (0 on Windows).
-        settings = {"statement_timeout": f"{int(left * 1000)}ms", "jit": "off", **settings}
+        # Parallel workers share a lookup's rows through /dev/shm, which Docker limits to
+        # 64 MB: a broad search then failed with "No space left on device".
+        settings = {"statement_timeout": f"{int(left * 1000)}ms", "jit": "off",
+                    "max_parallel_workers_per_gather": "0", **settings}
         try:
             with get_db() as conn:
                 # Plain tuples: a broad search reads tens of thousands of small rows.
@@ -1474,8 +1478,10 @@ def _remote_messages(sessions: List[str], words: _SearchWords) -> tuple:
 class _IndexedSearch:
     """One search over the projection, scored into ``found``."""
 
-    def __init__(self, words: _SearchWords, table: str, since: Optional[float], share: float, found: _FoundChats):
+    def __init__(self, words: _SearchWords, table: str, since: Optional[float], share: float, found: _FoundChats,
+                 remote_chats: Iterable[str]):
         self.words, self.table, self.since, self.share, self.found = words, table, since, share, found
+        self.remote_chats = set(remote_chats)
         self.clock = _SearchClock(_SEARCH_FIND_SECONDS)
         self.end = self.clock.deadline + _SEARCH_SECONDS - _SEARCH_FIND_SECONDS
         # Messages not scored yet, best promise first: (what its chat's key could be,
@@ -1525,6 +1531,12 @@ class _IndexedSearch:
         groups = arm.next_lookup(len(self.words.finding), whole, split)
         if not groups:
             return False
+        if arm.source == session_recall.EVENT and sum(map(arm.rows, groups)) > _SEARCH_LOOKUP_ROWS:
+            # Finding the fragments would take longer than joining every remote chat.
+            arm.done.update(groups)
+            for sid in self.remote_chats - self.joined:
+                self.remote.setdefault(sid, 0)
+            return True
         sql, args = _recall_matches(arm.source, arm.where, arm.params, self.words, self.table, groups=groups)
         # Only the trigram index can be meant: a word without statistics is taken for a rare one.
         rows = self.clock.fetch(sql, args, enable_seqscan="off")
@@ -1844,7 +1856,7 @@ def _search_projection(cur, words: _SearchWords, excluded: List[str], scope: Opt
         owners.update((r["id"], r["owner_device_id"]) for r in cur.fetchall()
                       if r["id"] not in excluded and (allowed is None or r["id"] in allowed))
     since, share = session_recall.newest_slice(cur)
-    search = _IndexedSearch(words, search_table(cur, session_recall.TABLE), since, share, found)
+    search = _IndexedSearch(words, search_table(cur, session_recall.TABLE), since, share, found, owners)
     if project:
         roots, buckets = _project_buckets(cur, project)
         found.bucket = lambda sid: buckets.get(sid, _UNKNOWN_PROJECT)
