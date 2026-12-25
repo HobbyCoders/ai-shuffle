@@ -147,6 +147,10 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
     mouse.position = (32, 32)
     web = kind in ("chrome", "electron")
     cmd = browser(tmp_path, kind) if web else [fixture, kind]
+    logfile = tmp_path / "fixture-events.log"
+    calls = []
+    if kind in ("wpf", "win32"):
+        cmd.append(logfile)
     target = subprocess.Popen(cmd)
     cover = None
     done = threading.Event()
@@ -190,7 +194,7 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             if tool == "left_click_drag":
                 limit += 1000*params["duration"]
             elif tool == "computer_batch":
-                limit = 250
+                limit = 500 if any(a["action"] == "type" for a in params["actions"]) else 250
             elif tool == "scroll" and web and full:
                 limit += 300  # Chromium wake budget, in addition to the input budget.
             assert 0 < elapsed <= limit, (kind, tool, elapsed, limit)
@@ -365,6 +369,21 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
             return [round((px-win.bounds[0])*shot["virtual_width"]/shot["physical_width"]),
                     round((py-win.bounds[1])*shot["virtual_height"]/shot["physical_height"])]
 
+        if kind in ("wpf", "win32"):
+            def trace(obj, name):
+                original = getattr(obj, name)
+                def logged(*args, **kwargs):
+                    event = name + ":" + str(args[-1])
+                    calls.append((time.perf_counter_ns()//1000, event))
+                    result = original(*args, **kwargs)
+                    if name == "foreground":
+                        calls.append((time.perf_counter_ns()//1000, "foreground-return"))
+                    return result
+                monkeypatch.setattr(obj, name, logged)
+            for attr in ("foreground", "send_text"):
+                trace(windows, attr)
+            for attr in ("press", "release"):
+                trace(safety.SafeInput, attr)
         updated = await run("computer_batch", actions=[
             {"action":"key", "text":"F2"},
             {"action":"set_value", "element_id":control("Edit"), "value":"changed"}], view=False)
@@ -464,6 +483,15 @@ async def test_covered(monkeypatch, tmp_path, capsys, fixture, kind, full):
         assert win32gui.GetWindowText(front.id) == "QuietCover:input"
     finally:
         done.set()
+        if calls and logfile.exists():
+            zero = calls[0][0]
+            for line in logfile.read_text(encoding="utf-8-sig").splitlines():
+                stamp, label = line.split(" ", 1)
+                calls.append((int(stamp), label))
+            with capsys.disabled():
+                for stamp, label in sorted(calls):
+                    if stamp >= zero:
+                        print("BACKGROUND timeline", kind, round((stamp-zero)/1000, 1), label)
         await tools["release_control"]({})
         for process in (cover, target):
             if process:

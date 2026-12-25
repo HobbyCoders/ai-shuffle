@@ -17,6 +17,33 @@ class BackgroundWindow {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     static extern int GetWindowText(IntPtr h, System.Text.StringBuilder value, int size);
 
+    // Fixture-local events only. Share the performance counter clock with
+    // the runner and flush outside the message handlers.
+    static string output;
+    static System.Text.StringBuilder log=new System.Text.StringBuilder();
+    static void Mark(string name) {
+        if (output!=null) log.AppendLine((System.Diagnostics.Stopwatch.GetTimestamp()*1000000.0 /
+            System.Diagnostics.Stopwatch.Frequency).ToString("F0")+" "+name);
+    }
+    static void Flush() {
+        if (output!=null && log.Length>0) {
+            System.IO.File.AppendAllText(output,log.ToString()); log.Clear();
+        }
+    }
+    sealed class Watch : F.NativeWindow {
+        public Watch(IntPtr handle) { AssignHandle(handle); }
+        protected override void WndProc(ref F.Message msg) {
+            switch(msg.Msg) {
+                case 7: Mark("focus"); break;
+                case 8: Mark("blur"); break;
+                case 0x201: Mark("down"); break;
+                case 0x202: Mark("up"); break;
+                case 0x100: Mark("edit:"+(F.Keys)msg.WParam.ToInt32()); break;
+                case 0x102: Mark("text:"+(char)msg.WParam.ToInt32()); break;
+            }
+            base.WndProc(ref msg);
+        }
+    }
     sealed class Shortcuts : F.IMessageFilter {
         public F.Form Owner;
         private F.Form palette;
@@ -41,6 +68,7 @@ class BackgroundWindow {
         return "QuietTest:" + (check ? "Y" : "N") + ":" + text + ":" + (scroll > 0 ? "Y" : "N") + outcome;
     }
     [STAThread] static void Main(string[] args) {
+        if (args.Length>1) output=args[1];
         if (args[0] == "wpf") {
             var root = new C.StackPanel();
             var check = new C.CheckBox { Content="Check", Height=40 };
@@ -61,28 +89,21 @@ class BackgroundWindow {
             pad.MouseLeftButtonDown += (s,e) => down=e.GetPosition(pad).X;
             pad.MouseLeftButtonUp += (s,e) => { if (down>=0 && e.GetPosition(pad).X-down>25) outcome=":dragged"; };
             var window = new W.Window { Top=100, Left=100, Width=450, Height=360, Content=layout };
-            // Distinguish an undelivered click from a missed shortcut or
-            // typed input when a cold dispatcher misses the timing budget.
-            var elapsed = new System.Diagnostics.Stopwatch();
-            string trace="";
-            Action<string> mark = stage => {
-                if (elapsed.IsRunning && trace.Length<160) trace += " " + stage + elapsed.ElapsedMilliseconds;
-            };
-            window.PreviewMouseDown += (s,e) => {
-                if (!elapsed.IsRunning) elapsed.Start();
-                mark("down");
-            };
-            edit.GotKeyboardFocus += (s,e) => mark("focus");
-            edit.PreviewTextInput += (s,e) => mark("text");
-            window.Deactivated += (s,e) => mark("inactive");
+            window.Activated += (s,e) => Mark("active");
+            window.Deactivated += (s,e) => Mark("inactive");
+            window.PreviewMouseDown += (s,e) => Mark("down");
+            window.PreviewMouseUp += (s,e) => Mark("up");
+            edit.GotKeyboardFocus += (s,e) => Mark("focus");
+            edit.LostKeyboardFocus += (s,e) => Mark("blur");
+            edit.PreviewTextInput += (s,e) => Mark("text:"+e.Text);
             window.PreviewKeyDown += (s,e) => {
-                mark(edit.IsKeyboardFocused ? "edit-key" : "other-key");
+                Mark((edit.IsKeyboardFocused ? "edit:" : "other:")+e.Key);
                 if (e.Key==W.Input.Key.F8) {
                     W.MessageBox.Show(window,"Answer","Question"); outcome=":answered";
                 }
             };
             var timer = new System.Windows.Threading.DispatcherTimer { Interval=TimeSpan.FromMilliseconds(20) };
-            timer.Tick += delegate { window.Title=Report(check.IsChecked==true, edit.Text, scroll.VerticalOffset)+trace; };
+            timer.Tick += delegate { window.Title=Report(check.IsChecked==true, edit.Text, scroll.VerticalOffset); Flush(); };
             timer.Start(); new W.Application().Run(window); return;
         }
         var form = new F.Form { Width=450, Height=360, Location=new Point(100,100),
@@ -105,6 +126,10 @@ class BackgroundWindow {
             IntPtr c=CreateWindowEx(0,"Button","Check",0x50000003,10,10,240,40,form.Handle,(IntPtr)1,IntPtr.Zero,IntPtr.Zero);
             IntPtr e=CreateWindowEx(0,"Edit","",0x50800000,10,60,240,40,form.Handle,(IntPtr)2,IntPtr.Zero,IntPtr.Zero);
             IntPtr s=CreateWindowEx(0,"ListBox","",0x50200000,10,110,300,150,form.Handle,(IntPtr)3,IntPtr.Zero,IntPtr.Zero);
+            var watch=new Watch(e);
+            form.Activated += (sender,ev)=>Mark("active");
+            form.Deactivate += (sender,ev)=>Mark("inactive");
+            tick.Tick += delegate { Flush(); GC.KeepAlive(watch); };
             for (int i=0;i<100;i++) SendMessage(s,0x180,0,"Row "+i);
             tick.Tick += delegate {
                 var t=new System.Text.StringBuilder(64); GetWindowText(e,t,64);
