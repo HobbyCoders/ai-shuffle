@@ -312,6 +312,19 @@
 			]
 		},
 		{
+			"why": "a long chat opens on its newest turns and brings the rest in for the reader and the rail",
+			"journeys": ["long-chat"],
+			"globs": [
+				"frontend/src/lib/components/chat/transcript-window*",
+				"frontend/src/lib/components/chat/MessageArea.svelte",
+				"frontend/src/lib/components/chat/MessageActions.svelte",
+				"frontend/src/lib/components/chat/TurnNavigator.svelte",
+				"frontend/tests/journeys/long-chat.journey.mjs",
+				"app/api/events.py",
+				"app/db/session_events.py"
+			]
+		},
+		{
 			"why": "saved provider accounts: selecting a sibling refreshes the slot and moves its active marker",
 			"journeys": ["provider-account-switch"],
 			"globs": [

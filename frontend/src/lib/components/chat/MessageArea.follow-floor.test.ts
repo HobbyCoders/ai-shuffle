@@ -470,7 +470,7 @@ function appendProbe(overrides: Record<string, unknown> = {}) {
 		shifting: false, gap: 0, leadingKey: 'first', firstKey: 'first', removed: 120.21875, headerHeight: 44, retainedKey: 'second', ...overrides };
 	return new Function('env', `
 		let mountedRange = { start: env.start, end: env.end };
-		const mountedStart = mountedRange.start, mountedEnd = mountedRange.end;
+		const mountedStart = mountedRange.start, mountedEnd = mountedRange.end, earlierShown = mountedStart > 0;
 		let followedViewportEnd = 5600, windowShiftVersion = 4, windowShifting = env.shifting, leadingGap = env.gap;
 		let selectionBlocksNavigation = false, shouldAutoScroll = env.follows, anchorRounding = null;
 		const transcriptWindow = { selectionLimited: false }, pinnedTranscriptRange = () => null;
@@ -537,9 +537,11 @@ const readerWheel = between('function handleWheel(', '// Touch: accumulate').rep
 const readerTouch = between('let touchLastY = 0;', '/**\n\t * Put a reader').replaceAll('e: TouchEvent', 'e');
 const readerLoadOlder = between('function loadOlderItems()', 'function loadNewerItems()');
 function readerEdgeProbe(kind: 'scroll' | 'wheel' | 'touch' | 'explicit', top: number, gap: number, overrides = {}) {
-	const env = { top, gap, up: true, shifting: false, held: false, older: 0, follows: true, preserveReading: false, ...overrides };
+	const env = { top, gap, up: true, shifting: false, held: false, older: 0, follows: true, preserveReading: false, start: 10, leftOut: false, loads: 0, ...overrides };
 	new Function('env', 'kind', 'isUserScrollUpGesture', `
-		let leadingGap = env.gap, windowShifting = env.shifting, mountedStart = 10, mountedEnd = 100;
+		let leadingGap = env.gap, windowShifting = env.shifting, mountedStart = env.start, mountedEnd = 100;
+		const $activeSession = { olderHistory: env.failed ? 'failed' : env.leftOut ? 'available' : null };
+		const earlierShown = mountedStart > 0 || env.leftOut, pageOlderOnceLoaded = () => { env.loads++; };
 		const containerRef = { scrollTop: env.top, scrollHeight: 10000, clientHeight: 634 };
 		const currentScrollTop = env.top, lastScrollMetrics = { scrollTop: env.top + (env.up ? 120 : -120) };
 		const manualNavigationReleaseUntil = env.held ? Date.now() + 10000 : 0, displayItems = Array(100);
@@ -582,6 +584,12 @@ describe('older paging uses the retained mounted origin', () => {
 			expect(readerEdgeProbe(kind, 1500, 3285.7, { shifting: true }).older).toBe(0);
 		});
 	}
+	it.each(['scroll', 'wheel', 'touch', 'explicit'] as const)('%s at the top of a chat opened on its newest turns loads the rest', kind => {
+		expect(readerEdgeProbe(kind, 0, 0, { start: 0, leftOut: true })).toMatchObject({ loads: 1, older: 0, follows: false });
+		if (kind !== 'explicit') expect(readerEdgeProbe(kind, 0, 0, { start: 0 }).loads).toBe(0);
+		// After a load that failed only the button asks again, not every scroll.
+		expect(readerEdgeProbe(kind, 0, 0, { start: 0, leftOut: true, failed: true }).loads).toBe(kind === 'explicit' ? 1 : 0);
+	});
 	it('ordinary scroll still respects an explicit navigation hold', () => {
 		expect(readerEdgeProbe('scroll', 1500, 3285.7, { held: true }).older).toBe(0);
 	});

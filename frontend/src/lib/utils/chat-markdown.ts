@@ -8,8 +8,9 @@
  * Two things make this safe to call on every streaming delta:
  *  1. `renderChatMarkdown(text, { highlight: false })` is used for the growing
  *     TAIL, so a half-typed fence is never tokenised by Shiki.
- *  2. Highlighting itself is memoised in `$lib/utils/shiki` on code + language,
- *     so the settled PREFIX re-renders are cache hits.
+ *  2. Everything before the tail is settled: AssistantMessage renders each
+ *     settled piece once (`streamingStarts`), and highlighting is memoised in
+ *     `$lib/utils/shiki` on code + language.
  */
 import { Marked, Renderer, type Token, type Tokens } from 'marked';
 import { highlightToInnerHtml, resolveShikiLang } from './shiki';
@@ -17,7 +18,7 @@ import { escapeHtml } from './escape-html';
 import { renderInlineCode } from './inline-code';
 import { registerTable } from './table-export';
 import { commandBlock, registerCommandBlock } from '$lib/terminal/commands';
-import { collapseRawBase64, embedKind, mediaHtml } from './media';
+import { collapseRawBase64, embedKind, mediaHtml, PLACEHOLDER, PLACEHOLDER_OPEN } from './media';
 
 /** Parsed fence info string: ```ts title="src/a.ts" / ```ts:src/a.ts / ```ts src/a.ts */
 export interface FenceMeta {
@@ -247,27 +248,53 @@ const chatMarked = new Marked({
  * block other than a lone void tag ends splitting: the rest of the reply
  * renders whole, and the block before it goes in the tail too, so the
  * sanitizer never parses a fragment that starts with raw HTML (it moves a
- * leading `<title>`, `<template>` or `<noscript>` out of the body).
+ * leading `<title>`, `<template>` or `<noscript>` out of the body). The one
+ * exception is the app's own placeholder for a raw base64 blob: pass text
+ * that `collapseRawBase64` has been through, as the renderer will see it.
  */
 // `media` must match the renderer: player labels escape HTML; normal links do not.
 export function streamingSplit(text: string, media = false): number {
+	return streamingStarts(text, media).at(-1) ?? 0;
+}
+
+/**
+ * Every place `streamingSplit` could cut `text`, in order; the split is the
+ * last. A cut is safe at each of them, so the pieces between any of them,
+ * parsed and sanitised apart, join into the full render. A piece rendered
+ * earlier still stands while its start and end are both in the current list;
+ * when one is gone, later text has changed the blocks there.
+ *
+ * `hiding`: the gallery hides some of the reply's media, which then renders as
+ * nothing. A piece could start with the raw HTML that follows it, so a reply
+ * where raw HTML ends the splitting is not cut at all.
+ */
+export function streamingStarts(text: string, media = false, hiding = false): number[] {
 	const tokens = chatMarked.lexer(text);
-	if (Object.keys(tokens.links).length > 0) return 0;
+	if (Object.keys(tokens.links).length > 0) return [];
 	const state: SplitState = { open: [], inRawBlock: false };
+	const starts: number[] = [];
 	let offset = 0;
-	let last = 0;
-	let before = 0;
 	for (const token of tokens) {
 		// The lexer normalises line endings; offsets hold only while each raw is the source.
-		if (!text.startsWith(token.raw, offset)) return 0;
-		if (token.type !== 'space' && state.open.length === 0 && !state.inRawBlock) {
-			before = last;
-			last = offset;
+		if (!text.startsWith(token.raw, offset) && !isListAtEnd(token, text, offset)) return [];
+		if (token.type !== 'space' && state.open.length === 0 && !state.inRawBlock) starts.push(offset);
+		if (!followTags(token, state, media)) {
+			if (starts.at(-1) === offset) starts.pop();
+			return hiding ? [] : starts;
 		}
-		if (!followTags(token, state, media)) return last === offset ? before : last;
 		offset += token.raw.length;
 	}
-	return last;
+	return starts;
+}
+
+/**
+ * Whether `token` is the list that ends `text`. Marked gives such a list a
+ * line break in place of the spaces after its last word, which is where a
+ * reveal stops at most words, so its raw is not the source to the letter.
+ */
+function isListAtEnd(token: Token, text: string, offset: number): boolean {
+	const raw = token.raw.trimEnd();
+	return token.type === 'list' && text.startsWith(raw, offset) && !text.slice(offset + raw.length).trim();
 }
 
 /** Inline elements the HTML parser closes where their closing tag says, holding nothing raw. */
@@ -311,6 +338,11 @@ function followTags(token: Token, state: SplitState, media: boolean, rendered = 
 		if ('inRawBlock' in token) state.inRawBlock = token.inRawBlock;
 		if (!rendered) return true;
 		const open = state.open;
+		if (token.block && token.raw.includes(PLACEHOLDER) && !token.raw.replaceAll(PLACEHOLDER, '').includes('<')) return true;
+		if (!token.block && token.raw === PLACEHOLDER_OPEN) {
+			open.push('div');
+			return true;
+		}
 		const tag = TAG_RE.exec(token.raw.trim());
 		if (!tag) return false;
 		const name = tag[2].toLowerCase();

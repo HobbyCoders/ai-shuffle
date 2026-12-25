@@ -8,8 +8,7 @@ let generation = 0;
 let listeners: Array<() => void> = [];
 
 vi.mock('$lib/utils/shiki', () => ({
-	highlightGenerationForSource: (md: string) =>
-		md.includes('```') || md.includes('~~~') ? generation : 0,
+	highlightGenerationFor: (html: string) => html.includes('data-language=') ? generation : 0,
 	highlightGeneration: () => generation,
 	onHighlighterReady: (cb: () => void) => {
 		listeners.push(cb);
@@ -30,8 +29,8 @@ vi.mock('$lib/utils/chat-markdown', () => ({
 		// Emulate the real fallback: plain text before a grammar is resident,
 		// "highlighted" markup afterwards.
 		return generation > 0
-			? `<pre class="shiki"><code>${text}</code></pre>`
-			: `<pre><code>${text}</code></pre>`;
+			? `<pre class="shiki" data-language="ts"><code>${text}</code></pre>`
+			: `<pre data-language="ts"><code>${text}</code></pre>`;
 	}
 }));
 

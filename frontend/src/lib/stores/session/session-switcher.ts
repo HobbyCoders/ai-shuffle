@@ -175,6 +175,8 @@ interface SessionSwitcher {
 	 *  strip with it (#320). For a reconnect, which resumes the feed at its
 	 *  cursor without a fresh `/live` snapshot. */
 	refreshRunningTasks: (sessionId: string) => Promise<void>;
+	/** Take the session's output total from the server (a chat only partly here). */
+	refreshOutputTotal: (sessionId: string) => Promise<void>;
 	/** `restoredDraft`: a kept draft (typed text or a staged checkout) came
 	 *  back, with the place it was composed for. */
 	newChat: (options?: { initialLanding?: boolean; leavingOpening?: boolean }) => { restoredDraft: boolean };
@@ -460,12 +462,13 @@ async function loadSelectionFromBackend(): Promise<{ selectedProfile: string; se
  */
 export function gateSnapshotPatch(
 	patch: Partial<ActiveSessionState>,
-	context: { feedOwnsUsage: boolean; currentTitle: string; currentTaskCount?: number }
+	context: { feedOwnsUsage: boolean; feedIsWindowed?: boolean; currentTitle: string; currentTaskCount?: number }
 ): Partial<ActiveSessionState> {
 	const gated: Partial<ActiveSessionState> = { ...patch };
 	if (context.feedOwnsUsage) {
 		delete gated.totalTokensIn;
-		delete gated.totalTokensOut;
+		// A feed that holds only the newest turns cannot sum the whole session.
+		if (!context.feedIsWindowed) delete gated.totalTokensOut;
 		delete gated.totalCacheCreationTokens;
 		delete gated.totalCacheReadTokens;
 		delete gated.contextUsed;
@@ -707,7 +710,9 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 
 		// Tear down the active SSE feed for the session we're leaving so a late
 		// event can't write into the target session's state.
-		if (feedController.isFeeding()) {
+		// A deep link opens its feed at page load and switches to the same chat a
+		// moment later: that load carries on, and start() below keeps it.
+		if (feedController.isFeeding() && !feedController.isOpening?.(sessionId)) {
 			feedController.stop();
 		}
 
@@ -895,6 +900,9 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			optimisticStreaming: false,
 			isHydrationSlow: false,
 			historyStall: null,
+			olderHistory: null,
+			historyPartial: false,
+			earlierLaunches: [],
 			// LAST: on a cache hit this replaces messages / isStreaming / usage /
 			// the loading flags above with the cached session's own exact values.
 			// On a miss it is null and the reset stands unchanged.
@@ -1181,6 +1189,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			if (s.sessionId !== sessionId) return s;
 			const gated = gateSnapshotPatch(patch, {
 				feedOwnsUsage: feedController.hasAppliedUsage(sessionId),
+				feedIsWindowed: feedController.isWindowed?.(sessionId),
 				currentTitle: s.title,
 				currentTaskCount: (s.activeTasks ?? []).length,
 			});
@@ -1204,6 +1213,25 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 		}
 		if (!snap || generation !== _switchGeneration || getState().sessionId !== sessionId) return;
 		feedController.reconcileRunningTasks(sessionId, snap.activeTasks ?? []);
+	}
+
+	let outputTotalReads = 0;
+	async function refreshOutputTotal(sessionId: string) {
+		const read = ++outputTotalReads;
+		let snap: LiveSnapshot | null;
+		try {
+			snap = await api.get<LiveSnapshot>(
+				`/sessions/${encodeURIComponent(sessionId)}/live?since_update_id=0&include_messages=false`
+			);
+		} catch (e) {
+			console.warn('[ActiveSession] output total refresh failed:', e);
+			return;
+		}
+		const total = snap?.usage?.output_tokens;
+		// Only the newest read counts, and only while part of the chat is missing:
+		// a whole transcript carries its own total.
+		if (read !== outputTotalReads || typeof total !== 'number' || !feedController.isWindowed?.(sessionId)) return;
+		update(s => (s.sessionId === sessionId ? { ...s, totalTokensOut: total } : s));
 	}
 
 	function newChat(options?: { initialLanding?: boolean; leavingOpening?: boolean }) {
@@ -1286,6 +1314,9 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 			optimisticStreaming: false,
 			isHydrationSlow: false,
 			historyStall: null,
+			olderHistory: null,
+			historyPartial: false,
+			earlierLaunches: [],
 			fastAppliesTurnId: null,
 			// Words and attachments of sends withdrawn while this chat was not open.
 			pendingRestorePrompt: null, pendingRestoreUploadPaths: undefined, pendingRestoreUploadReferences: undefined,
@@ -1375,6 +1406,7 @@ export function createSessionSwitcher(deps: SessionSwitcherDeps): SessionSwitche
 		refreshSessionMetadata: (sessionId: string) => applyMetadataSnapshot(sessionId, _switchGeneration),
 		revalidateStoredProject,
 		refreshRunningTasks,
+		refreshOutputTotal,
 		newChat,
 		persistSession,
 		loadPersistedSession,
