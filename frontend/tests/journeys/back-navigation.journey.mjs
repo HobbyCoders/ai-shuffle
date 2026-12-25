@@ -1,7 +1,9 @@
 // Browser Back across the app's own layers: every overlay (the phone-width
 // sidebar drawer, a composer sheet, Settings, the Rewind confirmation) is one Back step of its own and
 // returns to the chat it was opened over, never to the chat before that one.
-// `--mobile-shell` runs the phone cases in the built /mobile/ bundle.
+// `--mobile-shell` runs the phone cases in the built /mobile/ bundle, where
+// every page, dialog, menu and panel is a Back step too: Back closes the
+// top-most thing and leaves the app only from the first screen.
 import { fakeAiTag, runJourney } from './runner.mjs';
 import { SEEDED, chatState, countUserRows, expect, gotoApp, isPhone, openNewChat, openRailPlace, sidebarRow, typeAndSend, uniq, waitChat, waitTurnSettled } from './lib/app.mjs';
 import { DEV_INSTANCE_NOISE } from './lib/noise.mjs';
@@ -110,6 +112,188 @@ const webCases = mobileShell ? [] : [ {
 	}
 }];
 
+/** The phone app's pages, as More and the drawer's tabs name them. */
+const PHONE_PAGES = ['Agents', 'Projects', 'Files', 'Notes', 'Pull requests', 'Automations', 'Stats', 'Docs'];
+
+/** The page in the phone's top bar; null for a chat. */
+const phonePage = (page) => page.evaluate(() => {
+	const chat = document.querySelector('[data-ui-state="chat"]');
+	if (chat && !chat.closest('[inert]') && chat.getBoundingClientRect().width > 0) return null;
+	return (document.querySelector('.topbar-mobile :is(.tb-title, .tb-back)')?.textContent ?? '').trim();
+});
+
+async function openPhonePage(page, label) {
+	await openDrawer(page);
+	await openRailPlace(page, label);
+	await page.waitForFunction((name) => document.querySelector('.topbar-mobile :is(.tb-title, .tb-back)')?.textContent?.trim() === name, label, { timeout: 15_000 });
+	await page.waitForTimeout(400);
+}
+
+/** Back must land on `chat`, with no page over it. */
+async function backToChat(page, origin, log, what, chat) {
+	await back(page, origin, log, what);
+	await waitChat(page, { session: chat, loading: 'false' }, { timeout: 10_000 }).catch(() => {});
+	const now = (await chatState(page).catch(() => null))?.session ?? null;
+	const over = await phonePage(page);
+	expect(now === chat && !over, `Back (${what}) shows ${chat} (got ${now}${over ? ` under ${over}` : ''})`);
+}
+
+/** Open one thing over a page of the phone app; Back must close it alone, and the next Back leave the page. */
+const overPage = (label, what, trigger, layer) => ({
+	name: `phone-${what.replaceAll(' ', '-')}-back-keeps-the-page`,
+	viewports: ['phone'],
+	throttles: ['fast'],
+	async setup({ page, status }) {
+		await load(page, status);
+	},
+	async act({ page, mark, log }) {
+		const origin = new URL(page.url()).origin;
+		const chat = await pick(page, SEEDED.no_project);
+		await mark(`open ${label}, then ${what}`);
+		await openPhonePage(page, label);
+		await visible(page.getByRole('button', { name: trigger })).click();
+		await visible(layer(page)).waitFor({ timeout: 10_000 });
+		await page.waitForTimeout(500);
+		await mark(`Back closes ${what}`);
+		await back(page, origin, log, what);
+		expect(!(await visible(layer(page)).isVisible()), `Back closes ${what}`);
+		const now = await phonePage(page);
+		expect(now === label, `and keeps ${label} open (got ${now ?? 'a chat'})`);
+		await mark('the next Back returns to the chat');
+		await backToChat(page, origin, log, label, chat);
+	}
+});
+
+/** Phone app only. */
+const phoneCases = !mobileShell ? [] : [{
+	// Each of these closed the app: a page opened from the menu added no entry.
+	name: 'phone-pages-back-returns-to-new-chat',
+	viewports: ['phone'],
+	throttles: ['fast'],
+	async setup({ page, status }) {
+		await load(page, status);
+	},
+	async act({ page, mark, log }) {
+		const origin = new URL(page.url()).origin;
+		const start = (await chatState(page)).session;
+		for (const label of PHONE_PAGES) {
+			await mark(`open ${label}, then Back`);
+			await openPhonePage(page, label);
+			await backToChat(page, origin, log, label, start);
+		}
+	}
+}, {
+	name: 'phone-pages-back-one-at-a-time',
+	viewports: ['phone'],
+	throttles: ['fast'],
+	async setup({ page, status }) {
+		await load(page, status);
+	},
+	async act({ page, mark, log }) {
+		const origin = new URL(page.url()).origin;
+		const chatA = await pick(page, SEEDED.no_project);
+		const chatB = await pick(page, SEEDED.worktree);
+		await mark('over chat B open Agents, Projects, then Files');
+		for (const label of ['Agents', 'Projects', 'Files']) await openPhonePage(page, label);
+		for (const [left, shown] of [['Files', 'Projects'], ['Projects', 'Agents']]) {
+			await mark(`Back from ${left} shows ${shown}`);
+			await back(page, origin, log, left);
+			const now = await phonePage(page);
+			expect(now === shown, `Back from ${left} shows ${shown} (got ${now ?? 'a chat'})`);
+		}
+		await mark('reload Agents: Back still returns to chat B, then chat A');
+		await page.reload();
+		await page.locator('.topbar-mobile').waitFor({ timeout: 90_000 });
+		await page.waitForTimeout(2500);
+		await backToChat(page, origin, log, 'Agents, reloaded', chatB);
+		await backToChat(page, origin, log, 'chat B', chatA);
+	}
+},
+	overPage('Projects', 'New project', /^(New|Add) project/, (page) => page.getByRole('dialog', { name: 'New project' })),
+	overPage('Agents', 'New agent', /^New agent/, (page) => page.getByRole('dialog', { name: 'New agent' })),
+	overPage('Pull requests', 'the filters', /^Filter pull requests/, (page) => page.getByRole('dialog', { name: 'Filter pull requests' }).or(page.getByRole('menu', { name: 'Filter pull requests' }))),
+	overPage('Files', 'the worker menu', /^Worker: /, (page) => page.getByRole('dialog', { name: 'Show files from' }).or(page.getByRole('menu', { name: 'Show files from' })).or(page.getByRole('listbox', { name: 'Show files from' }))),
+{
+	name: 'phone-browser-panel-back-keeps-the-chat',
+	viewports: ['phone'],
+	throttles: ['fast'],
+	async setup({ page, status }) {
+		await load(page, status);
+	},
+	async act({ page, mark, log }) {
+		const origin = new URL(page.url()).origin;
+		const chatA = await pick(page, SEEDED.no_project);
+		const chatB = await pick(page, SEEDED.worktree);
+		const panel = page.getByRole('complementary', { name: 'Session side panel' });
+		await mark('open the browser panel over chat B');
+		await visible(page.getByRole('button', { name: 'Toggle live browser view', exact: true })).click();
+		await visible(panel).waitFor({ timeout: 10_000 });
+		await page.waitForTimeout(500);
+		await mark('Back closes the panel');
+		await back(page, origin, log, 'the browser panel');
+		expect(!(await visible(panel).isVisible()), 'Back closes the browser panel');
+		await waitChat(page, { session: chatB, loading: 'false' }, { timeout: 10_000 });
+		await mark('the next Back returns to chat A');
+		await backToChat(page, origin, log, 'chat B', chatA);
+	}
+}, {
+	name: 'phone-title-sheet-back-one-step',
+	viewports: ['phone'],
+	throttles: ['fast'],
+	async setup({ page, status }) {
+		await load(page, status);
+	},
+	async act({ page, mark, log }) {
+		const origin = new URL(page.url()).origin;
+		const chat = await pick(page, SEEDED.no_project);
+		const sheet = page.getByRole('dialog', { name: 'Chat actions', exact: true });
+		const field = page.getByRole('textbox', { name: 'Rename chat', exact: true });
+		await mark('rename from the title sheet');
+		await page.getByRole('button', { name: /^Chat actions: / }).click();
+		await sheet.getByRole('button', { name: 'Rename chat', exact: true }).click();
+		await field.waitFor({ timeout: 5000 });
+		await page.waitForTimeout(400);
+		await mark('Back leaves the field, then the sheet');
+		await back(page, origin, log, 'the rename field');
+		expect(!(await field.isVisible()) && (await sheet.isVisible()), 'Back leaves the rename field and keeps the sheet');
+		await back(page, origin, log, 'the title sheet');
+		expect(!(await sheet.isVisible()), 'the next Back closes the sheet');
+		expect((await chatState(page)).session === chat, 'and keeps the chat open');
+	}
+}, {
+	// The fork opened with no entry of its own, so Back skipped the chat forked.
+	name: 'phone-fork-back-returns-to-the-forked-chat',
+	viewports: ['phone'],
+	throttles: ['fast'],
+	async setup(ctx) {
+		await load(ctx.page, ctx.status);
+		// Only a chat that has run a turn can be forked.
+		const words = `fork-${uniq()}`;
+		await typeAndSend(ctx.page, `${words} ${fakeAiTag(ctx.variant)}`);
+		await waitTurnSettled(ctx.page, { messagesAtLeast: 2, text: `You said: “${words}` });
+		ctx.state = { words };
+	},
+	async act({ page, mark, log, state }) {
+		const origin = new URL(page.url()).origin;
+		const chatB = (await chatState(page)).session;
+		await mark('open chat A, then chat B, and fork B');
+		const chatA = await pick(page, SEEDED.no_project);
+		await (await openDrawer(page)).getByRole('group').filter({ hasText: state.words }).first().getByRole('button').first().click();
+		await waitChat(page, { session: chatB, loading: 'false' }, { timeout: 30_000 });
+		await page.waitForTimeout(600);
+		await page.getByRole('button', { name: /^Chat actions: / }).click();
+		await visible(page.getByRole('button', { name: 'Fork chat', exact: true })).click();
+		await page.waitForFunction((b) => {
+			const now = document.querySelector('[data-ui-state="chat"]')?.getAttribute('data-ui-session');
+			return now?.startsWith('s:') && now !== b;
+		}, chatB, { timeout: 30_000 });
+		await page.waitForTimeout(800);
+		await mark('Back returns to chat B, then to chat A');
+		await backToChat(page, origin, log, 'the fork', chatB);
+		await backToChat(page, origin, log, 'chat B', chatA);
+	}
+}];
+
 await runJourney({ name: 'back-navigation', allow: DEV_INSTANCE_NOISE, cases: [...webCases, {
 	name: 'drawer-back-keeps-the-chat',
 	viewports: ['phone'],
@@ -198,4 +382,4 @@ await runJourney({ name: 'back-navigation', allow: DEV_INSTANCE_NOISE, cases: [.
 		await page.goForward();
 		await waitChat(page, { session: chatA, loading: 'false' }, { timeout: 10_000 });
 	}
-}] });
+}, ...phoneCases] });
