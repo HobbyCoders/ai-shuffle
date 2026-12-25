@@ -8,7 +8,7 @@ vi.mock('$lib/stores/session-cache', () => ({
 	},
 }));
 
-import { addRestoredWordsToDraft, noteRestoreFinished, noteRestoreStarted, sentRewindRowId, sentRowIdsOnScreen, takeUnfinishedRestores } from './restored-draft';
+import { addRestoredWordsToDraft, hasUnfinishedRestores, noteRestoreFinished, noteRestoreStarted, sentRewindRowId, sentRowIdsOnScreen, takeUnfinishedRestores } from './restored-draft';
 import { readDraft, writeDraft } from './draft-persistence';
 
 const doc = (text: string) => JSON.stringify({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] });
@@ -79,24 +79,35 @@ describe('restores a reload cut off', () => {
 
 describe('sent rewind notes (#1083)', () => {
 	beforeEach(() => { cached.clear(); sessionStorage.clear(); });
-	const user = (content: string) => ({ role: 'user', content });
+	const user = (id: string, serverId?: string) => ({ role: 'user', id, serverId });
 
-	it('names a sent prompt by its text and occurrence, as the rewind finds it', () => {
-		const rows = [user('again'), { role: 'assistant', content: 'ok' }, user('again'), { role: 'user', type: 'command', content: 'again' }];
-		expect(sentRowIdsOnScreen(rows)).toEqual([sentRewindRowId('again', 0), sentRewindRowId(' again ', 1)]);
-		expect(sentRewindRowId('again', 0)).not.toBe(sentRewindRowId('agaim', 0));
+	it('names a sent prompt by its durable id, whichever page shows it', () => {
+		const rows = [user('user-1', 'event-1'), { role: 'assistant', id: 'a' }, user('event-2'), { role: 'user', type: 'command', id: 'event-3' }];
+		expect(sentRowIdsOnScreen(rows)).toEqual([sentRewindRowId('event-1'), sentRewindRowId('event-2')]);
 	});
 
 	it('hands words back on the next page only when the server dropped the row', () => {
-		const id = sentRewindRowId('rewound words', 0);
+		const id = sentRewindRowId('event-1');
 		noteRestoreStarted('s1', id, 'rewound words', ['/w/uploads/a.txt']);
 		// Same page: its own answer is still coming.
 		expect(takeUnfinishedRestores('s1', new Set())).toEqual([]);
 		// Next page, row still there: the rewind did not happen, the note waits.
-		expect(takeUnfinishedRestores('s1', new Set(sentRowIdsOnScreen([user('rewound words')])), 'next')).toEqual([]);
+		expect(takeUnfinishedRestores('s1', new Set(sentRowIdsOnScreen([user('event-1')])), 'next')).toEqual([]);
 		// Next page, row gone: the words come back once.
-		const [note] = takeUnfinishedRestores('s1', new Set(sentRowIdsOnScreen([user('kept')])), 'next');
+		const [note] = takeUnfinishedRestores('s1', new Set(sentRowIdsOnScreen([user('event-0')])), 'next');
 		expect(note).toMatchObject({ prompt: 'rewound words', uploadPaths: ['/w/uploads/a.txt'] });
 		expect(takeUnfinishedRestores('s1', new Set(), 'next')).toEqual([]);
+	});
+});
+
+describe('hasUnfinishedRestores', () => {
+	beforeEach(() => sessionStorage.clear());
+
+	it('is true only for a note an earlier page left for this chat, and does not take it', () => {
+		noteRestoreStarted('chat-a', 'row', 'kept words', []);
+		expect(hasUnfinishedRestores('chat-a')).toBe(false); // this page's own restore
+		expect(hasUnfinishedRestores('chat-a', 'a-later-page')).toBe(true);
+		expect(hasUnfinishedRestores('chat-b', 'a-later-page')).toBe(false);
+		expect(takeUnfinishedRestores('chat-a', new Set(), 'a-later-page').map(n => n.prompt)).toEqual(['kept words']);
 	});
 });

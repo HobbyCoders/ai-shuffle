@@ -2,6 +2,7 @@
 
     python -m scripts.devloop up [--workers 1|2] [--host 0.0.0.0 --browser-host IP] [--ttl-seconds N]
                                  [--no-vite] [--seed default|none] [--status PATH] [--ci]
+                                 [--durable-db]
                                  [--claude-cli fake|none] [--voice-engine gpt-live|gpt-live-1.2|grok]
                                  [--fake-voice-host 127.0.0.1|0.0.0.0]
     python -m scripts.devloop status [--status PATH] [--wait SECONDS]
@@ -559,8 +560,9 @@ def _validate(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None
     if args.no_vite:
         problem = stamped_build_problem()
         if problem:
+            build = "build" if args.ci else "build:cached"  # CI evidence never comes from the compile cache.
             parser.error(f"--no-vite{'/--ci' if args.ci else ''} serves the stamped build, "
-                         f"but {problem}: (cd frontend && SHUFFLE_SKIP_MOBILE_UI=1 npm run build) "
+                         f"but {problem}: (cd frontend && SHUFFLE_SKIP_MOBILE_UI=1 npm run {build}) "
                          "&& python -m app.preview stamp")
 
 
@@ -637,7 +639,7 @@ def up(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
                              daemon=True).start()
 
     old = {sig: signal.signal(sig, stop) for sig in STOP_SIGNALS}
-    fake = fake_voice = vite = watcher = instance = reporter = None
+    fake = fake_voice = fake_fal = vite = watcher = instance = reporter = None
     try:
         with scratch_directory("ai-shuffle-preview-") as raw:
             directory = Path(raw)
@@ -684,16 +686,25 @@ def up(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
                 env["AI_SHUFFLE_ANTIGRAVITY_BIN"] = str(fake_agy.install(directory))
                 log.info("fake Antigravity agent (agy): %s (log %s)",
                          env["AI_SHUFFLE_ANTIGRAVITY_BIN"], fake_agy.log_path(directory))
+            if args.fake_fal:
+                from scripts.devloop import fake_fal as fal_fixture
+
+                fake_fal = fal_fixture.FakeFal(log_path=directory / "fake-fal.jsonl")
+                env["PATH"] = fal_fixture.install(directory, fake_fal.url, env["PATH"])
+                log.info("fake fal.ai: %s (log %s)", fake_fal.url, fake_fal.state.log)
             database = runtime.Database(
                 SimpleNamespace(effective_data_dir=Path(env["DATA_DIR"])),
                 port=free_port(exclude=(port, protected, int(env["PORT"]), vite_port or 0)), disposable=True,
+                durable=args.durable_db,
             )
             instance = Instance(args, directory, env, fake, vite_port, gate)
             instance.data["pause"] = {"enabled": not args.no_pause, "idle_seconds": 300}
+            instance.data["durable_db"] = args.durable_db
             instance.database, instance.stopped = database, stopped
             instance.data["guardian"] = guardian
             instance.data["claude_cli"] = claude_cli or {"mode": "none"}
             instance.data["fake_antigravity"] = args.fake_antigravity
+            instance.data["fake_fal"] = {"url": fake_fal.url, "log": str(fake_fal.state.log)} if fake_fal else None
             control_host = (instance.browser if not ipaddress.ip_address(str(args.fake_voice_host)).is_loopback
                             else "127.0.0.1")
             instance.data["fake_voice"] = {
@@ -780,6 +791,8 @@ def up(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             fake.close()
         if fake_voice is not None:
             fake_voice.close()
+        if fake_fal is not None:
+            fake_fal.close()
         if instance is not None:
             remove_own_status(args.status, os.getpid())
         for sig, handler in old.items():
@@ -892,6 +905,10 @@ def main(argv: list[str] | None = None) -> int:
                        help="Serve the stamped frontend build instead of Vite dev")
     start.add_argument("--no-pause", action="store_true",
                        help="Keep app, Vite and PostgreSQL running while idle (CI and --workers 2 always do)")
+    start.add_argument("--durable-db", action="store_true",
+                       help="Keep PostgreSQL's disk flushes on, for performance work that times "
+                            "writes. Off by default: the data is thrown away, and starting is "
+                            "several times faster")
     start.add_argument("--transcript-producer", action="store_true",
                        help="Opt into dark transcript production in this disposable instance only")
     start.add_argument("--browser-cdp-port", type=int,
@@ -914,6 +931,9 @@ def main(argv: list[str] | None = None) -> int:
     start.add_argument("--fake-antigravity", action="store_true",
                        help="Run fluid's scripted ACP agent as Google's agy, so the Antigravity "
                             "provider, its sign-in and its chats work (scripts/devloop/fake_agy.py)")
+    start.add_argument("--fake-fal", action="store_true",
+                       help="Run fal.ai generation against a fake catalog, price list, job queue and "
+                            "file host, with the real Node worker (scripts/devloop/fake_fal.py)")
     start.add_argument("--poll", action="store_true",
                        help="Poll for source changes (for filesystems without inotify)")
     start.add_argument("--ci", action="store_true", default=os.environ.get("DEVLOOP_CI") == "1",

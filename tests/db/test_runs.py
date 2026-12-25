@@ -51,6 +51,44 @@ def test_release_then_reclaim_increments_fence_token(mock_db):
     assert r2["fence_token"] == r1["fence_token"] + 1
 
 
+def test_claiming_several_sessions_follows_the_rules_of_one_claim(mock_db):
+    lapsed = runs.claim_run("b", "gone", -1)
+    released = runs.claim_run("c", "gone", 60)
+    runs.release_run(released["id"], released["fence_token"])
+
+    claimed = runs.claim_runs(["c", "a", "b", "a"], "mover", 60)
+
+    assert {sid: run["fence_token"] for sid, run in claimed.items()} == {"a": 1, "b": 2, "c": 2}
+    for sid, run in claimed.items():
+        assert runs.get_active_run(sid)["id"] == run["id"]
+        assert run["runner_id"] == "mover" and run["state"] == "active"
+        assert runs.claim_run(sid, "turn", 60) is None
+    # The reaped owner is fenced off, exactly as after a single claim.
+    assert not runs.renew_run(lapsed["id"], "gone", lapsed["fence_token"], 60)
+    runs.release_runs(claimed.values())
+    assert all(runs.get_active_run(sid) is None for sid in claimed)
+    assert runs.claim_run("b", "turn", 60)["fence_token"] == 3
+
+
+def test_one_live_owner_refuses_every_claim(mock_db):
+    lapsed = runs.claim_run("a", "gone", -1)
+    live = runs.claim_run("c", "turn", 60)
+    assert runs.claim_runs(["a", "b", "c", "d"], "mover", 60) is None
+    assert runs.get_active_run("c")["id"] == live["id"]
+    assert runs.get_active_run("b") is None and runs.get_active_run("d") is None
+    # Not even the lapsed lease was reaped: its delayed owner may still renew.
+    assert runs.renew_run(lapsed["id"], "gone", lapsed["fence_token"], 60)
+
+
+def test_releasing_several_runs_spares_a_successor(mock_db):
+    old = runs.claim_run("a", "mover", -1)
+    successor = runs.claim_run("a", "turn", 60)
+    runs.release_runs([old])
+    assert runs.get_active_run("a")["id"] == successor["id"]
+    assert runs.claim_runs([], "mover", 60) == {}
+    runs.release_runs([])
+
+
 def test_activity_summary_attributes_leased_work_without_identities(mock_db):
     from app.db import turns
 

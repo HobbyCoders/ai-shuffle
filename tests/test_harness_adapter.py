@@ -1321,6 +1321,7 @@ async def test_native_loop_text_turn():
     [
         ("user", "user"), ("queue", "user"), ("failover", "user"),
         ("api", "user"), ("automation", "automation"), ("automation_step", "automation"), (None, "user"),
+        ("watch", "automation"),
         ("agent_message", "agent_message"),
         ("wakeup", "wakeup"), ("auto_continue", "wakeup"),
         ("unpark", "unpark"), ("unpark_pump", "unpark"),
@@ -1361,11 +1362,15 @@ async def test_turn_started_records_the_app_turn_source():
     adapter.set_turn_source("unpark")
     await adapter.send_query("tasks finished")
     await _collect(adapter)
+    adapter.set_turn_source("user")
+    adapter.set_turn_answered_automatically()
+    await adapter.send_query("the answer Away mode gave")
+    await _collect(adapter)
     await adapter.send_query("hi")
     await _collect(adapter)
 
     started = [e for e in loop.bus.log(loop.session_id) if isinstance(e, lm.TurnStarted)]
-    assert [e.source for e in started] == ["unpark", "user"]
+    assert [(e.source, e.automatic) for e in started] == [("unpark", False), ("user", True), ("user", False)]
     await adapter.disconnect()
 
 

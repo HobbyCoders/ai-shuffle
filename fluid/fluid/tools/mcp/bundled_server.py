@@ -64,6 +64,7 @@ import sys
 import time
 from collections.abc import Awaitable, Callable, Iterator, MutableMapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -167,6 +168,54 @@ _HTTP_REASONS = {
     413: "Content Too Large", 415: "Unsupported Media Type",
     431: "Request Header Fields Too Large",
 }
+
+
+# Whether the client of the bridge call now being answered has left (a stopped
+# CLI only closes its connection). Calls run on without it, unless they ask.
+_client_gone: ContextVar[Callable[[], bool] | None] = ContextVar("bridge_client_gone", default=None)
+_GONE_POLL_SECONDS = 0.25
+
+
+def client_gone() -> bool:
+    """True inside a bridge call whose client has left; False anywhere else."""
+    gone = _client_gone.get()
+    return gone is not None and gone()
+
+
+@contextmanager
+def _answering(left: Callable[[], bool]) -> Iterator[None]:
+    """While one request is answered, :func:`client_gone` asks ``left``. Not
+    after: work it started (a new chat) keeps a copy of this context for as long
+    as it lives, and the client leaving then is how every request ends."""
+    answering = True
+    token = _client_gone.set(lambda: answering and left())
+    try:
+        yield
+    finally:
+        answering = False
+        _client_gone.reset(token)
+
+
+@contextmanager
+def ends_with_client() -> Iterator[None]:
+    """Cancel the current task if this bridge call's client leaves in this block,
+    as a Stop does on the native loop. For work that must know nobody is left to
+    read its answer."""
+    task = asyncio.current_task()
+    if _client_gone.get() is None or task is None:
+        yield
+        return
+
+    async def watch() -> None:
+        while not client_gone():
+            await asyncio.sleep(_GONE_POLL_SECONDS)
+        task.cancel()
+
+    watcher = asyncio.create_task(watch())
+    try:
+        yield
+    finally:
+        watcher.cancel()
 
 
 # ─── Address scheme ──────────────────────────────────────────────────────────
@@ -279,8 +328,9 @@ async def serve_registry_socket(
                         await _serve_http(line, reader, writer, http_token, routes)
                         return
                     first = False
-                    if not await _serve_line(line, writer):
-                        return
+                    with _answering(lambda: reader.at_eof() or writer.is_closing()):
+                        if not await _serve_line(line, writer):
+                            return
         finally:
             writer.close()
 
@@ -457,7 +507,8 @@ async def _serve_http(
         else:
             await handler(body)
     except ValueError as exc:
-        logger.debug("bridge refused a %s body: %s", target, exc)
+        # By type: the text of a ValueError from a store or a parser can quote data.
+        logger.debug("bridge refused a %s body: %s", target, type(exc).__name__)
         await _respond_http(writer, 400)
         return
     except Exception:  # noqa: BLE001 — a host failure is the host's, not the caller's

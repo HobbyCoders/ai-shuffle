@@ -46,12 +46,78 @@ describe('universal search', () => {
   }));
   const p = props(); render(SpotlightSearch, { props: p }); await search('history');
   expect(screen.queryByText('History 24')).toBeNull();
+  expect(screen.getByRole('heading', { name: 'Chats 20+' })).toBeTruthy();
   await fireEvent.click(screen.getByRole('button', { name: 'More chat results' }));
   await tick();
   expect(screen.getAllByText('History 0')).toHaveLength(1);
   expect(screen.queryByRole('button', { name: 'More chat results' })).toBeNull();
+  expect(screen.getByRole('heading', { name: 'Chats 25' })).toBeTruthy();
   await fireEvent.click(screen.getByText('History 24'));
   expect(p.onSelectSession).toHaveBeenCalledWith(expect.objectContaining({ id: 'chat-24' }));
+ });
+ describe('a chat search still under way', () => {
+  const answers = new Map<string, (value: unknown) => void>();
+  const signals: AbortSignal[] = [];
+  beforeEach(() => {
+   answers.clear(); signals.length = 0;
+   mocks.sessions.mockImplementation((query, { signal }) => new Promise((resolve, reject) => {
+    answers.set(query, resolve); signals.push(signal);
+    signal.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')));
+   }));
+  });
+  const page = (title: string, more = false) => ({ items: [{ id: title, title }], total: 2, offset: 0, limit: 20, has_more: more });
+
+  it('is stopped by the next letter, before the pause that starts the new one', async () => {
+   render(SpotlightSearch, { props: props() });
+   await search('zeb');
+   await fireEvent.input(screen.getByRole('textbox'), { target: { value: 'zebra' } });
+   expect(signals.map(signal => signal.aborted)).toEqual([true]);
+   await vi.advanceTimersByTimeAsync(260);
+   answers.get('zeb')!(page('Old answer'));
+   answers.get('zebra')!(page('New answer'));
+   await vi.advanceTimersByTimeAsync(1);
+   expect(signals.map(signal => signal.aborted)).toEqual([true, false]);
+   expect(screen.getByText('New answer')).toBeTruthy();
+   expect(screen.queryByText('Old answer')).toBeNull();
+   expect(screen.queryByText(/Could not search/)).toBeNull();
+  });
+  it.each([
+   ['clearing the text', () => fireEvent.input(screen.getByRole('textbox'), { target: { value: '' } })],
+   ['closing the search', (rerender: (p: object) => Promise<void>) => rerender({ visible: false })]
+  ])('is stopped by %s, without an error', async (_name, act) => {
+   const { rerender } = render(SpotlightSearch, { props: props() });
+   await search('zebra');
+   await act(rerender);
+   await vi.advanceTimersByTimeAsync(300);
+   expect(signals.map(signal => signal.aborted)).toEqual([true]);
+   expect(screen.queryByText(/Could not search/)).toBeNull();
+  });
+  it('is stopped while it loads more, without an error', async () => {
+   render(SpotlightSearch, { props: props() });
+   await search('zebra');
+   answers.get('zebra')!(page('First page', true));
+   await vi.advanceTimersByTimeAsync(1);
+   await fireEvent.click(screen.getByRole('button', { name: 'More chat results' }));
+   await fireEvent.input(screen.getByRole('textbox'), { target: { value: 'zebras' } });
+   expect(signals.at(-1)!.aborted).toBe(true);
+   await vi.advanceTimersByTimeAsync(1);
+   expect(screen.queryByText(/Could not search/)).toBeNull();
+  });
+ });
+ it.each([
+  ['fails', () => Promise.reject(Object.assign(new Error('Gateway timeout'), { status: 504 }))],
+  ['is answered without a page', () => Promise.resolve(undefined)] // 204: the server saw the client leave
+ ])('does not call it "no results" when the chat search %s', async (_name, answer) => {
+  mocks.get.mockImplementation(async (path: string) => path.startsWith('/documentation/') ? { results: [] } : []);
+  mocks.sessions.mockImplementation(answer);
+  render(SpotlightSearch, { props: props() });
+  await search('qzx');
+  expect(screen.getByRole('status').textContent).toBe('Could not search: Chats. Try again.');
+  expect(screen.queryByText('No results found.')).toBeNull();
+  mocks.sessions.mockResolvedValue({ items: [], total: 0, offset: 0, limit: 20, has_more: false });
+  await search('qzxy');
+  expect(screen.getByText('No results found.')).toBeTruthy();
+  expect(screen.queryByText(/Could not search/)).toBeNull();
  });
  it('groups only matching results and opens content-only sessions', async () => {
   const p = props(); render(SpotlightSearch, { props: p });

@@ -2,7 +2,7 @@
  * Generic fal.ai Model Executor
  *
  * Executes ANY fal.ai model by endpoint_id, without requiring
- * a hardcoded provider implementation. Uses fal.subscribe() which
+ * a hardcoded provider implementation. Runs it with runFal(), which
  * works with any endpoint in their catalog.
  *
  * Output handling is based on the expected output type (image, video,
@@ -13,6 +13,7 @@
 import { fal } from '@fal-ai/client';
 import { readFileSync, existsSync, openSync, readSync, closeSync, renameSync } from 'fs';
 import { dirname, join } from 'path';
+import { jobResult, jobStatus, readFailure, runFal, type FalJobRef, type FalTarget } from './shared/fal-queue.js';
 import {
   downloadToFile,
   handleFalError,
@@ -53,6 +54,14 @@ export interface GenericResult {
   }>;
   /** The raw response from fal.ai (for debugging/advanced use) */
   raw_keys?: string[];
+  /** 3D: fal's own links, always plain strings (they expire; the saved file does not) */
+  model_url?: string;
+  model_urls?: Record<string, string>;
+  thumbnail_url?: string;
+  /** fal made the files but they could not be saved here; `source_urls` still work */
+  download_failed?: boolean;
+  /** fal's links to the files themselves */
+  source_urls?: string[];
   /** Error message if failed */
   error?: string;
   /** Model that was used */
@@ -134,14 +143,17 @@ const MIME_EXTENSIONS: Record<string, string> = {
   'audio/flac': 'flac', 'audio/x-flac': 'flac', 'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a',
   'audio/aac': 'aac', 'audio/webm': 'webm', 'video/mp4': 'mp4', 'video/webm': 'webm',
   'video/quicktime': 'mov', 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp',
-  'image/gif': 'gif', 'model/gltf-binary': 'glb',
+  'image/gif': 'gif', 'model/gltf-binary': 'glb', 'model/gltf+json': 'gltf', 'model/obj': 'obj',
+  'model/stl': 'stl', 'model/vnd.usdz+zip': 'usdz', 'model/3mf': '3mf',
 };
 
 const EXTENSION_MIMES: Record<string, string> = {
   mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', flac: 'audio/flac',
   m4a: 'audio/mp4', aac: 'audio/aac', mp4: 'video/mp4', webm: 'video/webm',
   mov: 'video/quicktime', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
-  webp: 'image/webp', gif: 'image/gif', glb: 'model/gltf-binary',
+  webp: 'image/webp', gif: 'image/gif', glb: 'model/gltf-binary', gltf: 'model/gltf+json',
+  obj: 'model/obj', stl: 'model/stl', usdz: 'model/vnd.usdz+zip', '3mf': 'model/3mf',
+  fbx: 'application/octet-stream', blend: 'application/octet-stream', ply: 'application/octet-stream',
 };
 
 /** The media type a file's leading bytes prove, or null when none is recognised. */
@@ -200,6 +212,38 @@ function outputFile(value: any): FalOutputFile | null {
   return null;
 }
 
+// Files that illustrate a result and are never the result itself.
+const ILLUSTRATION = /thumbnail|preview|poster/i;
+const NOT_A_MODEL = /thumbnail|preview|poster|image|texture|render|video/i;
+
+/** The link of a fal file field, whether fal sent a File object or a string. */
+export function falUrl(value: any): string | undefined {
+  return outputFile(value)?.url || undefined;
+}
+
+/**
+ * The 3D model files in a fal response: the one to save (GLB when there is
+ * one) and every format's link as a string. Models name the field differently,
+ * and each field is a File object or a plain URL.
+ */
+export function extractModels(data: any): { primary: FalOutputFile | null; urls: Record<string, string> } {
+  const formats = data.model_urls && typeof data.model_urls === 'object' ? data.model_urls : {};
+  const urls: Record<string, string> = {};
+  for (const [format, value] of Object.entries(formats)) {
+    const url = falUrl(value);
+    if (url) urls[format] = url;
+  }
+  const { pre_remeshed_glb: beforeRemesh, ...finished } = formats;
+  const files = [
+    data.model_glb, finished.glb, data.glb, data.model_glb_pbr, data.model_mesh, data.model_url, data.model, data.mesh,
+    data.output_url, ...Object.values(finished), beforeRemesh,
+  ].map(outputFile).filter((file): file is FalOutputFile => Boolean(file?.url) && !/^image\//.test(declaredMediaType(file!)?.mimeType ?? ''));
+  const format = (file: FalOutputFile) => declaredMediaType(file)?.extension;
+  const primary = files.find(file => format(file) === 'glb') ?? files[0] ?? null;
+  if (primary && !Object.values(urls).includes(primary.url)) urls[format(primary) ?? 'glb'] ??= primary.url;
+  return { primary, urls };
+}
+
 /**
  * Extract the output files from a fal.ai response.
  *
@@ -230,14 +274,14 @@ export function extractOutputs(
 
   if (outputType === 'video') {
     const hit = found(video, data.video) || found(video, data.video_url)
-      || found(video, data.output?.video) || found(video, data.output_url);
+      || found(video, data.output?.video) || found(video, data.output_url)
+      || (Array.isArray(data.videos) && found(video, ...data.videos));
     if (hit) return hit;
   }
 
   if (outputType === '3d') {
-    const hit = found(model, data.model_mesh) || found(model, data.glb)
-      || found(model, data.model_url) || found(model, data.output_url);
-    if (hit) return hit;
+    const { primary } = extractModels(data);
+    if (primary) return { files: [primary], fallback: model };
   }
 
   if (outputType === 'audio') {
@@ -248,7 +292,9 @@ export function extractOutputs(
 
   // Fallback: look for any URL-like field
   const unknown = { mimeType: 'application/octet-stream', extension: 'bin' };
+  const skip = outputType === '3d' ? NOT_A_MODEL : outputType === 'image' ? /^$/ : ILLUSTRATION;
   for (const key of Object.keys(data)) {
+    if (skip.test(key)) continue;
     const val = data[key];
     if (typeof val === 'string' && (val.startsWith('http://') || val.startsWith('https://'))) {
       return { files: [{ url: val }], fallback: unknown };
@@ -259,6 +305,13 @@ export function extractOutputs(
   }
 
   return { files: [], fallback: unknown };
+}
+
+/** Every link in a result this app does not understand, for the user to open. */
+function linksIn(value: any): string[] {
+  if (typeof value === 'string') return /^https:\/\/\S+$/.test(value) ? [value] : [];
+  if (!value || typeof value !== 'object') return [];
+  return [...new Set(Object.values(value).flatMap(linksIn))].slice(0, 10);
 }
 
 /**
@@ -316,6 +369,96 @@ function getOutputDir(outputType: string): string {
 }
 
 // ============================================================================
+// Saving a finished job
+// ============================================================================
+
+/**
+ * Save a finished job's files and describe them for the chat. The app's
+ * collector and every provider here end in this one function. With a request
+ * ID the file names follow from it, so collecting a job again replaces its
+ * files instead of adding copies.
+ */
+export async function saveFalResult(
+  result: any,
+  target: FalTarget,
+  endpoint: string,
+  requestId?: string,
+): Promise<GenericResult> {
+  const data = result?.data || result || {};
+  const { files, fallback } = extractOutputs(data, target.type);
+  if (files.length === 0) {
+    return {
+      success: false,
+      error: 'Model ran successfully but no output could be extracted from the response.',
+      raw_keys: Object.keys(data).slice(0, 30),
+      source_urls: linksIn(data),
+      model_used: endpoint,
+    };
+  }
+
+  const models = target.type === '3d' ? extractModels(data) : null;
+  const links = models && {
+    model_url: files[0].url,
+    model_urls: models.urls,
+    thumbnail_url: falUrl(data.thumbnail_url) ?? falUrl(data.thumbnail),
+  };
+  const outputs: NonNullable<GenericResult['outputs']> = [];
+  for (const [index, file] of files.entries()) {
+    const declared = declaredMediaType(file) || fallback;
+    const name = requestId && `${target.prefix}-${requestId.replace(/[^\w-]/g, '')}${index ? `-${index + 1}` : ''}`;
+    const downloaded = await downloadToFile(file.url, target.dir, target.prefix, declared.extension, name);
+    if ('error' in downloaded) {
+      return {
+        success: false,
+        download_failed: true,
+        error: `fal.ai finished this job, but its file could not be saved here: ${downloaded.error}`,
+        source_urls: files.map(f => f.url),
+        model_used: endpoint,
+        ...links,
+      };
+    }
+    const saved = settleMediaType(downloaded, declared);
+    outputs.push({
+      url: `${getApiPath(target.type)}?path=${encodeURIComponent(saved.file_path)}`,
+      file_path: saved.file_path,
+      filename: saved.filename,
+      mime_type: saved.mime_type,
+    });
+  }
+
+  const [{ url, ...primary }] = outputs;
+  return {
+    success: true,
+    ...(target.type === '3d' ? { output_url: url, ...links, status: 'SUCCEEDED', progress: 100 } : { [`${target.type}_url`]: url }),
+    ...primary,
+    ...(outputs.length > 1 && { outputs }),
+    ...target.extra,
+    model_used: endpoint,
+    source_urls: files.map(f => f.url),
+  };
+}
+
+/** One status read of a submitted job. */
+export async function falJobStatus(job: FalJobRef) {
+  try {
+    return await jobStatus(job);
+  } catch (error) {
+    return readFailure(error, handleFalError(error));
+  }
+}
+
+/** Fetch a finished job's result and save its files. */
+export async function falJobResult(job: FalJobRef & { target: FalTarget }) {
+  let result: any;
+  try {
+    result = await jobResult(job);
+  } catch (error) {
+    return readFailure(error, handleFalError(error));
+  }
+  return { ok: true as const, output: await saveFalResult(result, job.target, job.endpoint, job.request_id) };
+}
+
+// ============================================================================
 // Main Executor
 // ============================================================================
 
@@ -326,10 +469,8 @@ function getOutputDir(outputType: string): string {
  * per-model provider implementations. It:
  * 1. Configures the fal client with the API key
  * 2. Converts any local file paths in input to data URIs
- * 3. Calls fal.subscribe() with the endpoint and input
- * 4. Extracts output URLs from the response
- * 5. Downloads outputs to local disk
- * 6. Returns normalized results with URLs for display
+ * 3. Runs the endpoint with that input
+ * 4. Saves the outputs and returns normalized results with URLs for display
  */
 export async function executeFalModel(input: RunFalModelInput): Promise<GenericResult> {
   const { endpoint_id, input: modelInput } = input;
@@ -365,72 +506,8 @@ export async function executeFalModel(input: RunFalModelInput): Promise<GenericR
       }
     }
 
-    // Execute the model
-    const result = await fal.subscribe(endpoint_id, {
-      input: processedInput,
-    }) as any;
-
-    // Extract outputs
-    const { files, fallback } = extractOutputs(result, outputType);
-
-    if (files.length === 0) {
-      return {
-        success: false,
-        error: 'Model ran successfully but no output could be extracted from the response.',
-        raw_keys: Object.keys(result.data || result),
-        model_used: endpoint_id,
-      };
-    }
-
-    // Download outputs to local disk
-    const outputDir = getOutputDir(outputType);
-    const apiPath = getApiPath(outputType);
-    const outputs: GenericResult['outputs'] = [];
-
-    for (const file of files) {
-      const declared = declaredMediaType(file) || fallback;
-      const downloaded = await downloadToFile(file.url, outputDir, 'fal-gen', declared.extension);
-      if ('error' in downloaded) {
-        return { success: false, error: downloaded.error, model_used: endpoint_id };
-      }
-      const saved = settleMediaType(downloaded, declared);
-
-      const encodedPath = encodeURIComponent(saved.file_path);
-      outputs.push({
-        url: `${apiPath}?path=${encodedPath}`,
-        file_path: saved.file_path,
-        filename: saved.filename,
-        mime_type: saved.mime_type,
-      });
-    }
-
-    const primary = outputs[0];
-
-    // Build response based on output type for proper chat display
-    const response: GenericResult = {
-      success: true,
-      file_path: primary.file_path,
-      filename: primary.filename,
-      mime_type: primary.mime_type,
-      model_used: endpoint_id,
-    };
-
-    // Set the correct URL field based on output type so chat rendering works
-    if (outputType === 'image') {
-      (response as any).image_url = primary.url;
-    } else if (outputType === 'video') {
-      (response as any).video_url = primary.url;
-    } else if (outputType === 'audio') {
-      (response as any).audio_url = primary.url;
-    } else {
-      response.output_url = primary.url;
-    }
-
-    if (outputs.length > 1) {
-      response.outputs = outputs;
-    }
-
-    return response;
+    const target: FalTarget = { type: outputType, dir: getOutputDir(outputType), prefix: 'fal-gen' };
+    return await saveFalResult(await runFal(endpoint_id, processedInput, target), target, endpoint_id);
 
   } catch (error) {
     return {

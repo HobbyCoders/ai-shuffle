@@ -808,6 +808,10 @@ def start_background_tasks() -> List[asyncio.Task]:
     tasks.append(asyncio.create_task(wakeup_service.rehydrate_pending()))
     logger.info("Durable-wakeup rehydrate scheduled")
 
+    # fal.ai jobs submitted before the restart: followed to their end again.
+    from app.core import generation_jobs
+    tasks.append(asyncio.create_task(generation_jobs.resume(), name="generation-jobs-resume"))
+
     # Queued moves to another worker are kept in the database: they wait
     # again with their held messages, or expire as usual (#1819). Moves noted
     # by an older version only in a file are announced as cancelled.

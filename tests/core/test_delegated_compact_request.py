@@ -362,13 +362,48 @@ async def test_a_cli_skip_without_fluid_shows_the_failure_card_without_a_reply(m
 
 
 def test_the_turns_the_app_starts_are_not_requests_to_fluid_compaction():
-    """Fluid's Claude compaction keeps Claude Code's own rows (a skill body)
-    for the newest request a person made; the turns AI Shuffle starts on its
-    own must not count as one, or the skill they continue would be archived."""
-    from fluid.engine.claude_mod_compaction import HOST_TURN_PREFIXES
+    """Fluid's Claude compaction keeps the newest request a person made, and
+    Claude Code's own rows for it (a skill body); the turns AI Shuffle starts
+    on its own must not count as one. The source each records decides it."""
+    from fluid.context.compaction import host_started
 
-    from app.core.compact_continue import AUTO_CONTINUE_PROMPT
-    from app.core.limit_resume import RESUME_PROMPT
+    from app.core.compact_continue import SOURCE
+    from app.core.provider.harness_adapter import fluid_turn_source
 
-    for prompt in (RESUME_PROMPT, AUTO_CONTINUE_PROMPT, "[hand-off] Moved"):
-        assert prompt.startswith(HOST_TURN_PREFIXES), prompt[:30]
+    for source in (SOURCE, "wakeup", "unpark", "unpark_pump", "promotion", "agent_message",
+                   "automation", "automation_step", "watch"):
+        assert host_started(fluid_turn_source(source)), source
+    for source in ("user", "queue", "worktree", "api", "connector", "resume"):
+        assert not host_started(fluid_turn_source(source)), source
+
+
+@pytest.mark.parametrize("human", [True, False])
+def test_an_answer_says_who_gave_it_also_after_a_failover_retry(mock_db, human):
+    """Away mode's answer and the owner's own have the same source; the flag on
+    the row tells them apart. A retry has its own row without it, and an answer
+    that resumes a parked turn runs in that turn's old row."""
+    from app.core.session_runtime import SessionRuntime
+    from app.core.turn_scheduler import turn_answered_automatically, turn_provenance
+    from app.db import interactions, sessions, turns
+
+    def answered(chat):
+        sessions.create_session(session_id=chat, profile_id="default", title="Garden plan")
+        asked = turns.start_turn(turns.enqueue_turn(
+            chat, "user", prompt="Plan the beds", profile_id="default")["id"])
+        assert not turn_answered_automatically(asked)
+        assert turns.park_turn(asked["id"], ["monitor"])
+        question = interactions.create_interaction(chat, "question", {"request_id": f"q-{chat}"}, None)
+        assert interactions.answer_question_and_enqueue(
+            question, {"Raised beds?": "Yes"}, None, "Raised beds: Yes", asked,
+            human_input=human, person_entered=human)
+        [answer] = turns.get_queued_turns(chat)
+        return asked, answer
+
+    _, answer = answered("chat-a")
+    retry = turns.enqueue_turn("chat-a", "failover", prompt=answer["prompt"], parent_turn_id=answer["id"])
+    asked, second = answered("chat-b")
+    resumed = turns.start_turn(second["id"], can_resume=SessionRuntime._can_resume_parked)
+    assert resumed["id"] == asked["id"]
+    for row in (answer, retry, resumed):
+        assert turn_answered_automatically(row) is not human
+        assert turn_provenance(row)[0] == "user"  # scheduling and permissions see what they saw

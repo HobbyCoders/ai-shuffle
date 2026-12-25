@@ -113,8 +113,24 @@ describe('ApiClient', () => {
 			const error = await client.get('/sessions/parent-id/live').catch((error: unknown) => error);
 
 			expect(error).toBe(failure);
-			expect(getErrorMessage(error)).toBe('Failed to fetch');
+			expect(getErrorMessage(error)).toBe('Could not reach this worker.');
 			expect(isRouteMissing(error)).toBe(false);
+		});
+
+		it.each([
+			['Chromium', 'Failed to fetch'],
+			['Firefox', 'NetworkError when attempting to fetch resource.'],
+			['Safari', 'Load failed'],
+		])('says that the worker could not be reached (%s)', (_browser, text) => {
+			expect(getErrorMessage(new TypeError(text))).toBe('Could not reach this worker.');
+		});
+
+		it.each([
+			new TypeError('Failed to fetch dynamically imported module: https://w.example/_app/x.js'),
+			new TypeError("Cannot read properties of undefined (reading 'id')"),
+			new Error('Failed to fetch'),
+		])('keeps any other error as it is: %s', (error) => {
+			expect(getErrorMessage(error)).toBe(error.message);
 		});
 
 		it('preserves provenance on upload errors', async () => {

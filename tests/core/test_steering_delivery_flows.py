@@ -62,13 +62,14 @@ class _Adapter:
     def __init__(self, *, refuse=None, refuse_once=None, cancel_raises=None):
         self.calls = []
         self.origins = []
+        self.automatic = []
         self.cancels = []
         self.delivered = set()
         self._refuse = refuse
         self._refuse_once = refuse_once
         self._cancel_raises = cancel_raises
 
-    async def steer(self, text, *, id=None, origin="user", accepted_at=None):
+    async def steer(self, text, *, id=None, origin="user", accepted_at=None, automatic=False):
         if self._refuse_once is not None:
             exc, self._refuse_once = self._refuse_once, None
             raise exc
@@ -76,6 +77,7 @@ class _Adapter:
             raise self._refuse
         self.calls.append((text, id))
         self.origins.append(origin)
+        self.automatic.append(automatic)
 
     async def cancel_steer(self, id):
         self.cancels.append(id)
@@ -775,6 +777,20 @@ async def test_a_parked_session_has_nothing_to_steer_into(mock_db):
     assert [r["id"] for r in turns_db.get_queued_turns(sid)] == [row["id"]]
 
 
+async def test_an_answer_away_mode_gave_is_steered_as_the_hosts(mock_db):
+    """It reaches the running turn like the owner's own answer, and says so."""
+    live = _start_live("s1")
+    _live_runtime("s1", live)
+    turns_db.enqueue_turn("s1", "user", prompt="own answer")
+    turns_db.enqueue_turn("s1", "user", prompt="Away's answer", payload={"question_answer_human_input": False})
+    adapter = _Adapter()
+    with _pooled(adapter):
+        assert await session_runtime.try_steer_pending("s1") == 2
+    assert [text for text, _ in adapter.calls] == ["own answer", "Away's answer"]
+    assert adapter.origins == ["user", "user"] and adapter.automatic == [False, True]
+
+
+@pytest.mark.asyncio
 async def test_a_user_message_steers_into_a_running_wake_turn(mock_db):
     """The unpark (wake) turn is a live turn like any other: a user message
     sent while it runs joins it rather than waiting behind it."""

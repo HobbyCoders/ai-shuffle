@@ -147,20 +147,33 @@ describe('MessageActions rewind', () => {
 		expect(dialog()).toBeNull();
 	});
 
-	it('falls back to content anchoring for a live prompt without a uuid', async () => {
+	it('names the row\'s durable id and text for a live prompt without a uuid', async () => {
 		rewind.mockResolvedValue({ success: false, chat_rewound: true });
 		const onRewindComplete = vi.fn();
-		render(MessageActions, { ...base, userPromptOccurrence: 1, onRewindComplete });
+		render(MessageActions, { ...base, rowId: 'event-1', onRewindComplete });
 		await fireEvent.click(rewindButton()!);
 		await fireEvent.click(screen.getByRole('button', { name: 'Rewind' }));
 		await waitFor(() => expect(onRewindComplete).toHaveBeenCalledWith(undefined, '**Fix** the `build`'));
-		expect(rewind).toHaveBeenCalledWith('s1', '', false, 'user', 1, '**Fix** the `build`');
+		expect(rewind).toHaveBeenCalledWith('s1', '', false, 'user', 'event-1', '**Fix** the `build`');
+	});
+
+	it('rewinds a repeated prompt by its id with only part of the chat open, and loads nothing for it', async () => {
+		activeSession.newChat();
+		Object.assign(activeSession.current, { sessionId: 's1', olderHistory: 'available', historyPartial: true });
+		const load = vi.spyOn(activeSession, 'loadFullHistory');
+		rewind.mockResolvedValue({ success: true, chat_rewound: true });
+		render(MessageActions, { ...base, messageContent: 'continue', rowId: 'event-7', onRewindComplete: vi.fn() });
+		await fireEvent.click(rewindButton()!);
+		await fireEvent.click(screen.getByRole('button', { name: 'Rewind' }));
+		await waitFor(() => expect(rewind).toHaveBeenCalledWith('s1', '', false, 'user', 'event-7', 'continue'));
+		expect(load).not.toHaveBeenCalled();
+		activeSession.newChat();
 	});
 
 	it('notes a sent prompt before asking, so a reload before the answer still gets it back (#1083)', async () => {
 		let answer!: (value: unknown) => void;
 		rewind.mockReturnValue(new Promise(resolve => { answer = resolve; }));
-		render(MessageActions, { ...base, userPromptOccurrence: 0, onRewindComplete: vi.fn() });
+		render(MessageActions, { ...base, rowId: 'event-0', onRewindComplete: vi.fn() });
 		await fireEvent.click(rewindButton()!);
 		await fireEvent.click(screen.getByRole('button', { name: 'Rewind' }));
 		// A later page whose transcript no longer shows the prompt takes the words.
@@ -172,7 +185,7 @@ describe('MessageActions rewind', () => {
 
 	it('keeps the sent prompt\'s note when the answer is lost, and drops it once answered', async () => {
 		rewind.mockRejectedValueOnce(new TypeError('Failed to fetch'));
-		render(MessageActions, { ...base, userPromptOccurrence: 0, onRewindComplete: vi.fn() });
+		render(MessageActions, { ...base, rowId: 'event-0', onRewindComplete: vi.fn() });
 		await fireEvent.click(rewindButton()!);
 		await fireEvent.click(screen.getByRole('button', { name: 'Rewind' }));
 		await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
@@ -189,7 +202,7 @@ describe('MessageActions rewind', () => {
 		const prompt = 'Explain @/work/uploads/private.txt and @/work/uploads/my file.txt without opening them';
 		rewind.mockResolvedValue({ success: true, chat_rewound: true });
 		const onRewindComplete = vi.fn();
-		render(MessageActions, { ...base, messageContent: prompt, userPromptOccurrence: 0, onRewindComplete });
+		render(MessageActions, { ...base, messageContent: prompt, rowId: 'event-0', onRewindComplete });
 		await fireEvent.click(rewindButton()!);
 		await fireEvent.click(screen.getByRole('button', { name: 'Rewind' }));
 		await waitFor(() => expect(onRewindComplete).toHaveBeenCalledWith(undefined, prompt));
@@ -198,7 +211,7 @@ describe('MessageActions rewind', () => {
 		cleanup();
 		rewind.mockResolvedValue({ success: true, chat_rewound: true, restored_upload_paths: ['/work/uploads/real.txt'] });
 		const named = vi.fn();
-		render(MessageActions, { ...base, messageContent: prompt, userPromptOccurrence: 0, onRewindComplete: named });
+		render(MessageActions, { ...base, messageContent: prompt, rowId: 'event-0', onRewindComplete: named });
 		await fireEvent.click(rewindButton()!);
 		await fireEvent.click(screen.getByRole('button', { name: 'Rewind' }));
 		await waitFor(() => expect(named).toHaveBeenCalledWith(undefined, prompt, ['/work/uploads/real.txt']));
@@ -209,7 +222,7 @@ describe('MessageActions rewind', () => {
 		rewind.mockReturnValue(new Promise(resolve => { answer = resolve; }));
 		const onRewindComplete = vi.fn();
 		const refs = [{ owner_id: 'owner', event_id: 'sent-upload', index: 0, path: '/work/uploads/a.txt' }];
-        render(MessageActions, { ...base, messageContent: 'see @/work/uploads/a.txt', userPromptOccurrence: 0, uploadPaths: ['/work/uploads/a.txt'], uploadReferences: refs, onRewindComplete });
+        render(MessageActions, { ...base, messageContent: 'see @/work/uploads/a.txt', rowId: 'event-0', uploadPaths: ['/work/uploads/a.txt'], uploadReferences: refs, onRewindComplete });
 		await fireEvent.click(rewindButton()!);
 		await fireEvent.click(screen.getByRole('button', { name: 'Rewind' }));
 		// A reload before the answer still has the chip, not the raw path.
@@ -219,7 +232,7 @@ describe('MessageActions rewind', () => {
 	});
 
 	describe('words typed while a rewind is on its way (#1083)', () => {
-		const sentRow = { ...base, messageContent: 'rewound words', userPromptOccurrence: 0 };
+		const sentRow = { ...base, messageContent: 'rewound words', rowId: 'event-0' };
 		const typed = (text: string) => JSON.stringify({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] });
 		let answer!: (value: unknown) => void;
 		beforeEach(() => {

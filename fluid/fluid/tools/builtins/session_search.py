@@ -25,11 +25,12 @@ from __future__ import annotations
 import asyncio
 import inspect
 import re
+from collections.abc import Callable
 from fluid.context.time_awareness import absolute_time
 from fluid.tools.time_context import history_zone
 from typing import Any
 
-from fluid.store.base import project_root_for, same_project
+from fluid.store.base import SessionSearchHits, project_root_for, same_project, searchable
 from fluid.tools.builtins._util import repeat_search_pointer, result_digest
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolSpec
 from fluid.tools.spill import cut
@@ -65,7 +66,7 @@ def describe(tools: frozenset[str] | None = None) -> str:
     )
     return (
         "Search past sessions across the owner's workers (remote ones marked [on <worker>]). "
-        "With a query: keyword snippets with session IDs and titles, best match (most query terms in one message) first. Without: "
+        "With a query: keyword snippets with session IDs and titles, best match (most query terms in one passage) first. Without: "
         "recent sessions, newest first, with titles and last-reply previews; start there for "
         "'what were we working on?'. Search before asking the user to repeat earlier work. "
         "The header gives matched/shown counts: a large count is no reason to change keywords; "
@@ -86,7 +87,7 @@ SPEC = ToolSpec(
                 "type": "string",
                 "description": (
                     "Case-insensitive keywords; sessions with more of them in "
-                    "one message rank first. Omit to list recent sessions."
+                    "one passage rank first. Omit to list recent sessions."
                 ),
             },
             "limit": {
@@ -120,8 +121,8 @@ def _label(session_id: str, title: str | None, worker: str | None = None) -> str
     return f"{label} [on {worker}]" if worker else label
 
 
-def _snippet(text: str, term: str) -> str:
-    at = text.lower().find(term)
+def _snippet(text: str, term: str, lower: Callable[[str], str] = str.lower) -> str:
+    at = lower(text).find(term)
     start = max(0, at - _SNIPPET_RADIUS)
     end = min(len(text), at + len(term) + _SNIPPET_RADIUS)
     flat = " ".join(text[start:end].split())
@@ -130,7 +131,8 @@ def _snippet(text: str, term: str) -> str:
     return f"{prefix}{flat}{suffix}"
 
 
-def _snippet_lines(texts: list[tuple[str, str]], terms: list[str], times=(), zone="UTC") -> list[str]:
+def _snippet_lines(texts: list[tuple[str, str]], terms: list[str], times=(), zone="UTC",
+                   lower: Callable[[str], str] = str.lower) -> list[str]:
     """Up to ``_MAX_MATCHES_PER_SESSION`` *distinct* snippets for one session.
 
     A session that says the same thing in every matching message — a repeated
@@ -142,8 +144,8 @@ def _snippet_lines(texts: list[tuple[str, str]], terms: list[str], times=(), zon
     lines: list[str] = []
     seen: set[str] = set()
     for index, (role, text) in enumerate(texts):
-        term = next((t for t in terms if t in text.lower()), "")
-        snippet = _snippet(text, term)
+        term = next((t for t in terms if t in lower(text)), "")
+        snippet = _snippet(text, term, lower)
         if snippet in seen:
             continue
         seen.add(snippet)
@@ -184,14 +186,30 @@ def _scoped(rows: list[Any], here: str | None, scope: str) -> tuple[list[Any], i
     return [row for _, row in kept], len(ranked) - len(kept)
 
 
-def _elsewhere_note(hidden: int) -> str:
+def _elsewhere_note(hidden: int, may_match: bool = False, newest_only: bool = False) -> str:
+    if not hidden and may_match:
+        return ' [sessions in other projects may match too — pass scope="all" to include them]'
     if not hidden:
-        return ""
+        return (" [other projects' older sessions were not searched — "
+                'pass scope="all" to include them]') if newest_only else ""
     plural = "" if hidden == 1 else "s"
     return (
         f" [{hidden} session{plural} in other projects hidden — "
         'pass scope="all" to include them]'
     )
+
+
+# Says what a cut-off search cannot: that a missing chat is not a missing record.
+_PARTIAL_NOTE = (
+    " [partial: the search ran out of time, so better matches, mostly in older "
+    "sessions, may be missing. Search again with fewer or rarer words to cover them.]"
+)
+# A query of common or very short words cannot be looked up in the whole history.
+_NEWEST_ONLY_NOTE = (
+    " [only recent history was searched: every word of this query is too common or too "
+    "short to look up. Add a rarer word, such as a file name or an error text, to search "
+    "older sessions.]"
+)
 
 
 def _capped(text: str, ctx: ToolCtx) -> str:
@@ -275,31 +293,49 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
             is_error=True,
         )
     query = str(input.get("query", "") or "").strip()
-    terms = [t.lower() for t in re.split(r"\s+", query) if t]
+    typed = [t for t in re.split(r"\s+", query) if t]
+    terms = [t.lower() for t in typed]
     if not terms:
         return await _list_recent(input, ctx)
     limit = max(1, int(input.get("limit") or 5))
     scope = _scope_of(input)
 
-    hits = await asyncio.to_thread(search, terms, limit=limit, exclude_session_id=ctx.session_id)
+    here = project_root_for(ctx.cwd)
+    options: dict[str, Any] = {"limit": limit, "exclude_session_id": ctx.session_id}
+    takes, lower = inspect.signature(search).parameters, str.lower
+    if scope != "all" and "project" in takes:
+        options["project"] = here
+    if "typed" in takes:
+        options["typed"], lower = typed, searchable
+    hits = await asyncio.to_thread(search, terms, **options)
     if inspect.isawaitable(hits):
         hits = await hits
 
+    answer = hits if isinstance(hits, SessionSearchHits) else None
+    limits = ""
+    if answer is not None:
+        limits = (_NEWEST_ONLY_NOTE if answer.newest_only else "") + (_PARTIAL_NOTE if answer.partial else "")
     hits = [h for h in hits if h.score > 0]
-    # The backend is asked to rank; re-sorting here keeps the contract cheap
-    # for hosts that only filter. Project scope is applied on top and is a
-    # stable sort, so score order survives inside each bucket.
-    hits = sorted(
-        hits, key=lambda h: (-getattr(h, "best", 0), -h.score, -h.last_ts)
-    )
-    hits, hidden = _scoped(hits, project_root_for(ctx.cwd), scope)
+    if answer is None:
+        # The backend is asked to rank; re-sorting here keeps the contract cheap
+        # for hosts that only filter.
+        hits = sorted(
+            hits, key=lambda h: (-getattr(h, "best", 0), getattr(h, "spread", 0), -h.score, -h.last_ts)
+        )
+    # Project scope is applied on top and is a stable sort, so the order
+    # survives inside each bucket.
+    hits, hidden = _scoped(hits, here, scope)
+    elsewhere = _elsewhere_note(hidden)
+    if answer is not None and scope != "all":
+        elsewhere = _elsewhere_note(hidden, answer.elsewhere, answer.elsewhere_newest_only)
+    terms = [lower(t) for t in typed]
     if not hits:
         # A one-line "nothing matched" is already shorter than any pointer at
         # it, so the repeat case just says so and returns the same line.
         text = (
-            f"no stored session matched {query!r} — try fewer or different terms."
-            + _elsewhere_note(hidden)
-        )
+            f"no recent session matched {query!r}." if answer is not None and answer.newest_only
+            else f"no stored session matched {query!r} — try fewer or different terms."
+        ) + elsewhere + limits
         if _is_repeat(terms, limit, scope, text, ctx):
             text += "\n[note: identical search already run this session]"
         return ToolOutcome(text=text)
@@ -314,14 +350,14 @@ async def handler(input: dict[str, Any], ctx: ToolCtx) -> ToolOutcome:
         if len(hits) > len(shown)
         else f"{len(hits)} session(s) matched; best first:"
     )
-    lines: list[str] = [header + _elsewhere_note(hidden)]
+    lines: list[str] = [header + elsewhere + limits]
     zone = await asyncio.to_thread(history_zone, ctx.extra)
     for hit in shown:
         lines.append(
             f"{_label(hit.session_id, hit.title, getattr(hit, 'worker', None))} "
             f"({_stamp(hit.last_ts, zone)}, score {hit.score}):"
         )
-        lines.extend(_snippet_lines(hit.texts, terms, getattr(hit, "text_times", ()), zone))
+        lines.extend(_snippet_lines(hit.texts, terms, getattr(hit, "text_times", ()), zone, lower))
     text = "\n".join(lines)
     text = _capped(text, ctx)
     if _is_repeat(terms, limit, scope, text, ctx):

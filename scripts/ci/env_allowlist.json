@@ -224,6 +224,11 @@
     "target_pr": 2,
     "base_settings": true
   },
+  "AI_SHUFFLE_PERF_TAIL_OPEN": {
+    "kind": "internal",
+    "reason": "Temporary default-on rollback switch for opening long chats at their newest turns",
+    "base_settings": false
+  },
   "AI_SHUFFLE_PERF_TRANSCRIPT_OP_RETENTION": {
     "kind": "internal",
     "reason": "Rollout kill switch for bounded duplicate transcript-operation retention; disables the new maintenance pass without deleting chat content",
@@ -289,6 +294,11 @@
   "AI_SHUFFLE_TEST_SCRATCH_ROOT": {
     "kind": "internal",
     "reason": "Existing internal build/test protocol or source identifier (not a deployment option); conservative literal scan baseline.",
+    "base_settings": false
+  },
+  "AI_SHUFFLE_TEST_ONLY_READY_PROBE_SECONDS": {
+    "kind": "internal",
+    "reason": "Test only: CI's updater lane probes the application more often than every 30 s, with the same time limits; never set on an install",
     "base_settings": false
   },
   "AI_SHUFFLE_TRANSCRIPT_PRODUCER": {

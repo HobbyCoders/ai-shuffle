@@ -115,9 +115,9 @@ Compaction is mechanical: it does not need a separate model call to invent a sum
 
 This is recoverable history, not unlimited active context. Retrieval depends on the retained session store and available history tools; content truncated before storage cannot be reconstructed. History expansion is text-only, so images may need to be read again.
 
-Main-conversation compactions on the Claude Code CLI go through Fluid's same three mechanical stages by default. `DelegatedLoop(claude_mod_compaction=...)` decides it per loop (default on; Fluid reads no environment for it), and the app passes the owner's **Smarter compaction** setting (Settings → Providers → Claude → Sessions; `app/core/claude_compaction.py`, system setting `claude_compaction`). Off, or on a CLI too old for the mod, Claude Code compacts on its own. It requires the Claude mod and both history tools. The hook posts handle-bearing CLI rows to a session-scoped, token-authenticated loopback bridge. Exact stored-path matches can be compacted; CLI-only rows stay opaque and keep their handles. Kept rows preserve signed or image state through their original handles, while replacements carry real stored-node references. The bridge does not mutate stored history or call a model.
+Main-conversation compactions on the Claude Code CLI go through Fluid's same three mechanical stages by default. `DelegatedLoop(claude_mod_compaction=...)` decides it per loop (default on; Fluid reads no environment for it), and the app passes the owner's **Smarter compaction** setting (Settings → Providers → Claude → Sessions; `app/core/claude_compaction.py`, system setting `claude_compaction`). Off, or on a CLI too old for the mod, Claude Code compacts on its own. It requires the Claude mod and both history tools. The hook posts handle-bearing CLI rows to a session-scoped, token-authenticated loopback bridge. Exact stored-path matches can be compacted; CLI-only rows stay opaque and keep their handles. Kept rows preserve signed or image state through their original handles, while replacements carry real stored-node references. The newest request a person wrote stays whole while only turns the host started follow it (a usage-limit resume, finished background work, a wake, an automation, an Away mode answer, another agent's message), and so do messages typed since; what `TurnStarted` recorded (`source`, and `automatic` for an Away mode answer) decides who started a turn, never its text. The bridge does not mutate stored history or call a model.
 
-Off keeps the note-only hook. Subagents pass through unchanged. On, precompute is skipped; a bridge error, a ten-second timeout, an unsafe tool pair, or no safe saving calls Claude Code's original compaction with the original event. The log reports one fallback reason without transcript content. The mod learns the route is mounted from `FLUID_CLAUDE_MOD_COMPACT_URL`, which the loop sets in the CLI's environment only when it mounts the route (and always strips from the inherited environment); like the usage bridge variables, the mod reads it once and unsets it. It is a per-spawn handshake, not a switch.
+Off keeps the note-only hook. Subagents pass through unchanged. On, precompute is skipped; a bridge error, a 60-second timeout, an unsafe tool pair, a chat whose tool list leaves out the history tools, or an automatic compaction that would keep more than 75% calls Claude Code's original compaction with the original event. Whenever Claude Code's own summarizer starts, the log line `Claude Code's own summarizer is compacting (<trigger>): <reason>` says why: Fluid's own refusal text (counts, never content), or only the type of any other error. The mod learns the route is mounted from `FLUID_CLAUDE_MOD_COMPACT_URL`, which the loop sets in the CLI's environment only when it mounts the route (and always strips from the inherited environment); like the usage bridge variables, the mod reads it once and unsets it. It is a per-spawn handshake, not a switch.
 
 ### Python tool orchestration
 
@@ -276,7 +276,7 @@ samples superseded by another navigation, are dropped.
 - `chat.open` runs from `switchSession` until ChatView shows the session neither
   loading nor restoring. Cached opens count too, so keep cold and cached runs apart.
 
-**Agent startup.** Each turn logs up to four INFO lines starting
+**Agent startup.** Each turn logs up to four start-up INFO lines starting
 `perf.agent_startup`, with session and turn IDs: `options_built`, `adapter_ready`,
 `submitted` (the adapter accepted the call, not model receipt) and `first_event`
 (the first adapter event, which may be an init frame, not a token). `elapsed_ms`
@@ -304,6 +304,20 @@ into a parked turn, whose insert time is the logical turn's start), and
 `restore`, `idle_reader`, `settle`, `recorder`, `reader_lock`, `swarm`, `pump`).
 Only `queue_parts` uses the wall clock, so read it only for turns written on the
 same machine.
+
+What the owner waits for is one more line when the turn ends, `stage=first_visible`:
+`text_ms` to the first text of the answer and `block=thinking|tool_use block_ms=` to the
+first thinking text or tool card, whichever came first. Each is taken where the frame
+that draws it is sent, so the CLI's init frame, keep-alives, blank text, a block that
+only opened, thinking the provider withholds and a subagent's own output never count
+(a chat set to hide thinking still counts it). A turn that showed neither logs no such
+line. With `since=send` both count from the turn row's insert; `since=start` means that
+time is unknown (see `admit`) and they count from the generator. `elapsed_ms` is the
+earlier of the two on the generator's clock, as on the other lines. `lane` is
+`delegated` or `native`; `process` is `reused`, `restarted` (the chat already ran, but
+this turn started a new CLI or engine) or `new`. `cache_read` and `input` are the first
+model call's tokens read from cache and its whole input, when the provider counted them.
+No message text is logged.
 
 A fifth INFO line, `perf.agent_startup.options`, splits `options_built` into its
 parts: `prelude_ms` (profile, project, session and lane reads), `checkout_ms` (the
@@ -367,6 +381,7 @@ Server-side switches are environment variables read by the worker on each event-
 | --- | --- | --- |
 | `AI_SHUFFLE_PERF_SLIM_USAGE_REPLAY` | Kill switch | The event feed sends stored `turn.usage` rows unchanged. Rows written before this change then carry the full context-usage snapshot twice (about 50 KB each). New rows are written compact regardless; the full breakdown is always available from `GET /api/v1/sessions/{id}/context-usage`. |
 | `AI_SHUFFLE_PERF_COALESCE_SUBAGENT_PROGRESS` | Kill switch | Opening a chat replays one `subagent.progress` frame per subagent text delta, instead of one frame per run of consecutive deltas from the same subagent. |
+| `AI_SHUFFLE_PERF_TAIL_OPEN` | Kill switch (server, read per request) | Off, opening a long chat sends its history before anything shows. Default-on sends about the last 30 turns (fewer past about 4 MB, the newest turn always whole); the page loads the full history the first time the reader needs something older. `0` restores the load from before this change: everything, or for a compacted chat what follows the compacted part. |
 
 ## Dark transcript producer
 

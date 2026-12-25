@@ -13,6 +13,7 @@ export interface Model3DResponse {
   success: boolean;
   task_id?: string;
   model_url?: string;
+  output_url?: string;
   file_path?: string;
   filename?: string;
   progress?: number;

@@ -277,7 +277,7 @@ def test_real_postgresql_copy_migrate_and_put_back(tmp_path):
     root = tmp_path / "data"
     root.mkdir()
     port = _free_port()
-    db = runtime.Database(SimpleNamespace(effective_data_dir=root), port=port, disposable=True)
+    db = runtime.Database(SimpleNamespace(effective_data_dir=root), port=port, disposable=True, durable=True)
     db.open()
 
     def sql(text):
@@ -295,7 +295,7 @@ def test_real_postgresql_copy_migrate_and_put_back(tmp_path):
         sql("UPDATE version SET v = 'migrated'; DROP TABLE rows")
 
         db.close()  # the container restarts during the first start
-        db = runtime.Database(SimpleNamespace(effective_data_dir=root), port=port, disposable=True)
+        db = runtime.Database(SimpleNamespace(effective_data_dir=root), port=port, disposable=True, durable=True)
         db.open()
         assert db.update_databases() == [SNAPSHOT]
         db.restore_snapshot(SNAPSHOT, FAILED)

@@ -1372,8 +1372,13 @@ async def test_dirty_default_branch_releases_holds_without_moving_owner(pair, mo
 
 
 @pytest.mark.asyncio
-async def test_push_failure_releases_reservation_without_moving_owner(pair, monkeypatch):
+@pytest.mark.parametrize("joint_release_fails", [False, True])
+async def test_push_failure_releases_reservation_without_moving_owner(pair, monkeypatch, joint_release_fails):
     a, b, source, target = pair
+    if joint_release_fails:
+        def lost(_runs):
+            raise ConnectionError("server closed the connection")
+        monkeypatch.setattr(handoff.runs, "release_runs", lost)
     import subprocess
     original_run = checkout_transfer._run
     def fail_push(cwd, *args, **kwargs):
@@ -2007,3 +2012,34 @@ async def test_idle_receiving_checkout_users_cannot_start_until_the_import_ends(
         assert runs.get_active_run("handoff-test") is None
         assert not handoff.admission_held("new-receiver")
         assert runs.claim_run("idle-receiver", settings.effective_instance_id, 60)
+
+
+@pytest.mark.asyncio
+async def test_a_moved_antigravity_chat_is_still_not_rewound(pair, monkeypatch):
+    """The move drops the agent's resume handle, but the agent still keeps the
+    conversation: the engine's own record of the last turn says so."""
+    from psycopg2.extras import Json
+
+    from app.api import commands
+    from app.core.provider import fluid_transcript
+
+    a, b, _, _ = pair
+    with a.active(), get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("UPDATE fluid_sessions SET cli_session_id='agent-conversation' WHERE session_id='ses_source'")
+        cursor.execute("INSERT INTO fluid_session_events (session_id, seq, event) VALUES (%s, %s, %s)",
+                       ("ses_source", 1, Json({"_cls": "TurnStarted", "provider": "antigravity"})))
+
+    async def call(device, action, body, **kwargs):
+        with a.active():
+            return await control.handle(action, body, from_device=b.device_id)
+
+    monkeypatch.setattr(control, "call", call)
+    with b.active():
+        await handoff.receive(database.get_session("handoff-test"))
+        sdk = database.get_session("handoff-test")["sdk_session_id"]
+        assert fluid_transcript.get_cli_session_id(sdk) is None
+        result = await commands.execute_rewind("handoff-test", commands.RewindRequestV2(
+            target_uuid="node1", include_response=False))
+        assert not result.success and "Antigravity" in result.error
+        assert [n["node_id"] for n in fluid_transcript.load_fluid_path(sdk)] == ["node1"]

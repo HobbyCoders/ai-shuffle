@@ -171,7 +171,7 @@ PYTHONPATH=fluid pytest tests/core/test_example.py -q
 cd frontend
 npm run check
 npm run test
-npm run build
+npm run build:cached   # `npm run build` without recompiling unchanged components
 cd ..
 
 # Tools build
@@ -401,6 +401,15 @@ in the system temp directory (`ai-shuffle-pytest-xdist.lock`) and prints a
 notice every 15 seconds while another run holds it. It gives up after 20
 minutes and runs anyway. The gate is off in GitHub Actions and for runs
 without `-n`; set `AI_SHUFFLE_PYTEST_GATE=0` to bypass it.
+
+A test under `tests/` that runs for 120 seconds fails with a stack trace
+(`timeout` in `pytest.ini`, the limit CI uses). Give a test that is really that
+slow `@pytest.mark.timeout(N)`; `--timeout=0` turns the limit off for one run.
+
+Memory stores a test opens skip SQLite's disk flushes: both `conftest.py` files
+turn them off, because on a slow disk they were most of a memory test's time.
+The product has no such switch. Mark a test of crash durability, WAL or
+checkpoints `@pytest.mark.real_sqlite_flush` to keep real flushes.
 
 ### fluid Tests
 

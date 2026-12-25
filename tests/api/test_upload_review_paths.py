@@ -259,7 +259,8 @@ async def test_owner_materialized_attachment_rewinds_and_resends_through_a_viewe
     assert materialized.read_bytes() == b"image"
     user = next(row for row in session_events.get_events(SID) if row["event_type"] == "message.user")
     assert user["payload"]["upload_owner_id"] == owner
-    _patch_checkpoints(monkeypatch, [_cp("first-upload", f"inspect @{materialized}")])
+    _patch_checkpoints(monkeypatch, [
+        _cp("first-upload", f"inspect @{materialized}", at=user["payload"]["owner_message_at"])])
     restored = await execute_rewind_and_wait(SID, commands.RewindRequestV2(target_uuid="first-upload", include_response=False))
     assert restored.success, restored.error
     assert restored.restored_upload_paths == [str(materialized)]

@@ -215,6 +215,7 @@ def up_workers(args: argparse.Namespace) -> int:
             reporters: list[threading.Thread] = []
             watchers: list[devloop.Watcher] = []
             fake = voice = None
+            fakes_fal: list = []
             errors: list[str] = []
             deadline = time.monotonic() + args.ttl_seconds
             owner_pid = os.getppid()
@@ -264,10 +265,20 @@ def up_workers(args: argparse.Namespace) -> int:
                         fake_claude.cover_home(Path(env["HOME"]), bin_dir)
                         instance.data["claude_cli"] = {"mode": "fake", "path": str(bin_dir / "claude"),
                                                        "log": str(fake_claude.log_path(home))}
+                    if args.fake_fal:
+                        from scripts.devloop import fake_fal as fal_fixture
+
+                        # One fake per worker: each worker's own fal account.
+                        fake_fal = fal_fixture.FakeFal(log_path=home / "fake-fal.jsonl")
+                        fakes_fal.append(fake_fal)
+                        env["PATH"] = fal_fixture.install(home, fake_fal.url, env["PATH"])
+                        instance.data["fake_fal"] = {"url": fake_fal.url, "log": str(fake_fal.state.log)}
                     db_port = free_port(exclude=used)
                     used.add(db_port)
                     instance.database = runtime.Database(SimpleNamespace(effective_data_dir=Path(env["DATA_DIR"])),
-                                                         port=db_port, disposable=True)
+                                                         port=db_port, disposable=True,
+                                                         durable=args.durable_db)
+                    instance.data["durable_db"] = args.durable_db
                     instance.data["urls"]["peer"] = env["CLUSTER_ADVERTISE_URL"]
                     control_host = instance.browser if str(args.fake_voice_host) == "0.0.0.0" else "127.0.0.1"
                     instance.data["fake_voice"] = {
@@ -356,6 +367,8 @@ def up_workers(args: argparse.Namespace) -> int:
                     fake.close()
                 if voice is not None:
                     voice.close()
+                for fake_fal in fakes_fal:
+                    fake_fal.close()
                 devloop.remove_own_status(args.status, os.getpid())
                 devloop.log.info("stopped; BOTH apps, PostgreSQL clusters and Vites are down")
             if errors and args.ci:

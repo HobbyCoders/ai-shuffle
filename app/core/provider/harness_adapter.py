@@ -242,6 +242,7 @@ _FLUID_TURN_SOURCES = {
     "promotion": "promotion",
     "automation": "automation",
     "automation_step": "automation",
+    "watch": "automation",
 }
 
 
@@ -391,6 +392,8 @@ class HarnessAdapter:
         # Whether a person entered that turn in the app (the row's own
         # admission; set_turn_person_entered). Same lifetimes as the sources.
         self._next_turn_person_entered: bool = False
+        # Whether that turn is an Away mode answer (set_turn_answered_automatically).
+        self._next_turn_automatic: bool = False
         self._connect_turn_person_entered: bool = False
         # Whose saved rules apply: a reused client can change agent per turn.
         self._rules_profile: Optional[str] = None
@@ -801,6 +804,7 @@ class HarnessAdapter:
             cli_env = apply_delegated_cli_limits(await run_sync(
                 inject_claude_code_auth, dict(options.env or {}),
                 options.extra.get("provider_id"),
+                sign_in=getattr(self._sdk_options, "aih_claude_sign_in", None),
             ))
             self._bound_cli_projects = None
             if CONFIG_DIR_ENV in cli_env.get(UNSET_ENV, "").split(","):
@@ -2113,6 +2117,7 @@ class HarnessAdapter:
         # memory. Rendered fresh on every send, so nothing the model reads is
         # older than this turn. The memory snapshot rides only when the model
         # does not already hold it (see _memory_turn_note).
+        automatic, self._next_turn_automatic = getattr(self, "_next_turn_automatic", False), False
         source = self._take_turn_source()
         source = _source or source
         self._time_source = source
@@ -2173,7 +2178,7 @@ class HarnessAdapter:
         # so the cast bridges the vendor annotation without touching the value.
         try:
             await self._submit_turn(UserTurn(
-                content=cast(Any, content), source=source,
+                content=cast(Any, content), source=source, automatic=automatic,
                 submitted_prompt=submitted_prompt if content != submitted_prompt else None,
                 context_pin=self._memory_context_pin(content),
                 host_time_note=bool(note) and self._host_time_note_rendered,
@@ -2400,6 +2405,7 @@ class HarnessAdapter:
         self._next_app_turn_source = app_source
         # A new source never inherits an older turn's provenance.
         self._next_turn_person_entered = False
+        self._next_turn_automatic = False
 
     def steering_guard_row(self) -> Optional[str]:
         """The Antigravity provider row this live agent runs on, or None.
@@ -2422,6 +2428,12 @@ class HarnessAdapter:
         the source."""
         from app.db.turns import entry_state
         self._next_turn_person_entered = entry_state(entered)
+
+    def set_turn_answered_automatically(self) -> None:
+        """The next turn is an answer Away mode gave (call after
+        ``set_turn_source``). The engine records that beside the source, which
+        scheduling and permissions read and which stays as it is."""
+        self._next_turn_automatic = True
 
     def set_rules_profile(self, profile_id: Optional[str]) -> None:
         self._rules_profile = profile_id
@@ -3485,7 +3497,11 @@ class HarnessAdapter:
         return f"<system-reminder>\n{delivery.text}\n</system-reminder>" if delivery else None
 
     def _memory_eligible_lines(self) -> list[str]:
-        """Live candidates through the same owner/scope/safety screen as base."""
+        """Live candidates through the same owner/scope/safety screen as base.
+
+        The same rendering as :meth:`_memory_section`, which the store ranks
+        once. A learned behaviour rule is not among them: it has its own
+        section, in full, for the model families it applies to."""
         extra = getattr(self._options, "extra", None) or {}
         if self._options is None or extra.get("assistant_proactive") is not None:
             return []
@@ -3495,8 +3511,12 @@ class HarnessAdapter:
             if not sid:
                 return []
             store, project = session_memory(sid, self._options.cwd)
-            return store.memory_snapshot_plan(project, checkout=self._options.cwd,
-                                              task_query=getattr(self, "_memory_initial_task", ""))["eligible_lines"]
+            plan: Dict[str, Any] = {}
+            store.render_memory_section(project, checkout=self._options.cwd,
+                                        task_query=getattr(self, "_memory_initial_task", ""),
+                                        model=self._options.model or self._current_model or "",
+                                        plan_out=plan)
+            return plan.get("eligible_lines", [])
         except Exception:  # noqa: BLE001 — uncertainty cannot expose extra facts
             logger.warning("[HarnessAdapter] task memory candidates failed", exc_info=True)
             return []
@@ -3580,7 +3600,8 @@ class HarnessAdapter:
         self._turn_limit_rejected = False
 
     async def steer(
-        self, text: str, *, id: Optional[str] = None, origin: str = "user", accepted_at: float | None = None
+        self, text: str, *, id: Optional[str] = None, origin: str = "user", accepted_at: float | None = None,
+        automatic: bool = False,
     ) -> None:
         """Hand ``text`` to the RUNNING turn as a fluid ``Steer``.
 
@@ -3590,6 +3611,8 @@ class HarnessAdapter:
         firing — in the harness-notice marker, which says it is not the user
         and asks for nothing. Task-notification summaries are text a sub-agent
         wrote, so they must never arrive in the user's marker.
+        ``automatic`` records that the host wrote it in the owner's place (an
+        Away mode answer); it is delivered like any other answer.
 
         Both legs accept it and both receipt it with ``SteerDelivered`` (mirrored
         to :class:`SteerDeliveredEvent`), but they deliver differently: the
@@ -3608,7 +3631,8 @@ class HarnessAdapter:
         """
         if self._engine is None:
             raise RuntimeError("Adapter not connected")
-        await self._engine.submit(Steer(text=text, id=id, origin=origin, accepted_at=accepted_at))
+        await self._engine.submit(Steer(text=text, id=id, origin=origin, accepted_at=accepted_at,
+                                        automatic=automatic))
 
     async def steer_peer(self, text: str, *, sender: str, id: Optional[str] = None,
                          provenance: str = "peer") -> None:
@@ -4013,7 +4037,8 @@ class HarnessAdapter:
         hooks on them: this adapter builds DelegatedLoop without a permission
         engine, so a saved Deny on a bridged app tool is not enforced when the
         CLI runs that tool without a prompt (a safe tool on --allowed-tools,
-        an Auto classifier approval). Order here: ``inner``'s denial
+        an Auto classifier approval), except for the tools
+        ``_guard_assistant_dispatch`` looks up. Order here: ``inner``'s denial
         (``_delegated_tool_policy``) wins, then unless the live mode is
         Bypass a saved Deny denies with "Denied by saved rule". A failed
         lookup denies too. A saved Allow grants nothing here; asks stay with
@@ -7012,33 +7037,40 @@ class HarnessAdapter:
         dispatch = registry.dispatch
         assistant = _assistant_scope(options) is not None
 
+        async def saved_denial(name: str, input: Dict[str, Any]) -> Optional[str]:
+            """A saved Deny's refusal; it wins over every mode short of Bypass."""
+            if self.permission_mode == "bypassPermissions":
+                return None
+            try:
+                return SAVED_RULE_DENIAL if await self._saved_rule_decision(name, input) == "deny" else None
+            except Exception:  # noqa: BLE001 — fail closed: the call may be one the owner saved as Deny
+                logger.warning("[HarnessAdapter] saved-rule lookup failed for %s; denying it",
+                               name, exc_info=True)
+                return HOST_DENIES_UNREAD
+
         async def guarded_dispatch(
             name: str, input: Dict[str, Any], ctx: Optional[ToolCtx] = None, **kwargs: Any,
         ) -> ToolOutcome:
-            from app.core.background_permissions import has_own_consent
+            from app.core.background_permissions import canonical, has_own_consent
+            from app.core.tool_access import JOB_LOOKUP
 
-            denial = None
+            # A generation tool brought the lookup along (tool_access.with_job_lookup),
+            # so a saved Deny on it is read before anything below asks for the call.
+            denial = await saved_denial(name, input) if canonical(name) == JOB_LOOKUP else None
             agent_id = ctx.extra.get("agent_id") if ctx is not None else None
             spec = registry.get(name)
             source = getattr(spec, "source", None) if spec is not None else None
-            if self._is_delegated and await self._fence_asks(name, input, source=source):
+            if denial:
+                pass
+            elif self._is_delegated and await self._fence_asks(name, input, source=source):
                 # The Google fence for a bridged tool, whatever the mode.
                 denial = await self._ask_fence(name, input, agent_id=agent_id, source=source)
-            elif not assistant:
-                pass
-            elif not native and self._owner_needed(name, input):
+            elif assistant and not native and self._owner_needed(name, input):
                 denial = await self._ask_owner(name, input, agent_id=agent_id)
-            elif has_own_consent(name) and self.permission_mode != "bypassPermissions":
+            elif assistant and has_own_consent(name):
                 # The tool's own card or grant is the owner's consent
-                # (background_permissions.OWN_CONSENT_TOOLS); a saved Deny still
-                # wins, as it does over every mode short of Bypass.
-                try:
-                    if await self._saved_rule_decision(name, input) == "deny":
-                        denial = SAVED_RULE_DENIAL
-                except Exception:  # noqa: BLE001 — fail closed: the call may be one the owner saved as Deny
-                    logger.warning("[HarnessAdapter] saved-rule lookup failed for %s; denying it",
-                                   name, exc_info=True)
-                    denial = HOST_DENIES_UNREAD
+                # (background_permissions.OWN_CONSENT_TOOLS).
+                denial = await saved_denial(name, input)
             if denial:
                 return ToolOutcome(text=denial, is_error=True)
             return await dispatch(name, input, ctx, **kwargs)

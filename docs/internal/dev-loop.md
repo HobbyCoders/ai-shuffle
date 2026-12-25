@@ -23,6 +23,18 @@ CI (`--ci`, including `scripts/devloop/ci.py`) and
 `--workers 2` **never pause**, regardless of this flag: paired workers need
 continuous presence and sync, and CI needs stable journey timing.
 
+The throwaway PostgreSQL **does not wait for the disk**: `initdb --no-sync`, and
+`fsync`, `synchronous_commit` and `full_page_writes` off. Creating the schema
+otherwise takes most of the start on a slow disk. The data survives a pause and
+wake, and an app restart, because PostgreSQL still stops cleanly. A PostgreSQL
+crash can lose the last commits, and a machine crash can corrupt the data, so use
+`--durable-db` for a crash test too. Writes also look faster than on a real
+worker: **add `--durable-db` to `up` when you time writes, commits or startup**
+(works with `--workers 2` and `--ci`; `status` shows it as `durable_db`). Branch
+previews (`python -m app.preview_run`) are fast too. `scripts.perf.sync_bench` and
+the startup rig keep the flushes by themselves. Installed and production
+databases always keep PostgreSQL's durable defaults.
+
 Disposable previews, dev loops (both workers), profiling copies and private test
 clusters use `dynamic_shared_memory_type=mmap`, including during `initdb` and
 retained-data wakeups. The separate desktop source-preview launcher also opts in
@@ -134,6 +146,7 @@ inside a private directory:
 | --- | --- |
 | `state` | `starting`, `pairing` (two workers), `ready`, `restarting`, `pausing`, `paused`, `waking`, `pause-failed`, `app-exited` or `stopping` |
 | `pause` | Whether automatic pausing is enabled and its idle deadline in seconds |
+| `durable_db` | Whether `--durable-db` kept PostgreSQL's disk flushes on |
 | `pid`, `pid_identity` | The launcher and its start time (a reused pid is not the launcher) |
 | `mode` | `dev`, or `ci` for `--ci` |
 | `access_link`, `urls.ui` | The link to open; the UI (Vite, or the stamped build) origin |
@@ -267,12 +280,38 @@ keeps the original single-worker behavior.
   the next save restart it, but the start that save triggers is held again: if
   the very first start crashed before seeding, the fixed start seeds, and a
   second save during it waits. After the first ready start, saves restart at once.
-* `--no-vite` serves the stamped build instead (`(cd frontend && npm run build)
-  && python -m app.preview stamp` first).
+* `--no-vite` serves the stamped build instead (`(cd frontend && npm run
+  build:cached) && python -m app.preview stamp` first).
+
+### Repeated UI builds: `npm run build:cached`
+
+`npm run build` compiles every Svelte component twice for the web UI and twice
+for the phone UI, which is most of its time. `npm run build:cached` makes the same
+files but keeps the compiled components, so a repeated build only compiles what
+changed. `SHUFFLE_SKIP_MOBILE_UI=1` works with both.
+
+* **It cannot serve an outdated component.** An entry is found by a hash of the
+  component's full source before and after preprocessing, its path in the
+  repository, every compiler option, npm's record of the installed packages, the
+  compiler's own files and the cache's format version. A changed input is another
+  entry. A damaged entry, an option that is a function, or a compiler `rootDir`
+  other than the checkout means compiling.
+* **Where it is:** `ui-compile-cache` in the clone's Git folder (`git rev-parse
+  --git-common-dir`), shared by all its worktrees and never part of a build, a
+  package or a Docker context. Outside a Git clone everything is compiled.
+  Entries unused for 14 days go after each cached build, and the longest unused
+  ones beyond 512 MB. Deleting the folder is always safe.
+* **Releases and CI never use it.** They run `npm run build`, which does not load
+  the cache at all, and `build:cached` itself compiles everything when `CI` is
+  set. Keep it that way: use `build:cached` only for a build you look at yourself,
+  and `npm run build` for `--ci`, journeys and measurements.
+
+The code is `frontend/scripts/compile-cache.mjs`; its log line says how many
+components came from the cache.
 
 ## Performance fixture (`--seed long`)
 
-Use `python -m scripts.devloop up --seed long --no-vite` for repeatable
+Use `python -m scripts.devloop up --seed long --no-vite --durable-db` for repeatable
 performance measurements: a 1,480-turn / 104,630-event rich long transcript and
 two small switch targets instead of the default projects/calls fixture.
 The display-only provider makes no model requests. Status includes session ids,
@@ -649,6 +688,24 @@ subscription usage, rate limit or real context accounting. The instance's
 own `HOME/.local/bin/claude`, which app startup puts first on PATH and the
 app's installer writes to, is also linked to the fake. The app therefore sees
 Claude Code as installed, and nothing in the instance can come before the fake.
+
+## fal.ai: the fake queue (`--fake-fal`)
+
+`up --fake-fal` runs a fake fal.ai (`scripts/devloop/fake_fal.py`): catalog,
+prices, the job queue and finished files. The app's real Node worker and the
+real fal client use it through a `node` shim on the instance's own PATH, which
+sends every fal address to the fake and refuses any other host. A dummy fal key
+is stored if there is none, so nothing can reach or pay the real fal.ai. With
+`--workers 2` each worker gets its own fake, like two fal accounts.
+
+The status file's `fake_fal` names its URL and log. `POST <url>/_fake/jobs`
+with `{"seconds": 400, "outcome": "ok", "times": 1}` sets how long the next job
+takes and how it ends (`fail`, `submit-504` and `submit-drop` are the
+failures; `"lost_files": 2` makes the first two downloads answer 503, `"answer_after": 30`
+holds the submit's answer that long after the job is queued), `POST <url>/_fake/outage` with `{"seconds": 30}` makes the queue
+answer 503, and `GET <url>/_fake/state` lists every submission, so a test can
+check that a job was paid for once. The fake AI's default script answers the
+wake of a finished job by fetching it with `getGeneration`.
 
 ## Google Antigravity: the fake `agy` (`--fake-antigravity`)
 

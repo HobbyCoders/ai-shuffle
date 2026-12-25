@@ -18,9 +18,8 @@
 		content: string;
 		timestamp?: Date | string;
 		sessionId?: string | null;
-		rowId?: string | null;  // The transcript row's own id (its dialogs' Back and Forward steps name it)
+		rowId?: string | null;  // The transcript row's own id (a rewind and its dialog's Back and Forward steps name it)
 		messageUuid?: string | null;  // UUID from JSONL for direct rewind
-		userPromptOccurrence?: number | null;  // 0-based occurrence among identical-content user prompts — rewind fallback when uuid is absent
 		rewindEligible?: boolean;
 		onRewindComplete?: (warning?: string, rewoundPrompt?: string, uploadPaths?: string[], unsentRestored?: boolean, uploadReferences?: import('$lib/api/rewind').UploadReference[]) => void;  // Optional warning for partial success
 		notSent?: boolean;
@@ -32,7 +31,7 @@
 		questionAnswers?: QuestionAnswerMessage | null;
 	}
 
-	let { content, timestamp, sessionId = null, rowId = null, messageUuid = null, userPromptOccurrence = null, rewindEligible = true, onRewindComplete, midTurn = false, notSent = false, notSentMessageId = null, uploadPaths = [], uploadReferences = [], questionAnswers = null }: Props = $props();
+	let { content, timestamp, sessionId = null, rowId = null, messageUuid = null, rewindEligible = true, onRewindComplete, midTurn = false, notSent = false, notSentMessageId = null, uploadPaths = [], uploadReferences = [], questionAnswers = null }: Props = $props();
 
 	let isHovered = $state(false);
 	let expanded = $state(false);
@@ -87,7 +86,6 @@
 				{notSentMessageId}
 				{uploadPaths}
 				{uploadReferences}
-				{userPromptOccurrence}
 				{rewindEligible}
 				{onRewindComplete}
 			/>

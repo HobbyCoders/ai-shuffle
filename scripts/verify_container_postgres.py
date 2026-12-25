@@ -58,8 +58,9 @@ for base in bases:
 
 
 class Check:
-    def __init__(self, image, artifacts):
+    def __init__(self, image, artifacts, probe_interval=None):
         self.image = image
+        self.probe_interval = probe_interval
         self.artifacts = artifacts
         self.artifacts.mkdir(parents=True, exist_ok=True)
         self.prefix = "shuffle-pg-check-" + uuid.uuid4().hex[:10]
@@ -232,7 +233,10 @@ class Check:
                         self.artifacts / "updater-build.log", check=False)
         public = self.artifacts / "updater-ci-public.pem"
         self.docker("cp", initial + ":/data/application-updates/ci-public.pem", public)
-        app = self.launch(volume, chrome=True, env={"AI_SHUFFLE_UPDATER_FIXTURE": "1"},
+        env = {"AI_SHUFFLE_UPDATER_FIXTURE": "1"}
+        if self.probe_interval is not None:
+            env["AI_SHUFFLE_TEST_ONLY_READY_PROBE_SECONDS"] = str(self.probe_interval)
+        app = self.launch(volume, chrome=True, env=env,
                           mounts=[fixture_mount,
                                   f"type=bind,src={public.resolve()},dst=/app/docker/application-update-key.pem,readonly"])
         try:
@@ -529,8 +533,11 @@ def main():
     # the release paths run both in one go. The groups share no container or volume.
     parser.add_argument("--phases", choices=("all", "lifecycle", "updater"), default="all",
                         help="lifecycle: boot, restore, identity and environment checks; updater: the signed update")
+    # Only the pull request lane passes this; the release paths check the real 30 s timing.
+    parser.add_argument("--test-only-probe-interval", type=int, default=None, metavar="SECONDS",
+                        help="the updater check's supervisor probes the application every SECONDS instead of every 30")
     args = parser.parse_args()
-    check = Check(args.image, args.artifacts)
+    check = Check(args.image, args.artifacts, args.test_only_probe_interval)
     lifecycle = args.phases in ("all", "lifecycle")
     try:
         check.docker("image", "inspect", args.image)

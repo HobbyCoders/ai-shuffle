@@ -369,7 +369,10 @@ Sync) until every worker has drained.
 take turns, behind an asyncio lock keyed by store and session (waiting never
 blocks the event loop; a close waiting over 60 seconds is skipped as `busy`
 and retried at the chat's next close). The session's watermark is read again
-once the lock is held, before any call is paid for. No file lock is held
+once the lock is held, before any call is paid for. The lines a close reflects
+are fixed before it waits: the chat may be open again by then, on another
+provider, and lines added since belong to its next close. The watermark stays
+below any such line, even one a clock change stamped earlier. No file lock is held
 across the model call: inbox and state writes run in a worker thread under
 their own short advisory locks, and a writer that could not take its lock
 writes nothing. A fact the store could not save (busy or a write error)
@@ -387,8 +390,10 @@ every engine without waiting for its reflection, then waits for all running
 reflections together for at most 10 seconds. That wait, and the unwinding of
 the ones it cancels, ends before the two-second cleanup reserve ahead of the
 supervisor's stop deadline, which stays for connectors, pending event writes
-and database teardown. Only shutdown's own engine closes skip their wait (a
-task-local flag that ends with shutdown); a concurrent eviction still waits.
+and database teardown. An eviction that makes room for another chat skips the
+wait the same way (a task-local flag that ends with that close), so the new
+chat waits only until the old agent process has stopped; its reflection
+finishes in the background. Every other close, such as an idle eviction, waits.
 If a reflection cut off there did not advance its watermark, the chat's next
 close after the restart retries those turns. A watermark write already running
 in a worker thread can still finish after the cutoff.
@@ -733,9 +738,48 @@ and fills the table in short background batches after start-up, keeping the
 older raw-JSON queries until that finishes. If the table or one of its
 functions goes missing, the triggers skip it rather than fail the transcript
 write, search falls back to the raw-JSON queries, and the next background pass
-rebuilds and refills it. A term matching more than a couple of thousand pieces
-is read newest-first, so a very common word ranks recent sessions rather than
-scanning the whole history.
+rebuilds and refills it.
+
+Chats are ranked by the most query words found together in one passage of up to
+1,000 characters, then by how close together those words are, then by how recent
+the passage is. A paragraph about the question so beats a long tool output that
+happens to contain the same words. In the default project scope, this project's
+chats come first and those with no recorded project next. Everyday words ("the",
+"why") and words without three letters or digits in a row count in a passage's
+score but never choose a chat: a passage counts only when it holds another word.
+
+Reading every piece that holds a common word would take most of a search's time,
+so a search skips older pieces, but only those that provably cannot change the best
+ten chats. It reads the newest 2 % of the table whole, scores the most promising
+chats, and takes the tenth best as the one to beat. From its number of words follows
+how many of the question's words an unread passage needs, whether it lies in one
+piece or across two, and so which words, or pairs or triples of words, have to be
+looked up. Each lookup can raise that bar for the next. Only chats whose text was
+read, that the reader may see and that are in the asked project can set the bar.
+Replies of a chat that runs on another worker are stored in fragments, so they are
+joined in the database before the words are counted; a tool result, a new run or a
+withdrawn attempt ends a reply. A word can choose such a chat only
+when one fragment holds it whole, because the index knows only fragments: a reply in
+which every word of the question is cut in two is not found.
+
+Questions and texts are lowercased alike, one character for one, so two characters stay
+as they were written: "İ" and the Kelvin sign. "İ" finds "İ", and "I" with a combining dot
+finds that; neither finds the other, as with the two spellings of "é".
+
+The proof needs SQL to find every word that Python counts. PostgreSQL lowercases the
+stored text by its locale, and AI Shuffle creates its databases with the C locale, where
+only A to Z change: "RÉSUMÉ" is stored as "rÉsumÉ". So each search asks the database what
+it makes of the letters in the question and accepts any of those forms. In the C locale a
+word without three plain letters or digits in a row (any Greek or Cyrillic word) cannot be
+looked up in the index then: it only counts in the score, unless the question has no other
+kind of word. In a database whose `lower()` can change the length of a text (ICU), nothing
+is skipped.
+
+A search stops after 20 seconds and returns what it has, and the tool's answer then
+starts with a "partial" note: better matches may be missing. A question made only of
+everyday or very short words searches the newest pieces only, and the answer says so.
+Chats of other projects are not read in the default scope, so the answer says that they
+may match, not how many do.
 
 Deferred history indexing, which keeps GIN merging out of hand-off imports, is
 experimental and off by default pending latency acceptance.
@@ -789,6 +833,43 @@ candidates, including text past the cap. A small partial btree on existing
 cap-reaching part numbers is built concurrently; no projection version bump,
 rewrite or replay is needed. Native session-list search keeps its legacy path
 until that index is valid, and only then may legacy GIN retirement begin.
+
+The paginated session search (the owner's search box) uses the projection for the
+Claude Code transcripts as well, and stops at a full page:
+
+- Titles are searched first. Messages are searched only when titles do not fill the page.
+- The trigram index lists the messages with a piece that can hold the whole query, up to
+  20,000 per source; the word indexes list the full-text matches. The candidates of each
+  chat, newest chat first, are then tested on their original text.
+- When a source has more candidates than that, or when no index can look the query up
+  (fewer than three plain letters or digits in a row), its messages are tested chat by
+  chat instead. So they are for all sources when the full-text matches already show that
+  the newest 150 chats fill the page. These limits decide the time, never the answer.
+- Chats tested one by one are taken in batches, newest first, until the page is full. A
+  batch has at most 400 chats, and fewer when the last one took a second or more, so no
+  statement comes near the 30 seconds one may take. A word that few or no chats hold can
+  still take long in all, because every chat is read.
+- All statements of a request read one snapshot (`REPEATABLE READ, READ ONLY`), so chats
+  that change meanwhile are neither returned twice nor missed. It blocks no writer. Like
+  one long query, it does hold back vacuum and concurrent index builds until it ends.
+- `_search_piece_patterns` states how a piece differs from the text a person sees: other
+  separators between text blocks, no empty blocks, and the harness notes still in place.
+  Markers and rows cut off at the cap are always candidates.
+- A prompt with a numeric `submitted_prompt` past its first text block is searched as its
+  blocks joined with nothing between them, which no pattern on the projection can follow.
+  For searches of several words, `_search_joined_prompts` reads the node table for such
+  prompts, in the same kind of batches, and gives them the older test: the first word in a
+  piece. The full scan wants 101 characters of that word in the piece and this search 80, so
+  a joined prompt with a longer first word may be found only here.
+- An imported native message counts as soon as it is promoted itself, even while its pieces
+  still wait. The full scan misses it until the piece with the first word is promoted.
+- An unfinished projection, or a database whose `lower()` changes the length of a text
+  (ICU), gets the full scan. `tests/db/test_chat_search_oracle_postgres.py` compares the
+  two on random histories. Change the projection's text only together with that test.
+
+A client that closes its request, as the search box does with each letter typed, also
+ends the query in PostgreSQL, or the search before its next batch.
+
 The background recall task retires the six legacy raw-JSON and stored-
 `recall_text` trigram GINs (including history `_h0`/`_h2` variants) with
 `DROP INDEX CONCURRENTLY`, autocommit and a shared history-migration advisory
