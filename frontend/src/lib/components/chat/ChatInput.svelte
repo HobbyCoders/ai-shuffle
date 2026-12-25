@@ -467,7 +467,7 @@
 	$effect(() => {
 		if (hasComposerDraft(inputValue) || uploadedFiles.length || isUploading) composerSuggestion.invalidate();
 	});
-	const ghostReply = $derived($composerSuggestion && !hasComposerDraft(inputValue) && !uploadedFiles.length &&
+	const ghostReply = $derived($composerSuggestion && auraMode === 'off' && !hasComposerDraft(inputValue) && !uploadedFiles.length &&
 		!isUploading && !$activeSession.isStreaming && $chatPreferences.suggestNextResponse ? $composerSuggestion : '');
 	function acceptSuggestion() {
 		if (!ghostReply || !editorRef) return;
@@ -2262,7 +2262,7 @@
 							bind:this={editorRef}
 							onBeforeDestroy={beforeEditorDestroy}
 							placeholder={composerPlaceholder}
-							suggestion={auraMode === 'off' ? ghostReply : ''}
+							suggestion={ghostReply}
 							onAcceptSuggestion={acceptSuggestion}
 							initialContent={initialComposerDraft}
 							disabled={!$anyCredential}

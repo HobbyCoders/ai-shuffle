@@ -116,10 +116,12 @@ it.each([
 	[{ status: 'connecting' }, 'thinking'],
 	[{ status: 'reconnecting', userSpeaking: true }, 'thinking'],
 	[{ status: 'live' }, 'listening'],
-	[{ status: 'live', agentSpeaking: true, micMuted: true }, 'speaking'],
+	[{ status: 'live', agentSpeaking: true }, 'speaking'],
 	[{ status: 'live', micMuted: true }, 'muted'],
+	[{ status: 'live', micMuted: true, agentSpeaking: true }, 'muted'],
 	// Never a healthy look while the microphone is not reaching the call (#1824).
 	[{ status: 'live', micProblem: true, userSpeaking: true }, 'muted'],
+	[{ status: 'live', micProblem: true, working: true }, 'muted'],
 	[{ status: 'live', working: true }, 'thinking'],
 	[{ status: 'live', working: true, userSpeaking: true }, 'listening'],
 	[{ status: 'ended' }, 'off'],

@@ -99,7 +99,10 @@ export function levelFromBands(bands: ArrayLike<number>): number {
 	return clamp((Math.sqrt(sum / bands.length) - 0.08) / 0.4);
 }
 
-/** What a call's aura shows. A microphone that is not reaching the call never looks healthy (#1824). */
+/**
+ * What a call's aura shows. While nothing you say arrives, that is what it says,
+ * whatever else goes on: the same order as the card's status line (#1824).
+ */
 export function callAuraMode(call: {
 	status: string;
 	micMuted?: boolean;
@@ -110,11 +113,10 @@ export function callAuraMode(call: {
 }): VoiceAuraMode {
 	if (call.status === 'connecting' || call.status === 'reconnecting') return 'thinking';
 	if (call.status !== 'live') return 'off';
+	if (call.micMuted || call.micProblem) return 'muted';
 	if (call.agentSpeaking) return 'speaking';
-	const deaf = !!(call.micMuted || call.micProblem);
-	if (!deaf && call.userSpeaking) return 'listening';
-	if (call.working) return 'thinking';
-	return deaf ? 'muted' : 'listening';
+	if (call.userSpeaking) return 'listening';
+	return call.working ? 'thinking' : 'listening';
 }
 
 export function createVoiceAura(random: () => number = Math.random) {

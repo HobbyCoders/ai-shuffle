@@ -13,9 +13,12 @@
 		level?: () => number;
 		/** The button the dots fly out of and back into. */
 		origin?: () => Element | null | undefined;
+		/** What the mouse moves over, when it is more than the aura's parent. */
+		surface?: () => HTMLElement | null | undefined;
 	}
 
-	let { mode, level = () => 0, origin }: Props = $props();
+	let { mode, level = () => 0, origin, surface }: Props = $props();
+	const behind = () => surface?.() ?? host?.parentElement;
 
 	const FRAME_MS = 15;
 	const CALM_FRAME_MS = 32;
@@ -43,14 +46,14 @@
 
 	/** Whether the surface behind the dots is dark: read from the page, so every theme works. */
 	function readSurface() {
-		const surface = host?.parentElement;
-		if (!surface) return;
+		const panel = behind();
+		if (!panel) return;
 		const probe = document.createElement('canvas');
 		probe.width = probe.height = 1;
 		const pixel = probe.getContext('2d', { willReadFrequently: true });
 		if (!pixel) return;
 		// The page colour first: a surface's own colour may be see-through.
-		for (const element of [document.body, surface]) {
+		for (const element of [document.body, panel]) {
 			pixel.fillStyle = getComputedStyle(element).backgroundColor;
 			pixel.fillRect(0, 0, 1, 1);
 		}
@@ -75,23 +78,23 @@
 		still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 		measure();
 		readSurface();
-		const surface = host.parentElement;
+		const panel = behind();
 		const move = (event: PointerEvent) => {
 			// Not over a control: there the mouse is pressing something, not playing.
 			const free = event.pointerType === 'mouse' && !(event.target as Element).closest('button, a, input');
 			mouse = free ? toLocal(event.clientX, event.clientY) : null;
 		};
 		const leave = () => { mouse = null; };
-		surface?.addEventListener('pointermove', move);
-		surface?.addEventListener('pointerleave', leave);
+		panel?.addEventListener('pointermove', move);
+		panel?.addEventListener('pointerleave', leave);
 		const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
 		resize?.observe(host);
 		// The theme can change under a long call.
 		const theme = new MutationObserver(readSurface);
 		theme.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
 		release = () => {
-			surface?.removeEventListener('pointermove', move);
-			surface?.removeEventListener('pointerleave', leave);
+			panel?.removeEventListener('pointermove', move);
+			panel?.removeEventListener('pointerleave', leave);
 			resize?.disconnect();
 			theme.disconnect();
 			mouse = null;

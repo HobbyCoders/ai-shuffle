@@ -139,6 +139,7 @@
 		agentSpeaking: call.agentSpeaking, userSpeaking: call.userSpeaking,
 		working: working || activeTasks > 0
 	}));
+	// The dots come out of End: it appears right above the Talk button just pressed.
 	let endButton = $state<HTMLButtonElement>();
 	const workingLabel = $derived(
 		activeTasks === 1 ? '1 agent working' : activeTasks > 1 ? `${activeTasks} agents working` : ''
