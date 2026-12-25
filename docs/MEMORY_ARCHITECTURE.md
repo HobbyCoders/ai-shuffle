@@ -858,7 +858,9 @@ Claude Code transcripts as well, and stops at a full page:
 - A prompt with a numeric `submitted_prompt` past its first text block is searched as its
   blocks joined with nothing between them, which no pattern on the projection can follow.
   For searches of several words, `_search_joined_prompts` reads the node table for such
-  prompts and gives them the older test: the first word in a piece.
+  prompts, in the same kind of batches, and gives them the older test: the first word in a
+  piece. The full scan wants 101 characters of that word in the piece and this search 80, so
+  a joined prompt with a longer first word may be found only here.
 - An imported native message counts as soon as it is promoted itself, even while its pieces
   still wait. The full scan misses it until the piece with the first word is promoted.
 - An unfinished projection, or a database whose `lower()` changes the length of a text

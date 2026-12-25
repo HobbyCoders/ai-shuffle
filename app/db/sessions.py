@@ -3188,7 +3188,21 @@ def _search_piece_patterns(query: str) -> tuple[str, List[str], bool]:
     return f"%{pattern(head)}%", cuts, re.search(r"[0-9a-z]{3}", head) is not None
 
 
-def _search_joined_prompts(cursor: Any, pieces: str, word: str, sdk_ids: List[str]) -> List[Any]:
+def _search_batches(chats: List[str], stop: Optional[SearchStop]) -> Iterator[List[str]]:
+    """``chats`` in batches for one statement each. The time one takes sets the size of the next."""
+    size, largest = _SEARCH_BATCH_CHATS
+    while chats:
+        if stop:
+            stop.check()
+        started = time.monotonic()
+        yield chats[:size]
+        chats = chats[size:]
+        size = min(size * 2, largest) if time.monotonic() - started < 1 else max(size // 2, 1)
+
+
+def _search_joined_prompts(
+    cursor: Any, pieces: str, word: str, sdk_ids: List[str], stop: Optional[SearchStop],
+) -> List[Any]:
     """The native prompts of these chats that search joins from several blocks with nothing between.
 
     It does so up to a numeric ``submitted_prompt``; one within the first block
@@ -3200,7 +3214,7 @@ def _search_joined_prompts(cursor: Any, pieces: str, word: str, sdk_ids: List[st
     # calls sse_entry_text(). It does here because the first condition, which says no
     # more than the CASE, tells it that few rows match.
     boundary = "jsonb_typeof(n.message->'submitted_prompt') = 'number'"
-    cursor.execute(f"""
+    sql = f"""
         WITH prompts AS MATERIALIZED (
             SELECT n.session_id, n.node_id, n.ts FROM fluid_session_nodes n
             WHERE n.session_id = ANY(%s) AND {boundary} AND CASE WHEN {boundary}
@@ -3210,8 +3224,12 @@ def _search_joined_prompts(cursor: Any, pieces: str, word: str, sdk_ids: List[st
         SELECT * FROM prompts p WHERE EXISTS (
             SELECT 1 FROM {pieces} WHERE r.source = 'n' AND r.session_id = p.session_id AND r.row_key = p.node_id
             AND r.part >= 0 AND r.body LIKE %s OFFSET 0)
-        """, (sdk_ids, word))
-    return cursor.fetchall()
+        """
+    prompts: List[Any] = []
+    for batch in _search_batches(sdk_ids, stop):
+        cursor.execute(sql, (batch, word))
+        prompts += cursor.fetchall()
+    return prompts
 
 
 def _search_content_page(
@@ -3271,7 +3289,7 @@ def _search_content_page(
             ) r WHERE {every_piece} OR (r.part >= 0 AND ({holds[source]})) OR {partial}"""
 
     untitled = f"FROM sessions s WHERE (s.title ILIKE %(literal)s) IS NOT TRUE{scope}"
-    first, largest = _SEARCH_BATCH_CHATS
+    largest = _SEARCH_BATCH_CHATS[1]
     params = {
         **params, "query": query, "phrase": phrase,
         "prompt_chats": [], "prompt_keys": [], "prompt_times": [],
@@ -3415,14 +3433,10 @@ def _search_content_page(
                 return rows
         cursor.execute(f"SELECT s.id {untitled} ORDER BY s.updated_at DESC, s.id DESC", params)
         chats = [row["id"] for row in cursor.fetchall()][largest if indexed else 0:]
-        size = first
-        while chats and len(rows) < wanted:
-            if stop:
-                stop.check()
-            started = time.monotonic()
-            rows += page(wanted - len(rows), chats[:size])[0]
-            del chats[:size]
-            size = min(size * 2, largest) if time.monotonic() - started < 1 else max(size // 2, 1)
+        for batch in _search_batches(chats, stop):
+            rows += page(wanted - len(rows), batch)[0]
+            if len(rows) == wanted:
+                break
         return rows
 
     rows = search()
@@ -3433,7 +3447,7 @@ def _search_content_page(
     cursor.execute(f"SELECT DISTINCT s.sdk_session_id AS id {untitled} AND s.sdk_session_id IS NOT NULL {end}",
                    {**params, "end_time": rows[-1]["updated_at"], "end_id": rows[-1]["id"]} if end else params)
     word = _search_literal_pattern(words[0][:session_recall.CHUNK_OVERLAP + 1])
-    prompts = _search_joined_prompts(cursor, pieces, word, [row["id"] for row in cursor.fetchall()])
+    prompts = _search_joined_prompts(cursor, pieces, word, [row["id"] for row in cursor.fetchall()], stop)
     if prompts:
         for name, column in ("prompt_chats", "session_id"), ("prompt_keys", "node_id"), ("prompt_times", "ts"):
             params[name] = [row[column] for row in prompts]

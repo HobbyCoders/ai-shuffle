@@ -1,5 +1,5 @@
 // Journey: find a chat with the search box ("Search everything"). Typing on ends
-// the search for the shorter text and never shows its answer; "More chat results"
+// the search for the shorter text, or replaces its answer; "More chat results"
 // adds the rest without repeating a chat; an emptied box is back at its start; and
 // a chat found by what was said in it opens.
 import { fakeAiTag, runJourney } from './runner.mjs';
@@ -44,7 +44,11 @@ await runJourney({
 				const { session_id: id } = await api(page, 'POST', '/sessions', {});
 				await api(page, 'PATCH', `/sessions/${id}?title=${ctx.token}%20number%20${i}`);
 			}
-			// The shorter text's answer is held back until the search for it has been dropped.
+			// The newest chat, so it tops the results for the first letters; the whole text does not find it.
+			ctx.shortOnly = `crossbow${uniq()}`;
+			const { session_id: id } = await api(page, 'POST', '/sessions', {});
+			await api(page, 'PATCH', `/sessions/${id}?title=${ctx.shortOnly}`);
+			// The shorter text's first answer is held back until the search for it has been dropped.
 			ctx.early = ctx.token.slice(0, 5);
 			ctx.asked = [];
 			ctx.dropped = new Promise((resolve) => page.on('requestfailed', (request) => {
@@ -58,7 +62,8 @@ await runJourney({
 			});
 			await showSidebar(page);
 		},
-		async act({ page, mark, token, word, early, asked, dropped }) {
+		async act({ page, mark, token, word, early, shortOnly, asked, dropped }) {
+			const old = found(page).getByRole('button', { name: shortOnly });
 			await mark('open the search box');
 			await (await showSidebar(page)).getByRole('button', { name: /^Search\b/ }).click();
 			await input(page).waitFor();
@@ -79,6 +84,19 @@ await runJourney({
 			expect(await found(page).getByRole('heading', { name: 'Chats 20+' }).isVisible(), 'the count says that there are more');
 			expect(asked.at(-1) === token, `the last search is for the whole text (${asked})`);
 			expect(!(await box(page).getByText(/Could not search/).isVisible()), 'a dropped search is no error');
+			expect(!(await old.isVisible()), 'no answer of the dropped search');
+
+			await mark('go back to the first letters');
+			await input(page).fill(early);
+			await old.waitFor();
+
+			await mark('type on with that answer on screen');
+			await input(page).pressSequentially(token.slice(early.length), { delay: 30 });
+			await old.waitFor({ state: 'hidden' });
+			await found(page).getByRole('button', { name: 'More chat results' }).waitFor();
+			expect((await titles(page, token)).join() === page1.join(), 'the same chats as before');
+			await page.waitForTimeout(600);
+			expect(!(await old.isVisible()), 'the old answer stays away');
 
 			await mark('load more');
 			await found(page).getByRole('button', { name: 'More chat results' }).click();

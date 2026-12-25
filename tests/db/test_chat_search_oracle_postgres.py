@@ -26,7 +26,7 @@ pytestmark = requires_real_pg
 
 START = datetime(2026, 1, 1, tzinfo=timezone.utc)
 WORDS = ["deploy", "deploys", "cache", "ca", "a", "the", "of", "v2", "résumé", "RÉSUMÉ", "привет", "東京", "İx", "ß",
-         "50%", "100%_done", "snake_case", "back\\slash", "it's", "\"quoted\"", "e-mail", "foo.py", "()", "running", "\t"]
+         "50%", "donaudampfschifffahrt", "100%_done", "snake_case", "back\\slash", "it's", "\"quoted\"", "e-mail", "foo.py", "()", "running", "\t"]
 GAPS = [" "] * 12 + ["  ", "\n", "\n", "\n\n", " \n", "", "", "\u00a0", " " * 25, " " * 47]
 
 
@@ -161,10 +161,37 @@ def _before(query, **filters):
     return rows
 
 
+def _expected(query, **filters):
+    """What the old search finds, and one kind of match that it misses.
+
+    It wants more of a long first word in one piece than the new search looks up.
+    That tells them apart only where a prompt is joined from blocks within the word.
+    """
+    from app.db import base, session_recall, sessions
+
+    before = _before(query, **filters)
+    if len((query.split() or [""])[0]) <= sessions._SEARCH_HEAD_CHARS:
+        return before
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(session_recall, "CHUNK_OVERLAP", sessions._SEARCH_HEAD_CHARS - 1)
+        expected = _before(query, **filters)
+    known = {row["id"] for row in before}
+    more = [row["id"] for row in expected if row["id"] not in known]
+    assert [row["id"] for row in expected if row["id"] in known] == [row["id"] for row in before]
+    with base.get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("""SELECT s.id FROM sessions s JOIN fluid_session_nodes n ON n.session_id = s.sdk_session_id
+            WHERE s.id = ANY(%s) AND jsonb_typeof(n.message->'submitted_prompt') = 'number'
+            AND (n.message->>'submitted_prompt')::int > length(jsonb_path_query_first(
+                n.message, '$.content[*] ? (@.kind == "text")')->>'text')""", (more,))
+        assert {row["id"] for row in cur.fetchall()} == set(more), query
+    return expected
+
+
 def _check(query, limit, offset, exact_quotes=(), before=None, **filters):
     from app.db import sessions
 
-    before = _before(query, **filters) if before is None else before
+    before = _expected(query, **filters) if before is None else before
     want = before[offset:offset + limit]
     rows, total = sessions.search_sessions_paginated(query, limit=limit, offset=offset, **filters)
     said = (query, limit, offset, filters)
@@ -360,6 +387,29 @@ def test_prompts_joined_from_blocks(small, monkeypatch, case):
         assert len(before) == (6 if found else 3)
 
 
+@pytest.mark.parametrize("border, old, new", [(79, False, False), (80, False, True), (100, False, True), (101, True, True)])
+def test_a_long_first_word_joined_from_blocks(monkeypatch, border, old, new):
+    """Main misses it when the border is within its first 101 characters; the new search looks up 80."""
+    from app.db import sessions
+
+    text = "x" * 80 + "y" * 30 + " crossing"
+    history = History.__new__(History)
+    history.sessions, history.messages, history.entries, history.nodes = [], [], [], []
+    for sid, day, message in (
+        ("prompt", 1, {"role": "user", "submitted_prompt": len(text), "content": [
+            {"kind": "text", "text": t} for t in (text[:border], text[border:], NOTE)]}),
+        ("plain", 0, {"role": "assistant", "content": [{"kind": "text", "text": text}]}),
+    ):
+        sid = PREFIX + sid
+        history.sessions.append((sid, None, sid, START + timedelta(days=day), "active", None, None, None, None))
+        history.nodes.append((sid, "n", 1.0, Json(message)))
+    history.store()
+    assert [row["id"] for row in _before(text)] == [PREFIX + "prompt"] * old + [PREFIX + "plain"]
+    for near in (0, 150):
+        monkeypatch.setattr(sessions, "_SEARCH_NEAR_CHATS", near)
+        assert _check(text, 1, 0) == _check(text, 20, 0) == 1 + new
+
+
 @pytest.mark.parametrize("query", ["zebra", "ebra", "eb"])
 @pytest.mark.parametrize("source", ["messages", "entries", "nodes"])
 def test_a_list_that_is_cut_off_is_not_the_answer(monkeypatch, source, query):
@@ -493,6 +543,27 @@ def test_a_search_stops_between_two_batches(between_batches, query):
         assert cur.fetchone()["n"] == 0
 
 
+def test_a_search_stops_while_it_looks_for_joined_prompts(between_batches):
+    """Several words: the messages of each chat are read once more, also in batches."""
+    _row_of_chats(range(9))
+    batches = []
+
+    def leave(batch):
+        batches.append(batch)
+        if batch == last:
+            between_batches.stop._stopped = True  # what stop() does first
+
+    last = None
+    # The indexes find nothing in one statement, so every batch here is one of this lookup.
+    assert between_batches("zebra qx", leave) == []
+    assert batches == [*range(1, 10)]
+    batches.clear()
+    between_batches.stop.batch, last = -1, 4
+    with pytest.raises(InterruptedError):
+        between_batches("zebra qx", leave)
+    assert batches == [1, 2, 3, 4]
+
+
 def test_a_slow_batch_is_followed_by_a_smaller_one(monkeypatch):
     from types import SimpleNamespace
 
@@ -527,8 +598,8 @@ def test_messages_imported_but_not_indexed_yet(small, monkeypatch):
 
     Their pieces are promoted on their own, a few rows at a time. The old search
     missed a native message until the piece with the first word was promoted. This
-    one finds it as soon as the message itself is: what the old one finds then, and
-    besides only such chats, and what the old one finds once no piece waits.
+    one finds it as soon as the message itself is: exactly what the old one finds
+    once no piece waits.
     """
     from app.db import base, history_indexing, sessions
     from tests.db.test_history_indexing_postgres import finish_migration, hold_autovacuum
@@ -548,7 +619,7 @@ def test_messages_imported_but_not_indexed_yet(small, monkeypatch):
     hold_autovacuum()
     try:
         finish_migration()
-        rng = random.Random(7)
+        rng = random.Random(5)
         history = History(rng)
         while len(history.sessions) < 12:
             history = History(rng)
@@ -556,13 +627,9 @@ def test_messages_imported_but_not_indexed_yet(small, monkeypatch):
         with base.get_db() as conn:
             _wait(conn.cursor(), [table for table in history_indexing.TABLES if table != "session_recall_text"])
         asked = [(history.query(), rng.choice((2, 20)), rng.choice((0, 2))) for _ in range(120)]
-        promoted = [_before(query) for query, *_ in asked]
+        promoted = [_expected(query) for query, *_ in asked]
         with base.get_db() as conn:
-            cur = conn.cursor()
-            _wait(cur, ["session_recall_text"])
-            cur.execute(f"SELECT s.id FROM sessions s JOIN session_recall_text r ON r.session_id = s.sdk_session_id "
-                        f"WHERE r.source = 'n' AND r.{history_indexing.COLUMN} = 1")
-            waiting = {row["id"] for row in cur.fetchall()}
+            _wait(conn.cursor(), ["session_recall_text"])
         missed = 0
         for page, all_there in zip(asked, promoted):
             monkeypatch.setattr(sessions, "_SEARCH_LIST_ROWS", rng.choice((1, 10, 20_000)))
@@ -571,9 +638,9 @@ def test_messages_imported_but_not_indexed_yet(small, monkeypatch):
             _check(*page, before=all_there)
             before = [row["id"] for row in _before(page[0])]
             now = [row["id"] for row in sessions.search_sessions_paginated(page[0], limit=1_000)[0]]
-            more = set(now) - set(before)
-            assert more <= waiting and [sid for sid in now if sid not in more] == before, page
-            missed += len(more)
+            assert now == [row["id"] for row in all_there], page
+            assert [sid for sid in now if sid in before] == before, page
+            missed += len(now) - len(before)
         assert missed
         # An older build promoted a message before its pieces: the pieces still count.
         with base.get_db() as conn:
