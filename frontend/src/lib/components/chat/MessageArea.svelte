@@ -36,6 +36,7 @@
 	 * - Scroll position is restored on component mount (not on every tab prop change)
 	 * - This prevents scroll jumping when switching between cards
 	 */
+	import { arrive } from './send-flight';
 	import { tick, untrack, onMount, onDestroy, getContext } from 'svelte';
 	import { X } from 'lucide-svelte';
 	import { derived as derivedStore, get } from 'svelte/store';
@@ -3172,6 +3173,7 @@
 					data-transcript-key={displayItemKey(item)}
 					data-ui-row={item.kind === 'message' ? item.message.id || undefined : displayItemKey(item)}
 					use:observeTurnAnchor
+					use:arrive={item.kind === 'message' && item.message.role === 'user' ? item.message.content : null}
 					id={item.kind === 'message' && item.message.id && isNavigableUserTurn(item.message) ? turnAnchorId(item.message.id) : undefined}
 					data-user-turn-id={item.kind === 'message' && item.message.id && isNavigableUserTurn(item.message) ? item.message.id : undefined}
 				>

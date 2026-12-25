@@ -5,6 +5,7 @@
 </script>
 
 <script lang="ts">
+	import { noteSend } from './send-flight';
 	import type { ComposerSheetKind, ComposerTasksState, TerminalToggle } from './composer-shell';
 	/**
 	 * ChatInput - the split-chips composer (mockup: docs/design/composer-split-chips.mockup.html).
@@ -1598,6 +1599,7 @@
 		uploadedFiles = [];
 		recall.reset();
 
+		if (!phone) noteSend(editorRef?.getEditor()?.view.dom, finalPrompt);
 		// Clear editor content. Words an earlier refused send put back go out
 		// with this one.
 		editorRef?.clear();

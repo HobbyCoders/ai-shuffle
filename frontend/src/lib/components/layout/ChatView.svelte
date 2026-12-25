@@ -16,6 +16,8 @@
 	import { sessionOwnerBoundary } from '$lib/stores/session-owner';
 	import { notify } from '$lib/stores/notifications';
 	import { platform } from '$lib/stores/platform.svelte';
+	import { play } from '$lib/motion/move';
+	import { springs } from '$lib/motion/spring';
 	import { layout } from '$lib/stores/layout.svelte';
 	import { createConnectionBannerGrace } from '$lib/stores/session/connection-banner-grace';
 	import { connectionNoticeTier, RECONNECT_BANNER_ESCALATE_MS } from './connection-notice';
@@ -348,6 +350,7 @@
 		const to = slot.getBoundingClientRect();
 		const travel = from.top - to.top;
 		if (Math.abs(to.bottom - from.bottom) <= 2 || Math.abs(travel) <= 2) return null;
+		if (!platform.isMobile) return play(slot, [{ transform: `translateY(${travel}px)` }, { transform: 'none' }], { spring: springs.move });
 		return slot.animate(
 			[{ transform: `translateY(${travel}px)` }, { transform: 'translateY(0)' }],
 			{ id: 'composer-dock', duration: 380, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
@@ -491,7 +494,7 @@
 </script>
 
 <div class="chat-view" bind:clientHeight={surfaceHeight} style:--chat-surface-height={surfaceHeight ? `${surfaceHeight}px` : undefined}
-	style:--call-dock-room={callRoom.room ? `${callRoom.room}px` : undefined} style:--call-dock-height={voiceCallActive && callDockHeight ? `${callDockHeight}px` : undefined} class:transitioning-from-empty={transitioningFromEmpty} class:is-empty={showEmptyHero}
+	style:--call-dock-room={callRoom.room ? `${callRoom.room}px` : undefined} style:--call-dock-height={voiceCallActive && callDockHeight ? `${callDockHeight}px` : undefined} class:transitioning-from-empty={transitioningFromEmpty} class:glide={!platform.isMobile} class:is-empty={showEmptyHero}
 	data-ui-state={UI_STATE_CHAT}
 	data-ui-mount={UI_MOUNT.chatView}
 	data-ui-surface={paintedSurface}
@@ -774,12 +777,18 @@
 		animation: messageAreaReveal 350ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 	}
 
+	/* The sent words fly into their bubble (send-flight.ts), so on the desktop
+	   the column they land in only fades in under them. */
+	.glide.transitioning-from-empty .message-area-wrapper { animation: columnIn 200ms ease-out; }
+	@keyframes columnIn { from { opacity: 0; } }
+
 	/* The composer's own move from the hero to the dock is measured and played
 	   from script (slideComposerToDock): a fixed keyframe cannot know where the
 	   hero put it, or that a phone-width hero already docks it. */
 
 	@media (prefers-reduced-motion: reduce) {
-		.transitioning-from-empty .message-area-wrapper {
+		.transitioning-from-empty .message-area-wrapper,
+		.glide.transitioning-from-empty .message-area-wrapper {
 			animation: none;
 		}
 	}
