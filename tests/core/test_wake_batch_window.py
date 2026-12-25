@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
+from app.api import chat_ws_handler
 from app.core import provider_agent, provider_agent_supervisor, session_runtime, turn_claim, turn_scheduler, vault_access
 from app.core.task_registry import task_registry
 from app.db import remote_tasks, sessions, turns
@@ -241,6 +242,52 @@ async def test_a_server_that_exits_after_a_command_joins_its_wake(kicks):
     await _finish("server")
     assert await _started_within(kicks, WINDOW * 0.6)
     assert kicks == [["a", "server"]]
+
+
+def _fail(task_id):
+    """The task fails; returns the chat layer's notice, which has not run yet."""
+    before = asyncio.all_tasks()
+    task_registry.complete_task(SID, task_id, "error")
+    (notice,) = asyncio.all_tasks() - before
+    return notice
+
+
+async def test_a_failure_notice_counts_from_the_moment_it_is_scheduled():
+    task_registry.set_terminal_notification_callback(chat_ws_handler._on_task_terminal)
+    _start("a")
+    # No await in between: a check can run before the notice's first line.
+    notice = _fail("a")
+    assert turn_scheduler._own_task_here(SID, {"a"})
+    await notice
+    await asyncio.sleep(0)
+    assert not turn_scheduler._own_task_here(SID, {"a"})
+
+
+@pytest.mark.parametrize("ending", ["delivered", "failed", "cancelled", "cancelled before it ran"])
+async def test_a_failure_notice_is_released_however_it_ends(monkeypatch, ending):
+    release = asyncio.Event()
+
+    async def surface(*_):
+        await release.wait()
+        if ending == "failed":
+            raise RuntimeError("no notice")
+
+    monkeypatch.setattr(chat_ws_handler, "_surface_terminal_notification", surface)
+    task_registry.set_terminal_notification_callback(chat_ws_handler._on_task_terminal)
+    _start("a", "b")
+    first, second = _fail("a"), _fail("b")
+    if ending != "cancelled before it ran":
+        await asyncio.sleep(0)
+    for left, notice in ((1, first), (0, second)):
+        if ending.startswith("cancelled"):
+            notice.cancel()
+        elif left:
+            release.set()
+        await asyncio.wait([notice])
+        await asyncio.sleep(0)
+        if ending.startswith("cancelled"):
+            assert turn_scheduler._own_task_here(SID, {"a", "b"}) is bool(left)
+    assert SID not in turn_scheduler._notices_on_the_way
 
 
 async def test_a_failing_check_leaves_the_window_alone(kicks, monkeypatch):

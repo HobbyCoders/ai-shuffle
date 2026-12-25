@@ -63,6 +63,7 @@ import logging
 import re
 import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
@@ -2889,16 +2890,33 @@ def _reports(*, here: Callable[[str, Set[str]], bool] = lambda *_: False,
 # a task that may still report itself, and re-arms that task's wake.
 watchdog_acted_on: Set[str] = set()
 
+# Failure notices of the chat layer that have not been delivered yet, per chat.
+# Touched on the event loop only.
+_notices_on_the_way: Counter[str] = Counter()
+
+
+def notice_on_its_way(session_id: str, notice: asyncio.Task) -> None:
+    """``notice`` will report to ``session_id``. Call in the step that schedules
+    it. Released when the task ends, also if it is cancelled before it ran."""
+    def ended(_: asyncio.Task) -> None:
+        _notices_on_the_way[session_id] -= 1
+        if not _notices_on_the_way[session_id]:
+            del _notices_on_the_way[session_id]
+
+    _notices_on_the_way[session_id] += 1
+    notice.add_done_callback(ended)
+
 
 def _own_task_here(session_id: str, carried: Set[str]) -> bool:
     """A task runs (a serving one reports its exit too), was launched but has no
     row yet, waits to be dispatched again, ended without its report being in the
-    wake yet, its worker lives on, or the park watchdog ever acted on this chat."""
+    wake yet, its worker lives on, the notice of its failure is still on the way,
+    or the park watchdog ever acted on this chat."""
     from app.core import provider_agent_supervisor as supervisor
     from app.core.task_dispatch import dispatch_without_a_row
     from app.core.task_registry import task_registry
 
-    if (session_id in watchdog_acted_on
+    if (session_id in watchdog_acted_on or session_id in _notices_on_the_way
             or task_registry.get_active(session_id) or dispatch_without_a_row(session_id)
             or task_registry.has_unresolved_background_launches(session_id)):
         return True
