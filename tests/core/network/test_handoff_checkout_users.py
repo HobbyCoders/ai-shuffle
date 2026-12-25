@@ -306,6 +306,29 @@ def test_reads_do_not_grow_with_the_number_of_sessions(mock_db, folders, monkeyp
     assert scan_with(400) == scan_with(20) <= 12
 
 
+def test_a_relink_during_the_scan_binds_later_chats_to_the_new_project(mock_db, folders, monkeypatch):
+    """The binding is saved for good, so it must never come from an earlier chat's lookup."""
+    bind = project_resolver._persist_session_project_v2
+
+    def bind_then_relink(session_id, project_id):
+        bind(session_id, project_id)
+        with base.get_db() as conn:
+            conn.cursor().execute("UPDATE projects SET link_group_id = 'git:example/other' WHERE id = 'alias'")
+
+    monkeypatch.setattr(project_resolver, "_persist_session_project_v2", bind_then_relink)
+    saved = []
+    for scan in (one_by_one, handoff._checkout_users):
+        store({**{table: [] for table in TABLES},
+               "projects_v2": [{"id": PROJECT, "origin": "git:example/repo", "name": "repo"},
+                               {"id": OTHER, "origin": "git:example/other", "name": "other"}],
+               "projects": [{"id": "alias", "name": "alias", "path": str(folders / "repo"),
+                             "link_group_id": "git:example/repo", "instance_id": ME}],
+               "sessions": [{"id": sid, "project_id": "alias"} for sid in ("first", "second", "third")]})
+        scan({"id": "moving", "project_id": "alias"}, {"id": PROJECT}, str(folders / "repo"), None)
+        saved.append(written()[0])
+    assert saved[1] == saved[0] == [("first", PROJECT, None), ("second", OTHER, None), ("third", OTHER, None)]
+
+
 def test_only_a_missing_catalog_row_takes_the_slow_scan_and_only_once(mock_db, folders, monkeypatch):
     slow, in_turn = [], handoff._users_in_turn
     monkeypatch.setattr(handoff, "_users_in_turn", lambda *args: slow.append(1) or in_turn(*args))

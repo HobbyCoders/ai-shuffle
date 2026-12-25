@@ -418,16 +418,20 @@ def sessions_possibly_at(session_rows: Iterable[Dict[str, Any]], folder: Path) -
     for row in rows:
         if row.get("worktree_id"):
             continue
-        # Sessions that name the same project share one lookup. It also binds
-        # an unbound session to the project, so bind the ones that share it.
+        # Sessions that name the same project share one lookup. The lookup of a
+        # session not bound yet binds it for good, so that one is always its
+        # own; only the answer that its project is gone, which writes nothing,
+        # is shared.
         key = (row.get("project_v2_id") or None, row.get("project_id"))
-        if key not in projects:
+        if key in projects:
+            project_id = projects[key]
+        else:
             project = resolve_project_v2(row)
-            projects[key] = project["id"] if project else None
-        elif projects[key] and not key[0]:
-            _persist_session_project_v2(row["id"], projects[key])
-        if projects[key]:
-            bindings.append((row["id"], (projects[key], _effective_branch(row))))
+            project_id = project["id"] if project else None
+            if key[0] or project_id is None:
+                projects[key] = project_id
+        if project_id:
+            bindings.append((row["id"], (project_id, _effective_branch(row))))
 
     checkouts_here = set()
     for checkout in checkouts_db.list_possible_checkouts(
