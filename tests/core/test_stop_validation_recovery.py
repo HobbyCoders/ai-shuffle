@@ -250,9 +250,10 @@ async def test_failed_validation_retry_spares_successor(monkeypatch, monitor):
     successor = turns.enqueue_turn(SESSION, "user", prompt="new owner")
     assert turns.start_turn(successor["id"], owner["id"], "replacement-runner")
     newer = turns.enqueue_turn(SESSION, "queue", prompt="new words")
+    assert turns.get_turn(queued["id"])["state"] == "queued"
     await recovery.consume(saved)
     assert turns.get_turn(successor["id"])["state"] == "running"
-    assert turns.get_turn(queued["id"])["state"] == "queued"
+    assert turns.get_turn(queued["id"])["state"] == "aborted"  # the Stop named it, whoever runs now
     assert turns.get_turn(newer["id"])["state"] == "queued"
     assert not task_registry.is_user_stopped(SESSION)
     assert receipts.get(saved["id"])["consumed_at"] is not None

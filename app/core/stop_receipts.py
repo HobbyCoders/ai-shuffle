@@ -87,6 +87,8 @@ async def _consume(row: dict, *, scope=None) -> list[dict]:
     # Consume only after a committed warning (if needed), never a queued write.
     await asyncio.to_thread(stop_receipts.finish, row["id"], result)
     _scopes.pop(row["id"], None)
+    from app.core import turn_scheduler
+    turn_scheduler.kick(sid)  # nothing in this chat is held back any more
     return results
 
 

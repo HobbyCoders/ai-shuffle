@@ -1546,8 +1546,6 @@ class SessionRuntime:
             # it: a write still being re-sent needs the lease it was fenced on.
             async def release() -> None:
                 try:
-                    await asyncio.wait({start_detached(self._retire_stopped_queue())},
-                                       timeout=ESCALATION_TIMEOUT_SECONDS)
                     await self._release_lease_after_writes(recorder, renew_task, run_id, fence_token)
                 finally:
                     from app.core.provider import session_admission
@@ -1557,10 +1555,6 @@ class SessionRuntime:
                         # tracker too. Settlement callbacks must not run before
                         # its release owner has proved those writes settled.
                         await session_admission.close_and_wait(self._admission_lease)
-                if self._drain_after_cancel:
-                    # The drain told the scheduler while this run was still held.
-                    from app.core import turn_scheduler
-                    turn_scheduler.kick(sid)
 
             await asyncio.shield(start_detached(release()))
 
@@ -1570,28 +1564,6 @@ class SessionRuntime:
         if outcome is not None and settled_here:
             await _fire_on_turn_settled(sid, tid, outcome)
         return outcome
-
-    async def _retire_stopped_queue(self) -> None:
-        """Take what this turn's own Stop named off the queue.
-
-        The Stop may still be settling those messages when the turn ends, and a
-        newer message lifts the latch that held them back. Nothing else can
-        start while this run is held, so they leave the queue before it is given
-        up: as delivered if the model was handed one, as "Not sent" otherwise.
-        The turn is over, so no later Stop can add to the receipt. Never raises.
-        """
-        try:
-            row = await asyncio.to_thread(turns_db.get_turn, self.turn_id)
-            if row is None or row.get("run_id") != self._run_id:
-                return  # never started here, or another owner's by now
-            receipt = (row.get("payload") or {}).get(turns_db.STOP_RECEIPT_KEY) or {}
-            named = receipt.get("queued")
-            if named:
-                await self._settle_receipts(named)
-                await asyncio.to_thread(turns_db.stop_queued_turns, self.session_id, named)
-        except Exception:
-            logger.warning("SessionRuntime: retiring the stopped queue failed for %s",
-                           self.session_id, exc_info=True)
 
     async def _release_lease_after_writes(
         self, recorder: Optional[TurnRecorder], renew_task: asyncio.Task,
@@ -2211,7 +2183,7 @@ class SessionRuntime:
             )
             return 0
         try:
-            rows = await asyncio.to_thread(turns_db.get_queued_turns, self.session_id)
+            rows = await asyncio.to_thread(turns_db.get_queued_turns, self.session_id, steerable=True)
         except Exception:
             logger.warning(
                 "SessionRuntime: could not read the queue for %s", self.session_id,
@@ -3462,7 +3434,7 @@ class SessionRuntime:
         self._steering_closed = True
         self._engine_stopped.set()
         self._steer_attempted.clear()
-        # ``_steer_ids`` stays: a Stop may yet look these up in the engine's log.
+        self._steer_ids.clear()
         self._steer_prepared.clear()
         # A task notification is the exception: it has no queue row behind it,
         # so an undelivered one has to be handed back to the scheduler or the

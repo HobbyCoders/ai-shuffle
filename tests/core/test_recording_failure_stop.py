@@ -45,7 +45,7 @@ async def test_durable_cleanup_replay_cannot_latch_newer_input(monkeypatch, take
     await recovery.consume(saved)
     if takeover:
         assert turns.get_turn(successor["id"])["state"] == "running"
-    assert turns.get_turn(_queued["id"])["state"] == ("queued" if takeover else "aborted")
+    assert turns.get_turn(_queued["id"])["state"] == "aborted"  # the Stop named it, whoever runs now
     assert turns.get_turn(newer["id"])["state"] == "queued"
     assert not task_registry.is_user_stopped(SESSION)
     assert receipts.get(saved["id"])["consumed_at"] is not None

@@ -1379,7 +1379,6 @@ async def test_interrupt_escalation_keep_drains_without_deadlock(
     turn = turns_db.enqueue_turn("s9", "user", prompt="hi")
     pump_entered = asyncio.Event()
     drain_calls = []
-    held_at_kick = []  # the scheduler can start nothing until the run is given up
 
     async def _fake_drain(session_id: str, *, drain_turn_id: str | None = None) -> None:
         # Stands in for idle_reader.run_idle_reader: acquire the reader token
@@ -1400,9 +1399,7 @@ async def test_interrupt_escalation_keep_drains_without_deadlock(
         bg_work=[{"id": "bg-1"}],  # live background work → the keep branch
         patch_idle=False,          # real start_idle_reader, fake drain body
     ) as env, _interrupt_env(evict=False), \
-            patch("app.core.idle_reader.run_idle_reader", new=_fake_drain), \
-            patch("app.core.turn_scheduler.kick",
-                  new=lambda sid: held_at_kick.append(runs_db.get_active_run(sid))):
+            patch("app.core.idle_reader.run_idle_reader", new=_fake_drain):
         rt = session_runtime.SessionRuntime(turn)
         exec_task = asyncio.create_task(rt.execute())
         # CI #609 expired here, before interrupt/escalation even started.
@@ -1425,7 +1422,6 @@ async def test_interrupt_escalation_keep_drains_without_deadlock(
     env["scheduler"].assert_called_once_with("s9", turn["id"], "aborted")
     # Lease held through the drain, released after.
     assert runs_db.get_active_run("s9") is None
-    assert held_at_kick == [None]
 
 
 async def test_interrupt_honors_durable_stop_background_on_owning_runner(mock_db):

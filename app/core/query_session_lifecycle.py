@@ -576,8 +576,10 @@ async def _begin_captured_user_stop(session_id: str, receipt: Optional[dict]) ->
             return validated
         return _UserStop(session_id, -1, False, {}, validation_failed=True)
     # Still end the captured task incarnations, but never latch or discover
-    # current input after ownership/input overtook this captured Stop.
-    return stop if stop is not None else _UserStop(session_id, -1, False, {})
+    # current input after ownership/input overtook this captured Stop. The
+    # messages it named stay its own: they are held back until it takes them.
+    return stop if stop is not None else _UserStop(
+        session_id, -1, False, {"queued": receipt.get("queued") or []})
 
 
 @dataclass(frozen=True)

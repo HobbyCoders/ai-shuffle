@@ -6,6 +6,7 @@ client before this did. Nothing here may lose a message or cut a later turn.
 """
 import asyncio
 import contextlib
+import contextvars
 import json
 import threading
 import time
@@ -267,16 +268,20 @@ def _log_receipt(sid, steer_id, *, ts=None):
 async def _stop_pressed(sid, runtime, adapter, *, signal=None):
     """The chat's Stop as it runs: the row flips, then the runtime drives the
     Interrupt while the messages that waited are settled."""
-    from app.core.query_session_lifecycle import enter_user_stop
+    from app.core.query_session_lifecycle import _begin_captured_user_stop, enter_user_stop
 
     async def interrupt_session(_sid):
         await adapter.interrupt()
         return True
 
-    turns_db.interrupt_turn(sid, "stop", stop_background=True, source="user_stop")
+    async def settle():
+        stop = await _begin_captured_user_stop(sid, flipped["payload"][turns_db.STOP_RECEIPT_KEY])
+        return await enter_user_stop(sid, stop=stop)
+
+    flipped = turns_db.interrupt_turn(sid, "stop", stop_background=True, source="user_stop")
     with patch("app.core.query_session_lifecycle.interrupt_session", new=signal or interrupt_session):
         driving = asyncio.create_task(runtime.interrupt("stop"))
-        settling = asyncio.create_task(enter_user_stop(sid))
+        settling = asyncio.create_task(settle())
         try:
             yield settling
         finally:
@@ -898,33 +903,52 @@ async def test_the_owning_worker_steers_a_forwarded_send_now(mock_db):
     assert turns_db.get_turn(live["id"])["state"] == "running"
 
 
-@pytest.mark.parametrize("stopped_by", ["this chat", "another install"])
-@pytest.mark.parametrize("handed_over", [False, True], ids=["unread", "delivered"])
-async def test_a_newer_message_never_lets_a_stopped_one_run(
-    mock_db, monkeypatch, handed_over, stopped_by,
-):
-    """Stop named "do B" and "do B2", and is still reading the engine's log when
-    the turn ends. "do C", sent since, lifts the latch that held them back."""
-    from app.core import turn_manager
+async def _finish_cleanup():
+    """The owning install's pass over unfinished Stops, as after a restart."""
+    from app.core import stop_receipts
+    from app.core.config import settings
+
+    stop_receipts._scopes.clear()
+    await stop_receipts.observe(settings.effective_instance_id)
+    await asyncio.wait_for(asyncio.gather(*stop_receipts._running.values()), 10)
+    assert stop_receipts._running == {}
+
+
+@pytest.mark.parametrize("cleanup, handed_over", [
+    ("stuck reading the log", False), ("stuck reading the log", True), ("failing", False),
+    ("on another install", False), ("on another install", True),
+])
+async def test_a_newer_message_never_lets_a_stopped_one_run(mock_db, monkeypatch, cleanup, handed_over):
+    """Stop named "do B" and "do B2" and is not done with them when the turn ends.
+    "do C", sent since, lifts the latch that held them back."""
+    from app.core import turn_manager, turn_scheduler
     from app.core.provider import fluid_transcript
     from app.core.task_registry import task_registry
 
-    sid = f"stop-then-c-{handed_over}-{stopped_by}"
+    sid = f"stop-then-c-{cleanup}-{handed_over}"
     client_id = "client-" + "b" * 32
     _seed_session(sid)
     live = turns_db.enqueue_turn(sid, "user", prompt="the live one")
     b = turns_db.enqueue_turn(sid, "user", prompt="do B", command_id=client_id)
     # For another model: never handed to the engine.
     b2 = turns_db.enqueue_turn(sid, "user", prompt="do B2", overrides={"model": "another"})
-    running, end, ran = asyncio.Event(), asyncio.Event(), []
-    let_go, real = threading.Event(), fluid_transcript.steer_receipts
-    both_reading = threading.Barrier(3)  # the chat's Stop and the turn's own; then this test
+    running, end, ran, kicked = asyncio.Event(), asyncio.Event(), [], []
+    reading, let_go, real = threading.Event(), threading.Event(), fluid_transcript.steer_receipts
+    for_a_stop = contextvars.ContextVar("for_a_stop", default=False)  # not the turn's own reading
+    settle = session_runtime.SessionRuntime.settle_steers_for_stop
 
     def held(*args):
-        if not end.is_set():
-            both_reading.wait(10)
+        if cleanup == "failing" and not let_go.is_set():
+            reading.set()
+            raise OSError("the database is away")
+        if for_a_stop.get():
+            reading.set()
             let_go.wait(20)
         return real(*args)
+
+    async def settle_for_a_stop(runtime, turn_ids):
+        for_a_stop.set(True)
+        return await settle(runtime, turn_ids)
 
     async def pump(**kwargs):
         ran.append(kwargs["prompt"])
@@ -936,7 +960,13 @@ async def test_a_newer_message_never_lets_a_stopped_one_run(
             yield {"type": "done", "metadata": {}}
 
     monkeypatch.setattr(fluid_transcript, "steer_receipts", held)
+    monkeypatch.setattr(session_runtime.SessionRuntime, "settle_steers_for_stop", settle_for_a_stop)
+    monkeypatch.setattr(turn_scheduler, "kick", kicked.append)
     monkeypatch.setattr(session_runtime, "_STEER_RECEIPT_WAIT_SECONDS", 0.05)
+    if cleanup == "failing":
+        aborting = turns_db.stop_queued_turns
+        monkeypatch.setattr(turns_db, "stop_queued_turns", lambda *args: (
+            aborting(*args) if let_go.is_set() else held()))
     engine = _EngineAtStop(handed_over=True)  # the Interrupt dropped what it held
     with _pump_env(pump), _pooled(engine), patch(
             "app.core.task_registry.task_registry", new=task_registry):
@@ -946,15 +976,15 @@ async def test_a_newer_message_never_lets_a_stopped_one_run(
         assert await runtime.steer_pending() == 1
         if handed_over:
             _log_receipt(sid, client_id)
-        if stopped_by == "this chat":
-            stop = _stop_pressed(sid, runtime, engine)
-        else:  # its row is all this install has seen of it when the turn ends
+        if cleanup == "on another install":  # this one has seen nothing but the row
             turns_db.interrupt_turn(sid, "stop", stop_background=True, source="user_stop")
             stop = contextlib.nullcontext()
+        else:
+            stop = _stop_pressed(sid, runtime, engine)
         async with stop:
             try:
-                if stopped_by == "this chat":
-                    await asyncio.to_thread(both_reading.wait, 10)
+                if cleanup != "on another install":
+                    assert await asyncio.to_thread(reading.wait, 10)
                     assert task_registry.is_user_stopped(sid)
                 turn_manager.submit(sid, "user", prompt="do C", profile_id=None)
                 assert not task_registry.is_user_stopped(sid)
@@ -962,8 +992,19 @@ async def test_a_newer_message_never_lets_a_stopped_one_run(
                 await asyncio.wait_for(old, 10)
                 while (row := turns_db.pop_ready(sid)) is not None:  # the scheduler's drain
                     await session_runtime.SessionRuntime(row).execute()
+                assert ran == ["the live one", "do C"]
+                # The turn's end took a delivered one; the Stop may be through then.
+                for row in () if handed_over else (b, b2):
+                    assert turns_db.get_turn(row["id"])["state"] == "queued"
+                    assert await session_runtime.SessionRuntime(row).execute() is None
+                    assert turns_db.start_turn(row["id"], None, "another-install") is None
+                assert sid not in turns_db.list_claimable_sessions()
             finally:
                 let_go.set()
+        if cleanup == "on another install":  # it has not begun, so the next kick is its own
+            kicked.clear()
+        await _finish_cleanup()
+        assert sid in kicked
     assert ran == ["the live one", "do C"]
     assert turns_db.get_turn(b["id"])["stop_reason"] == (
         "steered" if handed_over else "removed_from_queue")
@@ -972,29 +1013,37 @@ async def test_a_newer_message_never_lets_a_stopped_one_run(
         ["do B2"] if handed_over else ["do B", "do B2"])
 
 
-async def test_a_stopped_queue_that_cannot_be_read_still_gives_up_the_run(mock_db, monkeypatch):
-    from app.db import runs as runs_db
-
-    sid = "stop-read-stuck"
+async def test_a_running_turn_is_not_handed_a_message_an_idle_stop_named(mock_db):
+    """An idle chat has no turn to own the cleanup, and its Stop is as durable."""
+    sid = "stop-idle-queue"
     _seed_session(sid)
-    live = turns_db.enqueue_turn(sid, "user", prompt="the live one")
-    monkeypatch.setattr(session_runtime, "ESCALATION_TIMEOUT_SECONDS", 0.1)
-    monkeypatch.setattr(session_runtime.SessionRuntime, "_retire_stopped_queue",
-                        lambda self: asyncio.Event().wait())
+    b = turns_db.enqueue_turn(sid, "user", prompt="do B")
+    receipt = turns_db.capture_stop_receipt(sid, None, None)
+    assert receipt["queued"] == [b["id"]] and len(receipt["cleanup_receipts"]) == 1
+    c = turns_db.enqueue_turn(sid, "user", prompt="do C")
+    assert turns_db.start_turn(b["id"]) is None
+    assert turns_db.pop_ready(sid)["id"] == c["id"]
+    live = turns_db.start_turn(c["id"])
+    turns_db.enqueue_turn(sid, "user", prompt="do D")
+    engine = _Adapter()
+    with _pooled(engine):
+        assert await _live_runtime(sid, live).steer_pending() == 1
+    assert [text for text, _id in engine.calls] == ["do D"]
+    await _finish_cleanup()
+    assert turns_db.get_turn(b["id"])["stop_reason"] == "removed_from_queue"
+    assert turns_db.get_turn(live["id"])["state"] == "running"
+
+
+async def test_an_ordinary_turn_reads_unfinished_stops_only_to_start(mock_db, monkeypatch):
+    sid, reads, real = "no-stop", [], turns_db.stopped_turns
+    _seed_session(sid)
+    turn = turns_db.enqueue_turn(sid, "user", prompt="hello")
+    monkeypatch.setattr(turns_db, "stopped_turns", lambda *args: reads.append(args) or real(*args))
 
     async def pump(**kwargs):
         yield {"type": "done", "metadata": {}}
 
     with _pump_env(pump):
-        assert await asyncio.wait_for(session_runtime.SessionRuntime(live).execute(), 5) == "completed"
-    assert runs_db.get_active_run(sid) is None
-
-
-async def test_a_stop_leaves_another_owners_queue_alone(mock_db):
-    """A turn this runtime no longer owns is settled by whoever does."""
-    sid = "stop-not-mine"
-    _live, runtime, [row] = _setup(sid, "do B")
-    turns_db.interrupt_turn(sid, "stop", stop_background=True, source="user_stop")
-    runtime._run_id = "a run that lost it"
-    await runtime._retire_stopped_queue()
-    assert turns_db.get_turn(row["id"])["state"] == "queued"
+        assert await session_runtime.SessionRuntime(turn).execute() == "completed"
+    assert turns_db.pop_ready(sid) is None and turns_db.list_claimable_sessions() == []
+    assert len(reads) == 1
