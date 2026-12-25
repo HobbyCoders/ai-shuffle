@@ -66,7 +66,8 @@
 			if (!ctx) return;
 			const style = getComputedStyle(canvas);
 			const colors = ['off', 'lit', 'hot'].map((name) => style.getPropertyValue(`--live-dot-${name}`));
-			const scale = window.devicePixelRatio || 1;
+			// Zoomed out, a dot would be less than a pixel: draw at 1 and let CSS shrink it.
+			const scale = Math.max(1, window.devicePixelRatio || 1);
 			const still = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 			const key = [scale, still, ...colors].join('|');
 			if (key === painted) return;

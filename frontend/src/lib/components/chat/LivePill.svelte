@@ -20,7 +20,7 @@
 	let { label, detail = '', pattern, title }: Props = $props();
 </script>
 
-<span class="live-pill" class:idle={pattern === 'idle'} {title}>
+<span class="live-pill" class:whole={!detail} class:idle={pattern === 'idle'} {title}>
 	<DotMatrix {pattern} />
 	<span class="live-text">
 		<span class="live-label">{label}<span class="live-sweep" data-text={label} aria-hidden="true"></span></span>
@@ -53,6 +53,12 @@
 		font-weight: 500;
 		line-height: 20px;
 		font-variant-numeric: tabular-nums;
+	}
+
+	/* Only the detail can be cut short. Without one, what stands beside the pill
+	   gives way (a long agent name in the thinking header). */
+	.live-pill.whole {
+		flex-shrink: 0;
 	}
 
 	.live-text {
