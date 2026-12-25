@@ -25,6 +25,7 @@
 	import { showResult } from '$lib/stores/session/unread-results';
 	import MainPanel from './MainPanel.svelte';
 	import Sidebar from './Sidebar.svelte';
+	import './menu-motion.css';
 	import { cardSpot, slideCard, type CardSpot } from './shell-motion';
 	import { play, settled } from '$lib/motion/move';
 	import { broadcastDialog } from '$lib/stores/broadcast-dialog.svelte';
