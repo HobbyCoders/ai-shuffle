@@ -279,6 +279,8 @@ async def cut_off(candidate, prompt: str, context) -> Optional[dict]:
             # No wait from here on: the job may be paid for, and it now counts as told.
             if answer["status"] == "refused" or row["id"] in _unwanted - _submitting:
                 continue  # deleted since it was read, or about to be: it is no answer to this request, and must not refuse it
+            if row["id"] in _unwanted - _left and row["spec"].get("account") != candidate.priced_by:
+                continue  # it would be paid for by another fal account than this request was priced on: it stays cancelled
             _unwanted.discard(row["id"])  # not before the answer is here: a repeat that is cut too leaves the mark
             answer["message"] = " ".join(filter(None, (
                 "Nothing new was submitted: this chat already made this exact request, but that call was cut off before it "
@@ -457,7 +459,8 @@ async def run_remote(candidate, prompt: str, context) -> dict:
     """The same for a fal account on another worker, which submits and follows it."""
     from app.network import generation as peer
 
-    row = await _new_row("runFalModel", candidate, prompt, context, raw=False, run_by=candidate.worker)
+    row = await _new_row("runFalModel", candidate, prompt, context, raw=False, run_by=candidate.worker,
+                         account=candidate.priced_by)
 
     async def submission():
         try:

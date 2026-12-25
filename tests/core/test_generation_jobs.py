@@ -1629,6 +1629,62 @@ async def test_a_call_cut_while_node_starts_buys_nothing_and_later_loses_nothing
         assert (len(node.sent()), len(wakes()), store.for_session(SID)[0]["status"]) == (1, 1, "completed")
 
 
+@pytest.mark.parametrize("key", ["fal-key", "key-b"])
+@pytest.mark.parametrize("engine", ["native", "Claude Code"])
+async def test_a_repeat_after_a_key_change_buys_nothing_on_the_old_account(fal, monkeypatch, node, end_call, engine, key):
+    """Cut while Node starts, then asked for again: the unsent job is taken back
+    only by a request priced on the account that would pay for it."""
+    from app.services.fal_pricing import FalRates
+
+    shop = Shop(fal, monkeypatch, "fal", None)
+    shop.backend.node = node
+    end = await end_call(engine, shop.ask)
+    await until(lambda: node._process)
+    await end()
+    shop.pick = replace(shop.pick)
+    shop.pick.priced_by = FalRates._scope(key)
+    shop.backend.fal_key = AsyncMock(return_value=key)
+    again = asyncio.create_task(shop.ask())
+    await until(lambda: again.done() or len(jobs._submitting) == 2)
+    node.now("ready", "answer")
+    answer = await asyncio.wait_for(again, 10)
+    await until(lambda: not jobs._submitting)
+    assert [json.loads(line)["credential"] for line in node.sent()] == [key]
+    assert ("Nothing new was submitted" in (answer.get("message") or "")) == (key == "fal-key"), answer
+    assert len(store.for_session(SID)) == 1 and jobs._unwanted == set()
+
+
+@pytest.mark.parametrize("left", [False, True])
+@pytest.mark.parametrize("account", ["account-a", "account-b"])
+async def test_a_job_for_another_workers_account_is_taken_back_for_that_account_only(fal, monkeypatch, account, left):
+    reached, go = asyncio.Event(), asyncio.Event()
+
+    async def execute(*args, job_id, leaving):
+        if left:
+            leaving()
+        reached.set()
+        await go.wait()
+        if not left:
+            leaving()
+        return {"success": False, "status": "submitted", "job": {"job_id": job_id}}
+
+    monkeypatch.setattr("app.network.generation.execute", execute)
+    monkeypatch.setattr("app.network.generation.collect", AsyncMock(return_value={"state": "running"}))
+    first, second = replace(PICK, worker="worker-b"), replace(PICK, worker="worker-b")
+    first.request_version = second.request_version = jobs.REQUEST_VERSION
+    first.priced_by, second.priced_by = "account-a", account
+    calling = asyncio.create_task(jobs.run_remote(first, "a robot", OWNER))
+    await reached.wait()
+    calling.cancel()
+    await asyncio.wait([calling], timeout=5)
+    found = await jobs.cut_off(second, "a robot", OWNER)
+    kept = left or account == "account-a"  # one that left is paid for all the same
+    assert bool(found) is kept
+    go.set()
+    await until(lambda: not jobs._submitting)
+    assert [row["status"] for row in store.for_session(SID)] == ["running"] * kept
+
+
 async def test_the_same_request_made_again_takes_the_unsent_job_or_is_a_new_one(fal, monkeypatch, node):
     async def cut_call():
         calling = asyncio.create_task(start(node, wait=5))
@@ -1636,8 +1692,10 @@ async def test_the_same_request_made_again_takes_the_unsent_job_or_is_a_new_one(
         calling.cancel()
         await asyncio.wait([calling], timeout=5)
 
+    now = replace(PICK)
+    now.priced_by = jobs._account("fal-key")
     await cut_call()
-    again = await jobs.cut_off(PICK, "a robot", OWNER)
+    again = await jobs.cut_off(now, "a robot", OWNER)
     assert again["status"] == "submitted" and "Nothing new was submitted" in again["message"]
     node.now("ready", "answer")
     await until(wakes)
@@ -1651,7 +1709,7 @@ async def test_the_same_request_made_again_takes_the_unsent_job_or_is_a_new_one(
     await cut_call()
     node.now("ready")
     await until(deleting.is_set)
-    assert await jobs.cut_off(PICK, "a robot", OWNER) is None, "a job that is dropped answers nobody"
+    assert await jobs.cut_off(now, "a robot", OWNER) is None, "a job that is dropped answers nobody"
     go.set()
     await until(lambda: not jobs._submitting and len(store.for_session(SID)) == 1)
     assert len(node.sent()) == 1
