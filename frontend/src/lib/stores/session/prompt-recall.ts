@@ -36,6 +36,10 @@ export function createPromptRecall() {
 		get active() {
 			return index >= 0;
 		},
+		/** Whether the prompt shown is the oldest one held. */
+		atOldest(history: readonly string[]) {
+			return index >= 0 && index >= history.length - 1;
+		},
 		step(direction: 'up' | 'down', history: readonly string[], composerEmpty: boolean): RecallStep {
 			if (index < 0) {
 				if (direction !== 'up' || !composerEmpty || history.length === 0) return null;

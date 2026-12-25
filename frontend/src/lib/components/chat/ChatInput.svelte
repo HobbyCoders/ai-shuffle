@@ -631,6 +631,8 @@
 
 	// ── Prompt recall (ArrowUp in an empty composer) ──────────────────────────
 	const recall = createPromptRecall();
+	/** The chat whose older prompts a press at the oldest one waits for. */
+	let recallWaitsFor: string | null = null;
 
 	function composerIsEmpty(): boolean {
 		return !hasComposerDraft(getDraftJSON()) && uploadedFiles.length === 0;
@@ -640,7 +642,19 @@
 	function recallPrompt(direction: 'up' | 'down'): boolean {
 		const history = promptHistory(get(activeSession).messages);
 		// Older prompts join the end of this newest-first list, so the cursor holds.
-		if (get(activeSession).olderHistory && composerIsEmpty()) void activeSession.loadFullHistory();
+		const { olderHistory, sessionId } = get(activeSession);
+		if (olderHistory && direction === 'up' && recall.atOldest(history)) {
+			// Further presses would only show this prompt again: go on once, when
+			// the older ones are in and this one is still in the composer.
+			if (recallWaitsFor === sessionId) return true;
+			recallWaitsFor = sessionId;
+			void activeSession.loadFullHistory().then((loaded) => {
+				if (recallWaitsFor === sessionId) recallWaitsFor = null;
+				if (loaded && recall.active && sessionId === get(activeSession).sessionId) recallPrompt('up');
+			});
+			return true;
+		}
+		if (olderHistory && composerIsEmpty()) void activeSession.loadFullHistory();
 		const step = recall.step(direction, history, composerIsEmpty());
 		if (!step) return false;
 		if (step.text) editorRef?.setPlainText(step.text);

@@ -95,6 +95,22 @@ describe('ArrowUp prompt recall', () => {
 		await waitFor(() => expect(editor.textContent).toBe(''));
 	});
 
+	it('waits at the oldest prompt it holds for the ones before it', async () => {
+		let arrive!: (loaded: boolean) => void;
+		const load = vi.spyOn(activeSession, 'loadFullHistory').mockReturnValue(new Promise((resolve) => (arrive = resolve)));
+		Object.assign(activeSession.current, { olderHistory: 'available' });
+		const { editor } = renderComposer();
+		for (let i = 0; i < 12; i++) await fireEvent.keyDown(editor, { key: 'ArrowUp' });
+		await waitFor(() => expect(editor.textContent).toBe('first prompt'));
+		expect(load).toHaveBeenCalledTimes(2); // the first press, and the first at the oldest prompt
+
+		Object.assign(activeSession.current, { olderHistory: null, messages: [
+			userMessage('u-1', 'older still'), userMessage('u0', 'an older prompt'), ...activeSession.current.messages] });
+		arrive(true);
+		// One step for all the presses that had nothing to show.
+		await waitFor(() => expect(editor.textContent).toBe('an older prompt'));
+	});
+
 	it('lets go once the user edits the recalled prompt', async () => {
 		const { editor } = renderComposer();
 		await fireEvent.keyDown(editor, { key: 'ArrowUp' });

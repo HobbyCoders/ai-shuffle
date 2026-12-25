@@ -161,6 +161,48 @@ const cases = [
 		}
 	},
 	{
+		// Start-up opens a linked chat a second time once its own data is in. What
+		// the reader asked for before that must still arrive.
+		name: 'earlier-turns-asked-for-during-start-up',
+		throttles: ['fast'],
+		viewports: ['desktop'], // on a phone the jump passes the largest move a case may expect
+		expectShift: [{ step: 'start-up goes on', messages: [60, PROMPTS * 2], maxValue: 0.45,
+			reason: 'the turn the reader asked for comes to the top, too long after the click to count as its answer' }],
+		async setup(ctx) {
+			await ctx.page.addInitScript(() => {
+				const real = window.fetch;
+				let release;
+				const held = new Promise((resolve) => (release = resolve));
+				window.__releaseStartUp = release;
+				window.__heldProjects = window.__fullLoads = 0;
+				window.fetch = async (input, init) => {
+					const url = new URL(String(input?.url ?? input), location.href);
+					if (url.pathname === '/api/v1/projects') { window.__heldProjects++; await held; }
+					// The older load is still running when start-up ends.
+					if (url.pathname.endsWith('/events') && url.searchParams.get('full') === '1') {
+						window.__fullLoads++;
+						await held.then(() => new Promise((resolve) => setTimeout(resolve, 500)));
+					}
+					return real(input, init);
+				};
+			});
+			await openLongChat(ctx);
+		},
+		async act({ page, mark }) {
+			expect(await page.evaluate(() => window.__heldProjects) > 0, 'start-up still waits for its data');
+			const rail = page.getByRole('navigation', { name: 'Navigate user turns' });
+			await mark('ask for the earlier turns before start-up is done');
+			await rail.getByRole('button', { name: 'Earlier turns' }).click();
+			await page.waitForTimeout(500);
+			await mark('start-up goes on');
+			await page.evaluate(() => window.__releaseStartUp());
+			await allLoaded(page);
+			expect(await page.evaluate(() => window.__fullLoads) > 1, 'start-up opened the chat again under the load');
+			await page.getByText('Part 60 is done.').waitFor();
+			await expectNoRowTwice(page);
+		}
+	},
+	{
 		name: 'a-failed-load-can-be-tried-again',
 		throttles: ['fast'],
 		setup: openLongChat,

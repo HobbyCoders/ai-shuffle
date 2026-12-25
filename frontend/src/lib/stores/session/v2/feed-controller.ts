@@ -276,6 +276,43 @@ function endOlderLoad(loaded: boolean): void {
 	load?.settle(loaded);
 }
 
+/** A load whose feed was torn down, until the end of the current task: opening
+ *  the same chat again (start-up does, once its data is in) goes on with it. */
+let heldLoad: { sessionId: string | null; load: OlderLoad } | null = null;
+
+function dropHeldLoad(): void {
+	const held = heldLoad;
+	heldLoad = null;
+	held?.load.settle(false);
+}
+
+function holdOlderLoad(): void {
+	const load = older;
+	if (!load) return;
+	older = null;
+	clearTimeout(load.watch);
+	load.feed?.stop();
+	dropHeldLoad();
+	const held = (heldLoad = { sessionId: currentSessionId, load });
+	setTimeout(() => { if (heldLoad === held) dropHeldLoad(); }, 0);
+}
+
+/** Ask again for what the reader asked of the feed before this one. */
+function resumeHeldLoad(sessionId: string): void {
+	const held = heldLoad;
+	if (held?.sessionId !== sessionId) return dropHeldLoad();
+	heldLoad = null;
+	beginOlderLoad(held.load.promise, held.load.settle);
+}
+
+/** `caught_up` starts the read, if there is more to read. */
+function beginOlderLoad(promise: Promise<boolean>, settle: (loaded: boolean) => void): OlderLoad {
+	older = { feed: null, state: initialState(), ahead: [], caughtUp: false, promise, settle, heardAt: Date.now() };
+	olderFailed = false;
+	watchOlder(older);
+	return older;
+}
+
 /** The history cannot be completed: what is on screen stays, and says so. */
 function giveUpOlderLoad(): void {
 	olderFailed = true;
@@ -1262,7 +1299,7 @@ function teardown(capture: boolean): void {
 		captureTranscript();
 	}
 	feedGeneration++;
-	endOlderLoad(false);
+	holdOlderLoad();
 	if (feed) {
 		feed.stop();
 		feed = null;
@@ -1378,6 +1415,7 @@ export const feedController: FeedController = {
 		windowStart = cached ? cached.windowStart : null;
 		elidedPrefix = cached ? cached.elidedPrefix : false;
 		earlierLaunches = cached ? cached.earlierLaunches : [];
+		resumeHeldLoad(sessionId);
 
 		pendingQueue.reset(sessionId);
 		feed = createSseFeed(sessionId, {
@@ -1422,14 +1460,14 @@ export const feedController: FeedController = {
 					everCaughtUp = true;
 					sentinelPending = false;
 					clearCatchupFallback();
+					if (older && !isPartial()) endOlderLoad(true); // it came whole
 					applyPendingRegistryTasks(false);
 					fold(true);
 					schedulePendingResync(sessionId, generation);
 					// Hydration finished on a REAL sentinel — the only state exact
 					// enough to cache (invalidation rule R1).
 					captureTranscript();
-					if (older && !isPartial()) endOlderLoad(true); // it came whole
-					else if (older && !older.feed) readOlder(older);
+					if (older && !older.feed) readOlder(older);
 					adoptOlderLoad();
 					return;
 				}
@@ -1626,6 +1664,7 @@ export const feedController: FeedController = {
 				console.info(`[feedController] session ${sessionId} is unavailable (HTTP ${status}); leaving it`);
 				transcriptCache.delete(sessionId);
 				teardown(false);
+				dropHeldLoad();
 				deps?.onSessionUnavailable?.(sessionId, status);
 			},
 			onError: (err) => {
@@ -1693,11 +1732,9 @@ export const feedController: FeedController = {
 		if (caughtUp && !isPartial()) return Promise.resolve(true);
 		let settle!: (loaded: boolean) => void;
 		const promise = new Promise<boolean>((resolve) => (settle = resolve));
-		older = { feed: null, state: initialState(), ahead: [], caughtUp: false, promise, settle, heardAt: Date.now() };
-		olderFailed = false;
-		watchOlder(older);
+		const load = beginOlderLoad(promise, settle);
 		// Still opening: its `caught_up` starts the read, if there is more to read.
-		if (caughtUp && !sentinelPending) readOlder(older);
+		if (caughtUp && !sentinelPending) readOlder(load);
 		deps?.update((s) => (s.sessionId === sessionId ? { ...s, ...coverage() } : s));
 		return promise;
 	},

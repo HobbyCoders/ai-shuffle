@@ -373,6 +373,7 @@ describe('the full history', () => {
 		const whole = feedController.loadFullHistory(SESSION);
 		await settle(300);
 		await expect(whole).resolves.toBe(true);
+		expect(state.olderHistory).toBeNull();
 		expect(connections).toHaveLength(1);
 		feedController.stop();
 		feedController.invalidate();
@@ -404,17 +405,45 @@ describe('the full history', () => {
 		const loading = feedController.loadFullHistory(SESSION);
 		await settle();
 		feedController.stop();
+		await settle();
 		await expect(loading).resolves.toBe(false);
 		await settle(5_000);
 		expect(connections).toHaveLength(2);
+	});
+
+	it.each([true, false])('goes on when the same chat is opened again (from the cache: %s)', async (cached) => {
+		// Start-up opens a linked chat a second time once its own data is in.
+		await openLongChat();
+		cutAfter = [undefined, 2];
+		const loading = feedController.loadFullHistory(SESSION);
+		await settle();
+		feedController.stop();
+		if (!cached) feedController.invalidate(SESSION);
+		state = { ...state, messages: [], olderHistory: null };
+		feedController.start(SESSION);
+		expect(state.olderHistory).toBe('loading');
+		expect(feedController.loadFullHistory(SESSION)).toBe(loading);
+		await settle(300);
+		await expect(loading).resolves.toBe(true);
+		expect(texts()).toEqual(full());
+		expect(state.olderHistory).toBeNull();
+	});
+
+	it('is given up when another chat is opened instead', async () => {
+		await openLongChat();
+		cutAfter = [undefined, 2];
+		const loading = feedController.loadFullHistory(SESSION);
+		await settle();
+		feedController.stop();
+		feedController.start('another-chat');
+		await expect(loading).resolves.toBe(false);
 	});
 
 	it('starts the chat over when the log was replaced meanwhile', async () => {
 		await openLongChat();
 		log = []; tailFrom = null; epoch = 'epoch-2';
 		turn('fresh', 'after the clear');
-		await expect(feedController.loadFullHistory(SESSION)).resolves.toBe(false);
-		await settle(2_000);
+		await expect(feedController.loadFullHistory(SESSION)).resolves.toBe(true); // all of the new log
 		expect(texts()).toEqual(['after the clear', 'reply fresh']);
 		expect(state.olderHistory).toBeNull();
 	});
