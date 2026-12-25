@@ -3,6 +3,7 @@ import asyncio
 import json
 import threading
 import time
+from contextlib import suppress
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -12,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from app.api import computer_use as api, sessions_helpers
 from app.api.auth import require_auth
-from app.mcp.computer_use import abort, activity, background, safety
+from app.mcp.computer_use import abort, activity, background, safety, uia
 from app.mcp.sdk_compat import patch_sdk_server
 from tests.mcp.test_computer_use_background import call, desktop as desktop
 
@@ -458,7 +459,7 @@ async def cut_call(desktop, monkeypatch):
         cancelled.set()
 
     async def act(name, **args):
-        return json.loads((await registry.dispatch(f'mcp__computer-use__{name}', args)).text.partition('\n')[0])
+        return json.JSONDecoder().raw_decode((await registry.dispatch(f'mcp__computer-use__{name}', args)).text)[0]
 
     async def begin(lane, name, args):
         name = f'mcp__computer-use__{name}'
@@ -586,3 +587,67 @@ async def test_no_settled_screen_is_taken_once_the_panel_ended_the_action(deskto
     settled = await asyncio.wait_for(step.capture(), 5)
     assert not settled.images and json.loads(settled.text)['view_missing']
     assert activity.paused('test') == (end == 'pause')
+
+
+@pytest.mark.parametrize('leaves', [True, False])
+@pytest.mark.parametrize('what', ['batch', 'drag', 'element'])
+async def test_a_call_sends_nothing_after_its_client_left(desktop, cut_call, monkeypatch, what, leaves):
+    """Claude Code only closes the connection of a call that was cut. The call
+    looks for itself before each input: the loop's own look comes too late here."""
+    monkeypatch.setattr('fluid.tools.mcp.bundled_server._GONE_POLL_SECONDS', 60)
+    started, points = asyncio.Event(), []
+    loop, sample = asyncio.get_running_loop(), safety.SafeInput.move
+
+    def begun(*_):
+        loop.call_soon_threadsafe(started.set)
+
+    def move(inputs, point):
+        points.append(tuple(point))
+        sample(inputs, point)
+
+    monkeypatch.setattr(safety.SafeInput, 'move', move)
+    await cut_call.act('screenshot', window_id=101)
+    if what == 'batch':
+        sleep = safety.SafeInput.sleep
+
+        def wait(inputs, seconds):
+            if seconds == .3:
+                begun()
+            sleep(inputs, seconds)
+
+        monkeypatch.setattr(safety.SafeInput, 'sleep', wait)
+        name, args = 'computer_batch', {'actions': [{'action': 'wait', 'duration': .3}, {'action': 'key', 'text': 'a'}]}
+    elif what == 'drag':
+        desktop.mouse.press.side_effect = begun
+        name, args = 'left_click_drag', {'start_coordinate': [5, 5], 'coordinate': [30, 15], 'duration': .4}
+    else:
+        tree = await cut_call.act('ui_tree', window_id=101)
+
+        def find():
+            begun()
+            time.sleep(.3)
+
+        desktop.uia.on_find = find
+        monkeypatch.setattr(uia, '_POLL_S', 5)  # only UI Automation's own thread looks
+        name, args = 'click_element', {'element_id': tree['elements'][2].split()[0]}
+    end = await cut_call('claude-code', name, {**args, 'view': False})
+    await asyncio.wait_for(started.wait(), 5)
+    if leaves:
+        with suppress(TimeoutError):
+            await end()
+    await asyncio.sleep(.6)
+    await lock_free()
+
+    keys = [c.args[0] for c in desktop.keyboard.press.call_args_list]
+    if what == 'batch':
+        assert keys == ([] if leaves else ['a'])
+    elif what == 'drag':
+        # Cancelled in the app (Escape) before the button is let go, not dropped half way.
+        assert desktop.mouse.press.call_count == 1 and desktop.mouse.release.called
+        assert (keys, len(points) > 20) == ((['esc'], False) if leaves else ([], True))
+    else:
+        assert len(desktop.uia.performed) == (0 if leaves else 1)
+    assert desktop.mouse.position == (20, 20) and not abort.is_stopped('test')
+    desktop.mouse.press.side_effect = desktop.uia.on_find = None
+    await cut_call.act('screenshot', window_id=101)
+    assert (await cut_call.act('key', text='b', view=False))['success']

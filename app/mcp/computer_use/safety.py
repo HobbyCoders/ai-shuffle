@@ -310,6 +310,8 @@ class SafeInput:
         self.sent = self.typed = 0
         self.borrow_stamp = None
         self.before_send = None
+        # Whether the client this call answers has left (set for each call).
+        self.client_gone = lambda: False
         self.token = abort.generation(session_id)
         self.held: list[tuple[object, object]] = []
         self._hold_timer = None
@@ -318,6 +320,11 @@ class SafeInput:
     @contextmanager
     def _guard(self):
         with abort.input_guard(self.session_id, self.token):
+            if self.client_gone():
+                # The call is over ("Send now", Stop). Its loop cancels it too, but
+                # looks only now and then: end it the same way before more input.
+                abort.cancel_inflight(self.session_id, detail="the call's client left")
+                raise abort.Aborted()
             if self.borrow_stamp is not None and (self.borrow_stamp != _physical or not hooks_ready()):
                 from app.mcp.computer_use.errors import ActionError
                 raise ActionError("USER_INTERRUPTED", "Real input resumed or its monitor stopped; "

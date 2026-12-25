@@ -33,7 +33,7 @@ from time import monotonic, perf_counter
 from typing import Any, List, Optional
 
 from fluid.tools.child_env import scrub_child_env
-from fluid.tools.mcp.bundled_server import ends_with_client
+from fluid.tools.mcp.bundled_server import client_check, ends_with_client
 from fluid.tools.registry import ToolImage, ToolOutcome, current_step_view
 
 from app.mcp.computer_use import abort, access, activity, call_guidance, safety, uia, windows
@@ -2274,6 +2274,7 @@ def create_computer_use_server(
                 pending_focus.clear()
                 native_edit.clear()
             inputs.token = token
+            inputs.client_gone = client_check()  # UI Automation checks from its own thread
             inputs.check()
             others = set(activity.active_sessions()) - {session_id or "_global"}
             if others:

@@ -178,8 +178,13 @@ _GONE_POLL_SECONDS = 0.25
 
 def client_gone() -> bool:
     """True inside a bridge call whose client has left; False anywhere else."""
-    gone = _client_gone.get()
-    return gone is not None and gone()
+    return client_check()()
+
+
+def client_check() -> Callable[[], bool]:
+    """:func:`client_gone` for the call running now, to ask from any thread: one
+    the call did not start itself does not have its context."""
+    return _client_gone.get() or (lambda: False)
 
 
 @contextmanager
