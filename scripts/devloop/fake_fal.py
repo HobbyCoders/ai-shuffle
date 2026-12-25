@@ -144,6 +144,8 @@ class State:
     def __init__(self, log: Path | None = None) -> None:
         self.lock = threading.Lock()
         self.log = log
+        if log:
+            log.touch()  # read before the first job too: it says that nothing was submitted
         self.jobs: dict[str, dict] = {}
         self.default = {"seconds": 1.0, "outcome": "ok", "bytes": 0, "lost_files": 0, "answer_after": 0}
         self.next: list[dict] = []
