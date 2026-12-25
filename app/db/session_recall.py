@@ -66,12 +66,15 @@ stays the real match. They cannot raise on any JSON shape.
 from __future__ import annotations
 
 import bisect
+import functools
 import heapq
 import itertools
 import json
 import logging
 import math
+import re
 import time
+import unicodedata
 from typing import Callable, Iterable, Iterator
 
 import psycopg2.errors
@@ -591,6 +594,72 @@ def ready(cursor) -> bool:
         return False
     cursor.execute("SELECT COUNT(*) AS n FROM session_recall_backfill WHERE done")
     return int(cursor.fetchone()["n"]) == len(SOURCES)
+
+
+# Matching the way the database stored the text. ``lower()`` there depends on its
+# locale: in C, which AI Shuffle creates its databases with, it changes A to Z only
+# and stores "RÉSUMÉ" as "rÉsumÉ". A search may skip only what cannot match, so SQL
+# has to find every word that Python counts. Python therefore lowercases letter by
+# letter (``searchable``), and a pattern accepts for each letter of a word whatever
+# this database makes of the letters that Python reads as it (``stored_forms``).
+
+# Lowercased, the first becomes two characters and the second (the Kelvin sign) an
+# ASCII k, which no index lookup for a word with a k would expect. Both stay as they are.
+_KEPT = re.compile("([\u0130\u212a])")
+
+
+def searchable(text: str) -> str:
+    """``text`` lowercased, each character by exactly one."""
+    if _KEPT.search(text) is None:
+        return text.lower()
+    return "".join(part if _KEPT.match(part) else part.lower() for part in _KEPT.split(text))
+
+
+def search_term(term: str) -> str:
+    """A word of a query as ``searchable`` writes it in a text."""
+    return searchable(term).replace("i\u0307", "\u0130")
+
+
+@functools.lru_cache(maxsize=1)
+def _written_as() -> dict[str, list[str]]:
+    """Each lowercase letter -> all characters that ``searchable`` turns into it."""
+    letters: dict[str, list[str]] = {}
+    for char in map(chr, range(0x20000)):  # no letter past these has a capital
+        letters.setdefault(searchable(char), []).append(char)
+    # Which of the two a capital sigma becomes depends on what follows it.
+    letters["σ"] = letters["ς"] = letters["σ"] + letters["ς"]
+    return {lower: chars for lower, chars in letters.items() if len(chars) > 1}
+
+
+def stored_forms(cursor, terms: Iterable[str]) -> tuple[dict[str, list[str]], bool]:
+    """What this database may have stored for each character of ``terms``, and
+    whether its ``lower()`` keeps the length of a text. ICU's does not."""
+    asked = {char: _written_as().get(char, [char]) for char in set("".join(terms))}
+    probe = "\u0130I\u0307"
+    cursor.execute("SELECT c, lower(c) AS stored FROM unnest(%s::text[]) c",
+                   ([probe, *{c for chars in asked.values() for c in chars}],))
+    stored = {row["c"]: row["stored"] for row in cursor.fetchall()}
+    return ({char: sorted({stored[c] for c in chars}) for char, chars in asked.items()},
+            len(stored[probe]) == len(probe))
+
+
+def term_test(term: str, forms: dict[str, list[str]], same_length: bool = True) -> tuple[str, str, bool]:
+    """``(operator, pattern, indexed)``: what a piece holding ``term`` always meets,
+    and whether the trigram index can look that up."""
+    # A longer term is matched by its prefix, which always lies within one piece.
+    prefix = term[: CHUNK_OVERLAP + 1]
+    if not same_length:
+        # One letter becomes three at most, and only marks change the letter before them.
+        marks = (at for at, char in enumerate(term) if unicodedata.combining(char))
+        prefix = term[: min((CHUNK_OVERLAP + 1) // 3, next(marks, len(term)))]
+    letters = [forms.get(char, [char]) for char in prefix]
+    fixed = "".join(form[0] if len(form) == 1 else " " for form in letters)
+    if " " in fixed:
+        pattern = "".join(f"(?:{'|'.join(map(re.escape, form))})" if len(form) > 1 else re.escape(form[0])
+                          for form in letters)
+        return "~", pattern, re.search(r"[^\W_]{3}", fixed) is not None
+    escaped = fixed.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return "LIKE", f"%{escaped}%", True
 
 
 # Words count as found together when they lie within about one stored piece.

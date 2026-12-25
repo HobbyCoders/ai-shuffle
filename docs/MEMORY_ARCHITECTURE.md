@@ -762,6 +762,15 @@ withdrawn attempt ends a reply. A word can choose such a chat only
 when one fragment holds it whole, because the index knows only fragments: a reply in
 which every word of the question is cut in two is not found.
 
+The proof needs SQL to find every word that Python counts. PostgreSQL lowercases the
+stored text by its locale, and AI Shuffle creates its databases with the C locale, where
+only A to Z change: "RÉSUMÉ" is stored as "rÉsumÉ". So each search asks the database what
+it makes of the letters in the question and accepts any of those forms. In the C locale a
+word without three plain letters or digits in a row (any Greek or Cyrillic word) cannot be
+looked up in the index then: it only counts in the score, unless the question has no other
+kind of word. In a database whose `lower()` can change the length of a text (ICU), nothing
+is skipped.
+
 A search stops after 20 seconds and returns what it has, and the tool's answer then
 starts with a "partial" note: better matches may be missing. A question made only of
 everyday or very short words searches the newest pieces only, and the answer says so.

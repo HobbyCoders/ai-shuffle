@@ -629,11 +629,13 @@ jobs:
         # The ubuntu-24.04 runner image ships PostgreSQL 16 preinstalled and stopped;
         # starting it costs seconds, where a service container costs a pull
         # and a health-check wait on every run. This job only uses the safety database.
+        # The C locale is what docker/ and desktop/ create theirs with: lower() changes
+        # only A to Z in it, which the runner's own locale would hide.
         run: |
           sudo systemctl start postgresql.service
           sudo -u postgres psql -v ON_ERROR_STOP=1 \
             -c "CREATE USER shuffle_safety_test WITH PASSWORD 'safety-test-only'" \
-            -c "CREATE DATABASE shuffle_safety_test OWNER shuffle_safety_test" \
+            -c "CREATE DATABASE shuffle_safety_test OWNER shuffle_safety_test TEMPLATE template0 ENCODING 'UTF8' LOCALE 'C'" \
             -c "SET allow_in_place_tablespaces = true" \
             -c "CREATE TABLESPACE history_index_test LOCATION ''" \
             -c "GRANT CREATE ON TABLESPACE history_index_test TO shuffle_safety_test"

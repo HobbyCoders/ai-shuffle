@@ -4,7 +4,7 @@ The indexed search skips every piece it can prove irrelevant. Here a slow scorer
 reads every message of a small history and tries every passage, straight from the
 definition of the ranking; the two must name the same best chats, in the same
 order, whenever the search does not call its answer partial. The scorer shares no
-code with the search: the rules for words, replies and passages are written again.
+code with the search: the rules for words, letters, replies and passages are written again.
 
 The random histories use pieces and passages of a dozen characters, and words that
 lie inside each other, so that every edge turns up in most of them.
@@ -38,9 +38,21 @@ def _said(text, **more):
     return "message.user", {"content": text, **more}
 
 
-def _choosing(terms, most):
+def _lower(text):
+    """Lowercased one character for one: two capitals have no such letter."""
+    return text.replace("\u0130", "\0").replace("\u212a", "\1").lower().replace("\0", "\u0130").replace("\1", "\u212a")
+
+
+def _asked(query):
+    """The words of a question, as the tool and then the search read them."""
+    return list(dict.fromkeys(_lower(t).replace("i\u0307", "\u0130") for t in query.lower().split()))
+
+
+def _choosing(terms, most, two_ways="σς"):
     """(the words that choose chats, whether the whole history is searched for them)."""
-    rare = [t for t in terms if t not in ("a", "the", "why") and re.search("[a-z0-9]{3}", t)]
+    rare = [t for t in terms if t not in ("a", "the", "why") and re.search(r"[^\W_]{3}", t)]
+    # The index needs three letters in a row that the database can have stored in one way only.
+    rare = [t for t in rare if re.search(r"[^\W_]{3}", re.sub(f"[{two_ways}]", " ", t))] or rare
     if rare:
         return sorted(rare, key=lambda t: (-len(t), t))[:most], True
     return terms[:most], False
@@ -137,23 +149,21 @@ class History:
                     template="(%s,%s,%s,%s,%s,to_timestamp(%s))")
         _backfill_all()
 
-    def ranked(self, terms, since=None, find_terms=12):
+    def ranked(self, terms, choosing, everywhere, since=None):
         """Every chat with a match, by the definition of the ranking: chat -> (words, characters, time)."""
-        choosing, everywhere = _choosing(terms, find_terms)
         recent = 0.0 if everywhere or since is None else since
         found = {}
         chats = [(sid, [[(text, ts)]]) for sid, ts, text in
                  [*((sid, ts, text) for sid, _key, ts, text in self.native), *self.stored] if ts >= recent]
         for sid, events in self.remote.items():
             # Without a word to look up, a chat is found by a recent event that holds one whole.
-            if any(ts >= recent and word in str(payload.get("text") or payload.get("content") or "").lower()
+            if any(ts >= recent and word in _lower(str(payload.get("text") or payload.get("content") or ""))
                    for _seq, kind, payload, ts in events for word in choosing if payload.get("kind", "text") == "text"):
                 chats.append((sid, _messages(events)))
         for sid, messages in chats:
             for parts in messages:
-                parts = [(text.lower(), ts) for text, ts in parts]
                 starts = [sum(len(t) for t, _ in parts[:i]) for i in range(len(parts))]
-                words, chars, start = _best_run("".join(t for t, _ in parts), terms, choosing, starts[1:], self.passage)
+                words, chars, start = _best_run(_lower("".join(t for t, _ in parts)), terms, choosing, starts[1:], self.passage)
                 if words:
                     when = [ts for at, (_, ts) in zip(starts, parts) if at <= start][-1]
                     found[sid] = max(found.get(sid, (0,)), (words, -chars, when))
@@ -161,14 +171,21 @@ class History:
 
 
 def _check(recall, history, query, project=None, since=None, top=10, find_terms=12):
-    hits = recall._search_sync(query.split(), 1, None, project)
+    from app.db import base
+
+    hits = recall._search_sync(query.lower().split(), 1, None, project)
     assert not hits.partial
-    found = history.ranked(list(dict.fromkeys(query.split())), since, find_terms)
+    with base.get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT lower('É') = 'É' AS kept")
+        kept = cur.fetchone()["kept"]
+    choosing, everywhere = _choosing(_asked(query), find_terms, "éприветοδσς" if kept else "σς")
+    found = history.ranked(_asked(query), choosing, everywhere, since)
     order = {sid: (bool(project) and history.roots.get(sid) is None, *(-x for x in key), sid)
              for sid, key in found.items() if not project or history.roots.get(sid) in (None, project)}
     want = [(sid, found[sid][0], -found[sid][1]) for sid in sorted(order, key=order.get)[:top]]
     assert [(h.session_id, h.best, h.spread) for h in hits[:top]] == want, query
-    assert hits.newest_only == (since is not None and not _choosing(query.split(), 1)[1])
+    assert hits.newest_only == (since is not None and not everywhere)
     # The note about other projects may be too careful, but never leaves out a match that was read.
     if any(history.roots.get(sid) == THERE and key[2] >= (since or 0) for sid, key in found.items()):
         assert hits.elsewhere or not project
@@ -280,6 +297,20 @@ def test_a_word_is_counted_however_often_it_came_before(recall, monkeypatch):
     assert (hits[0].session_id, hits[0].best) == (PREFIX + "old", 2) and not hits.partial
 
 
+@pytest.mark.parametrize("word, written", [
+    ("résumé", "RÉSUMÉ"), ("école", "École"), ("привет", "ПРИВЕТ"), ("οδος", "ΟΔΟΣ"), ("i\u0307stanbul", "İstanbul")])
+def test_a_capital_letter_the_database_left_alone_is_found(recall, monkeypatch, word, written):
+    """``lower()`` changes only A to Z in the C locale, which is the one shipped."""
+    history = History()
+    for i in range(10):
+        history.chat(f"new{i}", "cache", ts=300.0 + i)
+    history.chat("old", f"cache {written}", ts=1.0)
+    history.store()
+    _newest_since(monkeypatch, 200.0)
+    hits = recall._search_sync(["cache", word], 5, None)
+    assert (hits[0].session_id, hits[0].best) == (PREFIX + "old", 2) and not hits.partial
+
+
 def test_unread_text_of_other_projects_is_not_called_a_match(recall):
     history = History()
     history.chat("there", "catalog/" + "x" * 100 + "/other", ts=2.0, root=THERE)
@@ -292,10 +323,127 @@ def test_unread_text_of_other_projects_is_not_called_a_match(recall):
     assert not hits and hits.elsewhere is True
 
 
+def test_a_passage_the_database_stored_longer_is_found(recall, monkeypatch):
+    """With ICU the dotted capital I takes two characters, so this one covers three pieces."""
+    history = History()
+    for i in range(10):
+        history.chat(f"new{i}", "alpha" + " " * 950 + "beta", ts=300.0 + i)
+    history.chat("old", " " * 880 + "alpha" + "\u0130" * 940 + "beta", ts=1.0)
+    history.store()
+    _newest_since(monkeypatch, 200.0)
+    assert _check(recall, history, "alpha beta")[0] == "old"
+
+
+def test_nothing_is_skipped_where_lowercasing_changes_lengths(recall):
+    found = recall._FoundChats({"a": {"texts": [((1, -5, 1.0), "user", "cache", 1.0)]}}, 1, lambda _sid: 0, set)
+    assert found.bar() is not None
+    found.same_length = False
+    assert found.bar() is None
+
+
+def _with_an_extra_chat(recall, monkeypatch, over):
+    """One long text that is only an extra: ten chats before it hold all three words."""
+    from app.db import base, session_recall
+
+    history = History()
+    for i in range(10):
+        history.chat(f"best{i}", *["cache deploy log"] * 10, ts=300.0 + 20 * i)
+    history.chat("extra", "cache " * 5000 + "deploy", ts=1.0)
+    history.store()
+    with base.get_db() as conn:
+        if not session_recall.stored_forms(conn.cursor(), [])[1]:
+            pytest.skip("nothing is skipped in this locale, so no chat is an extra")
+    monkeypatch.setattr(recall, "_SEARCH_SESSION_CAP", 25)
+    monkeypatch.setattr(recall, "_SEARCH_ROWS_PER_SESSION", 8)
+    best_passage = session_recall.best_passage
+
+    def timed(text, terms, finding, joins, stop):
+        return best_passage(text, terms, finding, joins, (lambda: over(stop)) if len(text) > 5000 else stop)
+
+    monkeypatch.setattr(session_recall, "best_passage", timed)
+    hits = recall._search_sync(["cache", "deploy", "log"], 5, None)
+    assert not hits.partial and len(hits) >= 10
+    return {h.session_id.removeprefix(PREFIX): h.best for h in hits}
+
+
+def test_an_extra_chat_cut_off_by_the_time_limit_is_left_out(recall, monkeypatch):
+    def out_of_time(stop):
+        with monkeypatch.context() as mp:
+            mp.setattr(recall.time, "monotonic", lambda: float("inf"))
+            return stop()
+
+    assert _with_an_extra_chat(recall, monkeypatch, out_of_time) == {f"best{i}": 3 for i in range(10)}
+
+
+def test_an_extra_chat_is_added_in_time(recall, monkeypatch):
+    assert _with_an_extra_chat(recall, monkeypatch, lambda stop: stop())["extra"] == 2
+
+
+class _Locale:
+    """A cursor whose ``lower()`` is that of another locale."""
+
+    def __init__(self, cursor, collation):
+        self.cursor, self.collation = cursor, collation
+
+    def execute(self, sql, params=None):
+        self.cursor.execute(re.sub(r"lower\((\w+)\)", f'lower(\\1 COLLATE "{self.collation}")', sql), params)
+
+    def fetchall(self):
+        return self.cursor.fetchall()
+
+
+@pytest.mark.parametrize("collation", ["default", "C", "C.utf8", "und-x-icu", "tr-x-icu", "lt-x-icu"])
+def test_sql_finds_whatever_python_counts_in_any_locale(collation):
+    """The skip rule rests on this: every character of Unicode, then random texts
+    of those that change their length or depend on the letters around them."""
+    from app.db import base, session_recall
+
+    with base.get_db() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT 1 FROM pg_collation WHERE collname = %s", (collation,))
+        if cur.fetchone() is None:
+            pytest.skip(f"this PostgreSQL has no {collation}")
+        cur = _Locale(cur, collation)
+        # Characters that Python or the database changes; no other can disagree.
+        read = {chr(i): session_recall.searchable(chr(i)) for i in range(1, 0x110000) if not 0xD800 <= i < 0xE000}
+        assert all(len(char) == 1 for char in read.values())
+        cur.execute("SELECT c, lower(c) AS stored FROM (SELECT chr(i) AS c FROM generate_series(1, 1114111) i "
+                    "WHERE i NOT BETWEEN 55296 AND 57343 OFFSET 0) u WHERE lower(c) <> c")
+        stored = {row["c"]: row["stored"] for row in cur.fetchall()}
+        cased = [char for char, lower in read.items() if lower != char or char in stored]
+        forms, same_length = session_recall.stored_forms(cur, [read[char] for char in cased])
+        assert len(cased) > 1000 and not [c for c in cased if stored.get(c, c) not in forms[read[c]]]
+
+        assert collation == "default" or same_length == ("-x-icu" not in collation)
+
+        # Words of plain letters, and of letters without capitals, keep the plain lookup.
+        for word in ("kiosk-log_1", "東京サーバー") if collation not in ("default", "tr-x-icu") else ():
+            assert session_recall.term_test(word, *session_recall.stored_forms(cur, [word]))[::2] == ("LIKE", True)
+
+        rng = random.Random(3)
+        letters = "iIjJ\u0130\u0131\u012eÌìσςΣΑ\u212akKéÉßẞ東.%_\\|ab \u0300\u0307"
+        known = session_recall.stored_forms(cur, [session_recall.searchable(letters)])
+        texts, tests = [], []
+        for _ in range(1_500):
+            text = "".join(rng.choices(letters, k=rng.randint(1, 12)))
+            read, at = session_recall.searchable(text), rng.randrange(len(text))
+            term = session_recall.search_term(read[at:at + rng.randint(1, 6)])
+            if term in read:
+                texts.append(text)
+                tests.append(session_recall.term_test(term, *known))
+        assert len(texts) > 1_000
+        cur.execute("SELECT c, p FROM (SELECT x.c, x.p, CASE WHEN x.o = '~' THEN lower(c) ~ x.p ELSE lower(c) LIKE x.p END AS ok "
+                    "FROM unnest(%s::text[], %s::text[], %s::text[]) x(c, o, p)) t WHERE NOT ok",
+                    (texts, [t[0] for t in tests], [t[1] for t in tests]))
+        assert not cur.fetchall()
+
+
 # (characters of a piece and of a passage, how far pieces overlap); the last is the real one.
 SIZES = [(12, 4), (20, 4), (28, 8), (1000, 100)]
 # "catal" is all that the index can look up of the longer ones when pieces overlap by 4.
 LOOKED_UP = ["cab", "log", "catalog", "catalogcablog", "abab"]
+# Letters with a capital outside ASCII; the last three have no three plain letters in a row.
+CASED = ["résumé", "log\u0130", "abé", "привет", "οδος"]
 SCORING = ["a", "ab", "the", "42"]
 
 
@@ -328,7 +476,8 @@ def _text(rng, chars, overlap, most):
     gaps = (0, 0, 0, 1, 1, 2, overlap - 1, overlap, overlap + 1, chars - overlap, chars - 9, chars - 3, chars)
     parts = [" " * rng.choice(gaps)]
     for _ in range(rng.randint(1, most)):
-        word = rng.choice(rng.choice((LOOKED_UP, SCORING, ["catalyst", "log\u0130", "c", "b"])))
+        word = rng.choice(rng.choice((LOOKED_UP, SCORING, CASED, ["catalyst", "log\u0130", "c", "b", "\u212a"])))
+        word = rng.choice((word, word, word.upper(), word.capitalize()))
         parts.append((word + " " * rng.choice((0, 0, 1))) * rng.choice((1, 1, 1, 1, 2, 9)))
         parts.append(" " * rng.choice(gaps))
     return "".join(parts)
@@ -388,6 +537,8 @@ def test_the_best_chats_are_those_of_an_exhaustive_search(recall, monkeypatch, c
         # Words that only score make it skip less, so half of the queries have none.
         only_score = rng.sample(SCORING, rng.choice((0, 0, 0, 1, 2, 3)))
         query = rng.sample(LOOKED_UP, rng.choice((0, 1, 2, 3, 4) if only_score else (1, 2, 3, 4))) + only_score
+        query += rng.sample(CASED, rng.choice((0, 0, 1, 2)))
+        query = [rng.choice((word, word.upper())) for word in query]
         rng.shuffle(query)
         since = rng.choice((None, 100.0, 300.0, 390.0))
         _newest_since(monkeypatch, since)

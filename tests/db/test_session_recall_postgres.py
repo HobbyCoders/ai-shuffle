@@ -837,6 +837,31 @@ def test_raw_transcript_search_out_of_time_keeps_the_finished_part(recall, monke
         recall._search_sync(["absentneedle"], 5, None)
 
 
+def test_raw_transcript_search_shares_one_time_limit(recall, monkeypatch):
+    """No source is queried after an earlier one used up the time."""
+    from app.db import base
+
+    with base.get_db() as conn:
+        execute_values(conn.cursor(), "INSERT INTO fluid_session_nodes(session_id,node_id,ts,message) VALUES %s", [
+            (PREFIX + name, "0", ts, _node("user", [{"kind": "text", "text": "quokkaneedle"}]))
+            for name, ts in (("newer", 2.0), ("older", 1.0))])
+    asked, top_rows = [], recall._top_rows
+
+    def recorded(cur, table, *args):
+        asked.append(table)
+        return top_rows(cur, table, *args)
+
+    monkeypatch.setattr(recall, "_top_rows", recorded)
+    monkeypatch.setattr(recall, "_candidate_sessions", lambda *a, **k: asked.append("session_events") or [])
+    hits = recall._search_sync(["quokkaneedle"], 5, None)
+    assert len(hits) == 2 and not hits.partial
+    assert asked == ["fluid_session_nodes", "session_store_entries", "session_events"]
+    asked.clear()
+    monkeypatch.setattr(recall, "_SEARCH_SECONDS", 0.0)
+    hits = recall._search_sync(["quokkaneedle"], 5, None)
+    assert len(hits) == 1 and hits.partial and asked == ["fluid_session_nodes"]
+
+
 def _best_run(text, terms, finding=None, joins=(), longest=1000):
     """``best_passage`` by its definition: every run of characters is looked at."""
     places = sorted((at, at + len(t), t) for t in set(terms) for at in range(len(text)) if text.startswith(t, at))
