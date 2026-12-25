@@ -606,5 +606,6 @@ and the error names the worker to update; images and audio are waited for as
 before, at most 5 minutes. If a chat moves to another worker, a job started
 before the move is handed over when it ends, and `getGeneration` there finds it
 from then on. A worker that is offline then gets it when it returns, for up to 48
-hours. If a chat is deleted, its open jobs
+hours. A finished job the chat has not looked at yet moves together with the chat,
+unless one of the two workers is on an older version. If a chat is deleted, its open jobs
 are still saved to disk.

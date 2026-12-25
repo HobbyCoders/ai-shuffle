@@ -461,6 +461,119 @@ async def test_deleting_the_chat_drops_ended_jobs_and_finishes_open_ones(fal, tm
     assert (tmp_path / "req-2.glb").is_file() and wakes() == []
 
 
+
+# ---- A call that is over before its answer ----
+
+async def test_a_call_cancelled_while_its_row_is_stored_submits_nothing_and_leaves_no_row(fal, monkeypatch):
+    storing, go, create, loop = asyncio.Event(), threading.Event(), store.create, asyncio.get_running_loop()
+
+    def slow(row):
+        loop.call_soon_threadsafe(storing.set)
+        go.wait(5)
+        return create(row)
+
+    monkeypatch.setattr(store, "create", slow)
+    call = asyncio.create_task(start(fal, wait=30))
+    await storing.wait()
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    stored = asyncio.gather(*jobs._tasks)
+    go.set()
+    await stored
+    assert store.for_session(SID) == [] and fal.submitted == []
+    assert await jobs.cut_off(PICK, "a robot", OWNER) is None, "no job is reported that was never sent"
+
+
+@pytest.fixture
+async def bridge(tmp_path):
+    """Run a call over the socket a Claude Code CLI uses, and let that CLI leave."""
+    from fluid.tools.mcp.bundled_server import serve_registry_socket
+    from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
+
+    calls, ended = [], []
+
+    async def handler(args, _ctx):
+        try:
+            ended.append(await calls[args["n"]]())
+        except asyncio.CancelledError:
+            ended.append("cancelled")
+            raise
+        return ToolOutcome(text="done")
+
+    registry = ToolRegistry()
+    registry.register_builtin(ToolSpec(name="mcp__ai-tools__any", description="d", input_schema={"type": "object"}), handler)
+    server = await serve_registry_socket(registry, "tcp:127.0.0.1:0", ToolCtx(), token="tok")
+
+    async def begin(call):
+        calls.append(call)
+        _, writer = await asyncio.open_connection("127.0.0.1", server.sockets[0].getsockname()[1])
+        writer.write((json.dumps({"op": "call", "name": "mcp__ai-tools__any", "arguments": {"n": len(calls) - 1}, "token": "tok"})
+                      + "\n").encode())
+        await writer.drain()
+        return writer
+
+    yield SimpleNamespace(begin=begin, ended=ended)
+    server.close()
+
+
+async def test_a_call_whose_client_left_leaves_its_job_to_be_found_or_submits_nothing(fal, bridge):
+    client = await bridge.begin(lambda: start(fal, wait=30))
+    await until(lambda: (row := store.for_session(SID)) and row[0]["status"] == "running")
+    client.close()
+    await until(lambda: bridge.ended == ["cancelled"])
+    fal.finish()
+    await until(lambda: store.for_session(SID)[0]["status"] == "completed")
+    # The same request again, and its client leaves while the call is still being priced.
+    priced = asyncio.Event()
+
+    async def late(ask):
+        await priced.wait()
+        return await ask()
+
+    for ask in (lambda: jobs.cut_off(PICK, "a robot", OWNER), lambda: start(fal, wait=30)):
+        client = await bridge.begin(lambda ask=ask: late(ask))
+        await asyncio.sleep(0.05)
+        client.close()
+    await asyncio.sleep(0.1)
+    priced.set()
+    await until(lambda: bridge.ended == ["cancelled"] * 3)
+    assert len(fal.submitted) == len(store.for_session(SID)) == 1 and not store.for_session(SID)[0]["told"]
+    assert (await jobs.cut_off(PICK, "a robot", OWNER))["status"] == "completed"
+
+
+async def test_another_providers_image_is_still_saved_after_its_client_left(fal, bridge, monkeypatch):
+    import base64
+
+    from app.core.native_generation_settings import NativeImageSettings
+    from app.core.provider import api_images
+    from app.services import generation_sources
+
+    gate, asked = asyncio.Event(), asyncio.Event()
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+    options = {"size": "1024x1024", "quality": "low", "format": "png"}
+
+    async def generate(*args):
+        asked.set()
+        await gate.wait()
+        return [{"data": base64.b64encode(png).decode()}], None
+
+    monkeypatch.setattr(api_images, "generate", generate)
+    monkeypatch.setattr("app.core.provider.native_images._decode_image", lambda item: (png, item["data"]))
+    monkeypatch.setattr(generation_sources, "stored_native_group", AsyncMock(return_value=NativeImageSettings(model="gpt-image", **options)))
+    pick = Candidate("openai", "account", "local", "gpt-image", "image", True, options=options, price=PRICE)
+    client = await bridge.begin(lambda: Sources(None, OWNER).execute_local(pick, "tree", OWNER))
+    await asked.wait()
+    client.close()
+    await asyncio.sleep(0.6)
+    assert bridge.ended == []
+    gate.set()
+    (output,) = await until(lambda: bridge.ended)
+    from app.core.artifact_store import artifact_path
+
+    assert artifact_path(output["image_url"].split("/")[4].split("?")[0]).read_bytes() == png
+
+
 # ---- An account on another worker ----
 
 async def test_a_job_on_another_worker_is_collected_from_it(fal, monkeypatch):
@@ -647,7 +760,7 @@ async def test_a_chat_on_the_worker_that_runs_its_open_job_is_told_there_without
     row = store.get("job-1")
     assert row["delivered"] and row["requested_by"] is None
     assert await jobs.collected("job-1", SID, "worker-b") == {"state": "absent"}
-    assert store.take_over("job-1", "worker-b", delivered=False) is False, "decided once, even if it was read before"
+    assert store.take_over("job-1", "worker-b") is False, "decided once, even if it was read before"
     # That worker comes back and hands over what it knows.
     await jobs.receive({**{key: row[key] for key in jobs._MOVES}, "status": "gave_up", "result": None, "told": True}, "worker-b")
     await asyncio.sleep(0.05)

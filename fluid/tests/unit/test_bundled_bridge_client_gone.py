@@ -15,6 +15,7 @@ used to reach the CLI as an empty *successful* result.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -22,7 +23,7 @@ import tempfile
 
 import pytest
 
-from fluid.tools.mcp.bundled_server import serve_registry_socket
+from fluid.tools.mcp.bundled_server import client_gone, ends_with_client, serve_registry_socket
 from fluid.tools.registry import ToolCtx, ToolOutcome, ToolRegistry, ToolSpec
 from tests.unit.bridge_client import running_child
 
@@ -77,10 +78,11 @@ def test_parent_closing_before_its_answer_is_an_error_not_an_empty_success(run, 
     run(scenario())
 
 
-@pytest.mark.parametrize("name, ends", [("mcp__ai-tools__textTo3D", True), ("Effect", False)])
-def test_a_generation_ends_with_its_client_and_other_calls_run_on(run, sock_dir, name, ends):
-    """A stopped CLI only closes its connection. A media generation that went on
-    waiting would hand its paid result to nobody and count it as shown."""
+@pytest.mark.parametrize("ends", [True, False])
+def test_only_a_call_that_asks_for_it_ends_with_its_client(run, sock_dir, ends):
+    """A stopped CLI only closes its connection. A call waiting for a stored
+    generation job would hand its result to nobody and count it as shown;
+    another provider's image has no stored job, so its call must finish."""
     async def scenario() -> None:
         started, release, seen = asyncio.Event(), asyncio.Event(), []
         unhandled: list[dict] = []
@@ -89,20 +91,21 @@ def test_a_generation_ends_with_its_client_and_other_calls_run_on(run, sock_dir,
         async def handler(_args, _ctx):
             started.set()
             try:
-                await release.wait()
+                with ends_with_client() if ends else contextlib.nullcontext():
+                    await release.wait()
             except asyncio.CancelledError:
                 seen.append("cancelled")
                 raise
-            seen.append("ran")
+            seen.append("ran" if client_gone() else "its client is still there")
             return ToolOutcome(text="Done")
 
         registry = ToolRegistry()
-        registry.register_builtin(ToolSpec(name=name, description="d", input_schema={"type": "object"}), handler)
+        registry.register_builtin(ToolSpec(name="mcp__ai-tools__generateImage", description="d", input_schema={"type": "object"}), handler)
         path = os.path.join(sock_dir, "g.sock")
         server = await serve_registry_socket(registry, path, ToolCtx(), token="tok")
         try:
             _, writer = await asyncio.open_unix_connection(path)
-            writer.write((json.dumps({"op": "call", "name": name, "arguments": {}, "token": "tok"}) + "\n").encode())
+            writer.write((json.dumps({"op": "call", "name": "mcp__ai-tools__generateImage", "arguments": {}, "token": "tok"}) + "\n").encode())
             await writer.drain()
             await asyncio.wait_for(started.wait(), 5)
             await asyncio.sleep(0.4)
