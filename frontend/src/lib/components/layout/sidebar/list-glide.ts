@@ -9,6 +9,8 @@
 import { play } from '$lib/motion/move';
 import { springs } from '$lib/motion/spring';
 
+/** How far past the list's edges a row still counts: one that comes into sight glides in from there. */
+const MARGIN = 160;
 /** More rows than this changing place at once is a new list, not a move. */
 const MOST = 20;
 /** More new rows than this is a page of history, or a lane opening. */
@@ -16,6 +18,9 @@ const MOST_NEW = 3;
 
 const marked = (list: HTMLElement) => [...list.querySelectorAll<HTMLElement>('[data-session-card], [data-glide]')];
 const keyOf = (el: HTMLElement) => el.dataset.sessionCard ?? el.dataset.glide ?? '';
+
+/** Glides under way: a new one starts from where the row is drawn, so the old one ends. */
+const gliding = new WeakMap<HTMLElement, Animation>();
 
 export type Places = Map<string, number>;
 
@@ -26,7 +31,7 @@ export function placesIn(list: HTMLElement): Places | null {
 	const places: Places = new Map();
 	for (const el of marked(list)) {
 		const { top, bottom } = el.getBoundingClientRect();
-		if (bottom > view.top && top < view.bottom) places.set(keyOf(el), top);
+		if (bottom > view.top - MARGIN && top < view.bottom + MARGIN) places.set(keyOf(el), top);
 	}
 	return places;
 }
@@ -36,6 +41,10 @@ export function glideFrom(list: HTMLElement, before: Places): void {
 	const moved: [HTMLElement, number][] = [];
 	const fresh: HTMLElement[] = [];
 	for (const el of marked(list)) {
+		gliding.get(el)?.cancel();
+		gliding.delete(el);
+	}
+	for (const el of marked(list)) {
 		const { top, bottom } = el.getBoundingClientRect();
 		if (bottom <= view.top || top >= view.bottom) continue;
 		const from = before.get(keyOf(el));
@@ -43,7 +52,10 @@ export function glideFrom(list: HTMLElement, before: Places): void {
 		else if (Math.abs(from - top) >= 1) moved.push([el, from - top]);
 	}
 	if (moved.length > MOST) return;
-	for (const [el, dy] of moved) play(el, [{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { spring: springs.move });
+	for (const [el, dy] of moved) {
+		const glide = play(el, [{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { spring: springs.move });
+		if (glide) gliding.set(el, glide);
+	}
 	if (fresh.length <= MOST_NEW) for (const el of fresh) play(el, [{ opacity: 0 }, { opacity: 1 }], { spring: springs.quick });
 }
 
@@ -67,7 +79,8 @@ export class SelectionGlide {
 			left: `${end.left - view.left}px`, top: `${end.top - view.top + list.scrollTop}px`,
 			width: `${end.width}px`, height: `${end.height}px`
 		});
-		list.prepend(mark);
+		// Last, behind every row: the list's first child is styled as such.
+		list.append(mark);
 		const animation = play(mark, [{ transform: `translateY(${start.top - end.top}px)` }, { transform: 'none' }], { spring: springs.quick });
 		if (!animation) {
 			mark.remove();

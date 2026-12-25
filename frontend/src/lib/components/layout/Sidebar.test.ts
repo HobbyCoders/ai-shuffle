@@ -181,7 +181,7 @@ vi.mock('$lib/components/deck/lazy/panels', async (importOriginal) => {
 	};
 });
 
-import { tick } from 'svelte';
+import { createRawSnippet, tick } from 'svelte';
 
 // jsdom has no Web Animations, and Svelte asks an `animate:` block's leaving rows about theirs.
 Element.prototype.getAnimations ??= () => [];
@@ -1356,7 +1356,6 @@ describe('Sidebar streaming folds (R2)', () => {
 		mocks.compactingSessions.set(new Set(['active']));
 		await tick();
 		expect(cardFrame('Active chat').textContent).toContain('Compacting');
-		expect(cardFrame('Active chat').querySelector('.pip')).not.toBeNull();
 
 		mocks.compactingSessions.set(new Set());
 		await tick();
@@ -1737,7 +1736,7 @@ describe('Sidebar unified conversation history', () => {
 	});
 });
 
-describe('The phone app’s drawer', () => {
+describe('The phone app’s home', () => {
 	const press = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
 	beforeEach(() => {
 		platform.set('mobile');
@@ -1745,39 +1744,59 @@ describe('The phone app’s drawer', () => {
 		sidebarProps.onNewSession.mockReset();
 	});
 
-	it('seats Projects, Agents and Settings beside Chats, and Files and Notes under More', async () => {
-		render(Sidebar, { props: { ...sidebarProps, isAdmin: true } });
-		expect(railLabels()).toEqual(['Projects', 'Agents', 'Settings']);
-		await fireEvent.click(railItem('More'));
-		const rows = within(screen.getByRole('menu', { name: 'More' })).getAllByRole('menuitem').map((n) => n.textContent?.trim());
-		expect(rows.slice(0, 3)).toEqual(['Files', 'Notes', 'Pull requests']);
-		expect(rows).toContain('Customize tabs');
+	it('says how many chats need you and how many work', async () => {
+		mocks.sessions.set([session('a', 'A chat', null, true), session('b', 'B chat', null, true)]);
+		render(Sidebar, { props: sidebarProps });
+		const headline = () => [...screen.getByRole('heading', { level: 1 }).children].map((n) => n.textContent);
+		expect(headline()).toEqual(['All quiet']);
+		mocks.streamingSessions.set(new Set(['b']));
+		mocks.backgroundPermissions.set(new Map([['a', { count: 1, kind: 'question' as const }]]));
+		await tick();
+		expect(headline()).toEqual(['1 needs you', '1 working']);
+		// Who waits first, then what works.
+		expect(cardIds(document.querySelector('.list')!)).toEqual(['a', 'b']);
 	});
 
-	it('starts a chat already in the project whose heading was tapped', async () => {
-		mocks.sessions.set([session('a', 'A chat', 'visible-project', true), session('b', 'B chat', null, true)]);
+	it('says "No chats yet" only once the list was read and is empty', async () => {
+		mocks.sessions.set([]);
+		mocks.sessionListStatus.set('loading');
 		render(Sidebar, { props: sidebarProps });
-		await press('New chat in Visible Project');
+		const headline = () => screen.getByRole('heading', { level: 1 }).textContent;
+		expect(headline()).toBe('Chats');
+		mocks.sessionListStatus.set('ready');
+		await tick();
+		expect(headline()).toBe('No chats yet');
+	});
+
+	it('starts "Ask anything" in the project the list is filtered to', async () => {
+		mocks.sessions.set([session('a', 'A chat', 'visible-project', true), session('b', 'B chat', null, true)]);
+		let bar!: () => { ask: () => void; askLabel: string };
+		const homeBar = createRawSnippet<[ReturnType<typeof bar>]>((params) => {
+			bar = params;
+			return { render: () => '<i></i>' };
+		});
+		render(Sidebar, { props: { ...sidebarProps, homeBar } });
+		await tick();
+		expect(bar().askLabel).toBe('Ask anything');
+		await press('Filter');
+		await press('Visible Project');
+		await tick();
+		expect(bar().askLabel).toBe('Ask in Visible Project');
+		bar().ask();
 		expect(sidebarProps.onNewSession).toHaveBeenCalledOnce();
 		expect(mocks.setProject).toHaveBeenCalledExactlyOnceWith('visible-project', null, { user: true });
 	});
 
-	it('leaves the project alone from the "No project" heading', async () => {
-		mocks.sessions.set([session('a', 'A chat', 'visible-project', true), session('b', 'B chat', null, true)]);
-		render(Sidebar, { props: sidebarProps });
-		await press('New chat with no project');
-		expect(sidebarProps.onNewSession).toHaveBeenCalledOnce();
-		expect(mocks.setProject).not.toHaveBeenCalled();
-	});
-
-	it('names the project on a waiting row instead of heading it', async () => {
+	it('says on a waiting row what it asks, with no project heading over it', async () => {
 		mocks.backgroundPermissions.set(new Map([['active', { count: 1, kind: 'question' as const }]]));
 		render(Sidebar, { props: sidebarProps });
 		await tick();
 		const lane = document.querySelector('[data-group="needs-you"]')!;
 		expect(cardIds(lane)).toEqual(['active']);
 		expect(lane.querySelector('.proj-head')).toBeNull();
-		expect(cardFrame('Active chat').textContent).toContain('Visible Project');
+		expect(cardFrame('Active chat').querySelector('.say')?.textContent).toBe('Asked a question');
+		// A screen reader still hears where it belongs.
+		expect(cardFrame('Active chat').querySelector('.details')?.textContent).toContain('Visible Project');
 	});
 
 	it('offers the other row actions for one selected chat only', async () => {
@@ -1788,7 +1807,7 @@ describe('The phone app’s drawer', () => {
 		await fireEvent.pointerDown(cardFrame('A chat').querySelector('.scard')!, { pointerType: 'touch', pointerId: 1, isPrimary: true, button: 0, clientX: 10, clientY: 10 });
 		await vi.advanceTimersByTimeAsync(900);
 		await fireEvent.pointerUp(cardFrame('A chat').querySelector('.scard')!, { pointerType: 'touch', pointerId: 1, isPrimary: true, button: 0, clientX: 10, clientY: 10 });
-		await press('More actions');
+		await tick();
 		const sheet = screen.getByRole('dialog', { name: 'Chat actions' });
 		expect(within(sheet).getAllByRole('button').map((n) => n.textContent?.trim() || n.getAttribute('aria-label')))
 			.toEqual(['Close', 'Rename', 'Fork', 'Copy chat ID', 'Delete']);
@@ -1801,17 +1820,17 @@ describe('The phone app’s drawer', () => {
 		expect(screen.getByRole('dialog', { name: 'Chat actions' })).toBeTruthy();
 	});
 
-	it('ends the selection and its sheet when the drawer closes over them', async () => {
+	it('ends the selection and its sheet when home is left with them up', async () => {
 		mocks.sessions.set([session('a', 'A chat', null, true)]);
 		const view = render(Sidebar, { props: { ...sidebarProps, drawerOpen: true } });
 		vi.useFakeTimers();
 		onTestFinished(() => { vi.useRealTimers(); });
-		const card = () => cardFrame('A chat').querySelector('.scard')!;
-		await fireEvent.pointerDown(card(), { pointerType: 'touch', pointerId: 1, isPrimary: true, button: 0, clientX: 10, clientY: 10 });
+		const card = cardFrame('A chat').querySelector('.scard')!;
+		await fireEvent.pointerDown(card, { pointerType: 'touch', pointerId: 1, isPrimary: true, button: 0, clientX: 10, clientY: 10 });
 		await vi.advanceTimersByTimeAsync(900);
-		await fireEvent.pointerUp(card(), { pointerType: 'touch', pointerId: 1, isPrimary: true, button: 0, clientX: 10, clientY: 10 });
+		await fireEvent.pointerUp(card, { pointerType: 'touch', pointerId: 1, isPrimary: true, button: 0, clientX: 10, clientY: 10 });
 		expect(document.querySelector('.col.selecting')).not.toBeNull();
-		await press('More actions');
+		await tick();
 		await view.rerender({ drawerOpen: false });
 		expect(document.querySelector('.col.selecting')).toBeNull();
 		await view.rerender({ drawerOpen: true });
@@ -1824,12 +1843,13 @@ describe('The phone app’s drawer', () => {
 		mocks.sessions.set([session('a', 'A chat', null, false)]);
 		sidebarGroups.set({ ...sidebarGroups.current, settled: false });
 		render(Sidebar, { props: sidebarProps });
+		const card = cardFrame('A chat').querySelector('.scard')!;
 		vi.useFakeTimers();
 		onTestFinished(() => { vi.useRealTimers(); });
-		await fireEvent.pointerDown(cardFrame('A chat').querySelector('.scard')!, { pointerType: 'touch', pointerId: 1, isPrimary: true, button: 0, clientX: 10, clientY: 10 });
+		await fireEvent.pointerDown(card, { pointerType: 'touch', pointerId: 1, isPrimary: true, button: 0, clientX: 10, clientY: 10 });
 		await vi.advanceTimersByTimeAsync(900);
-		await fireEvent.pointerUp(cardFrame('A chat').querySelector('.scard')!, { pointerType: 'touch', pointerId: 1, isPrimary: true, button: 0, clientX: 10, clientY: 10 });
-		await press('More actions');
+		await fireEvent.pointerUp(card, { pointerType: 'touch', pointerId: 1, isPrimary: true, button: 0, clientX: 10, clientY: 10 });
+		await tick();
 		backSteps.length = 0;
 		await fireEvent.click(within(screen.getByRole('dialog', { name: 'Chat actions' })).getByRole('button', { name: 'Snooze' }));
 		await tick();

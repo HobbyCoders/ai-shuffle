@@ -254,7 +254,7 @@
 				"frontend/src/lib/components/layout/session-card-data*",
 				"frontend/src/lib/components/layout/sidebar/SnoozePicker*",
 				"frontend/src/lib/components/layout/sidebar/SidebarSheet*",
-				"mobile/src/shell/drawer-gesture*",
+				"mobile/src/shell/home-swipe*",
 				"app/core/session_snooze.py",
 				"app/network/session_active.py",
 				"app/api/sessions_helpers.py"

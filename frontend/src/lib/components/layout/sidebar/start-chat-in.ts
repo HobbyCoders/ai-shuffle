@@ -1,11 +1,11 @@
 /**
- * The phone drawer's "+" on a project heading: a new chat in that project.
+ * The phone's "Ask in <project>", with the list filtered to one: a new chat there.
  *
  * New chat brings back an unsent draft with the project, branch and checkout it
  * was written for (`activeSession.newChat`). That place is the draft's own, so
- * the heading does not move it: the draft shows as it was left, and a notice
- * says why the chat is not in the project that was tapped. A draft with no
- * project takes the tapped one.
+ * the filter does not move it: the draft shows as it was left, and a notice
+ * says why the chat is not in the project that was picked. A draft with no
+ * project takes the picked one.
  */
 import { get } from 'svelte/store';
 import { activeSession } from '$lib/stores/active-session';
@@ -17,7 +17,7 @@ export interface ChatPlace {
 	projectV2Id: string | null;
 }
 
-/** `start` opens the new chat; `place` is the heading's project, null for "No project". */
+/** `start` opens the new chat; `place` is the filter's project, null for "No project". */
 export function startChatIn(start: () => void, place: ChatPlace | null): void {
 	start();
 	const compose = get(activeSession);

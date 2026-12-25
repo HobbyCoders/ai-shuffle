@@ -234,7 +234,7 @@
 	const timer = $derived(segmentMs === null ? formatAgo(restMs) : formatRowTime(segmentMs, ticking));
 	/** The phone's clock has a column of its own: no "ago", and a working row's
 	 *  line already says it runs. */
-	const phoneTime = $derived(clockRuns ? '' : formatAge(restMs));
+	const phoneTime = $derived(segmentMs === null ? formatAge(restMs) : '');
 	const timerTitle = $derived.by(() => {
 		const total = `total working time ${formatExactElapsed(workMs)}`;
 		if (segmentMs !== null) return `Running for ${formatExactElapsed(segmentMs)} · ${total}`;
@@ -462,7 +462,7 @@
 	const phoneLine = $derived.by(() => {
 		const ask = PHONE_ASKS[status];
 		const state = compact || ask ? null : compacting && status === 'working' ? 'Compacting' : said && !['Working', 'Done'].includes(said.word) ? said.word : null;
-		return [ask, state, showProject || (!ask && !state) ? projectLabel : null, ask || multiPr ? null : phoneGit, snoozeText, device].filter(Boolean).join(', ');
+		return [ask, state, ask ? null : projectLabel, ask || multiPr ? null : phoneGit, snoozeText, remote ? `on ${device}` : null].filter(Boolean).join(', ');
 	});
 
 	// Read with the sidebar's clock, so a row whose snooze has run out already
@@ -497,7 +497,7 @@
 			switch (action) {
 				case 'settle': {
 					// The phone's swipe says so and offers Undo, like the title sheet's Settle.
-					// The chat and the drawer stay as they are: settling never navigates there.
+					// The list stays as it is: settling never navigates there.
 					if (platform.isMobile) {
 						await moveChat(session, false, null);
 						break;

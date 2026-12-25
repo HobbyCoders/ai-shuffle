@@ -53,6 +53,8 @@
 		color: var(--muted-foreground);
 		transition: color 300ms ease;
 	}
+	/* A solid tone, not opacity: the halves overlap by a pixel, which would show as a dot. */
+	.state-line[data-state='done'] { color: color-mix(in oklab, var(--muted-foreground) 62%, var(--background)); }
 	.state-line[data-state='working'] { color: var(--primary); }
 	.state-line[data-state='needs'] { color: var(--warning); }
 	.state-line[data-state='failed'] { color: var(--destructive); }
@@ -108,7 +110,6 @@
 	}
 	.left { left: 0; }
 	.right { right: 0; }
-	[data-state='done'] b { opacity: 0.6; }
 	[data-state='working'] b { opacity: 0; }
 	[data-state='needs'] b, [data-state='failed'] b { width: calc(50% - 4px * var(--gap)); }
 	[data-state='failed'] .left { transform: translateY(-2px); }

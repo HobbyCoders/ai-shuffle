@@ -20,7 +20,12 @@
 	import { notificationDock, DOCK_ORDER } from '$lib/stores/notification-dock.svelte';
 	import Banner from '$lib/components/Banner.svelte';
 
-	let { variant = 'anchored', span }: { variant?: 'anchored' | 'fallback'; span?: number } = $props();
+	let { variant = 'anchored', span, omit }: {
+		variant?: 'anchored' | 'fallback';
+		span?: number;
+		/** The id of a banner shown somewhere else (the phone's bar offers Undo itself). */
+		omit?: string | null;
+	} = $props();
 
 	onMount(() => notificationDock.mount(variant));
 
@@ -28,7 +33,7 @@
 	const entries = $derived(notificationDock.sorted);
 	const before = $derived(entries.filter((e) => e.order < DOCK_ORDER.banners));
 	const after = $derived(entries.filter((e) => e.order >= DOCK_ORDER.banners));
-	const banners = $derived($liveBanners);
+	const banners = $derived($liveBanners.filter((b) => b.id !== omit));
 
 	function actionFor(b: AppNotification, which: 'action' | 'secondaryAction' = 'action') {
 		const a = b[which];

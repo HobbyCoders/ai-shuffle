@@ -1,7 +1,8 @@
 /**
- * The phone's pages (Agents, Projects, Files, Docs) are Back steps like a
- * picked chat: Back returns to what they were opened over and leaves the app
- * only from the first screen. The web UI adds no entry for them.
+ * The phone's home (the chat list) is the lowest Back step. Its pages (Agents,
+ * Projects, Files, Docs) are steps over it like a picked chat: Back returns to
+ * what they were opened over and leaves the app only from home. The web UI has
+ * no home and adds no entry for a page.
  *
  * The layout store, the overlays and the chat history are the real ones; a fake
  * shallow-routing stack stands in for SvelteKit's router and the browser.
@@ -52,11 +53,12 @@ vi.mock('$lib/api/network', () => ({ forkSessionHere: vi.fn(async () => ({ sessi
 
 import { layout } from '$lib/stores/layout.svelte';
 import { platform } from '$lib/stores/platform.svelte';
-import { followChatHistory, openSessionFromList } from '$lib/services/session-navigation';
+import { followChatHistory, goHome, openSessionFromList, pushNewChatHistory, stepBack } from '$lib/services/session-navigation';
 import { forkOfferedSessionHere } from '$lib/components/chat/fork-here';
 import { appHistory, followOverlays, overlayEntry, resetAppHistoryForTests } from './app-history.svelte';
 import { closeOnPhoneBack } from './close-on-back.svelte';
 import { installOverlayHistory, openSettingsAddress } from './overlay-history.svelte';
+import { openOnHome, phoneHome } from './phone-home.svelte';
 
 function land(delta: number) {
 	h.index = Math.max(0, Math.min(h.stack.length - 1, h.index + delta));
@@ -75,8 +77,9 @@ async function settled() {
 	await new Promise((r) => setTimeout(r, 0));
 	await appHistory.settled();
 }
-/** What is on screen: the page, or the open chat. */
+/** What is on screen: home, the page, or the open chat. */
 const shown = () => {
+	if (phoneHome.open) return 'home';
 	const type = layout.current.activeView?.type ?? 'session';
 	return type === 'session' ? (get(active.store).sessionId ?? 'New chat') : type;
 };
@@ -101,21 +104,31 @@ const loadedBy = (type: NavigationTimingType) =>
 	vi.spyOn(performance, 'getEntriesByType').mockReturnValue([{ type } as PerformanceNavigationTiming]);
 
 let uninstall: () => void;
-/** The app loads: on New chat, or with `chat` open (`/?session=`). */
+/** The app loads: on home, or with `chat` open (`/?session=`). */
 function load(chat: string | null = null) {
 	active.store.set({ sessionId: chat });
 	layout.openChat(chat);
+	openOnHome(chat ? `?session=${chat}` : '');
 	uninstall?.();
 	uninstall = installOverlayHistory();
+}
+/** "Ask anything", or New chat in a chat. */
+async function newChat() {
+	pushNewChatHistory();
+	active.store.set({ sessionId: null });
+	layout.openChat(null);
+	await settled();
 }
 
 beforeEach(() => {
 	resetAppHistoryForTests();
+	sessionStorage.clear();
 	platform.set('mobile');
 	h.stack = [{}];
 	h.index = 0;
 	h.number();
 	page.state = {} as App.PageState;
+	Object.defineProperty(history, 'length', { configurable: true, get: () => h.stack.length });
 	vi.spyOn(history, 'back').mockImplementation(() => void setTimeout(() => land(-1), 0));
 	vi.spyOn(history, 'go').mockImplementation((delta = 0) => void setTimeout(() => land(delta), 0));
 	load();
@@ -126,15 +139,16 @@ afterEach(async () => {
 	uninstall();
 	platform.set('desktop');
 	vi.restoreAllMocks();
+	delete (history as { length?: number }).length;
 	window.history.replaceState(null, '', '/');
 });
 
 describe("Back from the phone's pages", () => {
-	it('returns to New chat, and Forward shows the page again', async () => {
+	it('returns to home, and Forward shows the page again', async () => {
 		await open('build');
 		expect(h.index).toBe(1);
 		await step(-1);
-		expect(shown()).toBe('New chat');
+		expect(shown()).toBe('home');
 		await step(1);
 		expect(shown()).toBe('build');
 	});
@@ -143,7 +157,7 @@ describe("Back from the phone's pages", () => {
 		await pick('a');
 		await pick('b');
 		await open('build');
-		expect(await unwind()).toEqual(['b', 'a', 'New chat']);
+		expect(await unwind()).toEqual(['b', 'a', 'home']);
 	});
 
 	it('goes through pages opened one from another, Settings among them, one at a time', async () => {
@@ -152,14 +166,14 @@ describe("Back from the phone's pages", () => {
 		await open('project');
 		await open('settings');
 		await open('docs');
-		expect(await unwind()).toEqual(['settings', 'project', 'build', 'a', 'New chat']);
+		expect(await unwind()).toEqual(['settings', 'project', 'build', 'a', 'home']);
 	});
 
 	it('returns to the page a chat was picked from', async () => {
 		await pick('a');
 		await open('project');
 		await pick('b');
-		expect(await unwind()).toEqual(['project', 'a', 'New chat']);
+		expect(await unwind()).toEqual(['project', 'a', 'home']);
 	});
 
 	it('takes the page off the drawer it was opened from: no Back step is left for the drawer', async () => {
@@ -170,28 +184,57 @@ describe("Back from the phone's pages", () => {
 		drawer.dismissed();
 		layout.openFeaturePage('build');
 		await settled();
-		expect(await unwind()).toEqual(['a', 'New chat']);
+		expect(await unwind()).toEqual(['a', 'home']);
 	});
 
 	it('shows the chat a New chat became when its page is left', async () => {
-		await open('build');
-		await step(-1);
+		await newChat();
+		expect(shown()).toBe('New chat');
 		// The first message of New chat makes it a chat, on the same entry.
 		active.store.set({ sessionId: 'made' });
 		layout.openChat('made');
 		await settled();
 		await open('docs');
-		await step(-1);
-		expect(shown()).toBe('made');
+		expect(await unwind()).toEqual(['made', 'home']);
 	});
 
-	it('returns to a chat opened by link', async () => {
+	it('goes home in one step from any depth, and Back then leaves the app', async () => {
+		await pick('a');
+		await pick('b');
+		await open('build');
+		goHome();
+		expect(shown()).toBe('home');
+		await settled();
+		expect([h.index, shown()]).toEqual([0, 'home']);
+		await pick('a');
+		expect([h.index, shown()]).toEqual([1, 'a']);
+	});
+
+	it('opens the chat that is already under home', async () => {
+		await pick('a');
+		goHome();
+		await settled();
+		await pick('a');
+		expect(await unwind()).toEqual(['home']);
+	});
+
+	it("takes a page's Back to what it was opened over", async () => {
+		await pick('a');
+		await open('docs');
+		stepBack();
+		await settled();
+		followChatHistory(page.state);
+		expect(shown()).toBe('a');
+	});
+
+	it('returns to a chat opened by link, then home', async () => {
 		load('linked');
 		loadedBy('navigate');
 		openSettingsAddress('?session=linked');
 		await settled();
+		expect(shown()).toBe('linked');
 		await open('build');
-		expect(await unwind()).toEqual(['linked']);
+		expect(await unwind()).toEqual(['linked', 'home']);
 	});
 
 	it('keeps working after a reload of the page', async () => {
@@ -222,7 +265,7 @@ describe("Back from the phone's pages", () => {
 		openSettingsAddress('');
 		await settled();
 		expect(h.index).toBe(1);
-		expect(await unwind()).toEqual(['New chat']);
+		expect(await unwind()).toEqual(['home']);
 	});
 
 	it('steps off a cover the reload closed over Settings', async () => {
@@ -266,12 +309,15 @@ describe("Back from the phone's pages", () => {
 		await forkOfferedSessionHere('b');
 		await settled();
 		expect(shown()).toBe('fork');
-		expect(await unwind()).toEqual(['b', 'a', 'New chat']);
+		expect(await unwind()).toEqual(['b', 'a', 'home']);
 	});
 });
 
 describe('the web UI', () => {
-	beforeEach(() => platform.set('desktop'));
+	beforeEach(() => {
+		platform.set('desktop');
+		load();
+	});
 
 	it('adds no entry for a page, and names none on load', async () => {
 		loadedBy('navigate');

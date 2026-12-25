@@ -188,9 +188,7 @@
 		/** `itemId` is the page's one-shot deep link (a Settings target, see encodeTarget). */
 		onOpenFeature: (type: ViewType, itemId?: string | null) => void;
 		onOpenSpotlight?: () => void;
-		/** Extra control for the header row (the drawer's close button). */
-		headerAction?: Snippet;
-		/** Leave a page for the chats. The phone's drawer also closes itself. */
+		/** Leave a page for the chats. */
 		onBackToChats?: () => void;
 		/** The phone keeps home mounted under a chat or page: whether home is on screen. */
 		drawerOpen?: boolean;
@@ -200,7 +198,7 @@
 		homeNote?: Snippet;
 		/** Phone: the last line of the list. */
 		homeFoot?: Snippet;
-		/** Explicit desktop opt-in: the phone drawer must never receive a page panel. */
+		/** Explicit desktop opt-in: the phone's home must never receive a page panel. */
 		panelHost?: boolean;
 	}
 
@@ -211,7 +209,6 @@
 		onOpenSession,
 		onOpenFeature,
 		onOpenSpotlight,
-		headerAction,
 		onBackToChats,
 		drawerOpen = true,
 		homeBar,
@@ -1116,7 +1113,8 @@
 
 	function slideGroup(node: HTMLElement, { from, to }: { from: DOMRect; to: DOMRect }): AnimationConfig {
 		const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-		if (from.top === to.top || reduced) return { duration: 0 };
+		// The phone's rows glide by themselves (list-glide).
+		if (from.top === to.top || reduced || phone) return { duration: 0 };
 		// In a long list a group can have thousands of pixels to travel, and the
 		// glide would empty the panel on the way. A group rising from below the
 		// list's bottom edge starts at that edge, out of sight either way.
@@ -1372,7 +1370,17 @@
 	/** A long press. The phone opens Chat actions for the row it selects. */
 	function holdRow(id: string) {
 		startSelecting(id);
-		if (phone && selected.size === 1) sheet = 'chat';
+		if (!phone || selected.size !== 1) return;
+		// The lift that ends the press leaves a click, which would land on the sheet.
+		const swallow = (event: MouseEvent) => {
+			if (event.detail === 0) return; // No finger made it.
+			event.preventDefault();
+			event.stopPropagation();
+		};
+		window.addEventListener('click', swallow, { capture: true, once: true });
+		window.addEventListener('pointerdown', () => window.removeEventListener('click', swallow, true), { capture: true, once: true });
+		// After the selection's own Back step, so Back closes the sheet first.
+		void tick().then(() => { if (loneRow) sheet = 'chat'; });
 	}
 
 	function cancelSelection() {
@@ -1383,17 +1391,18 @@
 	const loneRow = $derived(selected.size === 1 ? (selectedRows[0] ?? null) : null);
 	const loneSession = $derived(loneRow?.session ?? null);
 
-	// Android Back ends a selection before it closes the drawer.
+	// Android Back ends a selection before it leaves home.
 	const selectionEntry = overlayEntry('drawerSelection', cancelSelection);
 	$effect(() => {
 		if (!phone || !selecting) return;
-		selectionEntry.opened();
-		return () => selectionEntry.dismissed();
+		// Untracked: a sheet's own step over this one must not restart it.
+		untrack(() => selectionEntry.opened());
+		return () => untrack(() => selectionEntry.dismissed());
 	});
 	onDestroy(() => selectionEntry.release());
 
-	// The drawer closed over a selection (a swipe): its Back step went with the
-	// drawer's, so the selection goes too, and any sheet or page over the list.
+	// Home left with a selection up (a notification opened a chat): the selection
+	// goes too, and any sheet over the list.
 	$effect(() => {
 		if (!phone || drawerOpen) return;
 		untrack(() => {
@@ -1402,8 +1411,8 @@
 		});
 	});
 
-	// A chat opened from outside the list (a system notification) closes the
-	// drawer; the sheets stand over the page itself, so they go too.
+	// A chat opened from outside the list (a system notification) takes the
+	// sheets over the list with it.
 	$effect(() => {
 		if (!phone) return;
 		const leave = () => { sheet = null; };
@@ -1659,6 +1668,7 @@
 
 {#snippet projHead(lane: FoldLane, group: ProjectGroup, fold: string, folded: boolean)}
 	<button
+		data-glide={`${lane}:${group.key}`}
 		class="proj-head"
 		class:closed={folded}
 		title={group.label}
@@ -1795,7 +1805,7 @@
 	{/if}
 
 	{#if settledLaneShown}
-		{@render sect('settled', filtersSet || $settledTotal === null ? 'Settled · loaded' : 'Settled', filtersSet ? settledRows.length : ($settledTotal ?? settledRows.length))}
+		{@render sect('settled', !phone && (filtersSet || $settledTotal === null) ? 'Settled · loaded' : 'Settled', filtersSet ? settledRows.length : ($settledTotal ?? settledRows.length))}
 	{/if}
 	{#if settledLaneShown && !collapsedGroups.settled}
 		{#each settledDays as day (day.label)}
@@ -1986,11 +1996,6 @@
 				<!-- Same order as every other panel: [title][toggle] … [actions]. -->
 				<span class="p-title">Chats</span>
 				<PanelToggle />
-				<div class="p-actions">
-					{#if headerAction}
-						{@render headerAction()}
-					{/if}
-				</div>
 			</header>
 
 			<div class="searchrow">
@@ -2164,7 +2169,6 @@
 	/* ViewPanel's header geometry: 20px title inset, 8px gap, actions pushed right. */
 	.p-head { display: flex; align-items: center; gap: 8px; height: 52px; }
 	.p-title { min-width: 0; padding-left: 12px; font-size: 16px; font-weight: 600; line-height: 1.5; letter-spacing: -0.005em; color: var(--sidebar-foreground); }
-	.p-actions { margin-left: auto; display: flex; align-items: center; gap: 2px; }
 
 	.icon-btn {
 		width: 40px;
@@ -2279,6 +2283,7 @@
 	/* The ledger */
 	.list {
 		position: relative;
+		isolation: isolate; /* The sliding highlight lies behind the rows. */
 		flex: 1 1 auto;
 		min-height: 0;
 		/* A column, so the spacer below can push the quiet lanes to the bottom. */
@@ -2410,8 +2415,10 @@
 	.empty-line { margin: 0; }
 
 	/* The selected row's highlight while it slides from the last one. */
-	.list > :global(.row-highlight) { position: absolute; z-index: 0; border-radius: var(--radius-control); background: var(--row-selected); pointer-events: none; }
-	.list:global([data-gliding]) :global(.scard.active) { background: transparent !important; }
+	.list > :global(.row-highlight) { position: absolute; z-index: -1; border-radius: var(--radius-control); background: var(--row-selected); pointer-events: none; }
+	:global(.sidebar .list[data-gliding] .scard.active) { background: transparent !important; }
+
+	:global(.sidebar .list[data-gliding] .hover-acts) { opacity: 0; }
 
 	/* ── Phone home ─────────────────────────────────────────────────────── */
 	.sidebar.phone, .home { background: var(--background); color: var(--foreground); }
@@ -2430,7 +2437,7 @@
 	.home h1 span { display: block; }
 	.home h1 .soft { color: var(--muted-foreground); }
 	.home .cards, .home .proj-group { gap: 0; }
-	.home .cards + :global(.sr-only) + .cards, .home .proj-group.run + .proj-group { margin-top: 24px; }
+	.home .list > .cards ~ .cards, .home .proj-group.run + .proj-group { margin-top: 24px; }
 	/* What waits and what failed are one group; what works is the next. */
 	.home [data-group='needs-you'] .proj-group + .proj-group { margin-top: 0; }
 	.home .proj-group:not(.run) + .proj-group { margin-top: 0; }
@@ -2445,6 +2452,8 @@
 
 	.home-dock { position: absolute; inset: auto 0 0; z-index: 8; pointer-events: none; }
 	.home-dock > :global(*) { pointer-events: auto; }
+	/* Rows fade out before the bar instead of showing round it. */
+	.home-dock::before { content: ''; position: absolute; inset: -44px 0 0; z-index: -1; background: linear-gradient(transparent, var(--background) 48px); }
 	.home .selbar {
 		top: auto;
 		bottom: calc(10px + env(safe-area-inset-bottom, 0px));
