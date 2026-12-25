@@ -202,7 +202,10 @@ declares for it, under its own name (`image_url`, `image_urls`,
 required input of that kind, else the one for a reference, else the usual name,
 else the only one there is, else the start image. A list input gets a list. A file for another purpose (a
 mask, a last frame, a garment, a voice sample, a style image) is never taken for
-the source: a model that requires one says so, and `runFalModel` runs it. Every
+the source: a model that requires one says so, and `runFalModel` runs it. Nor is
+a text about a file: a description, a prompt, a label, an ID or a size. One rule
+(type, format, name and description) decides that for the picker, the price, the
+local file check and the run. Every
 picker sends an operation: the chat card sends the tool call's, and Settings and the automation picker send the one the browsed
 list was for (the kind's text operation). When only a plain choice, number or text
 without a default is missing, the model stays available and `needs` names those
@@ -598,14 +601,18 @@ Default models. A remembered or last-used generation pick never changes it.
   `image-to-video`, `nano-banana-pro` to `nano-banana-pro/edit`), if fal has
   one. The price, the approval and the result name that version.
 - Several references need a model that takes a list; a model for one image is
-  refused with the reason.
+  refused with the reason. `generateWithReference` takes at most 14 images, or
+  fewer where the model says so.
 - The call that is priced is the call that is sent. An argument the tool does
   not take, or a length the model does not declare, is refused rather than
-  dropped. A prompt for a model without a text input (an upscaler) is not sent,
-  and the result says so. `imageToVideo` takes whole seconds and runs the next
-  length the model offers, or its longest; the price is for that length.
+  dropped. A prompt for a model without a text input (an upscaler) is not sent.
+  `imageToVideo` takes whole seconds and runs the next length the model offers,
+  or its longest; the price is for that length. The approval and the result say
+  when either happens.
   `imageToVideo` and `extendVideo` also take
   `negative_prompt`, which replaces a saved one.
+- The approval shows every option that is sent, the model's defaults included,
+  and that very request runs.
 - Approval covers the contents of local source files. If one changes before the
   run starts, the run is refused and must be priced again. For a web address,
   approval covers the address only, not what it serves. Inline audio is shown as

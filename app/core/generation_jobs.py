@@ -244,7 +244,11 @@ async def cut_off(candidate, prompt: str, context) -> Optional[dict]:
     if not context.session_id:
         return None
     asked, account = _asked(candidate, prompt), await run_sync(_account_worker, candidate.worker)
-    for row in await run_sync(store.untold, context.session_id, asked, context.api_user_id):
+    rows = await run_sync(store.untold, context.session_id, asked, context.api_user_id)
+    if candidate.before and (before := _asked(candidate.before, prompt)) != asked:
+        # Bought before an update that records this same request another way.
+        rows += await run_sync(store.untold, context.session_id, before, context.api_user_id)
+    for row in rows:
         if (row["id"] not in _buying
                 and await run_sync(_account_worker, (row["spec"].get("choice") or {}).get("worker")) == account):
             # Asked for again now, by this turn: if that is run again too, the job is still its own (turn_runs_again).

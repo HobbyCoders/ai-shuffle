@@ -95,11 +95,6 @@ _SOURCES = {
     "extend-video": ("video", ("video_url", "video_urls")),
     "audio-to-audio": ("audio", ("audio_url", "audio_urls")),
 }
-_MEDIA_WORDS = {
-    "image": {"image", "images", "img", "photo", "photos", "picture", "pictures", "frame", "frames"},
-    "video": {"video", "videos"},
-    "audio": {"audio", "audios", "voice", "song", "speech", "sound"},
-}
 # A word in an input's name that says it is for another file than the one to
 # work on, and what to call that file.
 _OTHER_FILE = {
@@ -139,30 +134,15 @@ def _property(schema, name: str) -> dict:
     return prop if isinstance(prop, dict) else {}
 
 
-def _file_input(name: str) -> bool:
-    """A field that takes a file (an image, video or audio URL)."""
-    return name.endswith("_url") or name.endswith("_urls")
-
-
-def _media_of(schema, field) -> str | None:
-    """The kind of file ``field`` takes by address, alone or in a list."""
+def _plain(op: Operation, schema) -> list:
+    """The inputs that take ``op``'s source media by address, alone or in a
+    list; those for another file, and lists of objects, aside."""
     from app.services.fal_schema import SAMPLE_MEDIA
 
-    words = _words(field.name)
-    if field.type == "array":
-        # A list of addresses, not of labels, sizes or objects that hold one.
-        if not words & {"urls", "images", "videos", "audios", "photos", "frames"} or not fits_input(schema, field.name, [SAMPLE_MEDIA], count=False):
-            return None
-    elif not field.is_file and not _file_input(field.name) or "id" in words:
-        return None
-    return next((media for media, names in _MEDIA_WORDS.items() if words & names), None)
-
-
-def _plain(op: Operation, schema) -> list:
-    """The inputs that take ``op``'s source media, those for another file aside."""
-    media = _SOURCES[op.id][0]
-    return [f for f in schema.fields if _media_of(schema, f) == media and not _words(f.name) & _OTHER_FILE.keys()
-            and not _STYLE_ONLY.search(f.description)]
+    files = schema.files() or {}
+    return [f for f in schema.fields if files.get(f.name) == _SOURCES[op.id][0]
+            and not _words(f.name) & _OTHER_FILE.keys() and not _STYLE_ONLY.search(f.description)
+            and (f.is_file or fits_input(schema, f.name, [SAMPLE_MEDIA] if f.type == "array" else SAMPLE_MEDIA, count=False))]
 
 
 def takes_no_source(op: Operation, schema) -> bool:
@@ -237,13 +217,21 @@ def fits_input(schema, name: str, value, *, count: bool = True) -> bool:
 
 
 def fitted_seconds(schema, name: str, seconds: int):
-    """A length in the form the model declares it (5, "5", "5s"): the next one
-    it offers, or its longest. None when no form fits."""
+    """``(value, seconds)``: a length in the form the model declares it (5,
+    "5", "5s"): the next one it offers, or its longest. None when no form fits."""
     field = next(f for f in schema.fields if f.name == name)
-    offered = sorted((float(m[1]), i) for i, item in enumerate(field.enum or ()) if (m := re.fullmatch(r"(\d+(?:\.\d+)?)s?", str(item))))
+    only = _property(schema, name).get("const")
+    choices = field.enum or ([] if only is None else [only])
+    offered = sorted((float(m[1]), i) for i, item in enumerate(choices) if (m := re.fullmatch(r"(\d+(?:\.\d+)?)s?", str(item))))
     if offered:
-        return field.enum[next((i for size, i in offered if size >= seconds), offered[-1][1])]
-    return next((value for value in (seconds, str(seconds), f"{seconds}s") if fits_input(schema, name, value)), None)
+        size, index = next((pair for pair in offered if pair[0] >= seconds), offered[-1])
+        forms = [choices[index]]
+    else:
+        size = seconds if field.maximum is None else min(seconds, field.maximum)
+        size = size if field.minimum is None else max(size, field.minimum)
+        number = int(size) if size == int(size) else size
+        forms = [number, str(number), f"{number}s"]
+    return next(((value, size) for value in forms if fits_input(schema, name, value)), None)
 
 
 def _card_takes(schema, name: str) -> bool:
@@ -251,17 +239,16 @@ def _card_takes(schema, name: str) -> bool:
     number or a text. A file, a list or an object takes a tool of its own. Only
     the type decides: the value typed is checked when it is quoted."""
     field = next((f for f in schema.fields if f.name == name), None)
-    if field is None or field.is_file or _file_input(name):
+    if field is None or name in (schema.files() or {}):
         return False
     return bool(field.enum) or field.type in ("integer", "number", "string")
 
 
 def _in_words(schema, name: str) -> str:
     """A missing input for a person, with the name a model needs to fill it."""
-    field = next((f for f in schema.fields if f.name == name), None)
-    kind = _media_of(schema, field) if field else None
-    known = next((text for word, text in _OTHER_FILE.items() if word in _words(name)), None) if kind or _file_input(name) else None
-    noun = known or _NOUN.get(kind)
+    files = schema.files() or {}
+    known = next((text for word, text in _OTHER_FILE.items() if word in _words(name)), None) if name in files else None
+    noun = known or _NOUN.get(files.get(name))
     return f"{noun} ({name})" if noun else name
 
 
@@ -284,10 +271,11 @@ def input_problem(op: Operation, schema, options: dict | None = None, *, on_card
         return f"{route} {_ELSEWHERE}"
     if op.native and not schema.primary_text_field:
         return f"This model takes no text, and {tool} always sends the prompt. {_ELSEWHERE}"
-    saved = {k for k in (options or {}) if not _file_input(k)}
+    files = schema.files() or {}
+    saved = (options or {}).keys() - files.keys()
     missing = sorted(name for name in _required(schema)
                      if name not in getattr(route, "sends", ()) and name != schema.primary_text_field
-                     and (_file_input(name) or getattr(names.get(name), "is_file", False)
+                     and (name in files
                           or (name not in saved and (name not in names or names[name].default is None)))
                      and not (on_card and _card_takes(schema, name)))
     if missing:

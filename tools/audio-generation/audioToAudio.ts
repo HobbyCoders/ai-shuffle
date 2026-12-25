@@ -1,12 +1,11 @@
 /**
  * New audio from an audio file (style transfer, remix, stems, restoration)
  * with a fal.ai model. The app decides the whole request
- * (providers/source-tool.ts); the source is a path, a web address or inline
- * audio, which the generic executor sends as it is or as a data URI.
+ * (providers/source-tool.ts); the source is a path, a web address or inline audio.
  */
 
-import { executeFalModel } from '../providers/fal-generic.js';
-import { requestProblem, withSources, type SourceRequest } from '../providers/source-tool.js';
+import { getAudioDir } from '../providers/fal-generic.js';
+import { runOnFiles, type SourceRequest } from '../providers/source-tool.js';
 
 export interface AudioToAudioInput extends SourceRequest {
   /** The audio to transform. */
@@ -14,9 +13,7 @@ export interface AudioToAudioInput extends SourceRequest {
 }
 
 export async function audioToAudio(input: AudioToAudioInput) {
-  const problem = requestProblem(input, [input.audio_path]);
-  if (problem) return { success: false, error: problem };
-  return executeFalModel({ endpoint_id: input.model, input: withSources(input, [input.audio_path]), output_type: 'audio' });
+  return runOnFiles(input, [input.audio_path], { type: 'audio', dir: getAudioDir(), prefix: 'fal-gen' });
 }
 
 export default audioToAudio;

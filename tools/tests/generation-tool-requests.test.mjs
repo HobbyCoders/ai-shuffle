@@ -73,6 +73,13 @@ for (const { rule, tool, request, sources } of cases.filter((c) => c.request)) {
   });
 }
 
+test('audio on the web or inline goes to the named input as it is', async () => {
+  for (const audio_path of ['https://x.test/a.wav', 'data:audio/wav;base64,AAAA']) {
+    await audioToAudio({ model: 'vendor/cover', source_field: 'song', input: {}, audio_path });
+    assert.deepEqual(calls.pop(), { endpoint: 'vendor/cover', input: { song: audio_path } });
+  }
+});
+
 test('a request without a model, an input for the file or the file itself sends nothing', async () => {
   const request = { model: 'x/y', source_field: 'image_url', input: {} };
   for (const [tool, [run]] of Object.entries(TOOLS)) {

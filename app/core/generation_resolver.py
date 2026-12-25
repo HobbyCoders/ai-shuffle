@@ -280,6 +280,11 @@ class Candidate:
     # No field: any copy is unpriced again, and ``asdict`` stays readable to an
     # older worker, so a peer sends it beside the candidate.
     priced_by = None
+    # Set by an edit (EditSource.prepare), no fields for the same reasons: what
+    # the owner must know of the request before approving it, and the same
+    # request as an earlier version recorded it.
+    notice = None
+    before = None
 
     @classmethod
     def from_wire(cls, value):

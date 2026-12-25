@@ -7,9 +7,8 @@
  * input or a default; this only puts the files where the request says.
  */
 
-import { readFileSync } from 'fs';
 import { fal } from '@fal-ai/client';
-import { saveFalResult } from './fal-generic.js';
+import { saveFalResult, sendSources } from './fal-generic.js';
 import { handleFalError } from './shared/fal-helpers.js';
 import { falKey, runFal, type FalTarget } from './shared/fal-queue.js';
 
@@ -22,16 +21,6 @@ export interface SourceRequest {
   source_list?: boolean;
   /** Everything else that is sent, as the model declares it. */
   input?: Record<string, unknown>;
-}
-
-const MIME: Record<string, string> = {
-  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp',
-  mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
-};
-
-function dataUri(path: string, type: FalTarget['type']): string {
-  const mime = MIME[path.toLowerCase().split('.').pop() ?? ''] ?? (type === 'video' ? 'video/mp4' : 'image/jpeg');
-  return `data:${mime};base64,${readFileSync(path).toString('base64')}`;
 }
 
 /** The request body: the priced input, with the files in the field that takes them. */
@@ -55,17 +44,11 @@ export async function runOnFiles(
 ): Promise<any> {
   const problem = requestProblem(request, paths);
   if (problem) return { success: false, error: problem };
-  const files: string[] = [];
-  for (const path of paths) {
-    try {
-      files.push(dataUri(path, target.type === '3d' ? 'image' : target.type));
-    } catch {
-      return { success: false, error: `Source file not found or unreadable: ${path}` };
-    }
-  }
   try {
     fal.config({ credentials: falKey() });
-    return await finish(await runFal(request.model, withSources(request, files), target), target, request.model);
+    const sources = await sendSources(request.source_field, paths);
+    if ('error' in sources) return { success: false, error: sources.error };
+    return await finish(await runFal(request.model, withSources(request, sources.files), target), target, request.model);
   } catch (error) {
     return { success: false, error: handleFalError(error) };
   }

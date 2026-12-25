@@ -8,6 +8,7 @@ and the owner's permission prompt are fakes; nothing leaves the process.
 """
 import asyncio
 import base64
+import hashlib
 import json
 import time
 from dataclasses import replace
@@ -20,6 +21,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from app.core import fal_credential, generation_budget, spending_limits
+from app.core.agent_types import PermissionResultAllow
 from app.core.generation_operations import OPERATIONS
 from app.core.generation_resolver import RunContext, bind_turn_context, clear_turn_context
 from app.core.provider.fluid_tool_bridge import acp_bridge_deferred, register_recorded_sdk_servers
@@ -204,6 +206,57 @@ async def test_a_paid_edit_is_found_though_fal_refuses_its_price_now(rig, monkey
     again = await rig.call(tool)
     assert again["status"] == "completed" and "Nothing new was submitted" in again["message"], again
     assert len(rig.sent) == 1 and spent() == paid
+
+
+# What the version before the declared inputs stored for these calls, as it
+# wrote it (its own code, run on them): a job bought then is found after the update.
+SHA = " sha256:2d711642b726b04401627ca9fbac32f5"
+NANO = {"prompt": "add a hat", "image_path": "in.png"}
+WAVES = {"prompt": "it waves", "image_path": "in.png"}
+STORED_BEFORE = [
+    ("imageToVideo", WAVES, {"duration": 5}, "fal-ai/kling-video/v3/image-to-video", None, {"duration": 5, "aspect_ratio": "16:9"}),
+    ("imageToVideo", WAVES, {"duration": 7}, "fal-ai/kling-video/v3/image-to-video", None, {"duration": 10, "aspect_ratio": "16:9"}),
+    ("imageToVideo", WAVES, {"duration": 7}, "vendor/image-to-video", None, {"duration": 7, "aspect_ratio": "16:9"}),
+    ("imageToVideo", WAVES, {}, "vendor/text-to-video", "vendor/image-to-video", {"duration": 5, "aspect_ratio": "16:9"}),
+    ("editImage", NANO, {}, "google/nano-banana-3/edit", "fal-ai/nano-banana-pro/edit", {}),
+    ("editImage", NANO, {}, "vendor/edit", None, {}),
+]
+
+
+@pytest.mark.parametrize("tool,given,args,model,ran,options", STORED_BEFORE)
+async def test_a_job_bought_before_the_update_is_not_bought_again(rig, tool, given, args, model, ran, options):
+    from app.db import generation_jobs as store
+
+    seed_session(SID)
+    rig.extra_fields = (ParamField("duration", type="enum", enum=["5", "10"], default="5"), ParamField("aspect_ratio", default="16:9"),
+                        ParamField("scale", type="integer", default=4)) if tool == "imageToVideo" else (ParamField("scale", type="integer", default=4),)
+    choice = {"source": "fal", "account": "fal-ai", "worker": "local", "model": ran or model,
+              "options": {**options, "image_path": "in.png" + SHA}}
+    kind = "video" if tool == "imageToVideo" else "image"
+    asked = hashlib.sha256(json.dumps([kind, {**choice, "worker": None}, given["prompt"]], sort_keys=True).encode()).hexdigest()
+    store.create({"id": "paid-before", "instance_id": "i", "session_id": SID, "tool": tool, "kind": kind, "endpoint": choice["model"],
+                  "request_id": "r-1", "status": "completed", "result": {"success": True, "image_url": "/old.png"}, "created_at": time.time(),
+                  "spec": {"choice": choice, "price": {}, "raw": True, "asked": asked}})
+    again = await rig.call(tool, {**args, "model": model})
+    assert "Nothing new was submitted" in (again.get("message") or ""), again
+    assert rig.sent == [] and spent() == 0
+    # Told now: the same call is a new run, stored the new way only.
+    new = await rig.call(tool, {**args, "model": model})
+    assert new["status"] == "completed" and len(rig.sent) == 1 and new["choice"]["options"]["scale"] == 4
+
+
+async def test_another_length_is_not_the_job_bought_before_the_update(rig):
+    from app.db import generation_jobs as store
+
+    seed_session(SID)
+    rig.extra_fields = (DURATION, ParamField("aspect_ratio", default="16:9"))
+    choice = {"source": "fal", "account": "fal-ai", "worker": None, "model": KLING,
+              "options": {"duration": 5, "aspect_ratio": "16:9", "image_path": "in.png" + SHA}}
+    store.create({"id": "five", "instance_id": "i", "session_id": SID, "tool": "imageToVideo", "kind": "video", "endpoint": KLING, "request_id": "r-1",
+                  "status": "completed", "result": {"success": True}, "created_at": time.time(), "spec": {"choice": choice, "price": {}, "raw": True,
+                  "asked": hashlib.sha256(json.dumps(["video", choice, "it waves"], sort_keys=True).encode()).hexdigest()}})
+    await rig.call("imageToVideo", {"duration": 10, "model": KLING})
+    assert len(rig.sent) == 1
 
 
 async def test_an_edit_of_a_changed_file_is_another_request_though_fal_refuses_it(rig, monkeypatch):
@@ -396,6 +449,48 @@ async def test_several_references_need_a_model_that_takes_them(rig, monkeypatch)
     assert output["status"] == "refused" and "takes one source image; 2 were given" in output["error"] and len(rig.sent) == 2
 
 
+@pytest.mark.parametrize("model", ["vendor/edit", "fal-ai/nano-banana-2/edit"])
+async def test_more_references_than_the_tool_takes_are_refused_before_a_price(rig, model):
+    names = [f"{n}.png" for n in range(15)]
+    for name in names:
+        (rig.cwd / name).write_bytes(b"x")
+    output = await rig.call("generateWithReference", {"reference_images": names, "model": model})
+    assert output["status"] == "refused" and "at most 14 images; 15 were given" in output["error"]
+    assert rig.sent == rig.priced_with == []
+    assert (await rig.call("generateWithReference", {"reference_images": names[:14], "model": model}))["status"] == "completed"
+
+
+async def test_the_approval_is_for_the_very_request_that_runs(rig, monkeypatch):
+    """Its defaults, what is left out and the file's digest; what fal declares
+    by the time the owner answers changes nothing."""
+    from app.core import generation_confirmations
+
+    def upscaler(scale):
+        return schema_from_input("vendor/edit", {"type": "object", "required": ["image_url"], "properties": {
+            "image_url": {"type": "string"}, "scale": {"type": "integer", "default": scale}}})
+
+    get_schema = AsyncMock(return_value=upscaler(4))
+    monkeypatch.setattr(schema_service, "get_schema", get_schema)
+    asked = {}
+
+    async def route(request, _ask):
+        asked.update(request)
+        get_schema.return_value = upscaler(2)
+        return PermissionResultAllow()
+
+    monkeypatch.setattr("app.core.provider_agent_approvals.route_permission", route)
+    rig.rate["unit_price"] = "0.25"
+
+    async def on_the_prompt(kind, candidate, prompt):
+        return await generation_confirmations.ask_on_prompt(SID, "p", kind, candidate, prompt)
+
+    output = await rig.call("editImage", context=rig.context(spend_prompt=on_the_prompt))
+    unused = "vendor/edit takes no text, so the prompt is not used."
+    assert asked["title"].endswith(unused) and asked["tool_input"]["note"] == unused
+    assert asked["tool_input"]["options"] == {"scale": 4, "image_path": "in.png" + SHA} == output["choice"]["options"]
+    assert rig.sent[0][1]["input"] == {"scale": 4} and output["message"] == unused
+
+
 async def test_an_unset_length_is_priced_at_the_models_default(rig):
     rig.rate = {"unit_price": "0.01", "unit": "second", "currency": "USD"}
     rig.extra_fields = (ParamField("duration", type="integer", default=5, minimum=3, maximum=15,
@@ -433,6 +528,23 @@ async def test_the_length_quoted_is_the_length_submitted(rig, given, total, sent
     output = await rig.call("imageToVideo", given, env={"I2V_MODEL": KLING})
     assert Decimal(output["price"]["total"]) == Decimal(total) == spent()
     assert rig.sent[0][1]["input"]["duration"] == sent == output["choice"]["options"]["duration"]
+
+
+@pytest.mark.parametrize("declared,made", [
+    ({"type": "integer", "minimum": 3, "maximum": 15, "default": 6}, 15), ({"type": "string", "enum": ["4s", "6s", "8s"]}, "8s"),
+    ({"type": "string", "const": "8s", "default": "8s"}, "8s"), ({"anyOf": [{"type": "integer", "maximum": 12}, {"type": "null"}]}, 12)])
+async def test_a_length_past_the_longest_runs_the_longest_and_says_so(rig, monkeypatch, declared, made):
+    seconds = int(str(made).rstrip("s"))
+    rig.rate = {"unit_price": "0.12", "unit": "second", "currency": "USD"}
+    schema = schema_from_input("vendor/image-to-video", {"type": "object", "properties": {"prompt": {"type": "string"}, "image_url": {"type": "string"},
+                               "duration": {**declared, "description": "Duration of the video in seconds"}}})
+    monkeypatch.setattr(schema_service, "get_schema", AsyncMock(return_value=schema))
+    output = await rig.call("imageToVideo", {"duration": 20})
+    said = f"does not make a video of 20 seconds, so this one is {seconds} seconds"
+    _, candidate, _ = rig.asked.await_args.args
+    assert said in candidate.notice and said in candidate.price["basis"] and said in output["message"]
+    assert rig.sent[0][1]["input"]["duration"] == made and Decimal(output["price"]["total"]) == Decimal("0.12") * seconds == spent()
+    assert (await rig.call("imageToVideo", {"duration": seconds})).get("message") in (None, ""), "nothing was changed"
 
 
 @pytest.mark.parametrize("duration", [5.5, "5.5", 0, -5, True, "long", [5], float("nan")])

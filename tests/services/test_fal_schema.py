@@ -1,5 +1,7 @@
 """Unit tests for the fal.ai model schema normalization service."""
 
+import pytest
+
 from app.services.fal_schema import normalize_openapi, _pick_primary_text, ParamField, ModelSchema
 
 
@@ -113,6 +115,35 @@ def test_detects_file_inputs():
     assert by_name["image_url"].type == "file"
     assert by_name["image_url"].is_file is True
     assert by_name["reference_audio_url"].type == "file"
+
+
+@pytest.mark.parametrize("name,declared,kind", [
+    ("image_url", {}, "image"), ("photo_url", {}, "image"), ("mask_url", {}, "image"), ("imageUrl", {}, "image"),
+    ("image", {"description": "Source image as a public URL or base64."}, "image"), ("image_url_2", {}, "image"),
+    ("image_source", {}, "image"), ("song", {"format": "uri"}, "audio"), ("audio_input", {"description": "URL of the audio to clean."}, "audio"),
+    ("media_url", {"description": "URL of the video to analyze"}, "video"), ("file_url", {"description": "Document URL to base the video on."}, None),
+    # About a file, not the file.
+    *((name, {"description": "Text for the image."}, False) for name in (
+        "image_description", "image_prompt", "image_size", "image_id", "image_label", "video_quality", "audio_negative_prompt")),
+    ("image", {"description": "A text description of the picture."}, False), ("voice", {"description": "A preset name."}, False),
+    ("voice", {"description": "Language code, or a reference audio URL."}, False),
+])
+def test_an_input_takes_a_file_only_where_its_declaration_says_so(name, declared, kind):
+    schema = normalize_openapi("vendor/x", _openapi_with_input(properties={name: {"type": "string", **declared}}, required=[]))
+    assert schema.files() == ({} if kind is False else {name: kind}) and schema.fields[0].is_file is (kind is not False)
+
+
+def test_a_source_image_of_unknown_size_leaves_a_rate_per_processed_megapixel_unknown():
+    """Whatever the input is called: the output alone would be far too low."""
+    from app.services.fal_pricing import price_from_row
+
+    row = {"unit_price": "0.03", "unit": "processed megapixels", "currency": "USD"}
+    size = {"image_size": {"width": 1000, "height": 1000}}
+    schema = normalize_openapi("vendor/x", _openapi_with_input(
+        properties={"photo_url": {"type": "string"}, "image_size": {"type": "object"}}, required=["photo_url"]))
+    price = price_from_row(row, schema, {"photo_url": "https://example.com/a.png", **size}, None)
+    assert (price["status"], price["reason"]) == ("unknown", "depends_on_input")
+    assert price_from_row(row, schema, size, None)["total"] == "0.03"
 
 
 def test_audio_enum_field_is_not_treated_as_file():

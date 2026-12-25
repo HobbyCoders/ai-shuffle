@@ -71,7 +71,8 @@ async def test_the_request_is_the_one_the_node_tool_is_pinned_to(case, monkeypat
     files = [SAMPLE_MEDIA] * case.get("sources", 1)
     body = {**request["input"], request["source_field"]: files if request["source_list"] else files[0]}
     [(model, options, prompt)] = quoted
-    assert model == request["model"] and {**options, **({"prompt": prompt} if prompt else {})} == body
+    text = schema_from_input(model, case["schemas"][model]).primary_text_field
+    assert model == request["model"] and {**options, **({text: prompt} if prompt else {})} == body
     Draft7Validator(case["schemas"][model]).validate(body)
 
 

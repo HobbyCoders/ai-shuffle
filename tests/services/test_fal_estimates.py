@@ -246,7 +246,7 @@ async def test_a_model_without_a_text_input_runs_without_a_made_up_prompt(fal, m
     assert output["status"] == "completed", output
     source.node.submit.assert_awaited_once()
     assert source.node.submit.await_args.args[:2] == ("runFalModel", {
-        "endpoint_id": MODEL, "output_type": "image", "input": {"image_url": "https://example.com/a.png"}})
+        "endpoint_id": MODEL, "output_type": "image", "input": {"image_url": "https://example.com/a.png"}, "file_inputs": ["image_url"]})
 
 
 async def test_a_missing_required_prompt_is_named_and_a_model_kept_out_of_the_four_tools_rule(fal, monkeypatch):

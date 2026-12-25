@@ -66,8 +66,9 @@ class _GuardedEditWorker:
             output["message"] = (f"{tool_name} skipped: an unattended run uses only a saved model, and none is saved. "
                                  "Nothing was submitted. Tell the user to " + (
                                      f"choose one in {edit.model_setting}." if edit.model_setting else "ask for it in a chat."))
-        if edit.notice and edit.run:
-            output["message"] = " ".join(filter(None, (output.get("message"), edit.notice)))
+        ran = output.get("choice") or {}
+        if edit.asked and edit.asked.notice and (ran.get("model"), ran.get("options")) == (edit.asked.model, edit.asked.options):
+            output["message"] = " ".join(filter(None, (output.get("message"), edit.asked.notice)))
         if retry := output.get("retry"):  # only what this tool takes, so it can be sent back whole
             output["retry"] = {key: retry[key] for key in ("model", "confirmed", "confirmation_token")}
         return output

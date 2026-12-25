@@ -178,7 +178,7 @@ async def test_fal_declared_options_reach_price_and_execution_identically(backen
     backend.node.submit.assert_awaited_once()
     assert backend.node.submit.await_args.kwargs == {"credential": "test-fal-key"}, "the key that priced it pays for it"
     assert backend.node.submit.await_args.args[:2] == ("runFalModel", {
-        "endpoint_id": "fake/model", "output_type": "image", "input": {"prompt": "tree", "num_images": 2, "size": "wide"}})
+        "endpoint_id": "fake/model", "output_type": "image", "input": {"prompt": "tree", "num_images": 2, "size": "wide"}, "file_inputs": []})
 
 
 @pytest.mark.parametrize("options", [{"size": "bad"}, {"num_images": True}, {"num_images": 5}, {"unknown": 1}, {"prompt": "injected"}])
@@ -408,6 +408,28 @@ async def test_chat_reads_no_local_file_outside_uploads_at_any_depth(backend, mo
                  outside.as_uri(), "FILE:" + str(outside), f"file:///../chat-uploads/%2e%2e{outside}", " " + str(outside)):
         with pytest.raises(ValueError, match="chat uploads"):
             await prepared_in_chat(backend, monkeypatch, wrap(path))
+
+
+async def test_a_file_input_is_guarded_by_its_declaration_not_its_name(backend, monkeypatch, chat_uploads):
+    from app.services.fal_schema import schema_from_input, schema_service
+
+    schema = schema_from_input("fake/model", {"type": "object", "properties": {
+        "song": {"type": "string", "format": "uri"}, "image_description": {"type": "string"}}})
+    monkeypatch.setattr(schema_service, "get_schema", AsyncMock(return_value=schema))
+    monkeypatch.setattr(backend, "fal_price", AsyncMock(return_value=dict(UNKNOWN_PRICE)))
+    backend.context = replace(CONTEXT, chat_mode=True)
+    candidate = Candidate("fal", "fal-ai", backend.local_worker(), "fake/model", "audio", False)
+    with pytest.raises(ValueError, match="chat uploads"):
+        await backend.prepare(candidate, {"song": "secret.png"}, "")
+    prepared = await backend.prepare(candidate, {"song": "chat-uploads/a.png", "image_description": "secret.png"}, "")
+    assert prepared.options == {"song": str(chat_uploads / "a.png"), "image_description": "secret.png"}
+    # As a version that did not resolve paths recorded it, to find a job bought then.
+    assert prepared.before.options == {"song": "chat-uploads/a.png", "image_description": "secret.png"}
+    # The Node worker reads by the same answer, never by its own.
+    run = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr(backend, "run_fal", run)
+    await backend.execute_local(prepared, "", backend.context)
+    assert run.await_args.args[1]["file_inputs"] == ["song"]
 
 
 async def test_chat_uploads_reach_the_worker_as_the_checked_path(backend, monkeypatch, chat_uploads):

@@ -272,6 +272,15 @@ test('local files are sent as data URIs at any depth, and ordinary text is left 
   }]);
 });
 
+test('the app says which inputs of the model take a file, whatever they are called', async () => {
+  response = { data: { voice_id: 'x' } };
+  const song = join(dir, 'song.wav');
+  writeFileSync(song, 'abc');
+  await executeFalModel({ endpoint_id: 'x', input: { song, image: song, parts: [{ image: song }] }, file_inputs: ['song', 'parts'] });
+  const sent = 'data:audio/wav;base64,YWJj';
+  assert.deepEqual(submitted, [{ song: sent, image: song, parts: [{ image: sent }] }]);
+});
+
 test('a missing local file is refused before anything is uploaded or submitted', async () => {
   stubUpload(async () => assert.fail('uploaded'));
   const big = join(dir, 'big.mp4');

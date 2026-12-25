@@ -23,7 +23,7 @@ from tests.core.test_generation_resolver import FakeBackend, candidate
 
 CANDIDATE = SimpleNamespace(
     price={"currency": "USD", "total": "0.25"}, model="model-a", account="account-a",
-    worker="worker-a", options={"size": "square"}, priced_by=None,
+    worker="worker-a", options={"size": "square"}, priced_by=None, notice=None,
 )
 
 
